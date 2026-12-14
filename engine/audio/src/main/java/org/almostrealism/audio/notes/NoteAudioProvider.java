@@ -209,7 +209,7 @@ public class NoteAudioProvider implements NoteAudio, Validity, Comparable<NoteAu
 	public void setBpm(Double bpm) { this.bpm = bpm; }
 
 	@Override
-	public void setTuning(KeyboardTuning tuning) {
+	public synchronized void setTuning(KeyboardTuning tuning) {
 		if (tuning != this.tuning) {
 			this.tuning = tuning;
 			releaseCachedAudio();
@@ -231,9 +231,14 @@ public class NoteAudioProvider implements NoteAudio, Validity, Comparable<NoteAu
 	 * dropped, not destroyed. A producer handed out earlier may still be referenced by
 	 * a compiled graph, and its value may share memory with live state through a
 	 * delegate chain, so native memory is left to ordinary GC.</p>
+	 *
+	 * <p>A provider is shared by every note source and scene that holds it, and several of
+	 * them may release it at once (two concurrent rebuilds of the same source each release
+	 * the providers they replaced). The per-note bookkeeping is therefore guarded by this
+	 * provider's monitor, as it is in {@link #getAudio(KeyPosition, int)}.</p>
 	 */
 	@Override
-	public void releaseCachedAudio() {
+	public synchronized void releaseCachedAudio() {
 		cachedAudio.forEach(audioCache::drop);
 		cachedAudio.clear();
 		notes.clear();
@@ -246,7 +251,7 @@ public class NoteAudioProvider implements NoteAudio, Validity, Comparable<NoteAu
 	 *
 	 * @return the number of tracked cache entries owned by this provider
 	 */
-	public int getCachedAudioCount() {
+	public synchronized int getCachedAudioCount() {
 		return (int) cachedAudio.stream().filter(audioCache::contains).count();
 	}
 
@@ -287,8 +292,15 @@ public class NoteAudioProvider implements NoteAudio, Validity, Comparable<NoteAu
 		return new TraversalPolicy(provider.getCount(r, sampleRate)).traverse(1);
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Guarded by this provider's monitor, so a request racing a
+	 * {@linkplain #releaseCachedAudio() release} never observes or corrupts a half-updated
+	 * per-note cache. Nothing is evaluated while the monitor is held.</p>
+	 */
 	@Override
-	public Producer<PackedCollection> getAudio(KeyPosition<?> target, int channel) {
+	public synchronized Producer<PackedCollection> getAudio(KeyPosition<?> target, int channel) {
 		if (target == null) {
 			target = getRoot();
 		}

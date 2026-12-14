@@ -510,6 +510,59 @@ public class JobStatsStoreLifecycleTest extends TestSuiteBase {
     }
 
     /**
+     * {@link JobStatsStore#getRecentJobRecords} returns a workstream's records
+     * newest first, each with the pending or active record its status implies,
+     * bounded by the limit and scoped to the workstream; {@link
+     * JobStatsStore#getRecentJobs} returns the same events in the same order.
+     */
+    @Test(timeout = 30000)
+    public void getRecentJobRecordsCarryPendingAndActiveRecords() throws Exception {
+        File dir = Files.createTempDirectory("lifecycle-recent-records").toFile();
+        dir.deleteOnExit();
+        JobStatsStore store = newStore(dir);
+        try {
+            Instant base = Instant.parse("2026-08-22T12:00:00Z");
+            store.recordJobSubmitted("job-done", "ws-1", "job", "submitter", null, base);
+            store.recordJobStarted("job-done", "ws-1", "job", "node-a", base.plusSeconds(10));
+            store.recordJobCompleted("ws-1", JobCompletionEvent.success("job-done", "job"));
+            store.recordJobStarted("job-running", "ws-1", "job", "node-a", base.plusSeconds(7200));
+            store.recordJobSubmitted("job-queued", "ws-1", "job", "submitter", null,
+                    base.plusSeconds(10800));
+            store.recordJobSubmitted("job-other", "ws-2", "job", "submitter", null, base);
+
+            List<JobRecord> records = store.getRecentJobRecords("ws-1", 10);
+            Assert.assertEquals("only ws-1's three jobs are returned", 3, records.size());
+            Assert.assertEquals("job-done", records.get(0).event().getJobId());
+            Assert.assertNull(records.get(0).pending());
+            Assert.assertNull(records.get(0).active());
+
+            JobRecord queued = records.stream()
+                    .filter(r -> "job-queued".equals(r.event().getJobId())).findFirst().orElseThrow();
+            Assert.assertNotNull("a submitted row carries its pending record", queued.pending());
+            Assert.assertNull(queued.active());
+            Assert.assertEquals(base.plusSeconds(10800), queued.pending().submittedAt());
+
+            JobRecord running = records.stream()
+                    .filter(r -> "job-running".equals(r.event().getJobId())).findFirst().orElseThrow();
+            Assert.assertNotNull("a started row carries its active record", running.active());
+            Assert.assertNull(running.pending());
+
+            List<JobCompletionEvent> events = store.getRecentJobs("ws-1", 10);
+            Assert.assertEquals(records.size(), events.size());
+            for (int i = 0; i < events.size(); i++) {
+                Assert.assertEquals(records.get(i).event().getJobId(), events.get(i).getJobId());
+            }
+
+            Assert.assertEquals("the limit bounds the result", 1,
+                    store.getRecentJobRecords("ws-1", 1).size());
+            Assert.assertTrue("an unknown workstream has no records",
+                    store.getRecentJobRecords("no-such-ws", 10).isEmpty());
+        } finally {
+            store.close();
+        }
+    }
+
+    /**
      * Cancellation moves a pending or running job to {@code CANCELLED} with the
      * reason recorded, and takes it out of the pending and active views.
      */

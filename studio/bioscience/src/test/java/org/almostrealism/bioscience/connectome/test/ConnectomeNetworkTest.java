@@ -19,6 +19,7 @@ package org.almostrealism.bioscience.connectome.test;
 import com.google.gson.JsonObject;
 import org.almostrealism.bioscience.connectome.ConnectomeNetwork;
 import org.almostrealism.bioscience.connectome.NeuronConnectome;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.CompressedRowTraversalOrdering;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.CounterRandom;
@@ -29,6 +30,8 @@ import org.junit.Test;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.stream.IntStream;
 import java.util.stream.StreamSupport;
 
@@ -257,6 +260,57 @@ public class ConnectomeNetworkTest extends NeuronConnectomeChecks {
 		} catch (IllegalArgumentException expected) {
 			log("rejected=" + expected.getMessage());
 		}
+	}
+
+	/**
+	 * The constructor rejects a drive that does not have one column per neuron, and releases the
+	 * state it allocated before reading the drive (the step counter and the delay line among it)
+	 * rather than leaking it. A subclass records that state when the drive is read, since a
+	 * constructor that throws never hands the network back.
+	 */
+	@Test(timeout = 300000)
+	public void constructorRejectsMisShapedDriveAndReleasesState() throws IOException {
+		try (NeuronConnectome connectome = NeuronConnectome.load(synthetic());
+			 PackedCollection drive = new PackedCollection(shape(2, connectome.getNeuronCount() + 1))) {
+			List<PackedCollection> allocated = new ArrayList<>();
+			try {
+				stateRecordingNetwork(connectome, drive, allocated).destroy();
+				Assert.fail("Accepted a drive of " + drive.getShape());
+			} catch (IllegalArgumentException expected) {
+				log("rejected=" + expected.getMessage());
+			}
+
+			Assert.assertEquals(2, allocated.size());
+			for (PackedCollection state : allocated) {
+				Assert.assertTrue("State " + state.getShape() + " was not released", state.isDestroyed());
+			}
+
+			Assert.assertFalse("The caller's drive was released", drive.isDestroyed());
+		}
+	}
+
+	/**
+	 * Builds a two-replica {@link ConnectomeNetwork} that records the step counter and delay line
+	 * it has allocated at the moment it reads its drive, so a test can check that a constructor
+	 * which rejects the drive releases them. The subclass is anonymous because the constructor
+	 * reads the drive before a named subclass could assign a field of its own, while the list an
+	 * anonymous class captures is available from the start.
+	 *
+	 * @param connectome the connectome to simulate
+	 * @param drive      the caller's drive, one row per step and one column per neuron
+	 * @param allocated  the list that receives the allocated state
+	 * @return the network, if the constructor accepts the drive
+	 */
+	private static ConnectomeNetwork stateRecordingNetwork(NeuronConnectome connectome, PackedCollection drive,
+														   List<PackedCollection> allocated) {
+		return new ConnectomeNetwork(connectome, drive, ConnectomeNetwork.SYNAPSE_WEIGHT, 2, 150.0, 0, 0) {
+			@Override
+			protected CollectionProducer scheduled(PackedCollection schedule) {
+				allocated.add(getStep());
+				allocated.add(getRing());
+				return super.scheduled(schedule);
+			}
+		};
 	}
 
 	/**

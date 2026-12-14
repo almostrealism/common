@@ -335,7 +335,23 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
      * @param remediationPass whether the submission was a remediation pass
      */
     public void dispatched(String jobId, String workstreamId, boolean remediationPass) {
+        dispatched(jobId, workstreamId, remediationPass, null);
+    }
+
+    /**
+     * Records that a remediation pass was dispatched, with the commit it was
+     * sent for, so the controller can report the pass's terminal outcome on
+     * that commit ({@link RemediationOutcomeReporter}). A non-remediation job
+     * records nothing.
+     *
+     * @param jobId           the dispatched job's id
+     * @param workstreamId    the workstream the job remediates
+     * @param remediationPass whether the submission was a remediation pass
+     * @param triggerCommit   the commit the pass was sent for, or {@code null}
+     */
+    public void dispatched(String jobId, String workstreamId, boolean remediationPass,
+                           String triggerCommit) {
         if (store == null || !remediationPass) return;
-        store.registerJob(jobId, workstreamId);
+        store.registerJob(new RemediationPass(jobId, workstreamId, triggerCommit));
     }
 }
