@@ -475,6 +475,18 @@ public class PackedCollection extends MemoryDataAdapter
 		return getMemOrdering();
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>This collection stores its elements in memory that may itself be read through an
+	 * ordering inherited from its delegates, so the order is read through that
+	 * {@link #getMemOrdering(TraversalOrdering) memory ordering} rather than alone.</p>
+	 */
+	@Override
+	public TraversalOrdering getOrdering(TraversalOrdering order) {
+		return getMemOrdering(order);
+	}
+
 	@Override
 	public void setDelegate(MemoryData m, int offset, TraversalOrdering order) {
 		if (m instanceof PackedCollection && ((PackedCollection) m).getShape().equals(getShape())) {

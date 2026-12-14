@@ -374,6 +374,57 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 	}
 
 	/**
+	 * {@link PackedCollection#getValueAt} rejects the position one past the end of a view, whether
+	 * or not the view reads its memory through an ordering. The ordering of a view that covers
+	 * only the head of an ordered collection maps that position to a real backing element, so the
+	 * bound must be checked before the read rather than left to the ordering.
+	 */
+	@Test(timeout = 10000)
+	public void valueAtRejectsPositionPastEndOfView() {
+		PackedCollection head = new PackedCollection(shape(2), 0, permutation(), 0);
+		assertNotNull("the head view should read through an ordering", head.getMemOrdering());
+		assertEquals(30.0, head.getValueAt(new IntegerConstant(0)).doubleValue().orElseThrow());
+		assertEquals(10.0, head.getValueAt(new IntegerConstant(1)).doubleValue().orElseThrow());
+
+		PackedCollection plain = new PackedCollection(shape(2), 0, pack(10.0, 20.0, 30.0, 40.0), 0);
+		assertTrue("the plain view should read its memory in order", plain.getMemOrdering() == null);
+
+		for (PackedCollection view : List.of(head, plain)) {
+			try {
+				view.getValueAt(new IntegerConstant(2));
+				Assert.fail("position 2 should be out of bounds for a view of length 2");
+			} catch (IllegalArgumentException expected) {
+				assertTrue(expected.getMessage(), expected.getMessage().contains("out of bounds"));
+			}
+		}
+	}
+
+	/**
+	 * A collection asked, as a {@link Shape}, for the ordering through which its elements are read
+	 * in a given order composes that order with the ordering of the memory it inherits from its
+	 * delegate, so the reads give the values the collection holds, visited in that order. A
+	 * collection that reads its memory in order returns the given order itself.
+	 */
+	@Test(timeout = 10000)
+	public void shapeOrderingComposesInheritedOrdering() {
+		TraversalOrdering swap = new ExplicitIndexTraversalOrdering(pack(1, 0));
+		PackedCollection tail = new PackedCollection(shape(2), 0, permutation(), 2);
+		assertReadsThroughMemOrdering(new double[] { 40.0, 20.0 }, tail);
+
+		TraversalOrdering ordering = ((Shape<?>) tail).getOrdering(swap);
+		assertNotNull(ordering);
+		double[] expected = { 20.0, 40.0 };
+		for (int i = 0; i < expected.length; i++) {
+			assertEquals(tail.getMemOrdering(swap).indexOf(i), ordering.indexOf(i));
+			assertEquals(expected[i], tail.getMem().toDouble(tail.getOffset() + ordering.indexOf(i)));
+		}
+
+		PackedCollection plain = new PackedCollection(shape(2), 0, pack(10.0, 20.0, 30.0, 40.0), 2);
+		assertTrue("an unordered collection reads the given order alone",
+				((Shape<?>) plain).getOrdering(swap) == swap);
+	}
+
+	/**
 	 * A {@link DefaultTraversalOrdering} with an offset shifts every index by it and is identified
 	 * by it; the identity is the ordering with no offset.
 	 */

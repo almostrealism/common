@@ -962,7 +962,7 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	default Expression<Double> getValueAt(Expression pos) {
 		int i = pos.intValue().orElseThrow(UnsupportedOperationException::new);
 
-		if (i > getMemLength()) {
+		if (i >= getMemLength()) {
 			throw new IllegalArgumentException(i + " is out of bounds for MemoryData of length " + getMemLength());
 		}
 
