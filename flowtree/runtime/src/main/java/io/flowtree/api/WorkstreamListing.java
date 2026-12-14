@@ -28,6 +28,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import com.fasterxml.jackson.databind.JsonNode;
 import fi.iki.elonen.NanoHTTPD.IHTTPSession;
 import io.flowtree.JsonFieldExtractor;
+import io.flowtree.controller.JobRecord;
 import io.flowtree.controller.JobStatsStore;
 import io.flowtree.github.GitHubProxyHandler;
 import io.flowtree.git.RepositoryUrl;
@@ -423,17 +424,17 @@ final class WorkstreamListing {
      */
     private static String statusFields(Workstream ws, StatsQueryHandler stats,
             boolean includeStatus, boolean includePullRequest) {
-        List<JobCompletionEvent> recent =
-                stats.store().getRecentJobs(ws.getWorkstreamId(), PR_SEARCH_DEPTH);
+        List<JobRecord> recent =
+                stats.store().getRecentJobRecords(ws.getWorkstreamId(), PR_SEARCH_DEPTH);
         if (recent.isEmpty()) return "";
 
         StringBuilder json = new StringBuilder();
         if (includeStatus) {
-            JobCompletionEvent latest = recent.get(0);
+            JobCompletionEvent latest = recent.get(0).event();
             if (latest.getJobId() != null) {
                 json.append(",\"lastJobId\":\"").append(latest.getJobId()).append("\"");
             }
-            String status = stats.listedStatus(latest, Instant.now());
+            String status = stats.listedStatus(recent.get(0), Instant.now());
             if (status != null) {
                 json.append(",\"lastJobStatus\":\"").append(status).append("\"");
             }
@@ -454,8 +455,8 @@ final class WorkstreamListing {
             }
         }
         if (includePullRequest) {
-            for (JobCompletionEvent event : recent) {
-                String url = event.getPullRequestUrl();
+            for (JobRecord record : recent) {
+                String url = record.event().getPullRequestUrl();
                 if (url == null || url.isEmpty()) continue;
                 json.append(",\"pullRequest\":{\"url\":\"").append(url).append("\"");
                 int number = PullRequest.numberFromUrl(url);

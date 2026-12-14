@@ -210,18 +210,22 @@ class StatsQueryHandler {
      * {@link #derivedJob}, the same derivation the pending, active and
      * single-job views use; nothing is persisted.</p>
      *
-     * @param event the job's most recent event
-     * @param now   the reference instant for the thresholds
+     * <p>The record is the one the listing already read with
+     * {@link JobStatsStore#getRecentJobRecords}, so deriving the label costs
+     * no further read of the store.</p>
+     *
+     * @param record the snapshot of the job's row, carrying its event and its
+     *               pending or active record
+     * @param now    the reference instant for the thresholds
      * @return the status to report, or {@code null} when the event has none
      */
-    String listedStatus(JobCompletionEvent event, Instant now) {
-        JobCompletionEvent.Status status = event.getStatus();
+    String listedStatus(JobRecord record, Instant now) {
+        JobCompletionEvent.Status status = record.event().getStatus();
         if (status != JobCompletionEvent.Status.SUBMITTED
                 && status != JobCompletionEvent.Status.STARTED) {
             return status == null ? null : status.name();
         }
 
-        JobRecord record = statsStore == null ? null : statsStore.getJobRecord(event.getJobId());
         String derived = derivedJob(record, status, now).state();
         return PendingJob.LOST.equals(derived) || ActiveJob.UNRESPONSIVE.equals(derived)
                 ? derived : status.name();
