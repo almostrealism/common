@@ -138,6 +138,53 @@ are open, `ready` and linked change (`_AWAITING_CLOSE_OUT` in `store.py`), so a
 task a person kept in `backlog`, or moved while the branch was in review, is
 left as they left it.
 
+### One ready task per workstream
+
+Close-out closes **every** open, `ready` task linked to a workstream when its
+pull request merges. A second such task would be closed as done without being
+built, so **a workstream may have at most one open task in stage `ready`
+linked to it** — its *ready slot*.
+
+The tracker store enforces this for every writer (ar-manager's tools, planner
+agents, the controller's claim, the REST API and bulk import). Each of these is
+refused when another task already holds the workstream's ready slot:
+
+- creating a task with a `workstream_id`, stage `ready` and status `open`;
+- linking a ready task to a workstream (`workstream_id` set or changed);
+- moving a linked task to `ready`;
+- reopening (`status` back to `open`) a linked, ready task;
+- a planning round's claim for a workstream that already holds a ready task.
+
+The refusal (`ReadySlotTaken` in `store.py`; HTTP 409 from the REST API, with
+`workstream_id` and `ready_task_id` in the body) names the workstream and the
+task holding the slot, and says what to do instead. A partial unique index on
+`tasks(workstream_id)` where the task is open, `ready` and linked
+(`idx_tasks_one_ready_per_workstream`, schema v7 in `migrate.py`) backs the
+check, so a race or a new code path cannot bypass it. The v7 migration first
+looks for workstreams that already break the rule; it does not fix them, it
+fails with the list (`ReadySlotViolations`) and leaves the schema at v6 until a
+person resolves each one.
+
+The sanctioned patterns:
+
+- **Later phases of a multi-step project** stay linked to the workstream in
+  stage `backlog` (close-out ignores backlog), or stay unlinked, `ready` and
+  `blocked_by` the earlier phase, so a planning round claims them once it
+  closes.
+- **One pull request delivering several tasks**: one task is the ready, linked
+  one. Merge the others into it, or keep them in `backlog` with a note that
+  they close with it.
+- **Moving the slot** to another task: first move the old task out of `ready`
+  (or close it), then make the new one ready.
+
+**Merged branches.** Placing a task in the ready slot of a workstream whose
+branch already has a merged pull request would get it closed at once by the
+next close-out pass. Only ar-manager can ask GitHub, so `tracker_create_task`
+and `tracker_update_task` refuse it there, mirroring what close-out acts on (a
+`feature` workstream on GitHub whose branch is not its base branch), and also
+refuse when the pull-request lookup fails. Pass `allow_merged_branch=True` only
+when closing the task with that merge is intended.
+
 ### Artifacts
 
 A task carries **artifacts** — additive, immutable records of work on it that
@@ -262,7 +309,9 @@ The rules above are enforced by **ar-manager's MCP layer**, not by the
 ar-tracker REST API. The tracker service accepts a single shared bearer token
 (`AR_TRACKER_AUTH_TOKEN`) and trusts its caller; what it holds itself are the
 invariants of the data — the workspace filter, the backlog/unlinked/capped
-filing of an agent's task, and the claim.
+filing of an agent's task, the claim, and the one ready task per workstream.
+The merged-branch check is the exception that lives in ar-manager, because the
+tracker cannot see GitHub.
 
 ---
 
@@ -292,9 +341,10 @@ DELETE /v1/releases/{id}                Delete a release
 
 GET    /v1/tasks                        List tasks (filter + paginate; ?fields=headlines;
                                         ?stage=; ?workspace_id=<id>[,<id>...])
-POST   /v1/tasks                        Create a task
+POST   /v1/tasks                        Create a task (409 when it would take a
+                                        workstream's occupied ready slot)
 GET    /v1/tasks/{id}                   Get a task
-PUT    /v1/tasks/{id}                   Update a task
+PUT    /v1/tasks/{id}                   Update a task (409 as for create)
 DELETE /v1/tasks/{id}                   Delete a task
 
 GET    /v1/tasks/{id}/artifacts         List a task's artifacts (oldest first)
@@ -312,7 +362,9 @@ GET    /v1/search/tasks?q=...           Full-text search (?fields=headlines; ?wo
 
 GET    /v1/claimable?project=&release=  Count the claimable tasks of a release
 POST   /v1/claim                        Claim the next one for a workstream
-                                        ({"project", "release", "workstream_id"})
+                                        ({"project", "release", "workstream_id"};
+                                        409 when the workstream already holds a
+                                        ready task)
 GET    /v1/close-out                    Workstreams with a claimed task awaiting close-out
 POST   /v1/close-out                    Apply a branch outcome to its claimed tasks
                                         ({"workstream_id", "outcome": "merged"|"closed"})
