@@ -81,7 +81,11 @@ final class WorkstreamListing {
      * <ul>
      *   <li>{@code includeStatus} — adds {@code lastJobId},
      *       {@code lastJobStatus}, {@code lastJobAt},
-     *       {@code lastJobStartedAt} and {@code lastJobFinishedAt}.</li>
+     *       {@code lastJobStartedAt} and {@code lastJobFinishedAt}. An
+     *       in-flight job past the lost or silence threshold reports the
+     *       derived {@code LOST} or {@code UNRESPONSIVE} as its
+     *       {@code lastJobStatus}; see
+     *       {@link StatsQueryHandler#listedStatus}.</li>
      *   <li>{@code includePullRequest} — adds {@code pullRequest}, read from
      *       the most recent job that recorded one.</li>
      *   <li>{@code includePullRequestState} — adds {@code pullRequestState},
@@ -101,13 +105,14 @@ final class WorkstreamListing {
      *
      * @param session     the request, whose query parameters carry the filters
      * @param workstreams every registered workstream, keyed by id
-     * @param statsStore  supplies the job history; {@code null} leaves the
-     *                    status and pull-request fields absent
+     * @param stats       supplies the job history and the derived job
+     *                    states; a {@code null} handler or one without a
+     *                    store leaves the status and pull-request fields absent
      * @return a JSON array of the workstreams that pass every filter
      */
     static String toJson(IHTTPSession session, Map<String, Workstream> workstreams,
-            JobStatsStore statsStore) {
-        return toJson(session, workstreams, statsStore, null);
+            StatsQueryHandler stats) {
+        return toJson(session, workstreams, stats, null);
     }
 
     /**
@@ -116,7 +121,8 @@ final class WorkstreamListing {
      * tests can pass {@code null} and skip the enrichment.
      */
     static String toJson(IHTTPSession session, Map<String, Workstream> workstreams,
-            JobStatsStore statsStore, GitHubProxyHandler githubHandler) {
+            StatsQueryHandler stats, GitHubProxyHandler githubHandler) {
+        JobStatsStore statsStore = stats == null ? null : stats.store();
         String workspaceId = RequestParameters.first(session, "workspaceId", null);
         String repoUrl = RequestParameters.first(session, "repoUrl", null);
         String dispatchCapable = RequestParameters.first(session, "dispatchCapable", null);
@@ -178,7 +184,7 @@ final class WorkstreamListing {
             boolean enriched = false;
             StringBuilder extras = new StringBuilder();
             if ((includeStatus || includePullRequest) && statsStore != null) {
-                String statusExtras = statusFields(ws, statsStore, includeStatus, includePullRequest);
+                String statusExtras = statusFields(ws, stats, includeStatus, includePullRequest);
                 if (!statusExtras.isEmpty()) {
                     extras.append(statusExtras);
                     enriched = true;
@@ -402,17 +408,23 @@ final class WorkstreamListing {
      * come from the persisted row, not the constructor stamp, so two listings
      * issued seconds apart return byte-identical values for the same workstream.</p>
      *
+     * <p>{@code lastJobStatus} is the derived label from
+     * {@link StatsQueryHandler#listedStatus}, so an in-flight job past its
+     * lost or silence threshold reads {@code LOST} or {@code UNRESPONSIVE}
+     * rather than the stale persisted {@code SUBMITTED} or {@code STARTED}.</p>
+     *
      * @param ws                 the workstream to describe
-     * @param statsStore         the job history to read
+     * @param stats              the job history to read and the thresholds
+     *                           the derived status uses; its store is non-null
      * @param includeStatus      whether to emit the last-job fields
      * @param includePullRequest whether to emit the pull-request field
      * @return the members to splice in, or an empty string when there is
      *         nothing to add
      */
-    private static String statusFields(Workstream ws, JobStatsStore statsStore,
+    private static String statusFields(Workstream ws, StatsQueryHandler stats,
             boolean includeStatus, boolean includePullRequest) {
         List<JobCompletionEvent> recent =
-                statsStore.getRecentJobs(ws.getWorkstreamId(), PR_SEARCH_DEPTH);
+                stats.store().getRecentJobs(ws.getWorkstreamId(), PR_SEARCH_DEPTH);
         if (recent.isEmpty()) return "";
 
         StringBuilder json = new StringBuilder();
@@ -421,8 +433,9 @@ final class WorkstreamListing {
             if (latest.getJobId() != null) {
                 json.append(",\"lastJobId\":\"").append(latest.getJobId()).append("\"");
             }
-            if (latest.getStatus() != null) {
-                json.append(",\"lastJobStatus\":\"").append(latest.getStatus()).append("\"");
+            String status = stats.listedStatus(latest, Instant.now());
+            if (status != null) {
+                json.append(",\"lastJobStatus\":\"").append(status).append("\"");
             }
             // getEventTime() returns the persisted row time (or the constructor
             // stamp as a fallback). Use this instead of getTimestamp() to keep

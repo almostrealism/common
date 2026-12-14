@@ -722,7 +722,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
         if (Method.GET.equals(method) && "/api/workstreams".equals(uri)) {
             return newFixedLengthResponse(Response.Status.OK, "application/json",
                     WorkstreamListing.toJson(session, notifiers.allWorkstreams(),
-                            statsQueryHandler.store(), githubProxyHandler));
+                            statsQueryHandler, githubProxyHandler));
         }
 
         if (Method.GET.equals(method) && uri.startsWith("/api/workstreams/")
