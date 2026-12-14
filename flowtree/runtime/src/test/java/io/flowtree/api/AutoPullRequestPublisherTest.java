@@ -20,11 +20,13 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import io.flowtree.PrivateReferenceDetector;
 import io.flowtree.github.GitHubProxyHandler;
 import io.flowtree.jobs.DependentRepoPush;
 import io.flowtree.jobs.JobCompletionEvent;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.After;
+import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 
@@ -51,7 +53,8 @@ import static org.junit.Assert.assertTrue;
  * local {@link HttpServer}. The fake keeps an in-memory list of pull requests
  * and comments and serves the endpoints the companion-PR path exercises:
  * {@code GET /repos/{o}/{r}}, {@code GET .../compare/...},
- * {@code GET .../pulls?head=...}, {@code GET .../commits/{ref}},
+ * {@code GET .../pulls?head=...}, {@code GET .../pulls/{n}/commits},
+ * {@code GET .../commits/{ref}}, {@code PATCH .../pulls/{n}},
  * {@code POST .../pulls}, and {@code POST .../issues/{n}/comments}.
  */
 public class AutoPullRequestPublisherTest extends TestSuiteBase {
@@ -94,11 +97,11 @@ public class AutoPullRequestPublisherTest extends TestSuiteBase {
     /**
      * A push with {@code autoCreatePr} produces exactly one companion PR in the
      * dependent repo, based on its default branch, whose title and body come
-     * from the commit message and whose body links the primary PR. The primary
-     * PR receives one comment naming the companion.
+     * from the commit message. Links point one way: the primary PR receives one
+     * comment naming the companion, and the companion never links the primary.
      */
     @Test(timeout = 30000)
-    public void companionPrOpenedAndLinkedBothWays() {
+    public void companionPrOpenedAndLinkedFromPrimaryOnly() {
         github.messageByRef.put("dep123", "Move the helper into lib\n\nShared by both repos.");
         github.messageByRef.put("abc", "Use the moved helper\n\nPrimary change.");
         publisher.register("job-1", context(false));
@@ -112,7 +115,7 @@ public class AutoPullRequestPublisherTest extends TestSuiteBase {
         FakePr companion = companions.get(0);
         assertEquals("master", companion.base);
         assertEquals("Move the helper into lib", companion.title);
-        assertTrue("companion body must link the primary PR: " + companion.body,
+        assertFalse("companion body must not link the primary PR: " + companion.body,
                 companion.body.contains(event.getPullRequestUrl()));
         assertEquals(List.of(companion.htmlUrl), event.getCompanionPullRequestUrls());
 
@@ -155,14 +158,16 @@ public class AutoPullRequestPublisherTest extends TestSuiteBase {
     }
 
     /**
-     * A reused open companion PR whose title is a stale prompt-fallback is
-     * refreshed from the dependent repo's own commit, so a truncated prompt
-     * title does not stick to the PR forever.
+     * A reused open companion PR whose title and body are a stale
+     * prompt-fallback (the shape the harness used to write: the same fallback
+     * text for both) is rebuilt from its branch, so a truncated prompt title
+     * does not stick to the PR forever.
      */
     @Test(timeout = 30000)
     public void reusedCompanionPrIsRetitledFromItsCommit() {
         FakePr existing = github.seedOpenPr("widgets/lib", "feature/x",
-                "You are hunting for a real defect in this codebase...", "prompt body");
+                "You are hunting for a real defect in this codebase...",
+                "You are hunting for a real defect in this codebase...");
         github.messageByRef.put("dep123", "Move the helper into lib\n\nShared by both repos.");
         publisher.register("job-1", context(false));
 
@@ -179,8 +184,8 @@ public class AutoPullRequestPublisherTest extends TestSuiteBase {
     }
 
     /**
-     * When the reused companion PR's commit message cannot be fetched (a
-     * transient GitHub/API failure), the PR is left untouched: no PATCH is sent
+     * When the reused companion PR's commits cannot be fetched (a transient
+     * GitHub/API failure), the PR is left untouched: no PATCH is sent
      * and its existing title and body survive, rather than being overwritten
      * with the generic fallback description. A later completion refreshes it.
      */
@@ -210,7 +215,7 @@ public class AutoPullRequestPublisherTest extends TestSuiteBase {
     @Test(timeout = 30000)
     public void reusedCompanionPrAlreadyCurrentIsNotPatchedAgain() {
         FakePr existing = github.seedOpenPr("widgets/lib", "feature/x",
-                "Stale prompt title", "stale body");
+                "Stale prompt title", "Stale prompt title");
         github.messageByRef.put("dep123", "Move the helper into lib\n\nShared by both repos.");
 
         publisher.register("job-1", context(false));
@@ -282,9 +287,9 @@ public class AutoPullRequestPublisherTest extends TestSuiteBase {
      * The companion PR must still be opened and cross-linked to the detected
      * primary. Previously nothing was opened, so once the primary merged the
      * dependent repo's default branch lost the change and stopped compiling.
-     * The cross-link must be reciprocal: although no context carries the
-     * primary's owner/repo and token, both are recovered from the detected
-     * primary PR URL, so the primary PR receives the back-comment too.
+     * Although no context carries the primary's owner/repo and token, both are
+     * recovered from the detected primary PR URL, so the primary PR receives the
+     * comment naming its companion; the companion itself never links back.
      */
     @Test(timeout = 30000)
     public void companionOpenedWithoutContextAndLinkedToDetectedPrimary() {
@@ -299,7 +304,7 @@ public class AutoPullRequestPublisherTest extends TestSuiteBase {
                 1, companions.size());
         FakePr companion = companions.get(0);
         assertEquals("Move the helper into lib", companion.title);
-        assertTrue("the companion body must link the detected primary PR: " + companion.body,
+        assertFalse("the companion body must not link the detected primary PR: " + companion.body,
                 companion.body.contains("https://github.com/acme/app/pull/9"));
         assertEquals(List.of(companion.htmlUrl), event.getCompanionPullRequestUrls());
 
@@ -337,6 +342,264 @@ public class AutoPullRequestPublisherTest extends TestSuiteBase {
         assertEquals(1, comments.size());
         assertEquals(9, comments.get(0).number);
         assertTrue(comments.get(0).body.contains(companions.get(0).htmlUrl));
+    }
+
+    /**
+     * A companion reused across a multi-pass branch — created, then a review
+     * pass, a fix pass and a merge from the base — keeps the title describing
+     * the original change, records every pass in its body, keeps a human's
+     * edits to its title and body, and never links to or names the primary
+     * repository, even when such a link was added to it before a refresh.
+     */
+    @Test(timeout = 30000)
+    public void multiPassCompanionKeepsTitleRecordsPassesAndNeverLinksPrimary() {
+        github.branchShas.clear();
+        github.addCommit("c1aaaaaaaa", "Add the tag-provider API\n\nLets clients supply wave tags.");
+        publisher.publish(passEvent("c1aaaaaaaa"));
+        List<FakePr> companions = github.prsFor("widgets/lib");
+        assertEquals("one companion PR is opened", 1, companions.size());
+        FakePr companion = companions.get(0);
+        assertEquals("Add the tag-provider API", companion.title);
+        assertTrue(companion.body.contains("Lets clients supply wave tags."));
+        assertTrue(companion.body.contains("`c1aaaaa` Add the tag-provider API"));
+        assertNoPrimaryReference(companion);
+
+        github.addCommit("c2bbbbbbbb", "Address review: validate tag names\n\nRejects empty names.");
+        publisher.publish(passEvent("c2bbbbbbbb"));
+        Assert.assertEquals("the review pass keeps the original title", "Add the tag-provider API", companion.title);
+        assertTrue(companion.body.contains("`c1aaaaa` Add the tag-provider API"));
+        assertTrue(companion.body.contains("`c2bbbbb` Address review: validate tag names"));
+        assertNoPrimaryReference(companion);
+
+        companion.title = "Tag-provider API for wave details";
+        companion.body = "Merge this before the player fix.\n\n" + companion.body
+                + "\n\nCompanion to the primary pull request: https://github.com/acme/app/pull/9"
+                + "\nSee acme/app#9 for the consumer.";
+        github.addCommit("c3cccccccc", "Fix checkstyle in AudioLibrary");
+        publisher.publish(passEvent("c3cccccccc"));
+        Assert.assertEquals("a human-edited title survives a fix pass",
+                "Tag-provider API for wave details", companion.title);
+        assertTrue("a human's body text survives: " + companion.body,
+                companion.body.contains("Merge this before the player fix."));
+        assertTrue(companion.body.contains("`c3ccccc` Fix checkstyle in AudioLibrary"));
+        assertNoPrimaryReference(companion);
+
+        github.addCommit("c4dddddddd", "Merge branch 'master' into feature/x", "c3cccccccc", "m0");
+        publisher.publish(passEvent("c4dddddddd"));
+        Assert.assertEquals("a merge pass never retitles the companion",
+                "Tag-provider API for wave details", companion.title);
+        assertTrue(companion.body.contains("Merge this before the player fix."));
+        assertTrue(companion.body.contains("`c4ddddd` Merge branch 'master' into feature/x"));
+        assertEquals("every pass is recorded once", 4,
+                companion.body.lines().filter(line -> line.startsWith("- `c")).count());
+        assertNoPrimaryReference(companion);
+
+        assertEquals("still exactly one companion PR", 1, github.prsFor("widgets/lib").size());
+        assertTrue("nothing is posted to the companion's conversation",
+                github.commentsFor("widgets/lib").isEmpty());
+        assertEquals("the primary PR is told about its companion once",
+                1, github.commentsFor("acme/app").size());
+    }
+
+    /**
+     * A companion opened before the pass record existed, retitled by the old
+     * refresh to its latest pass and carrying the old primary-link line, gets
+     * the original change's title back, a pass record, and no primary link.
+     */
+    @Test(timeout = 30000)
+    public void legacyCompanionIsRetitledFromOriginalChangeAndUnlinked() {
+        github.branchShas.clear();
+        github.addCommit("c1aaaaaaaa", "Discard queued output on player stop\n\nSound ends at once.");
+        github.addCommit("c2bbbbbbbb", "Bring AudioLibrary back under the file-length limit\n\nSplits it.");
+        FakePr legacy = github.seedOpenPr("widgets/lib", "feature/x",
+                "Bring AudioLibrary back under the file-length limit",
+                "Splits it.\n\nCompanion to the primary pull request: https://github.com/acme/app/pull/9");
+
+        publisher.publish(passEvent("c2bbbbbbbb"));
+
+        assertEquals("Discard queued output on player stop", legacy.title);
+        assertTrue(legacy.body.contains("Sound ends at once."));
+        assertTrue(legacy.body.contains("`c2bbbbb` Bring AudioLibrary back under the file-length limit"));
+        assertNoPrimaryReference(legacy);
+    }
+
+    /**
+     * A companion whose title and body a human wrote keeps both, with the pass
+     * record appended and any line linking the primary repository removed.
+     */
+    @Test(timeout = 30000)
+    public void humanWrittenCompanionKeepsItsTextAndLosesThePrimaryLink() {
+        FakePr human = github.seedOpenPr("widgets/lib", "feature/x", "Human title",
+                "Human summary of the change.\nRelated: https://github.com/acme/app/pull/9");
+
+        publisher.publish(passEvent("dep123"));
+
+        assertEquals("Human title", human.title);
+        assertTrue(human.body.contains("Human summary of the change."));
+        assertTrue(human.body.contains("`dep123` Default subject"));
+        assertNoPrimaryReference(human);
+    }
+
+    /**
+     * A private product name in the dependent commit is redacted from a public
+     * companion, while the comment on the primary pull request in the private
+     * repository itself, which may name it, is still written.
+     */
+    @Test(timeout = 30000)
+    public void privateProductNameIsRedactedFromPublicCompanion() {
+        GitHubProxyHandler guarded = new GitHubProxyHandler(Map.of("acme", "tok", "widgets", "tok"),
+                github.root(), new PrivateReferenceDetector(List.of("example-private-app"), List.of()));
+        AutoPullRequestPublisher privatePublisher = new AutoPullRequestPublisher(guarded);
+        github.messageByRef.put("dep123", "Port the example-private-app tag support\n\n"
+                + "Needed by example-private-app.");
+
+        privatePublisher.publish(eventWithPush("abc", "dep123")
+                .withPullRequestUrl("https://github.com/acme/example-private-app/pull/3"));
+
+        List<FakePr> companions = github.prsFor("widgets/lib");
+        assertEquals(1, companions.size());
+        assertFalse(companions.get(0).title, companions.get(0).title.contains("example-private-app"));
+        assertFalse(companions.get(0).body, companions.get(0).body.contains("example-private-app"));
+        assertEquals("the private primary PR still gets its comment",
+                1, github.commentsFor("acme/example-private-app").size());
+    }
+
+    /**
+     * Every write the controller makes is checked: a comment naming a private
+     * product, or an update linking a private repository, is refused in a
+     * public repository and never sent, and allowed in the private repository
+     * itself.
+     */
+    @Test(timeout = 30000)
+    public void controllerWritesNamingPrivateProductAreRefusedOutsideIt() {
+        GitHubProxyHandler guarded = new GitHubProxyHandler(Map.of("acme", "tok", "widgets", "tok"),
+                github.root(), new PrivateReferenceDetector(List.of("example-private-app"),
+                        List.of("acme/internal-tools")));
+
+        assertFalse(guarded.commentOnPullRequest("widgets/lib", 1,
+                "Needed by example-private-app", "tok"));
+        assertFalse(guarded.updatePullRequest("widgets/lib", 1, "Title",
+                "See https://github.com/acme/internal-tools/pull/4", "tok"));
+        assertTrue("a refused write never reaches GitHub",
+                github.requests.stream().noneMatch(r -> r.contains("widgets/lib")));
+        assertTrue(guarded.commentOnPullRequest("acme/example-private-app", 1,
+                "Needed by example-private-app", "tok"));
+    }
+
+    /**
+     * A typed write is refused when its URL, not only its body, carries a
+     * private reference: here an owner named like the private product.
+     */
+    @Test(timeout = 30000)
+    public void controllerWriteWhoseUrlNamesPrivateProductIsRefused() {
+        GitHubProxyHandler guarded = new GitHubProxyHandler(Map.of("acme", "tok", "widgets", "tok"),
+                github.root(), new PrivateReferenceDetector(List.of("example-private-app"), List.of()));
+
+        assertFalse(guarded.commentOnPullRequest("example-private-app/lib", 1, "Plain comment", "tok"));
+        assertTrue("a refused write never reaches GitHub",
+                github.requests.stream().noneMatch(r -> r.contains("example-private-app")));
+        assertTrue(guarded.commentOnPullRequest("widgets/lib", 1, "Plain comment", "tok"));
+    }
+
+    /**
+     * A branch longer than one page of GitHub's commit listing is read whole: a
+     * new companion is titled from the oldest commit and records every pass up
+     * to the head.
+     */
+    @Test(timeout = 30000)
+    public void companionOnLongBranchIsDescribedFromEveryPage() {
+        github.branchShas.clear();
+        github.addCommit(longSha(0), "Original change\n\nWhat the branch does.");
+        for (int i = 1; i < 150; i++) {
+            github.addCommit(longSha(i), "Pass " + i);
+        }
+
+        publisher.publish(passEvent(longSha(149)));
+
+        FakePr companion = github.prsFor("widgets/lib").get(0);
+        assertEquals("Original change", companion.title);
+        assertTrue(companion.body.contains("What the branch does."));
+        assertTrue(companion.body.contains("Pass 149"));
+        assertEquals("every pass is recorded", 150,
+                companion.body.lines().filter(line -> line.startsWith("- `")).count());
+    }
+
+    /**
+     * When a reused companion's commit listing stops short of the head (GitHub
+     * lists at most 250 commits for a pull request), the history is incomplete
+     * and the existing record is kept rather than rewritten from part of it.
+     */
+    @Test(timeout = 30000)
+    public void truncatedPullRequestHistoryKeepsTheRecord() {
+        github.branchShas.clear();
+        github.addCommit("c1aaaaaaaa", "Add the tag-provider API\n\nLets clients supply wave tags.");
+        publisher.publish(passEvent("c1aaaaaaaa"));
+        FakePr companion = github.prsFor("widgets/lib").get(0);
+        String recorded = companion.body;
+
+        github.pullCommitLimit = 1;
+        github.addCommit("c2bbbbbbbb", "Address review: validate tag names");
+        publisher.publish(passEvent("c2bbbbbbbb"));
+
+        assertEquals("Add the tag-provider API", companion.title);
+        Assert.assertEquals("the record is not rewritten from a partial history", recorded, companion.body);
+        assertFalse(companion.body.contains("c2bbbbb"));
+    }
+
+    /**
+     * When the branch listing for a new companion does not hold the pushed head
+     * (a race, or a listing cut short), the history is incomplete: the
+     * companion is described from the head commit alone, not from the
+     * commits that happened to be listed.
+     */
+    @Test(timeout = 30000)
+    public void newCompanionIgnoresAHistoryWithoutTheHead() {
+        github.branchShas.clear();
+        github.addCommit("c1aaaaaaaa", "Unrelated listed change\n\nNot what was pushed.");
+        github.messageByRef.put("c9zzzzzzzz", "Pushed change\n\nWhat the pass did.");
+
+        publisher.publish(passEvent("c9zzzzzzzz"));
+
+        FakePr companion = github.prsFor("widgets/lib").get(0);
+        assertEquals("Pushed change", companion.title);
+        assertTrue(companion.body, companion.body.contains("What the pass did."));
+        assertFalse(companion.body, companion.body.contains("Unrelated listed change"));
+        assertFalse(companion.body, companion.body.contains("Not what was pushed."));
+    }
+
+    /**
+     * Builds a distinct commit SHA for a long branch.
+     *
+     * @param index the commit's position on the branch
+     * @return the SHA
+     */
+    private static String longSha(int index) {
+        return String.format("%07dabc", index);
+    }
+
+    /**
+     * Asserts that a companion PR neither links nor names the primary
+     * repository {@code acme/app}.
+     *
+     * @param pr the companion pull request
+     */
+    private void assertNoPrimaryReference(FakePr pr) {
+        for (String text : List.of(pr.title, pr.body)) {
+            assertFalse("no primary link: " + text, text.contains("github.com/acme"));
+            assertFalse("no primary slug: " + text, text.contains("acme/app"));
+            assertFalse("no primary-link line: " + text, text.contains("Companion to the primary"));
+        }
+    }
+
+    /**
+     * Builds a success event for one pass that pushed {@code depHash}, with a
+     * detected primary PR.
+     *
+     * @param depHash the dependent-repo commit the pass pushed
+     * @return the event
+     */
+    private JobCompletionEvent passEvent(String depHash) {
+        return eventWithPush("abc", depHash).withPullRequestUrl("https://github.com/acme/app/pull/9");
     }
 
     /** Builds the auto-PR context for the primary repo. */
@@ -437,6 +700,12 @@ public class AutoPullRequestPublisherTest extends TestSuiteBase {
         private final Map<String, String> messageByRef = new HashMap<>();
         /** Refs whose commit lookup fails (a transient GitHub/API error). */
         private final Set<String> unfetchableRefs = new HashSet<>();
+        /** The dependent branch's commits beyond its base, oldest first. */
+        private final List<String> branchShas = new ArrayList<>(List.of("dep123"));
+        /** Explicit parents by SHA; a commit without an entry follows the previous one. */
+        private final Map<String, List<String>> parentsBySha = new HashMap<>();
+        /** The most commits a pull request's commit listing returns, as GitHub caps it. */
+        private int pullCommitLimit = Integer.MAX_VALUE;
         /** The {@code ahead_by} every compare reports. */
         private int aheadBy = 3;
         /** The {@code default_branch} every repo reports. */
@@ -487,6 +756,74 @@ public class AutoPullRequestPublisherTest extends TestSuiteBase {
                     true, false, root() + "/" + ownerRepo + "/pull/" + n);
             prs.add(pr);
             return pr;
+        }
+
+        /**
+         * Appends a commit to the dependent branch.
+         *
+         * @param sha     the commit SHA
+         * @param message the commit message
+         * @param parents explicit parents, or none to follow the previous commit
+         */
+        private void addCommit(String sha, String message, String... parents) {
+            branchShas.add(sha);
+            messageByRef.put(sha, message);
+            if (parents.length > 0) {
+                parentsBySha.put(sha, List.of(parents));
+            }
+        }
+
+        /**
+         * Serves one page of the dependent branch's commits as GitHub lists
+         * them, honouring the {@code per_page} and {@code page} parameters.
+         *
+         * @param query the request query string, or {@code null}
+         * @param limit the most commits the listing reaches, however many pages are read
+         * @return the JSON array, or {@code null} when a commit is unfetchable
+         */
+        private String commitsJson(String query, int limit) {
+            int perPage = queryInt(query, "per_page", 30);
+            int listed = Math.min(limit, branchShas.size());
+            int from = Math.min((queryInt(query, "page", 1) - 1) * perPage, listed);
+            int to = Math.min(from + perPage, listed);
+            StringBuilder sb = new StringBuilder("[");
+            for (int i = from; i < to; i++) {
+                String sha = branchShas.get(i);
+                if (unfetchableRefs.contains(sha)) {
+                    return null;
+                }
+                List<String> parents = parentsBySha.getOrDefault(sha,
+                        List.of(i == 0 ? "base0" : branchShas.get(i - 1)));
+                if (i > from) sb.append(",");
+                sb.append("{\"sha\":").append(quote(sha)).append(",\"commit\":{\"message\":")
+                        .append(quote(messageByRef.getOrDefault(sha, "Default subject\n\nDefault body.")))
+                        .append("},\"parents\":[");
+                for (int p = 0; p < parents.size(); p++) {
+                    if (p > 0) sb.append(",");
+                    sb.append("{\"sha\":").append(quote(parents.get(p))).append("}");
+                }
+                sb.append("]}");
+            }
+            return sb.append("]").toString();
+        }
+
+        /**
+         * Reads an integer query parameter.
+         *
+         * @param query        the request query string, or {@code null}
+         * @param name         the parameter name
+         * @param defaultValue the value when the parameter is absent
+         * @return the parameter's value
+         */
+        private static int queryInt(String query, String name, int defaultValue) {
+            if (query != null) {
+                for (String p : query.split("&")) {
+                    if (p.startsWith(name + "=")) {
+                        return Integer.parseInt(p.substring(name.length() + 1));
+                    }
+                }
+            }
+            return defaultValue;
         }
 
         /**
@@ -564,7 +901,11 @@ public class AutoPullRequestPublisherTest extends TestSuiteBase {
                 return "{\"default_branch\":\"" + defaultBranch + "\"}";
             }
             if (seg.length >= 3 && seg[2].equals("compare")) {
-                return "{\"ahead_by\":" + aheadBy + "}";
+                String commits = commitsJson(exchange.getRequestURI().getQuery(), Integer.MAX_VALUE);
+                return "{\"ahead_by\":" + aheadBy + ",\"commits\":" + (commits == null ? "[]" : commits) + "}";
+            }
+            if (seg.length >= 5 && seg[2].equals("pulls") && seg[4].equals("commits")) {
+                return commitsJson(exchange.getRequestURI().getQuery(), pullCommitLimit);
             }
             if (seg.length >= 3 && seg[2].equals("commits")) {
                 String ref = seg[3];
