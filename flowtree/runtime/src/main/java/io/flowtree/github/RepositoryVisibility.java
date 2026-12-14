@@ -117,17 +117,25 @@ public class RepositoryVisibility {
     }
 
     /**
-     * Returns whether {@link #isPrivate} would ask GitHub about
-     * {@code repository}: it names a repository whose status is not cached, or
-     * whose cached status has expired. A caller that bounds the requests one
-     * operation may make counts only these.
+     * Returns the answer {@link #isPrivate} would give for {@code repository}
+     * without asking GitHub: the cached status while it is fresh, and
+     * {@code false} for something that names no repository. It is empty when
+     * answering would cost a lookup, because the status is not cached, has
+     * expired, or was unknown. A caller that bounds the requests one operation
+     * may make reads the cache once through this method and counts a lookup
+     * only when it is empty, so an entry expiring between that read and the
+     * lookup cannot cost an uncounted request.
      *
      * @param repository an {@code owner/repo} slug, as {@link #isPrivate} accepts it
-     * @return {@code true} when answering would cost a lookup
+     * @return the status known without a lookup, or empty when one is needed
      */
-    public boolean requiresLookup(String repository) {
+    public Optional<Boolean> cachedStatus(String repository) {
         String slug = slugOf(repository);
-        return slug != null && !isFresh(cache.get(slug), clock.getAsLong());
+        if (slug == null) {
+            return Optional.of(false);
+        }
+        Entry entry = cache.get(slug);
+        return isFresh(entry, clock.getAsLong()) ? Optional.of(entry.isPrivate()) : Optional.empty();
     }
 
     /**

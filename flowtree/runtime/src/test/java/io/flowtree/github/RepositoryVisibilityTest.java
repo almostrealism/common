@@ -91,25 +91,32 @@ public class RepositoryVisibilityTest extends TestSuiteBase {
     }
 
     /**
-     * A lookup is required for an uncached, expired or unknown status, and not
-     * for a fresh one (in any case or with {@code .git}) or for a non-slug.
+     * The cached status is returned for a fresh entry (in any case or with
+     * {@code .git}) and {@code false} for a non-slug; it is empty for an
+     * uncached, expired or unknown status, which would cost a lookup.
      */
     @Test(timeout = 10000)
-    public void requiresLookupTracksTheCache() {
+    public void cachedStatusTracksTheCache() {
         AtomicLong now = new AtomicLong();
-        RepositoryVisibility visibility = new RepositoryVisibility(
-                repository -> repository.endsWith("vanished") ? Optional.empty() : Optional.of(true),
-                Duration.ofMinutes(5), now::get);
-        assertTrue(visibility.requiresLookup("example-org/known"));
+        List<String> lookups = new ArrayList<>();
+        RepositoryVisibility visibility = new RepositoryVisibility(repository -> {
+            lookups.add(repository);
+            return repository.endsWith("vanished") ? Optional.empty() : Optional.of(true);
+        }, Duration.ofMinutes(5), now::get);
+        Assert.assertEquals(Optional.empty(), visibility.cachedStatus("example-org/known"));
         assertTrue(visibility.isPrivate("example-org/known"));
-        assertFalse(visibility.requiresLookup("example-org/known"));
-        assertFalse(visibility.requiresLookup("Example-Org/Known.git"));
+        Assert.assertEquals(Optional.of(true), visibility.cachedStatus("example-org/known"));
+        Assert.assertEquals(Optional.of(true), visibility.cachedStatus("Example-Org/Known.git"));
         now.addAndGet(Duration.ofMinutes(6).toNanos());
-        assertTrue("an expired status needs asking again", visibility.requiresLookup("example-org/known"));
+        Assert.assertEquals("an expired status needs asking again",
+                Optional.empty(), visibility.cachedStatus("example-org/known"));
         assertFalse(visibility.isPrivate("example-org/vanished"));
-        assertTrue("an unknown status is never cached", visibility.requiresLookup("example-org/vanished"));
-        assertFalse(visibility.requiresLookup(null));
-        assertFalse(visibility.requiresLookup("a/b/c"));
+        Assert.assertEquals("an unknown status is never cached",
+                Optional.empty(), visibility.cachedStatus("example-org/vanished"));
+        Assert.assertEquals(Optional.of(false), visibility.cachedStatus(null));
+        Assert.assertEquals(Optional.of(false), visibility.cachedStatus("a/b/c"));
+        Assert.assertEquals("reading the cache never asks GitHub",
+                List.of("example-org/known", "example-org/vanished"), lookups);
     }
 
     /**
@@ -135,7 +142,7 @@ public class RepositoryVisibilityTest extends TestSuiteBase {
 
         assertFalse("the slower caller gets the newer answer", visibility[0].isPrivate("example-org/flipped"));
         Assert.assertEquals(List.of(false), nested);
-        assertFalse(visibility[0].requiresLookup("example-org/flipped"));
+        Assert.assertEquals(Optional.of(false), visibility[0].cachedStatus("example-org/flipped"));
         assertFalse("the newer answer stays cached", visibility[0].isPrivate("example-org/flipped"));
         assertTrue(answers.isEmpty());
     }
@@ -162,8 +169,8 @@ public class RepositoryVisibilityTest extends TestSuiteBase {
         assertTrue(visibility[0].isPrivate("example-org/flipped"));
         now.addAndGet(Duration.ofMinutes(6).toNanos());
         assertFalse("an unknown answer is not private", visibility[0].isPrivate("example-org/flipped"));
-        assertFalse("the newer answer survives the unknown one",
-                visibility[0].requiresLookup("example-org/flipped"));
+        Assert.assertEquals("the newer answer survives the unknown one",
+                Optional.of(false), visibility[0].cachedStatus("example-org/flipped"));
         assertFalse(visibility[0].isPrivate("example-org/flipped"));
         assertTrue(answers.isEmpty());
     }

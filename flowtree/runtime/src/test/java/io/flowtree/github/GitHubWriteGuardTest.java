@@ -22,10 +22,12 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
@@ -220,6 +222,36 @@ public class GitHubWriteGuardTest extends TestSuiteBase {
     public void referencesUpToTheCapAreAllowed() {
         assertTrue(guard().refusal("test", "POST", "/repos/" + DEPENDENT + "/pulls",
                 decoys(GitHubWriteGuard.MAX_VISIBILITY_LOOKUPS)).isEmpty());
+    }
+
+    /**
+     * A cached status that expires between the guard reading the cache and
+     * acting on it costs no uncounted lookup: every decoy here is cached as
+     * public, and the clock moves on with every read so the first decoy is
+     * fresh when it is read and expired one read later. The referenced
+     * repositories looked up stay within the cap.
+     */
+    @Test(timeout = 10000)
+    public void entryExpiringDuringTheCheckCostsNoUncountedLookup() {
+        long ttl = Duration.ofMinutes(5).toNanos();
+        AtomicLong now = new AtomicLong();
+        AtomicLong step = new AtomicLong();
+        RepositoryVisibility visibility = new RepositoryVisibility(repository -> {
+            lookups.add(repository);
+            return Optional.of(PRIMARY.equals(repository));
+        }, Duration.ofNanos(ttl), () -> now.getAndAdd(step.get()));
+        String body = decoys(GitHubWriteGuard.MAX_VISIBILITY_LOOKUPS + 10);
+        assertFalse(visibility.isPrivate(DEPENDENT));
+        PrivateReferenceDetector.referencedRepositories(body).forEach(visibility::isPrivate);
+        lookups.clear();
+
+        now.set(ttl - 2);
+        step.set(1);
+        List<String> matched = new GitHubWriteGuard(new PrivateReferenceDetector(List.of(), List.of()), visibility)
+                .refusal("test", "POST", "/repos/" + DEPENDENT + "/pulls", body);
+        Assert.assertEquals(List.of(GitHubWriteGuard.UNCHECKED_REFERENCES), matched);
+        Assert.assertEquals(GitHubWriteGuard.MAX_VISIBILITY_LOOKUPS, lookups.size());
+        assertFalse("the decoy that was fresh when read is not looked up", lookups.contains("example-org/decoy0"));
     }
 
     /**

@@ -24,6 +24,7 @@ import org.almostrealism.io.ConsoleFeatures;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -74,10 +75,11 @@ public class GitHubWriteGuard implements ConsoleFeatures {
             "(?:^|" + SEPARATOR + ")(?:\\.|%2[eE]){1,2}(?:" + SEPARATOR + "|$)");
 
     /**
-     * The most repositories one write may cause to be looked up, so a body
-     * listing hundreds of links cannot turn into hundreds of GitHub requests.
-     * Repositories whose status is already cached cost no lookup and do not
-     * count. A write that would need more lookups than this is refused with
+     * The most referenced repositories one write may cause to be looked up, so
+     * a body listing hundreds of links cannot turn into hundreds of GitHub
+     * requests; the write's own target may cost one lookup more. Repositories
+     * whose status is already cached cost no lookup and do not count. A write
+     * that would need more lookups than this is refused with
      * {@link #UNCHECKED_REFERENCES} rather than sent with references unchecked.
      */
     static final int MAX_VISIBILITY_LOOKUPS = 20;
@@ -189,11 +191,12 @@ public class GitHubWriteGuard implements ConsoleFeatures {
         }
         int lookups = 0;
         for (String repository : referenced) {
-            if (visibility.requiresLookup(repository) && ++lookups > MAX_VISIBILITY_LOOKUPS) {
+            Optional<Boolean> cached = visibility.cachedStatus(repository);
+            if (cached.isEmpty() && ++lookups > MAX_VISIBILITY_LOOKUPS) {
                 found.add(UNCHECKED_REFERENCES);
                 return found;
             }
-            if (visibility.isPrivate(repository)) {
+            if (cached.orElseGet(() -> visibility.isPrivate(repository))) {
                 found.add(PrivateReferenceDetector.REPOSITORY_LINK);
                 return found;
             }
