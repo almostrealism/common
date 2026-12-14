@@ -114,12 +114,15 @@ public class DefaultTraversalOrdering implements TraversalOrdering {
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>The mapping is a closed-form function of the index determined by the offset, so the
-	 * offset identifies the ordering.</p>
+	 * <p>The mapping is a closed-form function of the index determined by the offset. A fixed
+	 * length also determines the {@link #getLength() extent} of the positions addressed, which
+	 * decides the physical length of a collection read through this ordering, so the signature
+	 * includes it as well: two orderings with the same offset but different lengths must not
+	 * share a kernel compiled for the layout of the other.</p>
 	 */
 	@Override
 	public String signature() {
-		return "shift:" + offset;
+		return length.isPresent() ? "shift:" + offset + "/" + length.getAsInt() : "shift:" + offset;
 	}
 
 	/**

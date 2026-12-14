@@ -16,6 +16,7 @@
 
 package org.almostrealism.collect.computations.test;
 
+import io.almostrealism.collect.TraversalOrdering;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.compute.ParallelProcess;
 import io.almostrealism.compute.Process;
@@ -26,6 +27,7 @@ import io.almostrealism.scope.ScopeSettings;
 import org.almostrealism.algebra.MatrixFeatures;
 import org.almostrealism.algebra.computations.SegmentedScatterAddComputation;
 import org.almostrealism.collect.CompressedRowTraversalOrdering;
+import org.almostrealism.collect.ExplicitIndexTraversalOrdering;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.OperationList;
@@ -754,6 +756,33 @@ public class SegmentedScatterAddComputationTests extends TestSuiteBase implement
 									expected[i], result[i]);
 						}
 					}
+				}
+			}
+		}
+	}
+
+	/**
+	 * A source-major matrix whose ordering composes its compressed-sparse-row enumeration with an
+	 * ordering of the stored entries that marks one member absent: the absent member contributes
+	 * zero to its target, rather than reading the element before the matrix's memory (here a
+	 * sentinel of 11 placed there to expose such a read).
+	 */
+	@Test(timeout = 60000)
+	public void scatterSkipsAbsentEntries() {
+		CompressedRowTraversalOrdering rows = CompressedRowTraversalOrdering.of(4,
+				new int[] { 0, 2, 3, 5 }, new int[] { 0, 2, 1, 0, 3 });
+		TraversalOrdering order = rows.compose(new ExplicitIndexTraversalOrdering(pack(0, 1, -1, 2, 3)));
+
+		for (ComputeRequirement backend : backends()) {
+			try (PackedCollection stored = pack(11.0, 2.0, 3.0, 5.0, 7.0);
+				 PackedCollection destination = new PackedCollection(4)) {
+				PackedCollection matrix = new PackedCollection(shape(3, 4), 0, stored, 1, order);
+				run(scatterProduct(p(destination), cp(matrix), cp(pack(1.0, 1.0, 1.0))), backend);
+
+				double[] expected = { 7.0, 0.0, 3.0, 7.0 };
+				double[] actual = destination.toArray(0, 4);
+				for (int i = 0; i < expected.length; i++) {
+					assertEquals("target " + i + " on " + backend, expected[i], actual[i]);
 				}
 			}
 		}

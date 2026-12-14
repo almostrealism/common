@@ -26,6 +26,7 @@ import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ParallelProcess;
 import io.almostrealism.compute.Process;
 import io.almostrealism.compute.ProcessContext;
+import io.almostrealism.expression.Conditional;
 import io.almostrealism.expression.DoubleConstant;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.NotEquals;
@@ -65,7 +66,9 @@ import java.util.Set;
  * <p>The position of a member is the member itself for a matrix stored in the order of its
  * rows; for the structural {@code transpose(W)} of a compressed-sparse-row {@code W}, which
  * reads the memory of {@code W} without moving it, the position maps each member to the element
- * of {@code W} that holds it.</p>
+ * of {@code W} that holds it. A member the enumeration reports as not
+ * {@link OrderingSegments#contains(Expression) stored} (one whose position the matrix's memory
+ * ordering marks absent) contributes zero, and the memory at its position is never read.</p>
  * <p>The amount added into the destination is therefore {@code transpose(matrix) * activity},
  * the same vector the forward product {@code matmul(transpose(matrix), activity)} produces,
  * but the work is proportional to the number of entries of the active sources rather than to
@@ -320,7 +323,10 @@ public class SegmentedScatterAddComputation extends OperationComputationAdapter<
 		Expression<?> member = segments.start(source).add(entry);
 
 		ArrayVariable<?> destination = getArgument(DESTINATION);
-		Expression contribution = getArgument(MATRIX).reference(segments.position(member)).multiply(activity);
+		Expression<?> value = getArgument(MATRIX).reference(segments.position(member));
+		Expression<Boolean> stored = segments.contains(member);
+		if (!stored.booleanValue().orElse(false)) value = Conditional.of(stored, value, new DoubleConstant(0.0));
+		Expression contribution = value.multiply(activity);
 		Expression target = destination.reference(segments.offset(member));
 
 		Scope<Void> body = new Scope<>(getFunctionName() + "_body");

@@ -475,6 +475,32 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 	}
 
 	/**
+	 * Two shifted orderings with the same offset but different fixed lengths address positions up
+	 * to different extents, so their signatures differ and no kernel compiled for the layout of one
+	 * is reused for the other; equal orderings, and the unbounded and bounded identity, keep
+	 * signatures that agree exactly when the orderings do.
+	 */
+	@Test(timeout = 10000)
+	public void shiftedOrderingSignatureIncludesLength() {
+		DefaultTraversalOrdering three = new DefaultTraversalOrdering(2, OptionalInt.of(3));
+		DefaultTraversalOrdering four = new DefaultTraversalOrdering(2, OptionalInt.of(4));
+		DefaultTraversalOrdering unbounded = new DefaultTraversalOrdering(2, OptionalInt.empty());
+
+		assertEquals(5, three.getLength().getAsInt());
+		assertEquals(6, four.getLength().getAsInt());
+		assertFalse("different extents should differ in signature", three.signature().equals(four.signature()));
+		assertFalse("a bounded ordering should differ from an unbounded one",
+				three.signature().equals(unbounded.signature()));
+		assertEquals(three.signature(), new DefaultTraversalOrdering(2, OptionalInt.of(3)).signature());
+		assertFalse("a bounded identity should differ from the unbounded identity",
+				new DefaultTraversalOrdering(3).signature().equals(new DefaultTraversalOrdering().signature()));
+		assertEquals(new DefaultTraversalOrdering(3).signature(),
+				new DefaultTraversalOrdering(0, OptionalInt.of(3)).signature());
+		assertFalse("the same length at another offset should differ in signature",
+				three.signature().equals(new DefaultTraversalOrdering(1, OptionalInt.of(3)).signature()));
+	}
+
+	/**
 	 * Shifted orderings, and compositions of them, are equal when they map every index to the same
 	 * position, even when they were created separately, and differ when their offsets, lengths or
 	 * composed parts do.
