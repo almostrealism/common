@@ -436,8 +436,16 @@ public abstract class MetricBase implements Named, ConsoleFeatures {
 	/**
 	 * Returns a consistent copy of this metric's per-entry totals and counts and its scalar
 	 * aggregates. Every update made by {@link #addEntry} happens under the same lock the copy is
-	 * taken under, so the copy reflects a point between two entries: each copied entry has its
-	 * count, and the copied counts sum to the copied total count. Reading the live maps from
+	 * taken under, so the copy reflects a point between two entries: each entry recorded by
+	 * {@link #addEntry} has its count, and the copied counts sum to the copied total count.
+	 *
+	 * <p>That key-set guarantee covers only {@link #addEntry} updates. {@link #setEntries} and
+	 * {@link #setCounts} are independent operations, so a snapshot taken between the two calls,
+	 * or after restoring maps whose keys differ, can hold an entry with no count (or a count with
+	 * no entry). Callers must not assume the two maps of a snapshot have the same keys, and should
+	 * treat a missing count as zero, as the metric summaries do.</p>
+	 *
+	 * <p>Reading the live maps from
 	 * {@link #getEntries()} and {@link #getCounts()} while other threads record entries offers
 	 * neither guarantee, and iterating them can throw
 	 * {@link java.util.ConcurrentModificationException}. Every change to the maps is made under
@@ -453,7 +461,9 @@ public abstract class MetricBase implements Named, ConsoleFeatures {
 	}
 
 	/**
-	 * An immutable, internally consistent copy of a metric's state, taken by {@link #snapshot()}.
+	 * An immutable copy of a metric's state, taken by {@link #snapshot()}, consistent with respect
+	 * to {@link MetricBase#addEntry} updates; see {@link MetricBase#snapshot()} for the exception
+	 * made by the restore setters.
 	 * Code that walks the entries of a metric other threads may still be updating (a summary, a
 	 * before/after comparison) reads it from a snapshot rather than from the live maps.
 	 */
