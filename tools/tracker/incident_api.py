@@ -134,11 +134,19 @@ def incident_routes(store: IncidentStore, check_auth: Callable,
         return JSONResponse({"ok": True, "summary": store.summary(**filters)})
 
     async def get_incident(request: Request) -> JSONResponse:
-        """GET /v1/incidents/{id}"""
+        """GET /v1/incidents/{id}[?workspace_id=]
+
+        ``workspace_id`` limits the lookup exactly as it limits a list: an
+        incident outside the named workspaces is reported as not found, so a
+        scoped caller cannot read another workspace's excerpt by its id.
+        """
         error = await check_auth(request)
         if error:
             return error
         incident = store.get(request.path_params["id"])
+        allowed = _workspace_ids(request.query_params)
+        if incident and allowed is not None and incident.get("workspace_id") not in allowed:
+            incident = None
         if not incident:
             return JSONResponse({"ok": False, "error": "Incident not found"}, status_code=404)
         return JSONResponse({"ok": True, "incident": incident})

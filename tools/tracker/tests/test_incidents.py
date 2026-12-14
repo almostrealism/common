@@ -236,6 +236,16 @@ class IncidentApiTest(unittest.TestCase):
         resp = self.client.get("/v1/incidents/nope", headers=self.headers)
         self.assertEqual(resp.status_code, 404)
 
+    def test_get_honours_workspace_limit(self):
+        incident_id = self._post().json()["incident"]["id"]
+        path = f"/v1/incidents/{incident_id}"
+        self.assertEqual(self.client.get(path, headers=self.headers).status_code, 200)
+        self.assertEqual(self.client.get(path + "?workspace_id=ws-a,ws-c",
+                                         headers=self.headers).status_code, 200)
+        for query in ("?workspace_id=ws-b", "?workspace_id="):
+            self.assertEqual(self.client.get(path + query, headers=self.headers).status_code,
+                             404, query)
+
 
 class LegacyImportTest(unittest.TestCase):
     """The legacy vendor-promotion log is imported from its entry files."""

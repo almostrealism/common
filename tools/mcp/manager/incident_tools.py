@@ -71,6 +71,26 @@ _LIST_LIMIT_MAX = 500
 
 _TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}Z)?$")
 
+_REPO_URL_PREFIX = re.compile(r"^(?:[a-z][a-z0-9+.-]*://)?(?:[^@/]+@)?", re.IGNORECASE)
+
+
+# TODO(review): copy of incidents.normalize_repo_url; add a parity test or share one normalizer so they cannot drift.
+def _repository_key(repo_url: str) -> str:
+    """Return *repo_url* as ``host/owner/repo``, the identity the incident
+    store keys repositories by.
+
+    Mirrors ``normalize_repo_url`` in the tracker's incident store
+    (``tools/tracker/incidents.py``) across the service boundary, so the SSH,
+    HTTPS and bare forms of one repository, with or without a trailing
+    ``.git`` or ``/``, compare equal here exactly as they do in the store.
+    """
+    url = _REPO_URL_PREFIX.sub("", (repo_url or "").strip(), count=1)
+    url = re.sub(r"^([^/:]+):\d+/", r"\1/", url)
+    if ":" in url and "/" in url and url.index(":") < url.index("/"):
+        url = url.replace(":", "/", 1)
+    url = url.rstrip("/")
+    return url[:-4] if url.endswith(".git") else url
+
 
 def _vocabulary_error(name: str, value: str, allowed: tuple,
                       required: bool) -> Optional[dict]:
@@ -226,8 +246,7 @@ def incident_report(
         return error
     if caller_ws:
         own_repo = (server._find_workstream(caller_ws) or {}).get("repoUrl", "")
-        # TODO(review): compare normalized forms (git@ vs https) as the store does, not raw strings.
-        if repo_url.strip() and repo_url.strip() != own_repo:
+        if repo_url.strip() and _repository_key(repo_url) != _repository_key(own_repo):
             return {"ok": False, "error": "An agent job's report is attributed to its own "
                                           "workstream's repository; leave repo_url out."}
         repo_url = own_repo
