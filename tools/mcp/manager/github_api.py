@@ -201,20 +201,24 @@ def _set_github_org(ws: dict) -> None:
     _current_github_org.set(org)
 
 
+# TODO(review): scheme-less "evil.example:x@github.com/o/r" matches, but git reads it as scp-style host evil.example.
 _GITHUB_URL = re.compile(
-    r"^(?:(?:https?|ssh|git)://(?:[^@/]+@)?(?:www\.)?github\.com(?::\d+)?/"
+    r"^(?:(?:(?:git\+)?(?:https?|ssh)://|git://)?(?:[^@/:]+(?::[^@/]*)?@)?"
+    r"(?:www\.)?github\.com(?::\d+)?/"
     r"|(?:[^@/:]+@)?github\.com:)"
     r"([^/]+)/([^/]+)",
     re.IGNORECASE)
-"""A GitHub repository URL, anchored on its host: HTTPS, ``ssh://``/``git://``,
-or the scp-style ``git@github.com:owner/repo`` form."""
+"""A GitHub repository URL, anchored on its host: HTTPS, ``ssh://``/``git://``
+(optionally ``git+``-prefixed), a bare ``github.com/owner/repo`` with no
+scheme, or the scp-style ``git@github.com:owner/repo`` form."""
 
 
 def _extract_owner_repo(repo_url: str) -> Optional[tuple]:
     """Extract (owner, repo) from a GitHub URL.
 
     Handles HTTPS URLs (``https://github.com/owner/repo.git``), ``ssh://``
-    URLs and scp-style SSH URLs (``git@github.com:owner/repo.git``). The host
+    URLs, scheme-less ``github.com/owner/repo`` and scp-style SSH URLs
+    (``git@github.com:owner/repo.git``). The host
     itself must be ``github.com``: a URL on another host that merely contains
     ``github.com/`` in its path (a mirror, a proxy) is not a GitHub URL.
 

@@ -1261,6 +1261,25 @@ class TestExtractOwnerRepo(unittest.TestCase):
         self.assertEqual(("org", "repo"),
                          server._extract_owner_repo("https://github.com/org/repo/"))
 
+    def test_schemeless_credentialed_and_prefixed_github_urls(self):
+        for url in ("github.com/org/repo",
+                    "www.github.com/org/repo.git",
+                    "https://x-access-token:abc@github.com/org/repo.git",
+                    "git+https://github.com/org/repo.git",
+                    "git+ssh://git@github.com/org/repo.git",
+                    "git://github.com/org/repo.git",
+                    "HTTPS://GitHub.com/org/repo"):
+            self.assertEqual(("org", "repo"), server._extract_owner_repo(url), url)
+
+    def test_schemeless_other_host_is_rejected(self):
+        for url in ("mirror.example/github.com/org/repo",
+                    "notgithub.com/org/repo",
+                    "github.com.evil.example/org/repo",
+                    "https://user@mirror.example@github.com/org/repo",
+                    "github.com/org",
+                    ""):
+            self.assertIsNone(server._extract_owner_repo(url), url)
+
     def test_other_host_with_github_in_path_is_rejected(self):
         for url in ("https://mirror.example/github.com/org/repo.git",
                     "git@mirror.example:github.com:org/repo.git",
