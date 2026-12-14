@@ -226,7 +226,10 @@ simulated brain. This is the programme's Phase 3 core.
 - *Not yet tracked, but recommended:* a **replica-scaling measurement**. Throughput in trial
   seconds per wall second at 1, 8 and 30 replicas, before and after `eccd1bc2`, on every machine
   that runs the step. Everything in 2.1 and 2.2 is priced in trial seconds, not in single-brain
-  speed. This belongs inside `b419fa7a`'s scope rather than in a new task (Q5).
+  speed. Together with the batching requirement above, this is S3, which is proposed as an
+  addition to two existing tasks rather than as a new task (Q5): the requirement that the
+  event-driven step keeps replicas batched goes into `eccd1bc2`, and the measurement on every
+  machine goes into `b419fa7a`.
 - *Value.* It is an enabler only. Its acceptance is measured, not scientific.
 - *Compute.* The CSR connectome is 321 MB, so any of the machines can hold many replicas. The
   CUDA path on the DGX Spark is the main unknown.
@@ -276,7 +279,7 @@ Stage A (parallel; no dependencies on each other)
   S1 shuffled-connectome control        S2 silencing / inhibitory stimulation
   S6 BPTT design (plan only)
 Stage B
-  S3 replica-batched event-driven check folded into b419fa7a (Q5; no new task)
+  S3 replica batching + scaling, folded into eccd1bc2 and b419fa7a (Q5; no task of its own)
   S4 simulated-activity dataset generator           (after S2; scale after eccd1bc2)
   S7 BPTT for RatePopulation                        (after S6 approved; Q11)
   S10 CX heading-bump test                          (after S1; substrate per Q1)
@@ -345,6 +348,16 @@ committed fixture run in CI. The silenced set includes at least one neuron that 
 silenced, so that the test tells (i) from (ii). On FlyWire 630, one silencing experiment and one
 sugar-plus-second-set experiment from the authors' own model match `model.run_exp` within the
 existing rate tolerances.
+
+**S3 — Replica batching and scaling (no task of its own).** S3 is not filed as a task. It is
+proposed as additions to two existing tasks (Q5). In `eccd1bc2`: the event-driven step keeps
+the replicas of one `ConnectomeNetwork` in one batch, as the dense step does. In `b419fa7a`: the
+throughput in trial seconds per wall second at 1, 8 and 30 replicas, before and after `eccd1bc2`,
+on every machine that runs the step (2.3). Until the owner answers Q5, neither tracker
+description carries these additions.
+*Acceptance:* `eccd1bc2` reports per-replica spike counts that equal those of separate
+single-replica runs, and its throughput at 30 replicas; `b419fa7a` reports the 1/8/30-replica
+table per machine.
 
 **S4 — Simulated-activity dataset generator.** A `studio/bioscience` type that runs a
 `ConnectomeNetwork` (or a `RatePopulation`) under a seeded, randomised stimulus protocol:
@@ -478,10 +491,6 @@ lesioned types' own activity. If S2 finds that the authors clamp instead (ii), t
 lesion still holds the type's output at zero, and that rule is unchanged.
 *Acceptance:* task error for each regime and control, over at least 3 seeds, with the gradient
 against black-box gap reported. A characterised null is a valid outcome.
-
-S3 is not a separate task. It is the replica-scaling measurement and the check that the
-event-driven step keeps replicas batched, which this plan proposes adding to `eccd1bc2` and
-`b419fa7a` (Q5).
 
 ### What this phase does not do
 
