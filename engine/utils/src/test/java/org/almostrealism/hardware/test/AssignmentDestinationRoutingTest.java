@@ -16,6 +16,7 @@
 
 package org.almostrealism.hardware.test;
 
+import io.almostrealism.relation.Evaluable;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.CollectionProducerComputation;
 import org.almostrealism.collect.ExplicitIndexTraversalOrdering;
@@ -248,6 +249,55 @@ public class AssignmentDestinationRoutingTest extends TestSuiteBase {
 				assertEquals(2.0 * src.toDouble(i), view.toDouble(i));
 				assertEquals(2.0 * src.toDouble(i), backing.toDouble(n - 1 - i));
 			}
+		}
+	}
+
+	/**
+	 * Verifies that {@link HardwareEvaluable#getDestinationOperation()} follows every level of
+	 * nested {@link HardwareEvaluable} to the innermost kernel, and returns null when a
+	 * short-circuit at the outer or at an inner level replaces that kernel with a host evaluation.
+	 */
+	@Test(timeout = 60000)
+	public void destinationOperationFollowsNestedWrappers() {
+		try (PackedCollection result = new PackedCollection(4)) {
+			Evaluable<PackedCollection> kernel = args -> result;
+			Evaluable<PackedCollection> shortCircuit = args -> result;
+
+			HardwareEvaluable<PackedCollection> inner = new HardwareEvaluable<>(() -> kernel, null, null, true);
+			HardwareEvaluable<PackedCollection> outer = new HardwareEvaluable<>(() -> inner, null, null, true);
+
+			Assert.assertSame(kernel, inner.getDestinationOperation());
+			Assert.assertSame(kernel, outer.getDestinationOperation());
+
+			inner.setShortCircuit(shortCircuit);
+			Assert.assertNull(inner.getDestinationOperation());
+			Assert.assertNull(outer.getDestinationOperation());
+
+			inner.setShortCircuit(null);
+			outer.setShortCircuit(shortCircuit);
+			Assert.assertSame(kernel, inner.getDestinationOperation());
+			Assert.assertNull(outer.getDestinationOperation());
+		}
+	}
+
+	/**
+	 * Verifies {@link PackedCollection#isRegularLayout()}: a plain collection, a reshape of it and
+	 * a traversal of it are regular, while a view whose shape repeats its elements or whose
+	 * ordering permutes them is not.
+	 */
+	@Test(timeout = 60000)
+	public void regularLayoutRequiresIdentityMapping() {
+		try (PackedCollection plain = new PackedCollection(shape(2, 3));
+			 PackedCollection reversed = pack(5.0, 4.0, 3.0, 2.0, 1.0, 0.0)) {
+			Assert.assertTrue(plain.isRegularLayout());
+			Assert.assertTrue(plain.reshape(shape(6)).isRegularLayout());
+			Assert.assertTrue(plain.traverse(1).isRegularLayout());
+
+			Assert.assertFalse(plain.repeat(3).isRegularLayout());
+
+			PackedCollection ordered = new PackedCollection(shape(6), 0, plain, 0,
+					new ExplicitIndexTraversalOrdering(reversed));
+			Assert.assertFalse(ordered.isRegularLayout());
 		}
 	}
 
