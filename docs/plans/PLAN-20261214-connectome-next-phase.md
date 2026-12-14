@@ -318,10 +318,31 @@ weaker control and is not used.
 *Acceptance:* Python tests prove that the shuffle preserves the stated invariants (weight multiset;
 per-neuron in/out degree) and is deterministic per seed, and that the shuffled type matrix equals
 the type aggregation of the shuffled CSR edges (on the synthetic dataset, whose neurons carry
-types). On FlyWire 630 at the paper's protocol,
-MN9 is activated in every real-connectome run, and in a small fraction of weight-shuffled runs,
-compared with the paper's 1 of 100. The fraction is reported, with N fixed before the run. Results
-are written into the internals page, section 6.
+types). On FlyWire 630, the dataset test runs the sugar experiment as `ConnectomeNetworkDatasetTest`
+runs it (the paper's 21 sugar GRNs at 100 Hz, the same trials as replicas), with these numbers
+fixed in the task before any run:
+- *Sample.* N = 100 weight shuffles, seeds 0–99, matching the paper's denominator, and 10 real
+  runs that differ only in the Poisson seed.
+- *Activated.* A run activates MN9 when MN9's trial-averaged rate is at least 5% of its rate in
+  the real-connectome Brian2 reference at 100 Hz. This is the relative scale the MaleCNS
+  selectivity control already uses (internals page, section 6); an absolute rate is not used,
+  for the reason given there.
+- *Pass.* MN9 is activated in all 10 real runs, and in at most 5 of the 100 shuffled runs. If
+  the true shuffled rate were the paper's 1%, six or more activations would occur with
+  probability below 0.1%. A count above 5 is a finding to report and investigate, never a
+  bound to raise.
+- *Report.* The count of activated shuffled runs with its 95% binomial interval, and the
+  distribution of MN9 rates over the shuffles. The `degree` mode is run and reported the same
+  way; the paper has no figure for it, so it has no pass bound.
+
+Results are written into the internals page, section 6.
+*Cost.* At about 8 minutes per FlyWire 630 sugar experiment on the Mac Studio, 100 shuffles take
+about 13 hours per mode, plus the time to write 100 shuffled datasets. That is far beyond the
+40-minute limit on a test run an agent may start. The agent's job therefore ends with the
+Python invariant tests passing and the dataset test passing on a few shuffles (for example, 3,
+within one run). The 100-shuffle result is a long-running test, excluded from the pipeline
+profile like the existing dataset tests, and someone with the machine time runs it (Q12). S1 is
+not done until that result is recorded.
 
 **S2 — Silencing and opposing stimulation in `ConnectomeNetwork`.** Add a per-neuron silencing
 mask and support for two stimulated sets at different rates. Add the matching options to
@@ -574,6 +595,12 @@ against black-box gap reported. A characterised null is a valid outcome.
     `studio/bioscience`. Is changing that class acceptable? And is per-type gain plus bias the
     parameterisation S8 should fit, or does the owner want per-type time constants from the
     start, which makes the decay a parameter too?
+12. **Shuffle count and who runs it.** S1 fixes N = 100 weight shuffles, an activation
+    threshold of 5% of MN9's real-connectome rate, and a pass bound of at most 5 activated
+    shuffles. Are those the right numbers? The full run takes about 13 hours per shuffle mode on
+    the Mac Studio, which no agent test run may take. Who runs it, and on which machine? Or
+    should S1 accept fewer shuffles (for example, 30, with a pass bound scaled the same way)
+    until `eccd1bc2` makes the step cheaper?
 
 ---
 
@@ -584,7 +611,8 @@ is marked ready. Blockers are stated in each task's description rather than set 
 blockers, which only a planner may set, so the owner can adjust the order on approval.
 
 The task descriptions were written with the first draft of this plan, and review has since
-changed S1 (the shared shuffle helper and the `male_cns_cell_types.py --shuffle` options), S2
+changed S1 (the shared shuffle helper, the `male_cns_cell_types.py --shuffle` options, and the
+fixed sample size, activation threshold and pass bound), S2
 (output silencing as the authors define it, and a fixture that tells it apart from clamping), S4
 (the per-replica protocol gap and the binning by differenced spike counts), S7 (trainable gain,
 bias and optional decay, and the scalar-constructor regression check), S8 (its dependency on S1
