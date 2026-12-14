@@ -239,7 +239,7 @@ public class GitHubWriteGuardTest extends TestSuiteBase {
         RepositoryVisibility visibility = new RepositoryVisibility(repository -> {
             lookups.add(repository);
             return Optional.of(PRIMARY.equals(repository));
-        }, Duration.ofNanos(ttl), () -> now.getAndAdd(step.get()));
+        }, Duration.ofNanos(ttl), () -> now.getAndAdd(step.get()), RepositoryVisibility.DEFAULT_MAX_ENTRIES);
         String body = decoys(GitHubWriteGuard.MAX_VISIBILITY_LOOKUPS + 10);
         assertFalse(visibility.isPrivate(DEPENDENT));
         PrivateReferenceDetector.referencedRepositories(body).forEach(visibility::isPrivate);

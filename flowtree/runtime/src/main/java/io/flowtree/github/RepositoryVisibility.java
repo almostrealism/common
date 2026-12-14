@@ -17,6 +17,7 @@
 package io.flowtree.github;
 
 import java.time.Duration;
+import java.util.Comparator;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
@@ -38,6 +39,12 @@ import java.util.regex.Pattern;
  * still apply to it. A known status is remembered for {@link #DEFAULT_TTL}; an
  * unknown one is asked again next time.</p>
  *
+ * <p>The repositories asked about come from the text of writes, so the cache is
+ * bounded: it holds at most {@link #DEFAULT_MAX_ENTRIES} statuses, an expired
+ * entry is dropped when it is read, and storing a new repository in a full
+ * cache first drops every expired entry and then, while it is still full, the
+ * oldest. Dropping an entry costs only a lookup the next time.</p>
+ *
  * @author Michael Murray
  * @see GitHubWriteGuard
  */
@@ -45,6 +52,9 @@ public class RepositoryVisibility {
 
     /** How long a known status is trusted before it is asked again. */
     public static final Duration DEFAULT_TTL = Duration.ofHours(1);
+
+    /** How many repository statuses the cache holds at most. */
+    public static final int DEFAULT_MAX_ENTRIES = 10_000;
 
     /** One {@code owner/repo} segment pair; a segment of only dots names no repository. */
     private static final Pattern SLUG = Pattern.compile("(?!\\.+/)[a-z0-9_.-]+/(?!\\.+$)[a-z0-9_.-]+");
@@ -58,30 +68,39 @@ public class RepositoryVisibility {
     /** The monotonic clock the cache ages entries by. */
     private final LongSupplier clock;
 
+    /** How many statuses the cache holds at most. */
+    private final int maxEntries;
+
     /** Known statuses by lower-case {@code owner/repo}. */
     private final Map<String, Entry> cache = new ConcurrentHashMap<>();
 
     /**
-     * Creates a cache over {@code lookup} with the default lifetime.
+     * Creates a cache over {@code lookup} with the default lifetime and size.
      *
      * @param lookup answers a lower-case {@code owner/repo}'s status: {@code true}
      *               for private, {@code false} for public, empty when unknown
      */
     public RepositoryVisibility(Function<String, Optional<Boolean>> lookup) {
-        this(lookup, DEFAULT_TTL, System::nanoTime);
+        this(lookup, DEFAULT_TTL, System::nanoTime, DEFAULT_MAX_ENTRIES);
     }
 
     /**
-     * Creates a cache over {@code lookup} with an explicit lifetime and clock.
+     * Creates a cache over {@code lookup} with an explicit lifetime, clock and size.
      *
-     * @param lookup answers a lower-case {@code owner/repo}'s status
-     * @param ttl    how long a known status is trusted
-     * @param clock  a monotonic nanosecond clock
+     * @param lookup     answers a lower-case {@code owner/repo}'s status
+     * @param ttl        how long a known status is trusted
+     * @param clock      a monotonic nanosecond clock
+     * @param maxEntries how many statuses the cache holds at most; at least one
      */
-    RepositoryVisibility(Function<String, Optional<Boolean>> lookup, Duration ttl, LongSupplier clock) {
+    RepositoryVisibility(Function<String, Optional<Boolean>> lookup, Duration ttl,
+                         LongSupplier clock, int maxEntries) {
+        if (maxEntries < 1) {
+            throw new IllegalArgumentException("maxEntries must be at least 1: " + maxEntries);
+        }
         this.lookup = lookup;
         this.ttlNanos = ttl.toNanos();
         this.clock = clock;
+        this.maxEntries = maxEntries;
     }
 
     /**
@@ -113,7 +132,7 @@ public class RepositoryVisibility {
             }
             return false;
         }
-        return cache.merge(slug, new Entry(status.get(), now), Entry::newer).isPrivate();
+        return remember(slug, new Entry(status.get(), now)).isPrivate();
     }
 
     /**
@@ -135,7 +154,43 @@ public class RepositoryVisibility {
             return Optional.of(false);
         }
         Entry entry = cache.get(slug);
-        return isFresh(entry, clock.getAsLong()) ? Optional.of(entry.isPrivate()) : Optional.empty();
+        if (isFresh(entry, clock.getAsLong())) {
+            return Optional.of(entry.isPrivate());
+        }
+        if (entry != null) {
+            cache.remove(slug, entry);
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * Stores {@code entry} for {@code slug}, keeping a newer entry already
+     * stored, and first makes room when {@code slug} is new and the cache is full.
+     *
+     * @param slug  the cache key
+     * @param entry the status a lookup just produced
+     * @return the entry kept for {@code slug}
+     */
+    private Entry remember(String slug, Entry entry) {
+        if (!cache.containsKey(slug) && cache.size() >= maxEntries) {
+            evict(entry.checkedAt());
+        }
+        return cache.merge(slug, entry, Entry::newer);
+    }
+
+    /**
+     * Drops every expired entry and then, while the cache is still full, the
+     * entry learned longest ago.
+     *
+     * @param now the current clock reading
+     */
+    private void evict(long now) {
+        cache.values().removeIf(entry -> !isFresh(entry, now));
+        while (cache.size() >= maxEntries) {
+            cache.entrySet().stream()
+                    .max(Comparator.comparingLong(e -> now - e.getValue().checkedAt()))
+                    .ifPresent(oldest -> cache.remove(oldest.getKey(), oldest.getValue()));
+        }
     }
 
     /**

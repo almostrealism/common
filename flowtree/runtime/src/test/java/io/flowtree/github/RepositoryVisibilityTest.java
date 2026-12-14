@@ -54,7 +54,8 @@ public class RepositoryVisibilityTest extends TestSuiteBase {
         AtomicLong now = new AtomicLong();
         List<Boolean> answers = new ArrayList<>(List.of(true, false));
         RepositoryVisibility visibility = new RepositoryVisibility(
-                repository -> Optional.of(answers.remove(0)), Duration.ofMinutes(5), now::get);
+                repository -> Optional.of(answers.remove(0)), Duration.ofMinutes(5), now::get,
+                RepositoryVisibility.DEFAULT_MAX_ENTRIES);
         assertTrue(visibility.isPrivate("example-org/flipped"));
         now.addAndGet(Duration.ofMinutes(4).toNanos());
         assertTrue("still within its lifetime", visibility.isPrivate("example-org/flipped"));
@@ -102,7 +103,7 @@ public class RepositoryVisibilityTest extends TestSuiteBase {
         RepositoryVisibility visibility = new RepositoryVisibility(repository -> {
             lookups.add(repository);
             return repository.endsWith("vanished") ? Optional.empty() : Optional.of(true);
-        }, Duration.ofMinutes(5), now::get);
+        }, Duration.ofMinutes(5), now::get, RepositoryVisibility.DEFAULT_MAX_ENTRIES);
         Assert.assertEquals(Optional.empty(), visibility.cachedStatus("example-org/known"));
         assertTrue(visibility.isPrivate("example-org/known"));
         Assert.assertEquals(Optional.of(true), visibility.cachedStatus("example-org/known"));
@@ -117,6 +118,72 @@ public class RepositoryVisibilityTest extends TestSuiteBase {
         Assert.assertEquals(Optional.of(false), visibility.cachedStatus("a/b/c"));
         Assert.assertEquals("reading the cache never asks GitHub",
                 List.of("example-org/known", "example-org/vanished"), lookups);
+    }
+
+    /**
+     * A full cache makes room for a new repository by dropping the status
+     * learned longest ago, so the cache never holds more than its size; a
+     * repository already cached is refreshed in place without dropping another.
+     */
+    @Test(timeout = 10000)
+    public void fullCacheDropsTheOldestStatus() {
+        AtomicLong now = new AtomicLong();
+        List<String> lookups = new ArrayList<>();
+        RepositoryVisibility visibility = new RepositoryVisibility(repository -> {
+            lookups.add(repository);
+            return Optional.of(true);
+        }, Duration.ofMinutes(5), now::get, 2);
+        assertTrue(visibility.isPrivate("example-org/first"));
+        now.addAndGet(Duration.ofSeconds(1).toNanos());
+        assertTrue(visibility.isPrivate("example-org/second"));
+        now.addAndGet(Duration.ofSeconds(1).toNanos());
+        assertTrue(visibility.isPrivate("example-org/third"));
+
+        Assert.assertEquals("the oldest status was dropped",
+                Optional.empty(), visibility.cachedStatus("example-org/first"));
+        Assert.assertEquals(Optional.of(true), visibility.cachedStatus("example-org/second"));
+        Assert.assertEquals(Optional.of(true), visibility.cachedStatus("example-org/third"));
+        assertTrue("a dropped status is asked again", visibility.isPrivate("example-org/first"));
+        Assert.assertEquals(List.of("example-org/first", "example-org/second",
+                "example-org/third", "example-org/first"), lookups);
+        Assert.assertEquals("asking again dropped the next oldest",
+                Optional.empty(), visibility.cachedStatus("example-org/second"));
+    }
+
+    /**
+     * Making room drops expired statuses before any fresh one, so a fresh
+     * status survives even when expired ones outnumber it.
+     */
+    @Test(timeout = 10000)
+    public void fullCacheDropsExpiredStatusesBeforeFreshOnes() {
+        AtomicLong now = new AtomicLong();
+        RepositoryVisibility visibility = new RepositoryVisibility(
+                repository -> Optional.of(false), Duration.ofMinutes(5), now::get, 3);
+        assertFalse(visibility.isPrivate("example-org/stale-one"));
+        assertFalse(visibility.isPrivate("example-org/stale-two"));
+        now.addAndGet(Duration.ofMinutes(4).toNanos());
+        assertFalse(visibility.isPrivate("example-org/fresh"));
+        now.addAndGet(Duration.ofMinutes(2).toNanos());
+        assertFalse(visibility.isPrivate("example-org/new-one"));
+        assertFalse(visibility.isPrivate("example-org/new-two"));
+
+        Assert.assertEquals("the fresh status survives both additions",
+                Optional.of(false), visibility.cachedStatus("example-org/fresh"));
+        Assert.assertEquals(Optional.of(false), visibility.cachedStatus("example-org/new-one"));
+        Assert.assertEquals(Optional.of(false), visibility.cachedStatus("example-org/new-two"));
+        Assert.assertEquals(Optional.empty(), visibility.cachedStatus("example-org/stale-one"));
+        Assert.assertEquals(Optional.empty(), visibility.cachedStatus("example-org/stale-two"));
+    }
+
+    /** A cache that can hold nothing is refused. */
+    @Test(timeout = 10000)
+    public void cacheSizeMustBePositive() {
+        try {
+            new RepositoryVisibility(repository -> Optional.of(true), Duration.ofMinutes(5), System::nanoTime, 0);
+            Assert.fail("a cache size of zero was accepted");
+        } catch (IllegalArgumentException expected) {
+            assertTrue(expected.getMessage().contains("maxEntries"));
+        }
     }
 
     /**
@@ -138,7 +205,7 @@ public class RepositoryVisibilityTest extends TestSuiteBase {
                 nested.add(visibility[0].isPrivate(repository));
             }
             return Optional.of(answer);
-        }, Duration.ofMinutes(5), now::get);
+        }, Duration.ofMinutes(5), now::get, RepositoryVisibility.DEFAULT_MAX_ENTRIES);
 
         assertFalse("the slower caller gets the newer answer", visibility[0].isPrivate("example-org/flipped"));
         Assert.assertEquals(List.of(false), nested);
@@ -164,7 +231,7 @@ public class RepositoryVisibilityTest extends TestSuiteBase {
                 assertFalse(visibility[0].isPrivate(repository));
             }
             return answer;
-        }, Duration.ofMinutes(5), now::get);
+        }, Duration.ofMinutes(5), now::get, RepositoryVisibility.DEFAULT_MAX_ENTRIES);
 
         assertTrue(visibility[0].isPrivate("example-org/flipped"));
         now.addAndGet(Duration.ofMinutes(6).toNanos());
