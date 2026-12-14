@@ -188,6 +188,23 @@ class TestCompanionPrCoverage(unittest.TestCase):
         with patch.object(server, "_find_workstream", return_value=mirrored):
             self.assertEqual([], companion_prs.companion_repos("ws-companion", "", ""))
 
+    def test_dependent_that_is_not_exactly_a_repository_url_is_skipped(self):
+        import companion_prs
+        for url in ("https://github.com/example-lib/framework-dep/pull/42",
+                    "https://github.com/example-lib/framework-dep/tree/main",
+                    "https://github.com/example-lib/framework-dep?tab=readme",
+                    "https://github.com/example-lib/framework-dep.git#main",
+                    "git@github.com:example-lib/framework-dep.git/extra",
+                    "https://github.com/example-lib/.git"):
+            self.assertIsNone(github_api._extract_owner_repo(url), url)
+            with patch.object(server, "_find_workstream",
+                              return_value=dict(WORKSTREAM, dependentRepos=[url])):
+                self.assertEqual([], companion_prs.companion_repos("ws-companion", "", ""), url)
+        for url in ("https://github.com/example-lib/framework-dep.git/",
+                    "  git@github.com:example-lib/framework-dep  "):
+            self.assertEqual(("example-lib", "framework-dep"),
+                             github_api._extract_owner_repo(url), url)
+
     def test_pr_find_reports_invalid_state_even_with_companions(self):
         fake = FakeGithub([], [])
         result = self._run(fake, lambda: server.github_pr_find(
