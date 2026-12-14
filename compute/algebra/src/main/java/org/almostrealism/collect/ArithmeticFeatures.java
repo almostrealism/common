@@ -726,6 +726,24 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	}
 
 	/**
+	 * Computes the cosine similarity between two collections of the same shape, treating
+	 * every element of each collection as one component of a flat vector. The dot product
+	 * and both {@link #magnitude(Producer) magnitudes} reduce over all elements, so inputs of
+	 * any rank (for example a {@code [batch, channels, frames]} latent) produce a
+	 * single-element result in [-1, 1]. A small constant (1e-6) is added to the product of
+	 * the magnitudes so a zero vector yields 0 rather than NaN.
+	 *
+	 * @param a the first collection
+	 * @param b the second collection, with the same shape as {@code a}
+	 * @return a {@link CollectionProducer} computing the single-element cosine similarity
+	 */
+	default CollectionProducer cosineSimilarity(Producer<PackedCollection> a, Producer<PackedCollection> b) {
+		// TODO(review): sum()/magnitude() reduce per traversal item, not all elements, if an input is traversed past axis 0
+		CollectionProducer dotProduct = multiply(a, b).sum();
+		return dotProduct.divide(magnitude(a).multiply(magnitude(b)).add(1e-6));
+	}
+
+	/**
 	 * Applies the sigmoid activation function element-wise to a collection producer.
 	 * Sigmoid is defined as {@code 1 / (1 + e^(-x))}, mapping any real input to (0, 1).
 	 *

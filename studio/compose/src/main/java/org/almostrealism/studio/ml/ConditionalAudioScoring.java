@@ -20,7 +20,6 @@ import org.almostrealism.ml.audio.AutoEncoder;
 
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.audio.data.WaveData;
-import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.ml.Tokenizer;
@@ -148,25 +147,7 @@ public class ConditionalAudioScoring extends ConditionalAudioSystem {
 		}
 
 		// Compare with original latent
-		double similarity = cosineSimilarity(current, audioLatent).evaluate().toDouble();
-		return similarity;
-	}
-
-	/**
-	 * Builds the cosine similarity between two packed collections as a single
-	 * computation graph; the caller evaluates it at its scoring boundary, where
-	 * element 0 of the result is the similarity in [-1, 1].
-	 *
-	 * @param a the first vector
-	 * @param b the second vector
-	 * @return a producer of the cosine similarity
-	 */
-	private CollectionProducer cosineSimilarity(PackedCollection a, PackedCollection b) {
-		// TODO(review): no test covers this graph; confirm dot/norm shapes broadcast for multi-dim latents
-		CollectionProducer dotProduct = cp(a).multiply(cp(b)).sum(0);
-		CollectionProducer normA = cp(a).each().sq().sum(0).sqrt();
-		CollectionProducer normB = cp(b).each().sq().sum(0).sqrt();
-		return dotProduct.divide(normA.multiply(normB).add(1e-6));
+		return cp(current).cosineSimilarity(cp(audioLatent)).evaluate().toDouble();
 	}
 
 	/**
