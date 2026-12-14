@@ -295,4 +295,58 @@ public class PrivateReferenceDetectorTest extends TestSuiteBase {
         assertEquals("see " + PrivateReferenceDetector.REDACTION + " today", detector.redact(text));
         assertTrue(detector.scan("see " + outer + "?from=x today").isEmpty());
     }
+
+    /**
+     * A GitHub link whose path climbs out of its first repository with
+     * {@code ..} segments, literal or percent-encoded, references both the
+     * repository written first and the one the path resolves to. A {@code ..}
+     * above the owner segment is dropped, and a dot segment is never itself
+     * taken for an owner or repository.
+     */
+    @Test(timeout = 10000)
+    public void dotSegmentsReferenceTheRepositoryThePathResolvesTo() {
+        assertEquals(List.of("public/repo", "acme/closed"),
+                List.copyOf(PrivateReferenceDetector.referencedRepositories(
+                        "https://github.com/public/repo/../../acme/closed/pull/1")));
+        assertEquals(List.of("public/repo", "acme/closed"),
+                List.copyOf(PrivateReferenceDetector.referencedRepositories(
+                        "https://github.com/public/repo/%2e%2e/%2E%2E/./acme/closed.git")));
+        assertEquals(List.of("public/repo", "public/other"),
+                List.copyOf(PrivateReferenceDetector.referencedRepositories(
+                        "https://github.com/public/repo/../other?q=../../x/y")));
+        assertEquals(List.of("acme/closed"),
+                List.copyOf(PrivateReferenceDetector.referencedRepositories(
+                        "https://github.com/../../acme/closed")));
+        assertEquals(List.of("public/repo"),
+                List.copyOf(PrivateReferenceDetector.referencedRepositories(
+                        "https://github.com/public/repo/pull/../1")));
+        assertTrue(PrivateReferenceDetector.referencedRepositories("https://github.com/public/..").isEmpty());
+    }
+
+    /**
+     * A configured private repository reached through {@code ..} segments of a
+     * link to a public one is found and the whole link redacted; the same link
+     * resolving to a public repository is left alone.
+     */
+    @Test(timeout = 10000)
+    public void privateRepositoryReachedThroughDotSegmentsIsFoundAndRedacted() {
+        String text = "see https://github.com/someone/open-repo/../../acme/internal-tools/pull/1 today";
+        assertTrue(detector.scan(text).contains(PrivateReferenceDetector.REPOSITORY_LINK));
+        assertEquals("see " + PrivateReferenceDetector.REDACTION + " today", detector.redact(text));
+        assertTrue(detector.scan("see https://github.com/someone/open-repo/../other/pull/1 today").isEmpty());
+    }
+
+    /**
+     * Redacting every repository but the target removes the whole dotted path
+     * when it resolves elsewhere, so the repository it climbs to is not left in
+     * the text, and keeps a dotted path that stays within the target.
+     */
+    @Test(timeout = 10000)
+    public void dotSegmentPathsAreRedactedWhole() {
+        String r = PrivateReferenceDetector.REDACTION;
+        assertEquals("https://github.com/" + r + "?x=1 and https://github.com/acme/lib/pull/../2",
+                PrivateReferenceDetector.redactRepositoriesExcept("acme/lib",
+                        "https://github.com/acme/lib/../../acme/hidden/pull/1?x=1"
+                                + " and https://github.com/acme/lib/pull/../2"));
+    }
 }

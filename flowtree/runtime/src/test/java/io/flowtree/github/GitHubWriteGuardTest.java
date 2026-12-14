@@ -140,6 +140,19 @@ public class GitHubWriteGuardTest extends TestSuiteBase {
     }
 
     /**
+     * A link to a public repository whose path climbs with {@code ..} segments
+     * into a private one is refused: the repository the path resolves to is
+     * looked up, not only the one written first.
+     */
+    @Test(timeout = 10000)
+    public void privateRepositoryReachedThroughDotSegmentsIsRefused() {
+        List<String> matched = guard().refusal("test", "POST", "/repos/" + DEPENDENT + "/pulls",
+                "{\"body\":\"See https://github.com/" + DEPENDENT + "/../../" + PRIMARY + "/pull/7\"}");
+        Assert.assertEquals(List.of(PrivateReferenceDetector.REPOSITORY_LINK), matched);
+        assertTrue(lookups.toString(), lookups.contains(PRIMARY));
+    }
+
+    /**
      * A configured private repository embedded in a link to a public one is
      * refused from the configuration alone, without asking GitHub about it, so
      * a repository whose visibility GitHub does not report still cannot escape.

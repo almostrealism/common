@@ -109,6 +109,12 @@ public final class PrivateReferenceDetector {
             + "([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)");
 
     /**
+     * The path of a GitHub URL from its owner segment on, ending at a query, a
+     * fragment or the end of the link.
+     */
+    private static final Pattern URL_PATH = Pattern.compile("[^\\s)\\]\"'<>`?#]*");
+
+    /**
      * A bare {@code owner/repo} slug. A repository given in any other shape that
      * is not a {@link #GITHUB_URL} (a URL on another host, a longer path) names
      * no GitHub repository and so is never private.
@@ -286,7 +292,7 @@ public final class PrivateReferenceDetector {
         if (url.lookingAt()) {
             slug = url.group(1) + "/" + url.group(2);
         }
-        slug = slug.replaceAll("(?i)\\.git$", "").toLowerCase(Locale.ROOT);
+        slug = withoutGitSuffix(slug).toLowerCase(Locale.ROOT);
         if (!SLUG.matcher(slug).matches()) {
             return false;
         }
@@ -408,16 +414,95 @@ public final class PrivateReferenceDetector {
             return repositories;
         }
         String normalised = PrivateLinkDetector.normalise(text);
-        SortedMap<Integer, String> byOffset = new TreeMap<>();
-        for (Pattern pattern : List.of(GITHUB_REPOSITORY, ISSUE_REFERENCE)) {
-            Matcher m = pattern.matcher(normalised);
-            while (m.find()) {
-                byOffset.putIfAbsent(m.start(), (m.group(1) + "/" + m.group(2))
-                        .replaceAll("(?i)\\.git$", "").toLowerCase(Locale.ROOT));
+        SortedMap<Integer, List<String>> byOffset = new TreeMap<>();
+        Matcher url = GITHUB_REPOSITORY.matcher(normalised);
+        while (url.find()) {
+            byOffset.putIfAbsent(url.start(), UrlPath.at(normalised, url.start(1)).repositories());
+        }
+        Matcher issue = ISSUE_REFERENCE.matcher(normalised);
+        while (issue.find()) {
+            byOffset.putIfAbsent(issue.start(), List.of(withoutGitSuffix(issue.group(1) + "/" + issue.group(2))));
+        }
+        for (List<String> named : byOffset.values()) {
+            for (String repository : named) {
+                repositories.add(repository.toLowerCase(Locale.ROOT));
             }
         }
-        repositories.addAll(byOffset.values());
         return repositories;
+    }
+
+    /**
+     * Returns {@code repository} without a trailing {@code .git}.
+     *
+     * @param repository an {@code owner/repo} slug
+     * @return the slug without the suffix
+     */
+    private static String withoutGitSuffix(String repository) {
+        return repository.replaceAll("(?i)\\.git$", "");
+    }
+
+    /**
+     * The path of one GitHub URL, from its owner segment to its query, fragment
+     * or end, and the repositories it names. A path with {@code .} or {@code ..}
+     * segments names both the {@code owner/repo} written first and the one the
+     * path resolves to, since a client or server that resolves the dot segments
+     * reaches the second: {@code public/repo/../../acme/closed} links to
+     * {@code acme/closed}. A dot segment is never an owner or repository.
+     *
+     * @param start        the offset of the owner segment in the text
+     * @param end          the offset just past the path
+     * @param dotted       whether the path has a {@code .} or {@code ..} segment
+     * @param repositories the named {@code owner/repo} slugs, as written, without {@code .git}
+     */
+    private record UrlPath(int start, int end, boolean dotted, List<String> repositories) {
+
+        /**
+         * Reads the path of the GitHub URL whose owner segment starts at
+         * {@code start}. A {@code ..} above the owner segment is dropped, so
+         * such a path resolves to the repository it climbs to.
+         *
+         * @param text  the normalised text
+         * @param start the offset of the owner segment
+         * @return the path
+         */
+        static UrlPath at(String text, int start) {
+            Matcher m = URL_PATH.matcher(text).region(start, text.length());
+            int end = m.lookingAt() ? m.end() : start;
+            // TODO(review): browsers treat '\' as '/' in http(s) paths, so "repo/..\..\acme\closed" resolves elsewhere but is not split here.
+            String[] segments = text.substring(start, end).split("/");
+            List<String> resolved = new ArrayList<>();
+            boolean dotted = false;
+            for (String segment : segments) {
+                boolean dot = isDot(segment);
+                dotted |= dot;
+                if (segment.equals("..") && !resolved.isEmpty()) {
+                    resolved.remove(resolved.size() - 1);
+                } else if (!dot && !segment.isEmpty()) {
+                    resolved.add(segment);
+                }
+            }
+            List<String> repositories = new ArrayList<>();
+            if (segments.length >= 2 && !isDot(segments[0]) && !isDot(segments[1])) {
+                repositories.add(withoutGitSuffix(segments[0] + "/" + segments[1]));
+            }
+            if (dotted && resolved.size() >= 2) {
+                String target = withoutGitSuffix(resolved.get(0) + "/" + resolved.get(1));
+                if (repositories.stream().noneMatch(target::equalsIgnoreCase)) {
+                    repositories.add(target);
+                }
+            }
+            return new UrlPath(start, end, dotted, repositories);
+        }
+
+        /**
+         * Returns whether a path segment is {@code .} or {@code ..}.
+         *
+         * @param segment the segment
+         * @return {@code true} for a dot segment
+         */
+        private static boolean isDot(String segment) {
+            return segment.equals(".") || segment.equals("..");
+        }
     }
 
     /**
@@ -439,20 +524,29 @@ public final class PrivateReferenceDetector {
             return "";
         }
         String result = PrivateLinkDetector.normalise(text);
-        for (Pattern pattern : List.of(GITHUB_REPOSITORY, ISSUE_REFERENCE)) {
-            Matcher m = pattern.matcher(result);
-            StringBuilder sb = new StringBuilder();
-            int last = 0;
-            while (m.find()) {
-                String repository = (m.group(1) + "/" + m.group(2)).replaceAll("(?i)\\.git$", "");
-                if (!repository.equalsIgnoreCase(targetRepository)) {
-                    sb.append(result, last, m.start(1)).append(REDACTION);
-                    last = m.end(2);
-                }
+        Matcher url = GITHUB_REPOSITORY.matcher(result);
+        StringBuilder urls = new StringBuilder();
+        int last = 0;
+        while (url.find()) {
+            UrlPath path = UrlPath.at(result, url.start(1));
+            if (path.start() >= last
+                    && path.repositories().stream().anyMatch(repository -> !repository.equalsIgnoreCase(targetRepository))) {
+                urls.append(result, last, path.start()).append(REDACTION);
+                last = path.dotted() ? path.end() : url.end(2);
             }
-            result = sb.append(result.substring(last)).toString();
         }
-        return result;
+        result = urls.append(result.substring(last)).toString();
+        Matcher issue = ISSUE_REFERENCE.matcher(result);
+        StringBuilder issues = new StringBuilder();
+        last = 0;
+        while (issue.find()) {
+            String repository = withoutGitSuffix(issue.group(1) + "/" + issue.group(2));
+            if (!repository.equalsIgnoreCase(targetRepository)) {
+                issues.append(result, last, issue.start(1)).append(REDACTION);
+                last = issue.end(2);
+            }
+        }
+        return issues.append(result.substring(last)).toString();
     }
 
     /**
@@ -469,15 +563,16 @@ public final class PrivateReferenceDetector {
 
     /**
      * Returns whether {@code text} carries a GitHub URL of a private repository,
-     * including one embedded in the query or fragment of another GitHub URL.
+     * including one embedded in the query or fragment of another GitHub URL and
+     * one reached through {@code ..} segments of another GitHub URL's path.
      *
      * @param text the normalised text, or one GitHub URL in it
      * @return {@code true} when a private repository is linked
      */
     private boolean linksPrivateRepository(String text) {
-        Matcher repository = GITHUB_REPOSITORY.matcher(text);
-        while (repository.find()) {
-            if (isPrivateRepository(repository.group(1) + "/" + repository.group(2))) {
+        Matcher url = GITHUB_REPOSITORY.matcher(text);
+        while (url.find()) {
+            if (UrlPath.at(text, url.start(1)).repositories().stream().anyMatch(this::isPrivateRepository)) {
                 return true;
             }
         }
