@@ -370,9 +370,8 @@ public class AttentionPrimitivesTest extends TestSuiteBase implements AttentionF
 		Producer<PackedCollection> position = p(positionData);
 
 		try {
-			assertRopeRotationArgumentCountRejected(2, "rope_rotation(heads, freq_cis)", freqCis, position);
-			assertRopeRotationArgumentCountRejected(5,
-					"rope_rotation(heads, head_size, freq_cis, position, position)", freqCis, position);
+			assertRopeRotationArgumentCountRejected(2, "rotate_with_two_arguments", freqCis, position);
+			assertRopeRotationArgumentCountRejected(5, "rotate_with_five_arguments", freqCis, position);
 		} finally {
 			freqCis.destroy();
 			positionData.destroy();
@@ -380,16 +379,15 @@ public class AttentionPrimitivesTest extends TestSuiteBase implements AttentionF
 	}
 
 	/**
-	 * Asserts that a layer whose body is the given {@code rope_rotation} call fails to build with a
-	 * message naming both the three- and four-argument forms and the count actually given.
+	 * Asserts that the layer of the per-head rotation fixture named {@code layer}, whose body calls
+	 * {@code rope_rotation} with {@code count} arguments, fails to build with a message naming both the
+	 * three- and four-argument forms and the count actually given.
 	 */
-	private void assertRopeRotationArgumentCountRejected(int count, String call, PackedCollection freqCis,
+	private void assertRopeRotationArgumentCountRejected(int count, String layer, PackedCollection freqCis,
 														 Producer<PackedCollection> position) {
-		String program = "layer bad(heads: int, head_size: int, freq_cis: weight, position: scalar)"
-				+ " -> [1, heads * head_size] {\n    " + call + "\n}\n";
 		PdslLoader loader = new PdslLoader();
 		try {
-			loader.buildLayer(loader.parse(program), "bad", shape(1, 8),
+			loader.buildLayer(loader.parse(fixture(PER_HEAD_ROTATION_FIXTURE)), layer, shape(1, 8),
 					args("heads", 2, "head_size", 4, "freq_cis", freqCis, "position", position));
 			Assert.fail("rope_rotation should reject " + count + " arguments");
 		} catch (PdslParseException expected) {
