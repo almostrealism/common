@@ -159,6 +159,45 @@ public class MidiCCSourceTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Tests that the S-curve in unipolar mode is applied to the normalized value
+	 * directly: the endpoints stay fixed, the curve is point-symmetric about the
+	 * center of the controller travel, it rises monotonically, and it follows the
+	 * sine shape {@code 0.5 * (1 + sin(pi * (v - 0.5)))} rather than a straight line.
+	 */
+	@Test(timeout = 5000)
+	public void testUnipolarSCurveShape() {
+		MidiCCSource source = new MidiCCSource(1);
+		source.setCurve(MidiCCSource.CurveType.S_CURVE);
+
+		source.setValue(0);
+		assertEquals(0.0, source.getValue(), 1e-9);
+
+		source.setValue(127);
+		assertEquals(1.0, source.getValue(), 1e-9);
+
+		source.setValue(32);
+		double expected = 0.5 * (1.0 + Math.sin(Math.PI * (32 / 127.0 - 0.5)));
+		double low = source.getValue();
+		assertEquals(expected, low, 1e-9);
+		assertTrue("S-curve should flatten below the linear map near the bottom",
+				low < 32 / 127.0);
+
+		source.setValue(127 - 32);
+		assertEquals(1.0, low + source.getValue(), 1e-9);
+
+		source.setValue(0);
+		double previous = source.getValue();
+
+		for (int cc = 1; cc <= 127; cc++) {
+			source.setValue(cc);
+			double value = source.getValue();
+			assertTrue("CC " + cc + " produced " + value + ", below CC " + (cc - 1)
+					+ " which produced " + previous, value > previous);
+			previous = value;
+		}
+	}
+
+	/**
 	 * Tests that exponential curve mapping produces lower values at low inputs.
 	 */
 	@Test(timeout = 5000)
