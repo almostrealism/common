@@ -315,6 +315,63 @@ public class AudioFileDecodeTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A leading ID3v2 tag, which some tools prepend to FLAC files, is skipped:
+	 * the 10-byte tag header ({@code ID3}, major and minor version, flags, then a
+	 * four-byte sync-safe size) is read in order, so the stream after the tag
+	 * reads, validates and decodes to the same audio as the untagged file. A tag
+	 * whose size needs more than one sync-safe byte, and one with a footer, are
+	 * both covered.
+	 *
+	 * @throws IOException if a fixture cannot be written or decoded
+	 */
+	@Test(timeout = 60000)
+	public void flacLeadingId3v2TagIsSkipped() throws IOException {
+		Path dir = Files.createTempDirectory("flac-leading-id3v2");
+		byte[] flac = Files.readAllBytes(file(STEREO_FLAC).toPath());
+		WaveData untagged = WaveData.load(file(STEREO_FLAC));
+
+		for (int flags : new int[] { 0x00, 0x10 }) {
+			String name = "id3v2-" + flags + ".flac";
+			File tagged = AudioFormatFixtures.write(dir, name, join(id3v2(300, flags), flac));
+
+			Assert.assertEquals(name, STEREO_FRAMES, AudioFileType.readHeader(tagged).getFrameCount());
+			Assert.assertEquals(name, STEREO_FRAMES, AudioFileType.FLAC.validateAs(tagged).getFrameCount());
+
+			WaveData data = WaveData.load(tagged);
+			Assert.assertEquals(name, STEREO_FRAMES, data.getFrameCount());
+			for (int c = 0; c < untagged.getChannelCount(); c++) {
+				Assert.assertArrayEquals(name + " channel " + c, channel(untagged, c), channel(data, c), 0.0);
+			}
+		}
+	}
+
+	/**
+	 * Builds an ID3v2.4 tag whose body is padding, with a footer when the flags
+	 * say so.
+	 *
+	 * @param size  the body size in bytes, written as a sync-safe integer
+	 * @param flags the header flags; {@code 0x10} adds a 10-byte footer
+	 * @return the tag
+	 */
+	private static byte[] id3v2(int size, int flags) {
+		boolean footer = (flags & 0x10) != 0;
+		byte[] tag = new byte[10 + size + (footer ? 10 : 0)];
+		byte[] header = { 'I', 'D', '3', 4, 0, (byte) flags,
+				(byte) ((size >>> 21) & 0x7F), (byte) ((size >>> 14) & 0x7F),
+				(byte) ((size >>> 7) & 0x7F), (byte) (size & 0x7F) };
+		System.arraycopy(header, 0, tag, 0, 10);
+
+		if (footer) {
+			header[0] = '3';
+			header[1] = 'D';
+			header[2] = 'I';
+			System.arraycopy(header, 0, tag, 10 + size, 10);
+		}
+
+		return tag;
+	}
+
+	/**
 	 * An AIFF declaring a very wide frame (tens of thousands of 64-bit channels)
 	 * decodes with a read buffer bounded independently of that width, instead of
 	 * sizing the buffer as a fixed number of frames and requesting gigabytes.

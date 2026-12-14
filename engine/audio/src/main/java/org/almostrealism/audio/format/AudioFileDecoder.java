@@ -35,6 +35,9 @@ import java.io.IOException;
  *       holding a {@code [channels, frames]} collection of normalised samples in
  *       {@code [-1.0, 1.0]}, at the file's native sample rate and native channel
  *       count. Nothing is resampled or remixed at load.</li>
+ *   <li>{@link #validate(File)} checks that the whole file, payload included,
+ *       would decode, without staging its samples on a device, and answers the
+ *       same header {@link #readHeader(File)} would.</li>
  * </ul>
  *
  * <p>Any failure — a file that is not of this format, a truncated file, an

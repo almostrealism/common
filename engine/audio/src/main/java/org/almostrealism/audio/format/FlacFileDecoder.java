@@ -74,7 +74,7 @@ final class FlacFileDecoder implements AudioFileDecoder {
 			StreamInfo info = readMetadata(reader, file);
 
 			long frames = info.totalFrames;
-			if (frames == 0) frames = decodeSamples(reader, info, file)[0].length;
+			if (frames == 0) frames = walkFrames(reader, info, file, DISCARD);
 			return new AudioFileHeader(info.sampleRate, info.channels, frames);
 		}
 	}
@@ -91,14 +91,15 @@ final class FlacFileDecoder implements AudioFileDecoder {
 	/**
 	 * Decodes every audio frame on the host, discarding the samples, because a
 	 * FLAC header (STREAMINFO, at the start of the file) reads cleanly even when
-	 * the audio frames after it are truncated or damaged.
+	 * the audio frames after it are truncated or damaged. Each block is checked and
+	 * counted as it is decoded; no buffer for the whole stream is allocated.
 	 */
 	@Override
 	public AudioFileHeader validate(File file) throws IOException {
 		try (InputStream in = open(file)) {
 			FlacBitReader reader = new FlacBitReader(in);
 			StreamInfo info = readMetadata(reader, file);
-			long frames = decodeSamples(reader, info, file)[0].length;
+			long frames = walkFrames(reader, info, file, DISCARD);
 			return new AudioFileHeader(info.sampleRate, info.channels, frames);
 		}
 	}
@@ -128,7 +129,9 @@ final class FlacFileDecoder implements AudioFileDecoder {
 		int marker = reader.readUnsigned(32);
 
 		if ((marker >>> 8) == 0x494433) {
-			// "ID3": skip version (1 more byte), flags, and the syncsafe size
+			// "ID3" and the major version byte are the marker just read; the
+			// 10-byte header continues with the minor version, the flags and
+			// the four-byte syncsafe size, in that order
 			reader.readUnsigned(8);
 			int flags = reader.readUnsigned(8);
 			int size = 0;
@@ -198,6 +201,27 @@ final class FlacFileDecoder implements AudioFileDecoder {
 	 * @throws IOException if a frame is malformed or the stream ends inside a frame
 	 */
 	private static float[][] decodeSamples(FlacBitReader reader, StreamInfo info, File file) throws IOException {
+		SampleBuffer buffer = new SampleBuffer(info);
+		return buffer.toArray(walkFrames(reader, info, file, buffer::append));
+	}
+
+	/**
+	 * Decodes every audio frame in turn, handing each decoded block to a sink,
+	 * and checks the stream as a whole: it must hold at least one frame and, when
+	 * {@code STREAMINFO} declares a total, exactly that many frames. Only one block
+	 * is held at a time, so the memory this needs is independent of the stream's
+	 * length; whatever the sink keeps is its own.
+	 *
+	 * @param reader the reader, at the first audio frame
+	 * @param info   the stream properties
+	 * @param file   the file, for messages
+	 * @param sink   receives each block with the number of frames before it
+	 * @return the number of frames per channel decoded
+	 * @throws IOException if a frame is malformed, the stream ends inside a frame,
+	 *                     or the frame count disagrees with {@code STREAMINFO}
+	 */
+	private static int walkFrames(FlacBitReader reader, StreamInfo info, File file,
+								  BlockSink sink) throws IOException {
 		if (info.sampleRate <= 0) throw new IOException("Invalid sample rate in " + file.getName());
 
 		long expected = info.totalFrames;
@@ -205,11 +229,6 @@ final class FlacFileDecoder implements AudioFileDecoder {
 			throw new IOException("FLAC stream declares too many frames (" + expected + ") in " + file.getName());
 		}
 
-		// The declared total is untrusted until frames are decoded, so the buffer
-		// starts small and grows with decoded audio rather than being sized up front
-		float[][] out = new float[info.channels][(int) Math.min(expected > 0 ? expected : Long.MAX_VALUE,
-				INITIAL_CAPACITY)];
-		double scale = Math.scalb(1.0, info.bitsPerSample - 1);
 		int written = 0;
 
 		while (!reader.atEnd()) {
@@ -223,26 +242,17 @@ final class FlacFileDecoder implements AudioFileDecoder {
 			if (complete && !reader.atFrameSync()) break;
 
 			long[][] block = decodeFrame(reader, info, file);
-			int size = block[0].length;
+			long total = written + (long) block[0].length;
 
-			if (expected > 0 && written + (long) size > expected) {
+			if (expected > 0 && total > expected) {
 				throw new IOException("FLAC stream holds more audio than STREAMINFO declares (at least "
-						+ (written + (long) size) + " of " + expected + " frames) in " + file.getName());
+						+ total + " of " + expected + " frames) in " + file.getName());
 			}
 
-			if (written + size > out[0].length) {
-				out = grow(out, written + size, expected > 0 ? (int) expected : MAX_FRAMES);
-			}
+			if (total > MAX_FRAMES) throw new IOException("FLAC stream is too long to decode: " + file.getName());
 
-			for (int c = 0; c < info.channels; c++) {
-				long[] channel = block[c];
-				float[] target = out[c];
-				for (int i = 0; i < size; i++) {
-					target[written + i] = (float) (channel[i] / scale);
-				}
-			}
-
-			written += size;
+			sink.accept(block, written);
+			written = (int) total;
 		}
 
 		if (written == 0) {
@@ -254,28 +264,87 @@ final class FlacFileDecoder implements AudioFileDecoder {
 					+ expected + " frames) in " + file.getName());
 		}
 
-		if (written != out[0].length) {
-			for (int c = 0; c < out.length; c++) out[c] = Arrays.copyOf(out[c], written);
-		}
-
-		return out;
+		return written;
 	}
 
+	/** Receives the decoded blocks of a stream, in order. */
+	@FunctionalInterface
+	private interface BlockSink {
+		/**
+		 * Receives one decoded block.
+		 *
+		 * @param block  the block's integer samples, indexed {@code [channel][sample]}
+		 * @param offset the number of frames per channel decoded before this block
+		 */
+		void accept(long[][] block, int offset);
+	}
+
+	/** A sink that keeps nothing, for walks that only check and count the frames. */
+	private static final BlockSink DISCARD = (block, offset) -> { };
+
 	/**
-	 * Enlarges every channel of a growing output buffer.
-	 *
-	 * @param out     the buffer
-	 * @param minimum the minimum new length
-	 * @param maximum the largest length the buffer may need
-	 * @return the enlarged buffer
-	 * @throws IOException if the minimum exceeds the largest supported length
+	 * Collects decoded blocks as normalised planar samples in a buffer that starts
+	 * small and grows with decoded audio, because the declared total is untrusted
+	 * until the frames are decoded.
 	 */
-	private static float[][] grow(float[][] out, int minimum, int maximum) throws IOException {
-		if (minimum < 0 || minimum > maximum) throw new IOException("FLAC stream is too long to decode");
-		int length = (int) Math.min(maximum, Math.max(minimum, out[0].length * 2L));
-		float[][] grown = new float[out.length][];
-		for (int c = 0; c < out.length; c++) grown[c] = Arrays.copyOf(out[c], length);
-		return grown;
+	private static final class SampleBuffer {
+		/** The divisor that normalises an integer sample to {@code [-1.0, 1.0]}. */
+		private final double scale;
+
+		/** The largest number of frames per channel the buffer may need to hold. */
+		private final int maximum;
+
+		/** The samples collected so far, indexed {@code [channel][frame]}. */
+		private float[][] out;
+
+		/**
+		 * Creates an empty buffer for a stream.
+		 *
+		 * @param info the stream properties
+		 */
+		private SampleBuffer(StreamInfo info) {
+			this.scale = Math.scalb(1.0, info.bitsPerSample - 1);
+			this.maximum = info.totalFrames > 0 ? (int) info.totalFrames : MAX_FRAMES;
+			this.out = new float[info.channels][Math.min(maximum, INITIAL_CAPACITY)];
+		}
+
+		/**
+		 * Normalises a block into the buffer, enlarging it if needed.
+		 *
+		 * @param block  the block's integer samples, indexed {@code [channel][sample]}
+		 * @param offset the frame at which the block starts
+		 */
+		private void append(long[][] block, int offset) {
+			int size = block[0].length;
+
+			if (offset + size > out[0].length) {
+				// The walk bounds every block end by maximum, so this cannot overflow it
+				int length = (int) Math.min(maximum, Math.max(offset + size, out[0].length * 2L));
+				for (int c = 0; c < out.length; c++) out[c] = Arrays.copyOf(out[c], length);
+			}
+
+			for (int c = 0; c < out.length; c++) {
+				long[] channel = block[c];
+				float[] target = out[c];
+				for (int i = 0; i < size; i++) {
+					target[offset + i] = (float) (channel[i] / scale);
+				}
+			}
+		}
+
+		/**
+		 * Returns the collected samples, trimmed to the decoded length.
+		 *
+		 * @param frames the number of frames per channel decoded
+		 * @return samples indexed {@code [channel][frame]}
+		 */
+		private float[][] toArray(int frames) {
+			if (frames != out[0].length) {
+				for (int c = 0; c < out.length; c++) out[c] = Arrays.copyOf(out[c], frames);
+			}
+
+			return out;
+		}
 	}
 
 	/**
