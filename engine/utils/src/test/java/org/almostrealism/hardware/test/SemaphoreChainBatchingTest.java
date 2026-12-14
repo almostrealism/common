@@ -1267,7 +1267,7 @@ public class SemaphoreChainBatchingTest extends TestSuiteBase {
 	 * {@link MetalCommandRunner#hostCompleteRequesters} across all requesters.
 	 */
 	private static int attributedWaits() {
-		return MetalCommandRunner.hostCompleteRequesters.getCounts()
+		return MetalCommandRunner.hostCompleteRequesters.snapshot().getCounts()
 				.values().stream().mapToInt(Integer::intValue).sum();
 	}
 
