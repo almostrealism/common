@@ -762,7 +762,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	 * 
 	 * @param face  Index of triangle to extrude.
 	 * @param l  Length to extrude.
-	 * @return  The index of the triangle at the opposite end of the prisim that is created by extrusion.
+	 * @return  The index of the triangle at the opposite end of the prism that is created by extrusion.
 	 */
 	public int extrudeFace(int face, double l) {
 		Producer<PackedCollection> normal = getTriangle(face).getNormalAt(Vector.blank());
@@ -774,7 +774,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	 *
 	 * @param face  Index of triangle to extrude.
 	 * @param n  Normal to offset by.
-	 * @return  The index of the triangle at the opposite end of the prisim that is created by extrusion.
+	 * @return  The index of the triangle at the opposite end of the prism that is created by extrusion.
 	 */
 	public int extrudeFace(int face, Vector n) {
 		Vector[] v = this.getTriangle(face).getVertices();
@@ -790,7 +790,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	 * @param p2  Index of second point of triangle to extrude.
 	 * @param p3  Index of third point of triangle to extrude.
 	 * @param n  Normal to offset by.
-	 * @return  The index of the triangle at the opposite end of the prisim that is created by extrusion.
+	 * @return  The index of the triangle at the opposite end of the prism that is created by extrusion.
 	 */
 	public int extrudeFace(int p1, int p2, int p3, Vector n) {
 		TriangleFeatures tf = TriangleFeatures.getInstance();
