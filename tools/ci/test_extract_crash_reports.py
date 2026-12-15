@@ -210,8 +210,12 @@ class ExtractCrashReportsTest(unittest.TestCase):
         self.assertEqual(2, summary.count("collection limit (2) reached"))
 
     def test_symlinked_dumpstream_is_refused(self):
-        """A dumpstream path that is a symlink must not have its target collected."""
-        # TODO(review): find -type f already skips this symlink, so collect_crash_file's -L refusal is not reached here.
+        """A symlinked dumpstream must not have its target collected.
+
+        The dumpstream search (``find ... -type f``) does not list a symlink at
+        all, so this pins that search; collect_crash_file's own symlink refusal
+        is pinned by test_symlink_refusal_is_recorded_in_summary.
+        """
         secret_dir = tempfile.mkdtemp(prefix="dumpstream-secret-")
         self.addCleanup(shutil.rmtree, secret_dir, True)
         secret = os.path.join(secret_dir, "id_rsa")
@@ -222,6 +226,28 @@ class ExtractCrashReportsTest(unittest.TestCase):
         dump_dir = os.path.join(self.out, "crash-reports", "dumpstreams")
         self.assertEqual([], os.listdir(dump_dir))
         self.assertNotIn("TOP SECRET KEY MATERIAL", out)
+
+    def test_symlink_refusal_is_recorded_in_summary(self):
+        """collect_crash_file refuses a symlinked path and names it in the summary.
+
+        A path named by a fatal-error banner is not filtered by find, so a
+        symlink there reaches collect_crash_file itself: removing its symlink
+        check would collect the target and drop the warning, failing this test.
+        """
+        secret_dir = tempfile.mkdtemp(prefix="hs-err-secret-")
+        self.addCleanup(shutil.rmtree, secret_dir, True)
+        secret = os.path.join(secret_dir, "id_rsa")
+        with open(secret, "w") as f:
+            f.write("TOP SECRET KEY MATERIAL\n")
+        link = os.path.join(secret_dir, _HS_ERR)
+        os.symlink(secret, link)
+        self.place_dumpstream(link)
+        self.run_script()
+        with open(os.path.join(self.out, "crash-reports", "crash-summary.txt")) as f:
+            summary = f.read()
+        self.assertIn("# WARN: refusing symlinked crash path: " + link, summary)
+        self.assertNotIn("## hs_err files collected", summary)
+        self.assertEqual([], os.listdir(os.path.join(self.out, "crash-reports", "hs_err")))
 
     def test_host_evidence_written_on_crash(self):
         self.place_dumpstream()
