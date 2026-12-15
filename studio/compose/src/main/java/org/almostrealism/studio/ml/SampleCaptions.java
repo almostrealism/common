@@ -28,6 +28,7 @@ import org.almostrealism.ml.qwen3.Qwen3OmniCaptioner;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -117,7 +118,11 @@ public class SampleCaptions implements ConsoleFeatures {
 	}
 
 	/**
-	 * Writes the captions to the file, replacing it only once the new contents are complete.
+	 * Writes the captions to the file, replacing it only once the new contents are complete. The
+	 * complete contents are written to a sibling temporary file first and then renamed over the
+	 * file, atomically where the file system supports it; on one that does not (some network or
+	 * mounted file systems), the temporary file is moved with an ordinary replacing move, which
+	 * still never leaves a partially written caption file behind.
 	 *
 	 * @throws IOException if the file cannot be written
 	 */
@@ -126,7 +131,11 @@ public class SampleCaptions implements ConsoleFeatures {
 		Path temporary = target.resolveSibling(target.getFileName() + ".tmp");
 		Gson gson = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
 		Files.writeString(temporary, gson.toJson(captions), StandardCharsets.UTF_8);
-		Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+		try {
+			Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+		} catch (AtomicMoveNotSupportedException e) {
+			Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
+		}
 	}
 
 	/**
