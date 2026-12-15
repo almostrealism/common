@@ -392,9 +392,11 @@ authors' `model.run_exp` run in Brian2 on the same connectome. It passes on Meta
 150 and 200 Hz: MN9 within 5%, a median relative difference of at most 1.3% and a 90th
 percentile of at most 4.3% over every neuron above 10 Hz.
 
-**Silencing and opposing stimulation.** `brian2_reference.py synthetic --silence 2,7` writes the
+**Silencing and opposing stimulation.** `brian2_reference.py synthetic --silence 2,7 --text` writes the
 committed fixture `synthetic-silenced-brian2`: the synthetic schedule with neurons 2 and 7 silenced
-by the model's rule, 405 spikes. Neuron 2 is kicked and inhibitory, and silencing it releases
+by the model's rule, 405 spikes. `--text` writes the kicks' compressed rows and the spike events as
+the integer arrays of one JSON file, `events.json`, so the fixture is committed as text; every
+kick is the manifest's `kick_mv`, so the text form leaves the kick values out. Neuron 2 is kicked and inhibitory, and silencing it releases
 neuron 17, which never fires without silencing. Neuron 7 is not kicked and fires through the
 connectome. Both keep spiking while silenced (48 and 11 spikes), so the fixture tells output
 silencing from clamping and from no silencing at all. `ConnectomeNetworkTest.silencedMatchesBrian2Spikes`

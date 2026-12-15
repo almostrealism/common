@@ -59,7 +59,7 @@ This module exists to:
   the same unchanged model on any converted connectome (MaleCNS, for example), driving the neurons
   named by body id or cell type (optionally only those on one side), optionally a second set at
   its own rate (`--stimulate2-*`, `--rate2`) and silenced neurons (`--silence-*`), and writes the
-  same outputs (`synthetic --silence` writes the committed `synthetic-silenced-brian2` fixture);
+  same outputs (`synthetic --silence 2,7 --text` writes the committed `synthetic-silenced-brian2` fixture, its events as JSON);
   `summarize --watch <body ids> <run dir> ...` reads `sugar` or `experiment` outputs and prints
   the quantities a calibration is judged on (neurons above 10 Hz, and each watched neuron's mean
   rate, trials fired and first-spike median and interquartile range). A kick-schedule

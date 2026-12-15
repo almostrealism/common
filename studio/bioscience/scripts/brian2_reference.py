@@ -11,6 +11,9 @@ checked against Brian2, the simulator the model was written for:
     how the Java test builds its drive). The schedule makes the run deterministic, so
     the Java test can require the same spikes on the same steps. ``--silence``
     silences neurons as the authors' model does (see ``silenced_weights``).
+    ``--text`` writes the same events as one JSON file (``events.json``)
+    instead of safetensors, for a reference small enough to commit as text
+    (every kick is ``kick_mv``, so the text form leaves the kick values out).
 
 ``circuit``
     Cuts the sugar circuit out of the FlyWire 630 connectome: every neuron that
@@ -52,7 +55,7 @@ are listed in requirements.txt. They are imported only inside the functions
 that run a reference, so the script's tests need only numpy.
 
 Usage:
-    brian2_reference.py synthetic --connectome <csr dir> --output <dir>
+    brian2_reference.py synthetic --connectome <csr dir> [--silence 2,7] [--text] --output <dir>
     brian2_reference.py circuit --source <FlyWire dir> --rates <sugar output> \\
         --connectome-output <dir> --output <dir>
     brian2_reference.py sugar --repo <model repo> --snapshot 630 --rate 150 \\
@@ -103,6 +106,7 @@ SUGAR_NEURONS = (
 
 KICKS_OUTPUT = "kicks.safetensors"
 SPIKES_OUTPUT = "spikes.safetensors"
+EVENTS_OUTPUT = "events.json"
 RATES_OUTPUT = "rates.safetensors"
 MANIFEST_OUTPUT = "manifest.json"
 NEURONS_INPUT = "neurons.csv"
@@ -283,12 +287,34 @@ def run_kicks(connectome, drive, driven, synapse_mv, silenced=()):
     return spikes
 
 
-def write_events(output, drive, spikes):
+def write_events(output, drive, spikes, text=False):
     """Writes the kicks of a run in compressed rows by step (``kick_offsets``,
     ``kick_neurons``, ``kick_values``) and its spikes as ``(step, neuron)``
-    events."""
+    events, flattened.
+
+    Args:
+        output: the output directory.
+        drive: the ``[steps, neurons]`` kick schedule.
+        spikes: the ``[steps, neurons]`` spike array.
+        text: whether to write the integer arrays (``kick_offsets``,
+            ``kick_neurons``, ``spikes``) as one JSON object (``EVENTS_OUTPUT``)
+            rather than writing all four as two safetensors files. The kick
+            values are left out of the text form: every kick of a schedule is
+            ``KICK_MV``, which the manifest records as ``kick_mv``.
+    """
     os.makedirs(output, exist_ok=True)
     offsets, neurons, values = compressed_steps(drive)
+    if text:
+        if np.any(values != KICK_MV):
+            raise SystemExit("a text reference needs every kick to be %s mV" % KICK_MV)
+        with open(os.path.join(output, EVENTS_OUTPUT), "w") as out:
+            json.dump({
+                "kick_offsets": [int(i) for i in offsets],
+                "kick_neurons": [int(i) for i in neurons],
+                "spikes": [int(i) for i in events(spikes).reshape(-1)],
+            }, out, sort_keys=True)
+            out.write("\n")
+        return
     male_cns.write_safetensors(os.path.join(output, KICKS_OUTPUT), [
         ("kick_offsets", "I32", offsets), ("kick_neurons", "I32", neurons), ("kick_values", "F32", values)])
     male_cns.write_safetensors(os.path.join(output, SPIKES_OUTPUT), [("spikes", "I32", events(spikes))])
@@ -317,7 +343,7 @@ def synthetic_command(args):
     drive = kick_schedule(n, SYNTHETIC_DRIVEN, args.steps, SYNTHETIC_RATE_HZ, SYNTHETIC_SEED)
     spikes = run_kicks(connectome, drive, SYNTHETIC_DRIVEN, args.synapse_weight, silenced)
 
-    write_events(args.output, drive, spikes)
+    write_events(args.output, drive, spikes, args.text)
     write_manifest(args.output, {
         "experiment": "synthetic kick schedule",
         "connectome": os.path.basename(os.path.normpath(args.connectome)),
@@ -587,6 +613,8 @@ def main(argv=None):
     synthetic.add_argument("--synapse-weight", type=float, default=SYNTHETIC_SYNAPSE_MV,
                            help="synaptic potential of one synapse in mV")
     synthetic.add_argument("--silence", help="comma-separated indices of neurons to silence")
+    synthetic.add_argument("--text", action="store_true",
+                           help="write the events as JSON (events.json) instead of safetensors")
     synthetic.set_defaults(run=synthetic_command)
 
     circuit = commands.add_parser("circuit", help="deterministic spikes on the FlyWire sugar circuit")
