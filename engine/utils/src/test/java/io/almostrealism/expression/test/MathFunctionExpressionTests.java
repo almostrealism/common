@@ -281,6 +281,23 @@ public class MathFunctionExpressionTests extends TestSuiteBase implements Expres
 	}
 
 	/**
+	 * Folding a constant operand computes the same polynomial as the expression {@link Erf#of}
+	 * builds for a variable one: the tail of the error function of the kernel index, with the
+	 * index substituted, plus the constant sign agrees with the folded value to double precision,
+	 * not merely to the approximation's error.
+	 */
+	@Test(timeout = 30000)
+	public void erfFoldingMatchesRenderedExpression() {
+		Erf erf = (Erf) Erf.of(operand());
+		Expression<?> tail = erf.getChildren().get(1);
+		for (int i = 1; i <= 4; i++) {
+			double rendered = 1.0 + tail.withIndex(kernel(), new IntegerConstant(i)).doubleValue().getAsDouble();
+			double folded = Erf.of(e((double) i)).doubleValue().getAsDouble();
+			Assert.assertEquals("erf(" + i + ")", folded, rendered, 1e-12);
+		}
+	}
+
+	/**
 	 * The derivative of {@link Erf} is {@code 2 / sqrt(pi) exp(-x^2)}, an exponential of the
 	 * operand, not the derivative of the approximation's polynomial.
 	 */
