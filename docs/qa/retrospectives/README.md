@@ -23,8 +23,10 @@ report plus one appended row in the survey ledger. A person reviews each report
 and decides whether to act on any of its proposals. Those decisions may be
 recorded on the report's own branch as a closing `## Decisions (<date>)` section
 with one row per proposal: the decision, the reason for it, and the tracker task
-or branch that carries it. The ledger has no decisions column, so its row is
-left unchanged.
+or branch that carries it. That section is added after the run, by the person
+triaging the report or by a job they dispatch for it; the run itself still edits
+only its report and the ledger (see "Conventions" below). The ledger has no
+decisions column, so its row is left unchanged.
 
 ## What a report is — and is not
 
