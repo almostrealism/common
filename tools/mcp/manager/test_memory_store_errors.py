@@ -8,10 +8,11 @@ These tests drive the real client with ``urlopen`` patched to raise.
 
 import io
 import os
+import socket
 import sys
 import unittest
-from unittest.mock import patch
-from urllib.error import HTTPError
+from unittest.mock import MagicMock, patch
+from urllib.error import HTTPError, URLError
 
 _MANAGER_DIR = os.path.dirname(os.path.abspath(__file__))
 if _MANAGER_DIR not in sys.path:
@@ -75,6 +76,53 @@ class TestClientRaisesOnErrorStatus(unittest.TestCase):
             self.assertEqual("busy", caught.exception.message)
             self.assertEqual(1, op.call_count, "a write may already be committed")
             clock.sleep.assert_not_called()
+
+    def test_timeout_on_a_write_is_not_retried(self):
+        failures = [
+            TimeoutError("read timed out"),
+            URLError(socket.timeout("timed out")),
+            ConnectionResetError("reset by peer"),
+            URLError(ConnectionResetError("reset by peer")),
+        ]
+        for failure in failures:
+            with patch.object(memory_http_client, "time") as clock, \
+                    patch.object(memory_http_client, "urlopen", side_effect=failure) as op:
+                with self.assertRaises(ConnectionError) as caught:
+                    self.client.store(content="c", repo_url="r", branch="b")
+            self.assertNotIsInstance(caught.exception, MemoryServerError)
+            self.assertEqual(1, op.call_count, f"{failure!r} may follow a committed write")
+            clock.sleep.assert_not_called()
+
+    def test_write_never_sent_is_retried(self):
+        failures = [
+            URLError(ConnectionRefusedError("refused")),
+            ConnectionRefusedError("refused"),
+            URLError(socket.gaierror("no such host")),
+        ]
+        for failure in failures:
+            with patch.object(memory_http_client, "time"), \
+                    patch.object(memory_http_client, "urlopen", side_effect=failure) as op:
+                with self.assertRaises(ConnectionError):
+                    self.client.bulk_import([{"content": "c"}])
+            self.assertEqual(memory_http_client._MAX_RETRIES + 1, op.call_count)
+
+    def test_write_succeeds_after_a_refused_connection(self):
+        response = MagicMock()
+        response.__enter__.return_value.read.return_value = b'{"id":"e1"}'
+        side_effects = [URLError(ConnectionRefusedError("refused")), response]
+        with patch.object(memory_http_client, "time"), \
+                patch.object(memory_http_client, "urlopen", side_effect=side_effects) as op:
+            entry = self.client.store(content="c", repo_url="r", branch="b")
+        self.assertEqual({"id": "e1"}, entry)
+        self.assertEqual(2, op.call_count)
+
+    def test_timeout_on_a_read_is_retried(self):
+        with patch.object(memory_http_client, "time"), \
+                patch.object(memory_http_client, "urlopen",
+                             side_effect=TimeoutError("read timed out")) as op:
+            with self.assertRaises(ConnectionError):
+                self.client.search(query="q")
+        self.assertEqual(memory_http_client._MAX_RETRIES + 1, op.call_count)
 
     def test_non_json_body_is_carried_as_the_message(self):
         with patch.object(memory_http_client, "urlopen",

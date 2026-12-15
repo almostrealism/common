@@ -9,6 +9,7 @@ centralized memory service.
 import json
 import logging
 import os
+import socket
 import time
 from typing import Optional
 from urllib.error import HTTPError, URLError
@@ -424,6 +425,25 @@ class MemoryHTTPClient:
         message = result.get("error") if isinstance(result, dict) else None
         raise MemoryResponseError(str(message or f"response has no '{key}' list"))
 
+    @staticmethod
+    def _never_reached_server(error: BaseException) -> bool:
+        """Whether a transport failure proves the request was never received.
+
+        A refused connection or an unresolvable host fails before any byte
+        of the request is sent, so repeating even a write is harmless. A
+        timeout, a reset, or any other failure may have happened after the
+        server read and committed the request, so it proves nothing.
+
+        Args:
+            error: The exception ``urlopen`` or the response read raised.
+
+        Returns:
+            True only for a refused connection or a name-resolution failure,
+            whether raised bare or wrapped in a :class:`URLError`.
+        """
+        cause = error.reason if isinstance(error, URLError) else error
+        return isinstance(cause, (ConnectionRefusedError, socket.gaierror))
+
     def _get(self, path: str, timeout: int = _REQUEST_TIMEOUT) -> dict | list:
         """GET a JSON resource from the ar-memory server."""
         return self._request("GET", path, timeout=timeout, idempotent=True)
@@ -464,8 +484,11 @@ class MemoryHTTPClient:
             payload: Optional JSON body.
             timeout: Request timeout in seconds.
             idempotent: Whether repeating the request is harmless. A 5xx
-                answer is retried only when it is; a write carries no
-                idempotency key, so retrying it could store it twice.
+                answer, a timeout, or a connection dropped mid-exchange is
+                retried only when it is; a write carries no idempotency key,
+                so retrying it could store it twice. A write is retried only
+                after a failure that proves the server never received it
+                (see :meth:`_never_reached_server`).
 
         Returns:
             Parsed JSON response.
@@ -476,7 +499,9 @@ class MemoryHTTPClient:
                 is not idempotent, is raised at once; a 5xx answer to an
                 idempotent request is retried and raised when the retries
                 are spent.
-            ConnectionError: If the server is unreachable after retries.
+            ConnectionError: If the server is unreachable after retries, or
+                at once when a request that is not idempotent fails in a way
+                that leaves open whether the server received it.
         """
         url = self._base_url.rstrip("/") + path
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload else None
@@ -503,10 +528,11 @@ class MemoryHTTPClient:
                 if e.code < 500 or not idempotent:
                     raise last_error from e
             except (URLError, OSError, TimeoutError) as e:
-                # TODO(review): a read timeout on a non-idempotent write is still retried, so it may be stored twice.
                 last_error = ConnectionError(
                     f"ar-memory unreachable at {url}: {e}"
                 )
+                if not idempotent and not self._never_reached_server(e):
+                    raise last_error from e
 
             if attempt < _MAX_RETRIES:
                 time.sleep(_RETRY_DELAY)
