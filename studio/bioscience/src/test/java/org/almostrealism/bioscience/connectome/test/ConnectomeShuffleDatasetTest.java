@@ -112,12 +112,14 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 
 	/**
 	 * The entries of {@code connectome.json} a shuffle shares with the real FlyWire 630 connectome:
-	 * its dataset, source and source checksums, edge filter, and the neuron, edge, synapse and
-	 * inhibitory-edge totals, all of which a shuffle of either mode preserves.
+	 * its dataset, source and source checksums, edge filter and sign rule, the neuron, edge,
+	 * synapse, excitatory-edge, inhibitory-edge and inhibitory-neuron totals, and the largest
+	 * in-degree, all of which a shuffle of either mode preserves.
 	 */
 	private static final String[] PROVENANCE_KEYS = {
-			"dataset", "source", "source_sha256", "neurons_rule", "min_count",
-			"neurons", "edges", "synapses", "inhibitory_edges"
+			"dataset", "source", "source_sha256", "neurons_rule", "sign", "min_count",
+			"neurons", "edges", "synapses", "excitatory_edges", "inhibitory_edges",
+			"inhibitory_neurons", "max_in_degree"
 	};
 
 	/** The weight shuffle stays below its bound over the full sample. */

@@ -206,8 +206,9 @@ class ConversionTest(unittest.TestCase):
                     self.assertEqual(disagreeing, "differ from the `signs` entry of its presynaptic neuron" in source.read(), mode)
 
     def test_provenance_matches_the_real_connectome(self):
-        keys = ("dataset", "source", "source_sha256", "neurons_rule", "min_count",
-                "neurons", "edges", "synapses", "inhibitory_edges")
+        keys = ("dataset", "source", "source_sha256", "neurons_rule", "sign", "min_count",
+                "neurons", "edges", "synapses", "excitatory_edges", "inhibitory_edges",
+                "inhibitory_neurons", "max_in_degree")
         sums = {"edges.csv": "0" * 64}
         with tempfile.TemporaryDirectory() as root:
             real = connectome_csr.convert(connectome_csr.synthetic(NEURONS), os.path.join(root, "real"), 2, sums, "t")
