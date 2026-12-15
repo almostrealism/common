@@ -33,7 +33,8 @@ The values of ``merge_readiness``:
   in any other computed state, the labeller's ``ci: needs
   attention`` / ``ci: review limit`` / ``ci: stalled``, or a companion PR that
   is a draft, failing, has open threads, or is itself blocked in any of
-  those ways.
+  those ways, or a dependent repository whose companion PR could not be
+  looked up or read at all.
 - ``ready_to_merge`` — not a draft, CI passed on the head commit, no
   unresolved review thread on the PR or any companion PR, and no labeller
   stage other than ``ci: ready for review``.
@@ -50,6 +51,11 @@ import github_check_status
 # The status :func:`head_ci_status` reports for a head commit whose CI could
 # only be partly read: some GitHub request failed, so a pass cannot be trusted.
 INCOMPLETE = "incomplete"
+
+# The error :func:`assess` records for a dependent repository it left unread
+# because the caller's workspace scope could not confirm its org.
+UNCONFIRMED_SCOPE = ("its org is not confirmed as named by the workstream's "
+                     "own workspace alone, so it was not inspected")
 
 MERGED = "merged"
 CLOSED = "closed"
@@ -105,8 +111,9 @@ def derive(pr: dict, ci_status: Optional[str], unresolved: Optional[int],
             closed or a draft.
         unresolved: The number of unresolved review threads, or ``None`` when
             they could not be read (which blocks: readiness fails closed).
-        companions: One dict per open companion PR, each with ``repo`` and
-            ``number`` and either ``error`` or ``draft``, ``labels`` (names),
+        companions: One dict per open companion PR, each with ``repo``, and
+            either ``error`` (``number`` too when the PR was found) or
+            ``number``, ``draft``, ``labels`` (names),
             ``mergeable``, ``mergeable_state``, ``ci_status`` and
             ``unresolved``.
 
@@ -135,7 +142,9 @@ def derive(pr: dict, ci_status: Optional[str], unresolved: Optional[int],
     _thread_reason(unresolved, "this PR", blockers)
     _mergeability_reason(pr, "this PR", blockers, waiting)
     for companion in companions:
-        name = f"companion PR {companion.get('repo')}#{companion.get('number')}"
+        name = (f"companion PR {companion.get('repo')}#{companion['number']}"
+                if companion.get("number") else
+                f"the companion PR in {companion.get('repo')}")
         if companion.get("error"):
             blockers.append(f"{name} could not be read: {companion['error']}")
             continue
@@ -320,7 +329,10 @@ def assess(owner: str, repo: str, pr: dict, workstream_id: str = "",
     head commit's CI is read when ``head_ci`` is not given, then the PR's
     unresolved review threads and, for a workstream with dependent
     repositories, every open companion PR on the same branch (its draft flag,
-    labels, mergeability, head commit's CI and unresolved threads).
+    labels, mergeability, head commit's CI and unresolved threads). A
+    dependent repository the caller's workspace scope leaves unread is
+    recorded as a companion with an ``error``, which blocks: readiness never
+    takes "not inspected" for "no companion".
 
     Args:
         owner: The PR's repository owner.
@@ -350,9 +362,10 @@ def assess(owner: str, repo: str, pr: dict, workstream_id: str = "",
         head_ci = github_check_status.read_head(owner, repo, sha)
     ci_status = head_ci_status(head_ci) if head_ci is not None else None
     unresolved = unresolved_thread_count(owner, repo, pr.get("number"))
-    companions = []
     # The pair is explicit when org is: a caller passes org and repo together.
-    repos = companion_prs.companion_repos(workstream_id, org, "")
+    repos, unconfirmed = companion_prs.dependent_repos(workstream_id, org, "")
+    companions = [{"repo": f"{c_owner}/{c_name}", "error": UNCONFIRMED_SCOPE}
+                  for c_owner, c_name in unconfirmed]
     for entry in companion_prs.find_prs(repos, head.get("ref", "")) if repos else []:
         if entry.get("error"):
             companions.append(dict(entry))

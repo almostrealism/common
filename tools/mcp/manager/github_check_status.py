@@ -19,6 +19,11 @@ from urllib.parse import quote
 # Conclusions that count as a clean pass.
 _PASSING = ("success", "skipped", "neutral")
 
+# The check-runs listing is read 100 runs (GitHub's maximum) to a page, over at
+# most this many pages, so a surprising total cannot loop without end.
+_CHECK_RUN_PAGE_SIZE = 100
+_CHECK_RUN_MAX_PAGES = 20
+
 
 def commit_status_signal(state: str):
     """Map a combined commit-status ``state`` onto a ``(status, conclusion)``
@@ -96,6 +101,49 @@ def overall_status(workflow_runs: list, check_runs: list,
     return "mixed"
 
 
+def read_check_runs(owner: str, repo: str, head_sha: str) -> dict:
+    """Read every check run of one commit, following the listing's pages.
+
+    GitHub returns at most one page of check runs per request (30 unless asked
+    for more, 100 at most), and matrix shards retried over several attempts can
+    put a commit well past that, so a failing check may sit on a later page.
+    Pages are requested until the reported ``total_count`` is collected or a
+    page comes back short, bounded by :data:`_CHECK_RUN_MAX_PAGES`.
+
+    Args:
+        owner: Repository owner.
+        repo: Repository name.
+        head_sha: The commit whose check runs are read.
+
+    Returns:
+        ``{"check_runs": [...], "total_count": n}`` holding every page's runs,
+        or the error dict of the first request that failed. A listing still
+        incomplete after the page bound is reported as an error too, so a
+        caller never mistakes part of the runs for all of them.
+    """
+    collected: list = []
+    total = None
+    for page in range(1, _CHECK_RUN_MAX_PAGES + 1):
+        result = server._github_request(
+            "GET",
+            f"/repos/{owner}/{repo}/commits/{head_sha}/check-runs"
+            f"?per_page={_CHECK_RUN_PAGE_SIZE}&page={page}",
+        )
+        if isinstance(result, dict) and result.get("ok") is False:
+            return result
+        if not isinstance(result, dict):
+            return {"ok": False, "error": "Unexpected response listing check runs"}
+        listed = result.get("check_runs") or []
+        collected.extend(listed)
+        total = result.get("total_count", total)
+        if len(listed) < _CHECK_RUN_PAGE_SIZE or (
+                total is not None and len(collected) >= total):
+            return {"check_runs": collected, "total_count": len(collected)}
+    return {"ok": False,
+            "error": f"more than {_CHECK_RUN_MAX_PAGES * _CHECK_RUN_PAGE_SIZE} "
+                     "check runs; the listing was not read in full"}
+
+
 def read_head(owner: str, repo: str, head_sha: str) -> dict:
     """Read every CI signal GitHub holds for one head commit.
 
@@ -149,11 +197,7 @@ def read_head(owner: str, repo: str, head_sha: str) -> dict:
                 "html_url": run.get("html_url", ""),
             })
 
-    # Fetch check runs for the head SHA
-    check_result = server._github_request(
-        "GET",
-        f"/repos/{owner}/{repo}/commits/{head_sha}/check-runs",
-    )
+    check_result = read_check_runs(owner, repo, head_sha)
 
     if isinstance(check_result, dict) and check_result.get("ok") is False:
         # A fine-grained PAT may have Actions:read but not Checks:read on a

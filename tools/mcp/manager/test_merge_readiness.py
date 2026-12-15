@@ -19,6 +19,7 @@ if _MANAGER_DIR not in sys.path:
 from manager_test_support import (  # noqa: E402
     server, _grant_all_scopes, _no_review_threads, _review_threads,
 )
+import github_check_status  # noqa: E402
 import merge_readiness  # noqa: E402
 
 READY = "ci: ready for review"
@@ -297,8 +298,8 @@ class ToolReadinessTest(unittest.TestCase):
         mock_gh.side_effect = [pull(labels=(READY,)), runs(), checks(),
                                companion, runs(sha="def456"), checks()]
         found = [{"repo": "owner/dep", "found": True, "number": 5}]
-        with patch.object(merge_readiness.companion_prs, "companion_repos",
-                          return_value=[("owner", "dep")]), \
+        with patch.object(merge_readiness.companion_prs, "dependent_repos",
+                          return_value=([("owner", "dep")], [])), \
                 patch.object(merge_readiness.companion_prs, "find_prs",
                              return_value=found):
             result = server.github_pr_check_status(pr_number=42)
@@ -312,8 +313,8 @@ class ToolReadinessTest(unittest.TestCase):
         mock_gh.side_effect = [pull(labels=(READY,)), runs(), checks(),
                                companion, runs(sha="def456"), checks()]
         found = [{"repo": "owner/dep", "found": True, "number": 5}]
-        with patch.object(merge_readiness.companion_prs, "companion_repos",
-                          return_value=[("owner", "dep")]), \
+        with patch.object(merge_readiness.companion_prs, "dependent_repos",
+                          return_value=([("owner", "dep")], [])), \
                 patch.object(merge_readiness.companion_prs, "find_prs",
                              return_value=found):
             result = server.github_pr_labels(pr_number=42)
@@ -345,6 +346,45 @@ class ToolReadinessTest(unittest.TestCase):
                                pull(labels=(READY,)), runs(), checks()]
         self.assertEqual(server.github_pr_labels()["merge_readiness"],
                          merge_readiness.READY_TO_MERGE)
+
+    @patch.object(server, "_github_request")
+    def test_a_failing_check_on_a_later_page_blocks(self, mock_gh, _):
+        first = {"total_count": 101, "check_runs": [
+            dict(checks()["check_runs"][0], id=n) for n in range(100)]}
+        second = {"total_count": 101,
+                  "check_runs": checks(conclusion="failure")["check_runs"]}
+        mock_gh.side_effect = [pull(labels=(READY,)), runs(), first, second]
+        result = server.github_pr_check_status(pr_number=42)
+        self.assertEqual(len(result["check_runs"]), 101)
+        self.assertEqual(result["overall_status"], "failure")
+        self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED)
+        paths = [call.args[1] for call in mock_gh.call_args_list]
+        self.assertTrue(paths[2].endswith("check-runs?per_page=100&page=1"), paths)
+        self.assertTrue(paths[3].endswith("check-runs?per_page=100&page=2"), paths)
+
+    @patch.object(server, "_github_request")
+    def test_a_check_run_listing_past_the_page_bound_is_not_ready(self, mock_gh, _):
+        full = {"total_count": 5000, "check_runs": [
+            dict(checks()["check_runs"][0], id=n) for n in range(100)]}
+        pages = github_check_status._CHECK_RUN_MAX_PAGES
+        mock_gh.side_effect = [pull(labels=(READY,)), runs()] + [full] * pages \
+            + [{"total_count": 0}]
+        result = server.github_pr_check_status(pr_number=42)
+        self.assertIn("check_runs_error", result["errors"])
+        self.assertEqual(result["check_runs"], [])
+        self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED)
+
+    @patch.object(server, "_github_request")
+    def test_a_dependent_repo_the_scope_left_unread_blocks(self, mock_gh, _):
+        mock_gh.side_effect = [pull(labels=(READY,)), runs(), checks()]
+        with patch.object(merge_readiness.companion_prs, "dependent_repos",
+                          return_value=([], [("other", "dep")])):
+            result = server.github_pr_check_status(pr_number=42)
+        self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED)
+        self.assertEqual(result["companion_prs"], [
+            {"repo": "other/dep", "error": merge_readiness.UNCONFIRMED_SCOPE}])
+        self.assertIn("the companion PR in other/dep could not be read: "
+                      + merge_readiness.UNCONFIRMED_SCOPE, result["merge_blockers"])
 
 
 if __name__ == "__main__":

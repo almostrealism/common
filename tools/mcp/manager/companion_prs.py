@@ -47,15 +47,41 @@ def companion_repos(workstream_id: str, org: str, repo: str) -> list:
         letter case, is covered once, under its first spelling, since GitHub
         matches owner and repository names without regard to case.
     """
+    return dependent_repos(workstream_id, org, repo)[0]
+
+
+def dependent_repos(workstream_id: str, org: str, repo: str) -> tuple:
+    """Split the workstream's dependent repositories into those a tool call
+    may read and those it must leave out.
+
+    :func:`companion_repos` keeps only the first list, which suits a listing
+    tool. A caller that must fail closed (a merge-readiness verdict) reads the
+    second too: a repository left out was configured but never inspected, which
+    is not the same as having no companion.
+
+    Args:
+        workstream_id: The workstream named by the caller, or empty to use the
+            one bound to the request's token.
+        org: The caller's explicit org; any explicit address means no
+            companions.
+        repo: The caller's explicit repository name.
+
+    Returns:
+        ``(readable, unconfirmed)``: two lists of ``(owner, repo)`` tuples in
+        configuration order. ``unconfirmed`` holds the dependent repositories
+        left out because :func:`_dependent_org_in_scope` could not confirm
+        their org for a workspace-scoped caller.
+    """
     if org or repo:
-        return []
+        return [], []
     effective = workstream_id or server._get_token_workstream_id() or ""
     if not effective:
-        return []
+        return [], []
     ws = server._find_workstream(effective)
     if not isinstance(ws, dict):
-        return []
+        return [], []
     repos = []
+    unconfirmed = []
     seen = set()
     for url in ws.get("dependentRepos") or []:
         parsed = github_api._extract_owner_repo(url) if isinstance(url, str) else None
@@ -69,9 +95,10 @@ def companion_repos(workstream_id: str, org: str, repo: str) -> list:
             _log.warning("Skipping dependent repository %s/%s of workstream %s: its org "
                          "is not confirmed as named by the workstream's own "
                          "workspace alone", parsed[0], parsed[1], effective)
+            unconfirmed.append(parsed)
             continue
         repos.append(parsed)
-    return repos
+    return repos, unconfirmed
 
 
 def _dependent_org_in_scope(workstream_id: str, owner: str) -> bool:

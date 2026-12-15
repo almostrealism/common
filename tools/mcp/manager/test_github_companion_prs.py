@@ -332,6 +332,25 @@ class TestCompanionPrCoverage(unittest.TestCase):
                 self.assertEqual([], companion_prs.companion_repos("ws-companion", "", ""),
                                  (claimed, own))
 
+    def test_dependent_repos_reports_what_the_scope_check_left_out(self):
+        """A repository left out by the scope check is returned as unconfirmed,
+        so a caller that must fail closed can tell it from no companion."""
+        import companion_prs
+        configured = [github_api._extract_owner_repo(url)
+                      for url in WORKSTREAM["dependentRepos"]]
+        with patch.object(server, "_find_workstream", return_value=WORKSTREAM), \
+             patch.object(server, "_get_workspace_scopes", return_value=["T-OWN"]), \
+             patch.object(workspace_map, "_workspaces_naming_org", return_value=None), \
+             patch.object(server, "_workspace_for_workstream", return_value="T-OWN"):
+            self.assertEqual(([], configured),
+                             companion_prs.dependent_repos("ws-companion", "", ""))
+        with patch.object(server, "_find_workstream", return_value=WORKSTREAM), \
+             patch.object(server, "_get_workspace_scopes", return_value=[]):
+            self.assertEqual((configured, []),
+                             companion_prs.dependent_repos("ws-companion", "", ""))
+            self.assertEqual(([], []),
+                             companion_prs.dependent_repos("ws-companion", "org", "r"))
+
     def test_dependent_listed_twice_in_different_case_is_covered_once(self):
         """GitHub matches owner and repository without regard to case, so a
         repository listed twice is read once, under its first spelling."""
