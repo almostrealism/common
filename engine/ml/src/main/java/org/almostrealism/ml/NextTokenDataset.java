@@ -105,7 +105,10 @@ public class NextTokenDataset implements Dataset<PackedCollection>, Destroyable,
 	/** Distance between the starts of consecutive windows. */
 	private final int stride;
 
-	/** Maximum number of windows, or a non-positive value for no cap. */
+	/**
+	 * Maximum number of windows per pass, {@link Integer#MAX_VALUE} for no cap. Zero is a real cap:
+	 * a {@link #batch(int) view} of a dataset that yields no windows yields none either.
+	 */
 	private final int maxWindows;
 
 	/** Number of consecutive windows in every sample. */
@@ -191,29 +194,30 @@ public class NextTokenDataset implements Dataset<PackedCollection>, Destroyable,
 		this.vocabSize = vocabSize;
 		this.seqLen = seqLen;
 		this.stride = stride;
-		this.maxWindows = maxWindows;
+		this.maxWindows = maxWindows > 0 ? maxWindows : Integer.MAX_VALUE;
 		this.batchSize = 1;
 	}
 
 	/**
 	 * Creates a dataset over the region {@code [start, end)} of another dataset's tokens, with the
-	 * same vocabulary size, window length, stride and window cap and the given batch size. The token
-	 * array is shared rather than copied: it is owned by the datasets, never modified, and was
+	 * same vocabulary size, window length and stride and the given window cap and batch size. The
+	 * token array is shared rather than copied: it is owned by the datasets, never modified, and was
 	 * validated over the parent's region, which contains this one.
 	 *
-	 * @param parent    the dataset whose tokens and configuration are shared
-	 * @param start     the first token of the region, within the parent's region
-	 * @param end       the end (exclusive) of the region, within the parent's region
-	 * @param batchSize the number of consecutive windows in every sample
+	 * @param parent     the dataset whose tokens and configuration are shared
+	 * @param start      the first token of the region, within the parent's region
+	 * @param end        the end (exclusive) of the region, within the parent's region
+	 * @param maxWindows the maximum number of windows per pass, {@link Integer#MAX_VALUE} for no cap
+	 * @param batchSize  the number of consecutive windows in every sample
 	 */
-	private NextTokenDataset(NextTokenDataset parent, int start, int end, int batchSize) {
+	private NextTokenDataset(NextTokenDataset parent, int start, int end, int maxWindows, int batchSize) {
 		this.tokens = parent.tokens;
 		this.start = start;
 		this.end = end;
 		this.vocabSize = parent.vocabSize;
 		this.seqLen = parent.seqLen;
 		this.stride = parent.stride;
-		this.maxWindows = parent.maxWindows;
+		this.maxWindows = maxWindows;
 		this.batchSize = batchSize;
 	}
 
@@ -263,8 +267,7 @@ public class NextTokenDataset implements Dataset<PackedCollection>, Destroyable,
 	 * @return the window count per pass
 	 */
 	public int getWindowCount() {
-		int count = getAvailableWindowCount();
-		int capped = maxWindows > 0 ? Math.min(count, maxWindows) : count;
+		int capped = Math.min(getAvailableWindowCount(), maxWindows);
 		return capped - capped % batchSize;
 	}
 
@@ -360,19 +363,22 @@ public class NextTokenDataset implements Dataset<PackedCollection>, Destroyable,
 
 		int seam = start + (int) Math.round((end - start) * ratio);
 		List<Dataset<PackedCollection>> parts = new ArrayList<>();
-		parts.add(new NextTokenDataset(this, start, seam, batchSize));
-		parts.add(new NextTokenDataset(this, seam, end, batchSize));
+		parts.add(new NextTokenDataset(this, start, seam, maxWindows, batchSize));
+		parts.add(new NextTokenDataset(this, seam, end, maxWindows, batchSize));
 		return parts;
 	}
 
 	/**
-	 * Returns a dataset over the same region, with the same stride, window cap and rotation, whose
-	 * every sample holds {@code batchSize} consecutive windows: inputs of {@code (batchSize, seqLen)}
-	 * token ids, one window per row, and targets of {@code (batchSize * seqLen, vocabSize)} one-hot
-	 * rows, one per position, the layout of a {@link CausalLanguageModel} of the same batch size (see
-	 * the class documentation). A batch size of one yields the windows of this dataset unchanged.
-	 * The returned dataset owns its own collections and starts its own rotation; this dataset is
-	 * not affected.
+	 * Returns a dataset over the same region, with the same stride and rotation, whose every sample
+	 * holds {@code batchSize} consecutive windows: inputs of {@code (batchSize, seqLen)} token ids,
+	 * one window per row, and targets of {@code (batchSize * seqLen, vocabSize)} one-hot rows, one
+	 * per position, the layout of a {@link CausalLanguageModel} of the same batch size (see the class
+	 * documentation). Its window cap is this dataset's {@link #getWindowCount() window count}, so a
+	 * pass over it never yields a window beyond those a pass over this dataset yields: re-batching a
+	 * batched dataset, such as taking the batch-1 view of it to score with a model of one window,
+	 * cannot bring back the windows its whole batches left out. A batch size of one on an unbatched
+	 * dataset yields its windows unchanged. The returned dataset owns its own collections and starts
+	 * its own rotation; this dataset is not affected.
 	 *
 	 * @param batchSize the number of windows per sample
 	 * @return the batched dataset
@@ -384,7 +390,7 @@ public class NextTokenDataset implements Dataset<PackedCollection>, Destroyable,
 			throw new IllegalArgumentException("Batch size must be positive, not " + batchSize);
 		}
 
-		return new NextTokenDataset(this, start, end, batchSize).setRotating(rotating);
+		return new NextTokenDataset(this, start, end, getWindowCount(), batchSize).setRotating(rotating);
 	}
 
 	/**

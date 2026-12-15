@@ -178,6 +178,47 @@ public class CausalLanguageModelBatchTest extends TestSuiteBase
 	}
 
 	/**
+	 * Re-batching a batched dataset never yields the windows its whole batches left out: with a cap
+	 * that is not a multiple of the batch size, the batch-1 view of the batched dataset yields only the
+	 * windows the batched dataset scores, and a batched dataset with no whole batch has a batch-1
+	 * view that yields nothing, rather than every window of the region.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void batchOneViewKeepsBatchedWindowCount() {
+		int cap = BATCH + 2;
+		int[] tokens = tokens(new Random(17));
+		NextTokenDataset windows = new NextTokenDataset(tokens, 0, tokens.length, VOCAB, SEQ_LEN, STRIDE, cap);
+		NextTokenDataset batches = windows.batch(BATCH);
+		NextTokenDataset view = batches.batch(1);
+		NextTokenDataset few = new NextTokenDataset(tokens, 0, SEQ_LEN + 1 + STRIDE, VOCAB, SEQ_LEN, STRIDE, 0);
+		NextTokenDataset noBatches = few.batch(BATCH);
+		NextTokenDataset emptyView = noBatches.batch(1);
+		try {
+			Assert.assertEquals(cap, windows.getWindowCount());
+			Assert.assertEquals(BATCH, batches.getWindowCount());
+			Assert.assertEquals(BATCH, view.getWindowCount());
+			Assert.assertEquals(BATCH, view.getBatchCount());
+
+			Iterator<ValueTarget<PackedCollection>> expected = windows.iterator();
+			int count = 0;
+			for (ValueTarget<PackedCollection> sample : view) {
+				Assert.assertArrayEquals(expected.next().getInput().toArray(0, SEQ_LEN),
+						sample.getInput().toArray(0, SEQ_LEN), 0.0);
+				count++;
+			}
+
+			Assert.assertEquals(BATCH, count);
+
+			Assert.assertEquals(2, few.getWindowCount());
+			Assert.assertEquals(0, noBatches.getWindowCount());
+			Assert.assertEquals(0, emptyView.getWindowCount());
+			Assert.assertFalse(emptyView.iterator().hasNext());
+		} finally {
+			Destroyable.destroy(List.of(emptyView, noBatches, few, view, batches, windows));
+		}
+	}
+
+	/**
 	 * Every output row of a batched forward pass is the row a model of one window gives for the same
 	 * window over the same weights: the windows of a batch do not attend to each other.
 	 */
