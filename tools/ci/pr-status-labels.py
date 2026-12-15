@@ -1144,6 +1144,7 @@ def gather(client, pr, config=DEFAULTS, sleep=time.sleep):
                                   for context in config.remediation_statuses())
             if status]
         if config.cap_status:
+            # TODO(review): pick the settled-ci status naming this validate run, not the newest overall.
             settled = newest_status(statuses, config.settled_status)
             success = bool(settled) and settled.get("state") == "success"
             facts["settled_ci"] = settled.get("created_at") if success else None
