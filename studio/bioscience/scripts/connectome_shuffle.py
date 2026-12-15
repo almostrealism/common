@@ -177,6 +177,11 @@ def require_new_output(output, seed):
 def require_invariants(n, original, shuffled, mode):
     """Checks that a shuffle preserved what its mode promises.
 
+    Every mode keeps the weight multiset, every neuron's in-degree and
+    out-degree, and has no duplicate edge. ``weights`` keeps the edge set;
+    ``degree`` keeps the multiset of each neuron's outgoing weights and has no
+    self connection that was not already an edge.
+
     Args:
         n: the number of neurons.
         original: ``(pre, post, values)`` before the shuffle.
@@ -199,7 +204,9 @@ def require_invariants(n, original, shuffled, mode):
     if mode == "weights" and not np.array_equal(np.sort(post0 * n + pre0), np.sort(post1 * n + pre1)):
         raise ValueError("the weight shuffle changed the edge set")
     if mode == "degree":
-        out0 = np.bincount(pre0, weights=values0, minlength=n)
-        out1 = np.bincount(pre1, weights=values1, minlength=n)
-        if not np.array_equal(out0, out1):
-            raise ValueError("the degree shuffle changed a neuron's outgoing weight")
+        before, after = np.lexsort((values0, pre0)), np.lexsort((values1, pre1))
+        if not (np.array_equal(pre0[before], pre1[after]) and np.array_equal(values0[before], values1[after])):
+            raise ValueError("the degree shuffle changed a neuron's outgoing weights")
+        loops = (pre1 == post1)
+        if not np.all(contains(np.sort(post0 * n + pre0), (post1 * n + pre1)[loops])):
+            raise ValueError("the degree shuffle created a self connection")

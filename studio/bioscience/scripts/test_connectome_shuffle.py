@@ -13,7 +13,6 @@ Run from the repository root with:
     python3 -m unittest studio/bioscience/scripts/test_connectome_shuffle.py
 """
 
-# TODO(review): import these TestCases into tools/tests/test_bioscience_scripts.py so CI's python-tests job runs them.
 import contextlib
 import io
 import json
@@ -101,6 +100,22 @@ class InvariantsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             connectome_shuffle.require_invariants(n, (pre, post, values), (pre, moved, values), "degree")
 
+    def test_degree_rejects_moved_outgoing_weights_with_the_same_sum(self):
+        pre, post = np.array([0, 0, 1, 1]), np.array([1, 2, 2, 3])
+        original = (pre, post, np.array([2, 4, 3, 3]))
+        moved = (pre, post, np.array([3, 3, 2, 4]))
+        with self.assertRaisesRegex(ValueError, "outgoing weights"):
+            connectome_shuffle.require_invariants(4, original, moved, "degree")
+        connectome_shuffle.require_invariants(4, original, moved, "weights")
+
+    def test_degree_rejects_a_new_self_connection(self):
+        values = np.array([1, 1, 1])
+        ring = (np.array([0, 1, 2]), np.array([1, 2, 0]), values)
+        looped = (np.array([0, 1, 2]), np.array([0, 2, 1]), values)
+        with self.assertRaisesRegex(ValueError, "self connection"):
+            connectome_shuffle.require_invariants(3, ring, looped, "degree")
+        connectome_shuffle.require_invariants(3, looped, looped, "degree")
+
     def test_unknown_mode_or_negative_seed_rejected(self):
         n, pre, post, values = _edges()
         with self.assertRaises(ValueError):
@@ -160,9 +175,14 @@ class ConversionTest(unittest.TestCase):
             with open(os.path.join(output, "README.md")) as source:
                 self.assertIn("Mode: `weights`, seed 3", source.read())
             with open(os.path.join(output, "SHA256SUMS")) as source:
+                names = []
                 for line in source:
                     digest, name = line.split()
+                    names.append(name)
                     self.assertEqual(digest, male_cns.sha256(os.path.join(output, name)))
+            self.assertNotIn(connectome_csr.SPOT_CHECKS_OUTPUT, names)
+            self.assertFalse(os.path.exists(os.path.join(output, connectome_csr.SPOT_CHECKS_OUTPUT)))
+            self.assertTrue(os.path.exists(os.path.join(root, "real", connectome_csr.SPOT_CHECKS_OUTPUT)))
 
             tensors = male_cns.read_safetensors(os.path.join(output, connectome_csr.TENSORS_OUTPUT))
             original = male_cns.read_safetensors(os.path.join(root, "real", connectome_csr.TENSORS_OUTPUT))

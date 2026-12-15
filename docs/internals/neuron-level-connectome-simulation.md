@@ -412,7 +412,8 @@ order before any random draw, so a mode and seed name one shuffle whichever scri
 Under `weights` an edge carries the sign of the weight it received, so a neuron's outgoing edges may
 differ in sign; the `signs` tensor still records each neuron's transmitter. The spot checks of
 `connectome_csr.py` are made on the connectome before shuffling (they compare it with the source
-table), and the shuffle is then checked against the invariants of its mode. Mode and seed are
+table) and are not written, since they describe the real rows rather than the shuffled ones; the
+shuffle is then checked against the invariants of its mode. Mode and seed are
 recorded in `connectome.json` (or `shuffle.json` for a type matrix) and the README, and a shuffle is
 written only to a directory that does not yet exist. `test_connectome_shuffle.py` proves the
 invariants, determinism per seed (and independence of the input order), and that the shuffled type

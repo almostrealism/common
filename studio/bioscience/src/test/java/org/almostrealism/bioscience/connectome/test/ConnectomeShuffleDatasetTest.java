@@ -205,6 +205,9 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 		/** The number of steps of one trial. */
 		private final int steps;
 
+		/** The synaptic potential of one synapse the reference ran with, in millivolts. */
+		private final double synapseWeight;
+
 		/** MN9's rate in the Brian2 reference. */
 		private final double referenceRate;
 
@@ -226,6 +229,7 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 					.mapToLong(e -> Long.parseLong(e.getAsString())).toArray();
 			trials = manifest.get("trials").getAsInt();
 			steps = (int) Math.round(manifest.get("duration_s").getAsDouble() * 1000 / ConnectomeNetwork.DT);
+			synapseWeight = synapseWeight(manifest);
 
 			try (NeuronConnectome connectome = NeuronConnectome.load(flywire630());
 				 StateDictionary brian = new StateDictionary(reference.getPath())) {
@@ -321,13 +325,13 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 		}
 
 		/**
-		 * Creates the network of the experiment on a connectome.
+		 * Creates the network of the experiment on a connectome, with the reference's synapse weight.
 		 *
 		 * @param connectome the connectome
 		 * @return the network, which the caller destroys
 		 */
 		private ConnectomeNetwork network(NeuronConnectome connectome) {
-			return new ConnectomeNetwork(connectome, null, ConnectomeNetwork.SYNAPSE_WEIGHT, trials, RATE, 0, stimulated);
+			return new ConnectomeNetwork(connectome, null, synapseWeight, trials, RATE, 0, stimulated);
 		}
 
 		/**

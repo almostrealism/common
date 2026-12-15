@@ -34,8 +34,10 @@ the FlyWire tables, so the default is 1.
 the connectome itself: the edges that pass ``--min-count`` are shuffled by
 ``connectome_shuffle`` (see that module for what each mode preserves). The spot
 checks are made on the connectome before shuffling, which they compare with
-the source table; the shuffle is then checked against the invariants of its
-mode, and its mode and seed are recorded in ``connectome.json`` and the README.
+the source table, and are not written: they describe the real rows, not the
+shuffled ones, so a shuffle has no ``spot-checks.json``. The shuffle is then
+checked against the invariants of its mode, and its mode and seed are
+recorded in ``connectome.json`` and the README.
 A shuffle is written only to a directory that does not yet exist, so no
 converted dataset is ever overwritten by one.
 
@@ -52,7 +54,8 @@ The output directory receives:
   FlyWire root ids exceed the 2^53 a tensor value can carry exactly;
 - ``connectome.json``, the dataset, filters, sign rule and totals;
 - ``spot-checks.json``, the degrees, synapse totals and strongest partners of
-  selected neurons, recomputed from the source table by body id;
+  selected neurons, recomputed from the source table by body id (not written
+  for a shuffle);
 - ``README.md`` and ``SHA256SUMS``.
 """
 
@@ -383,7 +386,10 @@ def write_readme(path, dataset, metadata, source_sums, command):
         % metadata["neurons"],
         "- `%s`: %s per neuron, in index order." % (NEURONS_OUTPUT, ", ".join(NEURON_COLUMNS)),
         "- `%s`: dataset, filters, sign rule and totals." % METADATA_OUTPUT,
-        "- `%s`: selected neurons recomputed from the source table by body id." % SPOT_CHECKS_OUTPUT,
+    ]
+    if "shuffle" not in metadata:
+        lines += ["- `%s`: selected neurons recomputed from the source table by body id." % SPOT_CHECKS_OUTPUT]
+    lines += [
         "",
         "## Construction",
         "",
@@ -398,8 +404,8 @@ def write_readme(path, dataset, metadata, source_sums, command):
         lines += ["## Shuffled control", "",
                   "- Mode: `%s`, seed %d." % (metadata["shuffle"]["mode"], metadata["shuffle"]["seed"]),
                   "- Method: %s." % metadata["shuffle"]["method"],
-                  "- `signs` still holds each neuron's transmitter sign; the spot checks were made on",
-                  "  the connectome before shuffling.",
+                  "- `signs` still holds each neuron's transmitter sign. The spot checks were made on",
+                  "  the connectome before shuffling and are not written, since they describe the real rows.",
                   ""]
     if source_sums:
         lines += ["## Sources", ""]
@@ -412,6 +418,9 @@ def write_readme(path, dataset, metadata, source_sums, command):
 
 def convert(dataset, output, min_count, source_sums, command, shuffle=None, seed=None):
     """Writes the compressed rows, neuron table, metadata and spot checks.
+
+    The spot checks are always made against the unshuffled rows; for a
+    shuffle they are not written, since they do not describe the stored rows.
 
     Args:
         dataset: the Dataset to write.
@@ -474,7 +483,7 @@ def convert(dataset, output, min_count, source_sums, command, shuffle=None, seed
     }
     if record is not None:
         metadata["shuffle"] = record
-        metadata["spot_checks"] = "made on the connectome before shuffling"
+        metadata["spot_checks"] = "made on the connectome before shuffling; not written"
 
     os.makedirs(output, exist_ok=record is None)
     male_cns.write_safetensors(os.path.join(output, TENSORS_OUTPUT), [
@@ -489,11 +498,13 @@ def convert(dataset, output, min_count, source_sums, command, shuffle=None, seed
                           for b, a in zip(dataset.body_ids, dataset.annotations)))
     with open(os.path.join(output, METADATA_OUTPUT), "w") as out:
         json.dump(metadata, out, indent=1)
-    with open(os.path.join(output, SPOT_CHECKS_OUTPUT), "w") as out:
-        json.dump(checks, out, indent=1)
+    outputs = [TENSORS_OUTPUT, NEURONS_OUTPUT, METADATA_OUTPUT, "README.md"]
+    if record is None:
+        with open(os.path.join(output, SPOT_CHECKS_OUTPUT), "w") as out:
+            json.dump(checks, out, indent=1)
+        outputs.insert(3, SPOT_CHECKS_OUTPUT)
     write_readme(os.path.join(output, "README.md"), dataset, metadata, source_sums, command)
 
-    outputs = [TENSORS_OUTPUT, NEURONS_OUTPUT, METADATA_OUTPUT, SPOT_CHECKS_OUTPUT, "README.md"]
     with open(os.path.join(output, "SHA256SUMS"), "w") as out:
         out.write("".join("%s  %s\n" % (male_cns.sha256(os.path.join(output, name)), name)
                           for name in outputs))
