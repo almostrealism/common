@@ -17,6 +17,7 @@
 package io.flowtree.fs;
 
 import java.lang.reflect.Field;
+import java.net.ServerSocket;
 
 /**
  * Reflective access to the JVM-wide current-server singleton of
@@ -46,6 +47,25 @@ final class OutputServerState {
 			f.set(null, server);
 		} catch (ReflectiveOperationException e) {
 			throw new IllegalStateException("Unable to restore current server", e);
+		}
+	}
+
+	/**
+	 * Returns the port an initialised server's socket was bound to.
+	 * {@link OutputServer} does not expose its socket, so when it was configured
+	 * with port {@code 0} (any free port) the private field is the only way to
+	 * learn which port a client must connect to.
+	 *
+	 * @param server an initialised server
+	 * @return the local port of its server socket
+	 */
+	static int localPort(OutputServer server) {
+		try {
+			Field f = OutputServer.class.getDeclaredField("socket");
+			f.setAccessible(true);
+			return ((ServerSocket) f.get(server)).getLocalPort();
+		} catch (ReflectiveOperationException e) {
+			throw new IllegalStateException("Unable to read the server port", e);
 		}
 	}
 }
