@@ -596,6 +596,54 @@ class ToolReadinessTest(unittest.TestCase):
             self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED,
                              malformed)
 
+    @patch.object(server, "_github_request")
+    def test_a_check_run_page_holding_a_non_object_is_not_ready(self, mock_gh, _):
+        for entries in (["not a run"], [checks()["check_runs"][0], None]):
+            mock_gh.reset_mock()
+            mock_gh.side_effect = [pull(labels=(READY,)), runs(),
+                                   {"check_runs": entries, "total_count": 2},
+                                   {"total_count": 0}]
+            result = server.github_pr_check_status(pr_number=42)
+            self.assertEqual(result["errors"]["check_runs_error"]["error"],
+                             "the check-run listing carried no check_runs list",
+                             entries)
+            self.assertEqual(result["check_runs"], [], entries)
+            self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED,
+                             entries)
+
+    @patch.object(server, "_github_request")
+    def test_a_non_numeric_check_run_total_is_not_ready(self, mock_gh, _):
+        for total in ("1", True, 1.0):
+            mock_gh.reset_mock()
+            mock_gh.side_effect = [pull(labels=(READY,)), runs(),
+                                   dict(checks(), total_count=total),
+                                   {"total_count": 0}]
+            result = server.github_pr_check_status(pr_number=42)
+            self.assertEqual(result["errors"]["check_runs_error"]["error"],
+                             "the check-run listing carried no numeric total_count",
+                             total)
+            self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED,
+                             total)
+
+    @patch.object(server, "_github_request")
+    def test_a_non_object_check_suite_is_read_as_no_suite(self, mock_gh, _):
+        listing = {"check_runs": [dict(checks()["check_runs"][0],
+                                       check_suite="suite")], "total_count": 1}
+        mock_gh.side_effect = [pull(labels=(READY,)), runs(), listing]
+        result = server.github_pr_check_status(pr_number=42)
+        self.assertIsNone(result["check_runs"][0]["check_suite_id"])
+        self.assertEqual(result["merge_readiness"], merge_readiness.READY_TO_MERGE)
+
+    def test_runs_with_ids_that_cannot_be_ordered_are_not_grouped(self, _):
+        failed = {"id": "7", "check_suite_id": 1, "name": "build",
+                  "status": "completed", "conclusion": "failure"}
+        passed = dict(failed, id=9, conclusion="success")
+        flagged = dict(failed, id=True)
+        self.assertEqual(github_check_status.latest_check_runs(
+            [passed, failed, flagged]), [passed, failed, flagged])
+        self.assertEqual(github_check_status.overall_status(
+            [], [passed, failed], "", True, False), "failure")
+
     def test_an_empty_check_run_listing_is_complete(self, _):
         with patch.object(server, "_github_request",
                           return_value={"check_runs": [], "total_count": 0}):

@@ -55,9 +55,9 @@ def latest_check_runs(check_runs: list) -> list:
     and the highest id (ids increase with creation) wins, as in the labeller's
     ``check_conclusion``. The suite is part of the key so that two workflows
     with a job of the same name are never merged, which would let one hide the
-    other's failure. A run without an id cannot be ordered, and a run without a
-    suite cannot be told apart from a same-named run of another workflow; each
-    such run is kept as is rather than grouped.
+    other's failure. A run without an integer id cannot be ordered, and a run
+    without a suite cannot be told apart from a same-named run of another
+    workflow; each such run is kept as is rather than grouped.
 
     Args:
         check_runs: shaped check runs, each with ``id``, ``check_suite_id`` and
@@ -68,7 +68,7 @@ def latest_check_runs(check_runs: list) -> list:
     """
     newest: dict = {}
     for position, run in enumerate(check_runs):
-        if run.get("id") is None or run.get("check_suite_id") is None:
+        if not _orderable(run.get("id")) or run.get("check_suite_id") is None:
             key = ("ungrouped", position, None)
         else:
             key = (run.get("check_suite_id"), run.get("name"))
@@ -76,6 +76,11 @@ def latest_check_runs(check_runs: list) -> list:
         if current is None or run["id"] > current["id"]:
             newest[key] = run
     return list(newest.values())
+
+
+def _orderable(run_id) -> bool:
+    """Whether a check-run id can be compared with others: an integer, not a bool."""
+    return isinstance(run_id, int) and not isinstance(run_id, bool)
 
 
 def _signals(workflow_runs: list, check_runs: list, commit_status_state: str):
@@ -146,7 +151,8 @@ def read_check_runs(owner: str, repo: str, head_sha: str) -> dict:
     by :data:`_CHECK_RUN_MAX_PAGES`. A short page ends the listing only when no
     ``total_count`` was reported; a short page that leaves the reported total
     uncollected is an incomplete listing and is returned as an error, as is a
-    page whose ``check_runs`` is missing or not a list: an unreadable page is
+    page whose ``check_runs`` is missing, not a list or holds anything but
+    objects, or whose ``total_count`` is not an integer: an unreadable page is
     never taken for an empty one.
 
     Args:
@@ -173,11 +179,16 @@ def read_check_runs(owner: str, repo: str, head_sha: str) -> dict:
         if not isinstance(result, dict):
             return {"ok": False, "error": "Unexpected response listing check runs"}
         listed = result.get("check_runs")
-        if not isinstance(listed, list):
+        if not isinstance(listed, list) or not all(isinstance(r, dict) for r in listed):
             return {"ok": False,
                     "error": "the check-run listing carried no check_runs list"}
+        reported = result.get("total_count", total)
+        if reported is not None and (isinstance(reported, bool)
+                                     or not isinstance(reported, int)):
+            return {"ok": False,
+                    "error": "the check-run listing carried no numeric total_count"}
         collected.extend(listed)
-        total = result.get("total_count", total)
+        total = reported
         if total is not None and len(collected) >= total:
             return {"check_runs": collected, "total_count": len(collected)}
         if len(listed) < _CHECK_RUN_PAGE_SIZE:
@@ -291,7 +302,9 @@ def read_head(owner: str, repo: str, head_sha: str) -> dict:
             pipeline_current = True
             check_info = {
                 "id": check.get("id"),
-                "check_suite_id": (check.get("check_suite") or {}).get("id"),
+                "check_suite_id": (check.get("check_suite")
+                                   if isinstance(check.get("check_suite"), dict)
+                                   else {}).get("id"),
                 "name": check.get("name", ""),
                 "status": check.get("status", ""),
                 "conclusion": check.get("conclusion"),
