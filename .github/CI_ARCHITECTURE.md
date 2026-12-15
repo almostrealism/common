@@ -574,10 +574,14 @@ subdirectories anew before writing, so a symlink a test left at that path, or
 at `hs_err/` or another subdirectory, cannot redirect a write to a file
 elsewhere on the runner, and no file planted there earlier is uploaded as crash
 evidence. It removes only what it can tell is its own: a symlink at the path
-(unlinked, never followed), or a directory whose every entry is one it writes
-(`crash-summary.txt`, `dumpstreams/`, `hs_err/`, `replay/`, `host/`). Any other
-existing path, such as a misconfigured `/tmp`, fails the step and is left
-untouched.
+(unlinked, never followed), or a directory whose whole tree is made of what it
+writes: `crash-summary.txt`, `dumpstreams/*.dumpstream`, `hs_err/hs_err_pid*.log`,
+`replay/replay_pid*.log`, and in `host/` the files `core-dumps.txt`,
+`kernel-log.txt` and `gpu-status.txt` and `diagnostic-reports/java*`, all regular
+files. A top-level subdirectory may also be a symlink, which is unlinked. Any
+other existing path, such as a misconfigured `/tmp` or a directory that holds an
+unrelated file inside `hs_err/`, fails the step and is left untouched, and so does
+a tree the script cannot read.
 
 **Only this job's macOS crash reports.** A self-hosted macOS runner keeps the
 `DiagnosticReports` of every earlier job. `test-mac` and `test-media-mac`

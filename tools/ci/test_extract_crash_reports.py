@@ -209,6 +209,56 @@ class ExtractCrashReportsTest(unittest.TestCase):
         with open(path) as f:
             self.assertEqual("RUNNER FILE\n", f.read())
 
+    def assert_nested_entry_is_refused(self, relative, make_entry):
+        """An output-named tree with one foreign entry at relative is refused and kept whole."""
+        shared = os.path.join(self.out, "shared")
+        shutil.rmtree(shared, True)
+        for sub in ("dumpstreams", "hs_err", "replay", "host"):
+            os.makedirs(os.path.join(shared, sub))
+        with open(os.path.join(shared, "hs_err", "hs_err_pid1.log"), "w") as f:
+            f.write("previous run\n")
+        target = os.path.join(shared, relative)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        make_entry(target)
+        self.run_script_expecting_refusal(shared)
+        self.assertTrue(os.path.lexists(target), relative)
+        self.assertTrue(os.path.isfile(os.path.join(shared, "hs_err", "hs_err_pid1.log")))
+
+    def test_unrelated_file_in_output_subdirectory_is_refused(self):
+        """A file the script never writes, under a subdirectory it does write, blocks the removal."""
+        def write(path):
+            with open(path, "w") as f:
+                f.write("RUNNER FILE\n")
+        for relative in ("hs_err/notes.txt", "dumpstreams/build.log", "replay/hs_err_pid2.log",
+                         "host/id_rsa", "host/diagnostic-reports/Safari.ips",
+                         "hs_err/hs_err_pid3/inner.log"):
+            with self.subTest(relative=relative):
+                self.assert_nested_entry_is_refused(relative, write)
+
+    def test_symlink_inside_output_subdirectory_is_refused(self):
+        """A symlink below a top-level subdirectory is not something the script writes."""
+        victim = self.make_victim_dir()
+        self.assert_nested_entry_is_refused(
+            "hs_err/hs_err_pid5.log", lambda path: os.symlink(os.path.join(victim, _HS_ERR), path))
+        self.assert_victim_untouched(victim)
+
+    def test_complete_previous_output_tree_is_replaced(self):
+        """Every kind of file the script writes, host evidence included, is recognised as its own."""
+        out_dir = os.path.join(self.out, "crash-reports")
+        owned = ("crash-summary.txt", "dumpstreams/engine-a.dumpstream", "hs_err/hs_err_pid1.log",
+                 "replay/replay_pid1.log", "host/core-dumps.txt", "host/kernel-log.txt",
+                 "host/gpu-status.txt", "host/diagnostic-reports/java-2026.ips")
+        for relative in owned:
+            path = os.path.join(out_dir, relative)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write("previous run\n")
+        self.place_dumpstream()
+        self.run_script()
+        self.assertFalse(os.path.exists(os.path.join(out_dir, "replay", "replay_pid1.log")))
+        self.assertFalse(os.path.exists(os.path.join(out_dir, "hs_err", "hs_err_pid1.log")))
+        self.assertEqual(["engine-" + _DUMPSTREAM], os.listdir(os.path.join(out_dir, "dumpstreams")))
+
     def test_previous_output_tree_is_replaced(self):
         """A directory holding only the script's own entries is a previous run's output and is rebuilt."""
         self.place_dumpstream()

@@ -29,8 +29,9 @@
 #
 # Environment:
 #   CRASH_REPORT_DIR        - output directory (default: unique temp directory);
-#                             a symlink at this path, or a directory holding
-#                             only what this script writes, is removed and the
+#                             a symlink at this path, or a directory whose
+#                             whole tree is files and directories this script
+#                             writes, is removed and the
 #                             directory created afresh; any other existing
 #                             path fails the script without removing anything
 #   CRASH_JOB_START_FILE    - a file touched when the job began; on macOS only
@@ -118,14 +119,31 @@ KERNEL_LOG_PATTERN='(amdgpu|kfd|NVRM|Xid|nvidia|drm|segfault|general protection|
 # C library's own abort messages.
 DUMPSTREAM_CAUSE_PATTERN='(fatal error has been detected|SIGSEGV|SIGBUS|SIGABRT|SIGILL|SIGFPE|EXCEPTION_|Problematic frame|^#  *[CVjJv] |[^A-Za-z][CVjJ]  \[|Current thread|error report file|hs_err_pid|free\(\)|malloc|double free|corrupted|Aborted|core dumped|OutOfMemoryError|Internal Error|assert\(|Process Exit Code|Crashed tests)'
 
+# Print the first path below the current directory that this script would
+# never write, or nothing when every entry is one of its own outputs. A
+# symlink may stand at a top-level subdirectory: rm -rf unlinks it unfollowed.
+first_foreign_output_entry() {
+    find . -mindepth 1 \
+        ! \( -path ./crash-summary.txt -type f \) \
+        ! \( \( -path ./dumpstreams -o -path ./hs_err -o -path ./replay -o -path ./host \) \
+            \( -type d -o -type l \) \) \
+        ! \( -path ./host/diagnostic-reports -type d \) \
+        ! \( -type f \( -path './dumpstreams/*.dumpstream' -o -path './hs_err/hs_err_pid*.log' \
+            -o -path './replay/replay_pid*.log' -o -path ./host/core-dumps.txt \
+            -o -path ./host/kernel-log.txt -o -path ./host/gpu-status.txt \
+            -o -path './host/diagnostic-reports/java*' \) \) \
+        -print -quit
+}
+
 # The script owns its output tree and builds it fresh. A test that ran
 # earlier could have left the path, or a subdirectory, as a symlink that
-# would redirect each write to a file elsewhere on the runner.
+# would redirect each write to a file elsewhere on the runner. An existing
+# directory is removed only when the whole tree is this script's output.
 if [ -L "$OUTPUT_DIR" ]; then
     rm -f "$OUTPUT_DIR"
 elif [ -e "$OUTPUT_DIR" ]; then
-    foreign_entry=$(find "$OUTPUT_DIR" -mindepth 1 -maxdepth 1 ! -name crash-summary.txt \
-        ! -name dumpstreams ! -name hs_err ! -name replay ! -name host 2>/dev/null | head -n 1 || true)
+    foreign_entry=$(cd "$OUTPUT_DIR" 2>/dev/null && first_foreign_output_entry 2>/dev/null) \
+        || foreign_entry="unreadable"
     if [ ! -d "$OUTPUT_DIR" ] || [ -n "$foreign_entry" ]; then
         echo "extract-crash-reports.sh: CRASH_REPORT_DIR '${OUTPUT_DIR}' holds files this script does not write; refusing to remove it" >&2
         exit 1
