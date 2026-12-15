@@ -154,22 +154,26 @@ def contains(ordered, keys):
 
 
 def require_new_output(output, seed):
-    """Refuses a shuffle with no seed or with an output directory that already exists.
+    """Refuses a shuffle with no seed, a negative seed or an output directory that already exists.
 
     A shuffled control is always written to a new directory, so it can never
-    overwrite a converted dataset or another shuffle.
+    overwrite a converted dataset or another shuffle. The conversion scripts
+    call this before reading their source tables, so a shuffle that would be
+    refused is refused before any of that work is done.
 
     Args:
         output: the directory the shuffle would be written to.
         seed: the seed of the shuffle.
 
     Raises:
-        SystemExit: if the seed is missing or the directory exists.
+        SystemExit: if the seed is missing or negative, or the directory exists.
     """
     import os
 
     if seed is None:
         raise SystemExit("a shuffle needs a seed")
+    if seed < 0:
+        raise SystemExit("the shuffle seed must not be negative, got %d" % seed)
     if os.path.exists(output):
         raise SystemExit("%s exists; a shuffle is written only to a new directory" % output)
 

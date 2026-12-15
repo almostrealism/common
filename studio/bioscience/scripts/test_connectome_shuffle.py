@@ -249,6 +249,27 @@ class ConversionTest(unittest.TestCase):
                 male_cns_cell_types.main(["--source", output, "--output", os.path.join(output, "new"),
                                           "--seed", "0"])
 
+    def test_negative_seed_refused_before_reading(self):
+        with tempfile.TemporaryDirectory() as root:
+            absent = os.path.join(root, "absent")
+            output = os.path.join(root, "new")
+            with self.assertRaises(SystemExit) as refused:
+                connectome_csr.main(["--dataset", "flywire-630", "--source", absent, "--output", output,
+                                     "--shuffle", "degree", "--seed", "-1"])
+            self.assertIn("must not be negative", str(refused.exception))
+            with self.assertRaises(SystemExit) as refused:
+                male_cns_cell_types.main(["--source", absent, "--output", output,
+                                          "--shuffle", "weights", "--seed", "-1"])
+            self.assertIn("must not be negative", str(refused.exception))
+            self.assertFalse(os.path.exists(output))
+
+    def test_csr_refuses_an_existing_directory_before_reading(self):
+        with tempfile.TemporaryDirectory() as output:
+            with self.assertRaises(SystemExit) as refused:
+                connectome_csr.main(["--dataset", "flywire-630", "--source", os.path.join(output, "absent"),
+                                     "--output", output, "--shuffle", "weights", "--seed", "0"])
+            self.assertIn("only to a new directory", str(refused.exception))
+
 
 class TypeMatrixAgreementTest(unittest.TestCase):
     """The shuffled type matrix is the type aggregation of the shuffled compressed rows."""

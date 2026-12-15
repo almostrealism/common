@@ -551,6 +551,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if (args.shuffle is None) != (args.seed is None):
         parser.error("--shuffle and --seed are given together")
+    if args.shuffle is not None:
+        connectome_shuffle.require_new_output(args.output, args.seed)
 
     if args.dataset == "synthetic":
         dataset = synthetic(args.neurons)
