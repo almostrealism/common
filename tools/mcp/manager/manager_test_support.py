@@ -99,3 +99,19 @@ def _clear_workspaces():
 def _reset_workspace_cache():
     server._workspace_map_cache["map"] = None
     server._workspace_map_cache["fetched"] = 0.0
+
+
+def _review_threads(*resolved):
+    """A GraphQL reviewThreads answer with one thread per ``resolved`` flag."""
+    return {"data": {"repository": {"pullRequest": {"reviewThreads": {
+        "pageInfo": {"hasNextPage": False, "endCursor": None},
+        "nodes": [{"isResolved": flag} for flag in resolved]}}}}}
+
+
+def _no_review_threads(test):
+    """Answer every GraphQL request with no review threads for the rest of
+    ``test``, so a tool deriving ``merge_readiness`` never reaches GitHub."""
+    patcher = patch.object(server, "_github_graphql_request",
+                           return_value=_review_threads())
+    patcher.start()
+    test.addCleanup(patcher.stop)

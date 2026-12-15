@@ -20,6 +20,7 @@ if _MANAGER_DIR not in sys.path:
 from manager_test_support import (  # noqa: E402
     server, _grant_all_scopes, _grant_scopes, _clear_scopes,
     _set_workspaces, _clear_workspaces, _reset_workspace_cache,
+    _no_review_threads,
 )
 from inference import Synthesis  # noqa: E402
 
@@ -242,6 +243,7 @@ class TestGithubPrCheckStatus(unittest.TestCase):
 
     def setUp(self):
         _grant_all_scopes()
+        _no_review_threads(self)
 
     def _make_pr(self, number, sha="abc123", ref="feature/x"):
         return {

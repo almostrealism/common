@@ -14,7 +14,7 @@ if _MANAGER_DIR not in sys.path:
     sys.path.insert(0, _MANAGER_DIR)
 
 from manager_test_support import (  # noqa: E402
-    server, _grant_scopes, _grant_all_scopes,
+    server, _grant_scopes, _grant_all_scopes, _no_review_threads,
 )
 
 
@@ -23,6 +23,7 @@ class TestGithubPrLabels(unittest.TestCase):
 
     def setUp(self):
         _grant_all_scopes()
+        _no_review_threads(self)
 
     def _make_pr(self, number=42, draft=False, state="open", labels=None,
                  sha="abc123", ref="feature/x"):

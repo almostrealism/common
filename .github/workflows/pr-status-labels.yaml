@@ -11,10 +11,13 @@ name: "PR Status Labels"
 #                         starts when it has nothing left to change
 #   ci: full tests        the full test run, with its flaky-test retries
 #   ci: auto-fix          the full test run failed and an agent is fixing it
-#   ci: ready for review  both runs passed on the head commit
+#   ci: ready for review  not a draft, and both runs passed on the head commit
 #   ci: ready to launch   a settled draft plan an approver could launch now
 #                         (replaces ci: ready for review; sits beside the
 #                         other settled stages)
+#   ci: awaiting approval any other draft whose runs passed: not ready to
+#                         merge until the owner approves it (a draft never
+#                         reads ci: ready for review)
 #   ci: implementing      an approved plan whose implementation has been
 #                         launched and has not yet pushed a commit
 #   ci: needs attention   CI stopped with no agent working on it

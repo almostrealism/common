@@ -132,7 +132,7 @@ def find_prs(repos: list, branch: str, state: str = "open") -> list:
             entry["error"] = "no branch available to locate the companion PR"
             entries.append(entry)
             continue
-        lookup = _in_org(owner, lambda o=owner, n=name: server._find_pr_by_branch(
+        lookup = in_org(owner, lambda o=owner, n=name: server._find_pr_by_branch(
             o, n, branch, state=state))
         if not lookup.get("ok"):
             entry["error"] = lookup.get("error", "PR lookup failed")
@@ -231,7 +231,7 @@ def combine(key: str, owner: str, repo: str, pr_number: int, branch: str,
             entries.append((entry, None))
             continue
         c_owner, c_name = entry["repo"].split("/", 1)
-        result = _in_org(c_owner, lambda o=c_owner, n=c_name, num=entry["number"]:
+        result = in_org(c_owner, lambda o=c_owner, n=c_name, num=entry["number"]:
                          fetch(o, n, num))
         entries.append((entry, result))
 
@@ -262,7 +262,7 @@ def combine(key: str, owner: str, repo: str, pr_number: int, branch: str,
     }
 
 
-def _in_org(owner: str, call: Callable[[], dict]) -> dict:
+def in_org(owner: str, call: Callable[[], dict]) -> dict:
     """Run ``call`` with the proxy's GitHub org set to ``owner``, restoring
     the previous org afterwards."""
     token = github_api._current_github_org.set(owner)
