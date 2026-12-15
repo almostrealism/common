@@ -22,13 +22,21 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.flowtree.github.PullRequest;
 
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.net.HttpURLConnection;
+import java.io.InterruptedIOException;
 import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * The task tracker, as the controller reaches it over its REST API.
@@ -44,11 +52,34 @@ public class TrackerService {
     /** JSON parser and builder for request and reply bodies. */
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    /** Connect timeout, in milliseconds, of every request. */
+    private static final int CONNECT_TIMEOUT_MILLIS = 5000;
+
+    /**
+     * Deadline, in milliseconds, for a whole request with no deadline of its
+     * own: connecting, sending, and reading every byte of the reply.
+     */
+    private static final int REQUEST_DEADLINE_MILLIS = 15000;
+
+    /**
+     * Deadline, in milliseconds, for the whole of {@link #openBacklogTasks}.
+     * It is answered inside a GitHub webhook delivery, which GitHub abandons
+     * after ten seconds, so the lookup gives up well before that, however
+     * slowly the tracker trickles its reply.
+     */
+    static final int BACKLOG_TIMEOUT_MILLIS = 2000;
+
+    /** The tracker's page limit for task listings. */
+    static final int PAGE_LIMIT = 200;
+
     /** The tracker's base URL without a trailing slash, e.g. {@code http://ar-tracker:8030}. */
     private final String baseUrl;
 
     /** The tracker's bearer token, or {@code null} when it runs without one. */
     private final String authToken;
+
+    /** Sends the requests, over HTTP/1.1 so no protocol upgrade is attempted. */
+    private final HttpClient client;
 
     /**
      * Creates a client for the tracker at {@code baseUrl}.
@@ -59,6 +90,10 @@ public class TrackerService {
     public TrackerService(String baseUrl, String authToken) {
         this.baseUrl = baseUrl.replaceAll("/+$", "");
         this.authToken = authToken == null || authToken.isEmpty() ? null : authToken;
+        this.client = HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
+                .connectTimeout(Duration.ofMillis(CONNECT_TIMEOUT_MILLIS))
+                .build();
     }
 
     /**
@@ -77,12 +112,48 @@ public class TrackerService {
          * @throws IOException when the status is an error or the body is not JSON
          */
         List<String> strings(String field) throws IOException {
+            List<String> values = new ArrayList<>();
+            json().path(field).forEach(v -> values.add(v.asText()));
+            return values;
+        }
+
+        /**
+         * Parses the body as JSON, requiring a successful status.
+         *
+         * @return the parsed body
+         * @throws IOException when the status is an error or the body is not JSON
+         */
+        JsonNode json() throws IOException {
             if (status >= 400) {
                 throw new IOException("tracker returned HTTP " + status + ": " + body);
             }
-            List<String> values = new ArrayList<>();
-            MAPPER.readTree(body).path(field).forEach(v -> values.add(v.asText()));
-            return values;
+            return MAPPER.readTree(body);
+        }
+    }
+
+    /**
+     * A tracker task as a headline: enough to name it in a message.
+     *
+     * @param id    the task id
+     * @param title the task title
+     */
+    public record TaskHeadline(String id, String title) { }
+
+    /**
+     * One page of task headlines, with how many tasks matched in all.
+     *
+     * @param tasks the tasks on the page
+     * @param total how many tasks matched, at least {@code tasks.size()}
+     */
+    public record TaskHeadlines(List<TaskHeadline> tasks, int total) {
+
+        /**
+         * Returns how many matching tasks the page leaves out.
+         *
+         * @return the number of tasks not on the page, never negative
+         */
+        public int omitted() {
+            return Math.max(0, total - tasks.size());
         }
     }
 
@@ -145,7 +216,7 @@ public class TrackerService {
      * @throws IOException when the tracker cannot be reached
      */
     public Reply get(String pathAndQuery) throws IOException {
-        return send("GET", pathAndQuery, null);
+        return send("GET", pathAndQuery, null, REQUEST_DEADLINE_MILLIS);
     }
 
     /**
@@ -157,7 +228,7 @@ public class TrackerService {
      * @throws IOException when the tracker cannot be reached
      */
     public Reply post(String path, JsonNode body) throws IOException {
-        return send("POST", path, MAPPER.writeValueAsString(body));
+        return send("POST", path, MAPPER.writeValueAsString(body), REQUEST_DEADLINE_MILLIS);
     }
 
     /**
@@ -209,35 +280,76 @@ public class TrackerService {
     }
 
     /**
-     * Sends one request and reads the whole reply.
+     * Lists the open tasks in the {@code backlog} stage that are still linked
+     * to a workstream. Close-out only touches ready tasks, so these are the
+     * linked tasks a finished branch leaves behind: each has to be closed, or
+     * unlinked so it can be picked up afresh.
      *
-     * @param method HTTP method
-     * @param path   path below the base URL
-     * @param body   JSON body, or {@code null} for none
-     * @return the reply
-     * @throws IOException when the tracker cannot be reached
+     * <p>The lookup is answered within a webhook delivery, so it is one
+     * request bounded by {@link #BACKLOG_TIMEOUT_MILLIS}, not a walk through
+     * every page: past the first {@link #PAGE_LIMIT} tasks the result reports
+     * how many it left out.</p>
+     *
+     * @param workstreamId the workstream the tasks are linked to
+     * @return the first page of tasks, with the number that matched in all
+     * @throws IOException when the tracker cannot be reached in time, refuses,
+     *                     or answers without a {@code tasks} array (an empty
+     *                     body must not read as "no linked tasks")
      */
-    private Reply send(String method, String path, String body) throws IOException {
-        HttpURLConnection conn = (HttpURLConnection) URI.create(baseUrl + path).toURL().openConnection();
-        conn.setRequestMethod(method);
-        conn.setRequestProperty("Accept", "application/json");
-        if (authToken != null) {
-            conn.setRequestProperty("Authorization", "Bearer " + authToken);
+    public TaskHeadlines openBacklogTasks(String workstreamId) throws IOException {
+        JsonNode reply = send("GET", "/v1/tasks?workstream_id="
+                + URLEncoder.encode(workstreamId, StandardCharsets.UTF_8)
+                + "&stage=backlog&status=open&fields=headlines&limit=" + PAGE_LIMIT,
+                null, BACKLOG_TIMEOUT_MILLIS).json();
+        if (!reply.path("tasks").isArray()) {
+            throw new IOException("tracker reply to the backlog listing has no tasks array");
         }
-        conn.setConnectTimeout(5000);
-        conn.setReadTimeout(10000);
-        if (body != null) {
-            conn.setDoOutput(true);
-            conn.setRequestProperty("Content-Type", "application/json");
-            try (OutputStream out = conn.getOutputStream()) {
-                out.write(body.getBytes(StandardCharsets.UTF_8));
-            }
+        List<TaskHeadline> tasks = new ArrayList<>();
+        for (JsonNode task : reply.path("tasks")) {
+            tasks.add(new TaskHeadline(task.path("id").asText(), task.path("title").asText("")));
         }
-        int status = conn.getResponseCode();
-        InputStream in = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
-        if (in == null) return new Reply(status, "");
-        try (InputStream stream = in) {
-            return new Reply(status, new String(stream.readAllBytes(), StandardCharsets.UTF_8));
+        return new TaskHeadlines(List.copyOf(tasks), Math.max(tasks.size(), reply.path("total").asInt(0)));
+    }
+
+    /**
+     * Sends one request and reads the whole reply, all within one deadline.
+     * The deadline is absolute, not a per-read inactivity timeout: a tracker
+     * that sends its reply a few bytes at a time still cannot hold the caller
+     * past it, and the abandoned exchange is cancelled.
+     *
+     * @param method         HTTP method
+     * @param path           path below the base URL
+     * @param body           JSON body, or {@code null} for none
+     * @param deadlineMillis how long the whole exchange may take
+     * @return the reply
+     * @throws IOException when the tracker cannot be reached, or does not
+     *                     answer in full before the deadline
+     */
+    private Reply send(String method, String path, String body, int deadlineMillis) throws IOException {
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(baseUrl + path))
+                .timeout(Duration.ofMillis(deadlineMillis))
+                .header("Accept", "application/json")
+                .method(method, body == null ? HttpRequest.BodyPublishers.noBody()
+                        : HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
+        if (body != null) request.header("Content-Type", "application/json");
+        if (authToken != null) request.header("Authorization", "Bearer " + authToken);
+        CompletableFuture<HttpResponse<String>> exchange = client.sendAsync(request.build(),
+                HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        try {
+            HttpResponse<String> response = exchange.get(deadlineMillis, TimeUnit.MILLISECONDS);
+            return new Reply(response.statusCode(), response.body() == null ? "" : response.body());
+        } catch (TimeoutException e) {
+            exchange.cancel(true);
+            throw new HttpTimeoutException("tracker did not answer " + method + " " + path
+                    + " within " + deadlineMillis + " ms");
+        } catch (InterruptedException e) {
+            exchange.cancel(true);
+            Thread.currentThread().interrupt();
+            throw new InterruptedIOException("interrupted waiting for the tracker");
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof IOException) throw (IOException) cause;
+            throw new IOException("tracker request failed: " + cause, cause);
         }
     }
 }

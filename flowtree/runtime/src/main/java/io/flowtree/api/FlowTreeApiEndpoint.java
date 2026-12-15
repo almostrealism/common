@@ -467,8 +467,8 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
     }
 
     /**
-     * Points {@code GET /api/tracker/claimable} and {@code POST /api/tracker/claim}
-     * at the tracker service.
+     * Points {@code GET /api/tracker/claimable}, {@code POST /api/tracker/claim}
+     * and the GitHub webhook's merge archive offers at the tracker service.
      *
      * @param url       the tracker base URL (e.g., "http://ar-tracker:8030")
      * @param authToken the tracker bearer token, or {@code null} when it has none
@@ -476,6 +476,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
     public void setTrackerService(String url, String authToken) {
         this.tracker = new TrackerService(url, authToken);
         this.trackerQueryHandler = new TrackerQueryHandler(tracker, notifiers);
+        githubWebhook.setTracker(tracker);
     }
 
     /**

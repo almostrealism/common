@@ -22,6 +22,7 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.io.ByteArrayInputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 
@@ -102,6 +103,30 @@ public class MemoryDataSerializationTest extends TestSuiteBase {
 		for (int i = 0; i < SIZE; i++) {
 			Assert.assertEquals("element " + i,
 					source.toDouble(i), restored.toDouble(i), 0.0);
+		}
+	}
+
+	/**
+	 * A stream that ends before every value was read is reported with an
+	 * {@link EOFException}, and the memory keeps the values it held before.
+	 */
+	@Test(timeout = 60000)
+	public void shortStreamReadFails() throws IOException {
+		PackedCollection source = testValues();
+		byte[] bytes = source.persist();
+
+		PackedCollection target = new PackedCollection(shape(SIZE));
+		target.fill(7.0);
+
+		try {
+			target.read(new ByteArrayInputStream(bytes, 0, bytes.length - 1));
+			Assert.fail("A short stream must not be accepted");
+		} catch (EOFException e) {
+			Assert.assertTrue(e.getMessage().contains(String.valueOf(bytes.length - 1)));
+		}
+
+		for (int i = 0; i < SIZE; i++) {
+			Assert.assertEquals("element " + i, 7.0, target.toDouble(i), 0.0);
 		}
 	}
 }

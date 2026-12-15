@@ -3140,14 +3140,16 @@ jobs:
           if-no-files-found: ignore
 
       - name: Extract crash reports
+        id: extract-crash-reports
         if: always()
         env:
           CRASH_REPORT_DIR: ${{ runner.temp }}/crash-reports
+          CRASH_REPORT_ARTIFACT: crash-reports-cpu
         run: |
           ./tools/ci/extract-crash-reports.sh "${{ runner.temp }}"/mvn-*.log
 
       - name: Upload Crash Reports
-        if: always()
+        if: always() && steps.extract-crash-reports.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           overwrite: true
@@ -3351,14 +3353,16 @@ jobs:
           if-no-files-found: ignore
 
       - name: Extract crash reports
+        id: extract-crash-reports
         if: always()
         env:
           CRASH_REPORT_DIR: ${{ runner.temp }}/crash-reports
+          CRASH_REPORT_ARTIFACT: crash-reports-media
         run: |
           ./tools/ci/extract-crash-reports.sh "${{ runner.temp }}"/mvn-*.log
 
       - name: Upload Crash Reports
-        if: always()
+        if: always() && steps.extract-crash-reports.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           overwrite: true
@@ -3466,50 +3470,64 @@ jobs:
           mkdir -p "$REPO"
           cp -R "${RUNNER_TEMP}/maven-installed-artifacts/." "$REPO/"
 
+      # Crash reports macOS kept from earlier jobs on this host are older than this marker.
+      - name: Mark job start
+        run: touch "${{ runner.temp }}/crash-job-start"
+
       - name: Run Hardware Tests
         if: matrix.group == 0
         run: |
+          set -o pipefail
           DYLD_LIBRARY_PATH="${{ runner.temp }}/ar_libs" mvn test -Dcheckstyle.skip=true -pl base/hardware \
            -DAR_HARDWARE_DRIVER=* \
            -DAR_HARDWARE_MEMORY_SCALE=7 \
-           -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs"
+           -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
+           2>&1 | tee "${{ runner.temp }}/mvn-hardware-test.log"
 
       - name: Run Utils Tests (Group ${{ matrix.group }})
         run: |
+          set -o pipefail
           DYLD_LIBRARY_PATH="${{ runner.temp }}/ar_libs" mvn test -Dcheckstyle.skip=true -pl engine/utils \
            -DAR_HARDWARE_DRIVER=* \
            -DAR_HARDWARE_MEMORY_SCALE=7 \
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=3
+           -DAR_TEST_GROUPS=3 \
+           2>&1 | tee "${{ runner.temp }}/mvn-utils-test.log"
 
       - name: Run ML Tests (Group ${{ matrix.group }})
         run: |
+          set -o pipefail
           DYLD_LIBRARY_PATH="${{ runner.temp }}/ar_libs" mvn test -Dcheckstyle.skip=true -pl engine/ml \
            -DAR_HARDWARE_DRIVER=* \
            -DAR_HARDWARE_MEMORY_SCALE=7 \
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_PROFILE=pipeline \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=3
+           -DAR_TEST_GROUPS=3 \
+           2>&1 | tee "${{ runner.temp }}/mvn-ml-test.log"
 
       - name: Run Render Tests
         if: matrix.group == 0
         run: |
+          set -o pipefail
           DYLD_LIBRARY_PATH="${{ runner.temp }}/ar_libs" mvn test -Dcheckstyle.skip=true -pl engine/render \
            -DAR_HARDWARE_DRIVER=* \
            -DAR_HARDWARE_MEMORY_SCALE=7 \
-           -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs"
+           -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
+           2>&1 | tee "${{ runner.temp }}/mvn-render-test.log"
 
       # See the identical step in test for why these two modules share one invocation.
       - name: Run IO and HTTP Tests
         if: matrix.group == 0
         run: |
+          set -o pipefail
           DYLD_LIBRARY_PATH="${{ runner.temp }}/ar_libs" mvn test -Dcheckstyle.skip=true -pl base/io,engine/utils-http \
            -DAR_HARDWARE_DRIVER=* \
            -DAR_HARDWARE_MEMORY_SCALE=7 \
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
-           -DAR_TEST_PROFILE=pipeline
+           -DAR_TEST_PROFILE=pipeline \
+           2>&1 | tee "${{ runner.temp }}/mvn-io-http-test.log"
 
       # Metal (mac) surefire reports so auto-resolve can parse Metal-specific test failures
       # a Linux run would not surface.
@@ -3522,6 +3540,28 @@ jobs:
           path: |
             **/target/surefire-reports/TEST-*.xml
           retention-days: 7
+          if-no-files-found: ignore
+
+      # A forked JVM or the native driver that crashed leaves its cause in hs_err,
+      # replay and dumpstream files and the host's kernel log, not in surefire XML.
+      - name: Extract crash reports
+        id: extract-crash-reports
+        if: always()
+        env:
+          CRASH_REPORT_DIR: ${{ runner.temp }}/crash-reports
+          CRASH_REPORT_ARTIFACT: crash-reports-mac-group-${{ matrix.group }}
+          CRASH_JOB_START_FILE: ${{ runner.temp }}/crash-job-start
+        run: |
+          ./tools/ci/extract-crash-reports.sh "${{ runner.temp }}"/mvn-*.log
+
+      - name: Upload Crash Reports
+        if: always() && steps.extract-crash-reports.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          overwrite: true
+          name: crash-reports-mac-group-${{ matrix.group }}
+          path: ${{ runner.temp }}/crash-reports/
+          retention-days: 3
           if-no-files-found: ignore
 
   test-cl:
@@ -3634,24 +3674,29 @@ jobs:
       - name: Run Hardware Tests
         if: matrix.group == 0
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl base/hardware \
            -DAR_HARDWARE_DRIVER=native,cl \
            -DAR_HARDWARE_PRECISION=FP32 \
            -DAR_HARDWARE_MEMORY_SCALE=7 \
-           -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs"
+           -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
+           2>&1 | tee "${{ runner.temp }}/mvn-hardware-test.log"
 
       - name: Run Utils Tests (Group ${{ matrix.group }})
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl engine/utils \
            -DAR_HARDWARE_DRIVER=native,cl \
            -DAR_HARDWARE_PRECISION=FP32 \
            -DAR_HARDWARE_MEMORY_SCALE=7 \
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=3
+           -DAR_TEST_GROUPS=3 \
+           2>&1 | tee "${{ runner.temp }}/mvn-utils-test.log"
 
       - name: Run ML Tests (Group ${{ matrix.group }})
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl engine/ml \
            -DAR_HARDWARE_DRIVER=native,cl \
            -DAR_HARDWARE_PRECISION=FP32 \
@@ -3659,27 +3704,32 @@ jobs:
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_PROFILE=pipeline \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=3
+           -DAR_TEST_GROUPS=3 \
+           2>&1 | tee "${{ runner.temp }}/mvn-ml-test.log"
 
       - name: Run Render Tests
         if: matrix.group == 0
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl engine/render \
            -DAR_HARDWARE_DRIVER=native,cl \
            -DAR_HARDWARE_PRECISION=FP32 \
            -DAR_HARDWARE_MEMORY_SCALE=7 \
-           -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs"
+           -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
+           2>&1 | tee "${{ runner.temp }}/mvn-render-test.log"
 
       # See the identical step in test for why these two modules share one invocation.
       - name: Run IO and HTTP Tests
         if: matrix.group == 0
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl base/io,engine/utils-http \
            -DAR_HARDWARE_DRIVER=native,cl \
            -DAR_HARDWARE_PRECISION=FP32 \
            -DAR_HARDWARE_MEMORY_SCALE=7 \
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
-           -DAR_TEST_PROFILE=pipeline
+           -DAR_TEST_PROFILE=pipeline \
+           2>&1 | tee "${{ runner.temp }}/mvn-io-http-test.log"
 
       # OpenCL surefire reports so auto-resolve can parse CL-specific test failures that
       # neither the Linux CPU lane nor the Metal lane would surface.
@@ -3692,6 +3742,27 @@ jobs:
           path: |
             **/target/surefire-reports/TEST-*.xml
           retention-days: 7
+          if-no-files-found: ignore
+
+      # A forked JVM or the native driver that crashed leaves its cause in hs_err,
+      # replay and dumpstream files and the host's kernel log, not in surefire XML.
+      - name: Extract crash reports
+        id: extract-crash-reports
+        if: always()
+        env:
+          CRASH_REPORT_DIR: ${{ runner.temp }}/crash-reports
+          CRASH_REPORT_ARTIFACT: crash-reports-cl-group-${{ matrix.group }}
+        run: |
+          ./tools/ci/extract-crash-reports.sh "${{ runner.temp }}"/mvn-*.log
+
+      - name: Upload Crash Reports
+        if: always() && steps.extract-crash-reports.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          overwrite: true
+          name: crash-reports-cl-group-${{ matrix.group }}
+          path: ${{ runner.temp }}/crash-reports/
+          retention-days: 3
           if-no-files-found: ignore
 
   test-cuda:
@@ -3780,24 +3851,29 @@ jobs:
       - name: Run Hardware Tests
         if: matrix.group == 0
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl base/hardware \
            -DAR_HARDWARE_DRIVER=native,cuda \
            -DAR_HARDWARE_PRECISION=FP32 \
            -DAR_HARDWARE_MEMORY_SCALE=7 \
-           -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs"
+           -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
+           2>&1 | tee "${{ runner.temp }}/mvn-hardware-test.log"
 
       - name: Run Utils Tests (Group ${{ matrix.group }})
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl engine/utils \
            -DAR_HARDWARE_DRIVER=native,cuda \
            -DAR_HARDWARE_PRECISION=FP32 \
            -DAR_HARDWARE_MEMORY_SCALE=7 \
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=4
+           -DAR_TEST_GROUPS=4 \
+           2>&1 | tee "${{ runner.temp }}/mvn-utils-test.log"
 
       - name: Run ML Tests (Group ${{ matrix.group }})
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl engine/ml \
            -DAR_HARDWARE_DRIVER=native,cuda \
            -DAR_HARDWARE_PRECISION=FP32 \
@@ -3805,27 +3881,32 @@ jobs:
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_PROFILE=pipeline \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=4
+           -DAR_TEST_GROUPS=4 \
+           2>&1 | tee "${{ runner.temp }}/mvn-ml-test.log"
 
       - name: Run Render Tests
         if: matrix.group == 0
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl engine/render \
            -DAR_HARDWARE_DRIVER=native,cuda \
            -DAR_HARDWARE_PRECISION=FP32 \
            -DAR_HARDWARE_MEMORY_SCALE=7 \
-           -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs"
+           -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
+           2>&1 | tee "${{ runner.temp }}/mvn-render-test.log"
 
       # See the identical step in test for why these two modules share one invocation.
       - name: Run IO and HTTP Tests
         if: matrix.group == 0
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl base/io,engine/utils-http \
            -DAR_HARDWARE_DRIVER=native,cuda \
            -DAR_HARDWARE_PRECISION=FP32 \
            -DAR_HARDWARE_MEMORY_SCALE=7 \
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
-           -DAR_TEST_PROFILE=pipeline
+           -DAR_TEST_PROFILE=pipeline \
+           2>&1 | tee "${{ runner.temp }}/mvn-io-http-test.log"
 
       # CUDA surefire reports so auto-resolve can parse CUDA-specific test failures.
       - name: Upload Surefire Reports
@@ -3837,6 +3918,27 @@ jobs:
           path: |
             **/target/surefire-reports/TEST-*.xml
           retention-days: 7
+          if-no-files-found: ignore
+
+      # A forked JVM or the native driver that crashed leaves its cause in hs_err,
+      # replay and dumpstream files and the host's kernel log, not in surefire XML.
+      - name: Extract crash reports
+        id: extract-crash-reports
+        if: always()
+        env:
+          CRASH_REPORT_DIR: ${{ runner.temp }}/crash-reports
+          CRASH_REPORT_ARTIFACT: crash-reports-cuda-group-${{ matrix.group }}
+        run: |
+          ./tools/ci/extract-crash-reports.sh "${{ runner.temp }}"/mvn-*.log
+
+      - name: Upload Crash Reports
+        if: always() && steps.extract-crash-reports.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          overwrite: true
+          name: crash-reports-cuda-group-${{ matrix.group }}
+          path: ${{ runner.temp }}/crash-reports/
+          retention-days: 3
           if-no-files-found: ignore
 
   test-media-mac:
@@ -3951,66 +4053,82 @@ jobs:
           mkdir -p "$REPO"
           cp -R "${RUNNER_TEMP}/maven-installed-artifacts/." "$REPO/"
 
+      # Crash reports macOS kept from earlier jobs on this host are older than this marker.
+      - name: Mark job start
+        run: touch "${{ runner.temp }}/crash-job-start"
+
       - name: Run Audio Tests
         run: |
+          set -o pipefail
           DYLD_LIBRARY_PATH="${{ runner.temp }}/ar_libs" mvn test -Dcheckstyle.skip=true -pl engine/audio \
            -DAR_HARDWARE_DRIVER=* \
            -DAR_HARDWARE_MEMORY_SCALE=7 \
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_PROFILE=pipeline \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=2
+           -DAR_TEST_GROUPS=2 \
+           2>&1 | tee "${{ runner.temp }}/mvn-audio-test.log"
 
       - name: Run Music Tests
         run: |
+          set -o pipefail
           DYLD_LIBRARY_PATH="${{ runner.temp }}/ar_libs" mvn test -Dcheckstyle.skip=true -pl studio/music \
            -DAR_HARDWARE_DRIVER=* \
            -DAR_HARDWARE_MEMORY_SCALE=7 \
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=2
+           -DAR_TEST_GROUPS=2 \
+           2>&1 | tee "${{ runner.temp }}/mvn-music-test.log"
 
       - name: Run Compose Tests
         run: |
+          set -o pipefail
           DYLD_LIBRARY_PATH="${{ runner.temp }}/ar_libs" mvn test -Dcheckstyle.skip=true -pl studio/compose \
            -DAR_HARDWARE_DRIVER=* \
            -DAR_HARDWARE_MEMORY_SCALE=7 \
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_PROFILE=pipeline \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=2
+           -DAR_TEST_GROUPS=2 \
+           2>&1 | tee "${{ runner.temp }}/mvn-compose-test.log"
 
       - name: Run Spatial Tests
         run: |
+          set -o pipefail
           DYLD_LIBRARY_PATH="${{ runner.temp }}/ar_libs" mvn test -Dcheckstyle.skip=true -pl studio/spatial \
            -DAR_HARDWARE_DRIVER=* \
            -DAR_HARDWARE_MEMORY_SCALE=7 \
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_PROFILE=pipeline \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=2
+           -DAR_TEST_GROUPS=2 \
+           2>&1 | tee "${{ runner.temp }}/mvn-spatial-test.log"
 
       # See the identical step in test-media for why these two modules share one invocation.
       - name: Run Extern and Experiments Tests
         run: |
+          set -o pipefail
           DYLD_LIBRARY_PATH="${{ runner.temp }}/ar_libs" mvn test -Dcheckstyle.skip=true -pl extern/ml-onnx,studio/experiments \
            -DAR_HARDWARE_DRIVER=* \
            -DAR_HARDWARE_MEMORY_SCALE=7 \
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_PROFILE=pipeline \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=2
+           -DAR_TEST_GROUPS=2 \
+           2>&1 | tee "${{ runner.temp }}/mvn-extern-experiments-test.log"
 
       # See the identical step in test-media.
       - name: Run Bioscience Tests
         run: |
+          set -o pipefail
           DYLD_LIBRARY_PATH="${{ runner.temp }}/ar_libs" mvn test -Dcheckstyle.skip=true -pl studio/bioscience \
            -DAR_HARDWARE_DRIVER=* \
            -DAR_HARDWARE_MEMORY_SCALE=7 \
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_PROFILE=pipeline \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=2
+           -DAR_TEST_GROUPS=2 \
+           2>&1 | tee "${{ runner.temp }}/mvn-bioscience-test.log"
 
       # Metal (mac) media surefire reports so auto-resolve can parse Metal-specific test
       # failures a Linux run would not surface.
@@ -4023,6 +4141,28 @@ jobs:
           path: |
             **/target/surefire-reports/TEST-*.xml
           retention-days: 7
+          if-no-files-found: ignore
+
+      # A forked JVM or the native driver that crashed leaves its cause in hs_err,
+      # replay and dumpstream files and the host's kernel log, not in surefire XML.
+      - name: Extract crash reports
+        id: extract-crash-reports
+        if: always()
+        env:
+          CRASH_REPORT_DIR: ${{ runner.temp }}/crash-reports
+          CRASH_REPORT_ARTIFACT: crash-reports-media-mac-group-${{ matrix.group }}
+          CRASH_JOB_START_FILE: ${{ runner.temp }}/crash-job-start
+        run: |
+          ./tools/ci/extract-crash-reports.sh "${{ runner.temp }}"/mvn-*.log
+
+      - name: Upload Crash Reports
+        if: always() && steps.extract-crash-reports.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          overwrite: true
+          name: crash-reports-media-mac-group-${{ matrix.group }}
+          path: ${{ runner.temp }}/crash-reports/
+          retention-days: 3
           if-no-files-found: ignore
 
   test-media-cl:
@@ -4149,6 +4289,7 @@ jobs:
 
       - name: Run Audio Tests
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl engine/audio \
            -DAR_HARDWARE_DRIVER=native,cl \
            -DAR_HARDWARE_PRECISION=FP32 \
@@ -4157,10 +4298,12 @@ jobs:
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_PROFILE=pipeline \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=5
+           -DAR_TEST_GROUPS=5 \
+           2>&1 | tee "${{ runner.temp }}/mvn-audio-test.log"
 
       - name: Run Music Tests
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl studio/music \
            -DAR_HARDWARE_DRIVER=native,cl \
            -DAR_HARDWARE_PRECISION=FP32 \
@@ -4168,10 +4311,12 @@ jobs:
            -DAR_HARDWARE_MEMORY_SCALE=7 \
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=5
+           -DAR_TEST_GROUPS=5 \
+           2>&1 | tee "${{ runner.temp }}/mvn-music-test.log"
 
       - name: Run Compose Tests
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl studio/compose \
            -DAR_HARDWARE_DRIVER=native,cl \
            -DAR_HARDWARE_PRECISION=FP32 \
@@ -4180,10 +4325,12 @@ jobs:
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_PROFILE=pipeline \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=5
+           -DAR_TEST_GROUPS=5 \
+           2>&1 | tee "${{ runner.temp }}/mvn-compose-test.log"
 
       - name: Run Spatial Tests
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl studio/spatial \
            -DAR_HARDWARE_DRIVER=native,cl \
            -DAR_HARDWARE_PRECISION=FP32 \
@@ -4192,11 +4339,13 @@ jobs:
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_PROFILE=pipeline \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=5
+           -DAR_TEST_GROUPS=5 \
+           2>&1 | tee "${{ runner.temp }}/mvn-spatial-test.log"
 
       # See the identical step in test-media for why these two modules share one invocation.
       - name: Run Extern and Experiments Tests
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl extern/ml-onnx,studio/experiments \
            -DAR_HARDWARE_DRIVER=native,cl \
            -DAR_HARDWARE_PRECISION=FP32 \
@@ -4205,11 +4354,13 @@ jobs:
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_PROFILE=pipeline \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=5
+           -DAR_TEST_GROUPS=5 \
+           2>&1 | tee "${{ runner.temp }}/mvn-extern-experiments-test.log"
 
       # See the identical step in test-media.
       - name: Run Bioscience Tests
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl studio/bioscience \
            -DAR_HARDWARE_DRIVER=native,cl \
            -DAR_HARDWARE_PRECISION=FP32 \
@@ -4218,7 +4369,8 @@ jobs:
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_PROFILE=pipeline \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=5
+           -DAR_TEST_GROUPS=5 \
+           2>&1 | tee "${{ runner.temp }}/mvn-bioscience-test.log"
 
       # OpenCL media surefire reports so auto-resolve can parse CL-specific test failures
       # that neither the Linux CPU lane nor the Metal lane would surface.
@@ -4231,6 +4383,27 @@ jobs:
           path: |
             **/target/surefire-reports/TEST-*.xml
           retention-days: 7
+          if-no-files-found: ignore
+
+      # A forked JVM or the native driver that crashed leaves its cause in hs_err,
+      # replay and dumpstream files and the host's kernel log, not in surefire XML.
+      - name: Extract crash reports
+        id: extract-crash-reports
+        if: always()
+        env:
+          CRASH_REPORT_DIR: ${{ runner.temp }}/crash-reports
+          CRASH_REPORT_ARTIFACT: crash-reports-media-cl-group-${{ matrix.group }}
+        run: |
+          ./tools/ci/extract-crash-reports.sh "${{ runner.temp }}"/mvn-*.log
+
+      - name: Upload Crash Reports
+        if: always() && steps.extract-crash-reports.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          overwrite: true
+          name: crash-reports-media-cl-group-${{ matrix.group }}
+          path: ${{ runner.temp }}/crash-reports/
+          retention-days: 3
           if-no-files-found: ignore
 
   test-media-cuda:
@@ -4336,6 +4509,7 @@ jobs:
 
       - name: Run Audio Tests
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl engine/audio \
            -DAR_HARDWARE_DRIVER=native,cuda \
            -DAR_HARDWARE_PRECISION=FP32 \
@@ -4344,10 +4518,12 @@ jobs:
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_PROFILE=pipeline \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=5
+           -DAR_TEST_GROUPS=5 \
+           2>&1 | tee "${{ runner.temp }}/mvn-audio-test.log"
 
       - name: Run Music Tests
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl studio/music \
            -DAR_HARDWARE_DRIVER=native,cuda \
            -DAR_HARDWARE_PRECISION=FP32 \
@@ -4355,10 +4531,12 @@ jobs:
            -DAR_HARDWARE_MEMORY_SCALE=7 \
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=5
+           -DAR_TEST_GROUPS=5 \
+           2>&1 | tee "${{ runner.temp }}/mvn-music-test.log"
 
       - name: Run Compose Tests
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl studio/compose \
            -DAR_HARDWARE_DRIVER=native,cuda \
            -DAR_HARDWARE_PRECISION=FP32 \
@@ -4367,10 +4545,12 @@ jobs:
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_PROFILE=pipeline \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=5
+           -DAR_TEST_GROUPS=5 \
+           2>&1 | tee "${{ runner.temp }}/mvn-compose-test.log"
 
       - name: Run Spatial Tests
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl studio/spatial \
            -DAR_HARDWARE_DRIVER=native,cuda \
            -DAR_HARDWARE_PRECISION=FP32 \
@@ -4379,11 +4559,13 @@ jobs:
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_PROFILE=pipeline \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=5
+           -DAR_TEST_GROUPS=5 \
+           2>&1 | tee "${{ runner.temp }}/mvn-spatial-test.log"
 
       # See the identical step in test-media for why these two modules share one invocation.
       - name: Run Extern and Experiments Tests
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl extern/ml-onnx,studio/experiments \
            -DAR_HARDWARE_DRIVER=native,cuda \
            -DAR_HARDWARE_PRECISION=FP32 \
@@ -4392,11 +4574,13 @@ jobs:
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_PROFILE=pipeline \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=5
+           -DAR_TEST_GROUPS=5 \
+           2>&1 | tee "${{ runner.temp }}/mvn-extern-experiments-test.log"
 
       # See the identical step in test-media.
       - name: Run Bioscience Tests
         run: |
+          set -o pipefail
           LD_LIBRARY_PATH="${{ runner.temp }}/ar_libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" mvn test -Dcheckstyle.skip=true -pl studio/bioscience \
            -DAR_HARDWARE_DRIVER=native,cuda \
            -DAR_HARDWARE_PRECISION=FP32 \
@@ -4405,7 +4589,8 @@ jobs:
            -DAR_HARDWARE_LIBS="${{ runner.temp }}/ar_libs" \
            -DAR_TEST_PROFILE=pipeline \
            -DAR_TEST_GROUP=${{ matrix.group }} \
-           -DAR_TEST_GROUPS=5
+           -DAR_TEST_GROUPS=5 \
+           2>&1 | tee "${{ runner.temp }}/mvn-bioscience-test.log"
 
       # CUDA media surefire reports so auto-resolve can parse CUDA-specific failures.
       - name: Upload Surefire Reports
@@ -4417,6 +4602,27 @@ jobs:
           path: |
             **/target/surefire-reports/TEST-*.xml
           retention-days: 7
+          if-no-files-found: ignore
+
+      # A forked JVM or the native driver that crashed leaves its cause in hs_err,
+      # replay and dumpstream files and the host's kernel log, not in surefire XML.
+      - name: Extract crash reports
+        id: extract-crash-reports
+        if: always()
+        env:
+          CRASH_REPORT_DIR: ${{ runner.temp }}/crash-reports
+          CRASH_REPORT_ARTIFACT: crash-reports-media-cuda-group-${{ matrix.group }}
+        run: |
+          ./tools/ci/extract-crash-reports.sh "${{ runner.temp }}"/mvn-*.log
+
+      - name: Upload Crash Reports
+        if: always() && steps.extract-crash-reports.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          overwrite: true
+          name: crash-reports-media-cuda-group-${{ matrix.group }}
+          path: ${{ runner.temp }}/crash-reports/
+          retention-days: 3
           if-no-files-found: ignore
 
   analysis:
@@ -5679,13 +5885,15 @@ jobs:
           repository: ${{ github.repository }}
           run-id: ${{ github.run_id }}
 
+      # One directory per artifact: every lane writes the same crash-summary.txt
+      # name, so merging them would keep only one crashed lane's summary.
       - name: Download Crash Reports
         continue-on-error: true
         uses: actions/download-artifact@v4
         with:
           pattern: crash-reports-*
           path: all-crash-reports
-          merge-multiple: true
+          merge-multiple: false
           github-token: ${{ secrets.GITHUB_TOKEN }}
           repository: ${{ github.repository }}
           run-id: ${{ github.run_id }}
