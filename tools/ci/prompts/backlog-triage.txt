@@ -174,10 +174,9 @@ not pass one stays open and goes on the shortlist, whatever your confidence.
    with no failure, error or skip. When the task names a whole Java test class
    or a Python test file, every test in it must appear so: one passing method
    does not vouch for the rest of the class or file. A lane's tests can be
-   sharded across several matrix jobs (`AR_TEST_GROUP`/`AR_TEST_GROUPS`), and
-   one lane's job is not another's, so read every job of every lane that runs
-   the module or suite, every shard included, until each test is accounted
-   for. The gate fails for a test you cannot find as passed in some job, and
+   sharded across several matrix jobs, and one lane's job is not another's,
+   so read every job of every lane that runs the module or suite, every shard
+   included, until each test is accounted for. The gate fails for a test you cannot find as passed in some job, and
    for a test that failed or errored in any job that ran it. If no such
    run exists yet, the task stays open; the next round will find the run.
 

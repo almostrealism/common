@@ -155,7 +155,7 @@ class BacklogTriageCloseGateTests(unittest.TestCase):
         text = " ".join(_read(self.output).split())
         for phrase in ("find every job that runs the test",
                        "read each such job's log with `github_job_logs`",
-                       "sharded across several matrix jobs (`AR_TEST_GROUP`/`AR_TEST_GROUPS`)",
+                       "sharded across several matrix jobs, and one lane's job",
                        "every shard included, until each test is accounted for",
                        "a test you cannot find as passed in some job",
                        "a test that failed or errored in any job that ran it",
