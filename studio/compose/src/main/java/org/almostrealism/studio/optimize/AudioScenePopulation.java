@@ -27,6 +27,7 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.heredity.Genome;
 import org.almostrealism.heredity.ProjectedGenome;
 import org.almostrealism.heredity.TemporalCellular;
+import org.almostrealism.music.pattern.BatchedPatternLayerRenderer;
 import org.almostrealism.music.pattern.PatternLayerManager;
 import org.almostrealism.io.Console;
 import org.almostrealism.optimize.HealthCallable;
@@ -253,12 +254,41 @@ public class AudioScenePopulation implements Population<PackedCollection, Tempor
 		currentGenome = newGenome;
 	}
 
+	/**
+	 * Ends the evaluation of the active genome: clears the active-genome latch, resets the
+	 * runner (which stops its render-ahead producer) and releases the compiled batched pattern
+	 * renderers the evaluation built.
+	 *
+	 * <p>A batched renderer is compiled for each render-window shape a render meets (note-count
+	 * bucket, source length, window width), and holds its bound input buffers and its compiled
+	 * dispatches, whose working memory is hundreds of megabytes on a device backend. The shapes
+	 * follow from the arrangement, so every genome brings shapes the earlier ones did not, and
+	 * the renderers are otherwise kept until the last scene in the process is destroyed. Scoring
+	 * genome after genome on one reused runner therefore accumulated the renderers of every genome
+	 * in the cycle, about a gigabyte or two per genome, until the memory provider's cap was
+	 * reached. Releasing them here, once the producer has stopped, returns each genome's renderer
+	 * memory when its evaluation ends; the next genome compiles the shapes it uses.</p>
+	 *
+	 * <p>Like the cache epoch advanced in {@link #enableGenome(Genome)}, the renderer cache is
+	 * global to the process, which is why the release is made here, by the driver that knows a
+	 * genome's evaluation has ended. A render of another scene that is under way is not
+	 * disturbed: a renderer is released only between its dispatches, and a dispatch of that
+	 * shape, including one that looked the released renderer up just before the release,
+	 * compiles a new cached renderer. That other render does pay to recompile its shapes after
+	 * each genome.</p>
+	 */
 	@Override
 	public void disableGenome() {
+		boolean evaluated = currentGenome != null;
 		this.currentGenome = null;
 
-		if (temporal != null) {
-			temporal.reset();
+		try {
+			if (temporal != null) {
+				temporal.reset();
+			}
+		} finally {
+			// Only an evaluation that ended built renderers; this is also called with no genome active
+			if (evaluated) BatchedPatternLayerRenderer.clearCompiledRenderers();
 		}
 	}
 

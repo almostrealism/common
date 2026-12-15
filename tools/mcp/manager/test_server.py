@@ -25,6 +25,7 @@ from manager_test_support import (  # noqa: E402
     NEW_PROJECT_JUSTIFICATION,
 )
 from inference import Synthesis  # noqa: E402
+from manager_test_support import neutralize_submit_collision_guard  # noqa: E402
 
 
 class TestControllerHealth(unittest.TestCase):
@@ -331,6 +332,7 @@ class TestPhaseConfigParameters(unittest.TestCase):
     """
 
     def setUp(self):
+        neutralize_submit_collision_guard(self)
         _grant_all_scopes()
 
     def _invoke(self, tool, **kwargs):
@@ -553,6 +555,7 @@ class TestFallbackPhaseConfigParameters(unittest.TestCase):
     """
 
     def setUp(self):
+        neutralize_submit_collision_guard(self)
         _grant_all_scopes()
 
     def _payload(self, mock_post):
@@ -1254,6 +1257,51 @@ class TestExtractOwnerRepo(unittest.TestCase):
     def test_invalid_url(self):
         result = server._extract_owner_repo("not-a-url")
         self.assertIsNone(result)
+
+    def test_ssh_scheme_and_trailing_slash(self):
+        self.assertEqual(("org", "repo"),
+                         server._extract_owner_repo("ssh://git@github.com/org/repo.git"))
+        self.assertEqual(("org", "repo"),
+                         server._extract_owner_repo("https://github.com/org/repo/"))
+
+    def test_schemeless_credentialed_and_prefixed_github_urls(self):
+        for url in ("github.com/org/repo",
+                    "www.github.com/org/repo.git",
+                    "https://x-access-token:abc@github.com/org/repo.git",
+                    "git+https://github.com/org/repo.git",
+                    "git+ssh://git@github.com/org/repo.git",
+                    "git://github.com/org/repo.git",
+                    "HTTPS://GitHub.com/org/repo"):
+            self.assertEqual(("org", "repo"), server._extract_owner_repo(url), url)
+
+    def test_schemeless_other_host_is_rejected(self):
+        for url in ("mirror.example/github.com/org/repo",
+                    "notgithub.com/org/repo",
+                    "github.com.evil.example/org/repo",
+                    "https://user@mirror.example@github.com/org/repo",
+                    "github.com/org",
+                    ""):
+            self.assertIsNone(server._extract_owner_repo(url), url)
+
+    def test_schemeless_password_is_read_as_scp_host(self):
+        """Without a scheme, a colon before the first slash names an scp host."""
+        for url in ("evil.example:x@github.com/org/repo",
+                    "user:pw@github.com/org/repo",
+                    "evil.example:git@github.com:org/repo.git"):
+            self.assertIsNone(server._extract_owner_repo(url), url)
+        self.assertEqual(("org", "repo"),
+                         server._extract_owner_repo("git@github.com:org/repo"))
+        self.assertEqual(("org", "repo"),
+                         server._extract_owner_repo("git@github.com/org/repo"))
+        self.assertEqual(("org", "repo"),
+                         server._extract_owner_repo("ssh://user:pw@github.com:22/org/repo"))
+
+    def test_other_host_with_github_in_path_is_rejected(self):
+        for url in ("https://mirror.example/github.com/org/repo.git",
+                    "git@mirror.example:github.com:org/repo.git",
+                    "https://notgithub.com/org/repo.git",
+                    "git@gitlab.com:org/repo.git"):
+            self.assertIsNone(server._extract_owner_repo(url), url)
 
 class TestToolRegistration(unittest.TestCase):
 

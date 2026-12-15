@@ -5,7 +5,7 @@ name: "Verify Completion"
 # every goal the plan sets and proves each one with tests.
 #
 # Approval is marking the plan's draft pull request ready for review: the Plan
-# Ready workflow (ready-plan.yaml) turns that transition into a dispatch of
+# Ready workflow (pr-target-ready-plan.yaml) turns that transition into a dispatch of
 # this workflow on the branch. Dispatching it by hand, or through the
 # project_verify_branch MCP tool, does the same thing. Nothing else starts
 # implementation — a push or the pipeline does not. On a docs-only branch,

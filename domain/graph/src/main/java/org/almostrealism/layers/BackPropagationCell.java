@@ -50,8 +50,12 @@ public class BackPropagationCell implements Cell<PackedCollection>, Learning, Na
 	/** The gradient propagation strategy to invoke during backpropagation. */
 	private final BackPropagation propagation;
 
-	/** The forward-pass input collection, set by the owning layer after construction. */
-	private PackedCollection input;
+	/**
+	 * Supplies the forward-pass input collection, set by the owning layer after construction.
+	 * It is read when the backward pass is pushed, so that it reflects the buffer the owning
+	 * layer records into at that time rather than the one it held when this cell was wired.
+	 */
+	private Supplier<PackedCollection> input;
 
 	/** The upstream receptor receiving the propagated gradient. */
 	private Receptor<PackedCollection> next;
@@ -116,7 +120,7 @@ public class BackPropagationCell implements Cell<PackedCollection>, Learning, Na
 	 */
 	@Override
 	public Supplier<Runnable> push(Producer<PackedCollection> gradient) {
-		return propagation.propagate(gradient, p(input), next);
+		return propagation.propagate(gradient, p(input == null ? null : input.get()), next);
 	}
 
 	/**
@@ -126,6 +130,19 @@ public class BackPropagationCell implements Cell<PackedCollection>, Learning, Na
 	 * @param input the input data from the forward pass
 	 */
 	public void setForwardInput(PackedCollection input) {
+		setForwardInput(() -> input);
+	}
+
+	/**
+	 * Sets the source of the forward-pass input, which is consulted each time the backward
+	 * pass is pushed. A layer whose input buffer is released when input tracking is turned
+	 * off, and replaced when it is turned on again, supplies its current buffer this way so
+	 * that a later backward push never reads released memory.
+	 * This must be called before the first backward push.
+	 *
+	 * @param input supplies the input data from the forward pass
+	 */
+	public void setForwardInput(Supplier<PackedCollection> input) {
 		this.input = input;
 	}
 

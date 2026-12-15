@@ -1,0 +1,65 @@
+/*
+ * Explorer-only styles, layered over the shared chrome.css. They cover the
+ * three surfaces the explorer adds to the shell: the concept start panel, the
+ * relationship-edge toggle floating over the 3-D view, and the gap list in the
+ * concept panel. Nothing here overrides a shared rule; the shared theme tokens
+ * (--panel, --border, --muted, --focus) are reused.
+ */
+
+#start {
+  padding-bottom: 0.75rem;
+  margin-bottom: 0.75rem;
+  border-bottom: 1px solid var(--border);
+}
+
+#start h2 { font-size: 1.1rem; margin: 0.25rem 0 0.5rem; }
+
+#start h3 { font-size: 0.9rem; margin: 0.75rem 0 0.2rem; color: var(--muted); }
+
+.start-list { list-style: none; padding-left: 0; margin: 0; }
+
+.start-list li { margin: 0.1rem 0; }
+
+.layer-map { font-size: 0.85em; margin-left: 0.3rem; }
+
+.concept-title { word-break: break-word; }
+
+.concept-where { color: var(--muted); margin: 0.2rem 0; }
+
+.concept-description { margin: 0.4rem 0; }
+
+.concept-note { color: var(--muted); font-style: italic; margin: 0.4rem 0; }
+
+.gap-list { margin-top: 0.75rem; }
+
+.gap-list h3 { color: var(--focus); }
+
+.gap-list .chrome-link { text-decoration-style: dashed; }
+
+.rel-toggle {
+  position: absolute;
+  top: 0.75rem;
+  right: 0.75rem;
+  display: flex;
+  gap: 0.6rem;
+  align-items: center;
+  margin: 0;
+  padding: 0.3rem 0.6rem;
+  background: color-mix(in srgb, var(--panel) 88%, transparent);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-size: 0.85rem;
+}
+
+.rel-toggle legend {
+  padding: 0;
+  margin-right: 0.3rem;
+  color: var(--muted);
+  float: left;
+}
+
+.rel-toggle label { white-space: nowrap; }
+
+@media (max-width: 800px) {
+  .rel-toggle { position: static; margin: 0.5rem; }
+}

@@ -517,10 +517,21 @@ public class ReshapeProducer
 		return this;
 	}
 
+	/**
+	 * Isolates this reshape, delegating to the wrapped producer when it is a {@link Process}.
+	 *
+	 * <p>Delegation is gated by {@link Process#isolationPermitted(java.util.function.Supplier)},
+	 * the same rule every optimizer isolation path honours. A delegate the gate refuses &mdash; a
+	 * {@link Process#isConstantLeaf() constant leaf} such as a zeros &mdash; is left inline rather
+	 * than asked to isolate itself, which for a {@link CollectionZerosComputation} would throw.</p>
+	 *
+	 * @return the isolated form, or this reshape when its delegate is not isolated
+	 */
 	@Override
 	public Process<Process<?, ?>, Evaluable<? extends PackedCollection>> isolate() {
 		if (shape == null) {
-			if (enableTraversalDelegateIsolation && producer instanceof Process) {
+			if (enableTraversalDelegateIsolation && producer instanceof Process
+					&& Process.isolationPermitted(producer)) {
 				Process<?, ?> isolated = ((Process<?, ?>) this.producer).isolate();
 
 				if (isolated != producer) {
@@ -532,7 +543,8 @@ public class ReshapeProducer
 					new CollectionProducerComputation.IsolatedProcess(this) :
 					this;
 		} else {
-			if (enableShapeDelegateIsolation && producer instanceof Process) {
+			if (enableShapeDelegateIsolation && producer instanceof Process
+					&& Process.isolationPermitted(producer)) {
 				Process<?, ?> isolated = ((Process<?, ?>) this.producer).isolate();
 
 				if (isolated != producer) {

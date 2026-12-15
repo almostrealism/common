@@ -40,7 +40,6 @@ import org.almostrealism.io.Describable;
 import org.almostrealism.io.SystemUtils;
 
 import java.util.List;
-import java.util.stream.Collectors;
 
 /**
  * Compiles {@link Computation} instances into {@link Scope} objects for hardware execution.
@@ -356,8 +355,7 @@ public class ComputationScopeCompiler<T> implements
 			// TODO  This may not be enough information to distinguish between
 			// TODO  operations, as a Process that had arguments (A, A, B) and
 			// TODO  (A, B, B) would retain the same signature
-			int distinct = ((Process<?,?>) computation).children()
-					.collect(Collectors.toSet()).size();
+			int distinct = ((Process<?,?>) computation).countDistinctNodes();
 			return signature + "&distinct=" + distinct + ";";
 		}
 

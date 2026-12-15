@@ -18,6 +18,7 @@ package io.almostrealism.relation;
 
 import io.almostrealism.compute.Isolated;
 import io.almostrealism.compute.Process;
+import io.almostrealism.compute.ProcessCollection;
 
 import java.util.Collection;
 import java.util.Collections;
@@ -146,6 +147,9 @@ public interface Operation extends Process<Process<?, ?>, Runnable>, Supplier<Ru
 
 		@Override
 		public Runnable get() { return op.get(); }
+
+		@Override
+		public ProcessCollection getDestinations() { return op.getDestinations(); }
 
 		@Override
 		public long getOutputSize() {

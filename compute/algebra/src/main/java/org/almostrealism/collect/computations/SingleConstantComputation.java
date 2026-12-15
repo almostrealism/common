@@ -200,6 +200,15 @@ public class SingleConstantComputation extends CollectionConstantComputation {
 	 * would provide no benefit and might actually reduce performance
 	 * by adding unnecessary computation steps while wasting memory.</p>
 	 *
+	 * <p>The optimizer does not rely on this method: a single constant is a
+	 * {@link Process#isConstantLeaf() constant leaf}, so
+	 * {@link Process#isolationPermitted(java.util.function.Supplier)} refuses it on every
+	 * optimizer path, the same rule that keeps {@link CollectionZerosComputation} inline.
+	 * Only a direct call reaches this method, and returning this instance is kept so that
+	 * such callers (for example a reshape delegating its isolation to its producer) see an
+	 * unchanged constant. {@link CollectionZerosComputation#isolate()} throws instead,
+	 * because reaching it can only mean a zero was not collapsed.</p>
+	 *
 	 * @return This instance itself, as it cannot be isolated
 	 *
 	 * @see Process#isolate()

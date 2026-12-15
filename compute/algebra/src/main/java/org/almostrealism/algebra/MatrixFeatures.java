@@ -24,9 +24,11 @@ import io.almostrealism.relation.Computable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.computations.DiagonalMatrixComputation;
 import org.almostrealism.algebra.computations.IdentityMatrixComputation;
+import org.almostrealism.algebra.computations.SegmentedScatterAddComputation;
 import org.almostrealism.algebra.computations.SegmentedWeightedSumComputation;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.OperationList;
 
 import java.util.Optional;
 import java.util.stream.IntStream;
@@ -97,6 +99,48 @@ import java.util.stream.IntStream;
  * @see TraversalPolicy
  */
 public interface MatrixFeatures extends AlgebraFeatures {
+	/**
+	 * Computes the inclusive cumulative sum along the first axis of a 2D collection: output row
+	 * {@code t} is the element-wise sum of input rows {@code 0} through {@code t}. Each column is
+	 * scanned independently, so a {@code [rows, cols]} input produces a {@code [rows, cols]} result
+	 * whose column {@code k} holds the running totals of the input's column {@code k}. Unlike
+	 * {@link org.almostrealism.collect.AggregationFeatures#cumulativeProduct cumulativeProduct},
+	 * which scans the whole flattened collection, this scan is per column, so an accumulation never
+	 * carries across a column boundary — the form a per-frequency-bin phase propagation along a
+	 * spectrogram's frame axis needs.
+	 *
+	 * <p>It is one matrix multiplication by a lower-triangular matrix of ones: row {@code i} of that
+	 * matrix selects input rows {@code 0} through {@code i}, so the product's row {@code i} is their
+	 * column-wise sum. The triangular matrix is built from index arithmetic (a prefix mask), so the
+	 * whole scan is one compiled kernel with no host loop. The cost is {@code rows^2 * cols} and the
+	 * triangular matrix is {@code rows^2}; for the hundreds of frames of a few seconds of audio this
+	 * is inexpensive, but it grows quadratically with the row count, so very long inputs should be
+	 * scanned in blocks.</p>
+	 *
+	 * @param input the 2D collection to scan, shaped {@code [rows, cols]}
+	 * @return a producer for the per-column cumulative sums, shaped {@code [rows, cols]}
+	 * @throws IllegalArgumentException if {@code input} is not 2D
+	 */
+	default CollectionProducer cumulativeRowSum(Producer<PackedCollection> input) {
+		TraversalPolicy shape = shape(input);
+		if (shape.getDimensions() != 2) {
+			throw new IllegalArgumentException("cumulativeRowSum requires a 2D collection, not " + shape);
+		}
+
+		int rows = shape.length(0);
+
+		CollectionProducer position = integers(0, rows * rows);
+		CollectionProducer row = floor(position.divide(c((double) rows)));
+		CollectionProducer column = position.subtract(row.multiply(c((double) rows)));
+
+		// floor((i - j)/rows) + 1 is 1 when column j precedes or matches row i (i - j in [0, rows))
+		// and 0 when it follows it (i - j in (-rows, 0)), the lower-triangular ones matrix
+		CollectionProducer lower = floor(row.subtract(column).divide(c((double) rows))).add(c(1.0))
+				.reshape(shape(rows, rows));
+
+		return matmul(lower, c(input));
+	}
+
 	/**
 	 * Creates a square identity matrix of the specified size.
 	 * An identity matrix has 1s on the diagonal and 0s elsewhere.
@@ -209,6 +253,66 @@ public interface MatrixFeatures extends AlgebraFeatures {
 		return a.traverse(1).repeat(bShape.length(0))
 				.multiply(b.traverse(0).repeat(aShape.length(0)))
 				.traverse(2).sum();
+	}
+
+	/**
+	 * Returns the operation that adds the product of the transpose of a source-major sparse
+	 * matrix with an activity vector into a destination, visiting only the entries of the
+	 * sources whose activity is not zero (see {@link SegmentedScatterAddComputation}).
+	 *
+	 * <p>The operation accumulates: it adds into whatever the destination already holds. Use
+	 * {@link #scatterProduct(Producer, Producer, Producer)} to obtain the product alone.</p>
+	 *
+	 * @param destination the vector of {@code targets} elements accumulated into
+	 * @param matrix      the matrix of shape {@code (sources, targets)} whose ordering enumerates
+	 *                    its rows, row {@code j} listing the entries of source {@code j}
+	 * @param activity    the activity of each source
+	 * @return the scatter-add operation
+	 * @throws IllegalArgumentException if the operands do not describe a scatter-add
+	 */
+	default SegmentedScatterAddComputation scatterAdd(Producer<PackedCollection> destination,
+													  Producer<PackedCollection> matrix,
+													  Producer<PackedCollection> activity) {
+		return new SegmentedScatterAddComputation(destination, matrix, activity);
+	}
+
+	/**
+	 * Returns the operation that writes into a destination the product of the transpose of a
+	 * source-major sparse matrix with an activity vector, by resetting the destination to zero
+	 * and then {@link #scatterAdd(Producer, Producer, Producer) scattering} the entries of the
+	 * active sources into it.
+	 *
+	 * <p>For the connectome {@code W[post, pre]} and a vector of spikes, passing
+	 * {@code transpose(W)} as the matrix gives the same vector as {@code matmul(W, spikes)}, with
+	 * work proportional to the synapses of the neurons that fired rather than to every synapse.
+	 * This path is never chosen by {@link #matmul(Producer, Producer)}: a caller that knows its
+	 * activity is sparse selects it.</p>
+	 *
+	 * <p>The reset writes the exact memory of the destination in place, and the two steps are the
+	 * members of an {@link OperationList} that does not compile: they are dispatched as two
+	 * operations, in order, so the scatter observes the reset as complete. They must not be fused
+	 * into one kernel, because the threads of a kernel are unordered and one could clear an element
+	 * after another had added into it. The scatter is an
+	 * {@link SegmentedScatterAddComputation#isIsolationTarget isolation target}, so a list that
+	 * holds these two steps keeps them in separate kernels once it is optimized, even when the
+	 * returned list was {@link OperationList#flatten() flattened} into a list that compiles; such
+	 * a list must therefore be optimized before it is run.</p>
+	 *
+	 * @param destination the vector of {@code targets} elements that receives the product
+	 * @param matrix      the matrix of shape {@code (sources, targets)} whose ordering enumerates
+	 *                    its rows
+	 * @param activity    the activity of each source
+	 * @return the operation computing the product into the destination
+	 * @throws IllegalArgumentException if the operands do not describe a scatter-add
+	 */
+	default OperationList scatterProduct(Producer<PackedCollection> destination,
+										 Producer<PackedCollection> matrix,
+										 Producer<PackedCollection> activity) {
+		SegmentedScatterAddComputation scatter = scatterAdd(destination, matrix, activity);
+		OperationList op = new OperationList("Scatter Product", false);
+		op.add(a("Reset Scatter Destination", destination, zeros(shape(destination))));
+		op.add(scatter);
+		return op;
 	}
 
 	/**

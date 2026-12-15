@@ -45,6 +45,25 @@ public class AutoEncoderFeatureProviderTest extends TestSuiteBase {
 	}
 
 	/**
+	 * The minimum analysis length is the autoencoder's downsampling ratio (one latent frame of
+	 * audio), not its maximum duration: a clip of that many frames already yields a feature
+	 * frame, so only a shorter clip needs padding. A ratio that floating point represents
+	 * inexactly is still reported as the exact frame count, and a fractional ratio rounds up.
+	 */
+	@Test(timeout = 60000)
+	public void minimumAnalysisFramesIsTheDownsamplingRatio() {
+		AutoEncoderFeatureProvider exact = new AutoEncoderFeatureProvider(
+				new StubAutoEncoder(44100, 44100 / 2048.0, 11.0), "model-x");
+		Assert.assertEquals(2048, exact.getMinimumAnalysisFrames());
+
+		AutoEncoderFeatureProvider fractional = new AutoEncoderFeatureProvider(
+				new StubAutoEncoder(44100, 21.5, 11.0), "model-x");
+		Assert.assertEquals(2052, fractional.getMinimumAnalysisFrames());
+		Assert.assertTrue("minimum must not be the maximum clip length",
+				fractional.getMinimumAnalysisFrames() < 44100 * 11);
+	}
+
+	/**
 	 * The computed features are the encoded latent reshaped to {@code (bins, frames)} and
 	 * transposed to {@code (frames, bins)}.
 	 */

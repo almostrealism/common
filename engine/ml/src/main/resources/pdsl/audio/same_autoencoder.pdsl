@@ -1,0 +1,143 @@
+/**
+ * SAME transformer-resampling audio autoencoder: the order of the stages its encoder and its decoder
+ * are made of. The encoder folds a clip of audio into frames, shortens the frame sequence to the latent
+ * frame rate with a learned-resampling transformer, projects every frame to the latent width and passes
+ * the result through the bottleneck. The decoder retraces those stages in reverse.
+ *
+ * This file replaces the Java assembly that used to live in SAMEAutoEncoder.encoder and
+ * SAMEAutoEncoder.decoder, which built each direction as a SequentialBlock of the pretransform, the
+ * resampling block, the latent projection and the bottleneck. Those methods now only check that a length
+ * is aligned, bind each stage's weights and blocks, and build one of the layers below, so there is one
+ * definition of the stage order and it is here. The patch fold of patch_transform.pdsl and the latent
+ * projection of channel_projection.pdsl are imported and called by name, so each appears at the point
+ * of the data flow where it acts.
+ *
+ * Two kinds of stage arrive as block parameters rather than being written out here:
+ *
+ *   - resampling: the learned-resampling transformer block that TransformerResamplingFeatures builds.
+ *     Its own structure (a channel-mapping convolution, segments extended with learned tokens, a
+ *     chunked transformer stack whose second half runs on midpoint-shifted chunks, and extraction of
+ *     the learned positions) is still assembled in Java. PDSL cannot yet repeat a layer over part of a
+ *     group of layer weights, which the two halves of that stack need, nor name a checkpoint segment
+ *     that is a number, which its feed-forward weights (ff.ff.0 and ff.ff.2) are filed under.
+ *   - bottleneck and bottleneck_decode: the latent-boundary transform and its decode side.
+ *     SAMEAutoEncoder accepts any Bottleneck (a per-channel affine, a VAE mean split, ...), so which
+ *     transform runs is the caller's choice, not part of this structure.
+ *
+ * Shapes, for a clip of `samples` samples in each of `channels` channels, a fold of `patch_size`
+ * samples per frame (frames = samples / patch_size), a resampling block of stride `stride` and
+ * transformer width `width` (latent_len = frames / stride), and a latent of `latent` channels:
+ *
+ *   encoder input            [batch, channels, samples]
+ *     patch_encode           [batch, channels * patch_size, frames]
+ *     resampling             [batch, width, latent_len]
+ *     channel_projection     [batch, latent, latent_len]
+ *     bottleneck             [batch, latent, latent_len]
+ *
+ *   decoder input            [batch, latent, latent_len]
+ *     bottleneck_decode      [batch, latent, latent_len]
+ *     channel_projection     [batch, width, latent_len]
+ *     resampling             [batch, channels * patch_size, frames]
+ *     patch_decode           [batch, channels, samples]
+ *
+ * A checkpoint that stores no bias for a latent projection is built with the _no_bias form of a
+ * layer, which differs only in calling channel_projection_no_bias, so a reader sees which form a
+ * checkpoint uses.
+ */
+
+import "/pdsl/audio/patch_transform.pdsl"
+import "/pdsl/channel_projection.pdsl"
+
+/**
+ * Encoder: [batch, channels, samples] -> [batch, latent, samples / (patch_size * stride)].
+ *
+ *   patch_encode         fold each run of patch_size samples into channels    [batch, channels * patch_size, frames]
+ *   resampling           learned-resampling transformer, shortening by stride  [batch, width, latent_len]
+ *   channel_projection   per-frame linear map to the latent width, + bias      [batch, latent, latent_len]
+ *   bottleneck           latent-boundary transform                             [batch, latent, latent_len]
+ */
+layer same_encoder(batch: int, channels: int, samples: int, patch_size: int,
+                   resampling: block, projection: checkpoint, bottleneck: block) {
+    // Fold every patch_size consecutive samples of a channel into the channel axis.
+    patch_encode(batch, channels, samples, patch_size)
+
+    // Shorten the frame sequence to the latent frame rate and change it to the transformer width.
+    resampling
+
+    // Map each frame from the transformer width to the latent width.
+    channel_projection(projection)
+
+    // Turn the encoder output into the latent.
+    bottleneck
+}
+
+/**
+ * Encoder whose latent projection carries no bias; otherwise identical to same_encoder.
+ * [batch, channels, samples] -> [batch, latent, samples / (patch_size * stride)].
+ *
+ *   patch_encode                 fold each run of patch_size samples into channels    [batch, channels * patch_size, frames]
+ *   resampling                   learned-resampling transformer, shortening by stride  [batch, width, latent_len]
+ *   channel_projection_no_bias   per-frame linear map to the latent width              [batch, latent, latent_len]
+ *   bottleneck                   latent-boundary transform                             [batch, latent, latent_len]
+ */
+layer same_encoder_no_bias(batch: int, channels: int, samples: int, patch_size: int,
+                           resampling: block, projection: checkpoint, bottleneck: block) {
+    // Fold every patch_size consecutive samples of a channel into the channel axis.
+    patch_encode(batch, channels, samples, patch_size)
+
+    // Shorten the frame sequence to the latent frame rate and change it to the transformer width.
+    resampling
+
+    // Map each frame from the transformer width to the latent width.
+    channel_projection_no_bias(projection)
+
+    // Turn the encoder output into the latent.
+    bottleneck
+}
+
+/**
+ * Decoder: [batch, latent, latent_len] -> [batch, channels, latent_len * stride * patch_size].
+ *
+ *   bottleneck_decode    undo the invertible part of the bottleneck             [batch, latent, latent_len]
+ *   channel_projection   per-frame linear map to the transformer width, + bias  [batch, width, latent_len]
+ *   resampling           learned-resampling transformer, lengthening by stride  [batch, channels * patch_size, frames]
+ *   patch_decode         unfold the channel axis back into samples              [batch, channels, frames * patch_size]
+ */
+layer same_decoder(batch: int, channels: int, frames: int, patch_size: int,
+                   bottleneck_decode: block, projection: checkpoint, resampling: block) {
+    // Undo the part of the bottleneck that can be undone.
+    bottleneck_decode
+
+    // Map each latent frame to the transformer width.
+    channel_projection(projection)
+
+    // Lengthen the sequence to the frame rate and change it to the folded channel count.
+    resampling
+
+    // Unfold the channel axis back into runs of patch_size samples.
+    patch_decode(batch, channels, frames, patch_size)
+}
+
+/**
+ * Decoder whose latent projection carries no bias; otherwise identical to same_decoder.
+ * [batch, latent, latent_len] -> [batch, channels, latent_len * stride * patch_size].
+ *
+ *   bottleneck_decode            undo the invertible part of the bottleneck             [batch, latent, latent_len]
+ *   channel_projection_no_bias   per-frame linear map to the transformer width          [batch, width, latent_len]
+ *   resampling                   learned-resampling transformer, lengthening by stride  [batch, channels * patch_size, frames]
+ *   patch_decode                 unfold the channel axis back into samples              [batch, channels, frames * patch_size]
+ */
+layer same_decoder_no_bias(batch: int, channels: int, frames: int, patch_size: int,
+                           bottleneck_decode: block, projection: checkpoint, resampling: block) {
+    // Undo the part of the bottleneck that can be undone.
+    bottleneck_decode
+
+    // Map each latent frame to the transformer width.
+    channel_projection_no_bias(projection)
+
+    // Lengthen the sequence to the frame rate and change it to the folded channel count.
+    resampling
+
+    // Unfold the channel axis back into runs of patch_size samples.
+    patch_decode(batch, channels, frames, patch_size)
+}

@@ -28,6 +28,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.IntPredicate;
 
 /**
  * Manages memory substitution for kernel arguments to optimize cross-provider transfers.
@@ -81,7 +82,11 @@ import java.util.Map;
  * }</pre>
  *
  * <h3>3. Postprocess Phase</h3>
- * <p>Copy results back to original memory, chained on the kernel's completion:</p>
+ * <p>Copy results back to original memory, chained on the kernel's completion. Only memory the
+ * kernel may write is copied back: a manager created with the kernel's written arguments (see
+ * {@link #MemoryReplacementManager(ComputeContext, MemoryProvider, TempMemoryFactory, IntPredicate)})
+ * copies back none of the memory the kernel only reads, and one created without them treats every
+ * argument as written:</p>
  * <pre>{@code
  * Semaphore complete = Submittable.submit(mgr.getPostprocessOperations(), done);
  * // Copies: temp[0:100] -> cpuMem1
@@ -175,6 +180,11 @@ public class MemoryReplacementManager implements ConsoleFeatures {
 	private final TempMemoryFactory tempFactory;
 	/** Maximum element count for a memory block to be eligible for aggregation and replacement. */
 	private final int aggregationThreshold;
+	/**
+	 * Whether the kernel may write the argument at a position of the array given to
+	 * {@link #processArguments(Object[])}; a staged root is copied back only when it may be.
+	 */
+	private final IntPredicate written;
 
 	/** Copies that move data from original memory into temporary replacements before kernel execution. */
 	private final List<Submittable> prepare;
@@ -184,7 +194,8 @@ public class MemoryReplacementManager implements ConsoleFeatures {
 	private final List<MemoryData> temporaries;
 
 	/**
-	 * Creates a replacement manager with a default aggregation threshold of 1M elements.
+	 * Creates a replacement manager with a default aggregation threshold of 1M elements, for a
+	 * kernel that may write any of its arguments.
 	 *
 	 * @param context The {@link ComputeContext} whose copy mechanism moves replacement data
 	 * @param target Target memory provider; arguments not in this provider will be replaced
@@ -193,11 +204,29 @@ public class MemoryReplacementManager implements ConsoleFeatures {
 	public MemoryReplacementManager(ComputeContext<MemoryData> context,
 									MemoryProvider target,
 									TempMemoryFactory tempFactory) {
-		this(context, target, tempFactory, 1024 * 1024);
+		this(context, target, tempFactory, argument -> true);
 	}
 
 	/**
-	 * Creates a replacement manager with a custom aggregation threshold.
+	 * Creates a replacement manager with a default aggregation threshold of 1M elements, for a
+	 * kernel that may write only the arguments {@code written} accepts.
+	 *
+	 * @param context The {@link ComputeContext} whose copy mechanism moves replacement data
+	 * @param target Target memory provider; arguments not in this provider will be replaced
+	 * @param tempFactory Factory for creating temporary replacement buffers
+	 * @param written Whether the kernel may write the argument at a position of the array
+	 *                given to {@link #processArguments(Object[])}
+	 */
+	public MemoryReplacementManager(ComputeContext<MemoryData> context,
+									MemoryProvider target,
+									TempMemoryFactory tempFactory,
+									IntPredicate written) {
+		this(context, target, tempFactory, 1024 * 1024, written);
+	}
+
+	/**
+	 * Creates a replacement manager with a custom aggregation threshold, for a kernel that may
+	 * write any of its arguments.
 	 *
 	 * @param context The {@link ComputeContext} whose copy mechanism moves replacement data
 	 * @param target Target memory provider; arguments not in this provider will be replaced
@@ -208,10 +237,30 @@ public class MemoryReplacementManager implements ConsoleFeatures {
 									MemoryProvider target,
 									TempMemoryFactory tempFactory,
 									int aggregationThreshold) {
+		this(context, target, tempFactory, aggregationThreshold, argument -> true);
+	}
+
+	/**
+	 * Creates a replacement manager with a custom aggregation threshold, for a kernel that may
+	 * write only the arguments {@code written} accepts.
+	 *
+	 * @param context The {@link ComputeContext} whose copy mechanism moves replacement data
+	 * @param target Target memory provider; arguments not in this provider will be replaced
+	 * @param tempFactory Factory for creating temporary replacement buffers
+	 * @param aggregationThreshold Maximum element count for aggregation eligibility
+	 * @param written Whether the kernel may write the argument at a position of the array
+	 *                given to {@link #processArguments(Object[])}
+	 */
+	public MemoryReplacementManager(ComputeContext<MemoryData> context,
+									MemoryProvider target,
+									TempMemoryFactory tempFactory,
+									int aggregationThreshold,
+									IntPredicate written) {
 		this.context = context;
 		this.target = target;
 		this.tempFactory = tempFactory;
 		this.aggregationThreshold = aggregationThreshold;
+		this.written = written;
 
 		this.prepare = new ArrayList<>();
 		this.postprocess = new ArrayList<>();
@@ -286,7 +335,7 @@ public class MemoryReplacementManager implements ConsoleFeatures {
 				replacements.put(data.getRootDelegate(), replacement);
 			}
 
-			replacement.add(data);
+			replacement.add(data, written.test(i));
 			replacedBy[i] = replacement;
 		}
 
@@ -351,6 +400,8 @@ public class MemoryReplacementManager implements ConsoleFeatures {
 		private final MemoryData root;
 		/** The arguments in this group. */
 		private final List<MemoryData> children;
+		/** Whether the kernel may write any argument in this group, so the staged range is copied back. */
+		private boolean written;
 		/** The offset into {@link #root} at which the staged range begins; set by {@link #stage()}. */
 		private int start;
 		/** The temporary holding the staged range of {@link #root}; set by {@link #stage()}. */
@@ -369,16 +420,28 @@ public class MemoryReplacementManager implements ConsoleFeatures {
 		/**
 		 * Adds an argument that views this group's root delegate.
 		 *
-		 * @param child the argument
+		 * @param child   the argument
+		 * @param written whether the kernel may write the argument
 		 */
-		void add(MemoryData child) {
+		void add(MemoryData child, boolean written) {
 			children.add(child);
+			this.written |= written;
 		}
 
 		/**
 		 * Creates this group's temporary, spanning every argument in the group, and registers
 		 * the copy that moves the staged range of the root into it before the kernel runs and,
-		 * when the root can be written, the copy that moves it back afterward.
+		 * when the kernel may write an argument of the group and the root can be written, the
+		 * copy that moves it back afterward.
+		 *
+		 * <p>A group the kernel only reads is copied in and not back out: the temporary still
+		 * holds what was copied into it, so copying it back would move nothing but a stale copy,
+		 * on the host for a source the kernel's context cannot reach, after the kernel and in
+		 * front of everything ordered after the operation. Worse, it would overwrite whatever was
+		 * written to the source while the kernel ran. This is the rule the aggregate already
+		 * follows (see {@link MemoryDataArgumentMap#getWrittenSlices}), and it is as conservative
+		 * as the answer of whoever created this manager: an argument whose writes are unknown
+		 * counts as written.</p>
 		 *
 		 * <p>A group whose root is read-only is copied in and not back out.
 		 * Nothing can have written to it, so there is no result to carry back,
@@ -419,7 +482,7 @@ public class MemoryReplacementManager implements ConsoleFeatures {
 				prepare.add(copyIn.unordered());
 			} else {
 				prepare.add(copyIn);
-				postprocess.add(dependsOn -> context.copy(tmp, source, dependsOn));
+				if (written) postprocess.add(dependsOn -> context.copy(tmp, source, dependsOn));
 			}
 
 			temporary = new Bytes(length, tmp, 0);

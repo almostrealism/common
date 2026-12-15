@@ -116,6 +116,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *
  * // Asynchronous execution
  * AcceleratedProcessDetails process = operation.apply(output, args);
+ * process.awaitReady();              // Dispatch has been issued
  * process.getSemaphore().waitFor();  // Wait when needed
  *
  * // Chained async execution
@@ -159,6 +160,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *
  * // Execute asynchronously
  * AcceleratedProcessDetails process = op.apply(output, args);
+ * process.awaitReady();  // Dispatch has been issued
  * // ... do other work ...
  * process.getSemaphore().waitFor();  // Wait when needed
  * }</pre>
@@ -654,14 +656,32 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 
 	/**
 	 * Creates a {@link MemoryReplacementManager} for managing memory aggregation and replacement
-	 * during kernel execution. The manager handles input/output buffer allocation and consolidation.
+	 * during kernel execution. The manager handles input/output buffer allocation and consolidation,
+	 * and copies a staged argument back after the kernel only when the kernel
+	 * {@link #isArgumentWritten(int) may write} it.
 	 *
 	 * @return A new {@link MemoryReplacementManager} configured for this operation
 	 */
 	protected MemoryReplacementManager createMemoryReplacementManager() {
 		return new MemoryReplacementManager(getComputeContext(),
 				getComputeContext().getDataContext().getKernelMemoryProvider(),
-				this::createAggregatedInput);
+				this::createAggregatedInput, this::isArgumentWritten);
+	}
+
+	/**
+	 * Returns whether the kernel this operation dispatches may write the argument at the given
+	 * position of its argument list. Memory staged for an argument it cannot write is not copied
+	 * back after the kernel (see {@link MemoryReplacementManager}).
+	 *
+	 * <p>Only the compiled code can answer, so this operation, which does not hold it, answers that
+	 * any argument may be written; an operation that compiles its kernel answers from the compiled
+	 * code.</p>
+	 *
+	 * @param index the position of the argument
+	 * @return true if the kernel may write the argument
+	 */
+	protected boolean isArgumentWritten(int index) {
+		return true;
 	}
 
 	/**
@@ -972,12 +992,12 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 				}
 
 				if (process.hasResources()) {
-					// whenSettled also fires on the failure path, so a failed dispatch still frees
-					// its leases and temporaries; MetalSemaphore overrides it to attach passively.
+					// The details are destroyed once their completion settles, failed or not, since
+					// nothing reads their memory after; MetalSemaphore attaches whenSettled passively.
 					if (completion == null) {
-						process.releaseResources();
+						process.destroy();
 					} else {
-						completion.whenSettled(process::releaseResources);
+						completion.whenSettled(process::destroy);
 					}
 				}
 

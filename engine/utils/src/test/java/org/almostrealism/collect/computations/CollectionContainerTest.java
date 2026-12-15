@@ -103,4 +103,50 @@ public class CollectionContainerTest extends TestSuiteBase {
 
 		container.set(new PackedCollection(new TraversalPolicy(2, 3).traverseEach()));
 	}
+
+	/**
+	 * A container reports no destinations because the collection set on it belongs to the caller,
+	 * so it refuses transient memory, which belongs to the graph that declared it: neither a
+	 * transient buffer nor a view of one is accepted, and the collection set before remains set.
+	 * The same buffer is accepted again once it is no longer declared transient.
+	 */
+	@Test(timeout = 30000)
+	public void setRejectsTransientMemory() {
+		TraversalPolicy shape = new TraversalPolicy(2, 3);
+		PackedCollection owned = new PackedCollection(shape);
+		PackedCollection buffer = new PackedCollection(shape.getTotalSize());
+		buffer.setTransient(true);
+
+		CollectionContainer container = container(shape);
+		container.set(owned);
+
+		assertTransientRejected(container, buffer.reshape(shape));
+		assertTransientRejected(container, buffer.range(shape));
+		Assert.assertSame(owned, container.get().evaluate());
+		Assert.assertTrue(container.getDestinations().isEmpty());
+		Assert.assertTrue(container.getDestinations().isComplete());
+
+		buffer.setTransient(false);
+		PackedCollection view = buffer.reshape(shape);
+		container.set(view);
+		Assert.assertSame(view, container.get().evaluate());
+
+		container.set(null);
+		Assert.assertNull(container.get().evaluate());
+	}
+
+	/**
+	 * Asserts that setting the given collection on the container is refused as transient memory.
+	 *
+	 * @param container  the container to set the collection on
+	 * @param collection a collection backed by transient memory
+	 */
+	private static void assertTransientRejected(CollectionContainer container, PackedCollection collection) {
+		try {
+			container.set(collection);
+			Assert.fail("A collection backed by transient memory was accepted");
+		} catch (IllegalArgumentException e) {
+			Assert.assertTrue(e.getMessage(), e.getMessage().contains("transient memory"));
+		}
+	}
 }

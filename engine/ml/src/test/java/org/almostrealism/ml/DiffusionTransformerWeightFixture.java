@@ -84,8 +84,8 @@ public class DiffusionTransformerWeightFixture implements CodeFeatures {
 		}
 		put(w, "model.model.preprocess_conv.weight", io, io);
 		put(w, "model.model.postprocess_conv.weight", io, io);
-		put(w, "model.model.transformer.project_in.weight", dim, io);
-		put(w, "model.model.transformer.project_out.weight", io, dim);
+		put(w, "model.model.transformer.project_in.weight", dim, io * config.getPatchSize());
+		put(w, "model.model.transformer.project_out.weight", io * config.getPatchSize(), dim);
 		put(w, "model.model.transformer.rotary_pos_emb.inv_freq", dimHead / 4);
 		if (config.getNumMemoryTokens() > 0) {
 			put(w, "model.model.transformer.memory_tokens", config.getNumMemoryTokens(), dim);

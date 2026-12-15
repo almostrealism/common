@@ -118,11 +118,12 @@ public abstract class NativeArrayCopy extends BaseNative {
 		if (offset < 0 || arrayOffset < 0 || length < 0) {
 			throw new IllegalArgumentException("Negative offset or length: offset=" + offset +
 					", arrayOffset=" + arrayOffset + ", length=" + length);
-		} else if (mem.getSize() < ((long) offset + length) * getNativeCompiler().getPrecision().bytes()) {
-			throw new IllegalArgumentException("Attempt to access memory beyond the size of " + mem);
 		} else if (array.length < (long) arrayOffset + length) {
 			throw new IllegalArgumentException("Attempt to access an array beyond its size");
 		}
+
+		int bytes = getNativeCompiler().getPrecision().bytes();
+		mem.checkRange("Copy between native memory and an array", (long) offset * bytes, (long) length * bytes);
 
 		if (length > 0) apply(mem.getContentPointer(), offset, array, arrayOffset, length);
 	}

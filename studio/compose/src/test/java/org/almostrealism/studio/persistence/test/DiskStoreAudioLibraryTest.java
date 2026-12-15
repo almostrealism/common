@@ -19,16 +19,22 @@ package org.almostrealism.studio.persistence.test;
 import org.almostrealism.audio.AudioLibrary;
 import org.almostrealism.audio.data.FileWaveDataProvider;
 import org.almostrealism.audio.data.FileWaveDataProviderNode;
+import org.almostrealism.audio.data.TagModelVersion;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.audio.data.WaveDataFeatureProvider;
 import org.almostrealism.audio.data.WaveDetails;
+import org.almostrealism.audio.data.WaveDetailsFactory;
 import org.almostrealism.audio.data.WaveDetailsStore;
+import org.almostrealism.audio.data.WaveFeatures;
 import org.almostrealism.audio.similarity.PrototypeIndexData;
 import org.almostrealism.persist.index.ProtobufDiskStore;
 import org.almostrealism.studio.discovery.PrototypeDiscovery;
 import org.almostrealism.studio.persistence.ProtobufWaveDetailsStore;
 import org.almostrealism.persist.index.ProtobufDiskStore;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.ml.clap.Clap2Config;
+import org.almostrealism.studio.persistence.test.support.ClapLengthTagProvider;
+import org.almostrealism.studio.persistence.test.support.FixedWindowFeatureProvider;
 import org.almostrealism.studio.persistence.test.support.LogSpectrumFeatureProvider;
 import org.almostrealism.studio.persistence.test.support.SineWaveFiles;
 import org.almostrealism.util.TestDepth;
@@ -503,6 +509,131 @@ public class DiskStoreAudioLibraryTest extends TestSuiteBase {
 		store.close();
 	}
 
+	/** Analysis window (and minimum clip length) of the fixed-window feature provider. */
+	private static final int FIXED_WINDOW_FRAMES = 2048;
+
+	/**
+	 * Verifies that audio shorter than the feature provider's analysis window is analysed
+	 * once and kept, rather than failing analysis and being re-analysed at every launch.
+	 *
+	 * <p>The {@link FixedWindowFeatureProvider} produces one feature frame per
+	 * {@value #FIXED_WINDOW_FRAMES} audio frames and fails on a shorter clip, as a
+	 * fixed-length encoder does. A 364-frame and a 1,388-frame sound (both below the
+	 * window) must still become complete, and must remain complete — with their feature
+	 * data intact and without any feature computation — after the store is flushed and
+	 * reopened.</p>
+	 *
+	 * <p>A {@link ClapLengthTagProvider} is registered too, because tags are the component
+	 * that was actually missing for short clips in a client application: the CLAP tagger
+	 * rejects a clip of fewer than {@link Clap2Config#MIN_CLIP_SAMPLES} samples at its
+	 * {@link Clap2Config#SAMPLE_RATE}, which is about 1,411 frames at 44.1 kHz, so the
+	 * 364- and 1,388-frame clips were never tagged while a 1,423-frame clip was. All three
+	 * must carry tags after the first analysis and keep them across the reopen, and the
+	 * reopened library must not ask the tagger to score anything again.</p>
+	 */
+	@Test(timeout = 300000)
+	public void shortFilesAnalysedOnceAndKept() throws Exception {
+		String model = "fixed-window";
+		TagModelVersion tagVersion = new TagModelVersion("clap-length", "v1");
+
+		// Normal-length clips, two below the tagger's minimum and one just above it.
+		generateSineWaves(4);
+		File short364 = SineWaveFiles.generate(samplesDir, "short_364.wav", SAMPLE_RATE, 364, 220.0);
+		File short1388 = SineWaveFiles.generate(samplesDir, "short_1388.wav", SAMPLE_RATE, 1388, 440.0);
+		File short1423 = SineWaveFiles.generate(samplesDir, "short_1423.wav", SAMPLE_RATE, 1423, 660.0);
+
+		String id364 = new FileWaveDataProvider(short364.getAbsolutePath()).getIdentifier();
+		String id1388 = new FileWaveDataProvider(short1388.getAbsolutePath()).getIdentifier();
+		String id1423 = new FileWaveDataProvider(short1423.getAbsolutePath()).getIdentifier();
+
+		ProtobufWaveDetailsStore store = new ProtobufWaveDetailsStore(storeDir.toFile());
+		AudioLibrary library = new AudioLibrary(
+				new FileWaveDataProviderNode(samplesDir.toFile()), SAMPLE_RATE, store);
+		FixedWindowFeatureProvider firstProvider =
+				new FixedWindowFeatureProvider(FIXED_WINDOW_FRAMES, FEATURE_BINS, SAMPLE_RATE, model);
+		library.getWaveDetailsFactory().setFeatureProvider(firstProvider);
+		library.getWaveDetailsFactory().setTagProvider(new ClapLengthTagProvider(tagVersion));
+		library.refresh().get();
+
+		Assert.assertEquals("every file analysed exactly once on first launch",
+				7, firstProvider.getComputeCount());
+
+		Assert.assertTrue("364-frame file complete after first analysis",
+				library.getAllIdentifiers().contains(id364));
+		Assert.assertTrue("1388-frame file complete after first analysis",
+				library.getAllIdentifiers().contains(id1388));
+		Assert.assertTrue("1423-frame file complete after first analysis",
+				library.getAllIdentifiers().contains(id1423));
+
+		library.stop();
+		store.close();
+
+		ProtobufWaveDetailsStore store2 = new ProtobufWaveDetailsStore(storeDir.toFile());
+		AudioLibrary library2 = new AudioLibrary(
+				new FileWaveDataProviderNode(samplesDir.toFile()), SAMPLE_RATE, store2);
+		FixedWindowFeatureProvider reopenProvider =
+				new FixedWindowFeatureProvider(FIXED_WINDOW_FRAMES, FEATURE_BINS, SAMPLE_RATE, model);
+		library2.getWaveDetailsFactory().setFeatureProvider(reopenProvider);
+		ClapLengthTagProvider tagger2 = new ClapLengthTagProvider(tagVersion);
+		library2.getWaveDetailsFactory().setTagProvider(tagger2);
+		library2.refresh().get();
+
+		Assert.assertEquals("no file is re-analysed after reopen", 0, reopenProvider.getComputeCount());
+		Assert.assertEquals("reopened library asked the tagger to score again", 0, tagger2.getCalls());
+
+		for (String id : List.of(id364, id1388, id1423)) {
+			WaveDetails d = library2.get(id);
+			Assert.assertNotNull("short file present after reopen: " + id, d);
+			Assert.assertTrue("short file still complete after reopen: " + id,
+					library2.isComplete(d));
+			Assert.assertTrue("short file in complete set after reopen: " + id,
+					library2.getAllIdentifiers().contains(id));
+			Assert.assertNotNull("features kept across reopen: " + id, d.getFeatures(model));
+			Assert.assertNotNull("feature data kept across reopen: " + id,
+					d.getFeatures(model).getFeatureData());
+			Assert.assertNotNull("tags kept across reopen: " + id, d.getTags(tagVersion));
+		}
+
+		library2.stop();
+		store2.close();
+	}
+
+	/**
+	 * Runs the real {@link WaveDetailsFactory} analysis on clips either side of the CLAP
+	 * tagger's minimum (364, 1,388 and 1,423 frames at 44.1 kHz) and requires each of the
+	 * three components {@link AudioLibrary#isComplete(WaveDetails)} checks — frequency data in
+	 * the current layout, features for the current model, and tags for the current version —
+	 * to be present. Every missing component is reported together, so a failure names
+	 * exactly which part a short clip lacks.
+	 */
+	@Test(timeout = 120000)
+	public void shortClipAnalysisProducesEveryComponent() throws Exception {
+		String model = "fixed-window";
+		TagModelVersion tagVersion = new TagModelVersion("clap-length", "v1");
+
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		factory.setFeatureProvider(
+				new FixedWindowFeatureProvider(FIXED_WINDOW_FRAMES, FEATURE_BINS, SAMPLE_RATE, model));
+		factory.setTagProvider(new ClapLengthTagProvider(tagVersion));
+
+		List<String> missing = new ArrayList<>();
+		for (int frames : new int[] { 364, 1388, 1423 }) {
+			File file = SineWaveFiles.generate(samplesDir, "clip_" + frames + ".wav", SAMPLE_RATE, frames, 440.0);
+			WaveDetails d = factory.forFile(file.getAbsolutePath());
+			log(frames + " frames: freqData=" + (d.getFreqData() != null)
+					+ " freqFrames=" + d.getFreqFrameCount()
+					+ " layoutCurrent=" + d.isFrequencyLayoutCurrent()
+					+ " features=" + (d.getFeatures(model) != null)
+					+ " tags=" + (d.getTags(tagVersion) != null));
+
+			if (d.getFreqData() == null || !d.isFrequencyLayoutCurrent()) missing.add(frames + ":freqData");
+			if (d.getFeatures(model) == null) missing.add(frames + ":features");
+			if (d.getTags(tagVersion) == null) missing.add(frames + ":tags");
+		}
+
+		Assert.assertTrue("Components missing after analysis: " + missing, missing.isEmpty());
+	}
+
 	/**
 	 * Tests that memory usage stays bounded when iterating through
 	 * all entries in a store with a small memory cap.
@@ -553,6 +684,112 @@ public class DiskStoreAudioLibraryTest extends TestSuiteBase {
 				memoryUsed < 200L * 1024 * 1024);
 
 		store2.close();
+	}
+
+	/**
+	 * Verifies that {@link PrototypeDiscovery} streams the library during the
+	 * K-NN build instead of holding every item's heavy frequency and feature
+	 * data resident at once. A store-backed library is populated directly with
+	 * synthetic records carrying realistic (tens-of-KB) frequency and feature
+	 * tensors, which the store round-trips so each decoded item defers over its
+	 * parsed protobuf message (the shape that pins a {@code float[]} per sound on
+	 * the heap).
+	 *
+	 * <p>Phase A measures the retained heap of holding all decoded details at
+	 * once — the footprint of the previous {@code allDetails().toList()} approach.
+	 * Phase B runs discovery and samples the retained heap (after a GC) at each
+	 * progress callback; because each item's data is released once its neighbors
+	 * are recorded, the streamed peak is a fraction of the all-resident
+	 * footprint. The assertion fails if discovery regresses to retaining the whole
+	 * library.</p>
+	 *
+	 * <p>Heap is sampled with {@link Runtime#gc()} and {@code totalMemory()-freeMemory()},
+	 * both advisory: {@code gc()} is a hint and {@code freeMemory()} counts uncollected
+	 * garbage. The thresholds are therefore deliberately slack — the all-resident footprint
+	 * is tens of MB and only required to exceed 16MB, while the streamed peak is typically
+	 * under 1MB and only required to stay under half the all-resident footprint — so a GC
+	 * that does not collect promptly still leaves ample margin. Replacing this with a
+	 * deterministic retention check (reference-count or load-listener based) is tracked as a
+	 * follow-up rather than done here.</p>
+	 */
+	@Test(timeout = 180000)
+	@TestDepth(1)
+	public void discoveryStreamsWithoutRetainingAllDetails() {
+		int count = 500;
+		int freqFrames = 512;
+		int freqBins = 32;
+		int featureFrames = 256;
+		int featureBins = 32;
+
+		// Small memory cap so the store evicts parsed batches: the heap a decoded
+		// item pins is then its own deferred message, not a shared store cache.
+		long maxMemory = 8L * 1024 * 1024;
+		ProtobufWaveDetailsStore store = new ProtobufWaveDetailsStore(
+				storeDir.toFile(), maxMemory,
+				ProtobufWaveDetailsStore.DEFAULT_TARGET_BATCH_SIZE);
+
+		for (int i = 0; i < count; i++) {
+			WaveDetails details = new WaveDetails("synthetic-" + i);
+			PackedCollection freqData = new PackedCollection(1, freqFrames, freqBins).randnFill();
+			details.setFreqData(freqData);
+			details.setFreqChannelCount(1);
+			details.setFreqFrameCount(freqFrames);
+			details.setFreqBinCount(freqBins);
+			details.setFreqLayoutVersion(WaveDetails.FREQUENCY_LAYOUT_VERSION);
+
+			PackedCollection featureData = new PackedCollection(featureFrames, featureBins).randnFill();
+			details.putFeatures(new WaveFeatures("m", SAMPLE_RATE, 1,
+					featureBins, featureFrames, featureData));
+
+			store.put(details.getIdentifier(), details);
+
+			// The store has copied the tensors into its protobuf batch, so the
+			// source collections can be released rather than held for the loop.
+			details.releaseAllData();
+		}
+		store.flush();
+
+		AudioLibrary library = new AudioLibrary(
+				new FileWaveDataProviderNode(samplesDir.toFile()), SAMPLE_RATE, store);
+
+		Runtime runtime = Runtime.getRuntime();
+
+		runtime.gc();
+		long baseA = runtime.totalMemory() - runtime.freeMemory();
+		List<WaveDetails> allResident = library.allDetails().toList();
+		runtime.gc();
+		long residentAll = runtime.totalMemory() - runtime.freeMemory() - baseA;
+		Assert.assertEquals("every stored item is resolvable", count, allResident.size());
+		allResident = null;
+		runtime.gc();
+
+		runtime.gc();
+		long baseB = runtime.totalMemory() - runtime.freeMemory();
+		long[] peak = { 0L };
+		List<PrototypeDiscovery.PrototypeResult> prototypes;
+		try {
+			prototypes = PrototypeDiscovery.discoverPrototypes(library, 50, msg -> {
+				runtime.gc();
+				peak[0] = Math.max(peak[0], runtime.totalMemory() - runtime.freeMemory() - baseB);
+			});
+		} catch (PrototypeDiscovery.PrototypeDiscoveryException e) {
+			throw new RuntimeException(e);
+		}
+
+		log("discovery heap: allResident=" + (residentAll / (1024 * 1024))
+				+ "MB, streamedPeak=" + (peak[0] / (1024 * 1024)) + "MB over " + count + " items");
+
+		Assert.assertFalse("discovery should still find prototypes", prototypes.isEmpty());
+		Assert.assertTrue("holding all details should retain a meaningful heap (was "
+						+ (residentAll / (1024 * 1024)) + "MB)",
+				residentAll > 16L * 1024 * 1024);
+		Assert.assertTrue("streamed discovery peak (" + (peak[0] / (1024 * 1024))
+						+ "MB) should be well under the all-resident footprint ("
+						+ (residentAll / (1024 * 1024)) + "MB)",
+				peak[0] < residentAll / 2);
+
+		library.stop();
+		store.close();
 	}
 
 	// ── Helpers ──────────────────────────────────────────────────────────

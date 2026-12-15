@@ -148,7 +148,8 @@ public class Clap2AudioEncoder implements AttentionFeatures, TemporalFeatures, D
 	 * window therefore has the direction {@link #encode(PackedCollection)} gives it.</p>
 	 *
 	 * <p>The result is a buffer this encoder owns and overwrites on the next call, so a caller that
-	 * keeps several embeddings copies each one.</p>
+	 * keeps several embeddings copies each one. Every call returns the same buffer until this
+	 * encoder is destroyed, so a computation compiled to read it reads the latest clip.</p>
 	 *
 	 * @param waveform the mono waveform at {@link Clap2Config#SAMPLE_RATE}
 	 * @return the unit-length embedding, shape {@code [embedDim]}

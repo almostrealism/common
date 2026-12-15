@@ -50,10 +50,35 @@ What decides each state (``derive``), for the pull request's head commit:
     - otherwise: ``ci: needs attention``
 - no run yet: ``ci: validating``
 
+Pull request pairs. A workstream owned by one repository can list others as
+dependent repositories; its agents may commit to the same-named branch of each,
+and each repository then has its own pull request, merged together. The owning
+repository's pipeline drives the pair: its review loop covers both branches, and
+when that loop settles the controller starts the test run of every pull request
+in the pair. Two readings follow from that:
+
+- the **companion** (the dependent repository's pull request) gets no review
+  agent of its own — the controller skips its auto-review submission with
+  ``matchedAsDependentRepo`` and ``submit-agent-job.sh`` marks its head commit
+  with the ``dependent-repo`` status (``Config.dependent_status``). Such a
+  validate run reads ``ci: companion`` (waiting on the owning pull request), not
+  ``ci: auto-review``; the companion's own test run, once the owner starts it,
+  is read as usual. ``ci: companion`` stalls only after longer than the owning
+  pull request's own stages take together, so ``ci: stalled`` beside it means
+  the pair as a whole is stuck.
+- on the **owning** pull request, a run that started before the companion
+  branch's newest commit tested old companion code. ``companion-sync.py`` marks
+  the head commit with the ``companion-sync`` status (``Config.companion_status``)
+  when it finds a companion commit newer than the one the last run built
+  against, and restarts the validate run. A validate or test run that started
+  before that status is ignored as stale, so the pull request cannot keep
+  ``ci: ready for review`` earned against older companion code: it reads
+  ``ci: validating`` until the restarted run moves it on.
+
 A draft plan pull request can also carry ``ci: ready to launch``: a marker that
 an approver marking it ready for review now would launch an implementation
 agent. It mirrors the conditions of the ready-for-review chain
-(``ready-plan.yaml`` -> ``plan-ready.yaml`` -> ``verify-completion.yaml`` ->
+(``pr-target-ready-plan.yaml`` -> ``plan-ready.yaml`` -> ``verify-completion.yaml`` ->
 ``implement-plan.yaml``) that the ready-for-review transition runs — see
 ``ready_to_launch``. The chain's in-flight-workstream guard is not among them:
 the labeller holds no controller credentials, so the marker can show while a
@@ -112,6 +137,44 @@ request, so the status is the record on the pull request that the loop
 stopped. A new commit from a person resets the controller's count and carries
 no such status, so the label clears by itself.
 
+What an agent was sent. A submit job that succeeded does not prove a job
+exists: ``submit-agent-job.sh`` exits 0 when the controller skips the
+submission or refuses it because automated jobs are off, and a staged
+``auto-resolve-request`` artifact only says a request was prepared, not that
+Auto-Resolve Submit ever sent it. ``ci: auto-review`` and ``ci: auto-fix``
+therefore also read three commit statuses on the head commit
+(``Config.remediation_statuses``):
+
+- ``remediation-submitted`` — set by ``submit-agent-job.sh`` when a
+  remediation submission reaches the controller: ``success`` when the
+  controller created a job, ``failure`` (with the reason) when it refused it
+  (automated jobs off) or created none, or skipped it for a reason that sends
+  nobody (the pass already ran on this commit, its state could not be read).
+  The cap and dependent-repo skips have their own statuses, and a skip because
+  a newer job is in flight records nothing: an agent is working.
+- ``remediation-outcome`` — set ``failure`` by the controller when the
+  dispatched remediation job ended BLOCKED or FAILED without a commit, with the
+  agent's reason; the same reason is posted as a pull request comment.
+- ``remediation-rejected`` — set ``failure`` by ``submit-staged-request.sh``
+  and Auto-Resolve Submit when a staged request could not be submitted.
+
+The newest of them created since the run in question started decides: a
+failing one reads ``ci: needs attention`` with its description as the reason;
+a successful submission, or none at all when the submit job itself confirmed
+the hand-off, keeps ``ci: auto-review``/``ci: auto-fix``. A staged fix request
+with no record at all is given ``Config.submit_grace_minutes`` for Auto-Resolve
+Submit to run and then reads ``ci: needs attention``. A companion pull request
+(``Config.dependent_status``) reads ``ci: companion`` on either run: its owning
+pull request's agents do its work. A new run on the same commit starts after
+every one of these statuses, and a new commit carries none, so each clears by
+itself. The labeller still holds no controller credentials: everything it reads
+was written to GitHub by a component that does.
+
+An unknown mergeability (``mergeability_unknown``) is never reported as
+``ci: ready for review``: ``gather`` re-reads the pull request a few times while
+GitHub computes it, and if it is still unknown, ``derive`` keeps an earlier
+``ci: needs attention`` verdict or reports ``ci: validating`` until it settles.
+
 Every value that is specific to this repository's own pipeline — the CI
 workflow file name, the FlowTree remediation job and artifact names, the
 commit-status context, whether a separate test-run stage is even expected, and
@@ -145,6 +208,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -186,6 +250,7 @@ REVIEW_LIMIT = "ci: review limit"
 STALLED = "ci: stalled"
 READY_TO_LAUNCH = "ci: ready to launch"
 IMPLEMENTING = "ci: implementing"
+COMPANION = "ci: companion"
 
 # The commit status submit-agent-job.sh sets on the head commit when the
 # controller refuses a remediation pass because the per-PR cap is reached.
@@ -197,6 +262,37 @@ CAP_STATUS = "remediation-cap"
 # needs attention. The status is on the conflicted head commit, so a push that
 # resolves the conflict moves the head off it and the label clears by itself.
 CONFLICT_STATUS = "conflict-resolution"
+
+# The commit status submit-agent-job.sh sets on a companion pull request's head
+# commit when the controller skips its review because another repository's
+# workstream owns the branch (matchedAsDependentRepo). See "Pull request pairs".
+DEPENDENT_STATUS = "dependent-repo"
+
+# The commit status companion-sync.py sets on an owning pull request's head
+# commit when a companion branch has a commit newer than the one the last run
+# built against. Runs that started before it are stale. This repository owns no
+# companions, so its own default is off; an owning repository's caller sets it.
+COMPANION_STATUS = ""
+
+# The commit statuses that say whether a remediation agent is really working.
+# See "What an agent was sent" in the module docstring.
+SUBMITTED_STATUS = "remediation-submitted"
+OUTCOME_STATUS = "remediation-outcome"
+REJECTED_STATUS = "remediation-rejected"
+
+# How long a staged fix request may wait for Auto-Resolve Submit to record its
+# submission before the pull request is reported as needing attention.
+SUBMIT_GRACE_MINUTES = 30
+
+# GitHub computes mergeability lazily; how often, and how far apart, gather
+# re-reads a pull request whose mergeable state is still unknown.
+MERGEABILITY_POLLS = 3
+MERGEABILITY_POLL_SECONDS = 2
+
+# How long a companion may wait on its owning pull request before it is
+# reported stalled: longer than the owner's validate, review and full test
+# stages together (1 + 4 + 10 hours), so the stall means the pair is stuck.
+COMPANION_STALL_HOURS = 24
 
 # label -> (colour, description, hours in the state before it is stalled;
 # None never stalls).
@@ -219,6 +315,9 @@ LABELS = {
                       None),
     IMPLEMENTING: ("d4c5f9", "An agent is implementing the approved plan; it "
                              "clears when the first commit lands", None),
+    COMPANION: ("c2e0c6", "Waiting on the owning repository's pull request, "
+                          "whose review and test runs cover this one",
+                COMPANION_STALL_HOURS),
 }
 
 # The jobs whose success means a remediation agent was submitted.
@@ -263,7 +362,7 @@ PLAN_EXCLUDE_PATTERN = "MANAGER_LOG.md"
 # and ``ci: review limit`` it sits beside the stage; on ``ci: ready for review``
 # it takes that label's place (see ``wanted_labels``).
 IN_PROGRESS = frozenset({VALIDATING, AUTO_REVIEW, FULL_TESTS, AUTO_FIX,
-                         IMPLEMENTING})
+                         IMPLEMENTING, COMPANION})
 
 
 @dataclasses.dataclass(frozen=True)
@@ -295,6 +394,14 @@ class Config:
     # reading, for a repository with no conflict dispatcher — a dirty pull
     # request there stays ci: needs attention.
     conflict_status: str = CONFLICT_STATUS
+    # The commit-status context marking a companion pull request whose review
+    # the owning repository's pull request runs (ci: companion). Empty disables
+    # that reading. See "Pull request pairs" in the module docstring.
+    dependent_status: str = DEPENDENT_STATUS
+    # The commit-status context marking an owning pull request whose companion
+    # branch moved past what its runs built against; runs older than it are
+    # stale. Empty (this repository's own default) disables the check.
+    companion_status: str = COMPANION_STATUS
     max_attempts: int = MAX_ATTEMPTS
     retry_decision_minutes: int = RETRY_DECISION_MINUTES
     # Whether the pipeline runs a separate, later test-run stage after the
@@ -314,6 +421,33 @@ class Config:
     # was submitted (not merely that the run finished). Empty disables the
     # ci: implementing state, like an empty implement_workflow.
     implement_submitters: tuple = IMPLEMENT_SUBMITTERS
+    # The submit-outcome, job-outcome and not-submitted contexts. They are read
+    # only with cap_status, which the same FlowTree scripts write.
+    submitted_status: str = SUBMITTED_STATUS
+    outcome_status: str = OUTCOME_STATUS
+    rejected_status: str = REJECTED_STATUS
+    submit_grace_minutes: int = SUBMIT_GRACE_MINUTES
+
+    def remediation_statuses(self):
+        """The commit-status contexts that record what became of a remediation
+        submission (see "What an agent was sent" in the module docstring).
+
+        They ride on ``cap_status``: ``submit-agent-job.sh``, the controller and
+        the staged-request submitters that write them are the same FlowTree
+        machinery that writes the cap, so a repository that reads the cap reads
+        these as well — including one calling the reusable workflow — and a
+        repository with no cap (``cap_status`` empty) reads none of them.
+        An individual context left empty is skipped."""
+        if not self.cap_status:
+            return ()
+        return tuple(context for context in (
+            self.submitted_status, self.outcome_status, self.rejected_status)
+            if context)
+
+    def records_submissions(self):
+        """Whether a successful submission is recorded on the head commit, so
+        that a staged request with no record means nothing was submitted."""
+        return self.submitted_status in self.remediation_statuses()
 
     @classmethod
     def from_env(cls, env=None):
@@ -395,6 +529,60 @@ def gate_passed(check_runs, name):
     return not name or check_conclusion(check_runs, name) == "success"
 
 
+def mergeability_unknown(pr):
+    """Whether GitHub has not yet computed if the pull request merges cleanly.
+
+    GitHub computes mergeability lazily: right after a push, or a change to
+    the base branch, the detail answers ``mergeable: null`` and
+    ``mergeable_state: "unknown"``. A pull request in that state may well be
+    conflicted, so it must never be reported ready for review."""
+    return pr.get("mergeable_state") == "unknown" or (
+        "mergeable" in pr and pr["mergeable"] is None)
+
+
+def unsettled_mergeability(facts, now):
+    """The state of a pull request whose runs passed while GitHub has not yet
+    computed its mergeability: the earlier conflict verdict when the pull
+    request already carries one (``ci: needs attention``), otherwise
+    ``ci: validating`` until the next call reads a settled answer. Never
+    ``ci: ready for review``, which a conflicted pull request would otherwise
+    flap to and back."""
+    since = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    if NEEDS_ATTENTION in facts.get("current_labels", ()):
+        return NEEDS_ATTENTION, since, \
+            "mergeability not yet computed by GitHub; keeping the earlier verdict"
+    return VALIDATING, since, "mergeability not yet computed by GitHub"
+
+
+def remediation_record(facts, since):
+    """The newest remediation-status record (see ``Config.remediation_statuses``)
+    created at or after ``since`` — the start of the run whose remediation is
+    in question — or None. A record from before the run belongs to an earlier
+    run's agent and says nothing about this one's."""
+    start = parse_time(since)
+    records = [status for status in facts.get("remediation", [])
+               if start is None or (parse_time(status.get("created_at")) or start)
+               >= start]
+    return newest(records)
+
+
+def stop_reason(record, config=DEFAULTS):
+    """Why no remediation agent is working, read from ``record`` (from
+    ``remediation_record``), or None when the record does not say so — no
+    record at all, or a successful submission."""
+    if record is None or record.get("state") != "failure":
+        return None
+    description = record.get("description") or "no reason recorded"
+    context = record.get("context")
+    if context == config.outcome_status:
+        return "the agent stopped without a commit: " + description
+    if context == config.rejected_status:
+        return "the request was not submitted: " + description
+    if context == config.submitted_status:
+        return "no agent was sent: " + description
+    return None
+
+
 def derive(facts, now, config=DEFAULTS):
     """The state of one pull request: ``(label, since, reason)``.
 
@@ -412,6 +600,15 @@ def derive(facts, now, config=DEFAULTS):
     test = facts.get("test_run")
     validate = facts.get("validate_run")
     checks = facts.get("check_runs", [])
+    # A run that started before a companion branch moved tested old companion
+    # code (see "Pull request pairs"): a stale test run is ignored, and a stale
+    # validate run reads as validating until the restarted run replaces it.
+    moved = facts.get("companion_moved_at")
+    if test and started_before(test, moved):
+        test = None
+    if not test and validate and started_before(validate, moved):
+        return VALIDATING, moved, \
+            "a companion branch has a newer commit; the pipeline is restarting"
     if pr.get("mergeable_state") == "dirty" and not test and not validate \
             and facts.get("conflict_resolving"):
         return AUTO_FIX, pr.get("updated_at"), \
@@ -434,14 +631,31 @@ def derive(facts, now, config=DEFAULTS):
                     return AUTO_FIX, finished, \
                         "merge conflict; a conflict-resolution agent is resolving it"
                 return NEEDS_ATTENTION, finished, "merge conflict with the base"
+            if mergeability_unknown(pr):
+                return unsettled_mergeability(facts, now)
             return READY, finished, "both runs passed"
         if test.get("conclusion") == "cancelled":
             return NEEDS_ATTENTION, finished, "test run cancelled"
-        if facts.get("staged") or submitted(facts.get("test_jobs", []),
-                                            config.test_submitters):
+        sent = submitted(facts.get("test_jobs", []), config.test_submitters)
+        # A companion's fix belongs to its owning pull request whether or not
+        # this run staged a request, so the dependent status alone suffices.
+        if facts.get("staged") or sent or facts.get("dependent"):
+            if facts.get("dependent"):
+                return COMPANION, finished, \
+                    "companion pull request; the owning repository's pull " \
+                    "request owns the fix"
             if facts.get("capped"):
                 return REVIEW_LIMIT, facts["capped"], \
                     "the controller refused the fix: per-PR pass limit reached"
+            record = remediation_record(facts, started)
+            stop = stop_reason(record, config)
+            if stop:
+                return NEEDS_ATTENTION, record.get("created_at"), stop
+            if not sent and record is None and config.records_submissions() \
+                    and finished and now - parse_time(finished) > \
+                    datetime.timedelta(minutes=config.submit_grace_minutes):
+                return NEEDS_ATTENTION, finished, \
+                    "a fix request was staged but no submission was recorded"
             return AUTO_FIX, finished, "agent sent after attempt %s" % (
                 test.get("run_attempt", 1))
         if (test.get("run_attempt", 1) < config.max_attempts and finished and
@@ -456,9 +670,18 @@ def derive(facts, now, config=DEFAULTS):
                 "validate run in progress"
         finished = validate.get("updated_at")
         if submitted(facts.get("validate_jobs", []), config.validate_submitters):
+            if facts.get("dependent"):
+                return COMPANION, finished, \
+                    "companion pull request; the owning repository's pull " \
+                    "request runs the review and tests"
             if facts.get("capped"):
                 return REVIEW_LIMIT, facts["capped"], \
                     "the controller refused the review: per-PR pass limit reached"
+            record = remediation_record(
+                facts, validate.get("run_started_at") or validate.get("created_at"))
+            stop = stop_reason(record, config)
+            if stop:
+                return NEEDS_ATTENTION, record.get("created_at"), stop
             return AUTO_REVIEW, finished, "review agent sent"
         if facts.get("settled") and validate.get("conclusion") == "success":
             return AUTO_REVIEW, finished, \
@@ -472,6 +695,8 @@ def derive(facts, now, config=DEFAULTS):
                     return AUTO_FIX, finished, \
                         "merge conflict; a conflict-resolution agent is resolving it"
                 return NEEDS_ATTENTION, finished, "merge conflict with the base"
+            if mergeability_unknown(pr):
+                return unsettled_mergeability(facts, now)
             return READY, finished, "validate run passed"
         return NEEDS_ATTENTION, finished, \
             "validate run finished without sending an agent"
@@ -482,6 +707,17 @@ def derive(facts, now, config=DEFAULTS):
     if pr.get("mergeable_state") == "dirty":
         return NEEDS_ATTENTION, pr.get("updated_at"), "merge conflict with the base"
     return VALIDATING, pr.get("updated_at"), "no run for the head commit yet"
+
+
+def started_before(run, moment):
+    """Whether ``run`` started before ``moment`` (a GitHub timestamp). A run's
+    ``run_started_at`` is its latest attempt's start, so a re-run attempt counts
+    from when it was re-run. False when ``moment`` is unset."""
+    when = parse_time(moment)
+    if when is None:
+        return False
+    start = parse_time(run.get("run_started_at") or run.get("created_at"))
+    return start is not None and start < when
 
 
 def is_stalled(label, since, now):
@@ -516,7 +752,7 @@ def draft_plan_pr(pr, repo):
     a draft — the state a plan branch's pull request is in while it awaits
     approval.
 
-    This is ``ready-plan.yaml``'s trigger (``pull_request_target`` of a draft
+    This is ``pr-target-ready-plan.yaml``'s trigger (``pull_request_target`` of a draft
     marked ready, base the default branch) together with ``plan-ready.yaml``'s
     fork guard (the head is a branch in this repository); ``ready_to_launch``
     rechecks it."""
@@ -563,11 +799,11 @@ def ready_to_launch(facts, repo, config=DEFAULTS):
     """Whether, if an approver switched this draft pull request to ready for
     review now, that switch would launch an implementation agent.
 
-    It mirrors the conditions of the ``ready-plan.yaml`` -> ``plan-ready.yaml``
+    It mirrors the conditions of the ``pr-target-ready-plan.yaml`` -> ``plan-ready.yaml``
     -> ``verify-completion.yaml`` -> ``implement-plan.yaml`` chain a
     ready-for-review transition runs: the pull request is an open draft of this
     repository, targeting its default branch, with a head branch here and not a
-    fork (``ready-plan.yaml``'s trigger and ``plan-ready.yaml``'s fork guard,
+    fork (``pr-target-ready-plan.yaml``'s trigger and ``plan-ready.yaml``'s fork guard,
     ``draft_plan_pr``), and its changed files are a launchable plan — docs-only
     with a new plan document (``plan-ready.yaml``'s docs-only gate and
     ``implement-plan.yaml``'s added-plan ``detect-plan``, ``plan_only``). A plan
@@ -763,20 +999,59 @@ def conflict_resolving(statuses, config=DEFAULTS):
     status is only ever read for a head that is still conflicted. Statuses are
     newest first and only the newest of a context counts. A repository with no
     conflict dispatcher leaves ``config.conflict_status`` empty, which this never
-    matches."""
+    matches.
+
+    A conflict-resolution job is a remediation pass, so the controller marks
+    the head commit with ``config.outcome_status`` when it ends BLOCKED or
+    FAILED without a commit. A failing outcome no older than the dispatch means
+    the job is over and nobody is resolving the conflict."""
     if not config.conflict_status:
         return False
+    conflict = newest_status(statuses, config.conflict_status)
+    if conflict is None or conflict.get("state") == "failure":
+        return False
+    if config.outcome_status in config.remediation_statuses():
+        outcome = newest_status(statuses, config.outcome_status)
+        if outcome is not None and outcome.get("state") == "failure":
+            dispatched = parse_time(conflict.get("created_at"))
+            ended = parse_time(outcome.get("created_at"))
+            if dispatched is None or ended is None or ended >= dispatched:
+                return False
+    return True
+
+
+def newest_status(statuses, context):
+    """The newest status of ``context`` (statuses are listed newest first), or
+    None; an empty ``context`` never matches."""
     for status in statuses:
-        if status.get("context") == config.conflict_status:
-            return status.get("state") != "failure"
-    return False
+        if context and status.get("context") == context:
+            return status
+    return None
 
 
-def gather(client, pr, config=DEFAULTS):
-    """Everything ``derive`` reads about one pull request."""
-    sha = pr["head"]["sha"]
-    branch = pr["head"]["ref"]
-    detail = client.get("pulls/%d" % pr["number"])
+def read_detail(client, number, sleep=time.sleep):
+    """The pull request's detail, re-read up to ``MERGEABILITY_POLLS`` times
+    while GitHub is still computing its mergeability (``mergeability_unknown``).
+    A detail still unknown after the polls is returned as it is; ``derive``
+    then never reports it ready for review."""
+    detail = client.get("pulls/%d" % number)
+    for _ in range(MERGEABILITY_POLLS):
+        if not mergeability_unknown(detail):
+            break
+        sleep(MERGEABILITY_POLL_SECONDS)
+        detail = client.get("pulls/%d" % number)
+    return detail
+
+
+def gather(client, pr, config=DEFAULTS, sleep=time.sleep):
+    """Everything ``derive`` reads about one pull request. ``sleep`` paces the
+    mergeability re-reads (``read_detail``). The head commit is taken from the
+    final detail read, so a push during those re-reads cannot pair the new
+    head's mergeability with the old head's runs and statuses."""
+    detail = read_detail(client, pr["number"], sleep)
+    head = detail.get("head") or pr["head"]
+    sha = head["sha"]
+    branch = head["ref"]
     if config.workflow_file:
         runs = client.get("actions/workflows/%s/runs?head_sha=%s&per_page=50"
                           % (config.workflow_file, sha)).get("workflow_runs", [])
@@ -795,15 +1070,27 @@ def gather(client, pr, config=DEFAULTS):
             "commits/%s/check-runs" % sha, "check_runs"),
         "capped": None,
         "conflict_resolving": False,
+        "remediation": [],
+        "current_labels": [label.get("name") for label in
+                           (pr.get("labels") or detail.get("labels") or [])],
     }
-    # One statuses read feeds both the cap and the conflict-in-flight readings;
-    # a pipeline that configures neither skips it, so a consumer needs
-    # statuses:read only when it sets one of them.
-    if config.cap_status or config.conflict_status:
+    # One statuses read feeds the cap, conflict-in-flight and pull request pair
+    # readings; a pipeline that configures none of them skips it, so a consumer
+    # needs statuses:read only when it sets one of them.
+    if config.cap_status or config.conflict_status or config.dependent_status \
+            or config.companion_status:
         statuses = client.get_all("commits/%s/statuses" % sha)
         if config.cap_status:
             facts["capped"] = capped_at(statuses, config)
         facts["conflict_resolving"] = conflict_resolving(statuses, config)
+        facts["remediation"] = [
+            status for status in (newest_status(statuses, context)
+                                  for context in config.remediation_statuses())
+            if status]
+        dependent = newest_status(statuses, config.dependent_status)
+        facts["dependent"] = bool(dependent) and dependent.get("state") == "success"
+        moved = newest_status(statuses, config.companion_status)
+        facts["companion_moved_at"] = moved.get("created_at") if moved else None
     validate = facts["validate_run"]
     if validate and validate.get("status") == "completed":
         facts["validate_jobs"] = client.get_all(

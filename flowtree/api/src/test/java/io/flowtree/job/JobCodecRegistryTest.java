@@ -26,6 +26,7 @@ import java.util.Collections;
 import java.util.Iterator;
 import java.util.ServiceConfigurationError;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -42,6 +43,9 @@ public class JobCodecRegistryTest extends TestSuiteBase {
 
     /** Format id of a codec that accepts nothing, used to prove the supports() gate rejects before instantiation. */
     private static final String REJECTING_FORMAT = "reject-fac-test";
+
+    /** Set by the static initializer of {@link InitializationSentinel}, and by nothing else. */
+    private static final AtomicBoolean SENTINEL_INITIALIZED = new AtomicBoolean();
 
     /** Registers the rejecting codec once for the whole class. */
     @BeforeClass
@@ -313,6 +317,38 @@ public class JobCodecRegistryTest extends TestSuiteBase {
     public void decodeMissingClassReturnsNull() {
         Assert.assertNull(JobFactory.decode("io.flowtree.job.NoSuchFactory::taskId:=x"));
         Assert.assertNull(Job.decode("io.flowtree.job.NoSuchJob::taskId:=x"));
+    }
+
+    /**
+     * A payload naming a class that is neither a factory nor a job is rejected
+     * without initializing that class, so its static initializer never runs.
+     * The final step initializes the class explicitly, which shows that the
+     * flag the assertion reads does record initialization.
+     *
+     * @throws ClassNotFoundException if the sentinel class cannot be found
+     */
+    @Test(timeout = 60000)
+    public void decodeRejectedClassIsNeverInitialized() throws ClassNotFoundException {
+        String name = InitializationSentinel.class.getName();
+
+        Assert.assertNull(JobFactory.decode(name + "::taskId:=x"));
+        Assert.assertNull(Job.decode(name + "::taskId:=x"));
+        Assert.assertFalse("a rejected class must not be initialized", SENTINEL_INITIALIZED.get());
+
+        Class.forName(name, true, InitializationSentinel.class.getClassLoader());
+        Assert.assertTrue(SENTINEL_INITIALIZED.get());
+    }
+
+    /**
+     * A class that is neither a {@link JobFactory} nor a {@link Job}. Its static
+     * initializer sets {@link JobCodecRegistryTest#SENTINEL_INITIALIZED}, so a
+     * test can tell whether naming it in a payload initialized it. Only
+     * {@link JobCodecRegistryTest#decodeRejectedClassIsNeverInitialized()} refers to it.
+     */
+    public static class InitializationSentinel {
+        static {
+            SENTINEL_INITIALIZED.set(true);
+        }
     }
 
     /** A {@link JobCodec} that supports no type, used to exercise the supports() gate. */

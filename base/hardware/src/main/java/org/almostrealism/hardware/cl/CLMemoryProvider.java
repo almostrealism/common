@@ -187,6 +187,7 @@ public class CLMemoryProvider extends HardwareMemoryProvider<CLMemory> {
 	 *
 	 * @return the allocated memory in bytes
 	 */
+	@Override
 	public long getAllocatedMemory() { return memoryUsed.get(); }
 
 	/**

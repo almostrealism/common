@@ -28,7 +28,6 @@ import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.relation.Provider;
 import io.almostrealism.scope.ArrayVariable;
-import io.almostrealism.scope.HybridScope;
 import io.almostrealism.scope.Repeated;
 import io.almostrealism.scope.Scope;
 import io.almostrealism.scope.Variable;
@@ -81,8 +80,8 @@ import java.util.List;
  * @see OperationComputationAdapter
  */
 public class TimeCellReset extends OperationComputationAdapter<PackedCollection> implements ExpressionFeatures {
-	/** The hybrid scope containing the generated conditional reset code. */
-	protected HybridScope scope;
+	/** The scope containing the generated conditional reset code. */
+	protected Scope<Void> scope;
 
 	/** The number of reset slots to check. */
 	private final int len;
@@ -136,7 +135,7 @@ public class TimeCellReset extends OperationComputationAdapter<PackedCollection>
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Returns the hybrid scope containing the conditional reset logic.</p>
+	 * <p>Returns the scope containing the conditional reset logic.</p>
 	 */
 	@Override
 	public Scope getScope(KernelStructureContext context) { return scope; }
@@ -153,7 +152,7 @@ public class TimeCellReset extends OperationComputationAdapter<PackedCollection>
 	public void prepareScope(ArgumentProvider manager, KernelStructureContext context) {
 		super.prepareScope(manager, context);
 
-		scope = new HybridScope(this);
+		scope = createScope(Scope::new);
 
 		// Operation-unique early-exit flag (Repeated has no break): set it when a slot matches
 		// and test it in the loop condition. The name MUST be operation-unique (getVariableName) --

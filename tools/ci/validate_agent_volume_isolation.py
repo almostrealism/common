@@ -208,15 +208,15 @@ def paths_overlap(a: str, b: str) -> bool:
 
     Either being an ancestor of the other constitutes overlap: if agent A can
     write ``/data`` and agent B mounts ``/data/sub``, A can deposit a file for
-    B to read.
+    B to read. The filesystem root is an ancestor of every absolute path. An
+    absolute and a relative source are never compared as nested.
     """
     na, nb = _normalize(a), _normalize(b)
-    if na == nb:
-        return True
-    pa = na.split(os.sep)
-    pb = nb.split(os.sep)
-    shorter, longer = (pa, pb) if len(pa) <= len(pb) else (pb, pa)
-    return longer[: len(shorter)] == shorter
+    try:
+        common = os.path.commonpath([na, nb])
+    except ValueError:
+        return False
+    return common in (na, nb)
 
 
 def _sources_overlap(va: Volume, vb: Volume) -> bool:
@@ -290,15 +290,20 @@ def find_violations(compose: dict) -> List[str]:
                 )
 
     # Check 1 (cross-agent sharing): a source writable by one agent must not be
-    # reachable by any other agent.
+    # reachable by any other agent. Ordered pairs, so either agent may be the
+    # writer; a writable-writable pair is reported once, from its first name.
     names = sorted(agents)
-    for i, a_name in enumerate(names):
-        for b_name in names[i + 1:]:
+    for a_name in names:
+        for b_name in names:
+            if a_name == b_name:
+                continue
             for va in agents[a_name]:
                 if va.read_only or va.is_anonymous:
                     continue
                 for vb in agents[b_name]:
                     if vb.is_anonymous:
+                        continue
+                    if not vb.read_only and b_name < a_name:
                         continue
                     if _sources_overlap(va, vb):
                         violations.append(

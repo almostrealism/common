@@ -20,7 +20,7 @@ if _MANAGER_DIR not in sys.path:
 from manager_test_support import (  # noqa: E402
     server, _grant_all_scopes, _grant_scopes, _clear_scopes,
     _set_workspaces, _clear_workspaces, _reset_workspace_cache,
-    NEW_PROJECT_JUSTIFICATION,
+    NEW_PROJECT_JUSTIFICATION, neutralize_submit_collision_guard,
 )
 from inference import Synthesis  # noqa: E402
 
@@ -130,6 +130,35 @@ class TestWorkstreamList(unittest.TestCase):
         _grant_scopes("write")
         with self.assertRaises(PermissionError):
             server.workstream_list()
+
+    @patch.object(server, "_controller_get")
+    def test_derived_job_state_carried_through(self, mock_get):
+        """Controller-derived LOST/UNRESPONSIVE labels reach the caller unchanged and are counted."""
+        _grant_all_scopes()
+        mock_get.return_value = [
+            {"workstreamId": "ws-lost", "lastJobStatus": "LOST"},
+            {"workstreamId": "ws-silent", "lastJobStatus": "UNRESPONSIVE"},
+            {"workstreamId": "ws-queued", "lastJobStatus": "SUBMITTED"},
+            {"workstreamId": "ws-running", "lastJobStatus": "STARTED"},
+        ]
+        result = server.workstream_list(include_status=True)
+        mock_get.assert_called_once_with("/api/workstreams?includeStatus=true")
+        statuses = {w["workstreamId"]: w["lastJobStatus"] for w in result["workstreams"]}
+        self.assertEqual(statuses, {
+            "ws-lost": "LOST",
+            "ws-silent": "UNRESPONSIVE",
+            "ws-queued": "SUBMITTED",
+            "ws-running": "STARTED",
+        })
+        self.assertEqual(result["stalled_job_counts"], {"LOST": 1, "UNRESPONSIVE": 1})
+
+    @patch.object(server, "_controller_get")
+    def test_stalled_counts_absent_without_status(self, mock_get):
+        """Without include_status there is no status to count, so no summary is added."""
+        _grant_all_scopes()
+        mock_get.return_value = [{"workstreamId": "ws-1"}]
+        result = server.workstream_list()
+        self.assertNotIn("stalled_job_counts", result)
 
     @patch.object(server, "_controller_get")
     def test_include_archived_flag(self, mock_get):
@@ -405,6 +434,11 @@ class TestWorkstreamGetStatus(unittest.TestCase):
 
 
 class TestWorkstreamRegister(unittest.TestCase):
+
+    def setUp(self):
+        """Turn off the submit collision guard, whose controller and GitHub
+        reads these tests do not mock; they cover what reaches the controller."""
+        neutralize_submit_collision_guard(self)
 
     @patch.object(server, "_controller_post")
     def test_register_basic(self, mock_post):
@@ -1106,6 +1140,10 @@ class TestWorkstreamWriteEnforcement(unittest.TestCase):
 
     def setUp(self):
         _grant_all_scopes()
+        # The in-scope submit test mocks _controller_get with a blanket
+        # workstream list, which the collision guard would read as active
+        # jobs; the scope behaviour under test precedes the guard.
+        neutralize_submit_collision_guard(self)
         _clear_workspaces()
         _reset_workspace_cache()
 

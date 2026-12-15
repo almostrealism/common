@@ -45,7 +45,7 @@ _QA_SCRIPTS = [
 # The QA rounds running as pilots. A pilot participates in the shared backlog
 # gate like every QA round; promoting one to a full-cadence round means
 # removing it here.
-_PILOTS = ("flaky-qa", "concept-qa", "generalization-qa", "backlog-triage")
+_PILOTS = ("flaky-qa", "concept-qa", "generalization-qa", "backlog-triage", "security-qa")
 
 # The jobs that start planning rounds, which share the MAX_PROJECT_BRANCHES
 # limit and so must share one concurrency group.
@@ -217,6 +217,7 @@ class MasterAgentDispatchTests(unittest.TestCase):
             "pdsl-qa": 5,
             "qa-retrospective": 7,
             "backlog-triage": 1,
+            "security-qa": 7,
         }
         actual = {name: int(job["env"]["MIN_INTERVAL_DAYS"])
                   for name, job in self.qa_jobs.items()}
@@ -560,6 +561,31 @@ class MasterAgentDispatchTests(unittest.TestCase):
         # The reusable submit step always carries ENFORCE_CHANGES; an
         # empty-handed migration is valid, so the round leaves it off (false).
         self.assertEqual("false", env.get("ENFORCE_CHANGES", "false"))
+
+    def test_the_pdsl_migration_round_removes_thin_pdsl_loading_wrappers(self):
+        """Removing a class that only names a .pdsl asset, creates weights and
+        maps parameters onto string keys is a valid migration for the round.
+        Its template must say how to recognise such a wrapper, what makes one
+        worth keeping, and push the agent to add the missing general helper in
+        the PDSL layer rather than another per-model scaffold — naming that
+        missing helper as the reason earlier rounds left the wrappers alone."""
+        prompt = self.jobs["pdsl-qa"]["with"]["prompt"]
+        with open(os.path.join(_REPO_ROOT, prompt)) as f:
+            text = f.read()
+        for phrase in ("removing thin PDSL-loading wrappers",
+                       "`Map<String, Object>` of string keys",
+                       "`PdslLoader`, `parseResource`, `buildLayer`",
+                       "allocate weights or buffers only to pass them to a PDSL program",
+                       "What makes a wrapper worth keeping",
+                       "checkpoint key renaming",
+                       "Build the helpers that make direct use easy",
+                       "why earlier migration agents left these wrappers in place",
+                       "rather than\nanother per-model scaffold",
+                       "building a named layer or model from it in one call",
+                       "binding a weights source",
+                       "from the PDSL declarations themselves"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
 
     def test_the_retrospective_round_reports_an_empty_result_without_a_rerun(self):
         """The retrospective's contract is a report on disk. A run that
@@ -1323,6 +1349,171 @@ class MasterAgentDispatchTests(unittest.TestCase):
                        "What stays with a person", "changes no files"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
+
+    def test_the_backlog_triage_review_window_follows_the_rounds_interval(self):
+        """The round's merged-PR review-comment step looks back over a window
+        derived from its configured interval, not a literal: the template names
+        the builder-derived ${LOOKBACK_DAYS} and ${LOOKBACK_SINCE}, the round
+        passes no window of its own through template-vars, and the interval the
+        caller configures is the one the build step hands the builder."""
+        caller = self.jobs["backlog-triage"]
+        with open(os.path.join(_REPO_ROOT, caller["with"]["prompt"])) as f:
+            text = f.read()
+        for name in ("${LOOKBACK_DAYS}", "${LOOKBACK_SINCE}"):
+            with self.subTest(name=name):
+                self.assertIn(name, text)
+        template_vars = json.loads(caller["with"].get("template-vars", "{}") or "{}")
+        self.assertFalse({"REVIEW_SINCE", "LOOKBACK_DAYS", "LOOKBACK_SINCE"} & set(template_vars),
+                         "the window must be derived from the interval, not passed in")
+        build = next(s for s in self.qa_jobs["backlog-triage"]["steps"]
+                     if "build-qa-round-prompt.sh" in s.get("run", ""))
+        self.assertEqual(str(caller["with"]["min-interval-days"]),
+                         str(build["env"]["MIN_INTERVAL_DAYS"]))
+
+    def test_the_backlog_triage_round_files_unresolved_review_comments(self):
+        """The round turns review comments left unresolved on merged pull
+        requests into tracker tasks: it lists the merged pull requests from the
+        base branch's first-parent history, reads all three review surfaces
+        including resolved threads, checks for an existing task before filing,
+        files into this repository's project, and reports what it looked at,
+        filed and dismissed."""
+        with open(os.path.join(_REPO_ROOT, self.jobs["backlog-triage"]["with"]["prompt"])) as f:
+            text = f.read()
+        for phrase in ("Unresolved review comments on merged pull requests",
+                       "git log --first-parent", "Merge pull request #",
+                       "github_pr_review_comments", "include_resolved=true",
+                       "github_pr_reviews", "github_pr_conversation",
+                       "Check for an existing task first", "tracker_search_tasks",
+                       "tracker_create_task", "#discussion_r",
+                       "Report what you did", "not to need a task"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
+    def test_every_qa_round_prompt_renders_with_what_its_caller_supplies(self):
+        """Every placeholder a QA round's template names must be supplied by its
+        caller — the workflow's own variables, the interval-derived window, or
+        the caller's template-vars. Each caller of qa-round.yaml is rendered
+        through the builder with exactly the environment its build step
+        resolves to, and must build with no placeholder or @include left."""
+        builder = os.path.join(_REPO_ROOT, "tools", "ci", "prompts", "build-qa-round-prompt.sh")
+        rendered = 0
+        for name, job in self.qa_jobs.items():
+            build = next((s for s in job["steps"]
+                          if "build-qa-round-prompt.sh" in s.get("run", "")), None)
+            if build is None or "qa-round.yaml" not in self.jobs[name].get("uses", ""):
+                continue
+            step_env = build["env"]
+            env = dict(os.environ)
+            env.pop("LEADS_FILE", None)
+            env.update({
+                "BRANCH": job["env"]["BRANCH_PREFIX"] + "20261213-000000",
+                "BASE_BRANCH": "master",
+                "REPO_URL": "git@github.com:example/common.git",
+                "PROMPT": str(step_env["PROMPT"]),
+                "TEMPLATE_VARS": str(step_env.get("TEMPLATE_VARS") or "{}"),
+                "TEST_RUNNER_FRAGMENT": str(step_env["TEST_RUNNER_FRAGMENT"]),
+                "MIN_INTERVAL_DAYS": str(step_env["MIN_INTERVAL_DAYS"]),
+            })
+            with tempfile.TemporaryDirectory() as tmp, self.subTest(round=name):
+                output = os.path.join(tmp, "prompt.txt")
+                result = subprocess.run(["bash", builder, _REPO_ROOT, output], env=env,
+                                        capture_output=True, text=True, timeout=60)
+                self.assertEqual(0, result.returncode, result.stderr)
+                with open(output) as f:
+                    text = f.read()
+                self.assertNotIn("${", text)
+                self.assertNotRegex(text, r"(?m)^@include ")
+                rendered += 1
+        self.assertGreaterEqual(rendered, 10, "the qa-round.yaml callers were not found")
+
+    def test_the_security_pilot_does_not_raise_the_open_pr_limit(self):
+        """The security round is a pilot like the flaky hunt, the concept and
+        generalization rounds and backlog-triage: it is gated by the shared
+        backlog limit like every QA round and passes the shared value, and adding
+        it did not raise MAX_OPEN_PRS, which is the reviewer's capacity and not a
+        count of rounds. A security finding is slower to review and handle than a
+        defect fix, so findings must not out-run the owner, which is why it stays
+        a pilot on the shared budget rather than claiming its own slice."""
+        self.assertIn("security-qa", self.qa_jobs,
+                      "the security pilot must be a QA round")
+        self.assertEqual("14", self.workflow["env"]["MAX_OPEN_PRS"])
+        self.assertEqual(self.workflow["env"]["MAX_OPEN_PRS"],
+                         str(self.jobs["security-qa"]["with"]["max-open-prs"]))
+        gate = next(s for s in self.qa_jobs["security-qa"]["steps"]
+                    if "qa-cadence.sh" in s.get("run", ""))
+        self.assertEqual("true", gate["env"].get("CHECK_BACKLOG"))
+        full_cadence = [name for name in self.qa_jobs if name not in _PILOTS]
+        self.assertNotIn("security-qa", full_cadence)
+
+    def test_the_security_round_is_wired_like_every_qa_round(self):
+        """The shared per-round checks above iterate over the discovered QA jobs;
+        this names the security round so a discovery change cannot drop it from
+        them unnoticed. Its intake check precedes its gate, its gate sets a PR
+        grace window and reads its own interval override, its archive step skips a
+        forced run, and its workstream is registered directly before the
+        submission."""
+        job = self.qa_jobs["security-qa"]
+        steps = job["steps"]
+
+        def index(script):
+            return next(i for i, s in enumerate(steps) if script in s.get("run", ""))
+
+        self.assertLess(index("automated-intake.sh"), index("qa-cadence.sh"),
+                        "intake must be asked before the cadence gate")
+        gate = steps[index("qa-cadence.sh")]
+        self.assertEqual("qa/security-", job["env"]["BRANCH_PREFIX"])
+        self.assertGreater(int(gate["env"]["PR_GRACE_HOURS"]), 0)
+        self.assertEqual("${{ github.event.inputs.ignore_interval_security || 'false' }}",
+                         gate["env"]["IGNORE_INTERVAL"])
+        archive = steps[index("archive-stale-workstreams.sh")]
+        self.assertIn("steps.decide.outputs.reason != 'forced'", archive.get("if", ""))
+        self.assertEqual(index("register-workstream.sh") + 1, index("submit-agent-job.sh"))
+        self.assertEqual("security-qa", self.jobs["security-qa"]["concurrency"]["group"])
+        self.assertIn("security",
+                      self.workflow[_ON]["workflow_dispatch"]["inputs"]["agent"]["options"])
+
+    def test_the_security_round_is_a_test_locked_max_effort_round_with_its_own_template(self):
+        """Security reasoning — is this reachable, what is the real impact, is this
+        input trusted — is the synthesis a model under-thinks, so the round pins
+        claude/opus at effort max as generalization-qa and the retrospective do. A
+        fix adds a regression test and must not weaken what existing tests assert,
+        so it carries the per-job test lock. An honest "this area is sound" or a
+        graceful decline is a valid result, so it sets no ENFORCE_CHANGES, and it
+        reads and fixes code needing no Metal, so it carries no REQUIRED_LABELS.
+
+        It files findings as ordinary backlog tracker tasks, which needs no
+        tracker role (tracker_tools.py: anyone may create a task; the planner role
+        is only for editing tasks one does not own or setting a task's
+        stage/priority/release). So — unlike backlog-triage, which raises existing
+        tasks — it grants no tracker-capabilities, which is also why the
+        planner-grant guard above stays pinned to backlog-triage alone. Its
+        template is this repository's own, passed by path, and the findings
+        fragment it embeds is selected as a template variable so the
+        visibility policy is data rather than a prompt rewrite."""
+        caller = self.jobs["security-qa"]
+        prompt = caller["with"]["prompt"]
+        self.assertEqual("tools/ci/prompts/security-review.txt", prompt)
+        self.assertTrue(os.path.isfile(os.path.join(_REPO_ROOT, prompt)))
+        self.assertNotIn("tracker-capabilities", caller["with"],
+                         "filing backlog tasks needs no tracker role; granting one "
+                         "over-privileges the round and breaks the planner-grant guard")
+        template_vars = json.loads(caller["with"]["template-vars"])
+        self.assertEqual("security-findings-public.txt",
+                         template_vars["SECURITY_FINDINGS_FRAGMENT"])
+        for fragment in ("security-findings-public.txt", "security-findings-private.txt"):
+            with self.subTest(fragment=fragment):
+                self.assertTrue(os.path.isfile(
+                    os.path.join(_REPO_ROOT, "tools", "ci", "prompts", fragment)))
+        submit = next(s for s in self.qa_jobs["security-qa"]["steps"]
+                      if "submit-agent-job.sh" in s.get("run", ""))
+        env = submit["env"]
+        self.assertEqual("true", env["PROTECT_TEST_FILES"])
+        self.assertEqual("false", env.get("ENFORCE_CHANGES", "false"))
+        self.assertEqual("", env.get("REQUIRED_LABELS", ""))
+        primary = json.loads(env["PHASE_CONFIGS"])["primary"]
+        self.assertEqual(
+            {"runner": "claude", "model": "opus", "effort": "max", "provider": "anthropic"},
+            primary)
 
 
 if __name__ == "__main__":

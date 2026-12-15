@@ -25,7 +25,9 @@ import fi.iki.elonen.NanoHTTPD.CookieHandler;
 import fi.iki.elonen.NanoHTTPD.IHTTPSession;
 import fi.iki.elonen.NanoHTTPD.Method;
 import fi.iki.elonen.NanoHTTPD.Response;
+import io.flowtree.PrivateReferenceDetector;
 import io.flowtree.api.RequestBodyReader;
+import org.almostrealism.io.Console;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
@@ -38,8 +40,11 @@ import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
@@ -70,13 +75,13 @@ public class GitHubProxyHandlerTest extends TestSuiteBase {
     @Test(timeout = 10000)
     public void titleIsTheSubjectLine() {
         assertEquals("fix(collect): correct stride on a reshaped view",
-                GitHubProxyHandler.pullRequestTitle(FULL_MESSAGE, "fallback"));
+                new BranchCommit("", FULL_MESSAGE, null).title("fallback"));
     }
 
     /** Everything after the subject becomes the body, without the leading blank line. */
     @Test(timeout = 10000)
     public void bodyIsEverythingAfterTheSubject() {
-        String body = GitHubProxyHandler.pullRequestBody(FULL_MESSAGE, "fallback");
+        String body = new BranchCommit("", FULL_MESSAGE, null).explanation("fallback");
         assertTrue(body.startsWith("A reshape that changed rank"));
         assertTrue(body.endsWith("addressed the wrong element."));
     }
@@ -84,17 +89,17 @@ public class GitHubProxyHandlerTest extends TestSuiteBase {
     /** A message with no commit available falls back to the job description. */
     @Test(timeout = 10000)
     public void nullMessageFallsBackToTheDescription() {
-        assertEquals("fallback", GitHubProxyHandler.pullRequestTitle(null, "fallback"));
-        assertEquals("fallback", GitHubProxyHandler.pullRequestBody(null, "fallback"));
+        assertEquals("fallback", new BranchCommit("", null, null).title("fallback"));
+        assertEquals("fallback", new BranchCommit("", null, null).explanation("fallback"));
     }
 
     /** A subject-only message leaves the body to the job description. */
     @Test(timeout = 10000)
     public void subjectOnlyMessageFallsBackForTheBody() {
         assertEquals("docs: describe the dispatch table",
-                GitHubProxyHandler.pullRequestTitle("docs: describe the dispatch table", "fallback"));
+                new BranchCommit("", "docs: describe the dispatch table", null).title("fallback"));
         assertEquals("fallback",
-                GitHubProxyHandler.pullRequestBody("docs: describe the dispatch table", "fallback"));
+                new BranchCommit("", "docs: describe the dispatch table", null).explanation("fallback"));
     }
 
     /** Leading blank lines do not become the title. */
@@ -102,22 +107,22 @@ public class GitHubProxyHandlerTest extends TestSuiteBase {
     public void leadingBlankLinesAreSkipped() {
         String message = "\n\n  perf: reuse the compiled kernel\n\nDetail.\n";
         assertEquals("perf: reuse the compiled kernel",
-                GitHubProxyHandler.pullRequestTitle(message, "fallback"));
-        assertEquals("Detail.", GitHubProxyHandler.pullRequestBody(message, "fallback"));
+                new BranchCommit("", message, null).title("fallback"));
+        assertEquals("Detail.", new BranchCommit("", message, null).explanation("fallback"));
     }
 
     /** A blank message is treated as no message at all. */
     @Test(timeout = 10000)
     public void blankMessageFallsBack() {
-        assertEquals("fallback", GitHubProxyHandler.pullRequestTitle("   \n\n  ", "fallback"));
-        assertEquals("fallback", GitHubProxyHandler.pullRequestBody("   \n\n  ", "fallback"));
+        assertEquals("fallback", new BranchCommit("", "   \n\n  ", null).title("fallback"));
+        assertEquals("fallback", new BranchCommit("", "   \n\n  ", null).explanation("fallback"));
     }
 
     /** An over-long subject is truncated to what GitHub accepts. */
     @Test(timeout = 10000)
     public void overLongSubjectIsTruncated() {
         String subject = "x".repeat(400);
-        String title = GitHubProxyHandler.pullRequestTitle(subject, "fallback");
+        String title = new BranchCommit("", subject, null).title("fallback");
         assertEquals(256, title.length());
         assertTrue(title.endsWith("..."));
     }
@@ -126,7 +131,7 @@ public class GitHubProxyHandlerTest extends TestSuiteBase {
     @Test(timeout = 10000)
     public void subjectAtTheLimitIsNotTruncated() {
         String subject = "y".repeat(256);
-        assertEquals(subject, GitHubProxyHandler.pullRequestTitle(subject, "fallback"));
+        assertEquals(subject, new BranchCommit("", subject, null).title("fallback"));
     }
 
     /**
@@ -364,6 +369,166 @@ public class GitHubProxyHandlerTest extends TestSuiteBase {
             assertFalse("the refusal must not echo the link", body.contains(session));
             assertEquals("the write must not reach GitHub", 0, hits.get());
         } finally {
+            server.stop(0);
+        }
+    }
+
+    /**
+     * The ar-manager {@code github_create_pr}, {@code github_update_pr} and
+     * {@code github_pr_reply} tools write through this proxy, so it decides by
+     * the repositories' real visibility, read from GitHub with no private
+     * repository configured. A pull request body or comment in the public
+     * dependent repository that links, or carries an {@code owner/repo#N}
+     * reference to, the private primary repository is refused and never
+     * forwarded; the private primary pull request naming the dependent pull
+     * request is forwarded. PATCH exercises the body-reading path the fake
+     * session delivers; POST passes the same check.
+     */
+    @Test(timeout = 30000)
+    public void proxiedWritesFollowRealRepositoryVisibility() throws IOException {
+        AtomicInteger writes = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            String path = exchange.getRequestURI().getPath();
+            if ("GET".equals(exchange.getRequestMethod())) {
+                respond(exchange, "{\"private\":" + path.endsWith("/closed-app") + "}");
+            } else {
+                writes.incrementAndGet();
+                respond(exchange, "{\"number\":9}");
+            }
+        });
+        server.start();
+        try {
+            GitHubProxyHandler handler = new GitHubProxyHandler(Map.of("example-org", "tok"),
+                    "http://127.0.0.1:" + server.getAddress().getPort(),
+                    new PrivateReferenceDetector(List.of(), List.of()));
+
+            String refused = bodyOf(proxyPatch(handler, "/repos/example-org/open-lib/pulls/3",
+                    "{\"title\":\"Add codec\",\"body\":\"Needed by "
+                            + "https://github.com/example-org/closed-app/pull/7\"}"));
+            assertTrue(refused, refused.contains("private repository"));
+            assertEquals("the dependent write must not reach GitHub", 0, writes.get());
+
+            String slug = bodyOf(proxyPatch(handler, "/repos/example-org/open-lib/issues/comments/11",
+                    "{\"body\":\"Fixed together with example-org/closed-app#7\"}"));
+            assertTrue(slug, slug.contains("private repository"));
+            assertEquals("a comment naming the primary must not reach GitHub", 0, writes.get());
+
+            proxyPatch(handler, "/repos/example-org/closed-app/pulls/7",
+                    "{\"body\":\"Requires: https://github.com/example-org/open-lib/pull/3\"}");
+            assertEquals("the primary may name the dependent pull request", 1, writes.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /**
+     * A dependent write whose link to the private primary separates its
+     * segments with JSON-escaped backslashes is refused and never forwarded:
+     * GitHub decodes the escape and renders the link, so the proxy decodes it
+     * before it reads the repositories the body references.
+     */
+    @Test(timeout = 30000)
+    public void writeWithJsonEscapedBackslashLinkToPrivateRepositoryIsRefused() throws IOException {
+        AtomicInteger writes = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            String path = exchange.getRequestURI().getPath();
+            if ("GET".equals(exchange.getRequestMethod())) {
+                respond(exchange, "{\"private\":" + path.endsWith("/closed-app") + "}");
+            } else {
+                writes.incrementAndGet();
+                respond(exchange, "{\"number\":9}");
+            }
+        });
+        server.start();
+        try {
+            GitHubProxyHandler handler = new GitHubProxyHandler(Map.of("example-org", "tok"),
+                    "http://127.0.0.1:" + server.getAddress().getPort(),
+                    new PrivateReferenceDetector(List.of(), List.of()));
+
+            String refused = bodyOf(proxyPatch(handler, "/repos/example-org/open-lib/pulls/3",
+                    "{\"body\":\"Needed by https://github.com\\\\example-org\\\\closed-app"
+                            + "\\\\pull\\\\7\"}"));
+            assertTrue(refused, refused.contains("private repository"));
+            assertEquals("the escaped link must not reach GitHub", 0, writes.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /**
+     * Sends one proxied {@code PATCH} through {@code handler}.
+     *
+     * @param handler the proxy handler
+     * @param path    the GitHub API path
+     * @param payload the JSON body
+     * @return the proxy's response
+     */
+    private static Response proxyPatch(GitHubProxyHandler handler, String path, String payload) {
+        byte[] bytes = payload.getBytes(StandardCharsets.UTF_8);
+        IHTTPSession session = new FakeSession(Method.PATCH, Map.of("url", path),
+                Map.of("content-length", String.valueOf(bytes.length)), new ByteArrayInputStream(bytes));
+        return handler.handle(session, Method.PATCH, new RequestBodyReader(),
+                GitHubProxyHandlerTest::errorResponse);
+    }
+
+    /**
+     * A visibility lookup is made for repositories named in the text of a write
+     * that may be refused for naming them, and the private repository the guard
+     * protects is the one GitHub answers with {@code 404}. A failed lookup, an
+     * unparseable answer and an unreachable GitHub therefore report an unknown
+     * status and log neither the repository nor the response body, while a
+     * successful lookup still reads the {@code private} flag.
+     */
+    @Test(timeout = 30000)
+    public void visibilityLookupsNeverLogTheRepository() throws IOException {
+        List<String> messages = new CopyOnWriteArrayList<>();
+        Consumer<String> listener = msg -> {
+            if (msg != null) messages.add(msg);
+        };
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            String path = exchange.getRequestURI().getPath();
+            byte[] bytes = ("{\"message\":\"Not Found: " + path + "\"}").getBytes(StandardCharsets.UTF_8);
+            if (path.endsWith("/garbled-app")) {
+                bytes = ("not json " + path).getBytes(StandardCharsets.UTF_8);
+            }
+            int status = path.endsWith("/hidden-app") ? 404 : 200;
+            if (path.endsWith("/open-lib")) {
+                bytes = "{\"private\":false}".getBytes(StandardCharsets.UTF_8);
+            }
+            exchange.sendResponseHeaders(status, bytes.length);
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write(bytes);
+            }
+        });
+        server.start();
+        Console.root().addListener(listener);
+        try {
+            String root = "http://127.0.0.1:" + server.getAddress().getPort();
+            GitHubProxyHandler handler = new GitHubProxyHandler(Map.of("example-org", "tok"), root,
+                    new PrivateReferenceDetector(List.of(), List.of()));
+            assertEquals(Optional.empty(), handler.fetchVisibility("example-org/hidden-app"));
+            assertEquals(Optional.empty(), handler.fetchVisibility("example-org/garbled-app"));
+            assertEquals(Optional.of(false), handler.fetchVisibility("example-org/open-lib"));
+
+            server.stop(0);
+            assertEquals(Optional.empty(), handler.fetchVisibility("example-org/gone-app"));
+
+            assertTrue("each failure is still reported: " + messages,
+                    messages.stream().anyMatch(m -> m.contains("visibility lookup returned HTTP 404")));
+            assertTrue("an unreachable GitHub is still reported: " + messages,
+                    messages.stream().anyMatch(m -> m.contains("visibility lookup failed")));
+            assertTrue("an unparseable answer is still reported: " + messages,
+                    messages.stream().anyMatch(m -> m.contains("visibility lookup answered with a body")));
+            for (String message : messages) {
+                assertFalse(message, message.contains("hidden-app"));
+                assertFalse(message, message.contains("garbled-app"));
+                assertFalse(message, message.contains("gone-app"));
+            }
+        } finally {
+            Console.root().removeListener(listener);
             server.stop(0);
         }
     }

@@ -371,6 +371,14 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 	public int getLatentLength() { return latentLen; }
 
 	/**
+	 * Returns the number of latent channels: the middle axis of the start latent accepted by
+	 * {@link #generateFrom(long, long[], double, double, PackedCollection)}.
+	 *
+	 * @return the latent channel count
+	 */
+	public int getLatentDim() { return latentDim; }
+
+	/**
 	 * Returns the audio length the models are compiled for: the length a clip must be encoded at
 	 * for its latent to be accepted by {@link #generateFrom(long, long[], double, double, PackedCollection)}.
 	 *

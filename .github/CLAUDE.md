@@ -1574,7 +1574,7 @@ once an hour (`schedule`), so a round that is due, or a tracker task marked
 ready, does not wait for the next merge. The jobs are `plan-next-task` (Project Manager),
 `plan-release-task` (Task Planning), `doc-qa`
 (Quality Assurance), `defect-hunt`, `flaky-qa`, `coverage-qa`, `consolidation-qa`,
-`concept-qa`, `generalization-qa`, `performance-qa`, `pdsl-qa`, `qa-retrospective` and `backlog-triage`. The `plan-next-task`, `doc-qa` and `defect-hunt`
+`concept-qa`, `generalization-qa`, `performance-qa`, `pdsl-qa`, `qa-retrospective`, `backlog-triage` and `security-qa`. The `plan-next-task`, `doc-qa` and `defect-hunt`
 jobs were separate workflows with byte-identical triggers; merging them keeps the
 Actions sidebar navigable without changing what any of them does, and each job
 added since — `plan-release-task` among them — lands here for the same reason.
@@ -1596,11 +1596,11 @@ the window needs a controller-side reservation that the round takes before it
 creates its branch; until one exists, this check removes the common case (a
 round that starts while intake is already closed).
 
-The eleven QA-style jobs (`doc-qa`, `defect-hunt`, `flaky-qa`, `coverage-qa`,
-`consolidation-qa`, `concept-qa`, `generalization-qa`, `performance-qa`, `pdsl-qa`, `qa-retrospective`, `backlog-triage`) share a shape:
+The twelve QA-style jobs (`doc-qa`, `defect-hunt`, `flaky-qa`, `coverage-qa`,
+`consolidation-qa`, `concept-qa`, `generalization-qa`, `performance-qa`, `pdsl-qa`, `qa-retrospective`, `backlog-triage`, `security-qa`) share a shape:
 `tools/ci/qa-cadence.sh` decides whether to run from the job's own
 `BRANCH_PREFIX` (`qa/docs-`, `qa/defect-`, `qa/flaky-`, `qa/coverage-`, `qa/consolidate-`,
-`qa/concept-`, `qa/generalize-`, `qa/performance-`, `qa/pdsl-`, `qa/retro-`, `qa/backlog-triage-`), `tools/ci/archive-stale-workstreams.sh` retires
+`qa/concept-`, `qa/generalize-`, `qa/performance-`, `qa/pdsl-`, `qa/retro-`, `qa/backlog-triage-`, `qa/security-`), `tools/ci/archive-stale-workstreams.sh` retires
 the previous rounds, then a branch is created, a prompt built from
 `tools/ci/prompts/`, a workstream registered, and a coding-agent job submitted with
 `AUTO_CREATE_PR`. A new QA job follows that sequence; it does not need new
@@ -1677,10 +1677,10 @@ input.
 
 Each QA job's `MIN_INTERVAL_DAYS` is 1 (`backlog-triage`), 2 (`defect-hunt`,
 `coverage-qa`, `consolidation-qa`, `performance-qa`), 5 (`doc-qa`, `concept-qa`,
-`generalization-qa`, `pdsl-qa`) or 7 (`flaky-qa`, `qa-retrospective`). Every one of
+`generalization-qa`, `pdsl-qa`) or 7 (`flaky-qa`, `qa-retrospective`, `security-qa`). Every one of
 them also has its own boolean `workflow_dispatch` input,
 `ignore_interval_<job>` (`docs`, `defect_hunt`, `flaky`, `coverage`, `consolidation`,
-`concept`, `generalization`, `performance`, `pdsl`, `retrospective`, `backlog_triage`), passed to `qa-cadence.sh` as `IGNORE_INTERVAL`. It lifts
+`concept`, `generalization`, `performance`, `pdsl`, `retrospective`, `backlog_triage`, `security`), passed to `qa-cadence.sh` as `IGNORE_INTERVAL`. It lifts
 only the interval: a round still in progress holds it off either way — a PR from
 the job's previous round is still open, or (via `PR_GRACE_HOURS`, set to 24 on
 every QA gate) its branch is younger than that window and has not opened one yet.
@@ -1732,12 +1732,13 @@ checks that, and that neither planning job runs `open-pr-backlog.sh`.
 
 `MAX_OPEN_PRS` is the reviewer's capacity, set by the owner. It is **not** a
 count of QA rounds, so adding a round does not raise it. `flaky-qa`,
-`concept-qa`, `generalization-qa` and `backlog-triage` are **pilots**: each is
-gated by the shared value like every QA round.
+`concept-qa`, `generalization-qa`, `backlog-triage` and `security-qa` are
+**pilots**: each is gated by the shared value like every QA round.
 `test_the_flaky_pilot_does_not_raise_the_open_pr_limit`,
 `test_the_concept_pilot_does_not_raise_the_open_pr_limit`,
-`test_the_generalization_pilot_does_not_raise_the_open_pr_limit` and
-`test_the_backlog_triage_pilot_does_not_raise_the_open_pr_limit` (which read the
+`test_the_generalization_pilot_does_not_raise_the_open_pr_limit`,
+`test_the_backlog_triage_pilot_does_not_raise_the_open_pr_limit` and
+`test_the_security_pilot_does_not_raise_the_open_pr_limit` (which read the
 pilots from the test file's `_PILOTS` list) pin the value, so it changes on purpose.
 
 `plan-next-task` keeps **exactly one** planning round open, because every round
@@ -1839,7 +1840,14 @@ judgment — whether a candidate is a basic building block that Java should keep
 defining or a composition that belongs in the asset — is exactly the one a
 model under-thinks, and the under-thought answer (register a primitive that
 wraps the Java class, write a one-line asset that calls it) passes every
-mechanical check while migrating nothing. It carries no `REQUIRED_LABELS`:
+mechanical check while migrating nothing. Removing a thin PDSL-loading wrapper
+— a class that only names `.pdsl` files, creates weights and maps parameters onto
+the asset's string keys — is a valid migration for the round too; its prompt says
+how to recognise one and which are worth keeping, and strongly encourages adding
+the general PDSL-layer helper (load and build in one call, bind a weights source
+to declared parameters by name, take config and shapes from the declarations)
+whose absence is likely why earlier rounds left the wrappers in place. It carries
+no `REQUIRED_LABELS`:
 parity between the Java assembly and the asset is a correctness property, not a
 measurement, and the merged tests run on every backend the pipeline covers.
 
@@ -2000,7 +2008,22 @@ closing), lists candidate already-fixed tasks against `origin/master` with the
 fixing commit for a person to close, raises the priority of master-blocking and
 recurring tasks — giving a master blocker the active release and the `ready`
 stage through the shared `raise-master-blocking.txt` fragment the master-fix
-round also uses — and posts a ranked shortlist with `send_message`. Closing a
+round also uses — turns review comments left unresolved on recently merged pull
+requests into backlog tasks, and posts a ranked shortlist with `send_message`.
+That review-comment step covers every pull request merged into the base branch in
+a look-back window derived from the round's interval rather than hard-coded:
+`qa-round.yaml` passes `min-interval-days` to `build-qa-round-prompt.sh` as
+`MIN_INTERVAL_DAYS`, and the builder, when the round runs, substitutes
+`${LOOKBACK_DAYS}` (1.5× the interval rounded up, always at least a day longer
+than it — two days for this daily round, so a late run still overlaps the last
+one) and `${LOOKBACK_SINCE}` (the window's UTC start). Neither can be set through
+`template-vars`, and a template naming them without an interval fails the build.
+The round lists the merged pull requests from the base branch's first-parent
+history, reads every review thread (resolved ones included), review body and
+conversation comment, files a task for each concern that no reply and no merged
+code addressed — after checking for an existing open task on the same concern, so
+overlapping windows do not file duplicates — and reports the pull requests it
+looked at, the tasks it filed and the comments it dismissed, with the reason. Closing a
 task and promoting a non-blocking one to `ready` stay with a person; the prompt
 says so. Its workstream holds the `planner` role (it edits tasks it does not
 own), scoped to this repository's own tracker project. It changes no files, so a
@@ -2013,17 +2036,49 @@ daily runs do not accumulate branches. Like `flaky-qa`, `concept-qa` and
 `MIN_INTERVAL_DAYS` is 1, because the backlog grows every day. Its template is
 this repository's own, passed by path.
 
+`security-qa` is the pilot security-review round
+(`tools/ci/prompts/security-review.txt`). None of the other rounds looks for
+*security* problems on purpose, so this one does: it takes ONE bounded security
+area per run (shell/process execution, path traversal, deserialization,
+authorization, secrets handling, GitHub Actions posture, dependency audit, or the
+agent-harness guardrails themselves) and goes deep, rotating across runs so the
+whole surface is covered over weeks. Its deliverable is a fix and a regression
+test that asserts the safe behaviour, never an exploit; a graceful decline of an
+item outside what the agent may help with is a first-class outcome, and an honest
+"this area is sound" is a real result. Like `flaky-qa`, `concept-qa`,
+`generalization-qa` and `backlog-triage` it is a **pilot**, gated by the shared
+`MAX_OPEN_PRS`. Its `MIN_INTERVAL_DAYS` is 7, tied with `flaky-qa` and the
+retrospective for the longest, because a security finding needs careful human
+triage and findings must not pile up faster than the owner can review and (for
+sensitive ones) handle them privately. It pins `claude/opus` at `effort: max`, as
+`generalization-qa`/`performance-qa`/`pdsl-qa` do — security reasoning (is this
+reachable? what is the real impact? is this input trusted?) is the synthesis a
+model under-thinks at lower effort — and keeps the test lock on, since a fix adds
+a regression test and must not weaken what existing tests assert. It files
+findings as ordinary backlog tracker tasks with `tracker_create_task`, which needs
+no tracker role (the same way `concept-qa` and `generalization-qa` file their
+out-of-scope follow-ups), so unlike `backlog-triage` it grants **no**
+`tracker-capabilities`. Where a finding's detail may be described is data, not a
+prompt rewrite: the caller selects the public findings fragment
+(`security-findings-public.txt`) through a `SECURITY_FINDINGS_FRAGMENT`
+template-var, the way the retrospective selects its visibility fragment, so a
+private consumer would select `security-findings-private.txt` instead. It carries
+no `ENFORCE_CHANGES` (an honestly empty-handed round is valid) and no
+`REQUIRED_LABELS` (it reads and fixes code, needing no Metal). Its template is this
+repository's own, passed by path and read as data, not offered as a built-in
+selector.
+
 Each job carries its **own** `concurrency` group — except the two planning
 jobs, which share `project-branches` because they share one limit (see above) —
 (`project-branches`, `quality-assurance`, `defect-hunt`, `flaky-qa`, `coverage-qa`, `consolidation-qa`,
-`concept-qa`, `generalization-qa`, `performance-qa`, `pdsl-qa`, `qa-retrospective`, `backlog-triage`, none cancelling in progress), so they serialize
+`concept-qa`, `generalization-qa`, `performance-qa`, `pdsl-qa`, `qa-retrospective`, `backlog-triage`, `security-qa`, none cancelling in progress), so they serialize
 independently rather than queueing behind one another. Workflow-level
 concurrency would couple them — do not add one.
 
 A `workflow_dispatch` selects a single job via the `agent` input
 (`all` | `project-manager` | `quality-assurance` | `defect-hunt` | `flaky` | `coverage` |
 `consolidation` | `concept` | `generalization` | `performance` | `pdsl` | `retrospective` |
-`backlog-triage`); `force` is passed through to
+`backlog-triage` | `security`); `force` is passed through to
 whichever job runs, and each `ignore_interval_*` input reaches only its own job. Each job's
 `if` is written as `github.event_name != 'workflow_dispatch' || ...` so a push
 to master runs all of them. Adding a job means adding its selector to that
@@ -2182,7 +2237,10 @@ controller secret** — no `framework-ref` input and no `secrets:` block.
   `Master Agent Dispatch` above): intake, the shared cadence gate, archive,
   branch, register, build prompt, submit, summary — all parameterised by the
   caller's inputs. The branch prefix, interval and submission settings are
-  inputs; the `prompt` input is a built-in template selector (`defect-hunt`,
+  inputs (the interval also reaches the prompt build as `MIN_INTERVAL_DAYS`,
+  from which `build-qa-round-prompt.sh` derives `${LOOKBACK_DAYS}` and
+  `${LOOKBACK_SINCE}` for a template that reviews recent activity); the
+  `prompt` input is a built-in template selector (`defect-hunt`,
   `doc-qa`, `consolidation`, `flaky-hunt`, `retrospective`) or a path to the
   caller's own template, read as data by `build-qa-round-prompt.sh` and rendered
   but never executed. Its job's `concurrency` group keys on the calling repository and the
@@ -2197,8 +2255,8 @@ controller secret** — no `framework-ref` input and no `secrets:` block.
   `dispatch-workflow` (`verify-completion.yaml`) and `approvers` (empty — the
   caller passes its own `PLAN_APPROVERS`). It is the exception noted above: it
   checks out nothing, runs no framework script and holds no controller secret.
-  This repository's `ready-plan.yaml` is its `pull_request_target` caller; see
-  "What the `Plan Ready` workflow does" below.
+  This repository's `pr-target-ready-plan.yaml` is its `pull_request_target`
+  caller; see "What the `Plan Ready` workflow does" below.
 
 `tools/tests/test_reusable_workflows.py` pins the trust rule for the first five,
 and runs the release, plan-detection and docs-only steps for real; it pins
@@ -2215,7 +2273,7 @@ their checks still apply to the steps that run.
 It starts implementation when the owner approves a plan by marking its pull
 request **ready for review**. It is a reusable workflow
 (`.github/workflows/plan-ready.yaml`, `workflow_call`) with a thin caller:
-`.github/workflows/ready-plan.yaml` is this repository's
+`.github/workflows/pr-target-ready-plan.yaml` is this repository's
 `pull_request_target` caller, and another repository calls `plan-ready.yaml`
 the same way to get its own plans implemented on ready-for-review (see "The
 other reusable workflows" above). The caller owns the trigger, the per-head
@@ -2236,7 +2294,7 @@ keeps its ordinary meaning (work under review); such a PR is not a draft and not
 docs-only, so this workflow does nothing with it.
 
 **The caller must stay in its own file, for the same reason `Cancel Merged PR
-Runs` does.** The caller (`ready-plan.yaml`) is triggered by
+Runs` does.** The caller (`pr-target-ready-plan.yaml`) is triggered by
 `pull_request_target` (`types: [ready_for_review]`, base `master`), which grants
 a writable token in the base-repository context, so GitHub runs the base
 branch's copy of the caller and the `plan-ready.yaml` it names — the PR's branch
@@ -2298,7 +2356,7 @@ not.
 ### The `PLAN_APPROVERS` repository variable
 
 A space-, comma- or newline-separated list of GitHub logins allowed to approve a
-plan by marking its draft PR ready for review. The caller (`ready-plan.yaml`)
+plan by marking its draft PR ready for review. The caller (`pr-target-ready-plan.yaml`)
 passes it to `plan-ready.yaml` as the `approvers` input, which dispatches the
 implementation workflow only for a sender in the list. It is a
 repository **variable**, not a workflow value, so the allowlist changes without a
@@ -2306,9 +2364,39 @@ commit and is never present on a fork. **Unset means no one can approve this
 way** — the transition then dispatches nothing, which is the intended
 fail-closed default, not a misconfiguration to "fix" by dropping the check.
 
+### The `pr-target-*.yaml` naming convention
+
+Every workflow triggered by `pull_request_target` is named `pr-target-*.yaml`.
+Today that is exactly three: `pr-target-register-workstream.yaml`,
+`pr-target-ready-plan.yaml` and `pr-target-cancel-merged-pr-runs.yaml`.
+
+The convention exists because of how GitHub governs this trigger on a **public**
+repository. The default Actions event policy blocks `pull_request_target`, and
+the owner re-enables it with a single event-policy entry restricted to trusted
+actors. That entry's target field takes **one** path pattern, not a list, so
+every `pull_request_target` workflow has to share a prefix for one pattern to
+reach all of them — `.github/workflows/pr-target-*.yaml`. The shared prefix lets
+that one pattern cover exactly these workflows and nothing else, so every other
+workflow stays unrestricted.
+
+Two rules keep the pattern exact as workflows change:
+
+- a workflow that **gains** a `pull_request_target` trigger must be renamed to
+  the `pr-target-` prefix (with `git mv`, to keep history);
+- a workflow **without** that trigger must not use the prefix.
+
+`tools/tests/test_pr_target_workflow_naming.py` enforces both directions, so a
+new or retriggered workflow fails the test rather than silently falling outside
+(or inside) the owner's policy pattern. Reusable workflows triggered only by
+`workflow_call` — such as `plan-ready.yaml`, which `pr-target-ready-plan.yaml`
+calls — are **not** renamed: they carry no `pull_request_target` trigger of
+their own, and their file paths are a public interface that downstream
+repositories reference with
+`uses: almostrealism/common/.github/workflows/<file>@master`.
+
 ### What the `Cancel Merged PR Runs` workflow does
 
-Lives in `.github/workflows/cancel-merged-pr-runs.yaml`. When a PR is merged it
+Lives in `.github/workflows/pr-target-cancel-merged-pr-runs.yaml`. When a PR is merged it
 cancels that PR's still-running "Build and Test" runs, via
 `tools/ci/cancel-merged-pr-runs.sh`. Merging is already a decision that the
 checks passed, and the merge commit's own master pipeline re-runs them; the
@@ -2347,7 +2435,7 @@ or a workstream that names no repository, is never enough.
 
 ### What the `Register Workstream` workflow does
 
-Lives in `.github/workflows/register-workstream.yaml`. It registers a pull
+Lives in `.github/workflows/pr-target-register-workstream.yaml`. It registers a pull
 request's head branch as a FlowTree workstream on `pull_request_target`
 (`opened`, `reopened`, `synchronize`, base `master`), by running
 `tools/ci/register-workstream.sh`.
@@ -2436,7 +2524,11 @@ whose workstream **another repository owns** (the controller's
 repository is only a dependent there and the owning repository's job resolves
 both sides), a workstream with a **job pending or running**
 (`workstream-idle.sh`), a head at the **per-PR remediation cap**
-(`remediation-cap`), and a head SHA it has **already dispatched for**. The
+(`remediation-cap`), and a head SHA it has **already dispatched for**. A
+consuming repository can also set the reusable workflow's
+`registered-workstreams-only` input, which skips a branch with **no live
+workstream registered** instead of registering one on demand; this repository
+leaves it off. The
 submission is `automated`, so the controller's accept-automated-jobs switch
 (checked up front) governs it. On a successful submission it sets a
 `conflict-resolution` pending commit status on the head SHA; that status dedupes
@@ -2472,9 +2564,10 @@ gives every open pull request from this repository one label for its stage:
 | `ci: auto-fix` | The test run failed and an agent was sent: `auto-resolve` staged a request in the latest attempt, or `auto-resolve-python-submit` succeeded. Also shown for a dirty pull request while a conflict-resolution job is in flight for its head commit (the `conflict-resolution` commit status) |
 | `ci: ready for review` | The head commit's newest test run succeeded, the newest `Test Checks` and `All Checks` check runs (by id, so a queued one counts) both passed, and the pull request has no merge conflict |
 | `ci: ready to launch` | A settled draft plan pull request an approver could launch now by marking it ready for review. Replaces `ci: ready for review` on that one settled stage (both would otherwise read "green and done"); sits beside `ci: needs attention` or `ci: review limit` instead. Never both `ci: ready to launch` and an in-progress stage (`ci: validating`/`ci: auto-review`/`ci: full tests`/`ci: auto-fix`) |
-| `ci: needs attention` | CI stopped with no agent working on it: a run failed or was cancelled without a submission, a test run passed while `All Checks` did not, or a merge conflict with no conflict-resolution job in flight |
+| `ci: needs attention` | CI stopped with no agent working on it: a run failed or was cancelled without a submission, the submission was refused or never made, the dispatched agent ended BLOCKED or FAILED without a commit (see below), a test run passed while `All Checks` did not, or a merge conflict with no conflict-resolution job in flight |
 | `ci: review limit` | Shown in place of `ci: auto-review` or `ci: auto-fix` when the controller refused the pass because the pull request reached the per-PR remediation cap (`RemediationBudgetGuard`, 10 passes by default). Auto-dispatch is paused until a commit no pass produced lands; a person needs to look. Never stalls |
-| `ci: stalled` | Added beside the stage label when the stage has lasted longer than `LABELS` in the script allows (1 h validating, 4 h auto-review or auto-fix, 10 h full tests) |
+| `ci: companion` | Shown in place of `ci: auto-review` on a **companion** pull request: its branch belongs to a workstream another repository owns, so the controller skipped its review (`matchedAsDependentRepo`) and `submit-agent-job.sh` marked the head commit with the `dependent-repo` status. The owning repository's pull request runs the review loop for both and, when it settles, starts this pull request's test run, which is read as usual. Stalls only after 24 h, longer than the owner's stages take together, so `ci: stalled` beside it means the pair is stuck. See "Pull request pairs" in `tools/ci/README.md` |
+| `ci: stalled` | Added beside the stage label when the stage has lasted longer than `LABELS` in the script allows (1 h validating, 4 h auto-review or auto-fix, 10 h full tests, 24 h companion) |
 
 `tools/ci/pr-status-labels.py` derives the stage from the API on every run:
 the head commit's newest `pull_request` and `deployment` runs of
@@ -2498,6 +2591,36 @@ belong to the default branch, not the pull request, so nothing else on the
 pull request records that the loop stopped. A new commit has no such status,
 and a commit no pass produced also resets the controller's count, so the label
 clears by itself.
+
+**`ci: auto-review` and `ci: auto-fix` mean a job was submitted and is still
+working.** A submit step that succeeded is not proof: `submit-agent-job.sh`
+exits 0 when automated jobs are off, and a staged `auto-resolve-request` only
+says a request was prepared. Three more commit statuses on the head commit
+close that gap, and a failing one reads `ci: needs attention` with its
+description (the reason) shown as the stage's reason:
+
+| Status | Written by | Means |
+|--------|------------|-------|
+| `remediation-submitted` | `submit-agent-job.sh` (with `CAP_STATUS_SHA`) | `success`: the controller created a job. `failure`: it refused the submission because automated jobs are off, or created no job |
+| `remediation-outcome` | the controller (`RemediationOutcomeReporter`, at the terminal choke point) | `failure`: the dispatched remediation pass (auto-review, auto-resolve, conflict resolution) ended BLOCKED or FAILED with no commit; the agent's reason is also posted as a pull request comment, with private repository names and links, session links and bare ids removed |
+| `remediation-rejected` | `submit-staged-request.sh`, Auto-Resolve Submit | `failure`: a staged request was not submitted |
+
+Only a status created after the run in question started counts, and the newest
+of them decides, so a re-run that sends a new agent supersedes an earlier
+outcome. A staged fix request with none of them is given 30 minutes for
+Auto-Resolve Submit to run, then reads `ci: needs attention`. A companion pull
+request reads `ci: companion` on its test run too. The controller marks a head
+only while it is still the commit the pass was sent for (the submission's
+`triggerCommit`, kept with the registered pass). The readings ride on
+`cap-status`: a caller of the reusable workflow that sets it — any repository
+using the FlowTree remediation submitters — gets them with no further input.
+
+**Unknown mergeability is never `ci: ready for review`.** GitHub computes
+mergeability lazily and answers `mergeable_state: "unknown"` for a while after
+a push, which used to flip a conflicted pull request to ready and back. The
+labeller re-reads the pull request a few times, and if it is still unknown it
+keeps an existing `ci: needs attention` or shows `ci: validating` until it
+settles.
 
 It runs from the default branch with `issues: write` and `pull-requests: write`
 and executes no pull request code: it checks out the default branch's

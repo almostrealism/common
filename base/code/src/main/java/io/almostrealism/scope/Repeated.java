@@ -23,6 +23,7 @@ import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.InstanceReference;
 import io.almostrealism.expression.IntegerConstant;
 import io.almostrealism.expression.StaticReference;
+import io.almostrealism.sequence.DefaultIndex;
 import io.almostrealism.sequence.Index;
 import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.lang.CodePrintWriter;
@@ -38,7 +39,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 /**
  * A {@link Scope} representing a repeated (loop) block of code.
@@ -68,8 +71,8 @@ import java.util.function.Predicate;
  * reached through variables of different names, so a write recorded under one name does not mark
  * such a read as variant. The analysis therefore also asks, by array, which buffers the loop may
  * write ({@link Scope#collectWrittenArrays()}, on the conservative terms of
- * {@link VariableReferenceSupport#containsAssignment(ArrayVariable, long, long)}, so a call,
- * explicit code or a masked destination counts as a write), and treats a declaration that may
+ * {@link VariableReferenceSupport#containsAssignment(ArrayVariable, long, long)}, so a call
+ * or a masked destination counts as a write), and treats a declaration that may
  * read any of them ({@link VariableReferenceSupport#containsReadOfAny(java.util.Collection)}, on
  * the terms of {@link VariableReferenceSupport#containsRead(ArrayVariable, long, long)}, so a
  * {@link StaticReference} referring to the buffer counts as a read) as variant. Buffers are
@@ -157,6 +160,26 @@ public class Repeated<T> extends Scope<T> {
 	}
 
 	/**
+	 * Creates a {@link Repeated} scope with the given name and operation metadata that counts the
+	 * given index from zero up to, but excluding, its {@link DefaultIndex#getLimit() limit}, one
+	 * at a time: {@code for (int i = 0; i < limit; i++)}. The index is the expression the body
+	 * uses to refer to the current iteration.
+	 *
+	 * @param name     the function name for this scope
+	 * @param metadata the operation metadata; must not be {@code null}
+	 * @param index    the index the loop counts, which must have a limit that fits in an {@code int}
+	 * @throws IllegalArgumentException if {@code metadata} is {@code null} or {@code index} has no limit
+	 * @throws ArithmeticException if the limit of {@code index} does not fit in an {@code int}
+	 */
+	public Repeated(String name, OperationMetadata metadata, DefaultIndex index) {
+		this(name, metadata);
+		int limit = Math.toIntExact(index.getLimit().orElseThrow(IllegalArgumentException::new));
+		setIndex(new Variable<>(index.getName()));
+		setInterval(new IntegerConstant(1));
+		setCondition(index.lessThan(new IntegerConstant(limit)));
+	}
+
+	/**
 	 * Creates a {@link Repeated} scope that increments the index by 1 each iteration.
 	 *
 	 * @param idx       the loop index variable
@@ -221,6 +244,22 @@ public class Repeated<T> extends Scope<T> {
 	 * @param condition the loop condition
 	 */
 	public void setCondition(Expression<Boolean> condition) { this.condition = condition; }
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The loop {@link #getCondition() condition} and {@link #getInterval() interval} are
+	 * evaluated on every iteration, so the arguments they read are arguments of this scope even
+	 * when no statement in the body reads them, as {@link Cases} does for its branch conditions.</p>
+	 */
+	@Override
+	protected <A> List<A> arguments(Function<Argument<?>, A> mapper) {
+		List<Argument<?>> args = new ArrayList<>();
+		if (condition != null) args.addAll(Argument.dependencies(condition.getDependencies()));
+		if (interval != null) args.addAll(Argument.dependencies(interval.getDependencies()));
+		args.addAll(super.arguments(Function.identity()));
+		return Argument.removeDuplicates(args).stream().map(mapper).collect(Collectors.toList());
+	}
 
 	@Override
 	public void write(CodePrintWriter w) {

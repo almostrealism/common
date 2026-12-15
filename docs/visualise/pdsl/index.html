@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PDSL processing visualiser</title>
+  <link rel="stylesheet" href="../shared/chrome.css">
+  <link rel="stylesheet" href="pdsl.css">
+</head>
+<body>
+  <header>
+    <h1>PDSL processing visualiser</h1>
+    <div class="picker" role="group" aria-label="Open a trace">
+      <label for="picker">Sample</label>
+      <select id="picker" aria-label="Choose a sample trace"></select>
+      <label for="file">Open a trace file</label>
+      <input id="file" type="file" accept="application/json,.json" aria-label="Open a trace file from disk">
+    </div>
+    <div class="search" role="search">
+      <label class="visually-hidden" for="search">Search trace items</label>
+      <input id="search" type="search" placeholder="Search tokens, statements, blocks…" autocomplete="off">
+      <ul id="results" aria-label="Search results"></ul>
+    </div>
+    <button id="back" type="button" aria-label="Back">←</button>
+    <button id="forward" type="button" aria-label="Forward">→</button>
+    <nav class="breadcrumb" aria-label="Breadcrumb"><ol id="breadcrumb"></ol></nav>
+  </header>
+
+  <nav id="stepper" aria-label="Processing stages">
+    <button id="prev" type="button">Previous</button>
+    <ol id="steps"></ol>
+    <button id="next" type="button">Next</button>
+  </nav>
+
+  <main aria-label="Processing graph; use the stepper, outline and source panel for a 2-D view">
+    <canvas id="viewer-canvas" aria-label="Processing planes; select glyphs with the mouse, or use the outline and source panel"></canvas>
+    <div id="labels"></div>
+    <p id="notice" class="notice" role="status"></p>
+  </main>
+
+  <aside aria-label="Source and details">
+    <section id="source-panel" aria-label="Source">
+      <h2>Source</h2>
+      <div id="source" class="source"></div>
+    </section>
+    <section id="outline-panel" aria-label="Stage outline">
+      <h2>Outline</h2>
+      <div id="outline"></div>
+    </section>
+    <section id="details" aria-labelledby="details-title">
+      <p>Select an item, or click the source, to see its details.</p>
+    </section>
+    <section id="legend"></section>
+  </aside>
+
+  <div id="live" class="visually-hidden" aria-live="polite"></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

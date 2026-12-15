@@ -89,7 +89,7 @@ public class PdslParser {
 		while (!check(PdslToken.Type.EOF)) {
 			definitions.add(parseDefinition());
 		}
-		return new PdslNode.Program(imports, definitions);
+		return span(new PdslNode.Program(imports, definitions));
 	}
 
 	/**
@@ -107,7 +107,7 @@ public class PdslParser {
 					+ " resource beginning with '/'");
 		}
 		PdslToken resource = consume(PdslToken.Type.STRING);
-		return new PdslNode.Import(resource.getValue(), kw.getLine(), kw.getColumn());
+		return span(new PdslNode.Import(resource.getValue(), kw.getLine(), kw.getColumn()));
 	}
 
 	/**
@@ -149,7 +149,7 @@ public class PdslParser {
 			entries.put(key, value);
 		}
 		consume(PdslToken.Type.RBRACE);
-		return new PdslNode.ConfigDef(name, entries, kw.getLine(), kw.getColumn());
+		return span(new PdslNode.ConfigDef(name, entries, kw.getLine(), kw.getColumn()));
 	}
 
 	// ---- Layer ----
@@ -176,8 +176,8 @@ public class PdslParser {
 		List<PdslNode.Statement> body = parseBody();
 		consume(PdslToken.Type.RBRACE);
 
-		return new PdslNode.LayerDef(name, params, returnShape, body,
-				kw.getLine(), kw.getColumn());
+		return span(new PdslNode.LayerDef(name, params, returnShape, body,
+				kw.getLine(), kw.getColumn()));
 	}
 
 	// ---- Model ----
@@ -196,8 +196,8 @@ public class PdslParser {
 		consume(PdslToken.Type.LBRACE);
 		List<PdslNode.Statement> body = parseBody();
 		consume(PdslToken.Type.RBRACE);
-		return new PdslNode.ModelDef(name, params, body,
-				kw.getLine(), kw.getColumn());
+		return span(new PdslNode.ModelDef(name, params, body,
+				kw.getLine(), kw.getColumn()));
 	}
 
 	// ---- Parameters ----
@@ -284,8 +284,8 @@ public class PdslParser {
 				throw error("Expected type in parameter declaration but found " + typeTok);
 		}
 
-		return new PdslNode.Parameter(nameTok.getValue(), typeName, shape,
-				nameTok.getLine(), nameTok.getColumn());
+		return span(new PdslNode.Parameter(nameTok.getValue(), typeName, shape,
+				nameTok.getLine(), nameTok.getColumn()));
 	}
 
 	// ---- Data ----
@@ -304,7 +304,7 @@ public class PdslParser {
 		PdslToken kw = consume(PdslToken.Type.DATA);
 		String name = consume(PdslToken.Type.IDENTIFIER).getValue();
 		parseDataDefBody();
-		return new PdslNode.DataDef(name, parsedParams, parsedDerivations, kw.getLine(), kw.getColumn());
+		return span(new PdslNode.DataDef(name, parsedParams, parsedDerivations, kw.getLine(), kw.getColumn()));
 	}
 
 	/**
@@ -321,7 +321,7 @@ public class PdslParser {
 		PdslToken kw = consume(PdslToken.Type.STATE);
 		String name = consume(PdslToken.Type.IDENTIFIER).getValue();
 		parseDataDefBody();
-		return new PdslNode.StateDef(name, parsedParams, parsedDerivations, kw.getLine(), kw.getColumn());
+		return span(new PdslNode.StateDef(name, parsedParams, parsedDerivations, kw.getLine(), kw.getColumn()));
 	}
 
 	/** Accumulated parameter declarations from the most recent {@link #parseDataDefBody()} call. */
@@ -387,8 +387,33 @@ public class PdslParser {
 			case CONCAT_BLOCKS: return parseConcatBlocksStatement();
 			case FOR: return parseForStatement();
 			case STACK: return parseStackStatement();
+			case MIXTURE: return parseMixtureStatement();
 			default: return parseExpressionStatement();
 		}
+	}
+
+	/**
+	 * Parses a {@code mixture group as name by router { body }} statement. {@code by} is a
+	 * contextual word, recognized by its text in this position, as {@code each} is after
+	 * {@code for}, so it remains an ordinary identifier everywhere else.
+	 *
+	 * @return The parsed mixture statement node
+	 */
+	private PdslNode.MixtureStatement parseMixtureStatement() {
+		PdslToken kw = consume(PdslToken.Type.MIXTURE);
+		PdslNode.Expression group = parseExpression();
+		consume(PdslToken.Type.AS);
+		String name = consume(PdslToken.Type.IDENTIFIER).getValue();
+		PdslToken by = consume(PdslToken.Type.IDENTIFIER);
+		if (!"by".equals(by.getValue())) {
+			throw new PdslParseException("Expected 'by' and a router after 'mixture ... as "
+					+ name + "', found '" + by.getValue() + "' at line " + by.getLine());
+		}
+		PdslNode.Expression router = parseExpression();
+		consume(PdslToken.Type.LBRACE);
+		List<PdslNode.Statement> body = parseBody();
+		consume(PdslToken.Type.RBRACE);
+		return new PdslNode.MixtureStatement(group, name, router, body, kw.getLine(), kw.getColumn());
 	}
 
 	/**
@@ -404,7 +429,7 @@ public class PdslParser {
 		consume(PdslToken.Type.LBRACE);
 		List<PdslNode.Statement> body = parseBody();
 		consume(PdslToken.Type.RBRACE);
-		return new PdslNode.StackStatement(group, name, body, kw.getLine(), kw.getColumn());
+		return span(new PdslNode.StackStatement(group, name, body, kw.getLine(), kw.getColumn()));
 	}
 
 	/**
@@ -420,16 +445,16 @@ public class PdslParser {
 		PdslNode.Expression value;
 		if (check(PdslToken.Type.BRANCH)) {
 			// let x = branch { ... } -- inline branch assignment
-			consume(PdslToken.Type.BRANCH);
+			PdslToken branch = consume(PdslToken.Type.BRANCH);
 			consume(PdslToken.Type.LBRACE);
 			List<PdslNode.Statement> body = parseBody();
 			consume(PdslToken.Type.RBRACE);
-			value = new PdslNode.InlineBlock(body, kw.getLine(), kw.getColumn());
+			value = span(new PdslNode.InlineBlock(body, branch.getLine(), branch.getColumn()));
 		} else {
 			value = parseExpression();
 		}
 
-		return new PdslNode.LetStatement(name, value, kw.getLine(), kw.getColumn());
+		return span(new PdslNode.LetStatement(name, value, kw.getLine(), kw.getColumn()));
 	}
 
 	/**
@@ -440,7 +465,7 @@ public class PdslParser {
 	private PdslNode.ReturnStatement parseReturnStatement() {
 		PdslToken kw = consume(PdslToken.Type.RETURN);
 		PdslNode.Expression value = parseExpression();
-		return new PdslNode.ReturnStatement(value, kw.getLine(), kw.getColumn());
+		return span(new PdslNode.ReturnStatement(value, kw.getLine(), kw.getColumn()));
 	}
 
 	/**
@@ -457,7 +482,7 @@ public class PdslParser {
 		consume(PdslToken.Type.LBRACE);
 		List<PdslNode.Statement> body = parseBody();
 		consume(PdslToken.Type.RBRACE);
-		return new PdslNode.BranchStatement(name, body, kw.getLine(), kw.getColumn());
+		return span(new PdslNode.BranchStatement(name, body, kw.getLine(), kw.getColumn()));
 	}
 
 	/**
@@ -470,7 +495,7 @@ public class PdslParser {
 		consume(PdslToken.Type.LBRACE);
 		List<PdslNode.Statement> body = parseBody();
 		consume(PdslToken.Type.RBRACE);
-		return new PdslNode.AccumStatement(body, kw.getLine(), kw.getColumn());
+		return span(new PdslNode.AccumStatement(body, kw.getLine(), kw.getColumn()));
 	}
 
 	/**
@@ -485,7 +510,7 @@ public class PdslParser {
 		consume(PdslToken.Type.COMMA);
 		PdslNode.Expression right = parseBlockArg();
 		consume(PdslToken.Type.RPAREN);
-		return new PdslNode.ProductStatement(left, right, kw.getLine(), kw.getColumn());
+		return span(new PdslNode.ProductStatement(left, right, kw.getLine(), kw.getColumn()));
 	}
 
 	/**
@@ -505,7 +530,7 @@ public class PdslParser {
 			blocks.add(parseBlockArg());
 		}
 		consume(PdslToken.Type.RPAREN);
-		return new PdslNode.AccumBlocksStatement(blocks, kw.getLine(), kw.getColumn());
+		return span(new PdslNode.AccumBlocksStatement(blocks, kw.getLine(), kw.getColumn()));
 	}
 
 	/**
@@ -523,7 +548,7 @@ public class PdslParser {
 			blocks.add(parseBlockArg());
 		}
 		consume(PdslToken.Type.RPAREN);
-		return new PdslNode.ConcatBlocksStatement(blocks, kw.getLine(), kw.getColumn());
+		return span(new PdslNode.ConcatBlocksStatement(blocks, kw.getLine(), kw.getColumn()));
 	}
 
 	/**
@@ -538,7 +563,7 @@ public class PdslParser {
 			PdslToken brace = consume(PdslToken.Type.LBRACE);
 			List<PdslNode.Statement> body = parseBody();
 			consume(PdslToken.Type.RBRACE);
-			return new PdslNode.InlineBlock(body, brace.getLine(), brace.getColumn());
+			return span(new PdslNode.InlineBlock(body, brace.getLine(), brace.getColumn()));
 		} else if (check(PdslToken.Type.PRODUCT)) {
 			// Wrap a product statement inside a synthetic inline block
 			int line = peek().getLine();
@@ -546,7 +571,7 @@ public class PdslParser {
 			PdslNode.ProductStatement productStmt = parseProductStatement();
 			List<PdslNode.Statement> body = new ArrayList<>();
 			body.add(productStmt);
-			return new PdslNode.InlineBlock(body, line, col);
+			return span(new PdslNode.InlineBlock(body, line, col));
 		} else if (check(PdslToken.Type.ACCUM_BLOCKS)) {
 			// Wrap an accum_blocks statement inside a synthetic inline block
 			int line = peek().getLine();
@@ -554,7 +579,7 @@ public class PdslParser {
 			PdslNode.AccumBlocksStatement addStmt = parseAccumBlocksStatement();
 			List<PdslNode.Statement> body = new ArrayList<>();
 			body.add(addStmt);
-			return new PdslNode.InlineBlock(body, line, col);
+			return span(new PdslNode.InlineBlock(body, line, col));
 		} else if (check(PdslToken.Type.CONCAT_BLOCKS)) {
 			// Wrap a concat_blocks statement inside a synthetic inline block
 			int line = peek().getLine();
@@ -562,7 +587,7 @@ public class PdslParser {
 			PdslNode.ConcatBlocksStatement concatStmt = parseConcatBlocksStatement();
 			List<PdslNode.Statement> body = new ArrayList<>();
 			body.add(concatStmt);
-			return new PdslNode.InlineBlock(body, line, col);
+			return span(new PdslNode.InlineBlock(body, line, col));
 		}
 		return parseExpression();
 	}
@@ -585,7 +610,7 @@ public class PdslParser {
 			consume(PdslToken.Type.LBRACE);
 			List<PdslNode.Statement> body = parseBody();
 			consume(PdslToken.Type.RBRACE);
-			return new PdslNode.ForEachChannelStatement(body, kw.getLine(), kw.getColumn());
+			return span(new PdslNode.ForEachChannelStatement(body, kw.getLine(), kw.getColumn()));
 		}
 		// Standard range loop: for variable in start..end { body }
 		String variable = consume(PdslToken.Type.IDENTIFIER).getValue();
@@ -596,8 +621,8 @@ public class PdslParser {
 		consume(PdslToken.Type.LBRACE);
 		List<PdslNode.Statement> body = parseBody();
 		consume(PdslToken.Type.RBRACE);
-		return new PdslNode.ForStatement(variable, start, end, body,
-				kw.getLine(), kw.getColumn());
+		return span(new PdslNode.ForStatement(variable, start, end, body,
+				kw.getLine(), kw.getColumn()));
 	}
 
 	/**
@@ -607,7 +632,7 @@ public class PdslParser {
 	 */
 	private PdslNode.ExpressionStatement parseExpressionStatement() {
 		PdslNode.Expression expr = parseExpression();
-		return new PdslNode.ExpressionStatement(expr, expr.getLine(), expr.getColumn());
+		return span(new PdslNode.ExpressionStatement(expr, expr.getLine(), expr.getColumn()));
 	}
 
 	// ---- Expressions (precedence climbing) ----
@@ -631,10 +656,10 @@ public class PdslParser {
 		while (check(PdslToken.Type.PLUS) || check(PdslToken.Type.MINUS)) {
 			PdslToken op = advance();
 			PdslNode.Expression right = parseMultiplication();
-			left = new PdslNode.BinaryOp(left, op.getValue(), right,
-					op.getLine(), op.getColumn());
+			left = span(new PdslNode.BinaryOp(left, op.getValue(), right,
+					left.getLine(), left.getColumn()));
 		}
-		return left;
+		return span(left);
 	}
 
 	/**
@@ -647,10 +672,10 @@ public class PdslParser {
 		while (check(PdslToken.Type.STAR) || check(PdslToken.Type.SLASH)) {
 			PdslToken op = advance();
 			PdslNode.Expression right = parseUnary();
-			left = new PdslNode.BinaryOp(left, op.getValue(), right,
-					op.getLine(), op.getColumn());
+			left = span(new PdslNode.BinaryOp(left, op.getValue(), right,
+					left.getLine(), left.getColumn()));
 		}
-		return left;
+		return span(left);
 	}
 
 	/**
@@ -662,8 +687,8 @@ public class PdslParser {
 		if (check(PdslToken.Type.MINUS)) {
 			PdslToken op = advance();
 			PdslNode.Expression operand = parseUnary();
-			return new PdslNode.UnaryOp(op.getValue(), operand,
-					op.getLine(), op.getColumn());
+			return span(new PdslNode.UnaryOp(op.getValue(), operand,
+					op.getLine(), op.getColumn()));
 		}
 		return parsePostfix();
 	}
@@ -682,8 +707,8 @@ public class PdslParser {
 				consume(PdslToken.Type.LPAREN);
 				List<PdslNode.Expression> args = parseArgumentList();
 				consume(PdslToken.Type.RPAREN);
-				expr = new PdslNode.FunctionCall(funcName, args,
-						expr.getLine(), expr.getColumn());
+				expr = span(new PdslNode.FunctionCall(funcName, args,
+						expr.getLine(), expr.getColumn()));
 			} else if (check(PdslToken.Type.DOT)) {
 				consume(PdslToken.Type.DOT);
 				PdslToken fieldToken = peek();
@@ -699,24 +724,24 @@ public class PdslParser {
 					List<PdslNode.Expression> allArgs = new ArrayList<>();
 					allArgs.add(expr);
 					allArgs.addAll(args);
-					expr = new PdslNode.FunctionCall(field, allArgs,
-							expr.getLine(), expr.getColumn());
+					expr = span(new PdslNode.FunctionCall(field, allArgs,
+							expr.getLine(), expr.getColumn()));
 				} else {
-					expr = new PdslNode.FieldAccess(expr, field,
-							expr.getLine(), expr.getColumn());
+					expr = span(new PdslNode.FieldAccess(expr, field,
+							expr.getLine(), expr.getColumn()));
 				}
 			} else if (check(PdslToken.Type.LBRACKET)) {
-				PdslToken bracket = consume(PdslToken.Type.LBRACKET);
+				consume(PdslToken.Type.LBRACKET);
 				PdslNode.Expression index = parseExpression();
 				consume(PdslToken.Type.RBRACKET);
-				expr = new PdslNode.Subscript(expr, index,
-						bracket.getLine(), bracket.getColumn());
+				expr = span(new PdslNode.Subscript(expr, index,
+						expr.getLine(), expr.getColumn()));
 			} else {
 				break;
 			}
 		}
 
-		return expr;
+		return span(expr);
 	}
 
 	/**
@@ -730,29 +755,29 @@ public class PdslParser {
 		switch (token.getType()) {
 			case NUMBER:
 				advance();
-				return new PdslNode.NumberLiteral(
+				return span(new PdslNode.NumberLiteral(
 						Double.parseDouble(token.getValue()),
-						token.getLine(), token.getColumn());
+						token.getLine(), token.getColumn()));
 
 			case STRING:
 				advance();
-				return new PdslNode.StringLiteral(token.getValue(),
-						token.getLine(), token.getColumn());
+				return span(new PdslNode.StringLiteral(token.getValue(),
+						token.getLine(), token.getColumn()));
 
 			case TRUE:
 				advance();
-				return new PdslNode.BoolLiteral(true,
-						token.getLine(), token.getColumn());
+				return span(new PdslNode.BoolLiteral(true,
+						token.getLine(), token.getColumn()));
 
 			case FALSE:
 				advance();
-				return new PdslNode.BoolLiteral(false,
-						token.getLine(), token.getColumn());
+				return span(new PdslNode.BoolLiteral(false,
+						token.getLine(), token.getColumn()));
 
 			case NULL_LITERAL:
 				advance();
-				return new PdslNode.NullLiteral(
-						token.getLine(), token.getColumn());
+				return span(new PdslNode.NullLiteral(
+						token.getLine(), token.getColumn()));
 
 			case WEIGHT:
 				advance();
@@ -760,16 +785,16 @@ public class PdslParser {
 					consume(PdslToken.Type.LPAREN);
 					PdslNode.Expression key = parseExpression();
 					consume(PdslToken.Type.RPAREN);
-					return new PdslNode.WeightRef(key,
-							token.getLine(), token.getColumn());
+					return span(new PdslNode.WeightRef(key,
+							token.getLine(), token.getColumn()));
 				}
-				return new PdslNode.Identifier("weight",
-						token.getLine(), token.getColumn());
+				return span(new PdslNode.Identifier("weight",
+						token.getLine(), token.getColumn()));
 
 			case IDENTIFIER:
 				advance();
-				return new PdslNode.Identifier(token.getValue(),
-						token.getLine(), token.getColumn());
+				return span(new PdslNode.Identifier(token.getValue(),
+						token.getLine(), token.getColumn()));
 
 			case LBRACKET:
 				return parseShapeLiteral();
@@ -801,7 +826,7 @@ public class PdslParser {
 			}
 		}
 		consume(PdslToken.Type.RBRACKET);
-		return new PdslNode.ShapeLiteral(dims, bracket.getLine(), bracket.getColumn());
+		return span(new PdslNode.ShapeLiteral(dims, bracket.getLine(), bracket.getColumn()));
 	}
 
 	/**
@@ -819,6 +844,24 @@ public class PdslParser {
 			}
 		}
 		return args;
+	}
+
+	// ---- Span recording ----
+
+	/**
+	 * Widens {@code node}'s source span to end at the last token its production consumed and returns
+	 * it, so a production can {@code return span(new PdslNode.X(...))}. The last consumed token is
+	 * {@code tokens.get(pos - 1)}, because {@link #advance()} has already moved the cursor one past
+	 * it. Adds only end-position metadata through {@link PdslNode#spanTo(PdslToken)}; it never alters
+	 * the node's value, so the tree is structurally identical with or without the span recording.
+	 *
+	 * @param <T>  the node type
+	 * @param node the just-constructed node
+	 * @return {@code node}, with its span widened to the production's last token
+	 */
+	private <T extends PdslNode> T span(T node) {
+		if (pos > 0) node.spanTo(tokens.get(pos - 1));
+		return node;
 	}
 
 	// ---- Token utilities ----
@@ -877,6 +920,6 @@ public class PdslParser {
 	private PdslParseException error(String message) {
 		PdslToken token = peek();
 		return new PdslParseException(message + " at line " + token.getLine()
-				+ ", column " + token.getColumn());
+				+ ", column " + token.getColumn(), token.getLine(), token.getColumn());
 	}
 }

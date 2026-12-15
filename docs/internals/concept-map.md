@@ -403,6 +403,13 @@ Notes on the declarations:
   tests call stays in place — and only *retiring* the deprecated `EnvelopeProcessor` later forces
   migrating those call sites. Filed for a person to approve rather than forced here; this is the
   same shape as the `Volume`/`DistanceEstimator` gaps in families 1 and 2.
+- **The ADSR parameter setters are declared ad hoc outside this family.** `ADSREnvelope`
+  (`org.almostrealism.audio.filter`) and `ADSRSynthesisModel` (`org.almostrealism.audio.synth`)
+  both declare `setAttack`/`setDecay`/`setSustain`/`setRelease` with the meaning
+  `EnvelopeProcessor` gives them. The only interface that names those setters is the deprecated
+  `EnvelopeProcessor`, whose host-valued `process` is wrong for an envelope factor or a
+  synthesis model, so neither type can implement it. Naming the setters on their own needs a new
+  interface. Filed as a tracker task (Common project).
 
 ---
 
@@ -735,6 +742,152 @@ Notes on the declarations:
 
 ---
 
+## 13. Delegating producer wrappers
+
+A `Producer` that stands in front of another producer, forwarding evaluation to it while
+enriching the operation metadata (so a profile reads, for example, `delegate(MatMul_f64_3_2)`
+rather than the bare child). `DelegatedProducer` names this concept once — a wrapped producer
+`op`, a `direct` flag deciding whether `get()` returns the child evaluable unchanged or a thin
+wrapper, and the metadata machinery (`extendDescription`, `prepareMetadata`, `getMetadata`) that
+threads the child's description into the wrapper's. `DelegatedCollectionProducer` specializes it
+for the collection case, adding the shape members a `CollectionProducer` must answer.
+
+| Type | Declared as | Module (package) | Members |
+|---|---|---|---|
+| `DelegatedProducer<T>` | `implements Process<Process<?, ?>, Evaluable<? extends T>>, Producer<T>, Countable, Signature, OperationInfo` | `base/hardware` (`org.almostrealism.hardware.computations`) | wrapped `op`, `direct` flag, `metadata`; `extendDescription`, `prepareMetadata`, `getMetadata`, `getChildren`, `get`, `getCountLong`, `isFixedCount`, `signature`, `describe`, `destroy`; `getOutputSize` and `generate` throw `UnsupportedOperationException`; `isolate` returns `this` |
+| `DelegatedCollectionProducer` | `extends DelegatedProducer<PackedCollection> implements CollectionProducerBase<PackedCollection, CollectionProducer>` | `compute/algebra` (`org.almostrealism.collect`) | adds `fixedCount`; `getShape` (delegates to the wrapped producer), `traverse`/`reshape` (throw — a delegate is not reshaped), `getOutputSize`, `signature` (appends the shape) |
+
+Notes on the declarations:
+
+- `DelegatedProducer` is not itself a collection producer; `DelegatedCollectionProducer` is the
+  member of this family that answers the collection shape contract. It implements
+  `CollectionProducerBase` — the base interface `CollectionProducer` extends, not the full
+  `CollectionProducer` — forwarding `getShape` to the wrapped producer unchanged and refusing
+  `traverse`/`reshape`. A `DelegatedCollectionProducer` is therefore not substitutable where a
+  `CollectionProducer` is required.
+- `compute/algebra` (`ar-algebra`) depends on `base/hardware` (`ar-hardware`), so a type in
+  `compute/algebra` extending `DelegatedProducer` follows an edge that already exists;
+  `DelegatedCollectionProducer` lives in `compute/algebra` itself, so extending *it* crosses no
+  module boundary at all.
+
+### Gaps
+
+- **`InputStub` is a delegating producer wrapper that does not extend the family, and its source
+  carries a standing note that it "should probably extend `DelegatedProducer`".** `InputStub`
+  (`compute/algebra`, `org.almostrealism.calculus`) wraps a `producer` and reimplements the same
+  metadata machinery under its own field name — `extendDescription` (prefixing `stub(...)` rather
+  than `delegate(...)`), `prepareMetadata`, `getMetadata`, `getChildren`, `get` — so a reader of
+  one is not pointed at the other even though both express "a producer that fronts another and
+  relabels it". It is **not** aligned in this round because the relationship is not a
+  behavior-preserving member rename. `InputStub` is an autodiff leaf: it implements the full
+  `CollectionProducer` interface and `ParallelProcess`, where the family stops short of both —
+  `DelegatedProducer` implements neither, and `DelegatedCollectionProducer` implements only
+  `CollectionProducerBase` (the base that `CollectionProducer` extends), not `CollectionProducer`
+  or `ParallelProcess`. It also deliberately diverges from the family on
+  the very members a specialization would inherit — its `getShape()` resets the wrapped shape to
+  traversal axis 0 so a local-partial identity indexes by absolute position (the fix for a
+  composite-operand Jacobian defect), where `DelegatedCollectionProducer.getShape()` returns the
+  wrapped shape unchanged; its `reshape`/`traverse` rewrap the stub where the family throws; and
+  its gradient identity lives in `isMatchRoot`/`matches` (which compares `metadata` ids) and
+  `generate`, which rebuilds the stub around the same metadata where
+  `DelegatedProducer.generate` throws. Even the metadata-enrichment members are only shared in
+  shape, not in behavior: `DelegatedProducer.prepareMetadata` replaces `metadata` with a new
+  `OperationMetadata` (and so a new id), while `InputStub.prepareMetadata` updates the display
+  name, description and children of a metadata object whose id it keeps — the id that `matches`
+  relies on, and that `generate` carries over by passing the same metadata to the protected
+  constructor (whose `OperationMetadata` copy keeps the id). Inheriting the family's
+  `prepareMetadata` unchanged would give each stub a fresh id and break matching across
+  `generate`. Aligning would therefore leave `InputStub` overriding almost everything while
+  reconciling the family's `direct`/`fixedCount` semantics against its own — feature work on
+  heavily-used differentiation infrastructure, not a rename. No dependency blocks it (`compute/algebra` already depends on
+  `ar-hardware`, and `DelegatedCollectionProducer` is in the same module). Filed as a tracker task
+  (Common project).
+
+---
+
+## 14. Placement in space
+
+Putting a scene element (a surface, a camera, a light) at a point in 3D space. Two interfaces
+in `compute/geometry` (`org.almostrealism.geometry`) name the concept at different
+precisions: `Locatable` takes a `Vector`, and `Positioned` is a single-precision `float` view.
+Wherever a type implements both, the `Vector` location is authoritative and the float view
+reads and writes it.
+
+| Type | Declared as | Module (package) | Members |
+|---|---|---|---|
+| `Locatable` | interface (no supertype) | `compute/geometry` (`org.almostrealism.geometry`) | `setLocation(Vector)` |
+| `Positioned` | interface (no supertype) | `compute/geometry` (`org.almostrealism.geometry`) | `setPosition(float, float, float)`, `getPosition() : float[]` |
+| `BasicGeometry` | `class implements Locatable, Positioned, Oriented, Scaled, ...` | `compute/geometry` (`org.almostrealism.geometry`) | `setLocation(Vector)` (also invalidates the cached transform), `getLocation()`; `setPosition`/`getPosition` delegate to them |
+| `OrthographicCamera` | `class implements Camera, Locatable, Positioned, ...` | `compute/geometry` (`org.almostrealism.projection`) | `setLocation(Vector)`, `getLocation()`; `setPosition`/`getPosition` delegate to them |
+| `PointLight` | `class implements Light, Locatable, Positioned, ...` | `domain/color` (`org.almostrealism.color`) | `setLocation(Vector)`, `getLocation()`; `setPosition`/`getPosition` delegate to them |
+| `PlanarLight` | `extends LightBulb implements SurfaceLight, Locatable, ...` | `domain/physics` (`org.almostrealism.light`) | `setLocation(Vector)` |
+
+The subclasses inherit the relationship: every `BasicGeometry` (`ColoredGeometry`,
+`GeometryStack`, `TriangulatableGeometry`, `AbstractSurface` and the surfaces built on it,
+such as `Sphere`, `Triangle`, `Plane`, `CSG`, `SurfaceGroup` and `PointLightGrid` in
+`domain/space`) and every `OrthographicCamera` (`PinholeCamera`, `ThinLensCamera`, and
+`PinholeCameraAbsorber` in `domain/space`) is `Locatable`.
+
+Notes on the declarations:
+
+- The realignment this family records: `BasicGeometry`, `OrthographicCamera` and `PointLight`
+  *are* `Locatable`. Each already declared `public void setLocation(Vector)`, and its
+  `Positioned` methods already delegated to it, but only `PlanarLight` said so. A reader of
+  `PointLight` was not pointed at `PlanarLight`, and nothing could hold a camera, a light and a
+  surface as the same kind of thing. Now one piece of placement code, such as an editor, an
+  animation that moves elements along a path, or a scene loader, can be written against
+  `Locatable` for all of them. `Locatable` has one member, `setLocation(Vector)`, and it is
+  correct for every implementor: each one stores the vector as its location
+  (`BasicGeometry` also marks its transform stale, which is exactly what moving a geometry
+  requires).
+- Dependency direction: `Locatable` is in `compute/geometry` (`ar-geometry`).
+  `domain/color`'s pom lists `ar-geometry` directly, and `domain/physics` reaches it through
+  `ar-color`, so every implementor depends on the interface's module and no new edge is needed.
+
+### Gaps
+
+- **`Locatable` can set a location but cannot read one.** Every implementor except
+  `PlanarLight` declares `public Vector getLocation()`, so the read side of the concept lives
+  ad hoc on each type. Adding `getLocation()` to `Locatable` adds an abstract member to an
+  established interface that downstream code may implement, so it needs approval rather than
+  a mechanical change. With it in place, `Positioned` could take defaults that delegate to a
+  `Locatable` instead of each implementor writing that delegation by hand. Filed as a tracker
+  task (Common project).
+- **`RigidBody.State` (`domain/physics`) has `setLocation(Vector)`/`getLocation()` but is left
+  out.** It is a kinematic state snapshot that holds location beside momentum, velocity and
+  force. It is not a scene element that something places, so whether it should be `Locatable`
+  is **unclear**. It is recorded here, not aligned.
+
+---
+
+## Candidates examined and set aside
+
+These candidates came up in a survey but are not gaps in an existing family. They are recorded
+so that a later round does not examine them again without a reason.
+
+- **`WaveDetailsStore` (`engine/audio`) and `DiskStore<T>` (`engine/ml`)** express the same
+  keyed-record-store-with-vector-search contract under different names (`allIdentifiers` vs
+  `allIds`, `searchNeighbors`/`NeighborResult` vs `search`/`SearchResult<T>`). The link is
+  blocked by module structure: `engine/audio` and `engine/ml` are siblings, each pom lists only
+  `ar-utils` among its `ar-*` dependencies, and neither depends on the other. Aligning them also
+  means renaming established members. Filed as a tracker task (Common project).
+- **`KeyEstimator` and `TempoEstimator` (`engine/audio`, `org.almostrealism.audio.analysis`)**
+  share `getSampleRate`, `getVersion` and `estimate(..)`, and differ only in result type
+  (`MusicalKey` vs `Tempo`). No existing interface names a versioned estimator.
+  `WaveDataFeatureProvider` returns a feature vector, and `WaveTagProvider` writes tags in place.
+  Closing this gap is a missing generalization that needs a new interface. Filed as a tracker
+  task (Common project).
+- **`TempoAware.setBpm(double)`** looks like the contract of `NoteAudioProvider.setBpm(Double)`
+  and `TreeNoteSource.setBpm(Double)`, but those take a boxed value in which `null` disables
+  tempo scaling. That is a different contract, so the similarity is coincidental.
+- **`RayTracer` (`engine/render`)** has a `trace(Producer<Ray>)` like `Engine.trace`, but it
+  wraps an `Engine` and returns a `Future`. It can be converted to an `Engine`; it is not one.
+- **`Tempo` (`engine/audio` record, BPM plus confidence)** can be converted to a
+  `Frequency` (`compute/time`, `forBPM`/`asBPM`) but is not one: a record cannot extend a
+  class, and the confidence has no counterpart in `Frequency`.
+
+---
+
 ## How to use this map
 
 To find where a concept lives and what it builds on, start from Part I and follow the link to the
@@ -747,7 +900,8 @@ owner drives (a `tick`/`step`), or an operation that transforms a source buffer 
 destination buffer, or a converter between text and token ids, find the family above and extend the existing interface rather
 than a `*Features` mixin alone — a population whose step takes no argument *is a* `Temporal`
 (family 5), a source-to-destination audio transform *is an* `AudioProcessor` (family 6, in its
-producer-valued form), and a text-to-token-id converter *is a* `Tokenizer` (family 7). A grid of sampled values is the one
+producer-valued form), a text-to-token-id converter *is a* `Tokenizer` (family 7), and a scene
+element placed by a `Vector` location *is* `Locatable` (family 14). A grid of sampled values is the one
 case where that advice is reversed: family 4 records that **no interface names "a field
 sampled on a grid"**, and the finite-difference calculus is delivered deliberately through the
 `FieldCalculusFeatures` mixin — so reuse that mixin rather than reimplementing its operators or

@@ -327,4 +327,108 @@ public class FlowTreeCliServerTest extends TestSuiteBase {
 		String year = out.substring(out.length() - 4);
 		assertTrue(out, Integer.parseInt(year) >= 2024);
 	}
+
+	/**
+	 * The dispatcher routes each resource command to its handler, which reports no
+	 * running {@link io.flowtree.fs.ResourceDistributionTask} in a unit-test JVM.
+	 * This exercises the {@code ::ls}/{@code ::mkdir}/{@code ::rmdir}/{@code ::rm}
+	 * branches of the dispatcher itself, not just the handlers in isolation. The
+	 * {@code ::rm} branch requires the trailing space to match, so the regression
+	 * where {@code ::rm} is mistaken for another verb would surface here.
+	 */
+	@Test(timeout = 30000)
+	public void runCommandRoutesResourceCommands() {
+		assertEquals("No running ResourceDistributionTask.",
+				FlowTreeCliServer.runCommand("::ls /", null));
+		assertEquals("No running ResourceDistributionTask.",
+				FlowTreeCliServer.runCommand("::mkdir /dir", null));
+		assertEquals("No running ResourceDistributionTask.",
+				FlowTreeCliServer.runCommand("::rmdir /dir", null));
+		assertEquals("No running ResourceDistributionTask.",
+				FlowTreeCliServer.runCommand("::rm /file", null));
+	}
+
+	/**
+	 * The dispatcher routes each database command to its handler, which reports no
+	 * running {@link io.flowtree.fs.OutputServer}, exercising the {@code ::dbs}/
+	 * {@code ::dbnotify}/{@code ::dbupdate} dispatch branches.
+	 */
+	@Test(timeout = 30000)
+	public void runCommandRoutesDatabaseCommands() {
+		assertEquals("No DBS running.", FlowTreeCliServer.runCommand("::dbs create", null));
+		assertEquals("No DBS running.", FlowTreeCliServer.runCommand("::dbnotify src", null));
+		assertEquals("No DBS running.", FlowTreeCliServer.runCommand("::dbupdate", null));
+	}
+
+	/**
+	 * The dispatcher routes the string-only {@code ::output} and {@code ::ccache}
+	 * commands to their handlers, returning the handlers' classification results.
+	 */
+	@Test(timeout = 30000)
+	public void runCommandRoutesOutputAndCcache() {
+		assertEquals("not implemented", FlowTreeCliServer.runCommand("::output foo-image", null));
+		assertEquals("Unknown resource type.", FlowTreeCliServer.runCommand("::output datafile", null));
+		assertEquals("Unknown cache: other", FlowTreeCliServer.runCommand("::ccache other now", null));
+	}
+
+	/**
+	 * The dispatcher routes {@code ::run} to the run handler: the {@code test}
+	 * sub-command is reported not implemented and an unknown sub-command type is
+	 * rejected, neither requiring a running client.
+	 */
+	@Test(timeout = 30000)
+	public void runCommandRoutesRun() {
+		assertEquals("not implemented", FlowTreeCliServer.runCommand("::run test now", null));
+		assertEquals("Unknown task type \"frobnicate\"",
+				FlowTreeCliServer.runCommand("::run frobnicate now", null));
+	}
+
+	/**
+	 * A {@code ::kill} whose relay count is not a number is parsed before any
+	 * client is consulted, so the dispatcher's {@link NumberFormatException}
+	 * handler converts it to the stable number-parse error message.
+	 */
+	@Test(timeout = 30000)
+	public void runCommandKillReportsNumberParseFailure() {
+		assertEquals("An error occurred while parsing a number.",
+				FlowTreeCliServer.runCommand("::kill task notanumber", null));
+	}
+
+	/**
+	 * With a current server published, {@code ::plyrender} and {@code ::gtsrender}
+	 * are routed to their handlers using that instance's job size, each reporting a
+	 * started render thread.
+	 */
+	@Test(timeout = 30000)
+	public void runCommandRoutesPlyAndGtsRender() throws Exception {
+		newServer();
+
+		String ply = FlowTreeCliServer.runCommand("::plyrender mesh.ply", null);
+		assertTrue(ply, ply.startsWith("Started render thread:"));
+
+		String gts = FlowTreeCliServer.runCommand("::gtsrender mesh.gts", null);
+		assertTrue(gts, gts.startsWith("Started render thread:"));
+	}
+
+	/**
+	 * The dispatcher routes {@code ::behave} and {@code ::sbehave} to their
+	 * handlers, which reject a class that is not a
+	 * {@link io.flowtree.behavior.ServerBehavior} before any server is consulted.
+	 */
+	@Test(timeout = 30000)
+	public void runCommandRoutesBehaviorCommands() {
+		assertEquals("java.lang.Object is not a ServerBehavior.",
+				FlowTreeCliServer.runCommand("::behave java.lang.Object", null));
+		assertEquals("java.lang.Object is not a ServerBehavior.",
+				FlowTreeCliServer.runCommand("::sbehave java.lang.Object", null));
+	}
+
+	/**
+	 * The dispatcher routes {@code ::store} to its handler, which reports the
+	 * missing target URI when only one argument is supplied.
+	 */
+	@Test(timeout = 30000)
+	public void runCommandRoutesStore() {
+		assertEquals("Specify a URI.", FlowTreeCliServer.runCommand("::store myobject", null));
+	}
 }

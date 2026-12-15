@@ -95,13 +95,19 @@ public class MetalComputeContext extends AbstractComputeContext implements Conso
 	 * is selected for {@code tanh} so that saturating activations stay finite for every input,
 	 * matching the native backends.</p>
 	 *
-	 * <p>Only {@code tanh} needs this treatment. The other fast-math functions above overflow to
+	 * <p>{@code atan2} is made precise for the same reason: the fast-math variant returns NaN for
+	 * {@code atan2(0, 0)}, whose value is defined as zero in C and Java and on the native backends.
+	 * That input is routine rather than exotic &mdash; the phase of an exactly-zero spectral bin, as
+	 * in any silent STFT frame &mdash; and a single NaN phase poisons every computation that
+	 * accumulates it.</p>
+	 *
+	 * <p>Only these two need this treatment. The other fast-math functions above overflow to
 	 * &plusmn;infinity or NaN only where the true function itself diverges &mdash; {@code exp} of a
 	 * large argument, {@code log} of zero, {@code pow}/{@code tan} at their singularities &mdash; so
 	 * their fast-math edge results already agree with the mathematical limit and never turn a
-	 * finite true value into NaN. {@code tanh} is the sole function here whose true value is bounded
-	 * everywhere yet whose fast-math implementation overflows, which is why it alone is made
-	 * precise.</p>
+	 * finite true value into NaN. {@code tanh} and {@code atan2} are the functions here whose true
+	 * value is finite everywhere yet whose fast-math implementation can produce NaN, which is why
+	 * they alone are made precise.</p>
 	 */
 	private static String includes = "#include <metal_stdlib>\n" +
 									"using metal::min;\n" +
@@ -117,7 +123,8 @@ public class MetalComputeContext extends AbstractComputeContext implements Conso
 									"using metal::cos;\n" +
 									"using metal::acos;\n" +
 									"using metal::tan;\n" +
-									// Only tanh; see the field javadoc for why the others stay fast-math.
+									// Only atan2 and tanh; see the field javadoc for why the others stay fast-math.
+									"using metal::precise::atan2;\n" +
 									"using metal::precise::tanh;\n";
 
 	/** The primary Metal device used for kernel compilation and execution. */

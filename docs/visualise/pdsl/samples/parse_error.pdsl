@@ -1,0 +1,10 @@
+/**
+ * A deliberately broken layer, used by the PDSL visualiser to show how a trace of a document
+ * that fails to parse is presented: the stages reached are shown and the error is marked at its
+ * source position. The second statement is missing its closing parenthesis.
+ */
+layer broken(w1: weight, w2: weight) {
+    dense(w1)
+    dense(w2
+    relu()
+}

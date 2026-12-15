@@ -90,7 +90,11 @@ safetensors files are the weights, and its other files (configuration, tokenizer
 ignored. Each file's JSON header is read to locate its tensors (`SafetensorsReference.locate`),
 and the values stay in the file and are read through the same mapping as the protobuf path.
 BF16, F16, F32, F64, I32 and I64 tensors are supported, the integer types with the exactness
-limits above. A file is mapped whole, so one file can be at most 2 GB.
+limits above. A file of any size can be read. One mapping addresses at most 2 GB, so a larger
+file, such as a 4 GB shard of a published checkpoint, is mapped as overlapping windows: one starts
+every 1 GB (`FileMapping.WINDOW_STRIDE`) and runs for up to 2 GB. Each tensor reads its values
+through `FileMapping.range`, a view of exactly its own bytes. A tensor in such a file can be at
+most 1 GB.
 
 Safetensors is only read, never written: `stateDict.save(...)` writes protobuf, so a
 checkpoint read from safetensors can be kept in the project's own format.

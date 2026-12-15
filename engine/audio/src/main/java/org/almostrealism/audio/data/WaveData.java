@@ -23,13 +23,9 @@ import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Factor;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.Ops;
-import io.almostrealism.code.MemoryProvider;
-import org.almostrealism.hardware.Hardware;
-import org.almostrealism.hardware.mem.Bytes;
-import org.almostrealism.hardware.mem.DirectMemory;
-import org.almostrealism.hardware.mem.RAM;
 import org.almostrealism.audio.SamplingFeatures;
 import org.almostrealism.audio.WavFile;
+import org.almostrealism.audio.format.AudioFileType;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.audio.sources.BufferDetails;
@@ -40,7 +36,6 @@ import org.almostrealism.graph.temporal.WaveCellData;
 import org.almostrealism.io.Console;
 
 import java.io.File;
-import java.nio.ByteBuffer;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
@@ -207,6 +202,23 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 		} else {
 			throw new IllegalArgumentException();
 		}
+	}
+
+	/**
+	 * Returns a producer of this audio mixed down to one channel: the mean of its channels at
+	 * each frame. Single-channel audio is returned as its own channel data, without a mixdown.
+	 *
+	 * @return a producer of the mono signal, shaped {@code [frames]}, one value per frame
+	 */
+	public CollectionProducer mono() {
+		int channels = getChannelCount();
+		int frames = getFrameCount();
+		if (channels <= 1) {
+			return cp(getChannelData(0));
+		}
+
+		CollectionProducer samples = cp(getData()).reshape(shape(channels, frames));
+		return samples.transpose().sum(1).reshape(shape(frames)).divide(c(channels));
 	}
 
 	/** Returns the sample rate of this audio data in Hz. */
@@ -413,6 +425,54 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	}
 
 	/**
+	 * Returns these samples extended with trailing silence to at least {@code frames}
+	 * frames, keeping the sample rate and channel layout. When the audio is already at
+	 * least that long it is returned unchanged; otherwise each channel's existing samples
+	 * are kept and the remainder is zero-filled, so a clip shorter than a feature
+	 * provider's {@link WaveDataFeatureProvider#getMinimumAnalysisFrames() minimum analysis
+	 * window} can be analysed with what it has rather than starving the provider.
+	 *
+	 * <p>The padded data preserves this audio's rank: mono stays shape {@code [frames]} and
+	 * multi-channel stays {@code [channels, frames]}. Padding reuses {@link #conform(int, int)}
+	 * (which keeps every channel and zero-fills the tail, since {@code frames} exceeds the
+	 * current count), so the two share one zero-padding implementation.</p>
+	 *
+	 * @param frames the minimum frame count the result must have
+	 * @return this audio when already at least {@code frames} long, otherwise a padded copy
+	 */
+	public WaveData padTo(int frames) {
+		if (frames <= getFrameCount()) return this;
+
+		int channels = getChannelCount();
+		PackedCollection padded = conform(channels, frames);
+		if (channels == 1) padded = padded.reshape(frames);
+		return new WaveData(padded, sampleRate);
+	}
+
+	/**
+	 * Applies an analysis to these samples, {@link #padTo(int) padded} with trailing silence
+	 * to at least {@code frames} frames, and releases the padded copy once the analysis
+	 * returns. Audio already that long is passed as it is (the same instance, same frame
+	 * count) and is never released here, since it belongs to the caller.
+	 *
+	 * <p>The analysis must not return anything that shares memory with the audio it is given,
+	 * because a padded copy is destroyed as soon as it returns.</p>
+	 *
+	 * @param frames   the minimum frame count the analysis needs
+	 * @param analysis the analysis to apply
+	 * @param <T>      the analysis result type
+	 * @return the analysis result
+	 */
+	public <T> T withMinimumFrames(int frames, Function<WaveData, T> analysis) {
+		WaveData audio = padTo(frames);
+		try {
+			return analysis.apply(audio);
+		} finally {
+			if (audio != this) audio.destroy();
+		}
+	}
+
+	/**
 	 * Applies a factor to each frame of the specified channel and returns a new WaveData.
 	 *
 	 * @param channel   channel index to process
@@ -452,7 +512,8 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	/**
 	 * Return the fourier transform of this {@link WaveData}.
 	 *
-	 * @param channel  Audio channel to apply the transform to.
+	 * @param channel  Audio channel to apply the transform to, or -1 to transform the
+	 *                 {@link #mono() mono mixdown} of all channels.
 	 * @param pooling If true, the fourier transform will be pooled to reduce its size
 	 *                by {@value FFT_POOL} in each dimension.
 	 * @return The fourier transform of this {@link WaveData} over time in the
@@ -463,7 +524,9 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	}
 
 	/**
-	 * Return the aggregated fourier transform of this {@link WaveData}.
+	 * Return the aggregated fourier transform of this {@link WaveData}: the mean over time
+	 * of the spectrum of its {@link #mono() mono mixdown}, so every channel contributes.
+	 * Single-channel audio is transformed directly.
 	 *
 	 * @param includeAll  If true, all {@value WaveData#FFT_BINS} bins of transform data
 	 *                    will be included in the result.  If false, only the first half
@@ -478,13 +541,32 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	/**
 	 * Core FFT implementation shared by all public FFT methods.
 	 *
-	 * @param channel    channel index, or -1 to aggregate all channels
+	 * <p>Each transform frame, and each batch of the pooled spectrum, is copied into a
+	 * scratch buffer reused across frames and batches. A copy that does not fill the
+	 * buffer (the final frame of a clip shorter than one frame, or the final pooling
+	 * batch) clears it first, so the result depends only on this audio and never on
+	 * an earlier frame or batch left in the unfilled part.</p>
+	 *
+	 * @param channel    channel index, or -1 to transform the {@link #mono() mono mixdown}
+	 *                   of all channels
 	 * @param pooling    if true, applies 2D max pooling to reduce resolution
 	 * @param sum        if true, aggregates time slices into a single spectrum
 	 * @param includeAll if true, returns all FFT_BINS; otherwise returns only the first half
 	 * @return PackedCollection containing the FFT result in the appropriate shape
 	 */
 	protected PackedCollection fft(int channel, boolean pooling, boolean sum, boolean includeAll) {
+		if (channel == -1 && getChannelCount() > 1) {
+			WaveData mixdown = new WaveData(mono().evaluate(), getSampleRate());
+
+			try {
+				return mixdown.fft(0, pooling, sum, includeAll);
+			} finally {
+				mixdown.destroy();
+			}
+		} else if (channel == -1) {
+			channel = 0;
+		}
+
 		PackedCollection inRoot = new PackedCollection(FFT_BINS * FFT_BINS);
 		PackedCollection outRoot = new PackedCollection(POOL_BATCH_OUT * POOL_BATCH_OUT);
 
@@ -515,8 +597,9 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 				PackedCollection frameOut = outRoot.range(shape(FFT_BINS, 2));
 
 				for (int i = 0; i < count; i++) {
-					frameIn.setFrom(0, getChannelData(channel), i * FFT_BINS,
-							Math.min(FFT_BINS, getFrameCount()- i * FFT_BINS));
+					int length = Math.min(FFT_BINS, getFrameCount() - i * FFT_BINS);
+					if (length < FFT_BINS) frameIn.clear();
+					frameIn.setFrom(0, getChannelData(channel), i * FFT_BINS, length);
 					fft.into(frameOut).evaluate(frameIn);
 
 					// TODO This may not work correctly when finalBins != FFT_BINS / 2
@@ -554,6 +637,7 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 
 				for (int i = 0; i < pcount; i++) {
 					int remaining = out.getMemLength() - i * window;
+					if (remaining < window) poolIn.clear();
 					poolIn.setFrom(0, out, i * window, Math.min(window, remaining));
 
 					pool2d.into(poolOut.traverseEach()).evaluate(poolIn.traverseEach());
@@ -591,6 +675,32 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	 * @return true if the file was written successfully; false if there are no frames or an I/O error occurs
 	 */
 	public boolean save(File file) {
+		return save(file, (WavFile.SamplerInfo) null);
+	}
+
+	/**
+	 * Saves this audio data to a 24-bit stereo WAV file, recording the MIDI unity (root) note the
+	 * recording represents as a standard RIFF {@code smpl} chunk, so that a sampler loading the file
+	 * plays it at the right pitch rather than assuming its own default root key.
+	 *
+	 * @param file     destination file to write
+	 * @param rootNote the MIDI unity (root) note, 0 to 127
+	 * @return true if the file was written successfully; false if there are no frames or an I/O error occurs
+	 */
+	public boolean save(File file, int rootNote) {
+		return save(file, new WavFile.SamplerInfo(rootNote));
+	}
+
+	/**
+	 * Saves this audio data to a 24-bit stereo WAV file. When {@code samplerInfo} is supplied it is
+	 * recorded as a standard RIFF {@code smpl} chunk; when it is null the file is written with only
+	 * the format and data chunks.
+	 *
+	 * @param file        destination file to write
+	 * @param samplerInfo the sampler metadata to record, or null for none
+	 * @return true if the file was written successfully; false if there are no frames or an I/O error occurs
+	 */
+	public boolean save(File file, WavFile.SamplerInfo samplerInfo) {
 		if (getFrameCount() <= 0) {
 			Console.root.features(WavFile.class).log("No frames to write");
 			return false;
@@ -598,7 +708,7 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 
 		int frameCount = getFrameCount();
 
-		try (WavFile wav = WavFile.newWavFile(file, 2, frameCount, 24, getSampleRate())) {
+		try (WavFile wav = WavFile.newWavFile(file, 2, frameCount, 24, getSampleRate(), samplerInfo)) {
 			double[] leftFrames = getChannelData(0).toArray(0, frameCount);
 			double[] rightFrames = getChannelData(1).toArray(0, frameCount);
 
@@ -761,39 +871,20 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	public static void init() { }
 
 	/**
-	 * Loads a WAV file from disk and returns its data as a WaveData instance.
+	 * Loads an audio file from disk and returns its data as a WaveData instance.
 	 *
-	 * @param f WAV file to load
+	 * <p>The file's extension selects the decoder (see {@link AudioFileType}): WAV,
+	 * AIFF/AIFF-C, FLAC and MP3 are read. Every format produces the same
+	 * representation — a {@code [channels, frames]} collection of samples
+	 * normalised to {@code [-1.0, 1.0]} at the file's native sample rate and native
+	 * channel count — so nothing downstream observes which format a file was.</p>
+	 *
+	 * @param f audio file to load
 	 * @return WaveData containing the decoded audio data and sample rate
-	 * @throws IOException if the file cannot be read or is not a valid WAV file
+	 * @throws IOException if the file cannot be read, has an unsupported
+	 *                     extension, or is not valid for the format its extension names
 	 */
 	public static WaveData load(File f) throws IOException {
-		try (WavFile w = WavFile.openWavFile(f)) {
-			int channelCount = w.getNumChannels();
-			int frames = Math.toIntExact(w.getNumFrames());
-			int total = channelCount * frames;
-
-			// The standard ByteBuffer ingest sequence: decoded samples land in a
-			// native buffer staging allocation, and the framework moves them to a
-			// device only when a kernel first requires them
-			MemoryProvider<? extends RAM> provider =
-					Hardware.getLocalHardware().getNativeBufferMemoryProvider();
-			RAM mem = provider.allocate(total);
-
-			ByteBuffer staging = ((DirectMemory) mem).asByteBuffer();
-			int count = Math.toIntExact(w.getFramesRemaining());
-
-			if (provider.getNumberSize() == 4) {
-				w.readFrames(staging.asFloatBuffer(), frames, count);
-			} else {
-				w.readFrames(staging.asDoubleBuffer(), frames, count);
-			}
-
-			TraversalPolicy shape = new TraversalPolicy(channelCount, frames);
-			PackedCollection in = new PackedCollection(shape, shape.getTraversalAxis(),
-					Bytes.of(mem, total), 0);
-
-			return new WaveData(in, (int) w.getSampleRate());
-		}
+		return AudioFileType.decode(f);
 	}
 }

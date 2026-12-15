@@ -154,6 +154,61 @@ public class BatchedNoteInputs {
 	public double getScalar(int index) { return scalars[index]; }
 
 	/**
+	 * Returns the first raw frame of layer {@code l}'s source that a batched resample reads when
+	 * it renders this note from within-note frame {@code samplingOffset}: the resample reads raw
+	 * position {@code (samplingOffset + i) * ratio} for the window's frames {@code i >= 0}, so no
+	 * frame before {@code floor(samplingOffset * ratio)} is read. One frame of slack is kept
+	 * below that, so that the reads of a single-precision kernel, which may round the product
+	 * down, never fall before the returned frame.
+	 *
+	 * @param l              the layer index
+	 * @param samplingOffset the within-note frame the window begins at
+	 * @return the first raw frame read, never negative
+	 */
+	public int sourceStart(int l, int samplingOffset) {
+		return Math.max(0, (int) Math.floor(samplingOffset * getScalar(ratioIndex(l))) - 1);
+	}
+
+	/**
+	 * Returns the raw frame just past the last one a batched resample reads from layer
+	 * {@code l}'s source when it renders {@code targetLength} frames of this note from within-note
+	 * frame {@code samplingOffset}: the highest read is
+	 * {@code ceil((samplingOffset + targetLength) * ratio)} plus the linear-interpolation
+	 * neighbor.
+	 *
+	 * @param l              the layer index
+	 * @param samplingOffset the within-note frame the window begins at
+	 * @param targetLength   the frames the window renders
+	 * @return the exclusive end of the raw frames read
+	 */
+	public int sourceEnd(int l, int samplingOffset, int targetLength) {
+		return (int) Math.ceil((samplingOffset + targetLength) * getScalar(ratioIndex(l))) + 2;
+	}
+
+	/**
+	 * Writes up to {@code length} raw frames of layer {@code l}'s source, beginning at raw frame
+	 * {@code sourceStart}, into {@code destination} at {@code destinationOffset}: the window of the
+	 * source a batched resample reads (see {@link #sourceStart(int, int)}). Frames past the end
+	 * of the source are not written, so the destination keeps whatever it held there (a cleared
+	 * row reads as silence).
+	 *
+	 * @param l                 the layer index
+	 * @param sourceStart       the first raw frame to write
+	 * @param destination       the bound source buffer of the batched dispatch
+	 * @param destinationOffset the position in {@code destination} the window begins at
+	 * @param length            the most frames to write
+	 */
+	public void writeSourceWindow(int l, int sourceStart, PackedCollection destination,
+								  int destinationOffset, int length) {
+		PackedCollection src = sources[l];
+		int available = Math.min(src.getMemLength() - sourceStart, length);
+		if (available <= 0) return;
+
+		// Bulk collection-to-collection copy assembling a batch input row, not host computation.
+		destination.setFrom(destinationOffset, src, sourceStart, available);
+	}
+
+	/**
 	 * Returns whether this is the full melodic-SSS shape; {@code false} for the
 	 * percussion subset (no per-layer envelope, no filter envelope, unity pitch).
 	 */

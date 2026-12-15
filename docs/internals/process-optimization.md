@@ -242,6 +242,77 @@ double score(parallelism, size) = parallelismValue - memoryCost;
 - Negative score: Problematic (memory dominates)
 - Strategies compare current vs. isolated scores to make decisions
 
+### Small-Work Fusion
+
+The scores value parallelism and penalize only a large output, so neither term bounds the
+absolute work of a graph. On their own they isolate a reduction over a few dozen elements,
+and the element-wise product it reads, into kernels of their own, even when the whole graph
+is a few thousand operations. Each extra kernel costs a dispatch and an intermediate buffer,
+which on every accelerator is worth far more than that arithmetic.
+
+`ParallelismSettings.isFusionFavored(parallelism, serialWork)` describes a fused kernel by
+the number of threads it runs and the work each thread performs serially, and favors fusion
+when both are small:
+
+```java
+ParallelismSettings.fusionSerialWorkLimit = 256;  // serial work per thread (2^8)
+ParallelismSettings.fusionWorkLimit = 1048576;    // total work, parallelism * serialWork (2^20)
+ParallelismSettings.fusionMinAggregationCount = 16; // smallest aggregation the strategy rule fuses, exclusive
+```
+
+The total is high enough that a small per-item graph and its batched form over a few hundred
+items take the same kernel structure. A fused reduction rounds differently from an isolated
+one, so a limit between the two would make the batched results differ from the per-item
+results.
+
+Two decisions consult it:
+
+- **A reduction's own isolation.** `TraversableRepeatedProducerComputation.isIsolationTarget`
+  isolates a reduction whose iteration count exceeds `isolationCountThreshold` (16) unless
+  `isEmbeddingFavored` holds: embedded, the consumer runs `context.getCountLong()` threads
+  that each repeat the reduction's `count` iterations, multiplied by the expansion width of
+  the context. Embedding is never favored when the consumer's context records an enclosing
+  aggregation (aggregation count above one), so a chain of reductions is never embedded in
+  one another, which is the exponential growth that isolating reductions exists to prevent.
+  Embedding is also never favored for a reduction with more than one reader: each reader
+  would repeat all of its iterations, so a shared reduction stays in a kernel of its own
+  however small it is. `Process.optimize()` counts the readers of every process once per
+  pass (`ProcessReaders`, the number of paths from the root to the process), and every
+  context of the pass carries those counts (`ProcessContext.getReaders()`). Embedding is
+  favored only for a reduction those counts cover with exactly one reader
+  (`ProcessReaders.hasSingleReader`). A pass started with `optimize(ProcessContext.base())`,
+  or with a context that does not track readers, covers no process, so its reductions keep the
+  isolation they had before the small-work rule existed.
+- **An aggregating parent's children.** `ParallelismTargetOptimization` keeps the children of
+  a parent whose context records an aggregation inline, before comparing scores, when the
+  fused kernel (the parent's parallelism, with the aggregation count times the expansion
+  width, or the child work that falls to each thread, as its serial work) is favored. An
+  aggregating parent reads each element of the child once, so this adds no redundant
+  arithmetic. The rule applies only when the parent is that aggregation itself (its
+  largest child has exactly the parent's parallelism times the aggregation count, since a
+  context also passes an enclosing reduction's count down to processes that do not
+  aggregate), and only to an aggregation over more than `fusionMinAggregationCount`
+  elements. A smaller aggregation, such as a small matrix product or a pooling window, is
+  already embedded in its consumer, and graphs built from such aggregations rely on the
+  boundaries the scores choose for them. For any other parent, the scores decide as before.
+- **Searches are excluded.** `IndexOfExtremumComputation` (`indexOfMax`, `indexOfMin`)
+  never favors embedding by size. Its unrolled expression reads the input at the current
+  index and also returns that index, so it doubles with every iteration rather than
+  growing linearly.
+
+The per-comparison cosine similarity that `SimilarityOverheadTest` evaluates,
+`multiply(a, b).sum(1)` over `(100, 40, 1)` tensors divided by the product of their lengths,
+was optimized into three kernels with two intermediate buffers: the sum (40 iterations) and
+the product under it (parallelism 4000) were each isolated. Its fused kernel is 4000 threads
+of 40 operations, so it is now one kernel. On one Apple silicon host with Metal, keeping it
+fused took a cached evaluation of the graph from 0.775 ms to 0.231 ms, and building and
+evaluating a new graph for each comparison from 0.996 ms to 0.474 ms, with every other
+setting the same. Large reductions are unaffected: a sum of 512
+elements for each output exceeds the serial limit, a sum of 40 elements read by a
+consumer of parallelism 400,000 exceeds the total, and a sum of 40 elements read by two
+consumers has more than one reader. `SmallReductionFusionTests` pins these
+decisions.
+
 ## Cost of Optimization
 
 `Producer.evaluate()` optimizes the graph it is given, so a graph built for a single

@@ -17,6 +17,8 @@
 package org.almostrealism.studio.persistence.test;
 
 import org.almostrealism.audio.AudioLibrary;
+import org.almostrealism.audio.analysis.KeyEstimator;
+import org.almostrealism.audio.analysis.TempoEstimator;
 import org.almostrealism.audio.data.FileWaveDataProviderNode;
 import org.almostrealism.audio.data.TagModelVersion;
 import org.almostrealism.audio.data.WaveDetails;
@@ -287,5 +289,76 @@ public class AudioLibraryTagReanalysisTest extends TestSuiteBase {
 		} finally {
 			store.close();
 		}
+	}
+
+	/**
+	 * {@link AudioLibrary#isReanalysisNeeded()} compares the configured key and tempo estimator
+	 * versions against the ones the store was validated with, not only the feature model and tag
+	 * version: a library whose store matches all four needs no re-analysis, while configuring an
+	 * estimator over a store validated without one, or upgrading either estimator's version, does.
+	 * An estimator that is not configured never requires re-analysis.
+	 *
+	 * @throws Exception if the library fails
+	 */
+	@Test(timeout = 300000)
+	public void isReanalysisNeededComparesTheEstimatorVersions() throws Exception {
+		ProtobufWaveDetailsStore store = new ProtobufWaveDetailsStore(storeDir.toFile());
+		List<Exception> errors = Collections.synchronizedList(new ArrayList<>());
+
+		try {
+			store.put("item", new WaveDetails("item", SAMPLE_RATE));
+			store.setValidatedModel(MODEL, null, ids -> true);
+			Assert.assertFalse("no estimator configured over a model-only marker needs no re-analysis",
+					isReanalysisNeeded(store, null, null, errors));
+			Assert.assertTrue("a key estimator first configured over the store needs re-analysis",
+					isReanalysisNeeded(store, versionedKeyEstimator("key1"), null, errors));
+			Assert.assertTrue("a tempo estimator first configured over the store needs re-analysis",
+					isReanalysisNeeded(store, null, versionedTempoEstimator("tempo1"), errors));
+
+			store.setValidatedModel(MODEL, null, "key1", "tempo1", ids -> true);
+			Assert.assertFalse("matching estimator versions need no re-analysis", isReanalysisNeeded(store,
+					versionedKeyEstimator("key1"), versionedTempoEstimator("tempo1"), errors));
+			Assert.assertFalse("an unconfigured estimator never needs re-analysis",
+					isReanalysisNeeded(store, versionedKeyEstimator("key1"), null, errors));
+			Assert.assertTrue("an upgraded key estimator needs re-analysis", isReanalysisNeeded(store,
+					versionedKeyEstimator("key2"), versionedTempoEstimator("tempo1"), errors));
+			Assert.assertTrue("an upgraded tempo estimator needs re-analysis", isReanalysisNeeded(store,
+					versionedKeyEstimator("key1"), versionedTempoEstimator("tempo2"), errors));
+			Assert.assertEquals("no library may fail: " + errors, 0, errors.size());
+		} finally {
+			store.close();
+		}
+	}
+
+	/**
+	 * Opens a library over the store with the given estimators configured and returns whether it
+	 * reports re-analysis as needed, stopping the library afterwards.
+	 */
+	private boolean isReanalysisNeeded(ProtobufWaveDetailsStore store, KeyEstimator key,
+									   TempoEstimator tempo, List<Exception> errors) {
+		AudioLibrary library = openLibrary(store, null, errors);
+		try {
+			library.getWaveDetailsFactory().setKeyEstimator(key);
+			library.getWaveDetailsFactory().setTempoEstimator(tempo);
+			return library.isReanalysisNeeded();
+		} finally {
+			library.stop();
+		}
+	}
+
+	/** Returns a key estimator at the library's sample rate that reports the given version. */
+	private static KeyEstimator versionedKeyEstimator(String version) {
+		return new KeyEstimator(SAMPLE_RATE) {
+			@Override
+			public String getVersion() { return version; }
+		};
+	}
+
+	/** Returns a tempo estimator at the library's sample rate that reports the given version. */
+	private static TempoEstimator versionedTempoEstimator(String version) {
+		return new TempoEstimator(SAMPLE_RATE) {
+			@Override
+			public String getVersion() { return version; }
+		};
 	}
 }

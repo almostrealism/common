@@ -1,0 +1,10 @@
+/**
+ * A minimal two-layer MLP model used by the PdslTraceCommand test as a bundled model fixture that
+ * builds and compiles quickly from zero-filled weights. It is not referenced by any production
+ * asset.
+ */
+model tiny_mlp(w1: weight, w2: weight) {
+    dense(w1)
+    relu()
+    dense(w2)
+}

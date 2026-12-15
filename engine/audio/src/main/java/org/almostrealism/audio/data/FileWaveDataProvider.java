@@ -17,8 +17,9 @@
 package org.almostrealism.audio.data;
 
 import org.almostrealism.audio.CellFeatures;
-import org.almostrealism.audio.WavFile;
 import org.almostrealism.audio.WaveOutput;
+import org.almostrealism.audio.format.AudioFileHeader;
+import org.almostrealism.audio.format.AudioFileType;
 import org.almostrealism.io.Console;
 import org.apache.commons.codec.digest.DigestUtils;
 
@@ -28,12 +29,14 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * A wave data provider that loads audio from WAV files on the filesystem.
+ * A wave data provider that loads audio from files on the filesystem, in any
+ * format {@link AudioFileType} supports (WAV, AIFF, FLAC, MP3).
  *
  * <p>FileWaveDataProvider is the primary implementation for file-based audio loading.
  * It lazily loads file metadata (sample rate, frame count, channels) on first access
@@ -60,8 +63,12 @@ import java.util.concurrent.ConcurrentHashMap;
  * @see WaveData
  */
 public class FileWaveDataProvider extends WaveDataProviderAdapter implements PathResource {
-	/** Paths of files that failed to load; these are skipped on subsequent access attempts. */
-	private static final List<String> corruptFiles = new ArrayList<>();
+	/**
+	 * Paths of files that failed to load; these are skipped on subsequent access
+	 * attempts. Synchronized because analysis threads record failures while
+	 * {@link #forget(String)} removes entries.
+	 */
+	private static final List<String> corruptFiles = Collections.synchronizedList(new ArrayList<>());
 
 	/**
 	 * Cache mapping file paths to their MD5-based identifier strings. A
@@ -72,19 +79,13 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	 */
 	private static final Map<String, String> identifiers = new ConcurrentHashMap<>();
 
-	/** Cached sample rate in Hz; lazily loaded from the WAV file header. */
-	private Integer sampleRate;
+	/**
+	 * Cached stream properties (sample rate, frame count, channel count); lazily
+	 * probed from the file header without decoding samples.
+	 */
+	private AudioFileHeader header;
 
-	/** Cached total frame count; lazily loaded from the WAV file header. */
-	private Integer count;
-
-	/** Cached channel count; lazily loaded from the WAV file header. */
-	private Integer channels;
-
-	/** Cached duration in seconds; lazily loaded from the WAV file header. */
-	private Double duration;
-
-	/** Filesystem path to the WAV file. */
+	/** Filesystem path to the audio file. */
 	private String resourcePath;
 
 	/** Creates an uninitialized FileWaveDataProvider; resourcePath must be set before use. */
@@ -93,7 +94,7 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	/**
 	 * Creates a FileWaveDataProvider for the given file.
 	 *
-	 * @param file the WAV file to load
+	 * @param file the audio file to load
 	 */
 	public FileWaveDataProvider(File file) {
 		this(file.getPath());
@@ -102,7 +103,7 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	/**
 	 * Creates a FileWaveDataProvider for the given file path.
 	 *
-	 * @param resourcePath filesystem path to the WAV file; must not be null
+	 * @param resourcePath filesystem path to the audio file; must not be null
 	 */
 	public FileWaveDataProvider(String resourcePath) {
 		if (resourcePath == null) {
@@ -124,7 +125,7 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	}
 
 	/**
-	 * Sets the filesystem path to the WAV file, clearing the cached key.
+	 * Sets the filesystem path to the audio file, clearing the cached key.
 	 *
 	 * @param resourcePath the new file path
 	 */
@@ -142,6 +143,28 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 				return null;
 			}
 		});
+	}
+
+	/**
+	 * Forgets everything this type has cached about the given path: its content
+	 * identifier and any record that a read of it failed. The next provider at
+	 * that path recomputes the MD5 from the file's current bytes and reads the
+	 * file again rather than reporting it corrupt.
+	 *
+	 * <p>Both path-keyed caches are otherwise never invalidated, so a path
+	 * rewritten with different content in the same JVM would report its old
+	 * identity, and a valid file written where a malformed one once failed to
+	 * read would be reported unreadable. Code that writes new content to a path a
+	 * provider may already have read (sample-pack import placing a file), or that
+	 * probes a temporary file it is about to delete, calls this. It is on this
+	 * type because this type owns the caches.</p>
+	 *
+	 * @param path the file path to forget; a null path is ignored
+	 */
+	public static void forget(String path) {
+		if (path == null) return;
+		identifiers.remove(path);
+		corruptFiles.removeIf(path::equals);
 	}
 
 	/**
@@ -165,68 +188,48 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	@Override
 	public int getSampleRate() {
 		if (corruptFiles.contains(getResourcePath())) return 0;
-
-		if (sampleRate == null) {
-			sampleRate = readTracking(() -> {
-				try (WavFile w = WavFile.openWavFile(new File(resourcePath))) {
-					if (w.getNumFrames() > Integer.MAX_VALUE) throw new UnsupportedOperationException();
-					if (w.getSampleRate() > Integer.MAX_VALUE) throw new UnsupportedOperationException();
-					return (int) w.getSampleRate();
-				}
-			});
-		}
-
-		return sampleRate;
+		if (header().getFrameCount() > Integer.MAX_VALUE) throw new UnsupportedOperationException();
+		return header().getSampleRate();
 	}
 
 	@Override
 	public long getCountLong() {
 		if (corruptFiles.contains(getResourcePath())) return 0;
-
-		if (count == null) {
-			count = readTracking(() -> {
-				try (WavFile w = WavFile.openWavFile(new File(resourcePath))) {
-					if (w.getNumFrames() > Integer.MAX_VALUE) throw new UnsupportedOperationException();
-					return (int) w.getNumFrames();
-				}
-			});
-		}
-
-		return count;
+		if (header().getFrameCount() > Integer.MAX_VALUE) throw new UnsupportedOperationException();
+		return header().getFrameCount();
 	}
 
 	@Override
 	public double getDuration() {
 		if (corruptFiles.contains(getResourcePath())) return 0.0;
-
-		if (duration == null) {
-			duration = readTracking(() -> {
-				try (WavFile w = WavFile.openWavFile(new File(resourcePath))) {
-					return w.getDuration();
-				}
-			});
-		}
-
-		return duration;
+		return header().getDuration();
 	}
 
 	@Override
 	public int getChannelCount() {
 		if (corruptFiles.contains(getResourcePath())) return 0;
-
-		if (channels == null) {
-			channels = readTracking(() -> {
-				try (WavFile w = WavFile.openWavFile(new File(resourcePath))) {
-					return w.getNumChannels();
-				}
-			});
-		}
-
-		return channels;
+		return header().getChannelCount();
 	}
 
 	/**
-	 * Loads the WAV file and returns its audio data.
+	 * Returns the file's stream properties, probing the header (without decoding
+	 * samples) on first use with the decoder the file's extension selects, and
+	 * caching the result. A file that cannot be probed is recorded as corrupt.
+	 *
+	 * @return the header
+	 * @throws RuntimeException wrapping the {@link IOException} if the header
+	 *                          cannot be read, after marking the file corrupt
+	 */
+	private AudioFileHeader header() {
+		if (header == null) {
+			header = readTracking(() -> AudioFileType.readHeader(new File(resourcePath)));
+		}
+
+		return header;
+	}
+
+	/**
+	 * Loads the audio file and returns its audio data.
 	 *
 	 * @return the loaded WaveData, or null if the file is marked corrupt
 	 * @throws RuntimeException wrapping any IOException encountered during loading
@@ -247,9 +250,9 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	 * Executes a read against this provider's file, recording the file as
 	 * corrupt so that later accesses are skipped rather than retried, and
 	 * rethrowing as an unchecked exception when it cannot be read. Centralizes
-	 * the corrupt-file bookkeeping shared by {@link #getSampleRate()},
-	 * {@link #getCountLong()}, {@link #getDuration()}, {@link #getChannelCount()}
-	 * and {@link #load()}.
+	 * the corrupt-file bookkeeping shared by the
+	 * header probe behind {@link #getSampleRate()}, {@link #getCountLong()},
+	 * {@link #getDuration()} and {@link #getChannelCount()}, and {@link #load()}.
 	 *
 	 * @param operation the read to perform
 	 * @param <T>       the type of value produced by the read
@@ -267,7 +270,7 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	}
 
 	/**
-	 * A read against the backing WAV file whose checked failures are funneled
+	 * A read against the backing audio file whose checked failures are funneled
 	 * through {@link #readTracking(FileOperation)} so corrupt-file tracking
 	 * lives in exactly one place.
 	 *
@@ -276,7 +279,7 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	@FunctionalInterface
 	private interface FileOperation<T> {
 		/**
-		 * Reads a value from the backing WAV file.
+		 * Reads a value from the backing audio file.
 		 *
 		 * @return the value read
 		 * @throws IOException if the file cannot be opened or read

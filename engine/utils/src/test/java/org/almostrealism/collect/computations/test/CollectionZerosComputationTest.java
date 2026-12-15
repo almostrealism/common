@@ -189,17 +189,13 @@ public class CollectionZerosComputationTest extends TestSuiteBase implements Col
 	}
 
 	/**
-	 * A zeros computation is a constant leaf, so {@code isolate()} must return a process
-	 * (itself) rather than throw — it is already maximally independent and needs no isolation,
-	 * matching {@link SingleConstantComputation#isolate()}.
-	 *
-	 * <p><strong>Regression:</strong> this method previously threw
-	 * {@link UnsupportedOperationException}, and this test previously asserted that throw. That
-	 * was a real defect: the optimization cascade ({@code ParallelProcess.optimize} /
-	 * {@code ReshapeProducer.optimize}) calls {@code isolate()} on every reachable process, so
-	 * the throw broke compilation of <em>any</em> graph containing a zeros computation — most
-	 * commonly a producer multiplied by a literal {@code 0.0}, which folds to one. See
-	 * {@link #multiplyByZeroConstantOptimizesAndEvaluatesToZero()}.</p>
+	 * Calling {@code isolate()} directly on a zeros computation always throws
+	 * {@link UnsupportedOperationException}: no parent benefits from materialising a buffer of
+	 * zeros instead of an inline constant, so reaching this method means some operation failed
+	 * to collapse a zero. The optimizer never reaches it, because a zeros is a
+	 * {@link Process#isConstantLeaf() constant leaf} that
+	 * {@link Process#isolationPermitted(java.util.function.Supplier)} refuses; that path is
+	 * covered by {@code ConstantLeafIsolationTest}.
 	 */
 	@Test(timeout = 5000)
 	public void isolateAlwaysThrows() {

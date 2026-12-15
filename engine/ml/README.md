@@ -717,12 +717,13 @@ conditioning.
 - **Flexibility**: Easy to add/remove conditioning types without architecture changes
 
 How it works:
-1. Timestep and global conditioning projected to embedding dimension
-2. Prepended as extra tokens to the input sequence
+1. The timestep embedding, plus the global embedding when the model has global conditioning, forms one conditioning token
+2. That token is prepended to the input sequence
 3. Self-attention integrates conditioning information
 4. Conditioning tokens removed before output
 
-See `DiffusionTransformer.prependConditioning()` for implementation.
+The stages that place and drop the token are the `dit_input_conditioned` and
+`dit_output_prefixed` layers of `/pdsl/audio/diffusion_transformer.pdsl`.
 
 **`ConditioningMode.ADALN`:**
 adaLN-Zero modulation derives per-block scale/shift/gate vectors from the combined timestep and
@@ -827,9 +828,11 @@ Other Stable Audio 3 building blocks:
   and a `FluxDistributionShift` constructed with a single constant `alpha` ignore sequence length
   entirely.
 - **`OobleckCodec`** (`OobleckEncoder`/`OobleckDecoder`) and **`SAMEAutoEncoder`** — latent audio
-  autoencoders that compress waveforms to and from the diffusion model's latent space. The
-  transformer layers of `SAMEAutoEncoder`'s learned-resampling blocks
-  (`TransformerResamplingFeatures`) are the `resampling_transformer_layer` of the PDSL asset
+  autoencoders that compress waveforms to and from the diffusion model's latent space. The order of
+  `SAMEAutoEncoder`'s encoder and decoder stages (patch fold, learned-resampling block, latent
+  projection, bottleneck, and the reverse) is the `same_encoder` / `same_decoder` layer of the PDSL
+  asset `pdsl/audio/same_autoencoder.pdsl`. The transformer layers of its learned-resampling blocks
+  (`TransformerResamplingFeatures`) are the `resampling_transformer_layer` of
   `pdsl/resampling_transformer.pdsl`, and its per-frame channel projection (permute → dense →
   permute, with or without a bias) is the `channel_projection` / `channel_projection_no_bias`
   layer of `pdsl/channel_projection.pdsl`.
@@ -983,7 +986,7 @@ Top-level entry point that wires together:
 
 ## Protobuf Disk Store
 
-`org.almostrealism.persist` provides a general-purpose key-value store for datasets up to ~10 GB with bounded memory usage via `FrequencyCache`.
+`org.almostrealism.persist.index` provides a general-purpose key-value store for datasets up to ~10 GB with bounded memory usage via `FrequencyCache`.
 
 ### ProtobufDiskStore
 
@@ -1031,8 +1034,8 @@ The store is safe to use from several threads (for example, one adding records w
 Integrated into `ProtobufDiskStore` via the `put(id, record, vector)` overload:
 
 ```java
-// Store with embedding vector
-PackedCollection<?> vector = new PackedCollection<>(shape(768));
+// Store with embedding vector (fragment — PackedCollection is not generic)
+PackedCollection vector = new PackedCollection(shape(768));
 vector.set(0, embedding);  // load a 768-dim embedding
 store.put("id-1", myRecord, vector);
 
@@ -1040,6 +1043,8 @@ store.put("id-1", myRecord, vector);
 List<SearchResult<MyRecord>> results = store.search(queryVector, 10);  // top-10
 // SearchResult<T> has: id, record, similarity (cosine by default)
 ```
+
+`searchIdentifiers(query, topK)` returns the nearest ids and scores (`HnswIndex.IdScore`) without loading any record; `search` is built on it and loads each result's record.
 
 Use `insertEmbedding(id, vector)` to add a vector for a record that is already persisted, without rewriting the record itself — useful for backfilling an index onto an existing store.
 

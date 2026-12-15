@@ -102,7 +102,11 @@ public record PrototypeIndexData(long computedAt, String modelIdentifier,
 	 *   <li>Current id count exceeds the number of samples discovery saw by more than
 	 *       5% (significant additions); when that count was not recorded, the total
 	 *       indexed members stand in for it, preserving the earlier behaviour</li>
-	 *   <li>Index is older than 24 hours AND any difference exists between indexed and current members</li>
+	 *   <li>Index is older than 24 hours AND the current id count differs from that same
+	 *       baseline, or any indexed member has gone missing. The count is compared against
+	 *       the samples discovery saw (the additions baseline), not the retained members,
+	 *       so an unchanged library whose top communities cover only part of the samples is
+	 *       not judged stale by age alone</li>
 	 * </ol>
 	 *
 	 * @param currentIdentifiers the content identifiers currently known to be complete
@@ -146,7 +150,7 @@ public record PrototypeIndexData(long computedAt, String modelIdentifier,
 		}
 
 		long age = System.currentTimeMillis() - computedAt;
-		boolean anyDifference = currentSize != totalIndexed || missingMembers > 0;
+		boolean anyDifference = currentSize != additionsBaseline || missingMembers > 0;
 		return age > Duration.ofHours(24).toMillis() && anyDifference;
 	}
 

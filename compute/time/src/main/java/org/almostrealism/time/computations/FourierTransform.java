@@ -27,7 +27,6 @@ import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.scope.ArrayVariable;
-import io.almostrealism.scope.HybridScope;
 import io.almostrealism.scope.Repeated;
 import io.almostrealism.scope.Scope;
 import io.almostrealism.scope.Variable;
@@ -207,7 +206,7 @@ public class FourierTransform extends CollectionProducerComputationBase {
 
 	@Override
 	public Scope<PackedCollection> getScope(KernelStructureContext context) {
-		HybridScope<PackedCollection> scope = new HybridScope<>(this);
+		Scope<PackedCollection> scope = createScope(Scope::new);
 		scope.setMetadata(new OperationMetadata(getFunctionName(), "FourierTransform"));
 
 		ArrayVariable<Double> output = getArgument(0);

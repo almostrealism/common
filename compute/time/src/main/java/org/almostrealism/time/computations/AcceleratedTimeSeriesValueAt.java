@@ -27,7 +27,6 @@ import io.almostrealism.expression.StaticReference;
 import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.scope.ArrayVariable;
-import io.almostrealism.scope.HybridScope;
 import io.almostrealism.scope.Repeated;
 import io.almostrealism.scope.Scope;
 import io.almostrealism.scope.Variable;
@@ -110,7 +109,7 @@ public class AcceleratedTimeSeriesValueAt extends CollectionProducerComputationB
 
 	@Override
 	public Scope<PackedCollection> getScope(KernelStructureContext context) {
-		HybridScope<PackedCollection> scope = new HybridScope<>(this);
+		Scope<PackedCollection> scope = createScope(Scope::new);
 
 		ArrayVariable<?> outputVariable = (ArrayVariable) getOutputVariable();
 

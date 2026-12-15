@@ -18,6 +18,7 @@ package io.flowtree.jobs;
 
 import io.flowtree.git.GitOperations;
 import io.flowtree.job.Job;
+import io.flowtree.job.JobFactory;
 import io.flowtree.jobs.agent.AgentRunRequest;
 import io.flowtree.jobs.agent.AgentRunResult;
 import io.flowtree.jobs.agent.AgentRunner;
@@ -538,8 +539,11 @@ public class CodingAgentJob extends GitManagedJob {
      *
      * @param deduplicationMode {@link #DEDUP_LOCAL}, {@link #DEDUP_SPAWN},
      *                          or {@link #DEDUP_NONE}
+     * @throws IllegalArgumentException if the mode cannot travel unencoded; see
+     *                                  {@link JobFactory#requireUnencodedEntry(String, String)}
      */
     public void setDeduplicationMode(String deduplicationMode) {
+        JobFactory.requireUnencodedEntry("dedupMode", deduplicationMode);
         this.deduplicationMode = deduplicationMode;
     }
 
@@ -933,13 +937,13 @@ public class CodingAgentJob extends GitManagedJob {
                 .setBaseBranch(getBaseBranch())
                 .setTargetBranch(getTargetBranch())
                 .setWorkingDirectory(getWorkingDirectory())
-                .setHasMergeConflicts(hasMergeConflicts())
-                .setMergeConflictFiles(getMergeConflictFiles())
+                .setMergeConflicts(getMergeConflicts())
                 .setMaxBudgetUsd(maxBudgetUsd)
                 .setMaxTurns(maxTurns)
                 .setTaskId(getTaskId())
                 .setPlanningDocument(planningDocument)
                 .setDependentRepoPaths(getDependentRepoPaths())
+                .setBranchPullRequests(BranchPullRequests.forJob(this))
                 .setGitHubMcpEnabled(true)
                 .setGitTamperingViolation(gitTamperingViolation)
                 .setInvalidFilesViolation(invalidFilesViolation)

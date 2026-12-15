@@ -689,7 +689,16 @@ class ObjectOrientedDesignRule implements EnforcementRule {
         sb.append("that only works for one implementation, no members re-exposing the concrete class a ");
         sb.append("constructor merely adapts.\n");
         sb.append("8. HONOR THE SUPERCLASS CONTRACT. A subclass must keep every inherited guarantee; read the ");
-        sb.append("supertype's javadoc (for example, a Model is compiled once) and design around it.\n\n");
+        sb.append("supertype's javadoc (for example, a Model is compiled once) and design around it.\n");
+        sb.append("9. MEMORY IS OWNED BY AN OBJECT. Off-heap memory (a MemoryData, a PackedCollection, a ");
+        sb.append("native buffer) is held in a field of the object that owns it, and that object's destroy() ");
+        sb.append("destroys it. Nothing else. Reject every 'release' or 'cleanup' callback: a Runnable, ");
+        sb.append("Consumer or method reference such as buffer::destroy that is stored, passed or offered so ");
+        sb.append("that someone else frees the memory later (addXRelease(Runnable), adopt(Runnable), ");
+        sb.append("onRelease(...)), a java.lang.ref.Cleaner, a PhantomReference or finalize(), and a flag or ");
+        sb.append("system property that switches such a release on or off. Each of these is a finalizer that ");
+        sb.append("hides an object that should own the memory but does not. The fix is to give the memory an ");
+        sb.append("owner (a field plus destroy()) and to make whatever owns that owner destroy it.\n\n");
         sb.append("STEP 3 - Fix what this branch wrote; file a follow-up for the rest.\n");
         sb.append("a. A violation in code this branch added or changed (what `git diff origin/").append(base);
         sb.append("` shows for the listed classes): fix it now. Do not defer it to a memory or a TODO. ");

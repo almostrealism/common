@@ -19,6 +19,7 @@ package io.almostrealism.code;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.compute.Process;
 import io.almostrealism.compute.ProcessContext;
+import io.almostrealism.compute.ProcessCollection;
 import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.profile.OperationInfo;
 import io.almostrealism.profile.OperationMetadata;
@@ -355,6 +356,16 @@ public abstract class ComputationBase<I, O, T>
 		children = result;
 		return result;
 	}
+
+	/**
+	 * Returns no destinations, complete: the generated code of a computation touches only its
+	 * arguments, which are its {@link #getChildren() children}, and its own result. Whether the
+	 * memory beneath an argument is complete is a question for that child.
+	 *
+	 * @return an empty, complete collection
+	 */
+	@Override
+	public ProcessCollection getDestinations() { return ProcessCollection.empty(true); }
 
 	/**
 	 * Returns the output variable for this computation.

@@ -47,7 +47,10 @@ import static org.almostrealism.persist.index.test.DiskStoreTestSupport.vec;
  * neighbor is recalled at top-1 across a capacity growth, a batch of candidates scored against
  * one query through {@link SimilarityMetric#similarities} yields the expected cosine
  * similarities, search results survive a store save/reload unchanged, and a change of index
- * model excludes stored vectors until they are re-embedded.
+ * model excludes stored vectors until they are re-embedded. It also asserts that
+ * {@link ProtobufDiskStore#searchIdentifiers} returns the nearest identifiers without loading
+ * any record, and that a closed store rejects record insertion and every change to the vector
+ * index while its reads, vector-index queries and {@code delete} see an empty store.
  *
  * <p>The model-keyed rebuild is exercised at the {@link ProtobufDiskStore} layer — the
  * {@code hnsw.model} marker and the {@link ProtobufDiskStore#setIndexModel} /
@@ -291,6 +294,121 @@ public class VectorIndexExamplesTest extends TestSuiteBase {
 					 new ProtobufDiskStore<>(tempDir, TestRecordProto.TestRecord.parser())) {
 			Assert.assertTrue("Same model with no index loaded must report a rebuild",
 					reopened.setIndexModel("model-a"));
+		}
+	}
+
+	/**
+	 * Page section "Storage and persistence": {@link ProtobufDiskStore#searchIdentifiers}
+	 * returns the nearest identifiers and their scores without loading any record, while
+	 * {@link ProtobufDiskStore#search} loads each result's batch to attach the record. After
+	 * a reopen with a load listener attached, {@code searchIdentifiers(query, 5)} returns the
+	 * same ids and scores, in the same order, as the following {@code search(query, 5)}, yet
+	 * triggers no batch load and leaves the batch cache empty, while the search loads at least
+	 * one batch. The store is kept small enough that every record lives in a single batch well
+	 * within the cache capacity, so the search takes the batch-loading path rather than the
+	 * single-record read used only when the cache is full.
+	 */
+	@Test(timeout = 60000)
+	public void searchIdentifiersLoadsNoRecords() {
+		Random random = new Random(13);
+		PackedCollection query = gaussianVector(16, random);
+
+		try (ProtobufDiskStore<TestRecordProto.TestRecord> store =
+					 new ProtobufDiskStore<>(tempDir, TestRecordProto.TestRecord.parser())) {
+			for (int i = 0; i < 12; i++) {
+				store.put("rec-" + i, makeRecord("rec-" + i, "content-" + i, i),
+						gaussianVector(16, random));
+			}
+		}
+
+		try (ProtobufDiskStore<TestRecordProto.TestRecord> reopened =
+					 new ProtobufDiskStore<>(tempDir, TestRecordProto.TestRecord.parser())) {
+			int[] loads = {0};
+			reopened.setLoadListener(batchId -> loads[0]++);
+
+			List<HnswIndex.IdScore> ids = reopened.searchIdentifiers(query, 5);
+			Assert.assertEquals("searchIdentifiers must load no batch", 0, loads[0]);
+			Assert.assertEquals("searchIdentifiers must cache no batch", 0,
+					reopened.getCachedBatchCount());
+
+			List<SearchResult<TestRecordProto.TestRecord>> results = reopened.search(query, 5);
+			Assert.assertTrue("search must load at least one batch to attach records",
+					loads[0] >= 1);
+
+			Assert.assertEquals(5, ids.size());
+			Assert.assertEquals(ids.size(), results.size());
+			for (int i = 0; i < ids.size(); i++) {
+				Assert.assertEquals(ids.get(i).id, results.get(i).getId());
+				Assert.assertEquals(ids.get(i).score, results.get(i).getSimilarity(), 1e-5f);
+			}
+		}
+	}
+
+	/**
+	 * Page section "Known limits and future direction" (use after close): once a store is
+	 * closed, record insertion and every change to the vector index reject the call with
+	 * {@link IllegalStateException} ({@code put} with or without a vector,
+	 * {@link ProtobufDiskStore#insertEmbedding} and {@link ProtobufDiskStore#setIndexModel}).
+	 * Queries see an empty store instead of failing, because {@code close()} releases the index
+	 * and clears the id map rather than guarding every read: a search returns an empty list,
+	 * {@link ProtobufDiskStore#hasIndexedEmbedding} is {@code false},
+	 * {@link ProtobufDiskStore#indexedEmbeddingCount} is 0, {@code get} returns {@code null},
+	 * {@code containsKey} is {@code false}, {@code delete} returns normally and {@code size()} is 0.
+	 * {@link ProtobufDiskStore#flush()} on a closed store returns normally, and the records
+	 * committed by {@code close()} remain loadable by a fresh store.
+	 */
+	@Test(timeout = 30000)
+	public void closedStoreRejectsVectorOperations() {
+		Random random = new Random(17);
+		ProtobufDiskStore<TestRecordProto.TestRecord> store =
+				new ProtobufDiskStore<>(tempDir, TestRecordProto.TestRecord.parser());
+		for (int i = 0; i < 3; i++) {
+			store.put("rec-" + i, makeRecord("rec-" + i, "content-" + i, i),
+					gaussianVector(8, random));
+		}
+		store.close();
+
+		PackedCollection vector = gaussianVector(8, random);
+		assertThrowsIllegalState(() -> store.insertEmbedding("rec-0", vector));
+		assertThrowsIllegalState(() -> store.setIndexModel("model-a"));
+		assertThrowsIllegalState(() -> store.put("rec-3", makeRecord("rec-3", "late", 3)));
+		assertThrowsIllegalState(() ->
+				store.put("rec-4", makeRecord("rec-4", "late", 4), vector));
+
+		Assert.assertTrue("search on a closed store returns nothing",
+				store.search(vector, 10).isEmpty());
+		Assert.assertTrue("searchIdentifiers on a closed store returns nothing",
+				store.searchIdentifiers(vector, 10).isEmpty());
+		Assert.assertFalse("a closed store reports no indexed embedding",
+				store.hasIndexedEmbedding("rec-0"));
+		Assert.assertEquals("a closed store reports no indexed embeddings",
+				0, store.indexedEmbeddingCount());
+		Assert.assertNull("a closed store reads as empty", store.get("rec-0"));
+		Assert.assertFalse("a closed store contains no keys", store.containsKey("rec-0"));
+		store.delete("rec-0");
+		Assert.assertEquals("a closed store reports no records", 0, store.size());
+
+		store.flush();
+
+		try (ProtobufDiskStore<TestRecordProto.TestRecord> reopened =
+					 new ProtobufDiskStore<>(tempDir, TestRecordProto.TestRecord.parser())) {
+			Assert.assertEquals(3, reopened.size());
+			Assert.assertEquals("content-0", reopened.get("rec-0").getContent());
+			Assert.assertEquals("content-2", reopened.get("rec-2").getContent());
+		}
+	}
+
+	/**
+	 * Assert that the given action throws {@link IllegalStateException}.
+	 *
+	 * @param action the action expected to fail
+	 */
+	private static void assertThrowsIllegalState(Runnable action) {
+		try {
+			action.run();
+			Assert.fail("Expected IllegalStateException");
+		} catch (IllegalStateException expected) {
+			// expected: the store rejects the operation after close
 		}
 	}
 }

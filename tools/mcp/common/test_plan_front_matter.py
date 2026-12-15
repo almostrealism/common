@@ -138,5 +138,53 @@ class WithHeaderTest(unittest.TestCase):
         self.assertEqual(text, PlanFrontMatter.new(TODAY).render() + "\n# Plan\nBody\n")
 
 
+class IsPlanPathCustomDirTest(unittest.TestCase):
+    """is_plan_path applied to a consumer's own plan directory."""
+
+    def test_custom_dir_recognises_its_own_plans(self):
+        self.assertTrue(is_plan_path("planning/PLAN-20261023-x.md", "planning"))
+        self.assertTrue(is_plan_path("planning/topic/NOTES.md", "planning"))
+
+    def test_custom_dir_excludes_the_default_dir(self):
+        self.assertFalse(is_plan_path("docs/plans/PLAN-x.md", "planning"))
+
+    def test_custom_dir_applies_the_same_exemptions(self):
+        self.assertFalse(is_plan_path("planning/CLAUDE.md", "planning"))
+        self.assertFalse(is_plan_path("planning/MANAGER_LOG.md", "planning"))
+        self.assertFalse(is_plan_path("planning/0.76/PLAN.md", "planning"))
+        self.assertFalse(is_plan_path("planning/notes.txt", "planning"))
+
+    def test_custom_dir_keeps_the_top_level_exemption_scoped(self):
+        self.assertTrue(is_plan_path("planning/topic/CLAUDE.md", "planning"))
+
+    def test_custom_dir_tolerates_a_trailing_slash(self):
+        self.assertTrue(is_plan_path("planning/PLAN-x.md", "planning/"))
+
+    def test_nested_custom_dir(self):
+        self.assertTrue(is_plan_path("design/plans/PLAN-x.md", "design/plans"))
+        self.assertFalse(is_plan_path("design/plans/CLAUDE.md", "design/plans"))
+
+    def test_root_dir_recognises_top_level_plans(self):
+        self.assertTrue(is_plan_path("PLAN-x.md", "."))
+        self.assertTrue(is_plan_path("./PLAN-x.md", "."))
+        self.assertTrue(is_plan_path("topic/NOTES.md", "./"))
+
+    def test_root_dir_applies_the_same_exemptions(self):
+        self.assertFalse(is_plan_path("CLAUDE.md", "."))
+        self.assertFalse(is_plan_path("MANAGER_LOG.md", "."))
+        self.assertFalse(is_plan_path("0.76/PLAN.md", "."))
+        self.assertFalse(is_plan_path("notes.txt", "."))
+
+    def test_root_dir_rejects_paths_outside_the_repository(self):
+        self.assertFalse(is_plan_path("../PLAN-x.md", "."))
+        self.assertFalse(is_plan_path("/abs/PLAN-x.md", "."))
+        self.assertFalse(is_plan_path("a/../../PLAN-x.md", "."))
+        self.assertTrue(is_plan_path("..notes/PLAN-x.md", "."))
+
+    def test_default_dir_is_the_common_layout(self):
+        self.assertTrue(is_plan_path("docs/plans/PLAN-x.md"))
+        self.assertFalse(is_plan_path("planning/PLAN-x.md"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -16,9 +16,14 @@
 
 package io.almostrealism.scope.test;
 
+import io.almostrealism.expression.IntegerConstant;
 import io.almostrealism.scope.Argument;
 import io.almostrealism.scope.Argument.Expectation;
+import io.almostrealism.scope.ArrayVariable;
+import io.almostrealism.scope.Repeated;
+import io.almostrealism.scope.Scope;
 import io.almostrealism.scope.Variable;
+import io.almostrealism.sequence.DefaultIndex;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -26,7 +31,9 @@ import org.junit.Test;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.stream.Collectors;
 
 /**
  * Verifies the arguments that {@link Argument#dependencies(java.util.Collection)} derives from
@@ -145,6 +152,43 @@ public class ArgumentDependenciesTests extends TestSuiteBase {
 		Assert.assertEquals(new Argument<>(root, Expectation.EVALUATE_AHEAD),
 				new Argument<>(view, Expectation.WILL_EVALUATE).getDelegate());
 		Assert.assertNull(new Argument<>(root, Expectation.WILL_EVALUATE).getDelegate());
+	}
+
+	/**
+	 * A loop evaluates its condition and its interval on every iteration, so an array that only
+	 * the condition or only the interval reads is an argument of the loop, even though no
+	 * statement in its body reads it; a plain scope with the same body does not have it.
+	 */
+	@Test(timeout = 30000)
+	public void loopArgumentsIncludeWhatItsConditionAndIntervalRead() {
+		ArrayVariable<Integer> bound = new ArrayVariable<>(Integer.class, "bound", new IntegerConstant(1));
+		ArrayVariable<Integer> step = new ArrayVariable<>(Integer.class, "step", new IntegerConstant(1));
+		ArrayVariable<Double> written = new ArrayVariable<>(Double.class, "written", new IntegerConstant(4));
+
+		DefaultIndex index = new DefaultIndex("i", 4);
+		Repeated<Void> loop = new Repeated<>(Variable.integer("i"),
+				index.lessThan(bound.reference(new IntegerConstant(0))),
+				step.reference(new IntegerConstant(0)));
+		Scope<Void> body = new Scope<>("body");
+		body.assign(written.reference(index), new IntegerConstant(0));
+		loop.getChildren().add(body);
+
+		List<String> loopArguments = loop.getArguments().stream().map(Argument::getName).collect(Collectors.toList());
+		Assert.assertTrue("The condition reads bound: " + loopArguments, loopArguments.contains("bound"));
+		Assert.assertTrue("The interval reads step: " + loopArguments, loopArguments.contains("step"));
+		Assert.assertTrue("The body writes written: " + loopArguments, loopArguments.contains("written"));
+		Assert.assertEquals("Each argument is listed once: " + loopArguments,
+				loopArguments.size(), new HashSet<>(loopArguments).size());
+
+		Scope<Void> plain = new Scope<>("plain");
+		Scope<Void> plainBody = new Scope<>("plainBody");
+		plainBody.assign(written.reference(new IntegerConstant(0)), new IntegerConstant(0));
+		plain.getChildren().add(plainBody);
+
+		List<String> plainArguments = plain.getArguments().stream().map(Argument::getName).collect(Collectors.toList());
+		Assert.assertTrue(plainArguments.contains("written"));
+		Assert.assertFalse(plainArguments.contains("bound"));
+		Assert.assertFalse(plainArguments.contains("step"));
 	}
 
 	/**

@@ -6,7 +6,7 @@
 
     <groupId>org.almostrealism</groupId>
     <artifactId>common</artifactId>
-    <version>0.78</version>
+    <version>0.79</version>
 
 	<properties>
 		<project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
@@ -19,7 +19,7 @@
 		<protoc.version>3.21.7</protoc.version>
 
 		<!-- TODO - These should not be necessary -->
-		<javafx.version>21</javafx.version>
+		<javafx.version>21.0.13.1</javafx.version>
 		<javafx.classifier>mac-aarch64</javafx.classifier>
 
 		<!--
@@ -260,6 +260,13 @@
 				<groupId>commons-codec</groupId>
 				<artifactId>commons-codec</artifactId>
 				<version>1.16.1</version>
+			</dependency>
+
+			<!-- Pure-Java MPEG audio decoder (MIT licence, no transitive dependencies) -->
+			<dependency>
+				<groupId>fr.delthas</groupId>
+				<artifactId>javamp3</artifactId>
+				<version>1.0.1</version>
 			</dependency>
 
 			<dependency>

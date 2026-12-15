@@ -7,10 +7,10 @@
  *
  * This file replaces the Java assembly that used to live in SAMEAutoEncoder.channelProjection, which
  * built a single layer whose body was a permute of the last two axes, a linear (dense) projection and
- * a permute back. SAMEAutoEncoder.channelProjection now only reads the projection's weight (and
- * optional bias) from the checkpoint, binds them, and builds one of the layers below, so there is one
- * definition of the structure and it is here. SAMEAutoEncoder.encoder and SAMEAutoEncoder.decoder each
- * still place this projection in their stage sequence in Java, once per direction.
+ * a permute back. The SAME autoencoder's encoder and decoder stage sequences in
+ * audio/same_autoencoder.pdsl call the layers below by name, once per direction, and SAMEAutoEncoder
+ * only checks the projection's weight and binds its group of weights (the weight and optional bias), so
+ * there is one definition of the structure and it is here.
  *
  * A dense projects the last axis, but the sequence is channels-first, so the projection is bracketed
  * by two transposes: swap the channel and length axes so the channels are last, project the channels,

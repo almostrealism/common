@@ -97,6 +97,17 @@ public class ComputableProcessContext extends ParallelProcessContext {
 	}
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The nested context keeps the {@link #getRequirements() compute requirements} of this
+	 * one.</p>
+	 */
+	@Override
+	protected ParallelProcessContext nest(long width) {
+		return of(super.nest(width), requirements);
+	}
+
+	/**
 	 * Creates a new {@code ComputableProcessContext} from an existing
 	 * {@link ParallelProcessContext} with the specified compute requirements.
 	 *
@@ -105,9 +116,12 @@ public class ComputableProcessContext extends ParallelProcessContext {
 	 * @return a new {@code ComputableProcessContext} with the combined settings
 	 */
 	public static ComputableProcessContext of(ParallelProcessContext c, List<ComputeRequirement> requirements) {
-		return new ComputableProcessContext(c.getDepth(), c.getCountLong(),
+		ComputableProcessContext result = new ComputableProcessContext(c.getDepth(), c.getCountLong(),
 					c.getAggregationCount(), c.getExpansionWidth(),
 					c.isFixedCount(), requirements);
+		result.inheritReaders(c);
+		result.inheritExpansionWidth(c);
+		return result;
 	}
 
 	/**
@@ -122,8 +136,7 @@ public class ComputableProcessContext extends ParallelProcessContext {
 	 * @return a new {@code ComputableProcessContext} initialized from the process
 	 */
 	public static ComputableProcessContext of(int depth, ParallelProcess c) {
-		return new ComputableProcessContext(depth, c.getParallelism(), 1,
-				Process.expansionWidth(c), c.isFixedCount(), extractRequirements(c));
+		return of(ParallelProcessContext.of(depth, c), extractRequirements(c));
 	}
 
 	/**

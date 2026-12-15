@@ -508,6 +508,11 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 	 * two precisions differ, the {@code double[]} path is taken instead, converting each element.
 	 * This mirrors what {@code CLMemoryProvider.setMem} does for a copy in the other direction.</p>
 	 *
+	 * <p>A writer copies through the raw address of the destination's host buffer and has no
+	 * bounds of its own, so the destination range is checked against the allocation
+	 * ({@link RAM#checkRange(String, long, long)}) before any path is taken. A range that ran past
+	 * the end would otherwise overwrite whatever the allocator placed after it.</p>
+	 *
 	 * <p>The direct {@link NativeBuffer}-to-{@link NativeBuffer} copy below is the same kind of
 	 * bulk transfer, so it is guarded the same way: two {@link NativeBuffer}s can come from
 	 * providers of different precision — the shared bridge
@@ -519,9 +524,13 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 	 * its operations on its own monitor. That read is made without holding this provider's
 	 * monitor: two providers copying into each other at the same time would otherwise each hold
 	 * its own monitor while waiting for the other's, and deadlock.</p>
+	 *
+	 * @throws IllegalArgumentException if the destination range falls outside {@code mem}
 	 */
 	@Override
 	public void setMem(RAM mem, int offset, Memory source, int srcOffset, int length) {
+		mem.checkRange("Copy into native memory", (long) offset * getNumberSize(), (long) length * getNumberSize());
+
 		synchronized (this) {
 			if (mem instanceof NativeBuffer buffer && source instanceof NativeBuffer sourceBuffer
 					&& source.getProvider().getNumberSize() == getNumberSize()) {

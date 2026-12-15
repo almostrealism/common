@@ -17,6 +17,7 @@
 package org.almostrealism.audio.data;
 
 import io.almostrealism.uml.Named;
+import org.almostrealism.audio.format.AudioFileType;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.io.File;
@@ -92,9 +93,7 @@ public class FileWaveDataProviderNode implements FileWaveDataProviderTree<FileWa
 		if (!isLeaf()) return null;
 		if (!file.exists()) return null;
 		if (file.getName().equals(".DS_Store")) return null;
-
-		String ext = file.getName().substring(file.getName().length() - 4);
-		if (!ext.contains("wav") && !ext.contains("WAV")) return null;
+		if (!isSupported(file.getName())) return null;
 
 		try {
 			return new FileWaveDataProvider(file.getCanonicalPath());
@@ -102,6 +101,25 @@ public class FileWaveDataProviderNode implements FileWaveDataProviderTree<FileWa
 			warn(e.getMessage(), e);
 			return null;
 		}
+	}
+
+	/**
+	 * Returns whether a file with this name is an audio file the library tree
+	 * reads. This is the single gate shared by {@link #get()} and by sample-pack
+	 * import, so the tree and an importer cannot disagree about which entries
+	 * become library samples. The list of supported extensions itself lives in
+	 * {@link AudioFileType}, which the decoder dispatch also reads.
+	 *
+	 * <p>The test is a case-insensitive match of the name's extension against
+	 * {@link AudioFileType#supportedExtensions()} ({@code .wav}, {@code .aif},
+	 * {@code .aiff}, {@code .aifc}, {@code .flac}, {@code .mp3}). It is safe for
+	 * any name, including names shorter than an extension.</p>
+	 *
+	 * @param fileName the file name (not a path) to test; may be null
+	 * @return true if the name ends with a supported extension ignoring case
+	 */
+	public static boolean isSupported(String fileName) {
+		return AudioFileType.forFileName(fileName) != null;
 	}
 
 	/**

@@ -1,6 +1,6 @@
 """Guard: Plan Ready turns a plan's approval into an implementation, safely.
 
-``.github/workflows/ready-plan.yaml`` runs on ``pull_request_target``, which
+``.github/workflows/pr-target-ready-plan.yaml`` runs on ``pull_request_target``, which
 grants a writable token in the base-repository context. That is only safe while
 the file never checks out or runs the pull request's code, and only dispatches
 an implementation when the person who approved the plan is allowed to. None of
@@ -15,7 +15,7 @@ that is visible in a passing run, so it is pinned here:
   must reach shell steps through the environment, never interpolated into a
   ``run:`` body where they would execute.
 
-``ready-plan.yaml`` is now a thin caller of the reusable ``plan-ready.yaml``:
+``pr-target-ready-plan.yaml`` is now a thin caller of the reusable ``plan-ready.yaml``:
 its ``dispatch`` job is a ``uses:`` of the reusable workflow and carries no
 steps of its own. The behaviours above live in the called workflow's job, so
 each check below follows the caller's local ``uses:`` into ``plan-ready.yaml``
@@ -30,7 +30,7 @@ import unittest
 import yaml
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-_CALLER = os.path.join(_REPO_ROOT, ".github", "workflows", "ready-plan.yaml")
+_CALLER = os.path.join(_REPO_ROOT, ".github", "workflows", "pr-target-ready-plan.yaml")
 
 # YAML 1.1 reads the unquoted key `on` as the boolean True; PyYAML follows it.
 _ON = True

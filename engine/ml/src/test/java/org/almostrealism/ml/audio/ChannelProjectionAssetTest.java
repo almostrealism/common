@@ -29,7 +29,7 @@ import java.util.Random;
 
 /**
  * Parity of the {@code /pdsl/channel_projection.pdsl} asset against the per-frame channel projection
- * it replaced in {@link SAMEAutoEncoder#channelProjection}. The asset builds the projection as
+ * it replaced in {@code SAMEAutoEncoder.channelProjection}. The asset builds the projection as
  * {@code permute(0, 2, 1) -> dense -> permute(0, 2, 1)}; the reference builds the pre-migration Java
  * body, {@code permute(linear(permute(x, 0, 2, 1), weight, bias), 0, 2, 1)}, directly as producer
  * arithmetic, independent of {@link SAMEAutoEncoder}. Both are fed the same random weight, bias and
@@ -119,7 +119,7 @@ public class ChannelProjectionAssetTest extends SAMEResamplingTestBase {
 	}
 
 	/**
-	 * The asset projection, built exactly as {@link SAMEAutoEncoder#channelProjection} builds it: the
+	 * The asset projection, bound exactly as {@link SAMEAutoEncoder} binds its latent projections: the
 	 * weight and optional bias are bound as a checkpoint group and the biased or unbiased layer is
 	 * selected by the bias presence. The output channel count is read from the weight by the asset, so
 	 * it is not a parameter here.

@@ -79,6 +79,14 @@ class TestCorpus(unittest.TestCase):
         self.assertFalse(is_indexed("a/.pytest_cache/README.md"))
         self.assertFalse(is_indexed("tools/x.py"))
 
+    def test_retrospective_reports_excluded_but_readme_kept(self):
+        # Only the disposable dated reports are excluded; the README beside
+        # them is durable workflow documentation and stays searchable. The
+        # report names here are synthetic placeholders, not real reports.
+        self.assertFalse(is_indexed("docs/qa/retrospectives/RETRO-29990101.md"))
+        self.assertFalse(is_indexed("docs/qa/retrospectives/RETRO-29991231.md"))
+        self.assertTrue(is_indexed("docs/qa/retrospectives/README.md"))
+
     def test_module_claude_md_is_searchable(self):
         # Copied-but-never-indexed before the walk: module CLAUDE.md files.
         hits = DocsRetriever(self.root).search("beta keyword")
