@@ -1240,8 +1240,8 @@ jobs:
   # person to close, raises master-blocking and recurring tasks (giving master
   # blockers the active release and the `ready` stage, as master-fix does),
   # files backlog tasks for review comments left unresolved on PRs merged
-  # within a window derived from
-  # min-interval-days (the builder's LOOKBACK_DAYS/LOOKBACK_SINCE), and posts a
+  # within a window derived from min-interval-days (the builder's
+  # LOOKBACK_DAYS/LOOKBACK_SINCE), and posts a
   # ranked shortlist with send_message, every closure reported with its evidence.
   # Any other closing, declining, and promoting a non-blocking task to `ready`
   # stay with a person. It holds the `planner` role so it can edit

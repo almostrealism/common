@@ -974,6 +974,7 @@ class PromptBuilderTests(unittest.TestCase):
                        "A run whose head precedes the fix",
                        "`github_job_logs`", "A green run is not enough by itself",
                        "no failure, error or skip",
+                       "When the task names a whole Java test class or a Python test file, every test in it must appear so",
                        "Closed by backlog triage: <date>. Fixed by <full SHA>",
                        "date -u +%Y-%m-%d", "sets `status` to `closed`",
                        "followed by the task's existing description, unchanged",

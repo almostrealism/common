@@ -2008,11 +2008,12 @@ the specific fixing commit, by full SHA, confirmed on master with
 (a matching commit title is not evidence, and the change must still stand on
 master: the round diffs the fixed paths between that commit and master and reads
 every later commit that touched them, failing the gate on any revert or rewrite
-of the fixed code); for a task that names a test (a Java class or `Class#method`, or a Python
-test file, pytest node id, unittest id or `test_*` function), a completed master
-"Build and Test" run whose head is that commit or descends from it and whose job
-log shows that test ran and passed (a green run that skipped or never selected
-the test does not count); and a closing note naming both, written in the same
+of the fixed code); for a task that names a test (a Java class or
+`Class#method`, or a Python test file, pytest node id, unittest id or `test_*`
+function), a completed master "Build and Test" run whose head is that commit or
+descends from it and whose job log shows that test ran and passed — every test
+in it, when the task names a whole class or file (a green run that skipped or
+never selected the test does not count); and a closing note naming both, written in the same
 `tracker_update_task` call that sets `status` to `closed`, as a first line
 `Closed by backlog triage: <UTC date>. ...` prefixed to the unchanged
 description, and repeated as a `comment` artifact so the record survives an edit
@@ -2022,13 +2023,13 @@ closure reviewable on the task itself, and reopening the task reverses it; a
 task whose description or artifacts carry such a note, but which is open again,
 was reopened by a person and is never closed again by the round. The tracker has
 no conditional update, so a reopen that lands between that re-read and the close
-is still possible; the window is one tool call. Nothing else is closed: not a stale-looking
-task, not a duplicate. The round never declines a task, never promotes a
-non-blocking one to `ready`, and leaves any candidate it is unsure of open and
-on the shortlist. Its `send_message` summary opens with every closure and its
-evidence (commit, what it changed, and the run and job for a named test), or
-"no tasks closed". Its workstream holds the `planner` role (it edits tasks it does not
-own), scoped to this repository's own tracker project. It changes no files, so a
+is still possible; the window is one tool call. Nothing else is closed: not a
+stale-looking task, not a duplicate. The round never declines a task, never
+promotes a non-blocking one to `ready`, and leaves any candidate it is unsure of
+open and on the shortlist. Its `send_message` summary opens with every closure
+and its evidence (commit, what it changed, and the run and job for a named
+test), or "no tasks closed". Its workstream holds the `planner` role (it edits
+tasks it does not own), scoped to this repository's own tracker project. It changes no files, so a
 run that commits nothing settles like a defect hunt with no finding — no pull
 request, no loop, no `ci: needs attention` — which is why it carries no
 `ENFORCE_CHANGES` and no `REQUIRED_LABELS`. Its empty branch is deleted by the

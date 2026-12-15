@@ -171,8 +171,10 @@ not pass one stays open and goes on the shortlist, whatever your confidence.
    the unittest or pytest output. A green run is not enough by itself: the
    test may have been skipped, excluded by the run's test depth or profile, or
    in a job that did not run. The test must appear as run,
-   with no failure, error or skip. If no such run exists yet, the task stays
-   open; the next round will find the run.
+   with no failure, error or skip. When the task names a whole Java test class
+   or a Python test file, every test in it must appear so: one passing method
+   does not vouch for the rest of the class or file. If no such run exists yet,
+   the task stays open; the next round will find the run.
 
 3. **A closing note on the task that names both.** Immediately before closing,
    read the task again with `tracker_get_task` and its artifacts with
