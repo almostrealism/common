@@ -262,6 +262,13 @@
 				<version>1.16.1</version>
 			</dependency>
 
+			<!-- Pure-Java MPEG audio decoder (MIT licence, no transitive dependencies) -->
+			<dependency>
+				<groupId>fr.delthas</groupId>
+				<artifactId>javamp3</artifactId>
+				<version>1.0.1</version>
+			</dependency>
+
 			<dependency>
 				<groupId>com.fasterxml.jackson.core</groupId>
 				<artifactId>jackson-databind</artifactId>
