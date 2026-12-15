@@ -3468,6 +3468,10 @@ jobs:
           mkdir -p "$REPO"
           cp -R "${RUNNER_TEMP}/maven-installed-artifacts/." "$REPO/"
 
+      # Crash reports macOS kept from earlier jobs on this host are older than this marker.
+      - name: Mark job start
+        run: touch "${{ runner.temp }}/crash-job-start"
+
       - name: Run Hardware Tests
         if: matrix.group == 0
         run: |
@@ -3543,6 +3547,7 @@ jobs:
         env:
           CRASH_REPORT_DIR: ${{ runner.temp }}/crash-reports
           CRASH_REPORT_ARTIFACT: crash-reports-mac-group-${{ matrix.group }}
+          CRASH_JOB_START_FILE: ${{ runner.temp }}/crash-job-start
         run: |
           ./tools/ci/extract-crash-reports.sh "${{ runner.temp }}"/mvn-*.log
 
@@ -4043,6 +4048,10 @@ jobs:
           mkdir -p "$REPO"
           cp -R "${RUNNER_TEMP}/maven-installed-artifacts/." "$REPO/"
 
+      # Crash reports macOS kept from earlier jobs on this host are older than this marker.
+      - name: Mark job start
+        run: touch "${{ runner.temp }}/crash-job-start"
+
       - name: Run Audio Tests
         run: |
           set -o pipefail
@@ -4136,6 +4145,7 @@ jobs:
         env:
           CRASH_REPORT_DIR: ${{ runner.temp }}/crash-reports
           CRASH_REPORT_ARTIFACT: crash-reports-media-mac-group-${{ matrix.group }}
+          CRASH_JOB_START_FILE: ${{ runner.temp }}/crash-job-start
         run: |
           ./tools/ci/extract-crash-reports.sh "${{ runner.temp }}"/mvn-*.log
 

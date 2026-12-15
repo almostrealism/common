@@ -10,6 +10,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
 _CI_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -170,6 +171,99 @@ class ExtractCrashReportsTest(unittest.TestCase):
             self.assertEqual(1, result.returncode, value)
             self.assertIn("unusable CRASH_REPORT_DIR", result.stderr)
         self.assertTrue(os.path.isfile(self.log))
+
+    def run_script_expecting_refusal(self, out_dir):
+        """Run with CRASH_REPORT_DIR at out_dir and assert the script refused it."""
+        env = dict(os.environ, CRASH_REPORT_DIR=out_dir)
+        result = subprocess.run(["bash", _SCRIPT, self.log], cwd=self.root, env=env,
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(1, result.returncode)
+        self.assertIn("holds files this script does not write; refusing to remove it", result.stderr)
+
+    def test_shared_output_directory_is_refused(self):
+        """A CRASH_REPORT_DIR holding files the script never writes is left intact."""
+        self.place_dumpstream()
+        shared = os.path.join(self.out, "shared")
+        os.makedirs(os.path.join(shared, "hs_err"))
+        with open(os.path.join(shared, "unrelated.txt"), "w") as f:
+            f.write("RUNNER FILE\n")
+        self.run_script_expecting_refusal(shared)
+        self.assertEqual(["hs_err", "unrelated.txt"], sorted(os.listdir(shared)))
+        with open(os.path.join(shared, "unrelated.txt")) as f:
+            self.assertEqual("RUNNER FILE\n", f.read())
+
+    def test_parent_of_output_tree_is_refused(self):
+        """A CRASH_REPORT_DIR one level above a previous output tree is refused, not removed."""
+        self.place_dumpstream()
+        self.run_script()
+        parent = os.path.join(self.out, "crash-reports", "..")
+        self.run_script_expecting_refusal(parent)
+        self.assertTrue(os.path.isfile(os.path.join(self.out, "crash-reports", "crash-summary.txt")))
+
+    def test_regular_file_at_output_path_is_refused(self):
+        """A regular file at CRASH_REPORT_DIR is not deleted to make room for the tree."""
+        path = os.path.join(self.out, "crash-reports")
+        with open(path, "w") as f:
+            f.write("RUNNER FILE\n")
+        self.run_script_expecting_refusal(path)
+        with open(path) as f:
+            self.assertEqual("RUNNER FILE\n", f.read())
+
+    def test_previous_output_tree_is_replaced(self):
+        """A directory holding only the script's own entries is a previous run's output and is rebuilt."""
+        self.place_dumpstream()
+        self.run_script()
+        self.run_script()
+        out_dir = os.path.join(self.out, "crash-reports")
+        self.assertEqual(["crash-summary.txt", "dumpstreams", "host", "hs_err", "replay"],
+                         sorted(os.listdir(out_dir)))
+        self.assertEqual(["engine-" + _DUMPSTREAM], os.listdir(os.path.join(out_dir, "dumpstreams")))
+
+    def make_diagnostic_reports(self):
+        """Give the script a HOME whose DiagnosticReports holds one old and one new java report.
+
+        Returns (home, marker): the old report predates the job-start marker,
+        as a report an earlier job on a self-hosted runner left would. Both
+        lie within the host-log look-back window, so only the marker tells them apart.
+        """
+        now = time.time()
+        home = self.make_outside_dir("crash-home-")
+        reports = os.path.join(home, "Library", "Logs", "DiagnosticReports")
+        os.makedirs(reports)
+        old = os.path.join(reports, "java-earlier-job.ips")
+        with open(old, "w") as f:
+            f.write("EARLIER JOB REPORT\n")
+        os.utime(old, (now - 120, now - 120))
+        marker = os.path.join(home, "crash-job-start")
+        with open(marker, "w"):
+            pass
+        os.utime(marker, (now - 60, now - 60))
+        with open(os.path.join(reports, "java-this-job.ips"), "w") as f:
+            f.write("THIS JOB REPORT\n")
+        with open(os.path.join(reports, "Safari-this-job.ips"), "w") as f:
+            f.write("OTHER PROCESS\n")
+        return home, marker
+
+    def test_only_this_jobs_diagnostic_reports_are_collected(self):
+        """A java report older than the job-start marker belongs to another job and is not uploaded."""
+        home, marker = self.make_diagnostic_reports()
+        self.place_dumpstream()
+        self.run_script(HOME=home, CRASH_JOB_START_FILE=marker)
+        collected = os.path.join(self.out, "crash-reports", "host", "diagnostic-reports")
+        self.assertEqual(["java-this-job.ips"], os.listdir(collected))
+
+    def test_diagnostic_reports_need_a_job_start_marker(self):
+        """Without a marker no report can be attributed to this job, so none is collected."""
+        home, _ = self.make_diagnostic_reports()
+        self.place_dumpstream()
+        for marker in ("", os.path.join(home, "missing-marker")):
+            with self.subTest(marker=marker):
+                self.run_script(HOME=home, CRASH_JOB_START_FILE=marker)
+                host = os.path.join(self.out, "crash-reports", "host")
+                self.assertFalse(os.path.exists(os.path.join(host, "diagnostic-reports")))
+                with open(os.path.join(self.out, "crash-reports", "crash-summary.txt")) as f:
+                    self.assertIn("# WARN: no job start marker (CRASH_JOB_START_FILE); "
+                                  "DiagnosticReports not collected", f.read())
 
     def test_native_frames_bounded(self):
         shutil.copy(_HS_ERR_FIXTURE, os.path.join(self.root, "engine", _HS_ERR))

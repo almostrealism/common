@@ -1272,7 +1272,8 @@ summary, dumpstreams, `hs_err_pid*.log` and `replay_pid*.log` files, plus a
 - core-dump metadata (settings and the core files present, never a core);
 - kernel log lines naming the GPU driver, a faulting process or the OOM killer;
 - a GPU status snapshot;
-- on macOS, the `java*` DiagnosticReports.
+- on macOS, the `java*` DiagnosticReports written during this job (newer than
+  the `crash-job-start` marker the lane touches before its tests).
 
 Every file is size- and count-bounded. The step names the artifact and its files
 in the job summary (`CRASH_REPORT_ARTIFACT`). `auto-resolve` downloads the

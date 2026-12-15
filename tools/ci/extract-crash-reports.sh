@@ -29,9 +29,15 @@
 #
 # Environment:
 #   CRASH_REPORT_DIR        - output directory (default: unique temp directory);
-#                             whatever is at this path is removed and the
-#                             directory created afresh, so it must be
-#                             dedicated to this script's output
+#                             a symlink at this path, or a directory holding
+#                             only what this script writes, is removed and the
+#                             directory created afresh; any other existing
+#                             path fails the script without removing anything
+#   CRASH_JOB_START_FILE    - a file touched when the job began; on macOS only
+#                             the java DiagnosticReports newer than it are
+#                             collected, and none at all when it is unset or
+#                             missing, so another job's reports are never
+#                             uploaded
 #   CRASH_REPORT_ARTIFACT   - name of the artifact the output directory is
 #                             uploaded as; when set and GITHUB_STEP_SUMMARY is
 #                             set, a crash appends a section naming the
@@ -44,8 +50,7 @@
 #                             from, where the JVM writes them when its working
 #                             directory is not writable (default
 #                             $RUNNER_TEMP:$TMPDIR:/tmp)
-#   CRASH_HOST_LOG_MINUTES  - look-back window for kernel logs and macOS
-#                             diagnostic reports (default 240)
+#   CRASH_HOST_LOG_MINUTES  - look-back window for kernel logs (default 240)
 #   CRASH_HOST_LOG_LINES    - lines kept of each host log capture (default 300)
 #   CRASH_LOG_MAX_FILES     - files excerpted into the job log (default 5)
 #   CRASH_LOG_MAX_LINES     - lines kept from an excerpt's leading section: a
@@ -116,7 +121,17 @@ DUMPSTREAM_CAUSE_PATTERN='(fatal error has been detected|SIGSEGV|SIGBUS|SIGABRT|
 # The script owns its output tree and builds it fresh. A test that ran
 # earlier could have left the path, or a subdirectory, as a symlink that
 # would redirect each write to a file elsewhere on the runner.
-rm -rf "$OUTPUT_DIR"
+if [ -L "$OUTPUT_DIR" ]; then
+    rm -f "$OUTPUT_DIR"
+elif [ -e "$OUTPUT_DIR" ]; then
+    foreign_entry=$(find "$OUTPUT_DIR" -mindepth 1 -maxdepth 1 ! -name crash-summary.txt \
+        ! -name dumpstreams ! -name hs_err ! -name replay ! -name host 2>/dev/null | head -n 1 || true)
+    if [ ! -d "$OUTPUT_DIR" ] || [ -n "$foreign_entry" ]; then
+        echo "extract-crash-reports.sh: CRASH_REPORT_DIR '${OUTPUT_DIR}' holds files this script does not write; refusing to remove it" >&2
+        exit 1
+    fi
+    rm -rf "$OUTPUT_DIR"
+fi
 mkdir -p "$(dirname "$OUTPUT_DIR")"
 mkdir "$OUTPUT_DIR" "$DUMPSTREAM_DIR" "$HS_ERR_DIR" "$REPLAY_DIR"
 
@@ -457,15 +472,20 @@ write_gpu_status() {
 }
 
 # The crash reports macOS writes for a java process that died natively
-# (a Metal driver fault among them), from the look-back window only.
+# (a Metal driver fault among them). A self-hosted runner keeps reports from
+# earlier jobs, so only those newer than CRASH_JOB_START_FILE are collected.
 collect_diagnostic_reports() {
     local dir report
-    mkdir -p "${HOST_DIR}/diagnostic-reports"
     for dir in "${HOME}/Library/Logs/DiagnosticReports" /Library/Logs/DiagnosticReports; do
         [ -d "$dir" ] || continue
+        if [ -z "${CRASH_JOB_START_FILE:-}" ] || [ ! -f "$CRASH_JOB_START_FILE" ]; then
+            echo "# WARN: no job start marker (CRASH_JOB_START_FILE); DiagnosticReports not collected" >> "$SUMMARY_FILE"
+            return 0
+        fi
+        mkdir -p "${HOST_DIR}/diagnostic-reports"
         while IFS= read -r report; do
             collect_crash_file "$report" "${HOST_DIR}/diagnostic-reports" > /dev/null
-        done < <(find "$dir" -maxdepth 1 -type f -name 'java*' -mmin "-${HOST_LOG_MINUTES}" 2>/dev/null || true)
+        done < <(find "$dir" -maxdepth 1 -type f -name 'java*' -newer "$CRASH_JOB_START_FILE" 2>/dev/null || true)
     done
     rmdir "${HOST_DIR}/diagnostic-reports" 2>/dev/null || true
 }
@@ -476,9 +496,7 @@ if [ "$FOUND_CRASHES" = "true" ]; then
     write_kernel_log > "${HOST_DIR}/kernel-log.txt" 2>&1 || true
     write_gpu_status > "${HOST_DIR}/gpu-status.txt" 2>&1 || true
     [ -s "${HOST_DIR}/gpu-status.txt" ] || rm -f "${HOST_DIR}/gpu-status.txt"
-    if [ "$(uname -s)" = "Darwin" ]; then
-        collect_diagnostic_reports
-    fi
+    collect_diagnostic_reports
     {
         echo ""
         echo "## Host evidence: see host/ in the crash-reports artifact"

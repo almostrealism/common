@@ -43,6 +43,9 @@ _CPU_LANE_ARTIFACTS = {
     "test-media": "crash-reports-media",
 }
 
+# The lanes on self-hosted macOS runners, whose DiagnosticReports outlive a job.
+_MACOS_LANES = ("test-mac", "test-media-mac")
+
 # The longest retention a GPU lane's crash reports may have, in days.
 _MAX_RETENTION_DAYS = 3
 
@@ -100,6 +103,20 @@ class GpuLaneCrashReportsTest(unittest.TestCase):
                 self.assertLess(last_test, names.index("Extract crash reports"))
                 self.assertLess(names.index("Extract crash reports"),
                                 names.index("Upload Crash Reports"))
+
+    def test_macos_lanes_mark_the_job_start_before_testing(self):
+        """A macOS lane collects only the DiagnosticReports newer than a marker touched before its tests."""
+        for job_name in _MACOS_LANES:
+            job = self.jobs[job_name]
+            with self.subTest(job=job_name):
+                mark = _step(job, "Mark job start")
+                marker = _step(job, "Extract crash reports")["env"]["CRASH_JOB_START_FILE"]
+                self.assertEqual('touch "%s"' % marker, mark["run"].strip())
+                self.assertTrue(marker.startswith("${{ runner.temp }}/"))
+                self.assertNotIn("if", mark)
+                first_test = min(i for i, s in enumerate(job["steps"])
+                                 if "mvn test" in s.get("run", ""))
+                self.assertLess(job["steps"].index(mark), first_test)
 
     def test_cpu_lanes_name_their_artifact_in_the_summary(self):
         for job_name, artifact in _CPU_LANE_ARTIFACTS.items():

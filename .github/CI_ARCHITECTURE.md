@@ -545,7 +545,7 @@ nothing. When something did, the artifact holds:
 | `host/core-dumps.txt` | `ulimit -c`, the core pattern (`kernel.core_pattern` or `kern.corefile`), `coredumpctl list` or `/cores`, core files present. Metadata only, never a core |
 | `host/kernel-log.txt` | Kernel log lines from the look-back window that name a GPU driver (amdgpu/KFD, NVRM/Xid, DRM, AGX/Metal on macOS), a faulting process or the OOM killer |
 | `host/gpu-status.txt` | `nvidia-smi`, `rocm-smi` or `system_profiler SPDisplaysDataType`, whichever exists |
-| `host/diagnostic-reports/` | macOS only: `java*` crash reports from `DiagnosticReports` written in the look-back window |
+| `host/diagnostic-reports/` | macOS only: `java*` crash reports from `DiagnosticReports` written after the job-start marker |
 
 The step also prints bounded excerpts of the hs_err and dumpstream files to the
 job log. It adds a **JVM crash evidence** section to the job summary that names
@@ -553,7 +553,7 @@ the artifact and lists its files.
 
 **Bounds.** Each collected file is cut to `CRASH_MAX_FILE_BYTES` (2 MiB) and each
 directory holds at most `CRASH_MAX_COLLECTED` (10) files. Host captures keep
-`CRASH_HOST_LOG_LINES` (300) lines from a `CRASH_HOST_LOG_MINUTES` (240) window.
+`CRASH_HOST_LOG_LINES` (300) lines; kernel logs cover a `CRASH_HOST_LOG_MINUTES` (240) window.
 A host command that is missing or refused (for example `dmesg` in an
 unprivileged container) records that instead of failing the step.
 
@@ -565,11 +565,22 @@ writes these files when its working directory is not writable). Any other path
 is refused and recorded in `crash-summary.txt`, so a path printed by a test
 cannot have an unrelated host file uploaded in the artifact.
 
-**A fresh output tree.** The script removes whatever is at `CRASH_REPORT_DIR`
-and creates the directory and its subdirectories anew before writing, so a
-symlink a test left at that path, or at `hs_err/` or another subdirectory,
-cannot redirect a write to a file elsewhere on the runner, and no file planted
-there earlier is uploaded as crash evidence.
+**A fresh output tree.** The script creates `CRASH_REPORT_DIR` and its
+subdirectories anew before writing, so a symlink a test left at that path, or
+at `hs_err/` or another subdirectory, cannot redirect a write to a file
+elsewhere on the runner, and no file planted there earlier is uploaded as crash
+evidence. It removes only what it can tell is its own: a symlink at the path
+(unlinked, never followed), or a directory whose every entry is one it writes
+(`crash-summary.txt`, `dumpstreams/`, `hs_err/`, `replay/`, `host/`). Any other
+existing path, such as a misconfigured `/tmp`, fails the step and is left
+untouched.
+
+**Only this job's macOS crash reports.** A self-hosted macOS runner keeps the
+`DiagnosticReports` of every earlier job. `test-mac` and `test-media-mac`
+therefore touch `${{ runner.temp }}/crash-job-start` in a **Mark job start**
+step before their first test step and pass it as `CRASH_JOB_START_FILE`; only
+`java*` reports newer than it are collected. Without the marker none are, and
+`crash-summary.txt` says so.
 
 | Artifact Name | Produced By | Retention |
 |---------------|-------------|-----------|
