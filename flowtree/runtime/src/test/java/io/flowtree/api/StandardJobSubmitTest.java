@@ -425,10 +425,93 @@ public class StandardJobSubmitTest extends FlowTreeApiSubmitTestBase {
         String refusal = null;
         synchronized (concurrentReplies) {
             for (String reply : concurrentReplies) {
-                if (reply.contains("already has a job in flight")) refusal = reply;
+                if (reply.contains("already has a job in flight")
+                        || reply.contains("already being submitted")) {
+                    refusal = reply;
+                }
             }
         }
         assertNotNull("the second request is refused: " + concurrentReplies, refusal);
-        assertTrue(refusal, refusal.contains(((CodingAgentJobFactory) server.queued.get(0)).getTaskId()));
+        assertTrue(refusal, refusal.contains("was not submitted"));
+    }
+
+    /**
+     * While one request for a workstream waits on the submitter, further
+     * requests for it are refused at once rather than queued behind it, so the
+     * submitter never holds more than one request per workstream; once that
+     * submission finishes the workstream accepts requests again.
+     */
+    @Test(timeout = 60000)
+    public void requestsForAWaitingWorkstreamAreNotQueued() {
+        List<Runnable> handedOff = new ArrayList<>();
+        submitter = handedOff::add;
+        listener.setStandardJobs(StandardJobs.standard(CiPromptScript.defaultDirectory(), submitter));
+
+        listener.handleSlashCommand("review", CHANNEL, "#channel", replies::add);
+        for (int i = 0; i < 5; i++) {
+            String reply = run("review", CHANNEL);
+            assertTrue(reply, reply.contains("was not submitted"));
+            assertTrue(reply, reply.contains("already being submitted"));
+        }
+        assertEquals("only the first request is handed off", 1, handedOff.size());
+        assertTrue("nothing is queued before the submission runs", server.queued.isEmpty());
+
+        replies.clear();
+        handedOff.get(0).run();
+        assertEquals(1, replies.size());
+        assertTrue(replies.get(0), replies.get(0).startsWith(":rocket: Submitted"));
+
+        replies.clear();
+        listener.handleSlashCommand("review", CHANNEL, "#channel", replies::add);
+        assertTrue("the released workstream is not refused: " + replies, replies.isEmpty());
+        assertEquals("the released workstream hands off again", 2, handedOff.size());
+    }
+
+    /**
+     * A reservation is per workstream: a request waiting for one workstream
+     * does not refuse a request for another.
+     */
+    @Test(timeout = 60000)
+    public void aWaitingWorkstreamDoesNotBlockAnother() {
+        List<Runnable> handedOff = new ArrayList<>();
+        submitter = handedOff::add;
+        listener.setStandardJobs(StandardJobs.standard(CiPromptScript.defaultDirectory(), submitter));
+        Workstream other = new Workstream("ws-other", "C_OTHER", "#other");
+        other.setDefaultBranch(BRANCH);
+        other.setBaseBranch("master");
+        other.setRepoUrl(REPO_URL);
+        listener.registerWorkstream(other);
+
+        listener.handleSlashCommand("review", CHANNEL, "#channel", replies::add);
+        listener.handleSlashCommand("review", "C_OTHER", "#other", replies::add);
+
+        assertTrue("neither request is refused: " + replies, replies.isEmpty());
+        assertEquals("both requests are handed off", 2, handedOff.size());
+    }
+
+    /**
+     * A request whose submission fails still releases its workstream, so the
+     * failure does not leave the workstream refusing every later request.
+     */
+    @Test(timeout = 60000)
+    public void aFailedSubmissionReleasesTheWorkstream() {
+        listener.setSubmissionPath(new StandardJob.SubmissionPath() {
+            @Override
+            public String submit(String requestJson) {
+                throw new IllegalStateException("submission exploded");
+            }
+
+            @Override
+            public String pullRequestHead(String repoUrl, String branch) {
+                return HEAD;
+            }
+        });
+
+        String failed = run("review", CHANNEL);
+        assertTrue(failed, failed.contains("failed: submission exploded"));
+
+        String retried = run("review", CHANNEL);
+        assertFalse(retried, retried.contains("already being submitted"));
+        assertTrue(retried, retried.contains("failed: submission exploded"));
     }
 }

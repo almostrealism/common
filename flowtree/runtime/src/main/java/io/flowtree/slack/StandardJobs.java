@@ -26,6 +26,8 @@ import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 
@@ -52,7 +54,10 @@ import java.util.concurrent.Executors;
  * one-job-in-flight check and the submission that records the new job are one
  * critical section across concurrent standard-job requests. Submissions from
  * other sources reach {@code /api/submit} directly and are not serialized with
- * them.</p>
+ * them. A workstream is reserved before its request is handed to the executor
+ * and released when the submission finishes; a second request for a reserved
+ * workstream is refused at once instead of queued, so the executor holds at
+ * most one request per workstream however many arrive.</p>
  *
  * @author Michael Murray
  * @see StandardJob
@@ -96,6 +101,13 @@ public final class StandardJobs implements ConsoleFeatures {
 
     /** Runs each submission and its reply, off the slash-command acknowledgement thread. */
     private final Executor submitter;
+
+    /**
+     * The workstreams with a submission handed to {@link #submitter} that has
+     * not finished. At most one request per workstream waits on the submitter,
+     * so the submitter's queue is bounded by the number of workstreams.
+     */
+    private final Set<String> pending = ConcurrentHashMap.newKeySet();
 
     /**
      * Creates an empty registry.
@@ -175,21 +187,48 @@ public final class StandardJobs implements ConsoleFeatures {
     public void submit(StandardJob job, Workstream workstream, String instructions,
                        StandardJob.SubmissionPath path, JobStatsStore stats, SlackNotifier notifier,
                        SlackListener.SlashCommandResponder responder) {
-        submitter.execute(() -> {
-            String reply;
-            try {
-                reply = job.submit(workstream, instructions, path, stats, notifier);
-            } catch (RuntimeException e) {
-                warn("Standard job " + job.getName() + " for " + workstream.getWorkstreamId()
-                        + " failed: " + e.getMessage());
-                reply = ":x: `/flowtree " + job.getName() + "` failed: " + e.getMessage();
-            }
-            try {
-                responder.respond(reply);
-            } catch (IOException e) {
-                warn("Could not reply to /flowtree " + job.getName() + ": " + e.getMessage());
-            }
-        });
+        String workstreamId = workstream.getWorkstreamId();
+        if (!pending.add(workstreamId)) {
+            respond(job, responder, ":hourglass_flowing_sand: `/flowtree " + job.getName()
+                    + "` was not submitted: a standard-job request for this workstream is already "
+                    + "being submitted, and its reply will follow.");
+            return;
+        }
+
+        try {
+            submitter.execute(() -> {
+                String reply;
+                try {
+                    reply = job.submit(workstream, instructions, path, stats, notifier);
+                } catch (RuntimeException e) {
+                    warn("Standard job " + job.getName() + " for " + workstreamId
+                            + " failed: " + e.getMessage());
+                    reply = ":x: `/flowtree " + job.getName() + "` failed: " + e.getMessage();
+                } finally {
+                    pending.remove(workstreamId);
+                }
+                respond(job, responder, reply);
+            });
+        } catch (RuntimeException e) {
+            pending.remove(workstreamId);
+            throw e;
+        }
+    }
+
+    /**
+     * Sends a reply to the requester of a standard job, logging rather than
+     * propagating a failure to deliver it.
+     *
+     * @param job       the template the reply concerns
+     * @param responder receives the reply
+     * @param reply     the reply text
+     */
+    private void respond(StandardJob job, SlackListener.SlashCommandResponder responder, String reply) {
+        try {
+            responder.respond(reply);
+        } catch (IOException e) {
+            warn("Could not reply to /flowtree " + job.getName() + ": " + e.getMessage());
+        }
     }
 
     /**

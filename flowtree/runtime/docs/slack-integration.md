@@ -110,7 +110,9 @@ appear in `/flowtree help`.
   submitter is a single thread, so concurrent standard-job requests cannot both pass the
   one-job-in-flight check. The check is a pre-check, though. `/api/submit` does not
   refuse a job because another one is in flight, so a CI or ar-manager submission that
-  arrives between the check and the submit is not excluded by it.
+  arrives between the check and the submit is not excluded by it. A workstream is reserved
+  while its request waits on the submitter: a second request for it is refused at once
+  rather than queued, so the submitter holds at most one request per workstream.
 
 ### SlackNotifier
 
