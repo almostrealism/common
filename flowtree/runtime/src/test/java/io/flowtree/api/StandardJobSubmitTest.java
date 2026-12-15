@@ -388,13 +388,14 @@ public class StandardJobSubmitTest extends FlowTreeApiSubmitTestBase {
 
     /**
      * Two reviews requested at the same moment on the production submitter
-     * queue exactly one job: the in-flight check and the submission that
-     * records the job never interleave, so the second sees the first.
+     * queue exactly one job: the workstream's reservation keeps the in-flight
+     * check and the submission that records the job from interleaving with
+     * another request's, so the second is refused.
      */
     @Test(timeout = 60000)
     public void concurrentReviewsQueueOneJob() throws InterruptedException {
         listener.setStandardJobs(StandardJobs.standard(CiPromptScript.defaultDirectory(),
-                StandardJobs.serialSubmitter()));
+                StandardJobs.daemonSubmitter()));
         List<String> concurrentReplies = new ArrayList<>();
         CountDownLatch answered = new CountDownLatch(2);
         CountDownLatch start = new CountDownLatch(1);
@@ -487,6 +488,82 @@ public class StandardJobSubmitTest extends FlowTreeApiSubmitTestBase {
 
         assertTrue("neither request is refused: " + replies, replies.isEmpty());
         assertEquals("both requests are handed off", 2, handedOff.size());
+    }
+
+    /**
+     * On the production submitter a submission that is stuck for one workstream
+     * (here its pull-request lookup blocks) does not delay another workstream's:
+     * the second is submitted and answered while the first is still waiting.
+     */
+    @Test(timeout = 60000)
+    public void aSlowSubmissionDoesNotDelayAnotherWorkstream() throws InterruptedException {
+        String otherRepo = "https://github.com/example/other.git";
+        Workstream other = new Workstream("ws-other", "C_OTHER", "#other");
+        other.setDefaultBranch(BRANCH);
+        other.setBaseBranch("master");
+        other.setRepoUrl(otherRepo);
+        other.setGitUserName("Test User");
+        other.setGitUserEmail("test@example.com");
+        notifier.registerWorkstream(other);
+        listener.registerWorkstream(other);
+
+        CountDownLatch lookupStarted = new CountDownLatch(1);
+        CountDownLatch releaseLookup = new CountDownLatch(1);
+        listener.setSubmissionPath(new StandardJob.SubmissionPath() {
+            @Override
+            public String submit(String requestJson) {
+                return endpoint.submit(requestJson);
+            }
+
+            @Override
+            public String pullRequestHead(String repoUrl, String branch) {
+                if (REPO_URL.equals(repoUrl)) {
+                    lookupStarted.countDown();
+                    try {
+                        releaseLookup.await(50, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                return HEAD;
+            }
+        });
+        listener.setStandardJobs(StandardJobs.standard(CiPromptScript.defaultDirectory(),
+                StandardJobs.daemonSubmitter()));
+
+        List<String> slowReplies = new ArrayList<>();
+        CountDownLatch slowAnswered = new CountDownLatch(1);
+        listener.handleSlashCommand("review", CHANNEL, "#channel", text -> {
+            synchronized (slowReplies) {
+                slowReplies.add(text);
+            }
+            slowAnswered.countDown();
+        });
+        assertTrue("the slow lookup starts", lookupStarted.await(20, TimeUnit.SECONDS));
+
+        List<String> otherReplies = new ArrayList<>();
+        CountDownLatch otherAnswered = new CountDownLatch(1);
+        listener.handleSlashCommand("review", "C_OTHER", "#other", text -> {
+            synchronized (otherReplies) {
+                otherReplies.add(text);
+            }
+            otherAnswered.countDown();
+        });
+        try {
+            assertTrue("the other workstream is answered while the first is stuck",
+                    otherAnswered.await(40, TimeUnit.SECONDS));
+            synchronized (otherReplies) {
+                assertTrue(otherReplies.toString(), otherReplies.get(0).startsWith(":rocket: Submitted"));
+            }
+            synchronized (slowReplies) {
+                assertTrue("the stuck workstream has no reply yet: " + slowReplies, slowReplies.isEmpty());
+            }
+        } finally {
+            releaseLookup.countDown();
+        }
+
+        assertTrue("the stuck workstream is answered once released", slowAnswered.await(40, TimeUnit.SECONDS));
+        assertEquals("both reviews are queued", 2, server.queued.size());
     }
 
     /**

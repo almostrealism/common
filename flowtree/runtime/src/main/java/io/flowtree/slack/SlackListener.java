@@ -140,7 +140,7 @@ public class SlackListener implements ConsoleFeatures {
 
     /** The standard jobs {@code /flowtree} exposes as subcommands, such as {@code review}. */
     private StandardJobs standardJobs = StandardJobs.standard(CiPromptScript.defaultDirectory(),
-            StandardJobs.serialSubmitter());
+            StandardJobs.daemonSubmitter());
     /** The controller's job submission path, which standard jobs are submitted through. */
     private StandardJob.SubmissionPath submissionPath;
 

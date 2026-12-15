@@ -49,15 +49,20 @@ import java.util.concurrent.Executors;
  * than run on the caller's thread. The slash-command handler is called on the
  * thread that must acknowledge the command to Slack within three seconds, and
  * a submission renders a prompt with a shell builder, looks up a pull request
- * and runs the submit-time guards, any of which can take longer. The
- * production executor ({@link #serialSubmitter()}) is a single thread, so the
- * one-job-in-flight check and the submission that records the new job are one
- * critical section across concurrent standard-job requests. Submissions from
- * other sources reach {@code /api/submit} directly and are not serialized with
- * them. A workstream is reserved before its request is handed to the executor
+ * and runs the submit-time guards, any of which can take longer.</p>
+ *
+ * <p>A workstream is reserved before its request is handed to the executor
  * and released when the submission finishes; a second request for a reserved
- * workstream is refused at once instead of queued, so the executor holds at
- * most one request per workstream however many arrive.</p>
+ * workstream is refused at once instead of queued. The reservation is what
+ * makes a workstream's one-job-in-flight check and the submission that records
+ * the new job one critical section across standard-job requests: no two of them
+ * for the same workstream ever run together, whatever executor runs them. It
+ * also bounds the executor's work to one request per workstream however many
+ * arrive. Requests for different workstreams need no ordering between them, so
+ * the production executor ({@link #daemonSubmitter()}) runs them in parallel and
+ * a slow prompt build for one workstream never delays another's reply.
+ * Submissions from other sources reach {@code /api/submit} directly and are not
+ * serialized with standard-job requests.</p>
  *
  * @author Michael Murray
  * @see StandardJob
@@ -112,22 +117,24 @@ public final class StandardJobs implements ConsoleFeatures {
     /**
      * Creates an empty registry.
      *
-     * @param submitter runs each submission; {@link #serialSubmitter()} in production
+     * @param submitter runs each submission; {@link #daemonSubmitter()} in production
      */
     public StandardJobs(Executor submitter) {
         this.submitter = submitter;
     }
 
     /**
-     * Returns a single daemon thread that runs submissions one at a time, so a
-     * standard job's in-flight check and its submission are never interleaved
-     * with another standard job's, and a pending submission never blocks JVM
-     * shutdown. No thread is started until the first submission.
+     * Returns an executor that runs each submission on a daemon thread of its
+     * own, reusing idle threads, so a slow submission for one workstream does
+     * not hold up another's and a pending submission never blocks JVM shutdown.
+     * Its thread count is bounded by the number of workstreams, since
+     * {@link #submit} hands at most one request per workstream to it. No thread
+     * is started until the first submission.
      *
      * @return the executor
      */
-    public static Executor serialSubmitter() {
-        return Executors.newSingleThreadExecutor(runnable -> {
+    public static Executor daemonSubmitter() {
+        return Executors.newCachedThreadPool(runnable -> {
             Thread thread = new Thread(runnable, "flowtree-standard-job-submit");
             thread.setDaemon(true);
             return thread;
@@ -139,7 +146,7 @@ public final class StandardJobs implements ConsoleFeatures {
      * with the CI builders in {@code promptDirectory}.
      *
      * @param promptDirectory the CI prompt directory (see {@link CiPromptScript#defaultDirectory()})
-     * @param submitter       runs each submission; {@link #serialSubmitter()} in production
+     * @param submitter       runs each submission; {@link #daemonSubmitter()} in production
      * @return the registry
      */
     public static StandardJobs standard(Path promptDirectory, Executor submitter) {
