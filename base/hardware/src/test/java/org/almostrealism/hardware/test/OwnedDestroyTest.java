@@ -32,8 +32,8 @@ import java.util.Iterator;
 import java.util.List;
 
 /**
- * Validates the built-in {@link Destroyable#destroy()} for {@link Owned} fields
- * ({@link Destroyable#destroyOwned()}): release order, partial-failure aggregation, idempotence,
+ * Validates the built-in {@link Destroyable#destroy()} for {@link Owned} fields: overrides that
+ * reach it through the overridden {@code destroy()}, release order, partial-failure aggregation, idempotence,
  * null fields, borrowed fields that must survive, {@link Iterable} fields, and rejection of
  * fields that cannot be owned.
  *
@@ -112,7 +112,7 @@ public class OwnedDestroyTest {
 		private Resource zeta;
 	}
 
-	/** An owner with further cleanup, which calls the built-in release itself. */
+	/** An owner with further cleanup, which calls the overridden destroy to reach the built-in release. */
 	private static class CleaningOwner implements Destroyable {
 		/** The owned resource. */
 		@Owned
@@ -123,7 +123,22 @@ public class OwnedDestroyTest {
 		@Override
 		public void destroy() {
 			cleanups++;
-			destroyOwned();
+			Destroyable.super.destroy();
+		}
+	}
+
+	/** A subclass with further cleanup of its own, which calls the overridden destroy. */
+	private static class DerivedCleaningOwner extends CleaningOwner {
+		/** Owned by the subclass. */
+		@Owned
+		private Resource scratch;
+		/** The number of times the subclass's further cleanup ran. */
+		private int derivedCleanups;
+
+		@Override
+		public void destroy() {
+			derivedCleanups++;
+			super.destroy();
 		}
 	}
 
@@ -305,6 +320,32 @@ public class OwnedDestroyTest {
 		Assert.assertEquals(2, owner.cleanups);
 		Assert.assertEquals(1, buffer.destroyed);
 		Assert.assertNull(owner.buffer);
+	}
+
+	/**
+	 * An override chain where each destroy calls the one it overrides releases the owned fields
+	 * of every class in the hierarchy, once, and runs every level's further cleanup.
+	 */
+	@Test(timeout = 10000)
+	public void overrideChainReachesBuiltInRelease() {
+		List<String> log = new ArrayList<>();
+		DerivedCleaningOwner owner = new DerivedCleaningOwner();
+		CleaningOwner base = owner;
+		Resource buffer = new Resource(log, "buffer");
+		Resource scratch = new Resource(log, "scratch");
+		base.buffer = buffer;
+		owner.scratch = scratch;
+
+		owner.destroy();
+		owner.destroy();
+
+		Assert.assertEquals(2, owner.derivedCleanups);
+		Assert.assertEquals(2, base.cleanups);
+		Assert.assertEquals(1, buffer.destroyed);
+		Assert.assertEquals(1, scratch.destroyed);
+		Assert.assertEquals(Arrays.asList("scratch", "buffer"), log);
+		Assert.assertNull(base.buffer);
+		Assert.assertNull(owner.scratch);
 	}
 
 	/** An Iterable field releases its Destroyable elements in order and skips the others. */

@@ -33,7 +33,7 @@ import java.util.Map;
  * write per field. A class with no owned fields has an empty layout, and releasing it does
  * nothing.</p>
  *
- * @see Destroyable#destroyOwned()
+ * @see Destroyable#destroy()
  */
 final class OwnedFields {
 	/** The layout of every class whose owned fields have been released, computed on first use. */

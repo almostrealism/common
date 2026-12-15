@@ -26,14 +26,13 @@ import java.lang.annotation.Target;
  * Declares that an instance field holds something its object owns, so that destroying the
  * object destroys the field's value.
  *
- * <p>A {@link Destroyable} releases its owned fields with {@link Destroyable#destroyOwned()},
- * which the default {@link Destroyable#destroy()} calls. A class whose only cleanup is
- * releasing what it created therefore needs no {@code destroy()} of its own; a class with
- * further cleanup overrides {@code destroy()} and calls {@code destroyOwned()} from it.
- * An override that never reaches {@code destroyOwned()} — including one inherited from a
- * superclass — leaves every owned field of the object unreleased, and nothing currently
- * reports it, so check the effective {@code destroy()} of a class before annotating its
- * fields.</p>
+ * <p>The default {@link Destroyable#destroy()} releases the owned fields of the object. A class
+ * whose only cleanup is releasing what it created therefore needs no {@code destroy()} of its
+ * own; a class with further cleanup overrides {@code destroy()} and calls the {@code destroy()}
+ * it overrides ({@code super.destroy()}, or {@code Destroyable.super.destroy()} when it
+ * implements the interface directly), so that the chain of overrides ends at the default. An
+ * override that does not call the one it overrides — including one inherited from a superclass
+ * — leaves every owned field of the object unreleased.</p>
  *
  * <pre>{@code
  * public class Resampler implements Destroyable {
@@ -56,7 +55,7 @@ import java.lang.annotation.Target;
  *       weights loaded by a {@code StateDictionary} and shared between models, a buffer passed
  *       to a constructor, a collaborator another object compiled — belongs to whoever created
  *       it. Leaving such a field unannotated is what keeps it alive when the borrower is
- *       destroyed; nothing unannotated is ever released by {@code destroyOwned()}.</li>
+ *       destroyed; nothing unannotated is ever released by {@code destroy()}.</li>
  *   <li><strong>Ownership is declared, never handed over.</strong> There is no method through
  *       which another object can give this one something to own. A field that accepts values
  *       from outside (a setter, a constructor argument) must not be annotated.</li>
@@ -77,7 +76,7 @@ import java.lang.annotation.Target;
  * released subclass first (the reverse of construction), and within one class in field-name
  * order, so the sequence is the same on every run.</p>
  *
- * @see Destroyable#destroyOwned()
+ * @see Destroyable#destroy()
  */
 @Documented
 @Retention(RetentionPolicy.RUNTIME)

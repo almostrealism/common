@@ -57,11 +57,14 @@ import java.util.List;
  *
  * <h2>Default Implementation</h2>
  * <p>The default {@link #destroy()} implementation releases the object's {@link Owned}
- * fields through {@link #destroyOwned()} and does nothing else, so for a class without owned
- * fields it is a no-op. A class whose only cleanup is releasing what it created declares those
- * fields {@link Owned} and needs no {@code destroy()} of its own; a class with further cleanup
- * overrides {@link #destroy()} and must call {@link #destroyOwned()} from it, or its owned
- * fields are never released.</p>
+ * fields and does nothing else, so for a class without owned fields it is a no-op. The
+ * contract is that <strong>every override of {@code destroy()} calls the {@code destroy()} it
+ * overrides</strong> — {@code super.destroy()} when a superclass declares one, or
+ * {@code Destroyable.super.destroy()} (through whichever interface supplies it) when the class
+ * implements the interface directly — so the call chain always reaches this default and the
+ * owned fields of every class in the hierarchy are released. A class whose only cleanup is
+ * releasing what it created declares those fields {@link Owned} and needs no
+ * {@code destroy()} of its own.</p>
  *
  * <h2>Static Helper Method</h2>
  * <p>The {@link #destroy(Object)} static method provides a convenient way to
@@ -94,7 +97,7 @@ import java.util.List;
  *             kernel = null;
  *         }
  *
- *         destroyOwned();
+ *         Destroyable.super.destroy();
  *     }
  * }
  * }</pre>
@@ -125,13 +128,25 @@ public interface Destroyable extends AutoCloseable {
 	 * idempotent - calling it multiple times should be safe and have no effect
 	 * after the first call.</p>
 	 *
-	 * <p>The default implementation releases this object's {@link Owned} fields with
-	 * {@link #destroyOwned()}, and does nothing else; for a class that declares no owned
-	 * fields it does nothing at all. An implementation with further cleanup overrides this
-	 * method and calls {@link #destroyOwned()} from it.</p>
+	 * <p>The default implementation destroys the value of every {@link Owned} field of this
+	 * object, in the order {@link Owned} defines, clears those fields, and does nothing else; for
+	 * a class that declares no owned fields it does nothing at all. An override with further
+	 * cleanup must call the {@code destroy()} it overrides ({@code super.destroy()}, or
+	 * {@code Destroyable.super.destroy()} when the class implements this interface directly),
+	 * so that this default always runs.</p>
+	 *
+	 * <p>Each owned field is read and cleared to {@code null} while holding this object's
+	 * monitor, and the values are destroyed afterwards with the failure aggregation of
+	 * {@link #releaseAll(Iterable)}: every value is attempted, the first failure is rethrown
+	 * once all have run, and later failures are attached to it as suppressed. Because the
+	 * fields are cleared first, destroying the object twice releases nothing further, and a
+	 * {@code null} field is skipped. Fields that are not annotated are never touched, which is
+	 * what keeps borrowed values (see {@link Owned}) alive. The owned fields of a class are
+	 * found by reflection once and cached, so this costs a read and a write per owned field.</p>
 	 *
 	 * <p><strong>Implementation Guidelines:</strong></p>
 	 * <ul>
+	 *   <li>Always call the overridden {@code destroy()}</li>
 	 *   <li>Make this method idempotent (safe to call multiple times)</li>
 	 *   <li>Declare what the object creates and owns with {@link Owned} rather than
 	 *       releasing it by hand, and never release a value a caller supplied</li>
@@ -139,28 +154,12 @@ public interface Destroyable extends AutoCloseable {
 	 *   <li>Handle cleanup failures gracefully</li>
 	 *   <li>Don't throw checked exceptions (use runtime exceptions if needed)</li>
 	 * </ul>
-	 */
-	default void destroy() { destroyOwned(); }
-
-	/**
-	 * Destroys the value of every {@link Owned} field of this object, in the order
-	 * {@link Owned} defines, and clears those fields.
-	 *
-	 * <p>Each field is read and cleared to {@code null} while holding this object's monitor,
-	 * and the values are destroyed afterwards with the failure aggregation of
-	 * {@link #releaseAll(Iterable)}: every value is attempted, the first failure is rethrown
-	 * once all have run, and later failures are attached to it as suppressed. Because the
-	 * fields are cleared first, calling this again — or destroying the object twice — releases
-	 * nothing further, and a {@code null} field is skipped. Fields that are not annotated are
-	 * never touched, which is what keeps borrowed values (see {@link Owned}) alive.</p>
-	 *
-	 * <p>The owned fields of a class are found by reflection once and cached, so this costs a
-	 * read and a write per owned field.</p>
 	 *
 	 * @throws IllegalStateException if an {@link Owned} field of this class is static, final,
 	 *                               or neither {@link Destroyable} nor {@link Iterable}
 	 */
-	default void destroyOwned() {
+	default void destroy() {
+		// TODO(review): nothing enforces that overrides call super.destroy(); a leaking chain silently skips @Owned fields
 		OwnedFields.of(getClass()).release(this);
 	}
 

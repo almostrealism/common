@@ -596,7 +596,7 @@ public class MemoryDataCopy implements ParallelProcess<Process<?, Runnable>, Run
 			if (previousCopy != null) previousCopy.waitForUninterruptibly();
 			sourceInto = null;
 			previousCopy = null;
-			destroyOwned();
+			Destroyable.super.destroy();
 		}
 	}
 

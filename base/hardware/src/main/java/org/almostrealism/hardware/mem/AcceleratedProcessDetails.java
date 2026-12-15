@@ -564,7 +564,7 @@ public class AcceleratedProcessDetails implements Destroyable, ConsoleFeatures {
 	 */
 	@Override
 	public void destroy() {
-		Destroyable.releaseAll(List.<Runnable>of(this::destroyOwned, this::releaseResources));
+		Destroyable.releaseAll(List.<Runnable>of(() -> Destroyable.super.destroy(), this::releaseResources));
 	}
 
 	/**

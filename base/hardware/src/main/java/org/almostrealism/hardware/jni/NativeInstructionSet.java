@@ -277,10 +277,6 @@ public interface NativeInstructionSet extends InstructionSet, ConsoleFeatures {
 		return false;
 	}
 
-	/** No-op; native libraries remain loaded for the lifetime of the JVM. */
-	@Override
-	default void destroy() { }
-
 	/**
 	 * Executes the native kernel with the given arguments.
 	 * Extracts memory pointers, offsets, and sizes from the {@link MemoryData} arguments

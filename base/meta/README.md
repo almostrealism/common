@@ -111,12 +111,14 @@ public class TemporalCell implements Lifecycle {
 ```
 
 **Owned fields.** Instead of releasing what an object created by hand, declare it with
-`@Owned`. The default `Destroyable.destroy()` calls `destroyOwned()`, which destroys every
+`@Owned`. The default `Destroyable.destroy()` destroys every
 owned field (in ascending `order()`, then subclass first, then by field name), clears it, and
 keeps going past a failure as `Destroyable.releaseAll` does. Fields that are not annotated are
 borrowed and never released, so a caller-supplied value (weights shared through a
 `StateDictionary`, a buffer passed to a constructor) must never be annotated. A class with
-further cleanup overrides `destroy()` and calls `destroyOwned()` from it.
+further cleanup overrides `destroy()` and must call the `destroy()` it overrides
+(`super.destroy()`, or `Destroyable.super.destroy()` when it implements the interface directly),
+so that every override chain ends at the default and releases the owned fields of every class.
 
 ```java
 import io.almostrealism.lifecycle.Owned;
