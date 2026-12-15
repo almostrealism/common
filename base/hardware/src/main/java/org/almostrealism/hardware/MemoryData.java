@@ -681,6 +681,19 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	}
 
 	/**
+	 * Returns {@code true} when logical element {@code i} of this memory is element {@code i}
+	 * of its backing memory, so that a value written to the backing memory in order is read back
+	 * in the same order. That holds when there is no {@link #getMemOrdering() memory ordering};
+	 * an implementation that maps its logical elements in any other way, such as a shape that
+	 * repeats or permutes them, refines this.
+	 *
+	 * @return whether this memory's logical elements are its backing memory in order
+	 */
+	default boolean isRegularLayout() {
+		return getMemOrdering() == null;
+	}
+
+	/**
 	 * Returns {@code true} if this instance and {@code other} present the same elements of
 	 * the same underlying memory in the same order, so that element {@code i} of one is
 	 * element {@code i} of the other. This holds for distinct views of one collection that
