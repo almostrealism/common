@@ -64,7 +64,7 @@ Three facts constrain the design.
 | `ParameterUpdate`, `Learning` | `domain/graph`, `org.almostrealism.layers` | `apply(name, weights, gradient) → Supplier<Runnable>`; `scaled(lr)`, `disabled()`. `AdamOptimizer` (`engine/optimize`) implements it |
 | `CompiledModel` | `domain/graph`, `org.almostrealism.model` | Concrete class with protected constructors. **`ModelOptimizer` uses exactly four of its members:** `getOutputShape()`, `getOutput()`, `submitForward(dependsOn, input, args...)` and `submitBackward(dependsOn, gradient)` |
 | `ModelOptimizer` | `engine/optimize` | Per sample: `submitForward`, then the loss gradient into a device collection, then the loss terms, a host wait for the scalar loss, then `submitBackward(gradient)`. Epochs, validation, patience and early stopping are all here |
-| `Submittable.of(Runnable)` | `base` | A plain `Runnable` becomes a host submission: it waits for its dependency, runs synchronously and returns `null` |
+| `Submittable.of(Runnable)` | `base/code`, `io.almostrealism.concurrent` | A plain `Runnable` becomes a host submission: it waits for its dependency, runs synchronously and returns `null` |
 
 Module dependencies, from the `pom.xml` files: `ar-optimize` → `ar-graph` → `ar-heredity` →
 `ar-time` → `ar-geometry` → `ar-algebra`. `ar-time` therefore sees `CollectionProducer.delta`,
@@ -82,9 +82,11 @@ r_{t+1} = F(r_t, u_t, θ)
 ```
 
 Here `r` is the state, `u_t` the drive at step `t` and `θ` the parameters (collections read by
-the step). A readout `y_j = h(r_{(j+1)k})` is recorded every `k` steps, giving `T/k` samples
-(`T` must be a multiple of `k`). The loss is `L = ℓ(y, target)`, which `ModelOptimizer`'s
-`LossProvider` computes. Its gradient `G = ∂L/∂y` has the shape of the recorded readout.
+the step). A readout `y_j = h(r_{(j+1)k})` is recorded every `k` steps, giving `T/k` samples.
+`T` must be a multiple of `k`: otherwise the after-step recording holds `floor(T/k)` samples,
+`r_T` is not a readout, and the injection row of 4.3 is undefined. A partial tail is not given a
+meaning; `TrajectoryModel`'s constructor rejects `T % k != 0` (4.5). The loss is
+`L = ℓ(y, target)`, which `ModelOptimizer`'s `LossProvider` computes. Its gradient `G = ∂L/∂y` has the shape of the recorded readout.
 
 Adjoint, with `a_t = ∂L/∂r_t`:
 
@@ -177,7 +179,7 @@ The trajectory is therefore a `SimulationRunner` recording, owned and released b
 written on the device and never read by the host. Memory is `T × n` values without
 checkpointing. For the 11,751-type matrix at `T = 200` that is 2.35 M values (9.4 MB in FP32).
 The drive recording of 4.5 adds `T × n_in` values, which is at most the same again when the drive
-is per unit.
+is per unit, and the owned drive-sequence buffer of 4.5 adds another `T × n_in`.
 
 ### 4.3 The adjoint as a `Temporal` stepped by its own `SimulationRunner`
 
@@ -271,7 +273,8 @@ composes:
 
 - the `DifferentiableTemporal` system;
 - a **forward** `SimulationRunner` over the system with a caller-supplied counter, a boundary
-  input at interval 1 writing row `t` of the drive sequence into `getDrive()`, a before-step
+  input at interval 1 writing row `t` of the owned drive-sequence buffer (filled by each
+  `submitForward`, below) into `getDrive()`, a before-step
   recording of the state at interval 1 (the trajectory), a before-step recording of `getDrive()`
   at interval 1 (the drive recording, which the adjoint restores from), and an after-step
   recording of the readout `h` at interval `k` (the model output);
@@ -283,7 +286,8 @@ Its contract is the one `ModelOptimizer` needs:
 | Member | Behaviour |
 |---|---|
 | `getOutputShape()` / `getOutput()` | The readout recording buffer, `(T/k, width)` |
-| `submitForward(dependsOn, drive, initialState?)` | Binds the drive sequence `(T, n_in)` (primary input) and the optional initial state (argument 0, zeros if absent). Then, as one host submission: `forward.reset()`, then `forward.run(T)`. The initial state is written by a boundary input of the forward runner at interval `T`, so it is due only before step 0 of that run (see the ordering note below) |
+| constructor | Takes the system, `T`, the readout `h` and its interval `k`. Rejects `T % k != 0` with an exception naming both (section 3) |
+| `submitForward(dependsOn, drive, initialState?)` | Takes the drive sequence `(T, n_in)` (primary input) and the optional initial state (argument 0). Then, as one host submission: copy them into the model's owned drive-sequence and initial-state buffers, `forward.reset()`, then `forward.run(T)`. The initial state is written by a boundary input of the forward runner at interval `T`, so it is due only before step 0 of that run (see the ordering note below). That input is registered unconditionally and copies from the owned initial-state buffer, which the submission fills with the caller's state or with zeros when none is given, so every sample starts from the stated state and never from what the previous pass left behind |
 | `submitBackward(dependsOn, G)` | Binds `G`. Then, as one host submission: `adjoint.reset()`, `adjoint.run(T)`, then the compiled parameter updates |
 | input gradient | The drive-gradient buffer, `∂L/∂u` (and `∂L/∂r_0` alongside), for a caller that chains this model behind another, which is the later implant case |
 
@@ -301,14 +305,23 @@ both, which holds for every `DifferentiableTemporal`, not only for systems that 
 (`RatePopulation` today is neither a `Setup` nor a `Lifecycle`, so either order would work for it;
 the contract must not depend on that.) The same ordering is required of the replay restore in 4.7.
 
+*Why "zeros if absent" needs its own write.* Neither `reset()` nor setup clears `RatePopulation`'s
+state, and after a backward pass the state collection holds `r_0` (4.3). A sample submitted
+without an initial state would otherwise start from that stale `r_0`. The zero state is therefore
+an explicit write by the same boundary input, from a zero-filled owned buffer, and step 5 tests
+two consecutive samples without an initial state.
+
 *Why the backward reads only what the forward recorded.* `ModelOptimizer.optimize` issues the
 next sample's `submitForward` immediately after the previous sample's `submitBackward`, with only
 the backward's completion as its dependency. `CompiledModel` documents the matching contract:
 inputs and the output gradient are "bound to the pass as it is issued", so a caller may hand the
 next pass other inputs as soon as the call returns. `TrajectoryModel` keeps the same contract:
 
-- The drive sequence and initial state are bound when `submitForward` is called, and read only
-  by the forward run. The adjoint never reads them. It restores `u_t` from the drive recording
+- The submitted operation captures the drive and initial-state collections passed to *that*
+  call and copies them into the model's owned buffers as its first compiled operation. The
+  model keeps no field holding "the current binding" that a later call could replace before an
+  earlier submission reads it. The owned buffers are read only by the forward run. The adjoint
+  never reads them. It restores `u_t` from the drive recording
   and `r_t` from the trajectory, both written by the forward of the same sample. The next
   sample's forward, which overwrites both recordings, is ordered after this backward's
   completion. Rebinding the drive for sample `i + 1` therefore cannot change the gradients of
@@ -321,7 +334,11 @@ next pass other inputs as soon as the call returns. `TrajectoryModel` keeps the 
 With the host submissions above, each call runs its whole pass before it returns
 (`Submittable.of` waits for the dependency, runs the operation and returns `null`), so today
 nothing overlaps anyway. The contract is stated so that it stays correct if the passes are
-later issued without that host wait. It costs the drive recording's memory (4.2).
+later issued without that host wait. It costs the drive recording's memory (4.2). Even then,
+one model owns one forward runner, one adjoint runner and one set of recordings, so passes on
+one model cannot run concurrently: each submission must be ordered after the previous pass by
+its `dependsOn`, which `ModelOptimizer` does. Making passes asynchronous would therefore also
+have to reject (or serialize) a submission that is not so ordered; that is not part of this plan.
 
 ### 4.6 Extracting the interface `ModelOptimizer` depends on
 
@@ -358,7 +375,7 @@ horizon needs it (Q-H). The design is settled now so that the earlier steps do n
   `C ≈ √T` the memory is about `2√T·n`.
 - A **replay `SimulationRunner`** over the same system holds a before-step recording at interval
   1 with capacity `C`, which is the segment trajectory. The drive gather in both runners reads
-  row `offset + step`: the forward from the bound drive sequence, the replay from the forward's
+  row `offset + step`: the forward from the owned drive-sequence buffer, the replay from the forward's
   drive recording, so a replay never reads a binding the caller may already have replaced (4.5).
   `offset` is a one-element device collection: 0 for the forward run, and for a replay the
   segment start, written by a compiled operation from the adjoint counter. The drive recording
@@ -572,9 +589,15 @@ approach the teacher's. The new classes contain no loop over steps, samples or e
 code-policy check passes. A disabled parameter has no accumulator and no VJP operation
 (asserted on the compiled adjoint). The parameter mapping of 4.4 is tested: a new model trains
 nothing; `setParameterUpdate(name, update)` enables exactly that parameter; an unknown name and
-a setter called after the first backward both throw. A per-pass test issues sample 2's
-`submitForward` with a different drive directly after sample 1's `submitBackward`, before
-waiting on it, and asserts that sample 1's gradients equal those of sample 1 trained alone (4.5).
+a setter called after the first backward both throw. The constructor rejects `T % k != 0`.
+Per-pass binding (4.5) is tested as the submissions actually behave: `Submittable.of` returns
+only after the pass has run, so "before the backward completes" cannot be observed and is not
+claimed. Instead, after sample 1's `submitForward` returns, the test overwrites the drive and
+initial-state collections it passed, then calls `submitBackward`, and asserts that the
+gradients equal those of an untouched run of sample 1. This shows the adjoint reads only the
+recordings. Two consecutive forwards with no initial state both start from zero: the second
+sample's readout equals that sample run on a fresh model, even though the preceding backward
+left the state at `r_0`.
 
 **Step 6: Scale measurement and the internals page** (`studio/bioscience` test, `docs/internals`).
 The section 8 scale check on the 250-type fixture, plus
@@ -674,3 +697,10 @@ None of this filing is done before approval (Q-A).
   wants `W` frozen must then disable it by name? The alternative is for the all-parameters
   setter to skip parameters a system marks as frozen by default. That is cheaper at connectome
   scale, but it gives `Learning` a meaning here that it has nowhere else.
+- **Q-L. Copying the caller's drive per pass.** 4.5 copies the drive sequence into an owned
+  buffer at the start of each forward, so the forward never reads a collection the caller may
+  reuse. That costs a `T × n_in` copy per sample and a second `T × n_in` buffer. The alternative
+  is for the forward to read the caller's collection directly and to require, as `CompiledModel`
+  does for `G`, that it stays unchanged until the forward completes. With today's synchronous
+  submissions both are correct; the copy matters only if passes become asynchronous. Which does
+  the owner prefer?
