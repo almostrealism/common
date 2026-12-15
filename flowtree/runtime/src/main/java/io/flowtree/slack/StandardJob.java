@@ -214,13 +214,15 @@ public final class StandardJob implements ConsoleFeatures {
      * the job and a link to its thread, or why it was not submitted.
      *
      * <p>The in-flight check and the submission are one critical section only
-     * when calls are serialized; {@link StandardJobs#submit} runs every
-     * standard-job submission on one thread for that reason. That serializes
-     * standard jobs only: {@code /api/submit} itself does not refuse a job
-     * because another is in flight, so a submission from another source (CI,
-     * ar-manager) that lands between the check and the submit is not excluded
-     * by this check. A remediation pass is refused when its branch has no
-     * resolvable open pull request, since the per-PR cap could not count it;
+     * when no other call for the same workstream runs concurrently;
+     * {@link StandardJobs#submit} guarantees that by reserving the workstream
+     * for the duration of the call, while calls for different workstreams may
+     * run in parallel. That excludes other standard-job requests only:
+     * {@code /api/submit} itself does not refuse a job because another is in
+     * flight, so a submission from another source (CI, ar-manager) that lands
+     * between the check and the submit is not excluded by this check. A
+     * remediation pass is refused when its branch has no resolvable open pull
+     * request, since the per-PR cap could not count it;
      * a workstream with no repository URL (one set up from a local working
      * directory) is refused with that reason, since no lookup is possible.</p>
      *
