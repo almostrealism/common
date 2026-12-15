@@ -256,16 +256,21 @@ The loop also ends when no review is coming for a pass whose gates passed. A
 remediation pass may set `settleWithoutReview` (CI's `auto-review-submit` does,
 from the validate run's `gates_passed`); when the controller then dispatches no
 review — it refuses the submission because automated jobs are off, or
-`RemediationBudgetGuard` skips it as a repeat (`Skip.repeat()`: the same pass
-already ran on the head commit and no review thread has opened since, which is
-what happens when only a companion branch moved) — `SettledCiHandler` starts the
+`RemediationBudgetGuard` skips it as a settled repeat (`Skip.settled()`: the
+same pass already ran on the head commit and ended without a change to review,
+and no review thread has opened since, which is what happens when only a
+companion branch moved) — `SettledCiHandler` starts the
 settled CI exactly as a settled review would, on the primary repository and on
 every dependent repository with an open pull request on the branch. The answer
 carries the outcome as `settledCi`. With automated jobs off the workstream is
 only resolved, never registered, and a branch that resolves as a dependent
 repository is answered `matchedAsDependentRepo` instead, since its owner's
 submission starts the runs of both. The per-PR cap and an unreadable remediation
-record stop the loop for a person and never settle it.
+record stop the loop for a person and never settle it, and so does a repeat of a
+pass that is still running or that failed: the remediation record remembers
+whether the last dispatched pass ended without a change to review
+(`RemediationState.isLastPassSettled()`), and only that outcome is a clean
+review.
 
 A commit whose changed paths all fall under a directory marked `.ftignore` ends
 the loop the same way, even though it is a pushed commit. The job that made it

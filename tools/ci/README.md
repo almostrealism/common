@@ -501,7 +501,8 @@ the restarted validate run's auto-review is the same pass that already ran on
 that head, and the controller skips it as a repeat ("already ran on commit ...
 and no review thread has opened since"). Without more, nothing then started the
 test runs and the owning pull request sat at `ci: auto-review`, then
-`ci: stalled`. A skipped repeat is therefore treated as a clean review: when the
+`ci: stalled`. A skipped repeat of a pass that ended without a change to review is therefore
+treated as a clean review: when the
 validate run's gates passed (`auto-review-submit` sends `SETTLE_WITHOUT_REVIEW`,
 which `submit-agent-job.sh` forwards as `settleWithoutReview`), the controller
 starts the test runs of the owner and of every companion with an open pull
@@ -512,7 +513,9 @@ covers automated jobs being off: the controller refuses every automated
 submission, but a passing pass's refusal still starts the test runs (a
 companion's refusal names its owner, so it reads `ci: companion`). A test run
 that then fails has its fix refused like any automated job, so it reads
-`ci: needs attention`, never `ci: auto-fix`.
+`ci: needs attention`, never `ci: auto-fix`. A repeat of a pass that is still
+running, or that failed, is skipped without starting anything: the review's own
+completion (or a new commit) moves the pull request on.
 
 Why the repeat settles rather than counting companion heads in the dedupe key:
 the controller would have to read every companion head from GitHub on each

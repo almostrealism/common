@@ -47,10 +47,13 @@ import java.util.function.Function;
  * ({@link RemediationState#isRepeatOf}). That pass would look at exactly what the
  * last one looked at, so it is skipped without being counted. A new commit, a
  * different kind of pass, or a new review thread dispatches as before; so does
- * any pass whose pull request cannot be looked up. A repeat is reported as one
- * ({@link Skip#repeat()}): the loop has settled on this content, so the
+ * any pass whose pull request cannot be looked up. A repeat of a pass that has
+ * ended without a reviewable change is reported as settled
+ * ({@link Skip#settled()}): the loop has settled on this content, so the
  * endpoint may start the branch's test runs instead of leaving it waiting for a
- * review that is not coming (see {@code SettledCiHandler}).</p>
+ * review that is not coming (see {@code SettledCiHandler}). A repeat of a pass
+ * that is still running, or that failed, is skipped all the same but is not
+ * settled: its outcome is not yet a clean review.</p>
  *
  * <p>The second is the <em>cap</em>. Every dispatched remediation pass
  * counts, whether or not it commits and whatever review comments are open;
@@ -254,10 +257,11 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
     /**
      * Returns why a remediation-pass submission should be skipped, or
      * {@code null} to dispatch it, as {@link #skipReason(String, boolean, String, String)}
-     * does, and also says whether the skip is a {@link Skip#repeat() repeat}: the
-     * pass already ran on this commit and no review thread has opened since, so
-     * the review loop has nothing new to look at. A caller uses that to treat the
-     * skip as a clean review rather than as a stop.
+     * does, and also says whether the skip is {@link Skip#settled() settled}: the
+     * pass already ran on this commit and ended without a reviewable change, and
+     * no review thread has opened since, so the review loop has nothing new to
+     * look at. A caller uses that to treat the skip as a clean review rather than
+     * as a stop.
      *
      * @param workstreamId    the workstream (branch / PR) key
      * @param remediationPass whether this is a remediation-pass submission
@@ -304,9 +308,13 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
             case BUDGET_SPENT_SILENT:
                 return new Skip("Per-PR remediation cap of " + budget
                     + " passes reached; auto-dispatch paused pending a person", false);
-            case ALREADY_REVIEWED:
+            case ALREADY_SETTLED:
                 return new Skip("The last remediation pass of this kind already ran on commit "
-                    + triggerCommit + " and no review thread has opened since", true);
+                    + triggerCommit + " without a change to review and no review thread has opened since",
+                    true);
+            case ALREADY_REVIEWED:
+                return new Skip("The last remediation pass of this kind was already dispatched on commit "
+                    + triggerCommit + " and has not settled; no review thread has opened since", false);
             case UNAVAILABLE:
                 return new Skip("Remediation state could not be read; refusing automated submission "
                     + "until it can be read again", false);
@@ -382,13 +390,15 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
     /**
      * Why a remediation-pass submission is skipped.
      *
-     * <p>A {@link #repeat() repeat} is the one skip that says the review loop has
-     * already settled on this content: the same kind of pass ran on the same
-     * commit and nobody has opened a review thread since. The other skips — the
-     * per-PR cap, an unreadable record — stop the loop pending a person.</p>
+     * <p>A {@link #settled() settled} skip is the one that says the review loop
+     * has already settled on this content: the same kind of pass ran on the same
+     * commit, ended without a change to review, and nobody has opened a review
+     * thread since. The other skips — a repeat of a pass still running or one
+     * that failed, the per-PR cap, an unreadable record — stop the loop.</p>
      *
-     * @param reason the human-readable reason, reported to the submitter
-     * @param repeat whether the pass repeats the last one with nothing new to look at
+     * @param reason  the human-readable reason, reported to the submitter
+     * @param settled whether the pass repeats a finished, clean one with nothing
+     *                new to look at
      */
-    public record Skip(String reason, boolean repeat) { }
+    public record Skip(String reason, boolean settled) { }
 }

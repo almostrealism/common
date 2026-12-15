@@ -48,9 +48,10 @@ import java.util.function.Function;
  *   <li>the withheld-review path, {@link #automatedRejection} and
  *       {@link #onReviewWithheld}: a remediation pass whose gates passed — it
  *       says so with {@value #SETTLE_FIELD} — is refused because automated jobs
- *       are off, or skipped because the same pass already ran on the commit with
- *       no review thread opened since. No review is coming, so the submission is
- *       treated as a clean review and the test run starts, on the primary
+ *       are off, or skipped because the same pass already ran on the commit,
+ *       ended without a change to review, and no review thread opened since.
+ *       No review is coming, so the submission is treated as a clean review
+ *       and the test run starts, on the primary
  *       repository and on every dependent repository with an open pull request
  *       on the branch. The response reports the outcome as {@code settledCi}.</li>
  * </ul>
@@ -194,10 +195,12 @@ final class SettledCiHandler implements ConsoleFeatures {
     }
 
     /**
-     * Starts the test run when a remediation pass was skipped as a
-     * {@link RemediationBudgetGuard.Skip#repeat() repeat}
+     * Starts the test run when a remediation pass was skipped as
+     * {@link RemediationBudgetGuard.Skip#settled() settled}
      * and declared that its gates passed: the same pass already looked at this
-     * commit, nobody has opened a review thread since, so the loop has settled.
+     * commit and ended without a change to review, nobody has opened a review
+     * thread since, so the loop has settled. A repeat of a pass that is still
+     * running, or that failed, starts nothing.
      * This is what moves a pull request on when only its companion branch in a
      * dependent repository changed: the primary head, and with it the dedupe
      * key, stayed the same.
@@ -210,8 +213,7 @@ final class SettledCiHandler implements ConsoleFeatures {
      */
     String onReviewWithheld(String body, Workstream workstream,
                             RemediationBudgetGuard.Skip skip) {
-        // TODO(review): a repeat does not prove the earlier pass finished cleanly; it may be running or failed.
-        if (!skip.repeat() || !settlesWithoutReview(body)) return "";
+        if (!skip.settled() || !settlesWithoutReview(body)) return "";
         return startWithoutReview(workstream, JsonFieldExtractor.extractString(body, "targetBranch"));
     }
 

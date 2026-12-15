@@ -38,8 +38,13 @@ import io.flowtree.github.ReviewActivity;
  * <p>It also records what the last dispatched pass ran against: the commit that
  * triggered it and the {@link ReviewActivity} on the pull request at that
  * moment. A pass of the same kind re-triggered on that commit, with no review
- * thread opened since, has nothing new to look at ({@link #isRepeatOf}). The record is immutable; {@link RemediationStateStore}
- * returns a fresh one on each change.</p>
+ * thread opened since, has nothing new to look at ({@link #isRepeatOf}). Whether
+ * that pass has ended without a reviewable change is recorded too
+ * ({@link #isLastPassSettled}): only then does a repeat mean the content was
+ * reviewed cleanly, rather than that its review is still running or failed.</p>
+ *
+ * <p>The record is immutable; {@link RemediationStateStore} returns a fresh one
+ * on each change.</p>
  *
  * @author Michael Murray
  * @see RemediationStateStore
@@ -65,6 +70,13 @@ public final class RemediationState {
     private final ReviewActivity lastReviewed;
 
     /**
+     * Whether the last dispatched pass has ended and settled the loop: it
+     * succeeded without a reviewable change. {@code false} while it is running,
+     * and when it failed, was cancelled or committed something.
+     */
+    private final boolean lastPassSettled;
+
+    /**
      * Creates a remediation record.
      *
      * @param workstreamId       the workstream (branch / PR) key
@@ -74,12 +86,12 @@ public final class RemediationState {
      */
     public RemediationState(String workstreamId, int passCount,
                             String lastProducedCommit, boolean notified) {
-        this(workstreamId, passCount, lastProducedCommit, notified, null, null);
+        this(workstreamId, passCount, lastProducedCommit, notified, null, null, false);
     }
 
     /**
      * Creates a remediation record that also knows what the last dispatched pass
-     * ran against.
+     * ran against and whether it has settled the loop.
      *
      * @param workstreamId         the workstream (branch / PR) key
      * @param passCount            dispatched passes since the last reset, never negative
@@ -87,15 +99,19 @@ public final class RemediationState {
      * @param notified             whether the cap-reached ping was already sent
      * @param lastDispatchedCommit the commit that triggered the last dispatched pass, or {@code null}
      * @param lastReviewed         the review activity it ran against, or {@code null}
+     * @param lastPassSettled      whether the last dispatched pass ended without a
+     *                             reviewable change ({@link #afterPassSettled})
      */
     public RemediationState(String workstreamId, int passCount, String lastProducedCommit,
-                            boolean notified, String lastDispatchedCommit, ReviewActivity lastReviewed) {
+                            boolean notified, String lastDispatchedCommit, ReviewActivity lastReviewed,
+                            boolean lastPassSettled) {
         this.workstreamId = workstreamId;
         this.passCount = Math.max(0, passCount);
         this.lastProducedCommit = lastProducedCommit;
         this.notified = notified;
         this.lastDispatchedCommit = lastDispatchedCommit;
         this.lastReviewed = lastReviewed;
+        this.lastPassSettled = lastPassSettled;
     }
 
     /**
@@ -125,6 +141,14 @@ public final class RemediationState {
 
     /** Returns the review activity the last dispatched pass ran against, or {@code null}. */
     public ReviewActivity getLastReviewed() { return lastReviewed; }
+
+    /**
+     * Returns whether the last dispatched pass has ended and settled the loop —
+     * it succeeded without a reviewable change. A repeat of a pass that has not
+     * (it is still running, or it failed) says nothing about whether the content
+     * was reviewed cleanly.
+     */
+    public boolean isLastPassSettled() { return lastPassSettled; }
 
     /**
      * Returns whether a pass triggered on {@code commit} against {@code activity}
@@ -183,7 +207,7 @@ public final class RemediationState {
      * Returns the record left by dispatching one remediation pass triggered on
      * {@code commit} against {@code activity}: the count increments and the pass
      * is recorded as the last one dispatched, so a re-trigger with nothing new can
-     * be recognised ({@link #isRepeatOf}).
+     * be recognised ({@link #isRepeatOf}). The new pass has not settled yet.
      *
      * @param commit   the commit that triggered the pass, or {@code null}
      * @param activity the review activity it ran against, or {@code null}
@@ -191,7 +215,7 @@ public final class RemediationState {
      */
     public RemediationState afterDispatch(String commit, ReviewActivity activity) {
         return new RemediationState(workstreamId, passCount + 1, lastProducedCommit, notified,
-                commit, activity);
+                commit, activity, false);
     }
 
     /**
@@ -206,7 +230,7 @@ public final class RemediationState {
      */
     public RemediationState afterForeignCommitReset() {
         return new RemediationState(workstreamId, 0, lastProducedCommit, false,
-                lastDispatchedCommit, lastReviewed);
+                lastDispatchedCommit, lastReviewed, lastPassSettled);
     }
 
     /**
@@ -220,7 +244,25 @@ public final class RemediationState {
      */
     public RemediationState withProducedCommit(String commit) {
         return new RemediationState(workstreamId, passCount, commit, notified,
-                lastDispatchedCommit, lastReviewed);
+                lastDispatchedCommit, lastReviewed, lastPassSettled);
+    }
+
+    /**
+     * Returns the record left by a remediation pass sent for {@code triggerCommit}
+     * ending without a reviewable change. Only the last dispatched pass can settle
+     * the loop: a pass for another commit — an earlier one finishing late — or one
+     * that named no commit leaves the record unchanged.
+     *
+     * @param triggerCommit the commit the ended pass was dispatched for, or {@code null}
+     * @return the updated record
+     */
+    public RemediationState afterPassSettled(String triggerCommit) {
+        if (triggerCommit == null || triggerCommit.isEmpty()
+                || !triggerCommit.equals(lastDispatchedCommit)) {
+            return this;
+        }
+        return new RemediationState(workstreamId, passCount, lastProducedCommit, notified,
+                lastDispatchedCommit, lastReviewed, true);
     }
 
     /**
@@ -232,7 +274,7 @@ public final class RemediationState {
      */
     public RemediationState afterNotified() {
         return new RemediationState(workstreamId, passCount, lastProducedCommit, true,
-                lastDispatchedCommit, lastReviewed);
+                lastDispatchedCommit, lastReviewed, lastPassSettled);
     }
 
     /**
@@ -245,6 +287,6 @@ public final class RemediationState {
      */
     public RemediationState afterNotificationUndelivered() {
         return new RemediationState(workstreamId, passCount, lastProducedCommit, false,
-                lastDispatchedCommit, lastReviewed);
+                lastDispatchedCommit, lastReviewed, lastPassSettled);
     }
 }

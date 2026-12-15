@@ -18,6 +18,7 @@ package io.flowtree.controller;
 
 import io.flowtree.github.PullRequestEscalation;
 import io.flowtree.github.ReviewActivity;
+import io.flowtree.jobs.JobCompletionEvent;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
@@ -223,34 +224,169 @@ public class RemediationRepeatPassTest extends TestSuiteBase {
     }
 
     /**
-     * A repeat — what a pull request whose companion branch moved, but whose own
-     * head did not, submits — is reported as one, so the controller can treat it
-     * as a settled review and start the test runs. The cap is a skip of another
-     * kind: it stops the loop pending a person, so it is not a repeat.
+     * A repeat of a pass that ended without a change to review — what a pull
+     * request whose companion branch moved, but whose own head did not, submits —
+     * is reported as settled, so the controller can treat it as a clean review
+     * and start the test runs. A repeat of a pass still running is skipped but
+     * not settled, and the cap is a skip of another kind: it stops the loop
+     * pending a person.
      */
     @Test(timeout = 30000)
-    public void theGuardMarksARepeatAndOnlyARepeat() throws Exception {
+    public void theGuardSettlesOnlyARepeatOfASettledPass() throws Exception {
         File dir = Files.createTempDirectory("remediation-repeat").toFile();
         RemediationStateStore store = newStore(dir);
         try {
-            RemediationBudgetGuard guard = new RemediationBudgetGuard(store, 2, (ws, msg) -> true,
+            RemediationBudgetGuard guard = new RemediationBudgetGuard(store, 3, (ws, msg) -> true,
                     ws -> null, ws -> pullRequest(OLD_THREAD));
 
             assertNull("the first pass on the head dispatches", guard.skip("ws", true, "c1", REVIEW));
-            RemediationBudgetGuard.Skip repeat = guard.skip("ws", true, "c1", REVIEW);
-            assertTrue("the same head with nothing new is a repeat", repeat != null && repeat.repeat());
-            assertTrue(repeat.reason().contains("already ran on commit c1"));
+            guard.dispatched("job-1", "ws", true, "c1");
+            RemediationBudgetGuard.Skip running = guard.skip("ws", true, "c1", REVIEW);
+            assertTrue("a repeat while the pass runs is skipped", running != null);
+            assertFalse("a pass still running has not settled the loop", running.settled());
+            assertTrue(running.reason().contains("has not settled"));
 
-            store.registerJob("job-1", "ws");
-            store.completeJob("job-1", "ws", "b", "c2", true);
-            assertNull("the loop's own new head dispatches", guard.skip("ws", true, "c2", REVIEW));
+            store.completeJob("job-1", "ws", "b", null, true, true);
+            RemediationBudgetGuard.Skip settled = guard.skip("ws", true, "c1", REVIEW);
+            assertTrue("the same head with nothing new, after a clean pass, is settled",
+                    settled != null && settled.settled());
+            assertTrue(settled.reason().contains("already ran on commit c1"));
+
             store.registerJob("job-2", "ws");
-            store.completeJob("job-2", "ws", "b", "c3", true);
-            RemediationBudgetGuard.Skip cap = guard.skip("ws", true, "c3", REVIEW);
+            store.completeJob("job-2", "ws", "b", "c2", true);
+            assertNull("the loop's own new head dispatches", guard.skip("ws", true, "c2", REVIEW));
+            store.registerJob("job-3", "ws");
+            store.completeJob("job-3", "ws", "b", "c3", true);
+            assertNull(guard.skip("ws", true, "c3", REVIEW));
+            store.registerJob("job-4", "ws");
+            store.completeJob("job-4", "ws", "b", "c4", true);
+            RemediationBudgetGuard.Skip cap = guard.skip("ws", true, "c4", REVIEW);
             assertTrue("the cap is reached", cap != null && cap.reason().contains("cap"));
-            assertFalse("the cap is not a repeat", cap.repeat());
+            assertFalse("the cap is not a settled review", cap.settled());
             assertNull("a submission that is not a remediation pass is never skipped",
-                    guard.skip("ws", false, "c3", REVIEW));
+                    guard.skip("ws", false, "c4", REVIEW));
+        } finally {
+            store.close();
+        }
+    }
+
+    /**
+     * A pass that failed, or was cancelled, without committing does not settle
+     * the loop: its repeat is skipped as {@code ALREADY_REVIEWED}, never as
+     * {@code ALREADY_SETTLED}, so a failed review is not taken for a clean one.
+     */
+    @Test(timeout = 30000)
+    public void aFailedOrCancelledPassDoesNotSettle() throws Exception {
+        File dir = Files.createTempDirectory("remediation-repeat").toFile();
+        RemediationStateStore store = newStore(dir);
+        try {
+            assertSame(RemediationStateStore.Decision.DISPATCH,
+                    store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD)));
+            store.registerJob(new RemediationPass("failed", "ws", "c1"));
+            assertNull("a failed pass records nothing", store.completeJob("failed", "ws", "b", null, true, false));
+            assertFalse(store.get("ws").isLastPassSettled());
+            assertSame(RemediationStateStore.Decision.ALREADY_REVIEWED,
+                    store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD)));
+
+            store.registerJob(new RemediationPass("cancelled", "ws", "c1"));
+            assertNull("a cancelled run is not a completed pass, even if it reports settled",
+                    store.completeJob("cancelled", "ws", "b", null, false, true));
+            assertFalse(store.get("ws").isLastPassSettled());
+            assertSame(RemediationStateStore.Decision.ALREADY_REVIEWED,
+                    store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD)));
+            assertEquals("skipped repeats are not counted", 1, store.get("ws").getPassCount());
+        } finally {
+            store.close();
+        }
+    }
+
+    /**
+     * Only the last dispatched pass settles the loop: an earlier pass, sent for
+     * another commit, finishing late leaves the record unsettled, and so does a
+     * pass registered without a trigger commit. A new dispatch clears a settled
+     * record, since its pass has not ended yet.
+     */
+    @Test(timeout = 30000)
+    public void onlyTheLastDispatchedPassSettles() throws Exception {
+        File dir = Files.createTempDirectory("remediation-repeat").toFile();
+        RemediationStateStore store = newStore(dir);
+        try {
+            store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD));
+            store.registerJob(new RemediationPass("old", "ws", "c0"));
+            RemediationState late = store.completeJob("old", "ws", "b", null, true, true);
+            assertFalse("a pass for another commit does not settle the last one",
+                    late != null && late.isLastPassSettled());
+            store.registerJob(new RemediationPass("unnamed", "ws", null));
+            store.completeJob("unnamed", "ws", "b", null, true, true);
+            assertFalse("a pass that named no commit cannot be tied to the last dispatch",
+                    store.get("ws").isLastPassSettled());
+
+            store.registerJob(new RemediationPass("current", "ws", "c1"));
+            RemediationState settled = store.completeJob("current", "ws", "b", null, true, true);
+            assertTrue(settled.isLastPassSettled());
+            assertEquals("settling does not count a pass", 1, settled.getPassCount());
+            assertNull("settling records no produced commit", settled.getLastProducedCommit());
+            assertSame(RemediationStateStore.Decision.ALREADY_SETTLED,
+                    store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD)));
+
+            assertSame("a new review thread dispatches again", RemediationStateStore.Decision.DISPATCH,
+                    store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD, NEW_THREAD)));
+            assertFalse("the new pass has not ended", store.get("ws").isLastPassSettled());
+            assertSame(RemediationStateStore.Decision.ALREADY_REVIEWED,
+                    store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD, NEW_THREAD)));
+        } finally {
+            store.close();
+        }
+    }
+
+    /**
+     * A settled pass that committed only ignored paths records both its commit
+     * and the settlement, and the settlement survives a controller restart.
+     */
+    @Test(timeout = 30000)
+    public void theSettlementIsPersistedWithTheProducedCommit() throws Exception {
+        File dir = Files.createTempDirectory("remediation-repeat").toFile();
+        RemediationStateStore store = newStore(dir);
+        try {
+            store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD));
+            store.registerJob(new RemediationPass("job-1", "ws", "c1"));
+            RemediationState next = store.completeJob("job-1", "ws", "b", "ignored-sha", true, true);
+            assertEquals("ignored-sha", next.getLastProducedCommit());
+            assertTrue(next.isLastPassSettled());
+        } finally {
+            store.close();
+        }
+        RemediationStateStore reopened = newStore(dir);
+        try {
+            RemediationState state = reopened.get("ws");
+            assertTrue("the settlement survives a restart", state.isLastPassSettled());
+            assertEquals("ignored-sha", state.getLastProducedCommit());
+            assertEquals("c1", state.getLastDispatchedCommit());
+        } finally {
+            reopened.close();
+        }
+    }
+
+    /**
+     * Through the controller's terminal-event recorder: a remediation pass that
+     * succeeds with nothing to commit settles the loop, one that fails does not.
+     */
+    @Test(timeout = 30000)
+    public void theRecorderSettlesOnlyAPassThatEndedWithoutAChange() throws Exception {
+        File dir = Files.createTempDirectory("remediation-repeat").toFile();
+        RemediationStateStore store = newStore(dir);
+        try {
+            JobLifecycleRecorder recorder = new JobLifecycleRecorder(null, store);
+            store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD));
+            store.registerJob(new RemediationPass("failed", "ws", "c1"));
+            recorder.recordTerminal("ws", JobCompletionEvent.failed("failed", REVIEW, "boom", null)
+                    .withGitInfo("b", null, List.of(), List.of(), false));
+            assertFalse("a failed pass does not settle", store.get("ws").isLastPassSettled());
+
+            store.registerJob(new RemediationPass("clean", "ws", "c1"));
+            recorder.recordTerminal("ws", JobCompletionEvent.success("clean", REVIEW)
+                    .withGitInfo("b", null, List.of(), List.of(), false));
+            assertTrue("a clean pass settles", store.get("ws").isLastPassSettled());
         } finally {
             store.close();
         }
