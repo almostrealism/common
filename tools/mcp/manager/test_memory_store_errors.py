@@ -19,7 +19,9 @@ if _MANAGER_DIR not in sys.path:
 
 from manager_test_support import server, _grant_all_scopes  # noqa: E402
 import memory_http_client  # noqa: E402
-from memory_http_client import MemoryHTTPClient, MemoryServerError  # noqa: E402
+from memory_http_client import (  # noqa: E402
+    MemoryHTTPClient, MemoryResponseError, MemoryServerError,
+)
 
 
 def _http_error(status: int, body: bytes) -> HTTPError:
@@ -43,12 +45,36 @@ class TestClientRaisesOnErrorStatus(unittest.TestCase):
         self.assertEqual(1, op.call_count, "a 4xx answer must not be retried")
 
     def test_json_5xx_body_is_raised_after_retries(self):
-        with patch.object(memory_http_client, "time"), \
-                patch.object(memory_http_client, "urlopen",
-                             side_effect=_http_error(500, b'{"ok":false,"error":"boom"}')) as op:
-            with self.assertRaises(MemoryServerError):
-                self.client.store(content="c", repo_url="r", branch="b")
-        self.assertEqual(memory_http_client._MAX_RETRIES + 1, op.call_count)
+        reads = [
+            lambda: self.client.search(query="q"),
+            lambda: self.client.search_by_branch(repo_url="r", branch="b"),
+            lambda: self.client.list_entries(),
+            lambda: self.client.delete("some-id"),
+        ]
+        for read in reads:
+            with patch.object(memory_http_client, "time"), \
+                    patch.object(memory_http_client, "urlopen",
+                                 side_effect=_http_error(500, b'{"ok":false,"error":"boom"}')) as op:
+                with self.assertRaises(MemoryServerError) as caught:
+                    read()
+            self.assertEqual(500, caught.exception.status)
+            self.assertEqual(memory_http_client._MAX_RETRIES + 1, op.call_count)
+
+    def test_5xx_answer_to_a_write_is_not_retried(self):
+        writes = [
+            lambda: self.client.store(content="c", repo_url="r", branch="b"),
+            lambda: self.client.bulk_import([{"content": "c"}]),
+        ]
+        for write in writes:
+            with patch.object(memory_http_client, "time") as clock, \
+                    patch.object(memory_http_client, "urlopen",
+                                 side_effect=_http_error(503, b'{"ok":false,"error":"busy"}')) as op:
+                with self.assertRaises(MemoryServerError) as caught:
+                    write()
+            self.assertEqual(503, caught.exception.status)
+            self.assertEqual("busy", caught.exception.message)
+            self.assertEqual(1, op.call_count, "a write may already be committed")
+            clock.sleep.assert_not_called()
 
     def test_non_json_body_is_carried_as_the_message(self):
         with patch.object(memory_http_client, "urlopen",
@@ -89,10 +115,27 @@ class TestClientRaisesOnErrorStatus(unittest.TestCase):
     def test_listing_calls_reject_a_body_without_the_list(self):
         with patch.object(MemoryHTTPClient, "_request",
                           return_value={"ok": False, "error": "bad"}):
-            with self.assertRaises(MemoryServerError):
+            with self.assertRaises(MemoryResponseError) as caught:
                 self.client.search(query="q")
-            with self.assertRaises(MemoryServerError):
+            self.assertEqual("bad", caught.exception.message)
+            with self.assertRaises(MemoryResponseError):
                 self.client.namespace_stats()
+
+    def test_malformed_success_body_is_not_reported_as_an_http_status(self):
+        with patch.object(MemoryHTTPClient, "_request", return_value={"rows": []}):
+            with self.assertRaises(MemoryResponseError) as caught:
+                self.client.list_entries()
+        self.assertNotIsInstance(caught.exception, MemoryServerError)
+        self.assertIsInstance(caught.exception, ConnectionError)
+        self.assertEqual("response has no 'entries' list", caught.exception.message)
+        self.assertNotIn("HTTP", str(caught.exception))
+
+    def test_listing_calls_accept_a_bare_list_or_the_keyed_list(self):
+        with patch.object(MemoryHTTPClient, "_request", return_value=[{"id": "a"}]):
+            self.assertEqual([{"id": "a"}], self.client.search(query="q"))
+        with patch.object(MemoryHTTPClient, "_request",
+                          return_value={"entries": [{"id": "b"}]}):
+            self.assertEqual([{"id": "b"}], self.client.list_entries())
 
 
 class TestToolsSurfaceTheError(unittest.TestCase):

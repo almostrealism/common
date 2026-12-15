@@ -5,7 +5,7 @@ Provides common clients and utilities used by ar-manager and the other
 MCP servers that interact with the ar-memory HTTP service.
 """
 
-from .memory_http_client import MemoryHTTPClient, MemoryServerError
+from .memory_http_client import MemoryHTTPClient, MemoryResponseError, MemoryServerError
 from .inference import (
     InferenceBackend,
     InferenceUnavailable,
@@ -30,6 +30,7 @@ from .memory_text import (
 __all__ = [
     "MemoryHTTPClient",
     "MemoryServerError",
+    "MemoryResponseError",
     "InferenceBackend",
     "InferenceUnavailable",
     "Synthesis",
