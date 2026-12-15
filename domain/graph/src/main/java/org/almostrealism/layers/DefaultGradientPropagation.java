@@ -32,7 +32,9 @@ import org.almostrealism.graph.Receptor;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.io.SystemUtils;
 
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -152,6 +154,14 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 	 * ({@code δOut/δWeight_i}), applies the weight updates, and pushes the input
 	 * gradient to {@code next} (if non-null).</p>
 	 *
+	 * <p>Every gradient is computed from the weights as the forward pass used them, before any
+	 * of them is updated: the gradient of one weight may read another (the factors of a
+	 * product of several weights, for instance), so updating each weight as soon as its
+	 * gradient is known would differentiate the later weights at a point the forward pass
+	 * never evaluated. The gradients of the second and later weights are therefore stored
+	 * first; the first weight's update computes its own gradient, as no weight has changed
+	 * when it runs, so a layer with a single weight stores nothing.</p>
+	 *
 	 * @throws IllegalArgumentException if any entry in the updates array is {@code null}
 	 */
 	@Override
@@ -206,6 +216,8 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 			}
 		}
 
+		List<Supplier<Runnable>> weightUpdates = new ArrayList<>();
+
 		for (int i = 0; i < weights.length; i++) {
 			int weightSize = shape(weights[i]).getTotalSize();
 			Producer<PackedCollection> weightFlat = reshape(shape(weightSize), weights[i]);
@@ -213,7 +225,19 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 			Producer<PackedCollection> deltaOutDeltaWeight =
 					function.get().delta(weights[i], ReduceAxis.OUT, gradient).reshape(weightSize).each();
 
-			Supplier<Runnable> weightUpdateAssignment = updates[i].apply(getName(), weightFlat, deltaOutDeltaWeight);
+			// TODO(review): buffers every later weight, even independent ones (dense weight+bias); measure the per-step overhead
+			if (i > 0) {
+				PackedCollection weightGradient = new PackedCollection(shape(weightSize));
+				op.add(a(getName() + " (\u03b4Out/\u03b4Weights " + i + ")",
+						traverseEach(p(weightGradient)), deltaOutDeltaWeight));
+				deltaOutDeltaWeight = traverseEach(p(weightGradient));
+			}
+
+			weightUpdates.add(updates[i].apply(getName(), weightFlat, deltaOutDeltaWeight));
+		}
+
+		for (int i = 0; i < weightUpdates.size(); i++) {
+			Supplier<Runnable> weightUpdateAssignment = weightUpdates.get(i);
 
 			if (enableDiagnosticWeight) {
 				op.add(OperationWithInfo.of(new OperationMetadata(getName() + " weights " + i, getName() + " (\u0394 weights)"),() -> {

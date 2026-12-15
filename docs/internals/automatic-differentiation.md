@@ -310,7 +310,10 @@ The layer system turns these deltas into a trainable backward pass.
   ```
   Whether that gradient is *applied* is decided by the weight's update strategy: each weight carries
   a `ParameterUpdate`, and a frozen weight is given `ParameterUpdate.disabled()`, a no-op that emits
-  an empty operation — so its gradient is never folded back into the weight.
+  an empty operation — so its gradient is never folded back into the weight. Every weight's
+  gradient is formed from the weights the forward pass used before any update is applied: the
+  gradient of one weight may read another (the four vectors a learned differential-attention lambda
+  is built from, for instance), so the gradients of the second and later weights are stored first.
 - **`BackPropagation`** is the strategy interface for propagating a gradient through a layer;
   **`BackPropagationCell`** bridges it to the cell graph, holding the forward input and invoking the
   strategy when a gradient is pushed during the backward pass.
@@ -373,9 +376,6 @@ longer holds should be dropped from this list, not restated.
    (the resampling layer block used by the Stable Audio 3 autoencoder) materializes its K1, V, Q2
    and K2 sections with `into(...)` so the differential attention reads stored tensors. The
    buffering cuts those projections out of the gradient graph, so they do not train.
-3. **A learned differential-attention lambda is read as a constant.** In
-   `differential_attention.pdsl`, `scale(lambda, 1)` reads lambda as a constant (each site carries a
-   `TODO(review)` marker), so the parameters of a learned lambda receive no gradient.
 
 ---
 

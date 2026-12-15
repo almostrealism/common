@@ -24,6 +24,7 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.AdapterConfig;
 import org.almostrealism.layers.LoRALinear;
 import org.almostrealism.layers.NormalizationType;
+import org.almostrealism.layers.ParameterUpdate;
 import org.almostrealism.layers.ProjectionFactory;
 import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.model.Block;
@@ -151,6 +152,12 @@ public class DifferentialAttentionAssetTest extends TestSuiteBase
 
 	/** Smallest largest-magnitude a gradient may have: below it the gradient is trivially zero. */
 	private static final double MINIMUM_GRADIENT = 1e-3;
+
+	/** Learning rate of the plain gradient descent step that must move the learned lambda. */
+	private static final double LEARNING_RATE = 0.05;
+
+	/** Smallest change of a head's lambda that counts as the descent step having moved it. */
+	private static final double MINIMUM_LAMBDA_CHANGE = 1e-5;
 
 	/** Differential attention without query/key normalization, every feature of a head rotated. */
 	@Test(timeout = 300000)
@@ -395,6 +402,76 @@ public class DifferentialAttentionAssetTest extends TestSuiteBase
 	@Test(timeout = 900000)
 	public void theLearnedLambdaReceivesItsGradientThroughQkRmsNorm() {
 		assertLambdaGradient(new Weights(NormalizationType.RMS, false, true), null);
+	}
+
+	/**
+	 * One optimizer step changes the learned lambda, and by the gradient the forward pass implies. The
+	 * attention is compiled with plain gradient descent ({@link ParameterUpdate#scaled(double)} at
+	 * {@link #LEARNING_RATE}) instead of a recorder, and the central finite differences of
+	 * {@code L = sum(output * G)} with respect to each of {@code λq1}, {@code λk1}, {@code λq2} and
+	 * {@code λk2} are taken before the step. One forward and backward pass then applies the update in
+	 * place: each vector must have moved by {@code -LEARNING_RATE} times its finite-difference gradient,
+	 * the per-head lambda {@code exp(λq1·λk1) − exp(λq2·λk2) + λinit} recomputed from the updated vectors
+	 * must differ from the lambda before the step in every head, and the loss must have decreased.
+	 */
+	@Test(timeout = 900000)
+	public void oneOptimizerStepChangesTheLearnedLambda() {
+		int lambdaDim = 3;
+		double lambdaInit = 0.2;
+		Weights w = new Weights(null, false, true);
+		PackedCollection[] vectors = new PackedCollection[4];
+		double[][] before = new double[vectors.length][];
+		for (int i = 0; i < vectors.length; i++) {
+			vectors[i] = random(HEADS, lambdaDim);
+			before[i] = vectors[i].doubleStream().toArray();
+		}
+
+		double[] lambdaBefore = differentialLambda(vectors[0], vectors[1], vectors[2], vectors[3], lambdaInit)
+				.evaluate().doubleStream().toArray();
+
+		TraversalPolicy sequenceShape = shape(BATCH, SEQ_LEN, DIM);
+		PackedCollection input = gaussian(sequenceShape);
+		PackedCollection outputGradient = gaussian(sequenceShape);
+
+		Model model = new Model(sequenceShape, ParameterUpdate.scaled(LEARNING_RATE));
+		model.add(w.trained(ProjectionFactory.dense(), null,
+				vectors[0], vectors[1], vectors[2], vectors[3], lambdaInit));
+		try (CompiledModel compiled = model.compile(true, true)) {
+			Evaluable<PackedCollection> loss = multiply(cv(sequenceShape, 0), cv(sequenceShape, 1)).sum().get();
+			DoubleSupplier objective = () -> loss.evaluate(compiled.forward(input), outputGradient).toDouble();
+
+			double[][] numeric = new double[vectors.length][];
+			for (int i = 0; i < vectors.length; i++) {
+				numeric[i] = centralDifferences(vectors[i], FINITE_DIFFERENCE_STEP, objective);
+			}
+			double lossBefore = objective.getAsDouble();
+
+			compiled.forward(input);
+			compiled.backward(outputGradient);
+
+			String[] names = { "lambda q1", "lambda k1", "lambda q2", "lambda k2" };
+			for (int i = 0; i < vectors.length; i++) {
+				double[] after = vectors[i].doubleStream().toArray();
+				double[] applied = new double[after.length];
+				for (int j = 0; j < after.length; j++) {
+					applied[j] = (before[i][j] - after[j]) / LEARNING_RATE;
+				}
+				assertGradient(names[i] + " step", numeric[i], applied);
+			}
+
+			double[] lambdaAfter = differentialLambda(vectors[0], vectors[1], vectors[2], vectors[3], lambdaInit)
+					.evaluate().doubleStream().toArray();
+			log("lambda before the step=" + Arrays.toString(lambdaBefore)
+					+ " after=" + Arrays.toString(lambdaAfter));
+			for (int h = 0; h < HEADS; h++) {
+				assertTrue("the lambda of head " + h + " did not change",
+						Math.abs(lambdaAfter[h] - lambdaBefore[h]) > MINIMUM_LAMBDA_CHANGE);
+			}
+
+			double lossAfter = objective.getAsDouble();
+			log("loss before the step=" + lossBefore + " after=" + lossAfter);
+			assertTrue("one descent step did not decrease the loss", lossAfter < lossBefore);
+		}
 	}
 
 	/**
