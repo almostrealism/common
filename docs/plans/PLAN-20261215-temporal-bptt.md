@@ -357,7 +357,7 @@ Its contract is the one `ModelOptimizer` needs:
 | constructor | Takes the system, `T`, the readout `h` (a function of the state alone; see the readout contract in 4.3) and its interval `k`. Checks, in this order and each with an `IllegalArgumentException` naming the values: `T > 0`, `k > 0`, then `T % k == 0` (section 3). The positivity checks come first because `T % 0` throws `ArithmeticException` and a negative `k` can pass the modulus test, failing later and less clearly in `SimulationRunner`'s interval check. Builds the forward runner and its recordings; does not build the adjoint (4.4) |
 | `submitForward(dependsOn, drive, initialState?)` | Takes the drive sequence `(T, n_in)` (primary input) and the optional initial state (argument 0). Then, as one host submission: copy them into the model's owned drive-sequence and initial-state buffers, `forward.reset()`, then `forward.run(T)`. The initial state is written by a boundary input of the forward runner at interval `T`, so it is due only before step 0 of that run (see the ordering note below). That input is registered unconditionally and copies from the owned initial-state buffer, which the submission fills with the caller's state or with zeros when none is given, so every sample starts from the stated state and never from what the previous pass left behind |
 | `submitBackward(dependsOn, G)` | On the first call, builds the `TemporalAdjoint`, the adjoint runner and the update list from the current slots (4.4), with the readout injection compiled against the model's owned loss-gradient buffer `(T/k, width)`. Then, as one host submission: copy *this call's* `G` into that owned buffer (see "How a pass binds the caller's collections" below; `G` of a shape other than `(T/k, width)` is rejected with `IllegalArgumentException` when the call is made), `adjoint.reset()`, `adjoint.run(T)`, then the compiled parameter updates |
-| input gradient | The drive-gradient buffer, `∂L/∂u` (and `∂L/∂r_0` alongside), for a caller that chains this model behind another, which is the later implant case |
+| `getDriveGradient()` / `getInitialStateGradient()` | Members of `TrajectoryModel` only, **not** of `TrainableModel` (4.6; names open with Q-B). They return `∂L/∂u` as `(T, n_in)` and `∂L/∂r_0` as the state's shape. Both are owned collections allocated by the constructor, so they exist before the first backward. The adjoint is built to write the drive gradient into the first, and the backward submission copies `λ` into the second after `adjoint.run(T)`. As with `CompiledModel`'s input gradient, the contents may be read only after that backward's completion has fired and before the next `submitBackward` is issued. `ModelOptimizer` never reads them; they are for a test or a caller holding the model directly (Q-I) |
 
 Both submissions are host submissions (`Submittable.of`), because each contains a
 `SimulationRunner.run` that ends in its own wait. That costs one host synchronization per pass,
@@ -440,6 +440,15 @@ both overloads is unambiguous, because a `CompiledModel` argument selects the mo
 `CompiledModel` overload. The `Model` constructors still compile a `Model` into a
 `CompiledModel`. No behaviour of any existing caller changes. `TrajectoryModel` implements the
 same interface.
+
+`TrainableModel` declares those four members and nothing else, so it carries no input gradient.
+`CompiledModel` has no getter for one either: its input gradient is only the return value of
+the blocking `backward(gradient)`, which `ModelOptimizer` does not call. The drive and
+initial-state gradients of 4.5 are therefore `TrajectoryModel` accessors, reached by holding a
+`TrajectoryModel` rather than a `TrainableModel`. A model chained *behind* another through
+`ModelOptimizer` would need an input-gradient member on `TrainableModel` and a way for
+`ModelOptimizer` to route it, which this plan does not propose. The implant case is not built
+that way anyway: section 10 composes the implant into the same `DifferentiableTemporal`.
 
 The alternative is to subclass `CompiledModel` through its protected constructor. It is
 rejected because `CompiledModel` describes a compiled layer graph: its `InputContainer` list,
@@ -595,7 +604,8 @@ central difference across the kink is meaningless. For each horizon `T ∈ {1, 1
   `submitBackward`. The harness therefore checks the same `G` a training run would inject.
 - **Analytic:** one `TrajectoryModel` forward plus backward, with every parameter enabled: `W`
   (8 sampled entries), `g`, `b`, `τ`, plus the drive gradient `∂L/∂u` (sampled rows, including
-  `u_0`) and `∂L/∂r_0` from the model's input-gradient outputs (4.5). Each parameter slot holds
+  `u_0`) and `∂L/∂r_0`, read from `getDriveGradient()` and `getInitialStateGradient()` after
+  the backward's completion (4.5). Each parameter slot holds
   a test-side `ParameterUpdate` whose `apply(name, weights, gradient)` copies `gradient` into a
   per-name test collection and leaves `weights` unchanged. The parameters are then the same for
   the analytic and numeric sides, and the raw accumulated gradient is what is compared. The
@@ -810,8 +820,12 @@ None of this filing is done before approval (Q-A).
 - **Q-H. Checkpointing.** Should checkpointing (step 7) be filed now, or only once a horizon
   exceeds what fits without it? At the connectome plan's horizons the trajectory is under 10 MB.
 - **Q-I. Gradient outputs.** Should the drive and initial-state gradients (`∂L/∂u`,
-  `∂L/∂r_0`) be part of step 5, as proposed, since the implant needs them? Or should step 5
-  return parameter gradients only?
+  `∂L/∂r_0`) be part of step 5, as proposed? They are `TrajectoryModel` accessors outside
+  `TrainableModel` (4.6), so step 5 uses them only in its finite-difference harness, and no
+  `ModelOptimizer` run can consume them. If the implant is composed into one
+  `DifferentiableTemporal` (section 10), nothing in this plan needs them beyond that test, and
+  step 5 could return parameter gradients only. Should they stay, or should an input-gradient
+  member be added to `TrainableModel` for a model chained behind another?
 - **Q-J. `RatePopulation` getter compatibility.** Section 7 needs per-unit gain and `τ`. Should
   `getGain()`/`getDecay()` change type (a breaking change to a public API, with only
   `RatePopulationTest` affected in this repository), or stay as deprecated scalar getters
