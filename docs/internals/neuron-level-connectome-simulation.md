@@ -184,7 +184,9 @@ The refractory period in steps is computed the way Brian2 converts a duration to
 to `s + period - 1`. `exemptFromRefractoryPeriod(mask)` removes the period for a chosen set of
 neurons: a spike never holds them, which is how Brian2 models a neuron under a Poisson drive. The
 population owns its state but not the loop; `setup()` returns every neuron to rest with no spikes
-counted. The step is forward-only: a spike is a comparison, so there is no gradient through it (the
+counted. `silenceOutput(mask)` silences a chosen set of neurons the way Shiu et al.'s model does
+(section 5): they are stepped, spike and are counted as before, but the spike vector the block
+pushes on is zero for them, so nothing downstream receives their spikes. The step is forward-only: a spike is a comparison, so there is no gradient through it (the
 same limit the population page states).
 
 With the model's default constants `ConnectomeNetwork` fills these parameters with the values of
@@ -247,7 +249,9 @@ the ring-buffer delay the population page explains in full; here it is expressed
 target: on every step each selected neuron independently receives a fixed kick with probability
 `rate * dt`. Its draws come from a `CounterRandom` indexed by the simulation's step counter, so the
 drive is reproducible on every backend and `setSeed(...)` moves to an independent stream for the
-next trial. See the population page's
+next trial. The rate is either one value shared by a target mask, or a rate per neuron read from a
+collection on every step; `ConnectomeNetwork` uses the second, so that sets of neurons can be driven
+at different rates. See the population page's
 [reproducible random drive](neural-population-simulation.md) section for `CounterRandom` and the
 `2^24` seed/counter bound.
 
@@ -319,6 +323,35 @@ batch. Replicas are the trials of an experiment run at once; with one replica th
 single brain. The worked example runs three replicas under the same schedule and checks that each
 emits the reference's spikes, so the batched product keeps them apart.
 
+**Silencing and opposing stimulation.** The authors' `model.run_exp` expresses an experiment as a
+set of neurons driven at `r_poi` (`neu_exc`), an optional second set driven at `r_poi2`
+(`neu_exc2`), and a set of silenced neurons (`neu_slnc`). `ConnectomeNetwork` expresses the same
+experiment: the set given at construction, `stimulate(rate, neurons...)` for each further set at
+its own rate, and `silence(neurons...)`:
+
+```java
+network = new ConnectomeNetwork(connectome, null, SYNAPSE_WEIGHT, trials, 100.0, 0, sugar);
+network.stimulate(40.0, bitter);
+network.silence(candidate);
+double[] rates = network.meanRates(trials, steps).evaluate().toArray();
+```
+
+Both must be called before the network is first stepped or set up, because the compiled setup
+writes the sets it saw. A neuron is driven at one rate, so a neuron in two sets is rejected. (The
+authors' model would give it two independent inputs; `brian2_reference.py experiment` refuses such
+an experiment too.) Every replica is stimulated and silenced alike.
+
+What silencing means is the model's, read from the `model.py` whose checksum the Brian2 references
+record: its `silence` sets `w` to zero on every synapse whose **presynaptic** index is the silenced
+neuron's. The repository's README says "to and from", but the code changes only the outgoing
+synapses. This is *output* silencing, not clamping. A silenced neuron still integrates its input
+and may still spike, and its spikes appear in the model's spike table and in `meanRates`; none of
+them reaches another neuron. A clamped neuron, held below threshold, would have no spikes of its
+own, although downstream activity would be the same. The platform applies the zero once, to the
+neuron's output (`ExponentialSynapseNeurons.silenceOutput`), which leaves the delay line holding
+only transmitted spikes and the connectome untouched. A readout that should show a silenced neuron
+as inactive must exclude it explicitly rather than read its rate as zero.
+
 **Lifecycle.** Destroy the network first — which releases the runner, the compiled step, the
 recordings, the neurons and the Poisson input — then the connectome and the collections the drive
 read. The connectome belongs to the caller, so the network never destroys it.
@@ -358,6 +391,39 @@ authors' `model.run_exp` run in Brian2 on the same connectome. It passes on Meta
 (the paper's 21 sugar GRNs) and for MaleCNS (the sugar GRN types `LB3a`–`LB3d`, both sides) at 100,
 150 and 200 Hz: MN9 within 5%, a median relative difference of at most 1.3% and a 90th
 percentile of at most 4.3% over every neuron above 10 Hz.
+
+**Silencing and opposing stimulation.** `brian2_reference.py synthetic --silence 2,7` writes the
+committed fixture `synthetic-silenced-brian2`: the synthetic schedule with neurons 2 and 7 silenced
+by the model's rule, 405 spikes. Neuron 2 is kicked and inhibitory, and silencing it releases
+neuron 17, which never fires without silencing. Neuron 7 is not kicked and fires through the
+connectome. Both keep spiking while silenced (48 and 11 spikes), so the fixture tells output
+silencing from clamping and from no silencing at all. `ConnectomeNetworkTest.silencedMatchesBrian2Spikes`
+reproduces it exactly, spike for spike, in two replicas.
+
+On FlyWire 630 `brian2_reference.py experiment` runs the authors' `model.run_exp` on the converted
+connectome with `--silence-ids` or `--stimulate2-ids` and `--rate2`, which it passes on as
+`neu_slnc`, `neu_exc2` and `r_poi2`. `ConnectomeNetworkDatasetTest` compares the platform with two
+such references under its existing tolerances (30 trials of 1 s, all as replicas, Metal on a Mac
+Studio):
+
+| Experiment | MN9 (platform / Brian2) | Median | 90th percentile | Top-50 overlap | Wall time |
+|---|---|---|---|---|---|
+| Sugar 100 Hz, the fastest neuron of the 100 Hz sugar run silenced (`sugar100HzFastestSilenced`) | 69.8 / 72.5 Hz (3.8%) | 1.2% | 3.4% | 50 | 5.8 min |
+| Sugar 100 Hz against bitter 40 Hz (`sugar100HzAgainstBitter40Hz`) | 46.4 / 48.6 Hz (4.7%) | 1.9% | 4.8% | 50 | 6.1 min |
+
+The silenced neuron fires at about 115 Hz with or without silencing, and silencing it raises MN9
+from 66.5 Hz to 72.5 Hz in Brian2. The bitter neurons are the 21 the authors drive against sugar in
+their `figures.ipynb`. Bitter input at 40 Hz lowers MN9 by about a third.
+
+The opposing-taste experiment is run at 40 Hz rather than at an equal 100 Hz because the MN9
+tolerance cannot be met at 100 Hz by any simulation. There, MN9 falls to about 5 Hz, about 150
+spikes over 30 trials, and two Brian2 runs of the same experiment give 5.0 and 4.5 Hz, 11% apart.
+Holding a 5 Hz MN9 to 5% would take several hundred trials. Even at 40 Hz the
+margin is not large: three Brian2 runs differ pairwise by 3–8% on MN9, by medians of 1.8–3.3% and
+by 90th percentiles of 4.5–10%, so one Brian2 run of an experiment can sit outside the tolerances
+relative to another. The tolerances were set from sugar experiments, in which MN9 and the active
+population fire faster. A readout of a weakly driven neuron needs more trials, or a criterion that
+scales with its spike count, and not a looser bound.
 
 Each connectome also has a negative control: the experiment's rate (150 Hz), trials and synapse
 weight, given instead to as many positions spread evenly over the connectome, less any that fall on
@@ -403,6 +469,9 @@ input. The three MaleCNS comparisons, not the control, are what catch a platform
   with zero derivative almost everywhere, and the repository defines no surrogate gradient. There is
   no backpropagation through spiking dynamics; the network is for simulation, not training. (Same
   limit as the population page.)
+- **One mask for every replica.** The stimulated sets, their rates and the silenced neurons are the
+  same in every replica and are fixed once the network has been stepped. Per-replica protocols
+  are not supported.
 - **The neuron and Poisson `Block`s are Java, not PDSL.** Their comparisons and persistent state are
   outside what PDSL can express today, so they are Java `Block`s placed in the PDSL pipe by name.
   Replacing them with PDSL primitives is open work, not done here.
@@ -615,6 +684,7 @@ already establish that the platform reproduces it on MaleCNS.
 | `studio/bioscience/src/test/java/org/almostrealism/bioscience/connectome/test/NeuronConnectomeTest.java` | The connectome loader against the committed fixtures |
 | `studio/bioscience/src/test/resources/connectome/synthetic` | The committed synthetic connectome (40 neurons, 111 edges) |
 | `studio/bioscience/src/test/resources/connectome/synthetic-brian2` | Its committed Brian2 reference (schedule and spikes) |
+| `studio/bioscience/src/test/resources/connectome/synthetic-silenced-brian2` | The same schedule with neurons 2 and 7 silenced, as the authors' model silences them |
 
 ## See also
 

@@ -71,6 +71,13 @@ import java.util.function.Supplier;
  * the steps {@code s + 1} through {@code s + period - 1}. Units are the caller's, as long as they
  * agree: the examples use milliseconds and millivolts.</p>
  *
+ * <p>A population may have some of its neurons silenced ({@link #silenceOutput(PackedCollection)}):
+ * a silenced neuron is stepped like every other, and its spikes are counted and reported by
+ * {@link #getSpikes()}, but the spikes the block pushes on carry none of them, so they reach no
+ * other neuron. This is how Shiu et al.'s model silences a neuron, by setting the weight of every
+ * synapse out of it to zero; the zero is applied once to the neuron's output here, rather than to
+ * each of its synapses.</p>
+ *
  * <p>The population owns its state but not the loop that steps it; a {@code SimulationRunner}
  * owns that. {@link #setup()} returns every neuron to rest, with no spikes counted.</p>
  */
@@ -123,6 +130,9 @@ public class ExponentialSynapseNeurons implements Block {
 
 	/** 1 for each neuron that has no refractory period, or {@code null} when every neuron has one. */
 	private PackedCollection exempt;
+
+	/** 1 for each neuron whose spikes are not pushed on, or {@code null} when none is silenced. */
+	private PackedCollection silenced;
 
 	/**
 	 * Creates a population at rest.
@@ -178,12 +188,39 @@ public class ExponentialSynapseNeurons implements Block {
 	 * @throws IllegalArgumentException if the mask does not have one value per neuron
 	 */
 	public void exemptFromRefractoryPeriod(PackedCollection mask) {
+		this.exempt = requireMask(mask);
+	}
+
+	/**
+	 * Silences the output of the neurons selected by a mask: they integrate their input and spike
+	 * as before, and their spikes are counted in {@link #getSpikeCounts()} and reported by
+	 * {@link #getSpikes()}, but the spike vector pushed on from each step is zero for them, so
+	 * nothing downstream of the population receives their spikes. The mask is read on every
+	 * step, so its contents may change between steps. Call this before the step is built.
+	 *
+	 * @param mask 1 for each silenced neuron and 0 elsewhere, {@code [count]}; it belongs to the
+	 *             caller
+	 * @throws IllegalArgumentException if the mask does not have one value per neuron
+	 */
+	public void silenceOutput(PackedCollection mask) {
+		// TODO(review): add a unit test in domain/biology for silenceOutput; it is only covered via studio ConnectomeNetworkTest.
+		this.silenced = requireMask(mask);
+	}
+
+	/**
+	 * Returns a mask after checking that it has one value per neuron.
+	 *
+	 * @param mask the mask
+	 * @return the mask
+	 * @throws IllegalArgumentException if the mask does not have one value per neuron
+	 */
+	private PackedCollection requireMask(PackedCollection mask) {
 		if (mask.getShape().getTotalSize() != count) {
 			throw new IllegalArgumentException("Mask of " + mask.getShape().getTotalSize()
 					+ " values does not match " + count + " neurons");
 		}
 
-		this.exempt = mask;
+		return mask;
 	}
 
 	/**
@@ -191,7 +228,8 @@ public class ExponentialSynapseNeurons implements Block {
 	 *
 	 * @param input producer of the {@code 2 * count} input values: membrane kicks, then synaptic
 	 *              input
-	 * @param next  the receptor the spike vector is pushed to, or {@code null} for none
+	 * @param next  the receptor the spike vector, less the spikes of silenced neurons, is pushed
+	 *              to, or {@code null} for none
 	 * @return the ordered assignments of one step
 	 */
 	protected Supplier<Runnable> step(Producer<PackedCollection> input, Receptor<PackedCollection> next) {
@@ -216,10 +254,20 @@ public class ExponentialSynapseNeurons implements Block {
 		op.add(a("spike-count", cp(spikeCounts), cp(spikeCounts).add(cp(spikes))));
 
 		if (next != null) {
-			op.add(next.push(p(spikes)));
+			op.add(next.push(output()));
 		}
 
 		return op;
+	}
+
+	/**
+	 * Returns the spikes of the latest step that leave the population: every spike, less those of
+	 * silenced neurons.
+	 *
+	 * @return a producer of the {@code [count]} output spikes
+	 */
+	protected Producer<PackedCollection> output() {
+		return silenced == null ? p(spikes) : cp(spikes).multiply(c(1.0).subtract(cp(silenced)));
 	}
 
 	/**
@@ -363,7 +411,7 @@ public class ExponentialSynapseNeurons implements Block {
 	 */
 	public PackedCollection getSpikeCounts() { return spikeCounts; }
 
-	/** Releases the state collections. The exemption mask belongs to the caller. */
+	/** Releases the state collections. The exemption and silencing masks belong to the caller. */
 	@Override
 	public void destroy() {
 		membrane.destroy();

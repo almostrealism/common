@@ -35,7 +35,9 @@ This module exists to:
   Poisson kicks go to the membrane, the spikes of 1.8 ms earlier go through the connectome (a sparse
   `dense`) to the synapse, the `ExponentialSynapseNeurons` of `ar-biology` emit the step's spikes,
   and those enter a delay line (`cache_read`/`cache_write`). It is stepped by a `SimulationRunner`,
-  and `meanRates` runs the trials of an experiment.
+  and `meanRates` runs the trials of an experiment. As in the authors' `model.run_exp`, further
+  neuron sets can be driven at their own rates (`stimulate`) and neurons silenced (`silence`), which
+  zeroes their outgoing synapses while they keep spiking.
   [Simulating a Neuron-Level Connectome](../../docs/internals/neuron-level-connectome-simulation.md)
   walks the whole pipeline — from a dataset through `connectome_csr.py` to a `NeuronConnectome`, the
   sparse synaptic product, the `connectome_step` PDSL layer, and a `SimulationRunner` run
@@ -55,7 +57,9 @@ This module exists to:
   FlyWire 630 and runs it the same way (both fixtures below), `sugar` runs the authors' own
   model for the sugar experiment and writes the mean rate of every neuron, and `experiment` runs
   the same unchanged model on any converted connectome (MaleCNS, for example), driving the neurons
-  named by body id or cell type (optionally only those on one side), and writes the same outputs;
+  named by body id or cell type (optionally only those on one side), optionally a second set at
+  its own rate (`--stimulate2-*`, `--rate2`) and silenced neurons (`--silence-*`), and writes the
+  same outputs (`synthetic --silence` writes the committed `synthetic-silenced-brian2` fixture);
   `summarize --watch <body ids> <run dir> ...` reads `sugar` or `experiment` outputs and prints
   the quantities a calibration is judged on (neurons above 10 Hz, and each watched neuron's mean
   rate, trials fired and first-spike median and interquartile range). A kick-schedule

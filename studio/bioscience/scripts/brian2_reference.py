@@ -9,7 +9,8 @@ checked against Brian2, the simulator the model was written for:
     of membrane kicks, and writes the schedule and every spike as dense
     ``(step, neuron)`` events (the kicks in compressed rows by step, which is
     how the Java test builds its drive). The schedule makes the run deterministic, so
-    the Java test can require the same spikes on the same steps.
+    the Java test can require the same spikes on the same steps. ``--silence``
+    silences neurons as the authors' model does (see ``silenced_weights``).
 
 ``circuit``
     Cuts the sugar circuit out of the FlyWire 630 connectome: every neuron that
@@ -32,7 +33,10 @@ checked against Brian2, the simulator the model was written for:
     model reads, a neuron table indexed by body id and a connectivity table of
     presynaptic index, postsynaptic index and signed synapse count, then drives
     the neurons named by body id or by cell type (optionally on one side)
-    with Poisson input. Writes
+    with Poisson input. A second set, named the same way with the ``--stimulate2``
+    options, is driven at its own rate (``--rate2``), and the neurons named by
+    the ``--silence`` options are silenced: these are the model's ``neu_exc2``,
+    ``r_poi2`` and ``neu_slnc``. Writes
     the same outputs as ``sugar``, rates in the connectome's index order.
 
 ``summarize``
@@ -55,6 +59,7 @@ Usage:
         --trials 30 --processes 8 --output <dir>
     brian2_reference.py experiment --repo <model repo> --connectome <csr dir> \\
         --name <name> --stimulate-types LB3a,LB3b,LB3c,LB3d --rate 150 --trials 30 \\
+        [--stimulate2-ids <body ids> --rate2 100] [--silence-ids <body ids>] \\
         --processes 8 --output <dir>
     brian2_reference.py summarize --watch <MN9 body ids> <run dir> [<run dir> ...]
 """
@@ -175,6 +180,31 @@ def stimulated_indices(body_ids, annotations, ids=(), types=(), sides=()):
     return sorted(chosen)
 
 
+def optional_indices(body_ids, annotations, ids=(), types=(), sides=()):
+    """Returns the sorted indices of the neurons named by body id or by cell
+    type, as ``stimulated_indices`` does, or no indices when nothing is named:
+    the second stimulated set and the silenced set are optional."""
+    return stimulated_indices(body_ids, annotations, ids, types, sides) if ids or types else []
+
+
+def silenced_weights(pre, signed, silenced):
+    """Returns the signed synapse counts of a connectome with every synapse
+    out of a silenced neuron set to zero.
+
+    This is how the authors' model silences a neuron: ``model.silence`` sets
+    ``w`` to zero on every synapse whose presynaptic index is the neuron's
+    (``syn.w['<i> == i'] = 0``). Only the outgoing synapses change. A silenced
+    neuron still integrates its input and may still spike, and its spikes are
+    recorded, but none of them reaches another neuron.
+
+    Args:
+        pre: the presynaptic index of each edge.
+        signed: the signed synapse count of each edge.
+        silenced: the indices of the silenced neurons.
+    """
+    return np.where(np.isin(pre, np.asarray(list(silenced), dtype=np.int64)), 0, signed)
+
+
 def write_model_inputs(directory, body_ids, connectome):
     """Writes a converted connectome as the two tables the authors' model
     reads: ``neurons.csv``, indexed by body id in index order (the model's
@@ -196,7 +226,7 @@ def write_model_inputs(directory, body_ids, connectome):
     return neurons_path, connectivity_path
 
 
-def run_kicks(connectome, drive, driven, synapse_mv):
+def run_kicks(connectome, drive, driven, synapse_mv, silenced=()):
     """Runs the model's equations on a connectome under a kick schedule.
 
     Args:
@@ -208,6 +238,8 @@ def run_kicks(connectome, drive, driven, synapse_mv):
         synapse_mv: the synaptic potential of one synapse in millivolts: the
             model's ``SYNAPSE_MV`` for a real connectome; the small synthetic
             connectome needs more to carry activity beyond the kicked neurons.
+        silenced: the indices of the neurons whose outgoing synapses are
+            silenced, as the authors' model silences them (``silenced_weights``).
 
     Returns:
         The ``[steps, neurons]`` spike array, 1 where a neuron spiked.
@@ -233,7 +265,7 @@ def run_kicks(connectome, drive, driven, synapse_mv):
     pre, post, signed = connectivity(connectome)
     synapses = Synapses(neurons, neurons, "w : volt", on_pre="g += w", delay=1.8 * ms)
     synapses.connect(i=pre, j=post)
-    synapses.w = signed.astype(np.float64) * synapse_mv * mV
+    synapses.w = silenced_weights(pre, signed, silenced).astype(np.float64) * synapse_mv * mV
 
     kick_steps, kick_neurons = np.nonzero(drive)
     generator = SpikeGeneratorGroup(n, kick_neurons, kick_steps * DT_MS * ms)
@@ -277,8 +309,11 @@ def write_manifest(output, manifest):
 def synthetic_command(args):
     connectome = male_cns.read_safetensors(os.path.join(args.connectome, connectome_csr.TENSORS_OUTPUT))
     n = len(connectome["row_offsets"]) - 1
+    silenced = parse_ints(args.silence)
+    if any(i < 0 or i >= n for i in silenced):
+        raise SystemExit("silenced neurons outside 0..%d: %s" % (n - 1, silenced))
     drive = kick_schedule(n, SYNTHETIC_DRIVEN, args.steps, SYNTHETIC_RATE_HZ, SYNTHETIC_SEED)
-    spikes = run_kicks(connectome, drive, SYNTHETIC_DRIVEN, args.synapse_weight)
+    spikes = run_kicks(connectome, drive, SYNTHETIC_DRIVEN, args.synapse_weight, silenced)
 
     write_events(args.output, drive, spikes)
     write_manifest(args.output, {
@@ -286,6 +321,7 @@ def synthetic_command(args):
         "connectome": os.path.basename(os.path.normpath(args.connectome)),
         "steps": args.steps,
         "driven": list(SYNTHETIC_DRIVEN),
+        "silenced": silenced,
         "rate_hz": SYNTHETIC_RATE_HZ,
         "kick_mv": KICK_MV,
         "synapse_mv": args.synapse_weight,
@@ -332,20 +368,25 @@ def circuit_command(args):
     print("%d neurons, %d spikes over %d steps" % (len(circuit.body_ids), spikes.sum(), args.steps))
 
 
-def run_model(args, name, stimulated, path_comp, path_con, manifest):
+def run_model(args, name, stimulated, path_comp, path_con, manifest, stimulated2=(), silenced=()):
     """Runs the authors' ``model.run_exp`` unchanged with Poisson input to some
     neurons, then writes the mean rate of every neuron in the order of the
     neuron table and a manifest.
 
     Args:
         args: the parsed arguments: ``repo``, ``rate``, ``trials``,
-            ``processes``, ``output`` and an optional ``synapse_weight`` and
-            ``duration_ms`` (the length of a trial; the model's own when absent).
+            ``processes``, ``output`` and an optional ``synapse_weight``,
+            ``duration_ms`` (the length of a trial; the model's own when absent)
+            and ``rate2`` (the rate of the second set, the model's ``r_poi2``).
         name: the experiment name, which names the spike table.
         stimulated: the body ids of the neurons driven by Poisson input.
         path_comp: the neuron table, indexed by body id.
         path_con: the connectivity table.
         manifest: entries the manifest records besides the run's own.
+        stimulated2: the body ids of the neurons driven at the second rate,
+            the model's ``neu_exc2``.
+        silenced: the body ids of the silenced neurons, the model's
+            ``neu_slnc``; the model zeroes their outgoing synapses.
     """
     import pandas as pd
     from brian2 import Hz, mV, ms
@@ -360,10 +401,13 @@ def run_model(args, name, stimulated, path_comp, path_con, manifest):
         params["w_syn"] = args.synapse_weight * mV
     if getattr(args, "duration_ms", None) is not None:
         params["t_run"] = args.duration_ms * ms
+    rate2 = getattr(args, "rate2", None) or 0.0
+    params["r_poi2"] = rate2 * Hz
     os.makedirs(args.output, exist_ok=True)
     model.run_exp(exp_name=name, neu_exc=list(stimulated), path_res=args.output,
-                  path_comp=path_comp, path_con=path_con,
-                  params=params, n_proc=args.processes, force_overwrite=True)
+                  path_comp=path_comp, path_con=path_con, params=params,
+                  neu_slnc=list(silenced), neu_exc2=list(stimulated2),
+                  n_proc=args.processes, force_overwrite=True)
 
     order = pd.read_csv(path_comp, index_col=0).index
     spikes = pd.read_parquet(os.path.join(args.output, name + ".parquet"))
@@ -381,6 +425,11 @@ def run_model(args, name, stimulated, path_comp, path_con, manifest):
         "poisson_kick_mv": synapse_mv * params["f_poi"],
         "stimulated": [str(i) for i in stimulated],
         "stimulated_indices": [int(order.get_loc(i)) for i in stimulated],
+        "rate2_hz": rate2,
+        "stimulated2": [str(i) for i in stimulated2],
+        "stimulated2_indices": [int(order.get_loc(i)) for i in stimulated2],
+        "silenced": [str(i) for i in silenced],
+        "silenced_indices": [int(order.get_loc(i)) for i in silenced],
         "neurons": len(order),
     }))
     print("%s: %d neurons active, mean active rate %.2f Hz" % (name, (rates > 0).sum(), rates[rates > 0].mean()))
@@ -396,12 +445,35 @@ def sugar_command(args):
               })
 
 
+def parse_ints(text):
+    """Returns the integers of a comma-separated option, none when it is absent."""
+    return [int(i) for i in text.split(",")] if text else []
+
+
+def parse_names(text):
+    """Returns the names of a comma-separated option, none when it is absent."""
+    return text.split(",") if text else []
+
+
+def named_set(args, prefix):
+    """Returns the body ids, cell types and sides that the ``--<prefix>-ids``,
+    ``--<prefix>-types`` and ``--<prefix>-sides`` options name."""
+    return (parse_ints(getattr(args, prefix + "_ids")), parse_names(getattr(args, prefix + "_types")),
+            parse_names(getattr(args, prefix + "_sides")))
+
+
 def experiment_command(args):
     body_ids, annotations = connectome_csr.read_neurons(args.connectome)
-    ids = [int(i) for i in args.stimulate_ids.split(",")] if args.stimulate_ids else []
-    types = args.stimulate_types.split(",") if args.stimulate_types else []
-    sides = args.stimulate_sides.split(",") if args.stimulate_sides else []
+    ids, types, sides = named_set(args, "stimulate")
     indices = stimulated_indices(body_ids, annotations, ids, types, sides)
+    indices2 = optional_indices(body_ids, annotations, *named_set(args, "stimulate2"))
+    silenced = optional_indices(body_ids, annotations, *named_set(args, "silence"))
+    if set(indices) & set(indices2):
+        # The model gives a neuron in both sets two independent inputs; the platform drives
+        # each neuron at one rate, so such a run would have no counterpart there.
+        raise SystemExit("neurons in both stimulated sets: %s" % sorted(set(indices) & set(indices2)))
+    if indices2 and not args.rate2:
+        raise SystemExit("--rate2 is needed for a second stimulated set")
     connectome = male_cns.read_safetensors(os.path.join(args.connectome, connectome_csr.TENSORS_OUTPUT))
     with open(os.path.join(args.connectome, connectome_csr.METADATA_OUTPUT)) as source:
         dataset = json.load(source)["dataset"]
@@ -419,7 +491,7 @@ def experiment_command(args):
                     os.path.join(args.connectome, connectome_csr.NEURONS_OUTPUT)),
                 "model.py": male_cns.sha256(os.path.join(args.repo, "model.py")),
             },
-        })
+        }, [int(body_ids[i]) for i in indices2], [int(body_ids[i]) for i in silenced])
 
 
 def run_summary(times, trials, ids, n_trials, duration_s, stimulated, watched, active_hz=ACTIVE_HZ):
@@ -500,6 +572,7 @@ def main(argv=None):
     synthetic.add_argument("--steps", type=int, default=SYNTHETIC_STEPS)
     synthetic.add_argument("--synapse-weight", type=float, default=SYNTHETIC_SYNAPSE_MV,
                            help="synaptic potential of one synapse in mV")
+    synthetic.add_argument("--silence", help="comma-separated indices of neurons to silence")
     synthetic.set_defaults(run=synthetic_command)
 
     circuit = commands.add_parser("circuit", help="deterministic spikes on the FlyWire sugar circuit")
@@ -528,6 +601,13 @@ def main(argv=None):
     experiment.add_argument("--stimulate-sides",
                             help="comma-separated sides (L, R, M) the neurons of --stimulate-types must be on")
     experiment.add_argument("--rate", type=float, default=150.0, help="Poisson rate in Hz")
+    for prefix, role in (("stimulate2", "drive at --rate2"), ("silence", "silence")):
+        experiment.add_argument("--%s-ids" % prefix, help="comma-separated body ids to %s" % role)
+        experiment.add_argument("--%s-types" % prefix,
+                                help="comma-separated cell types whose neurons to %s" % role)
+        experiment.add_argument("--%s-sides" % prefix,
+                                help="comma-separated sides the neurons of --%s-types must be on" % prefix)
+    experiment.add_argument("--rate2", type=float, help="Poisson rate in Hz of the second stimulated set")
     experiment.add_argument("--trials", type=int, default=30)
     experiment.add_argument("--synapse-weight", type=float,
                             help="synaptic potential of one synapse in mV (default: the model's)")
