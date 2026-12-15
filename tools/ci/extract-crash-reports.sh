@@ -74,7 +74,8 @@
 #                                            driver logs, macOS crash reports
 #
 # Exit codes:
-#   0 - always succeeds (missing logs are skipped)
+#   0 - success (missing logs are skipped)
+#   1 - CRASH_REPORT_DIR is unusable or holds files this script does not write
 
 set -euo pipefail
 
@@ -135,20 +136,32 @@ first_foreign_output_entry() {
         -print -quit
 }
 
+# Print the physical path of a directory, symlinks resolved; nothing
+# when the directory does not exist.
+canonical_dir() {
+    (cd "$1" 2>/dev/null && pwd -P) || true
+}
+
 # The script owns its output tree and builds it fresh. A test that ran
 # earlier could have left the path, or a subdirectory, as a symlink that
 # would redirect each write to a file elsewhere on the runner. An existing
 # directory is removed only when the whole tree is this script's output.
+# The physical path is resolved once and both checked and removed, so a
+# parent symlink retargeted between the two cannot redirect the removal.
 if [ -L "$OUTPUT_DIR" ]; then
     rm -f "$OUTPUT_DIR"
 elif [ -e "$OUTPUT_DIR" ]; then
-    foreign_entry=$(cd "$OUTPUT_DIR" 2>/dev/null && first_foreign_output_entry 2>/dev/null) \
-        || foreign_entry="unreadable"
-    if [ ! -d "$OUTPUT_DIR" ] || [ -n "$foreign_entry" ]; then
+    physical_output_dir=$(canonical_dir "$OUTPUT_DIR")
+    foreign_entry="unreadable"
+    if [ -n "$physical_output_dir" ] && [ "$physical_output_dir" != "/" ]; then
+        foreign_entry=$(cd "$physical_output_dir" 2>/dev/null && first_foreign_output_entry 2>/dev/null) \
+            || foreign_entry="unreadable"
+    fi
+    if [ -n "$foreign_entry" ]; then
         echo "extract-crash-reports.sh: CRASH_REPORT_DIR '${OUTPUT_DIR}' holds files this script does not write; refusing to remove it" >&2
         exit 1
     fi
-    rm -rf "$OUTPUT_DIR"
+    rm -rf "$physical_output_dir"
 fi
 mkdir -p "$(dirname "$OUTPUT_DIR")"
 mkdir "$OUTPUT_DIR" "$DUMPSTREAM_DIR" "$HS_ERR_DIR" "$REPLAY_DIR"
@@ -285,12 +298,6 @@ collect_crash_file() {
         printf '\n... (truncated to %s of %s bytes)\n' "$MAX_FILE_BYTES" "$size" >> "$dest"
     fi
     echo 1
-}
-
-# Print the physical path of a directory, symlinks resolved; nothing
-# when the directory does not exist.
-canonical_dir() {
-    (cd "$1" 2>/dev/null && pwd -P) || true
 }
 
 # The directories a crash file may be collected from: the workspace and

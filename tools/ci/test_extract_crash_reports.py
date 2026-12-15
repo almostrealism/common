@@ -269,6 +269,44 @@ class ExtractCrashReportsTest(unittest.TestCase):
                          sorted(os.listdir(out_dir)))
         self.assertEqual(["engine-" + _DUMPSTREAM], os.listdir(os.path.join(out_dir, "dumpstreams")))
 
+    def make_linked_parent(self):
+        """Return (link, real): a symlink in the scratch output dir pointing at a real directory elsewhere."""
+        real = tempfile.mkdtemp(prefix="crash-real-parent-")
+        self.addCleanup(shutil.rmtree, real, True)
+        link = os.path.join(self.out, "parent-link")
+        os.symlink(real, link)
+        return link, real
+
+    def test_previous_output_tree_behind_symlinked_parent_is_replaced(self):
+        """A previous output tree reached through a symlinked parent is rebuilt in place, the link kept."""
+        link, real = self.make_linked_parent()
+        stale = os.path.join(real, "crash-reports", "hs_err", "hs_err_pid1.log")
+        os.makedirs(os.path.dirname(stale))
+        with open(stale, "w") as f:
+            f.write("previous run\n")
+        self.place_dumpstream()
+        self.run_script(CRASH_REPORT_DIR=os.path.join(link, "crash-reports"))
+        self.assertTrue(os.path.islink(link))
+        self.assertFalse(os.path.exists(stale))
+        self.assertEqual(["engine-" + _DUMPSTREAM],
+                         os.listdir(os.path.join(real, "crash-reports", "dumpstreams")))
+
+    def test_foreign_tree_behind_symlinked_parent_is_refused(self):
+        """A symlinked parent does not let a tree holding unrelated files pass as script output."""
+        link, real = self.make_linked_parent()
+        victim = os.path.join(real, "crash-reports")
+        os.makedirs(os.path.join(victim, "hs_err"))
+        with open(os.path.join(victim, "hs_err", "notes.txt"), "w") as f:
+            f.write("RUNNER FILE\n")
+        self.run_script_expecting_refusal(os.path.join(link, "crash-reports"))
+        with open(os.path.join(victim, "hs_err", "notes.txt")) as f:
+            self.assertEqual("RUNNER FILE\n", f.read())
+
+    def test_output_path_resolving_to_root_is_refused(self):
+        """A CRASH_REPORT_DIR that resolves to the filesystem root through '..' is never removed."""
+        self.run_script_expecting_refusal("/tmp/..")
+        self.assertTrue(os.path.isdir("/tmp"))
+
     def make_diagnostic_reports(self):
         """Give the script a HOME whose DiagnosticReports holds one old and one new java report.
 

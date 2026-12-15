@@ -581,7 +581,11 @@ writes: `crash-summary.txt`, `dumpstreams/*.dumpstream`, `hs_err/hs_err_pid*.log
 files. A top-level subdirectory may also be a symlink, which is unlinked. Any
 other existing path, such as a misconfigured `/tmp` or a directory that holds an
 unrelated file inside `hs_err/`, fails the step and is left untouched, and so does
-a tree the script cannot read.
+a tree the script cannot read. The script resolves the directory's physical path
+(symlinked parents included, as `/tmp` and `/var` are on macOS) once, checks that
+tree, and removes that same physical path, so retargeting a parent symlink
+between the check and the removal cannot redirect it. A path that resolves to
+`/` is always refused.
 
 **Only this job's macOS crash reports.** A self-hosted macOS runner keeps the
 `DiagnosticReports` of every earlier job. `test-mac` and `test-media-mac`
