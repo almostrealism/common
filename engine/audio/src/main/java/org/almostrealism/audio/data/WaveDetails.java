@@ -1387,6 +1387,10 @@ public class WaveDetails implements CodeFeatures, Node {
 	 * removed again, ending in the same user-set state — the stored record's correction,
 	 * estimator version <em>and</em> revision are kept ({@link EstimatedValue#copyCorrectionFrom}).</p>
 	 *
+	 * <p>The {@link #isPersistent() persistent} flag is taken from the stored record too, so a record
+	 * marked (or unmarked) persistent while the analysis ran keeps that state. A writer that itself asks
+	 * for persistence sets the flag after this merge.</p>
+	 *
 	 * @param stored the record currently held by the store; ignored when {@code null}
 	 *               or this same instance
 	 */
@@ -1394,6 +1398,7 @@ public class WaveDetails implements CodeFeatures, Node {
 		if (stored == null || stored == this) return;
 
 		rank = stored.rank;
+		persistent = stored.persistent;
 		instrument.copyCorrectionFrom(stored.instrument);
 		key.copyCorrectionFrom(stored.key);
 		tempo.copyCorrectionFrom(stored.tempo);

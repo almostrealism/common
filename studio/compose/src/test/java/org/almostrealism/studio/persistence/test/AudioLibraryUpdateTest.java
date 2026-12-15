@@ -52,6 +52,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
 
 /**
  * Proves that a correction a person makes while an analysis job holds a stale copy of the
@@ -342,6 +343,120 @@ public class AudioLibraryUpdateTest extends TestSuiteBase {
 		Assert.assertEquals("a record cleaned after the scan was counted", 0, second.remove());
 		Assert.assertNull("the store hook did not run", store.afterNextGet);
 		assertAllReleased("a cleanup that wrote nothing");
+	}
+
+	/**
+	 * A record marked persistent while a job that did not ask for persistence holds a copy read
+	 * before the mark stays persistent after the job's write, in the store and in the index.
+	 *
+	 * @throws Exception if the library fails
+	 */
+	@Test(timeout = 180000)
+	public void persistentFlagSetDuringAnalysisSurvivesTheJobsWrite() throws Exception {
+		String id = identifier();
+		BlockingTempoEstimator tempo = new BlockingTempoEstimator("tempo-a");
+		CompletableFuture<WaveDetails> job = startNonPersistentJob(library, id, tempo);
+
+		library.update(id, details -> details.setPersistent(true));
+		tempo.release.countDown();
+		Assert.assertNotNull(job.get(120, TimeUnit.SECONDS));
+		Assert.assertEquals("analysis must not fail: " + errors, 0, errors.size());
+
+		Assert.assertTrue("the job wrote its stale flag over the mark", store.get(id).isPersistent());
+		Assert.assertTrue(library.getPersistentIdentifiers().contains(id));
+	}
+
+	/**
+	 * Clearing a record's persistent flag, through {@link AudioLibrary#update} or
+	 * {@link AudioLibrary#include}, takes its identifier out of the persistence index.
+	 */
+	@Test(timeout = 180000)
+	public void clearingThePersistentFlagLeavesTheIndex() {
+		String id = identifier();
+		library.update(id, details -> details.setPersistent(true));
+		Assert.assertTrue(library.getPersistentIdentifiers().contains(id));
+		library.update(id, details -> details.setPersistent(false));
+		Assert.assertFalse("update left a cleared record in the index", library.getPersistentIdentifiers().contains(id));
+
+		WaveDetails included = store.get(id);
+		included.setPersistent(true);
+		library.include(included);
+		Assert.assertTrue(library.getPersistentIdentifiers().contains(id));
+		included.setPersistent(false);
+		library.include(included);
+		Assert.assertFalse("include left a cleared record in the index", library.getPersistentIdentifiers().contains(id));
+	}
+
+	/**
+	 * In a store-backed library, a job whose write a removal rejects releases the snapshot it
+	 * analysed: no decoded record keeps its frequency data or audio.
+	 *
+	 * @throws Exception if the library fails
+	 */
+	@Test(timeout = 180000)
+	public void jobRejectedByARemovalReleasesItsRecord() throws Exception {
+		String id = identifier();
+		BlockingTempoEstimator tempo = new BlockingTempoEstimator("tempo-a");
+		store.decoded.clear();
+		CompletableFuture<WaveDetails> job = startNonPersistentJob(library, id, tempo);
+		Assert.assertFalse("the job decoded no record", store.decoded.isEmpty());
+
+		library.remove(id);
+		tempo.release.countDown();
+		Assert.assertNull("a rejected job returned a record", job.handle((d, e) -> d).get(120, TimeUnit.SECONDS));
+		Assert.assertNull(store.get(id));
+		for (WaveDetails decoded : store.decoded) {
+			Assert.assertNull("the rejected record kept its frequency data", decoded.getFreqData());
+			Assert.assertNull("the rejected record kept its audio", decoded.getData());
+		}
+	}
+
+	/**
+	 * Without a store, a job whose write a removal rejects analysed the library's shared instance,
+	 * which others may hold, so that instance is not released.
+	 *
+	 * @throws Exception if the library fails
+	 */
+	@Test(timeout = 180000)
+	public void jobRejectedByARemovalKeepsASharedRecord() throws Exception {
+		String id = identifier();
+		memoryLibrary();
+		WaveDetails shared = memory.get(id);
+		BlockingTempoEstimator tempo = new BlockingTempoEstimator("tempo-a");
+		CompletableFuture<WaveDetails> job = startNonPersistentJob(memory, id, tempo);
+
+		memory.remove(id);
+		tempo.release.countDown();
+		Assert.assertNull(job.handle((d, e) -> d).get(120, TimeUnit.SECONDS));
+		Assert.assertNotNull("the shared record was released", shared.getFreqData());
+	}
+
+	/**
+	 * Configures the given blocking tempo estimator, makes the record incomplete and not persistent,
+	 * and starts a job for the sample file that does not ask for persistence, returning once the job
+	 * holds its copy of the record and waits in the estimator.
+	 *
+	 * @param lib   the library
+	 * @param id    the record's identifier
+	 * @param tempo the estimator the job blocks in
+	 * @return the job's result
+	 * @throws Exception if the job does not start
+	 */
+	private CompletableFuture<WaveDetails> startNonPersistentJob(AudioLibrary lib, String id,
+																 BlockingTempoEstimator tempo) throws Exception {
+		lib.getWaveDetailsFactory().setTempoEstimator(tempo);
+		WaveDetails written = lib.update(id, details -> details.setPersistent(false));
+		if (lib.getStore() != null) written.releaseAllData();
+		Assert.assertFalse("the record is still complete", lib.getAllIdentifiers().contains(id));
+
+		String file;
+		try (Stream<Path> files = Files.list(samplesDir)) {
+			file = files.findFirst().orElseThrow().toString();
+		}
+
+		CompletableFuture<WaveDetails> job = lib.getDetailsForFile(file, true);
+		Assert.assertTrue("the analysis job did not start", tempo.started.await(60, TimeUnit.SECONDS));
+		return job;
 	}
 
 	/**

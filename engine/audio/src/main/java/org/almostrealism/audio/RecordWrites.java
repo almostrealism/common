@@ -163,15 +163,39 @@ public final class RecordWrites implements ConsoleFeatures {
 	 */
 	public WaveDetails update(String identifier, Function<String, WaveDetails> read,
 							  Predicate<WaveDetails> change, Consumer<WaveDetails> write) {
+		return update(identifier, read, change, write, details -> { });
+	}
+
+	/**
+	 * {@link #update(String, Function, Predicate, Consumer)} that hands the record it read to
+	 * {@code discard} whenever it is not written (the change returned {@code false} or threw), so a
+	 * record the read decoded for this call alone is not dropped unreleased.
+	 *
+	 * @param identifier the record's identifier
+	 * @param read       reads the current record, or {@code null} when there is none
+	 * @param change     the change to apply; returns whether anything changed
+	 * @param write      writes the changed record
+	 * @param discard    receives the record read when it is not written
+	 * @return the written record, or {@code null} when there was no record or no change
+	 */
+	public WaveDetails update(String identifier, Function<String, WaveDetails> read, Predicate<WaveDetails> change,
+							  Consumer<WaveDetails> write, Consumer<WaveDetails> discard) {
 		Objects.requireNonNull(change);
 		if (identifier == null) return null;
 
 		synchronized (lockFor(identifier)) {
 			WaveDetails details = read.apply(identifier);
-			if (details == null || !change.test(details)) return null;
+			if (details == null) return null;
 
-			write(details, write);
-			return details;
+			boolean written = false;
+			try {
+				if (!change.test(details)) return null;
+				write(details, write);
+				written = true;
+				return details;
+			} finally {
+				if (!written) discard.accept(details);
+			}
 		}
 	}
 

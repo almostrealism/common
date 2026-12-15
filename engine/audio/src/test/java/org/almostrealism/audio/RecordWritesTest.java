@@ -228,6 +228,34 @@ public class RecordWritesTest extends TestSuiteBase {
 		Assert.assertEquals(List.of(replacement), heard);
 	}
 
+	/**
+	 * An update hands the record it read to its discard when it does not write it (the change
+	 * returned {@code false} or threw), and never when it writes it.
+	 */
+	@Test(timeout = 60000)
+	public void anUnwrittenRecordIsDiscardedOnce() {
+		WaveDetails stored = new WaveDetails(ID);
+		records.put(ID, stored);
+		List<WaveDetails> discarded = new ArrayList<>();
+
+		Assert.assertNull(writes.update(ID, records::get, details -> false, this::put, discarded::add));
+		Assert.assertEquals(List.of(stored), discarded);
+
+		discarded.clear();
+		try {
+			writes.update(ID, records::get, details -> {
+				throw new IllegalStateException();
+			}, this::put, discarded::add);
+			Assert.fail("the change's exception was swallowed");
+		} catch (IllegalStateException expected) {
+			Assert.assertEquals(List.of(stored), discarded);
+		}
+
+		discarded.clear();
+		Assert.assertSame(stored, writes.update(ID, records::get, details -> true, this::put, discarded::add));
+		Assert.assertTrue("a written record was discarded", discarded.isEmpty());
+	}
+
 	/** Sets the record's rank through an update. */
 	private void rank(double rank) {
 		writes.update(ID, records::get, details -> {
