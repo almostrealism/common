@@ -30,6 +30,7 @@ import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.scope.ScopeSettings;
 import org.almostrealism.algebra.MatrixFeatures;
 import org.almostrealism.collect.computations.CollectionConcatenateComputation;
+import org.almostrealism.collect.computations.CollectionErfComputation;
 import org.almostrealism.collect.computations.CollectionProducerComputationBase;
 import org.almostrealism.collect.computations.DefaultTraversableExpressionComputation;
 import org.almostrealism.collect.computations.IndexOfPositionComputation;
@@ -273,6 +274,23 @@ public interface CollectionFeatures extends GradientFeatures {
 
 		// TODO  Value should be repeated to ensure it is compatible with result
 		return new Assignment<>(shape(result).getSize(), result, value);
+	}
+
+	/**
+	 * Computes the error function {@code erf(x) = 2 / sqrt(pi) * integral from 0 to x of
+	 * exp(-t^2) dt} element-wise.
+	 *
+	 * <p>Each element is the {@link io.almostrealism.expression.Erf} expression of the value, which
+	 * renders the approximation 7.1.26 of Abramowitz and Stegun (absolute error below 1.5e-7) on
+	 * every backend, not all of which provide an error function. Its derivative is that of the
+	 * error function, {@code 2 / sqrt(pi) exp(-x^2)}, not the derivative of the approximation.</p>
+	 *
+	 * @param input the values
+	 * @return the producer of the error function of each value, in the input's shape
+	 * @see CollectionErfComputation
+	 */
+	default CollectionProducer erf(Producer<PackedCollection> input) {
+		return new CollectionErfComputation(shape(input), input);
 	}
 
 	/**
