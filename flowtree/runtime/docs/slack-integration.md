@@ -104,8 +104,10 @@ appear in `/flowtree help`.
 - **Acknowledged first.** The handler hands the submission to `StandardJobs`' submitter
   and returns, so the command is acknowledged within Slack's three-second deadline; the
   reply arrives through the command's response URL once the submission finishes. The
-  submitter is a single thread, so concurrent requests cannot both pass the
-  one-job-in-flight check.
+  submitter is a single thread, so concurrent standard-job requests cannot both pass the
+  one-job-in-flight check. The check is a pre-check, though. `/api/submit` does not
+  refuse a job because another one is in flight, so a CI or ar-manager submission that
+  arrives between the check and the submit is not excluded by it.
 
 ### SlackNotifier
 

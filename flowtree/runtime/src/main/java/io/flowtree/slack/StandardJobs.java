@@ -50,7 +50,9 @@ import java.util.concurrent.Executors;
  * and runs the submit-time guards, any of which can take longer. The
  * production executor ({@link #serialSubmitter()}) is a single thread, so the
  * one-job-in-flight check and the submission that records the new job are one
- * critical section across concurrent requests.</p>
+ * critical section across concurrent standard-job requests. Submissions from
+ * other sources reach {@code /api/submit} directly and are not serialized with
+ * them.</p>
  *
  * @author Michael Murray
  * @see StandardJob
