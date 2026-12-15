@@ -77,7 +77,9 @@ visible in GitHub's *Recent Deliveries*:
 ```
 
 `disposition` is `offered`, `deferred` or `not_eligible`; `linkedBacklogError`
-is present when the tracker could not be asked.
+is present when the tracker could not be asked. It holds a fixed description,
+never the tracker's own error text, because GitHub keeps the response in the
+delivery log; the full error is written to the controller log as a warning.
 
 ## Routing a delivery to a workstream
 

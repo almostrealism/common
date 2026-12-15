@@ -410,6 +410,42 @@ public class MergeArchiveOfferTest extends TestSuiteBase {
         assertTrue(posted.get(0), posted.get(0).contains("could not be listed"));
     }
 
+    /**
+     * The webhook response, which GitHub keeps in its delivery log, reports a
+     * failed backlog listing with a fixed description and never echoes the
+     * tracker's error body; the offer itself still carries the full message.
+     *
+     * @throws IOException if the response body cannot be read
+     */
+    @Test(timeout = 30000)
+    public void trackerErrorBodyIsNotEchoedInResponse() throws IOException {
+        trackerStatus = 500;
+        trackerTasks = "internal-detail: tracker database unavailable";
+
+        Delivery delivery = deliverClosed("d-tracker-body", true);
+
+        assertTrue(delivery.archiveOffer().backlogError(),
+                delivery.archiveOffer().backlogError().contains("internal-detail"));
+        String body = responseBody(delivery).toString();
+        assertFalse(body, body.contains("internal-detail"));
+        assertFalse(body, body.contains("HTTP 500"));
+        assertEquals(MergeArchiveOffer.BACKLOG_ERROR_SUMMARY,
+                responseBody(delivery).path("archiveOffer").path("linkedBacklogError").asText());
+    }
+
+    /**
+     * An offer whose backlog was listed carries no error field in its JSON form.
+     *
+     * @throws IOException if the response body cannot be read
+     */
+    @Test(timeout = 30000)
+    public void listedBacklogCarriesNoErrorInResponse() throws IOException {
+        Delivery delivery = deliverClosed("d-tracker-ok", true);
+
+        assertNull(delivery.archiveOffer().backlogError());
+        assertTrue(responseBody(delivery).path("archiveOffer").path("linkedBacklogError").isMissingNode());
+    }
+
     /** A pull request closed without merging carries no offer. */
     @Test(timeout = 30000)
     public void closeWithoutMergeMakesNoOffer() {

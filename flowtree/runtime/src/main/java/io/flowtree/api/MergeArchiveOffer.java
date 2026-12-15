@@ -73,6 +73,15 @@ public record MergeArchiveOffer(String workstreamId, Disposition disposition, St
     /** Builds the JSON form returned in the webhook response. */
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    /**
+     * What the JSON form says in place of {@link #backlogError()}. The JSON is
+     * returned to GitHub, which keeps it in the webhook's delivery log, so it
+     * must not echo the tracker's own error text (a raw HTTP error body, for
+     * example); the full message is written to the controller log instead.
+     */
+    public static final String BACKLOG_ERROR_SUMMARY =
+            "the tracker could not list the linked backlog tasks; see the controller log";
+
     /** What the controller proposes for a workstream whose pull request merged. */
     public enum Disposition {
         /** Archiving is offered. */
@@ -176,6 +185,8 @@ public record MergeArchiveOffer(String workstreamId, Disposition disposition, St
 
     /**
      * Returns the JSON form of the offer, as carried in the webhook response.
+     * A failed backlog listing is reported as {@link #BACKLOG_ERROR_SUMMARY},
+     * never as the tracker's own error text.
      *
      * @return a JSON object
      */
@@ -191,8 +202,7 @@ public record MergeArchiveOffer(String workstreamId, Disposition disposition, St
             tasks.addObject().put("id", task.id()).put("title", task.title());
         }
         if (backlogOmitted > 0) json.put("linkedBacklogOmitted", backlogOmitted);
-        // TODO(review): backlogError can echo the tracker's raw error body into GitHub's delivery log
-        if (backlogError != null) json.put("linkedBacklogError", backlogError);
+        if (backlogError != null) json.put("linkedBacklogError", BACKLOG_ERROR_SUMMARY);
         return json;
     }
 }

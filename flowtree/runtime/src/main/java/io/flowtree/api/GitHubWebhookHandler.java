@@ -345,7 +345,13 @@ public final class GitHubWebhookHandler implements ConsoleFeatures {
         Workstream workstream = notifiers.workstreamFor(workstreamId);
         if (workstream == null) return null;
         try {
-            return MergeArchiveOffer.of(workstream, notifiers.getInFlightJobIds(workstreamId), tracker);
+            MergeArchiveOffer offer = MergeArchiveOffer.of(workstream,
+                    notifiers.getInFlightJobIds(workstreamId), tracker);
+            if (offer.backlogError() != null) {
+                warn("Could not list linked backlog tasks for workstreamId=" + workstreamId
+                        + ": linkedBacklogError=" + offer.backlogError());
+            }
+            return offer;
         } catch (RuntimeException e) {
             warn("Could not decide the archive offer for workstreamId=" + workstreamId
                     + "; announcing the merge without one", e);
