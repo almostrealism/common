@@ -25,6 +25,7 @@ from manager_test_support import (  # noqa: E402
     NEW_PROJECT_JUSTIFICATION,
 )
 from inference import Synthesis  # noqa: E402
+from manager_test_support import neutralize_submit_collision_guard  # noqa: E402
 
 
 class TestControllerHealth(unittest.TestCase):
@@ -331,6 +332,7 @@ class TestPhaseConfigParameters(unittest.TestCase):
     """
 
     def setUp(self):
+        neutralize_submit_collision_guard(self)
         _grant_all_scopes()
 
     def _invoke(self, tool, **kwargs):
@@ -553,6 +555,7 @@ class TestFallbackPhaseConfigParameters(unittest.TestCase):
     """
 
     def setUp(self):
+        neutralize_submit_collision_guard(self)
         _grant_all_scopes()
 
     def _payload(self, mock_post):

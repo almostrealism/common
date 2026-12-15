@@ -20,7 +20,7 @@ if _MANAGER_DIR not in sys.path:
 from manager_test_support import (  # noqa: E402
     server, _grant_all_scopes, _grant_scopes, _clear_scopes,
     _set_workspaces, _clear_workspaces, _reset_workspace_cache,
-    NEW_PROJECT_JUSTIFICATION,
+    NEW_PROJECT_JUSTIFICATION, neutralize_submit_collision_guard,
 )
 from inference import Synthesis  # noqa: E402
 
@@ -434,6 +434,11 @@ class TestWorkstreamGetStatus(unittest.TestCase):
 
 
 class TestWorkstreamRegister(unittest.TestCase):
+
+    def setUp(self):
+        """Turn off the submit collision guard, whose controller and GitHub
+        reads these tests do not mock; they cover what reaches the controller."""
+        neutralize_submit_collision_guard(self)
 
     @patch.object(server, "_controller_post")
     def test_register_basic(self, mock_post):
@@ -1135,6 +1140,10 @@ class TestWorkstreamWriteEnforcement(unittest.TestCase):
 
     def setUp(self):
         _grant_all_scopes()
+        # The in-scope submit test mocks _controller_get with a blanket
+        # workstream list, which the collision guard would read as active
+        # jobs; the scope behaviour under test precedes the guard.
+        neutralize_submit_collision_guard(self)
         _clear_workspaces()
         _reset_workspace_cache()
 
