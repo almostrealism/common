@@ -113,6 +113,13 @@ public class CausalLanguageModelTest extends TestSuiteBase implements ModelTestF
 	private static final int HELD_OUT_WINDOWS = 12;
 	/** Epochs passed to {@link ModelOptimizer#optimize(int)}. */
 	private static final int EPOCHS = 40;
+	/**
+	 * Windows per training step: the documentation run trains a model of this
+	 * {@link CausalLanguageModelConfig#batchSize batch size} on {@link NextTokenDataset#batch batches}
+	 * of its windows, and scores the per-epoch held-out windows in batches of the same size, so
+	 * {@link #TRAIN_WINDOWS} and {@link #HELD_OUT_WINDOWS} are multiples of it.
+	 */
+	private static final int BATCH_SIZE = 1;
 	/** Fraction of the corpus bytes in the training region. */
 	private static final double TRAIN_FRACTION = 0.9;
 	/** The documentation-style prompt the trained model continues. */
@@ -127,6 +134,16 @@ public class CausalLanguageModelTest extends TestSuiteBase implements ModelTestF
 	private static final int LOGGED_CANDIDATES = 5;
 	/** Number of bytes generated greedily after {@link #GENERATION_PROMPT}. */
 	private static final int GENERATED_BYTES = 96;
+	/** Temperature of the sampled continuation logged beside the greedy one. */
+	private static final double SAMPLE_TEMPERATURE = 0.8;
+	/** Nucleus (top-p) threshold of the sampled continuation logged beside the greedy one. */
+	private static final double SAMPLE_TOP_P = 0.9;
+	/**
+	 * Largest difference accepted between a log-probability of the key/value-cache decode and the
+	 * same entry of the full-window forward pass: the two compute the same function by different
+	 * kernels, so they differ only by single-precision rounding.
+	 */
+	private static final double DECODE_LOGIT_TOLERANCE = 1e-4;
 	/** Relative tolerance on the reloaded held-out loss (weights are saved as FP32). */
 	private static final double RELOAD_TOLERANCE = 1e-4;
 
@@ -566,9 +583,9 @@ public class CausalLanguageModelTest extends TestSuiteBase implements ModelTestF
 		NextTokenDataset heldOutRegion = (NextTokenDataset) parts.get(1);
 		int trainStride = train.spanningStride(EPOCHS * TRAIN_WINDOWS);
 		NextTokenDataset trainWindows = new NextTokenDataset(tokens, train.getStart(), train.getEnd(),
-				VOCAB, SEQ_LEN, trainStride, TRAIN_WINDOWS).setRotating(true);
+				VOCAB, SEQ_LEN, trainStride, TRAIN_WINDOWS).batch(BATCH_SIZE).setRotating(true);
 		NextTokenDataset heldOut = new NextTokenDataset(tokens, heldOutRegion.getStart(), heldOutRegion.getEnd(),
-				VOCAB, SEQ_LEN, HELD_OUT_STRIDE, HELD_OUT_WINDOWS);
+				VOCAB, SEQ_LEN, HELD_OUT_STRIDE, HELD_OUT_WINDOWS).batch(BATCH_SIZE);
 		NextTokenDataset heldOutAll = new NextTokenDataset(tokens, heldOutRegion.getStart(), heldOutRegion.getEnd(),
 				VOCAB, SEQ_LEN, HELD_OUT_STRIDE, 0);
 
@@ -578,6 +595,7 @@ public class CausalLanguageModelTest extends TestSuiteBase implements ModelTestF
 		log("trainStride=" + trainStride + " heldOutStride=" + HELD_OUT_STRIDE +
 				" trainWindowsPerEpoch=" + trainWindows.getWindowCount() +
 				" (of " + trainWindows.getAvailableWindowCount() + ", rotating)" +
+				" batchSize=" + BATCH_SIZE + " stepsPerEpoch=" + trainWindows.getBatchCount() +
 				" perEpochHeldOutWindows=" + heldOut.getWindowCount() +
 				" finalHeldOutWindows=" + heldOutAll.getWindowCount() +
 				" epochs=" + EPOCHS);
@@ -588,7 +606,9 @@ public class CausalLanguageModelTest extends TestSuiteBase implements ModelTestF
 				" precision=" + Hardware.getLocalHardware().getPrecision() + " seed=" + SEED +
 				" learningRate=" + LEARNING_RATE + "->" + FINAL_LEARNING_RATE + " betas=0.9/0.999 ffDim=" + FF_DIM + " ropeBase=" + ROPE_BASE);
 
-		CausalLanguageModel lm = newModel();
+		CausalLanguageModel lm = new CausalLanguageModel(
+				new CausalLanguageModelConfig(VOCAB, SEQ_LEN, DIM, HEADS, DEPTH, FF_DIM, BATCH_SIZE),
+				ROPE_BASE, new Random(SEED));
 		log("parameters=" + lm.getConfig().getParameterCount());
 		PackedCollection learningRate = PackedCollection.of(LEARNING_RATE);
 		lm.setParameterUpdate(new AdamOptimizer(cp(learningRate), c(0.9), c(0.999)));
@@ -619,7 +639,10 @@ public class CausalLanguageModelTest extends TestSuiteBase implements ModelTestF
 	 * once, saves and reloads the trained weights, requires the reloaded model to reproduce the
 	 * per-epoch held-out loss, generates text from the reloaded model and requires it to be
 	 * reproducible and non-trivial, and finally requires the all-window held-out loss to beat the
-	 * unigram baseline of exactly the targets those windows score. The
+	 * unigram baseline of exactly the targets those windows score. The reloaded model scores one
+	 * window per pass, so it scores every held-out window, however many there are, while the
+	 * trained model scores batches of {@link #BATCH_SIZE}; the per-epoch held-out loss is the mean
+	 * over the same windows either way, which is what the reload check compares. The
 	 * reload model and its weights are released before returning or throwing.
 	 *
 	 * @param lm                the model being trained
@@ -654,19 +677,14 @@ public class CausalLanguageModelTest extends TestSuiteBase implements ModelTestF
 		});
 
 		TrainingResult result = optimizer.optimize(EPOCHS);
-		reportTimings(trainingStart, epochEnds, trainWindows.getWindowCount() + heldOut.getWindowCount());
+		reportTimings(trainingStart, epochEnds, trainWindows.getBatchCount() + heldOut.getBatchCount());
 
 		List<Double> heldOutHistory = result.getValidationLossHistory();
 		Assert.assertFalse(heldOutHistory.isEmpty());
-		long evaluationStart = System.nanoTime();
-		double finalBits = assertFiniteLoss(optimizer.evaluate(heldOutAll)) / Math.log(2);
-		double unigramBits = heldOutAll.scoredTargetEntropyBits();
-		log("totalSteps=" + result.getEpochsCompleted() * trainWindows.getWindowCount() +
+		log("totalSteps=" + result.getEpochsCompleted() * trainWindows.getBatchCount() +
+				" totalWindows=" + result.getEpochsCompleted() * trainWindows.getWindowCount() +
 				" epochsRun=" + result.getEpochsCompleted() +
-				" lastEpochHeldOutBitsPerByte=" + heldOutHistory.get(heldOutHistory.size() - 1) / Math.log(2) +
-				" finalHeldOutBitsPerByte=" + finalBits + " unigramBitsPerByte=" + unigramBits +
-				" heldOutWindows=" + heldOutAll.getWindowCount() +
-				" evaluationSeconds=" + (System.nanoTime() - evaluationStart) / 1e9);
+				" lastEpochHeldOutBitsPerByte=" + heldOutHistory.get(heldOutHistory.size() - 1) / Math.log(2));
 		Path weightsDir = Path.of("results", "causal-language-model");
 		Files.createDirectories(weightsDir);
 		lm.getWeights().save(weightsDir.resolve("weights.pb"));
@@ -674,16 +692,25 @@ public class CausalLanguageModelTest extends TestSuiteBase implements ModelTestF
 		StateDictionary reloadedWeights = new StateDictionary(weightsDir.toString());
 		CompiledModel reloadedCompiled = null;
 		int[][] generated;
+		double finalBits;
+		double unigramBits = heldOutAll.scoredTargetEntropyBits();
 		try {
 			CausalLanguageModel reloaded = new CausalLanguageModel(VOCAB, SEQ_LEN, DIM, HEADS, DEPTH, FF_DIM,
 					reloadedWeights);
 			reloadedCompiled = reloaded.compile(false);
+			// TODO(review): at BATCH_SIZE > 1 this batch-1 model is fed the batched heldOut samples; score an unbatched copy instead
 			ModelOptimizer evaluator = new ModelOptimizer(reloadedCompiled, () -> heldOut);
 			evaluator.setLossFunction(new NegativeLogLikelihood());
 			double reloadedBits = assertFiniteLoss(evaluator.evaluate(heldOut)) / Math.log(2);
 			double trainedBits = assertFiniteLoss(optimizer.evaluate(heldOut)) / Math.log(2);
 			log("reloadedHeldOutBitsPerByte=" + reloadedBits + " trainedHeldOutBitsPerByte=" + trainedBits);
 			Assert.assertEquals(trainedBits, reloadedBits, RELOAD_TOLERANCE * trainedBits);
+
+			long evaluationStart = System.nanoTime();
+			finalBits = assertFiniteLoss(evaluator.evaluate(heldOutAll)) / Math.log(2);
+			log("finalHeldOutBitsPerByte=" + finalBits + " unigramBitsPerByte=" + unigramBits +
+					" heldOutWindows=" + heldOutAll.getWindowCount() +
+					" evaluationSeconds=" + (System.nanoTime() - evaluationStart) / 1e9);
 
 			logNextByteDistribution(reloadedCompiled, GENERATION_PROMPT);
 			logNextByteDistribution(reloadedCompiled, TRAINING_PROMPT);
@@ -825,6 +852,48 @@ public class CausalLanguageModelTest extends TestSuiteBase implements ModelTestF
 			}
 		} finally {
 			inference.destroy();
+			lm.getWeights().destroy();
+		}
+	}
+
+	/**
+	 * At the documented configuration, the single-position key/value-cache decode produces the same
+	 * log-probabilities as the full-window forward pass, not only the same most probable byte: a
+	 * documentation sentence filling the whole {@link #SEQ_LEN}-position context is decoded one byte
+	 * at a time through {@link CausalLanguageModel#decodeModel}, and the row of every position must
+	 * equal the full window's row there within {@link #DECODE_LOGIT_TOLERANCE}.
+	 */
+	@Test(timeout = 15 * 60000)
+	public void keyValueCacheDecodeLogitsMatchFullWindow() {
+		CausalLanguageModel lm = newModel();
+		int[] tokens = new ByteTokenizer().encodeAsInt(
+				"Java is the orchestration language; the computation graph is compiled to native code.");
+		int[] context = Arrays.copyOf(tokens, SEQ_LEN);
+		PackedCollection position = new PackedCollection(1);
+		List<PackedCollection> keyCaches = new ArrayList<>();
+		List<PackedCollection> valueCaches = new ArrayList<>();
+		CompiledModel decode = null;
+		try (PackedCollection input = new PackedCollection(shape(1, DIM))) {
+			double[] window = forwardRows(new CausalLanguageModel(lm.getConfig(), lm.getWeights()), tokens, SEQ_LEN);
+			decode = lm.decodeModel(position, keyCaches, valueCaches).compile(false);
+			PackedCollection embedding = lm.getWeights().get(CausalLanguageModel.EMBEDDING_KEY);
+
+			double[][] rows = decodeRows(decode, position, keyCaches, valueCaches, embedding, input, context, DIM);
+			double maxDifference = 0.0;
+			for (int p = 0; p < SEQ_LEN; p++) {
+				for (int i = 0; i < VOCAB; i++) {
+					maxDifference = Math.max(maxDifference, Math.abs(rows[p][i] - window[p * VOCAB + i]));
+				}
+			}
+
+			log("maximum difference between decoded and full-window log-probabilities = " + maxDifference);
+			Assert.assertTrue("decoded log-probabilities differ from the full window by " + maxDifference,
+					maxDifference <= DECODE_LOGIT_TOLERANCE);
+		} finally {
+			Destroyable.destroy(decode);
+			position.destroy();
+			keyCaches.forEach(PackedCollection::destroy);
+			valueCaches.forEach(PackedCollection::destroy);
 			lm.getWeights().destroy();
 		}
 	}
@@ -1151,17 +1220,39 @@ public class CausalLanguageModelTest extends TestSuiteBase implements ModelTestF
 	private double[] decodeRow(CompiledModel decode, PackedCollection position,
 							   List<PackedCollection> keyCaches, List<PackedCollection> valueCaches,
 							   PackedCollection embedding, PackedCollection input, int[] tokens, int dim) {
+		double[][] rows = decodeRows(decode, position, keyCaches, valueCaches, embedding, input, tokens, dim);
+		return rows[rows.length - 1];
+	}
+
+	/**
+	 * Decodes a fixed sequence of tokens through a compiled decode model, driving the position by hand,
+	 * and returns the output row of every token. The caches are cleared first so each call starts a
+	 * new sequence.
+	 *
+	 * @param decode      the compiled decode model
+	 * @param position    the device-resident position the decode model reads
+	 * @param keyCaches   the per-layer key caches to clear before decoding
+	 * @param valueCaches the per-layer value caches to clear before decoding
+	 * @param embedding   the token embedding table
+	 * @param input       the model input buffer, {@code (1, dim)}
+	 * @param tokens      the token ids to feed at positions {@code 0, 1, ...}
+	 * @param dim         the model dimension
+	 * @return the {@code (vocabSize)} output row of each token, in order
+	 */
+	private double[][] decodeRows(CompiledModel decode, PackedCollection position,
+								  List<PackedCollection> keyCaches, List<PackedCollection> valueCaches,
+								  PackedCollection embedding, PackedCollection input, int[] tokens, int dim) {
 		keyCaches.forEach(PackedCollection::clear);
 		valueCaches.forEach(PackedCollection::clear);
 
-		double[] row = null;
+		double[][] rows = new double[tokens.length][];
 		for (int s = 0; s < tokens.length; s++) {
 			position.fill((double) s);
 			input.setFrom(0, embedding.range(shape(dim), tokens[s] * dim), 0, dim);
-			row = decode.forward(input).toArray(0, VOCAB);
+			rows[s] = decode.forward(input).toArray(0, VOCAB);
 		}
 
-		return row;
+		return rows;
 	}
 
 	/**
@@ -1256,7 +1347,9 @@ public class CausalLanguageModelTest extends TestSuiteBase implements ModelTestF
 	 * between. Logs the generated text, the generation time, and whether the generated bytes are
 	 * valid UTF-8 under a strict decoder; validity is reported rather than asserted, because a
 	 * byte-level model may legitimately emit a partial multi-byte sequence. The continuations are
-	 * returned unchecked so that the sample is logged even when a later assertion fails.
+	 * returned unchecked so that the sample is logged even when a later assertion fails. A third
+	 * continuation, sampled at {@link #SAMPLE_TEMPERATURE} from the nucleus {@link #SAMPLE_TOP_P}
+	 * with a seeded source, is logged beside them for comparison and not checked.
 	 *
 	 * @param lm     the trained model, not yet compiled
 	 * @param prompt the text to continue
@@ -1267,18 +1360,24 @@ public class CausalLanguageModelTest extends TestSuiteBase implements ModelTestF
 		int[] promptTokens = new ByteTokenizer().encodeAsInt(prompt);
 		int[] first;
 		int[] second;
+		int[] sampled;
 		double seconds;
-		try (AutoregressiveModel<Integer> generator = new SlidingWindowAutoregressiveModel(lm, null)) {
+		try (AutoregressiveModel<Integer> generator = new SlidingWindowAutoregressiveModel(lm, new Random(SEED))) {
 			long start = System.nanoTime();
 			first = generate(generator, promptTokens, length);
 			seconds = (System.nanoTime() - start) / 1e9;
 			second = generate(generator, promptTokens, length);
+			generator.setTemperature(SAMPLE_TEMPERATURE);
+			generator.setTopP(SAMPLE_TOP_P);
+			sampled = generate(generator, promptTokens, length);
 		}
 
 		ByteTokenizer tokenizer = new ByteTokenizer();
 		log("generationSeconds=" + seconds + " bytesPerSecond=" + (promptTokens.length + length) / seconds +
 				" utf8=" + (tokenizer.isValidUtf8(first) ? "valid" : "invalid"));
 		log("generated=" + prompt + tokenizer.decodeAsInt(first));
+		log("sampled temperature=" + SAMPLE_TEMPERATURE + " topP=" + SAMPLE_TOP_P + " text=" + prompt +
+				tokenizer.decodeAsInt(sampled));
 		return new int[][] { first, second };
 	}
 
@@ -1381,21 +1480,22 @@ public class CausalLanguageModelTest extends TestSuiteBase implements ModelTestF
 
 	/**
 	 * Logs the cold first step and the warm per-step time. The first epoch contains the cold step;
-	 * the later epochs give the warm time per window (training step or validation pass).
+	 * the later epochs give the warm time per sample (a training step or a held-out pass, each over
+	 * {@link #BATCH_SIZE} windows).
 	 *
 	 * @param start          the time training started
 	 * @param epochEnds      the time each epoch (including its validation pass) ended
-	 * @param windowsPerEpoch training plus validation windows per epoch
+	 * @param samplesPerEpoch training steps plus held-out batches per epoch
 	 */
-	private void reportTimings(long start, List<Long> epochEnds, int windowsPerEpoch) {
+	private void reportTimings(long start, List<Long> epochEnds, int samplesPerEpoch) {
 		if (epochEnds.size() < 2) return;
 
 		double first = (epochEnds.get(0) - start) / 1e9;
 		double warmEpoch = (epochEnds.get(epochEnds.size() - 1) - epochEnds.get(0)) / 1e9 / (epochEnds.size() - 1);
-		double warmWindow = warmEpoch / windowsPerEpoch;
+		double warmSample = warmEpoch / samplesPerEpoch;
 		log("firstEpochSeconds=" + first + " warmEpochSeconds=" + warmEpoch +
-				" warmSecondsPerWindow=" + warmWindow +
-				" coldFirstStepSeconds=" + (first - warmWindow * (windowsPerEpoch - 1)));
+				" warmSecondsPerSample=" + warmSample +
+				" coldFirstStepSeconds=" + (first - warmSample * (samplesPerEpoch - 1)));
 	}
 
 	/**
