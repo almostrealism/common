@@ -203,7 +203,6 @@ public class ExponentialSynapseNeurons implements Block {
 	 * @throws IllegalArgumentException if the mask does not have one value per neuron
 	 */
 	public void silenceOutput(PackedCollection mask) {
-		// TODO(review): add a unit test in domain/biology for silenceOutput; it is only covered via studio ConnectomeNetworkTest.
 		this.silenced = requireMask(mask);
 	}
 

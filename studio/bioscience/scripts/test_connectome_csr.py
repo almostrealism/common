@@ -244,6 +244,17 @@ class SilencingTest(unittest.TestCase):
                                                                    sides=["R"]))
         with self.assertRaises(SystemExit):
             brian2_reference.optional_indices(body_ids, annotations, ids=[99])
+        # Sides alone name no neuron: they are rejected rather than silently dropped.
+        with self.assertRaises(SystemExit):
+            brian2_reference.optional_indices(body_ids, annotations, sides=["R"])
+
+    def test_second_rate(self):
+        # Zero is a valid rate for the second set; only an absent rate is rejected.
+        brian2_reference.require_second_rate([1], 0.0)
+        brian2_reference.require_second_rate([1], 100.0)
+        brian2_reference.require_second_rate([], None)
+        with self.assertRaises(SystemExit):
+            brian2_reference.require_second_rate([1], None)
 
     def test_parse_options(self):
         self.assertEqual([], brian2_reference.parse_ints(None))

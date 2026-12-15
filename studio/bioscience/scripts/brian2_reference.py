@@ -183,8 +183,10 @@ def stimulated_indices(body_ids, annotations, ids=(), types=(), sides=()):
 def optional_indices(body_ids, annotations, ids=(), types=(), sides=()):
     """Returns the sorted indices of the neurons named by body id or by cell
     type, as ``stimulated_indices`` does, or no indices when nothing is named:
-    the second stimulated set and the silenced set are optional."""
-    return stimulated_indices(body_ids, annotations, ids, types, sides) if ids or types else []
+    the second stimulated set and the silenced set are optional. Sides named
+    without an id or a type are rejected by ``stimulated_indices`` rather than
+    silently dropped."""
+    return stimulated_indices(body_ids, annotations, ids, types, sides) if ids or types or sides else []
 
 
 def silenced_weights(pre, signed, silenced):
@@ -401,7 +403,8 @@ def run_model(args, name, stimulated, path_comp, path_con, manifest, stimulated2
         params["w_syn"] = args.synapse_weight * mV
     if getattr(args, "duration_ms", None) is not None:
         params["t_run"] = args.duration_ms * ms
-    rate2 = getattr(args, "rate2", None) or 0.0
+    rate2 = getattr(args, "rate2", None)
+    rate2 = 0.0 if rate2 is None else rate2
     params["r_poi2"] = rate2 * Hz
     os.makedirs(args.output, exist_ok=True)
     model.run_exp(exp_name=name, neu_exc=list(stimulated), path_res=args.output,
@@ -462,6 +465,18 @@ def named_set(args, prefix):
             parse_names(getattr(args, prefix + "_sides")))
 
 
+def require_second_rate(indices2, rate2):
+    """Checks that a second stimulated set has a rate. A rate of zero is a
+    rate, the lower bound of the platform's range, so only an absent option
+    (``None``) is rejected.
+
+    Raises:
+        SystemExit: if there is a second set and no rate for it.
+    """
+    if indices2 and rate2 is None:
+        raise SystemExit("--rate2 is needed for a second stimulated set")
+
+
 def experiment_command(args):
     body_ids, annotations = connectome_csr.read_neurons(args.connectome)
     ids, types, sides = named_set(args, "stimulate")
@@ -472,8 +487,7 @@ def experiment_command(args):
         # The model gives a neuron in both sets two independent inputs; the platform drives
         # each neuron at one rate, so such a run would have no counterpart there.
         raise SystemExit("neurons in both stimulated sets: %s" % sorted(set(indices) & set(indices2)))
-    if indices2 and not args.rate2:
-        raise SystemExit("--rate2 is needed for a second stimulated set")
+    require_second_rate(indices2, args.rate2)
     connectome = male_cns.read_safetensors(os.path.join(args.connectome, connectome_csr.TENSORS_OUTPUT))
     with open(os.path.join(args.connectome, connectome_csr.METADATA_OUTPUT)) as source:
         dataset = json.load(source)["dataset"]
