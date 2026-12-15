@@ -205,7 +205,9 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	}
 
 	/**
-	 * Describes a clip in prose.
+	 * Describes a clip in prose. The features and encoder compiled for the clip, and the
+	 * collections they write the clip's features and encoding into, are released before this
+	 * returns, so a long-lived captioner holds no memory for clips it has finished.
 	 *
 	 * @param waveform the clip: mono samples at the audio configuration's
 	 *                 {@link Qwen3OmniAudioConfig#sampleRate sample rate}, long enough for its
@@ -227,12 +229,14 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 					+ getConfig().seqLen + " positions");
 		}
 
-		try (CompiledModel features = features(samples); CompiledModel encoder = encoder(frames)) {
-			clip = encoder.forward(features.forward(waveform.reshape(shape(samples))));
+		try (CompiledModel features = features(samples); CompiledModel encoder = encoder(frames);
+			 PackedCollection input = features.forward(waveform.reshape(shape(samples)))) {
+			clip = encoder.forward(input);
 			clipRows = audio.positions(frames);
 			clipRow = 0;
 			return generate(prompt, limit, endToken);
 		} finally {
+			Destroyable.destroy(clip);
 			clip = null;
 		}
 	}
