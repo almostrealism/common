@@ -1050,8 +1050,9 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
         // so a pass recorded but never queued would make a retry look like a repeat.
         boolean remediationPass = JsonFieldExtractor.getBoolean(body, "remediationPass", false);
         String triggerCommit = JsonFieldExtractor.extractString(body, "triggerCommit");
-        RemediationBudgetGuard.Skip remediationSkip = remediationGuard.skip(workstreamId, remediationPass,
+        RemediationBudgetGuard.Admission admission = remediationGuard.admit(workstreamId, remediationPass,
                 triggerCommit, JsonFieldExtractor.extractString(body, "description"));
+        RemediationBudgetGuard.Skip remediationSkip = admission.skip();
         if (remediationSkip != null) {
             return newFixedLengthResponse(Response.Status.OK, "application/json", "{\"ok\":true,"
                 + "\"skipped\":true,\"reason\":\"" + JsonFieldExtractor.escapeJson(remediationSkip.reason()) + "\""
@@ -1249,7 +1250,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
                 factory.getDisplaySummary(),
                 JsonFieldExtractor.extractString(body, "submittedBy"),
                 requiredLabels, Instant.now());
-        remediationGuard.dispatched(factory.getTaskId(), workstreamId, remediationPass, triggerCommit);
+        remediationGuard.dispatched(factory.getTaskId(), workstreamId, admission);
         // Persist for restart recovery; cleared at the terminal choke point.
         if (pendingJobRecovery != null) {
             pendingJobRecovery.persist(factory.getTaskId(), factory.toWire());

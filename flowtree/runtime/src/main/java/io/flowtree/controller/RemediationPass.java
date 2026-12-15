@@ -20,16 +20,32 @@ package io.flowtree.controller;
  * A dispatched automated remediation job (an auto-review, auto-resolve or
  * conflict-resolution pass) as {@link RemediationStateStore} registered it at
  * submission: which job, which workstream (branch / pull request) it remediates,
- * and the commit it was sent for.
+ * the commit it was sent for, and the dispatch the submit gate admitted it as.
  *
  * @param jobId         the dispatched job's id
  * @param workstreamId  the workstream the job remediates
  * @param triggerCommit the pull request head the pass was dispatched for, or
  *                      {@code null} when the submitter named none
+ * @param dispatchId    the identity {@link RemediationStateStore#evaluateSubmission}
+ *                      recorded when it admitted this pass, or {@code null} when the
+ *                      pass was registered without one; only the pass of the last
+ *                      dispatch can settle the loop ({@link RemediationState#afterPassSettled})
  * @author Michael Murray
  * @see RemediationOutcomeReporter
  */
-public record RemediationPass(String jobId, String workstreamId, String triggerCommit) {
+public record RemediationPass(String jobId, String workstreamId, String triggerCommit, String dispatchId) {
+
+    /**
+     * Creates a pass registered without a dispatch identity, which can be
+     * reported on but can never settle the loop.
+     *
+     * @param jobId         the dispatched job's id
+     * @param workstreamId  the workstream the job remediates
+     * @param triggerCommit the pull request head the pass was dispatched for, or {@code null}
+     */
+    public RemediationPass(String jobId, String workstreamId, String triggerCommit) {
+        this(jobId, workstreamId, triggerCommit, null);
+    }
 
     /**
      * Returns whether a pull request whose head is {@code headSha} is still the

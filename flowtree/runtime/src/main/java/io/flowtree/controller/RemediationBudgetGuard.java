@@ -23,6 +23,7 @@ import io.flowtree.slack.SlackNotifier;
 import io.flowtree.workstream.Workstream;
 import org.almostrealism.io.ConsoleFeatures;
 
+import java.util.UUID;
 import java.util.function.BiPredicate;
 import java.util.function.Function;
 
@@ -272,14 +273,37 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
      */
     public Skip skip(String workstreamId, boolean remediationPass, String triggerCommit,
                      String passLabel) {
+        return admit(workstreamId, remediationPass, triggerCommit, passLabel).skip();
+    }
+
+    /**
+     * Decides a submission as {@link #skip} does and returns the decision as an
+     * {@link Admission}: either the skip, or the identity of the dispatch it
+     * admitted. The caller passes the admission to {@link #dispatched(String,
+     * String, Admission)} once the job exists, so the job is registered as the pass
+     * of exactly that dispatch. The identity is recorded when the dispatch is
+     * decided, so an earlier pass whose job happens to be registered later can
+     * never take the place of a later dispatch on the same commit and settle it.
+     *
+     * @param workstreamId    the workstream (branch / PR) key
+     * @param remediationPass whether this is a remediation-pass submission
+     * @param triggerCommit   the commit that triggered the submission, or {@code null}
+     * @param passLabel       the submitter's label for the pass (its description),
+     *                        or {@code null}
+     * @return the admission; never {@code null}
+     */
+    public Admission admit(String workstreamId, boolean remediationPass, String triggerCommit,
+                           String passLabel) {
         if (store == null || !remediationPass || workstreamId == null || workstreamId.isEmpty()) {
-            return null;
+            return new Admission(remediationPass, triggerCommit, null, null);
         }
-        Skip skip = evaluate(workstreamId, triggerCommit, passLabel);
+        String dispatchId = UUID.randomUUID().toString();
+        Skip skip = evaluate(workstreamId, triggerCommit, passLabel, dispatchId);
         if (skip != null) {
             log("Skipping job submission for workstream " + workstreamId + ": " + skip.reason());
+            return new Admission(true, triggerCommit, null, skip);
         }
-        return skip;
+        return new Admission(true, triggerCommit, dispatchId, null);
     }
 
     /**
@@ -290,13 +314,14 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
      * @param workstreamId  the workstream (branch / PR) key
      * @param triggerCommit the commit that triggered the submission, or {@code null}
      * @param passLabel     the submitter's label for the pass, or {@code null}
+     * @param dispatchId    the identity to record for the dispatch, when it dispatches
      * @return the skip, or {@code null} to dispatch
      */
-    private Skip evaluate(String workstreamId, String triggerCommit, String passLabel) {
+    private Skip evaluate(String workstreamId, String triggerCommit, String passLabel, String dispatchId) {
         PullRequestEscalation pr = pullRequest.apply(workstreamId);
         ReviewActivity activity = pr == null ? null : pr.reviewActivity(passLabel);
         RemediationStateStore.Decision decision =
-                store.evaluateSubmission(workstreamId, budget, triggerCommit, activity);
+                store.evaluateSubmission(workstreamId, budget, triggerCommit, activity, dispatchId);
         if (decision == RemediationStateStore.Decision.BUDGET_SPENT_NOTIFY
                 && !notifyCapReached(workstreamId)) {
             warn("Cap-reached ping for workstream " + workstreamId
@@ -367,24 +392,25 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
      * @param remediationPass whether the submission was a remediation pass
      */
     public void dispatched(String jobId, String workstreamId, boolean remediationPass) {
-        dispatched(jobId, workstreamId, remediationPass, null);
+        dispatched(jobId, workstreamId, new Admission(remediationPass, null, null, null));
     }
 
     /**
-     * Records that a remediation pass was dispatched, with the commit it was
-     * sent for, so the controller can report the pass's terminal outcome on
-     * that commit ({@link RemediationOutcomeReporter}). A non-remediation job
-     * records nothing.
+     * Records that the submission {@code admission} admitted was dispatched as
+     * job {@code jobId}. A remediation pass is registered with the commit it was
+     * sent for, so the controller can report its terminal outcome on that commit
+     * ({@link RemediationOutcomeReporter}), and with the identity of its dispatch,
+     * so its end can settle the loop only while it is still the last dispatch. A
+     * non-remediation job records nothing.
      *
-     * @param jobId           the dispatched job's id
-     * @param workstreamId    the workstream the job remediates
-     * @param remediationPass whether the submission was a remediation pass
-     * @param triggerCommit   the commit the pass was sent for, or {@code null}
+     * @param jobId        the dispatched job's id
+     * @param workstreamId the workstream the job remediates
+     * @param admission    what {@link #admit} decided for the submission
      */
-    public void dispatched(String jobId, String workstreamId, boolean remediationPass,
-                           String triggerCommit) {
-        if (store == null || !remediationPass) return;
-        store.registerJob(new RemediationPass(jobId, workstreamId, triggerCommit));
+    public void dispatched(String jobId, String workstreamId, Admission admission) {
+        if (store == null || !admission.remediationPass()) return;
+        store.registerJob(new RemediationPass(jobId, workstreamId, admission.triggerCommit(),
+                admission.dispatchId()));
     }
 
     /**
@@ -401,4 +427,17 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
      *                new to look at
      */
     public record Skip(String reason, boolean settled) { }
+
+    /**
+     * What {@link #admit} decided for a submission: the {@link Skip} when it is
+     * not to be dispatched, and otherwise the identity of the dispatch it was
+     * recorded as, which the dispatched job carries ({@link RemediationPass#dispatchId()}).
+     *
+     * @param remediationPass whether the submission is a remediation pass
+     * @param triggerCommit   the commit that triggered the submission, or {@code null}
+     * @param dispatchId      the identity of the recorded dispatch, or {@code null}
+     *                        when nothing was recorded (a skip, or an ungated submission)
+     * @param skip            why the submission is skipped, or {@code null} to dispatch it
+     */
+    public record Admission(boolean remediationPass, String triggerCommit, String dispatchId, Skip skip) { }
 }
