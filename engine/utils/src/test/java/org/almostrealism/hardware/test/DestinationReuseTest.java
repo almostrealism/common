@@ -19,6 +19,7 @@ package org.almostrealism.hardware.test;
 import io.almostrealism.code.Memory;
 import io.almostrealism.code.MemoryProvider;
 import io.almostrealism.compute.ComputeRequirement;
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.streams.Semaphore;
@@ -30,6 +31,7 @@ import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.ProcessDetailsFactory;
 import org.almostrealism.hardware.computations.Assignment;
+import org.almostrealism.hardware.ctx.SubmissionStream;
 import org.almostrealism.hardware.mem.HardwareMemoryProvider;
 import org.almostrealism.hardware.mem.MemoryDataArgumentMap;
 import org.almostrealism.hardware.metal.MetalCommandRunner;
@@ -337,6 +339,7 @@ public class DestinationReuseTest extends TestSuiteBase implements TestFeatures 
 
 		boolean aggregation = MemoryDataArgumentMap.enableArgumentAggregation;
 		MemoryDataArgumentMap.enableArgumentAggregation = false;
+		Destroyable quiet = SubmissionStream.overrideQuietCommit((int) TimeUnit.SECONDS.toMicros(60));
 
 		try {
 			Hardware.getLocalHardware().getComputer()
@@ -371,6 +374,7 @@ public class DestinationReuseTest extends TestSuiteBase implements TestFeatures 
 					ran.await(10, TimeUnit.SECONDS));
 		} finally {
 			MemoryDataArgumentMap.enableArgumentAggregation = aggregation;
+			quiet.destroy();
 		}
 	}
 

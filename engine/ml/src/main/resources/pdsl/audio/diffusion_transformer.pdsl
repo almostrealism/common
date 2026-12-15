@@ -1,0 +1,221 @@
+/**
+ * Diffusion transformer (DiT) over a channels-first latent: the stages around its stack of transformer
+ * blocks. The input stage turns a [batch, channels, length] latent into the token sequence the blocks
+ * attend over, and the output stage turns the blocks' result back into a latent of the input's shape.
+ * Read together they are the signal path of a latent diffusion transformer (the DiffusionTransformer
+ * of stable-audio-tools):
+ *
+ *   x      = x + preprocess_conv(x)                          pointwise convolution, residual
+ *   tokens = project_in(patchify(x))                         b c (t p) -> b t (c p), then dense
+ *   tokens = [memory tokens, conditioning token, tokens]     whichever prefix the model uses
+ *   tokens = transformer blocks(tokens)                      added by the model between the stages
+ *   y      = unpatchify(project_out(tokens)[:, prefix:])     dense, drop the prefix, b t (c p) -> b c (t p)
+ *   y      = y + postprocess_conv(y)                         pointwise convolution, residual
+ *
+ * This file replaces the Java assembly that used to live in DiffusionTransformer.buildModel and
+ * DiffusionTransformer.addTransformerBlocks, which strung the whole path onto one SequentialBlock: a
+ * residual pointwise convolution, a reshape/enumerate transpose (or, for a patch size above one, a
+ * plain reshape that did not reorder the patches), the project_in dense, a prependConditioning layer,
+ * a prependLearnedTokens layer, a state tap written as main.branch().andThen(into(...)), the blocks,
+ * the project_out dense, a second tap, a subset dropping the prefix, the transpose back and the
+ * residual output convolution. DiffusionTransformer now binds each stage's weights and buffers,
+ * builds one input layer and one output layer of this file, and adds one transformer block per layer
+ * of the checkpoint between them, so there is one definition of the stage order and it is here.
+ *
+ * Three things arrive from Java rather than being written out here:
+ *
+ *   - The transformer blocks (transformer_block.pdsl, one per checkpoint layer). The model adds them
+ *     between the input and output stages, as a causal language model adds its decoder layers.
+ *   - conditioning: the [batch, 1, dim] conditioning token, which is the timestep embedding plus the
+ *     global embedding when the model has one. Both embeddings are computed by separate model inputs
+ *     (timestep_embedding.pdsl and silu_mlp.pdsl), and a PDSL layer cannot declare a second input of
+ *     the model it belongs to, so their sum reaches the stage as a producer.
+ *   - pre_transformer and post_transformer: buffers the stages copy the activation into, so that a
+ *     caller can inspect the sequence entering the blocks and the projected tokens before the prefix
+ *     is dropped. Each copy is taken on a branch, so it does not interrupt the backward pass.
+ *
+ * Which tokens precede the latent's own depends on how the model is conditioned, and the language has
+ * no conditional, so each combination is its own layer; each reads as the same diagram with the
+ * prefix stages present or absent:
+ *
+ *   dit_input                       no prefix (adaLN conditioning, no memory tokens)
+ *   dit_input_memory                learned memory tokens (adaLN conditioning)
+ *   dit_input_conditioned           the conditioning token (prepend conditioning)
+ *   dit_input_conditioned_memory    learned memory tokens ahead of the conditioning token
+ *   dit_output                      a sequence with no prefix
+ *   dit_output_prefixed             a sequence whose first `prefix` positions are dropped
+ *
+ * Shapes, for a latent of `channels` channels and `length` positions folded into patches of
+ * `patch_size` positions (tokens = length / patch_size), a transformer width `dim`, and `prefix`
+ * leading tokens (sequence = prefix + tokens):
+ *
+ *   input stage              [batch, channels, length]
+ *     preprocess residual    [batch, channels, length]
+ *     patchify               [batch, tokens, channels * patch_size]
+ *     project_in             [batch, tokens, dim]
+ *     prefix tokens          [batch, sequence, dim]
+ *
+ *   output stage             [batch, sequence, dim]
+ *     project_out            [batch, sequence, channels * patch_size]
+ *     drop the prefix        [batch, tokens, channels * patch_size]
+ *     unpatchify             [batch, channels, length]
+ *     postprocess residual   [batch, channels, length]
+ */
+
+/**
+ * Patchify: [batch, channels, length] -> [batch, length / patch_size, channels * patch_size]. Token t
+ * holds, channel-major and patch-offset-minor, the patch_size consecutive positions of every channel
+ * that start at t * patch_size, the rearrangement b c (t p) -> b t (c p). With a patch size of one it
+ * is the transpose from channels-first to channels-last. It is patch_encode of patch_transform.pdsl
+ * followed by that transpose, written as a single permute so that it is a single kernel.
+ *
+ *   reshape    split each channel's positions into patches      [batch, channels, tokens, patch_size]
+ *   permute    bring the patch index ahead of the channel       [batch, tokens, channels, patch_size]
+ *   reshape    one feature vector per token                     [batch, tokens, channels * patch_size]
+ */
+layer patchify(batch: int, channels: int, length: int, patch_size: int) {
+    reshape([batch, channels, length / patch_size, patch_size])
+    permute(0, 2, 1, 3)
+    reshape([batch, length / patch_size, channels * patch_size])
+}
+
+/**
+ * Unpatchify, the exact inverse of patchify: [batch, length / patch_size, channels * patch_size] ->
+ * [batch, channels, length], the rearrangement b t (c p) -> b c (t p).
+ *
+ *   reshape    split each token's features into (channel, offset)   [batch, tokens, channels, patch_size]
+ *   permute    bring the channel ahead of the patch index           [batch, channels, tokens, patch_size]
+ *   reshape    lay each channel's patches end to end                [batch, channels, length]
+ */
+layer unpatchify(batch: int, channels: int, length: int, patch_size: int) {
+    reshape([batch, length / patch_size, channels, patch_size])
+    permute(0, 2, 1, 3)
+    reshape([batch, channels, length])
+}
+
+/**
+ * The latent's own tokens: [batch, channels, length] -> [batch, tokens, dim]. Every input stage below
+ * starts with it; they differ only in what goes in front of these tokens.
+ *
+ *   accum conv1d     x + preprocess_conv(x), a learned mix of the channels   [batch, channels, length]
+ *   patchify         fold patches into tokens                                [batch, tokens, channels * patch_size]
+ *   dense            project every token to the transformer width            [batch, tokens, dim]
+ */
+layer dit_embed(batch: int, channels: int, length: int, patch_size: int,
+                preprocess_conv: weight, project_in: weight) {
+    accum { conv1d(preprocess_conv, 1, 0) }
+    patchify(batch, channels, length, patch_size)
+    dense(project_in)
+}
+
+/**
+ * The latent from its tokens, the inverse direction of dit_embed after the output projection:
+ * [batch, tokens, channels * patch_size] -> [batch, channels, length].
+ *
+ *   unpatchify       unfold the tokens into the latent                       [batch, channels, length]
+ *   accum conv1d     y + postprocess_conv(y), a learned mix of the channels  [batch, channels, length]
+ */
+layer dit_unembed(batch: int, channels: int, length: int, patch_size: int, postprocess_conv: weight) {
+    unpatchify(batch, channels, length, patch_size)
+    accum { conv1d(postprocess_conv, 1, 0) }
+}
+
+/**
+ * Input stage with no prefix: [batch, channels, length] -> [batch, tokens, dim].
+ *
+ *   dit_embed        the latent's tokens at the transformer width    [batch, tokens, dim]
+ *   capture          copy the sequence entering the blocks           [batch, tokens, dim]
+ */
+layer dit_input(batch: int, channels: int, length: int, patch_size: int, dim: int,
+                preprocess_conv: weight, project_in: weight,
+                pre_transformer: producer([batch, length / patch_size, dim])) {
+    dit_embed(batch, channels, length, patch_size, preprocess_conv, project_in)
+    branch { capture(pre_transformer) }
+}
+
+/**
+ * Input stage with learned memory tokens: [batch, channels, length] -> [batch, memory + tokens, dim].
+ * The memory_tokens weight, [memory, dim], is one set of tokens shared by every batch entry; it is
+ * listed again after the axis so that the backward pass trains it.
+ *
+ *   dit_embed        the latent's tokens at the transformer width    [batch, tokens, dim]
+ *   prepend          the memory tokens go first                      [batch, memory + tokens, dim]
+ *   capture          copy the sequence entering the blocks           [batch, memory + tokens, dim]
+ */
+layer dit_input_memory(batch: int, channels: int, length: int, patch_size: int, dim: int, memory: int,
+                       preprocess_conv: weight, project_in: weight, memory_tokens: weight,
+                       pre_transformer: producer([batch, memory + length / patch_size, dim])) {
+    dit_embed(batch, channels, length, patch_size, preprocess_conv, project_in)
+    prepend(memory_tokens, 1, memory_tokens)
+    branch { capture(pre_transformer) }
+}
+
+/**
+ * Input stage with the conditioning token: [batch, channels, length] -> [batch, 1 + tokens, dim].
+ *
+ *   dit_embed        the latent's tokens at the transformer width    [batch, tokens, dim]
+ *   prepend          the conditioning token goes first               [batch, 1 + tokens, dim]
+ *   capture          copy the sequence entering the blocks           [batch, 1 + tokens, dim]
+ */
+layer dit_input_conditioned(batch: int, channels: int, length: int, patch_size: int, dim: int,
+                            preprocess_conv: weight, project_in: weight,
+                            conditioning: producer([batch, 1, dim]),
+                            pre_transformer: producer([batch, 1 + length / patch_size, dim])) {
+    dit_embed(batch, channels, length, patch_size, preprocess_conv, project_in)
+    prepend(conditioning, 1)
+    branch { capture(pre_transformer) }
+}
+
+/**
+ * Input stage with memory tokens ahead of the conditioning token:
+ * [batch, channels, length] -> [batch, memory + 1 + tokens, dim].
+ *
+ *   dit_embed        the latent's tokens at the transformer width    [batch, tokens, dim]
+ *   prepend          the conditioning token goes first               [batch, 1 + tokens, dim]
+ *   prepend          the memory tokens go ahead of it                [batch, memory + 1 + tokens, dim]
+ *   capture          copy the sequence entering the blocks           [batch, memory + 1 + tokens, dim]
+ */
+layer dit_input_conditioned_memory(batch: int, channels: int, length: int, patch_size: int, dim: int,
+                                   memory: int, preprocess_conv: weight, project_in: weight,
+                                   conditioning: producer([batch, 1, dim]), memory_tokens: weight,
+                                   pre_transformer: producer([batch, memory + 1 + length / patch_size, dim])) {
+    dit_embed(batch, channels, length, patch_size, preprocess_conv, project_in)
+    prepend(conditioning, 1)
+    prepend(memory_tokens, 1, memory_tokens)
+    branch { capture(pre_transformer) }
+}
+
+/**
+ * Output stage of a sequence with no prefix: [batch, tokens, dim] -> [batch, channels, length].
+ *
+ *   dense            project every token back to patch features    [batch, tokens, channels * patch_size]
+ *   capture          copy the projected tokens                     [batch, tokens, channels * patch_size]
+ *   dit_unembed      the latent, with its output residual          [batch, channels, length]
+ */
+layer dit_output(batch: int, channels: int, length: int, patch_size: int,
+                 project_out: weight, postprocess_conv: weight,
+                 post_transformer: producer([batch, length / patch_size, channels * patch_size])) {
+    dense(project_out)
+    branch { capture(post_transformer) }
+    dit_unembed(batch, channels, length, patch_size, postprocess_conv)
+}
+
+/**
+ * Output stage of a sequence that starts with `prefix` memory or conditioning tokens:
+ * [batch, prefix + tokens, dim] -> [batch, channels, length]. The prefix tokens are dropped after the
+ * projection, so the result holds only the latent's own positions.
+ *
+ *   dense            project every token back to patch features    [batch, prefix + tokens, channels * patch_size]
+ *   capture          copy the projected tokens, prefix included    [batch, prefix + tokens, channels * patch_size]
+ *   slice            drop the prefix tokens                        [batch, tokens, channels * patch_size]
+ *   dit_unembed      the latent, with its output residual          [batch, channels, length]
+ */
+layer dit_output_prefixed(batch: int, channels: int, length: int, patch_size: int, prefix: int,
+                          project_out: weight, postprocess_conv: weight,
+                          post_transformer: producer([batch, prefix + length / patch_size,
+                                                      channels * patch_size])) {
+    dense(project_out)
+    branch { capture(post_transformer) }
+    slice([batch, length / patch_size, channels * patch_size], 0, prefix, 0)
+    dit_unembed(batch, channels, length, patch_size, postprocess_conv)
+}

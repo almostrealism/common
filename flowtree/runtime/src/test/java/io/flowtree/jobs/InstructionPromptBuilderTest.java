@@ -134,6 +134,110 @@ public class InstructionPromptBuilderTest extends TestSuiteBase {
 	}
 
 	/**
+	 * When the branch spans dependent repositories, the prompt lists its open
+	 * pull request in every repository and states that review feedback on any
+	 * of them is in scope, exempting it from the "do not go hunting in
+	 * dependent repositories" warning.
+	 */
+	@Test(timeout = 30000)
+	public void branchPullRequestsAreListedInEveryRepository() {
+		FakeGitHubProxy proxy = new FakeGitHubProxy()
+			.withOpenPullRequest("example-org/app-primary", 11)
+			.withOpenPullRequest("example-lib/framework-dep", 42);
+		String result = new InstructionPromptBuilder()
+			.setPrompt("please resolve issues found in PR comments")
+			.setWorkstreamUrl("http://controller.invalid/api/workstreams/ws-1/jobs/job-1")
+			.setTargetBranch(FakeGitHubProxy.BRANCH)
+			.setWorkingDirectory(FakeGitHubProxy.PRIMARY_PATH)
+			.setDependentRepoPaths(Arrays.asList(FakeGitHubProxy.DEPENDENT_PATH))
+			.setBranchPullRequests(new BranchPullRequests(proxy, FakeGitHubProxy.BRANCH,
+				FakeGitHubProxy.REPOSITORIES))
+			.build();
+		assertTrue("Expected the Pull Requests on This Branch section",
+			result.contains("## Pull Requests on This Branch"));
+		assertTrue("Expected the primary PR with its number and URL",
+			result.contains("`example-org/app-primary` #11 -- https://github.com/example-org/app-primary/pull/11"));
+		assertTrue("Expected the companion PR with its number and URL",
+			result.contains("`example-lib/framework-dep` #42 -- https://github.com/example-lib/framework-dep/pull/42"));
+		assertTrue("Expected review feedback on every PR to be declared in scope",
+			result.contains("Review feedback on ANY of these pull requests is part of this branch's work"));
+		assertTrue("Expected the dependent-repository warning to exempt review feedback",
+			result.contains("resolving it there is in scope"));
+	}
+
+	/**
+	 * A single-repository branch gets no pull-request listing and causes no
+	 * GitHub lookup.
+	 */
+	@Test(timeout = 30000)
+	public void singleRepositoryBranchListsNoPullRequests() {
+		FakeGitHubProxy proxy = new FakeGitHubProxy()
+			.withOpenPullRequest("example-org/app-primary", 11);
+		String result = new InstructionPromptBuilder()
+			.setPrompt("please resolve issues found in PR comments")
+			.setWorkstreamUrl("http://controller.invalid/api/workstreams/ws-1/jobs/job-1")
+			.setTargetBranch(FakeGitHubProxy.BRANCH)
+			.setWorkingDirectory(FakeGitHubProxy.PRIMARY_PATH)
+			.setBranchPullRequests(new BranchPullRequests(proxy, FakeGitHubProxy.BRANCH,
+				FakeGitHubProxy.REPOSITORIES.subList(0, 1)))
+			.build();
+		assertFalse(result.contains("## Pull Requests on This Branch"));
+		assertTrue(proxy.requests.isEmpty());
+	}
+
+	/**
+	 * When dependent repos are present, the prompt tells the agent that nothing it
+	 * writes in a dependent repository may reference the primary repository or any
+	 * other private one, and that only the primary pull request may name the
+	 * dependent pull requests. Without dependents the rule is absent.
+	 */
+	@Test(timeout = 30000)
+	public void dependentReposSectionForbidsReferencesToThePrimary() {
+		String withDependents = new InstructionPromptBuilder()
+			.setPrompt("Fix the defect")
+			.setTargetBranch("feature/x")
+			.setWorkingDirectory("/work/app")
+			.setDependentRepoPaths(Arrays.asList("/work/common"))
+			.build();
+		assertTrue("Expected the dependent-repository reference rule",
+			withDependents.contains(InstructionPromptBuilder.DEPENDENT_REPOSITORY_REFERENCE_RULE));
+		assertTrue("Expected the rule to forbid naming the primary repository's pull requests",
+			withDependents.contains("must never link to or name the primary repository's pull "
+				+ "requests, branches or issues, nor any other private repository"));
+		assertTrue("Expected the rule to allow only the primary pull request to mention dependents",
+			withDependents.contains("the primary repository's pull request may mention the dependent "
+				+ "repositories' pull requests"));
+
+		String withoutDependents = new InstructionPromptBuilder()
+			.setPrompt("Fix the defect")
+			.setTargetBranch("feature/x")
+			.setWorkingDirectory("/work/app")
+			.build();
+		assertFalse("Did not expect the rule without dependent repositories",
+			withoutDependents.contains(InstructionPromptBuilder.DEPENDENT_REPOSITORY_REFERENCE_RULE));
+	}
+
+	/**
+	 * The dependent-repository rule claims enforcement only where it exists: the
+	 * controller refuses pull request, comment and review writes by real
+	 * visibility, while a commit message is checked against the configured list
+	 * alone, so the rule must not promise the harness refuses every private
+	 * reference in a {@code commit.txt}.
+	 */
+	@Test(timeout = 30000)
+	public void dependentRuleStatesWhereReferencesAreEnforced() {
+		String rule = InstructionPromptBuilder.DEPENDENT_REPOSITORY_REFERENCE_RULE;
+		assertTrue("Expected the rule to name the writes the controller refuses",
+			rule.contains("The controller refuses a pull request, comment or review reply to a public "
+				+ "repository that references a private one through a GitHub URL or an `owner/repo#N` reference"));
+		assertTrue("Expected the rule to say bare slugs and commit.txt are checked only against the configured list",
+			rule.contains("A bare `owner/repo`, and everything in a `commit.txt`, is checked only against"
+				+ " the configured private repositories"));
+		assertFalse("Did not expect the rule to promise every write is refused",
+			rule.contains("The harness refuses a write to a public repository"));
+	}
+
+	/**
 	 * When dependent repos are present, the commit-message instructions tell the
 	 * agent to write a separate commit.txt at each changed repository's root.
 	 */

@@ -17,6 +17,7 @@
 package org.almostrealism.hardware.test;
 
 import io.almostrealism.concurrent.DefaultLatchSemaphore;
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.streams.Semaphore;
 import org.almostrealism.hardware.HardwareException;
 import org.almostrealism.hardware.ctx.SubmissionStream;
@@ -154,9 +155,8 @@ public class MetalCommandRunnerSignalWaitTest extends TestSuiteBase {
 	@Test(timeout = 120000)
 	public void laterClosedBufferDefersToCompletion() {
 		boolean bridges = MetalCommandRunner.enableHostSignaledBridges;
-		int quiet = SubmissionStream.quietCommitMicros;
 		MetalCommandRunner.enableHostSignaledBridges = true;
-		SubmissionStream.quietCommitMicros = (int) TimeUnit.SECONDS.toMicros(120);
+		Destroyable quiet = SubmissionStream.overrideQuietCommit((int) TimeUnit.SECONDS.toMicros(120));
 
 		try {
 			withRunner(WINDOW_MICROS, MetalCommandRunner::new, runner -> {
@@ -192,7 +192,7 @@ public class MetalCommandRunnerSignalWaitTest extends TestSuiteBase {
 			});
 		} finally {
 			MetalCommandRunner.enableHostSignaledBridges = bridges;
-			SubmissionStream.quietCommitMicros = quiet;
+			quiet.destroy();
 		}
 	}
 
@@ -208,9 +208,8 @@ public class MetalCommandRunnerSignalWaitTest extends TestSuiteBase {
 	@Test(timeout = 120000)
 	public void heldBufferIsSettledBySignalOnceCommitted() {
 		boolean bridges = MetalCommandRunner.enableHostSignaledBridges;
-		int quiet = SubmissionStream.quietCommitMicros;
 		MetalCommandRunner.enableHostSignaledBridges = true;
-		SubmissionStream.quietCommitMicros = (int) TimeUnit.SECONDS.toMicros(120);
+		Destroyable quiet = SubmissionStream.overrideQuietCommit((int) TimeUnit.SECONDS.toMicros(120));
 
 		try {
 			withRunner(WINDOW_MICROS, MetalCommandRunner::new, runner -> {
@@ -245,7 +244,7 @@ public class MetalCommandRunnerSignalWaitTest extends TestSuiteBase {
 			});
 		} finally {
 			MetalCommandRunner.enableHostSignaledBridges = bridges;
-			SubmissionStream.quietCommitMicros = quiet;
+			quiet.destroy();
 		}
 	}
 
