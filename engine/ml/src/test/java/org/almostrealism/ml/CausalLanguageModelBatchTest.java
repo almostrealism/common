@@ -138,6 +138,46 @@ public class CausalLanguageModelBatchTest extends TestSuiteBase
 	}
 
 	/**
+	 * The {@link NextTokenDataset#batch(int) batch-1} view of a batched dataset is the unbatched
+	 * dataset again: it yields the same windows, one per sample, in the shape a model of one window
+	 * reads, and keeps the window cap. This is how a model of one window scores held-out windows
+	 * that a batched model scores in batches.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void batchOneViewOfBatchedDatasetYieldsEachWindow() {
+		int cap = 2 * BATCH;
+		int[] tokens = tokens(new Random(13));
+		NextTokenDataset windows = new NextTokenDataset(tokens, 0, tokens.length, VOCAB, SEQ_LEN, STRIDE, cap);
+		NextTokenDataset batches = windows.batch(BATCH);
+		NextTokenDataset view = batches.batch(1);
+		try {
+			Assert.assertEquals(1, view.getBatchSize());
+			Assert.assertEquals(cap, view.getWindowCount());
+			Assert.assertEquals(cap, view.getBatchCount());
+
+			Iterator<ValueTarget<PackedCollection>> expected = windows.iterator();
+			int count = 0;
+			for (ValueTarget<PackedCollection> sample : view) {
+				ValueTarget<PackedCollection> window = expected.next();
+				Assert.assertArrayEquals(window.getInput().getShape().extent(), sample.getInput().getShape().extent());
+				Assert.assertArrayEquals(window.getExpectedOutput().getShape().extent(),
+						sample.getExpectedOutput().getShape().extent());
+				Assert.assertArrayEquals(window.getInput().toArray(0, SEQ_LEN), sample.getInput().toArray(0, SEQ_LEN), 0.0);
+				Assert.assertArrayEquals(window.getExpectedOutput().toArray(0, SEQ_LEN * VOCAB),
+						sample.getExpectedOutput().toArray(0, SEQ_LEN * VOCAB), 0.0);
+				count++;
+			}
+
+			Assert.assertEquals(cap, count);
+			Assert.assertFalse(expected.hasNext());
+		} finally {
+			view.destroy();
+			batches.destroy();
+			windows.destroy();
+		}
+	}
+
+	/**
 	 * Every output row of a batched forward pass is the row a model of one window gives for the same
 	 * window over the same weights: the windows of a batch do not attend to each other.
 	 */

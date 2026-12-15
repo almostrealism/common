@@ -52,7 +52,8 @@ import java.util.Random;
  * {@link StateDictionary}, and builds those layers in order, one block layer per configured
  * block.</p>
  *
- * <p>The output is two-dimensional, {@code (seqLen, vocabSize)}, so that
+ * <p>The output is two-dimensional, {@code (batchSize * seqLen, vocabSize)}, which is
+ * {@code (seqLen, vocabSize)} at the default batch size of one, so that
  * {@link org.almostrealism.optimize.NegativeLogLikelihood} treats each position as one row and
  * reports the mean next-token loss over the window. A configuration with a
  * {@link CausalLanguageModelConfig#batchSize batch size} above one scores that many windows per

@@ -640,7 +640,8 @@ public class CausalLanguageModelTest extends TestSuiteBase implements ModelTestF
 	 * per-epoch held-out loss, generates text from the reloaded model and requires it to be
 	 * reproducible and non-trivial, and finally requires the all-window held-out loss to beat the
 	 * unigram baseline of exactly the targets those windows score. The reloaded model scores one
-	 * window per pass, so it scores every held-out window, however many there are, while the
+	 * window per pass, through a {@link NextTokenDataset#batch batch-1} view of {@code heldOut}
+	 * for the reload check, so it scores every held-out window, however many there are, while the
 	 * trained model scores batches of {@link #BATCH_SIZE}; the per-epoch held-out loss is the mean
 	 * over the same windows either way, which is what the reload check compares. The
 	 * reload model and its weights are released before returning or throwing.
@@ -694,14 +695,14 @@ public class CausalLanguageModelTest extends TestSuiteBase implements ModelTestF
 		int[][] generated;
 		double finalBits;
 		double unigramBits = heldOutAll.scoredTargetEntropyBits();
+		NextTokenDataset heldOutWindows = heldOut.batch(1);
 		try {
 			CausalLanguageModel reloaded = new CausalLanguageModel(VOCAB, SEQ_LEN, DIM, HEADS, DEPTH, FF_DIM,
 					reloadedWeights);
 			reloadedCompiled = reloaded.compile(false);
-			// TODO(review): at BATCH_SIZE > 1 this batch-1 model is fed the batched heldOut samples; score an unbatched copy instead
-			ModelOptimizer evaluator = new ModelOptimizer(reloadedCompiled, () -> heldOut);
+			ModelOptimizer evaluator = new ModelOptimizer(reloadedCompiled, () -> heldOutWindows);
 			evaluator.setLossFunction(new NegativeLogLikelihood());
-			double reloadedBits = assertFiniteLoss(evaluator.evaluate(heldOut)) / Math.log(2);
+			double reloadedBits = assertFiniteLoss(evaluator.evaluate(heldOutWindows)) / Math.log(2);
 			double trainedBits = assertFiniteLoss(optimizer.evaluate(heldOut)) / Math.log(2);
 			log("reloadedHeldOutBitsPerByte=" + reloadedBits + " trainedHeldOutBitsPerByte=" + trainedBits);
 			Assert.assertEquals(trainedBits, reloadedBits, RELOAD_TOLERANCE * trainedBits);
@@ -721,6 +722,7 @@ public class CausalLanguageModelTest extends TestSuiteBase implements ModelTestF
 		} finally {
 			Destroyable.destroy(reloadedCompiled);
 			reloadedWeights.destroy();
+			heldOutWindows.destroy();
 		}
 
 		assertNonTrivialGeneration(new ByteTokenizer().encodeAsInt(GENERATION_PROMPT), generated[0], generated[1]);
