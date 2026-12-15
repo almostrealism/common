@@ -153,6 +153,60 @@ class ExtractCrashReportsTest(unittest.TestCase):
         self.assertEqual("", out)
         self.assertFalse(os.path.exists(os.path.join(self.out, "crash-reports")))
 
+    def test_replay_file_is_collected(self):
+        """A JIT compiler crash's replay file travels with its hs_err log."""
+        with open(os.path.join(self.root, "engine", "replay_pid4242.log"), "w") as f:
+            f.write("JvmtiExport can_access_local_variables 0\n")
+        self.run_script()
+        collected = os.path.join(self.out, "crash-reports", "replay", "replay_pid4242.log")
+        self.assertTrue(os.path.isfile(collected))
+        with open(os.path.join(self.out, "crash-reports", "crash-summary.txt")) as f:
+            self.assertIn("replay_pid4242.log", f.read())
+
+    def test_collected_file_size_bounded(self):
+        shutil.copy(_HS_ERR_FIXTURE, os.path.join(self.root, "engine", _HS_ERR))
+        self.run_script(CRASH_MAX_FILE_BYTES="200")
+        with open(os.path.join(self.out, "crash-reports", "hs_err", _HS_ERR)) as f:
+            text = f.read()
+        self.assertIn("truncated to 200 of", text)
+        self.assertLess(len(text), 300)
+
+    def test_collected_file_count_bounded(self):
+        for pid in range(1, 5):
+            shutil.copy(_HS_ERR_FIXTURE,
+                        os.path.join(self.root, "engine", "hs_err_pid%d.log" % pid))
+        self.run_script(CRASH_MAX_COLLECTED="2")
+        hs_err_dir = os.path.join(self.out, "crash-reports", "hs_err")
+        self.assertEqual(2, len(os.listdir(hs_err_dir)))
+
+    def test_host_evidence_written_on_crash(self):
+        self.place_dumpstream()
+        self.run_script()
+        host = os.path.join(self.out, "crash-reports", "host")
+        with open(os.path.join(host, "core-dumps.txt")) as f:
+            self.assertIn("ulimit -c:", f.read())
+        self.assertTrue(os.path.isfile(os.path.join(host, "kernel-log.txt")))
+
+    def test_step_summary_names_artifact(self):
+        self.place_dumpstream()
+        summary = os.path.join(self.out, "step-summary.md")
+        self.run_script(GITHUB_STEP_SUMMARY=summary,
+                        CRASH_REPORT_ARTIFACT="crash-reports-cl-group-1")
+        with open(summary) as f:
+            text = f.read()
+        self.assertIn("`crash-reports-cl-group-1`", text)
+        self.assertIn("- `crash-summary.txt`", text)
+        self.assertIn("- `dumpstreams/engine-" + _DUMPSTREAM + "`", text)
+        self.assertIn("- `host/core-dumps.txt`", text)
+
+    def test_no_crash_leaves_step_summary_alone(self):
+        with open(self.log, "w") as f:
+            f.write("[INFO] BUILD SUCCESS\n")
+        summary = os.path.join(self.out, "step-summary.md")
+        self.run_script(GITHUB_STEP_SUMMARY=summary,
+                        CRASH_REPORT_ARTIFACT="crash-reports-cl-group-1")
+        self.assertFalse(os.path.exists(summary))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -18,15 +18,16 @@ This document is the authoritative reference for the CI pipeline of the Almost R
 10. [Job Reference: test-timeout-check](#job-reference-test-timeout-check)
 11. [Job Reference: analysis](#job-reference-analysis)
 12. [Coverage Artifact Naming Convention](#coverage-artifact-naming-convention)
-13. [Layer-Gating Reference Table](#layer-gating-reference-table)
-14. [Dependency Direction Convention](#dependency-direction-convention)
-15. [How to Add a New Test Job](#how-to-add-a-new-test-job)
-16. [How to Add a New Module](#how-to-add-a-new-module)
-17. [How to Modify Layer Flags](#how-to-modify-layer-flags)
-18. [Troubleshooting](#troubleshooting)
-19. [Pre-Edit Checklist for analysis.yaml](#pre-edit-checklist-for-analysisyaml)
-20. [Historical Fixes and Why They Exist](#historical-fixes-and-why-they-exist)
-21. [File Locations Reference](#file-locations-reference)
+13. [Crash Report Artifacts](#crash-report-artifacts)
+14. [Layer-Gating Reference Table](#layer-gating-reference-table)
+15. [Dependency Direction Convention](#dependency-direction-convention)
+16. [How to Add a New Test Job](#how-to-add-a-new-test-job)
+17. [How to Add a New Module](#how-to-add-a-new-module)
+18. [How to Modify Layer Flags](#how-to-modify-layer-flags)
+19. [Troubleshooting](#troubleshooting)
+20. [Pre-Edit Checklist for analysis.yaml](#pre-edit-checklist-for-analysisyaml)
+21. [Historical Fixes and Why They Exist](#historical-fixes-and-why-they-exist)
+22. [File Locations Reference](#file-locations-reference)
 
 ---
 
@@ -518,6 +519,65 @@ The `if-no-files-found: ignore` setting is important: if a job runs but produces
 
 ---
 
+## Crash Report Artifacts
+
+A forked test JVM that dies natively (a SIGABRT or SIGSEGV inside a GPU driver,
+a JIT compiler crash, the OOM killer) writes no surefire XML, so its cause has to
+be collected separately. Every test lane does this the same way:
+
+1. Each Maven test step runs under `set -o pipefail` and tees its output to
+   `${{ runner.temp }}/mvn-<module>-test.log`.
+2. An `always()` step, **Extract crash reports**, runs
+   `tools/ci/extract-crash-reports.sh "${{ runner.temp }}"/mvn-*.log` with
+   `CRASH_REPORT_DIR` and `CRASH_REPORT_ARTIFACT` (the artifact name) set.
+3. An `always()` step, **Upload Crash Reports**, uploads the directory as that
+   artifact with `if-no-files-found: ignore`.
+
+When nothing crashed the script deletes its directory, so a clean run uploads
+nothing. When something did, the artifact holds:
+
+| Path | Contents |
+|------|----------|
+| `crash-summary.txt` | Fork-crash lines (exit code, crashed tests), OOM/signal lines, hs_err excerpts, dumpstream heads |
+| `dumpstreams/` | surefire `.dumpstream` files |
+| `hs_err/` | `hs_err_pid*.log` fatal error logs |
+| `replay/` | `replay_pid*.log` JIT compiler replay files |
+| `host/core-dumps.txt` | `ulimit -c`, the core pattern (`kernel.core_pattern` or `kern.corefile`), `coredumpctl list` or `/cores`, core files present. Metadata only, never a core |
+| `host/kernel-log.txt` | Kernel log lines from the look-back window that name a GPU driver (amdgpu/KFD, NVRM/Xid, DRM, AGX/Metal on macOS), a faulting process or the OOM killer |
+| `host/gpu-status.txt` | `nvidia-smi`, `rocm-smi` or `system_profiler SPDisplaysDataType`, whichever exists |
+| `host/diagnostic-reports/` | macOS only: `java*` crash reports from `DiagnosticReports` written in the look-back window |
+
+The step also prints bounded excerpts of the hs_err and dumpstream files to the
+job log. It adds a **JVM crash evidence** section to the job summary that names
+the artifact and lists its files.
+
+**Bounds.** Each collected file is cut to `CRASH_MAX_FILE_BYTES` (2 MiB) and each
+directory holds at most `CRASH_MAX_COLLECTED` (10) files. Host captures keep
+`CRASH_HOST_LOG_LINES` (300) lines from a `CRASH_HOST_LOG_MINUTES` (240) window.
+A host command that is missing or refused (for example `dmesg` in an
+unprivileged container) records that instead of failing the step.
+
+| Artifact Name | Produced By | Retention |
+|---------------|-------------|-----------|
+| `crash-reports-cpu` | `test` | 7 days |
+| `crash-reports-media` | `test-media` | 7 days |
+| `crash-reports-mac-group-<N>` | `test-mac` | 3 days |
+| `crash-reports-media-mac-group-<N>` | `test-media-mac` | 3 days |
+| `crash-reports-cl-group-<N>` | `test-cl` | 3 days |
+| `crash-reports-media-cl-group-<N>` | `test-media-cl` | 3 days |
+| `crash-reports-cuda-group-<N>` | `test-cuda` | 3 days |
+| `crash-reports-media-cuda-group-<N>` | `test-media-cuda` | 3 days |
+
+`auto-resolve` downloads every `crash-reports-*` artifact with
+`merge-multiple: false`, one directory per artifact, because each one carries a
+`crash-summary.txt` with the same name. `build-vm-crash-prompt.sh` then quotes
+every artifact's summary under its artifact name. The `github_run_artifacts`
+ar-manager tool reads these files from a run without downloading the archive.
+`tools/tests/test_gpu_lane_crash_reports.py` pins the GPU lanes' wiring, and
+`tools/ci/test_extract_crash_reports.py` tests the script.
+
+---
+
 ## Layer-Gating Reference Table
 
 This table summarizes which CI jobs run for each changed directory. Read each row as: "When files in this directory change..."
@@ -611,9 +671,11 @@ Follow these steps exactly when adding a new CI test job:
        if-no-files-found: ignore
    ```
 
-7. **Document the new job** in this file (add a row to the layer-gating table, add a job reference section) and in `.github/CLAUDE.md`.
+7. **Collect crash reports**: tee each Maven test step to `${{ runner.temp }}/mvn-<module>-test.log` under `set -o pipefail`, and add the `Extract crash reports` and `Upload Crash Reports` steps with a `crash-reports-<jobname>` artifact (see [Crash Report Artifacts](#crash-report-artifacts)).
 
-8. **Verify `analysis.needs`** contains the new job name.
+8. **Document the new job** in this file (add a row to the layer-gating table, add a job reference section) and in `.github/CLAUDE.md`.
+
+9. **Verify `analysis.needs`** contains the new job name.
 
 ---
 

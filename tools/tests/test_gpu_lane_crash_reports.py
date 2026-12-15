@@ -1,0 +1,104 @@
+"""Guard: every test lane in analysis.yaml collects the evidence of a JVM crash.
+
+A forked test JVM that dies natively (a SIGABRT or SIGSEGV in a GPU driver, a
+JIT compiler crash) produces no surefire XML; its cause is in the Maven console
+output, the surefire ``.dumpstream``, the JVM's ``hs_err_pid*.log`` and replay
+file, and the host's kernel log. ``tools/ci/extract-crash-reports.sh`` gathers
+those from the teed Maven logs. Only the CPU lanes ran it at first, so a crash
+on the OpenCL lane left nothing to read. These checks hold every lane to the
+same wiring:
+
+- every Maven test step runs under ``pipefail`` and tees its output to
+  ``${{ runner.temp }}/mvn-*.log``, where the extraction step finds it;
+- an ``always()`` extraction step names the artifact it fills, so the job
+  summary can name it too;
+- an ``always()`` upload of a ``crash-reports-*`` artifact with that name and a
+  short retention.
+
+The ``auto-resolve`` job downloads every ``crash-reports-*`` artifact into its own
+directory, so one lane's ``crash-summary.txt`` cannot overwrite another's.
+"""
+
+import os
+import unittest
+
+import yaml
+
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+_WORKFLOW = os.path.join(_REPO_ROOT, ".github", "workflows", "analysis.yaml")
+
+_GPU_LANE_ARTIFACTS = {
+    "test-mac": "crash-reports-mac-group-${{ matrix.group }}",
+    "test-media-mac": "crash-reports-media-mac-group-${{ matrix.group }}",
+    "test-cl": "crash-reports-cl-group-${{ matrix.group }}",
+    "test-media-cl": "crash-reports-media-cl-group-${{ matrix.group }}",
+    "test-cuda": "crash-reports-cuda-group-${{ matrix.group }}",
+    "test-media-cuda": "crash-reports-media-cuda-group-${{ matrix.group }}",
+}
+
+# The longest retention a GPU lane's crash reports may have, in days.
+_MAX_RETENTION_DAYS = 3
+
+
+def _jobs():
+    with open(_WORKFLOW) as f:
+        return yaml.safe_load(f)["jobs"]
+
+
+def _step(job, name):
+    """The job's single step with the given name."""
+    matches = [s for s in job["steps"] if s.get("name") == name]
+    if len(matches) != 1:
+        raise AssertionError("expected one %r step, found %d" % (name, len(matches)))
+    return matches[0]
+
+
+class GpuLaneCrashReportsTest(unittest.TestCase):
+    def setUp(self):
+        self.jobs = _jobs()
+
+    def test_every_maven_test_step_is_teed(self):
+        for job_name in _GPU_LANE_ARTIFACTS:
+            for step in self.jobs[job_name]["steps"]:
+                run = step.get("run", "")
+                if "mvn test" not in run:
+                    continue
+                with self.subTest(job=job_name, step=step["name"]):
+                    self.assertIn("set -o pipefail", run)
+                    self.assertRegex(run, r'2>&1 \| tee "\$\{\{ runner\.temp \}\}/mvn-[a-z-]+-test\.log"')
+
+    def test_crash_reports_are_extracted_and_uploaded(self):
+        for job_name, artifact in _GPU_LANE_ARTIFACTS.items():
+            job = self.jobs[job_name]
+            with self.subTest(job=job_name):
+                extract = _step(job, "Extract crash reports")
+                self.assertEqual("always()", extract["if"])
+                self.assertIn("./tools/ci/extract-crash-reports.sh", extract["run"])
+                self.assertIn('"${{ runner.temp }}"/mvn-*.log', extract["run"])
+                self.assertEqual(artifact, extract["env"]["CRASH_REPORT_ARTIFACT"])
+                crash_dir = extract["env"]["CRASH_REPORT_DIR"]
+
+                upload = _step(job, "Upload Crash Reports")
+                self.assertEqual("always()", upload["if"])
+                self.assertEqual("actions/upload-artifact@v4", upload["uses"])
+                self.assertEqual(artifact, upload["with"]["name"])
+                self.assertEqual(crash_dir + "/", upload["with"]["path"])
+                self.assertTrue(upload["with"]["overwrite"])
+                self.assertEqual("ignore", upload["with"]["if-no-files-found"])
+                self.assertLessEqual(upload["with"]["retention-days"], _MAX_RETENTION_DAYS)
+
+                names = [s.get("name") for s in job["steps"]]
+                last_test = max(i for i, s in enumerate(job["steps"])
+                                if "mvn test" in s.get("run", ""))
+                self.assertLess(last_test, names.index("Extract crash reports"))
+                self.assertLess(names.index("Extract crash reports"),
+                                names.index("Upload Crash Reports"))
+
+    def test_analysis_keeps_each_artifact_apart(self):
+        download = _step(self.jobs["auto-resolve"], "Download Crash Reports")
+        self.assertEqual("crash-reports-*", download["with"]["pattern"])
+        self.assertFalse(download["with"]["merge-multiple"])
+
+
+if __name__ == "__main__":
+    unittest.main()
