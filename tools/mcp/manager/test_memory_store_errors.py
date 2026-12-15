@@ -50,6 +50,29 @@ class TestClientRaisesOnErrorStatus(unittest.TestCase):
                 self.client.store(content="c", repo_url="r", branch="b")
         self.assertEqual(memory_http_client._MAX_RETRIES + 1, op.call_count)
 
+    def test_non_json_body_is_carried_as_the_message(self):
+        with patch.object(memory_http_client, "urlopen",
+                          side_effect=_http_error(403, b"forbidden by proxy")):
+            with self.assertRaises(MemoryServerError) as caught:
+                self.client.store(content="c", repo_url="r", branch="b")
+        self.assertEqual(403, caught.exception.status)
+        self.assertEqual("forbidden by proxy", caught.exception.message)
+
+    def test_empty_body_falls_back_to_the_reason(self):
+        with patch.object(memory_http_client, "urlopen",
+                          side_effect=_http_error(404, b"")):
+            with self.assertRaises(MemoryServerError) as caught:
+                self.client.delete("missing-id")
+        self.assertEqual(404, caught.exception.status)
+        self.assertEqual("Error", caught.exception.message)
+
+    def test_json_body_without_error_field_keeps_the_raw_body(self):
+        with patch.object(memory_http_client, "urlopen",
+                          side_effect=_http_error(404, b'{"deleted":false}')):
+            with self.assertRaises(MemoryServerError) as caught:
+                self.client.delete("missing-id")
+        self.assertEqual('{"deleted":false}', caught.exception.message)
+
     def test_listing_calls_raise_on_error_status(self):
         calls = [
             lambda: self.client.search(query="q"),

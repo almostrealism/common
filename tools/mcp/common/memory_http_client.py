@@ -284,6 +284,10 @@ class MemoryHTTPClient:
 
         Returns:
             Status of the deletion.
+
+        Raises:
+            MemoryServerError: If no such entry exists; ar-memory answers
+                an unknown id with a 404.
         """
         return self._request(
             "DELETE",
