@@ -103,6 +103,29 @@ class DeriveTest(unittest.TestCase):
         result = self.readiness(dict(pull(), mergeable_state="dirty"))
         self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED)
 
+    def test_stalled_beside_a_green_stage_blocks(self):
+        result = self.readiness(pull(labels=(READY, "ci: stalled")))
+        self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED)
+        self.assertIn("the labeller reports 'ci: stalled'",
+                      result["merge_blockers"])
+
+    def test_unknown_mergeability_is_never_ready(self):
+        for unknown in ({"mergeable_state": "unknown"}, {"mergeable": None},
+                        {"mergeable": None, "mergeable_state": "unknown"}):
+            result = self.readiness(dict(pull(labels=(READY,)), **unknown))
+            self.assertEqual(result["merge_readiness"],
+                             merge_readiness.CI_IN_PROGRESS, unknown)
+            self.assertEqual(len(result["merge_blockers"]), 1, unknown)
+
+    def test_unknown_mergeability_does_not_hide_a_blocker(self):
+        result = self.readiness(dict(pull(), mergeable=None), ci="failure")
+        self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED)
+
+    def test_computed_clean_mergeability_is_ready(self):
+        result = self.readiness(dict(pull(labels=(READY,)), mergeable=True,
+                                     mergeable_state="clean"))
+        self.assertEqual(result["merge_readiness"], merge_readiness.READY_TO_MERGE)
+
     def test_merged_and_closed(self):
         self.assertEqual(
             self.readiness(dict(pull(state="closed"),

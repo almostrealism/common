@@ -121,6 +121,21 @@ class DraftWantedLabelsTest(unittest.TestCase):
             labels.wanted_labels(labels.READY, False, False, False, draft=True),
             {labels.AWAITING_APPROVAL})
 
+    def test_an_unlaunchable_plan_only_draft_reads_awaiting_approval(self):
+        # Plan-only, but not launchable here (a fork, or a base that is not
+        # the default branch): still a draft awaiting approval, not a failure.
+        self.assertEqual(
+            labels.wanted_labels(labels.READY, False, False, True, draft=True),
+            {labels.AWAITING_APPROVAL})
+        self.assertEqual(
+            labels.wanted_labels(labels.READY, True, False, True, draft=True),
+            {labels.AWAITING_APPROVAL, labels.STALLED})
+
+    def test_a_plan_only_pr_off_draft_still_needs_attention(self):
+        self.assertEqual(
+            labels.wanted_labels(labels.READY, False, False, True, draft=False),
+            {labels.NEEDS_ATTENTION})
+
     def test_marking_the_draft_ready_returns_ready_for_review(self):
         add, remove = labels.label_changes(
             [labels.AWAITING_APPROVAL], labels.READY, False, draft=False)

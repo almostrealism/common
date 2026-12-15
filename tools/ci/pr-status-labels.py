@@ -910,10 +910,11 @@ def wanted_labels(label, stalled, ready, plan=False, draft=False):
     replacing them.
 
     ``plan`` marks a plan-only branch (``plan_only``): it carries no
-    implementation, so it is never ready for review. On the settled
-    ``ci: ready for review`` stage it shows ``ci: ready to launch`` when it is a
-    draft an approver could launch (``ready``), and ``ci: needs attention``
-    otherwise — never ``ci: ready for review``.
+    implementation, so it is never ready for review. A plan-only draft follows
+    the draft rule below; a plan-only pull request that is no longer a draft
+    shows ``ci: needs attention`` on the settled ``ci: ready for review`` stage
+    (``ci: ready to launch`` if ``ready`` is somehow requested) — never
+    ``ci: ready for review``.
 
     ``draft`` marks a draft pull request, which is never ready for review
     whatever it changes: a draft is a plan awaiting the owner's approval (the
@@ -928,14 +929,13 @@ def wanted_labels(label, stalled, ready, plan=False, draft=False):
     wanted = {label}
     if stalled:
         wanted.add(STALLED)
-    # TODO(review): a plan-only draft that is not launchable reads needs attention here, not the awaiting approval that .github/CLAUDE.md promises for "any other draft".
-    if plan and label == READY:
-        wanted.discard(READY)
-        wanted.add(READY_TO_LAUNCH if ready else NEEDS_ATTENTION)
-        return wanted
     if draft and label == READY:
         wanted.discard(READY)
         wanted.add(READY_TO_LAUNCH if ready else AWAITING_APPROVAL)
+        return wanted
+    if plan and label == READY:
+        wanted.discard(READY)
+        wanted.add(READY_TO_LAUNCH if ready else NEEDS_ATTENTION)
         return wanted
     if ready and label not in IN_PROGRESS:
         wanted.add(READY_TO_LAUNCH)

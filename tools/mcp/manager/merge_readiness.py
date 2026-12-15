@@ -23,11 +23,12 @@ The values of ``merge_readiness``:
 - ``implementation_in_progress`` — ``ci: implementing``: an agent is
   implementing the approved plan and has not pushed its first commit.
 - ``ci_in_progress`` — not a draft, nothing blocks it, but CI on the head is
-  still running or the labeller reports a stage still in progress.
+  still running, the labeller reports a stage still in progress, or GitHub
+  has not yet computed whether the PR merges cleanly.
 - ``blocked`` — not a draft, and something a person or agent must act on
   stops the merge: failing, stale or missing CI, an unresolved review thread,
   a merge conflict, the labeller's ``ci: needs attention`` / ``ci: review
-  limit``, or a companion PR that is a draft, failing or has open threads.
+  limit`` / ``ci: stalled``, or a companion PR that is a draft, failing or has open threads.
 - ``ready_to_merge`` — not a draft, CI passed on the head commit, no
   unresolved review thread on the PR or any companion PR, and no labeller
   stage other than ``ci: ready for review``.
@@ -50,9 +51,10 @@ BLOCKED = "blocked"
 READY_TO_MERGE = "ready_to_merge"
 
 # The labeller's labels (tools/ci/pr-status-labels.py) this derivation reads.
-READY_LABEL = "ci: ready for review"
+# ``ci: stalled`` is a stage that overran its time: a person must look.
 IMPLEMENTING_LABEL = "ci: implementing"
-ATTENTION_LABELS = frozenset({"ci: needs attention", "ci: review limit"})
+ATTENTION_LABELS = frozenset({
+    "ci: needs attention", "ci: review limit", "ci: stalled"})
 IN_PROGRESS_LABELS = frozenset({
     "ci: validating", "ci: auto-review", "ci: full tests", "ci: auto-fix",
     "ci: companion"})
@@ -128,6 +130,9 @@ def derive(pr: dict, ci_status: Optional[str], unresolved: Optional[int],
     _thread_reason(unresolved, "this PR", blockers)
     if pr.get("mergeable_state") == "dirty":
         blockers.append("merge conflict with the base branch")
+    elif mergeability_unknown(pr):
+        waiting.append("GitHub has not yet computed whether the pull request "
+                       "merges cleanly")
     for companion in companions:
         name = f"companion PR {companion.get('repo')}#{companion.get('number')}"
         if companion.get("error"):
@@ -142,6 +147,19 @@ def derive(pr: dict, ci_status: Optional[str], unresolved: Optional[int],
     if waiting:
         return _result(CI_IN_PROGRESS, waiting)
     return _result(READY_TO_MERGE, [])
+
+
+def mergeability_unknown(pr: dict) -> bool:
+    """Whether GitHub has not yet computed if ``pr`` merges cleanly.
+
+    GitHub computes mergeability lazily: right after a push, or a change to
+    the base branch, the PR detail answers ``mergeable: null`` and
+    ``mergeable_state: "unknown"``, and that state may hide a conflict. The
+    labeller (``mergeability_unknown`` in ``tools/ci/pr-status-labels.py``)
+    reads it the same way. A payload without either field (a listing entry)
+    is not unknown: it simply does not report mergeability."""
+    return pr.get("mergeable_state") == "unknown" or (
+        "mergeable" in pr and pr["mergeable"] is None)
 
 
 def _result(readiness: str, blockers: list) -> dict:
