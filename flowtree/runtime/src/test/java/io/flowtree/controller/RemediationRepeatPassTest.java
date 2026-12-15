@@ -222,6 +222,40 @@ public class RemediationRepeatPassTest extends TestSuiteBase {
         }
     }
 
+    /**
+     * A repeat — what a pull request whose companion branch moved, but whose own
+     * head did not, submits — is reported as one, so the controller can treat it
+     * as a settled review and start the test runs. The cap is a skip of another
+     * kind: it stops the loop pending a person, so it is not a repeat.
+     */
+    @Test(timeout = 30000)
+    public void theGuardMarksARepeatAndOnlyARepeat() throws Exception {
+        File dir = Files.createTempDirectory("remediation-repeat").toFile();
+        RemediationStateStore store = newStore(dir);
+        try {
+            RemediationBudgetGuard guard = new RemediationBudgetGuard(store, 2, (ws, msg) -> true,
+                    ws -> null, ws -> pullRequest(OLD_THREAD));
+
+            assertNull("the first pass on the head dispatches", guard.skip("ws", true, "c1", REVIEW));
+            RemediationBudgetGuard.Skip repeat = guard.skip("ws", true, "c1", REVIEW);
+            assertTrue("the same head with nothing new is a repeat", repeat != null && repeat.repeat());
+            assertTrue(repeat.reason().contains("already ran on commit c1"));
+
+            store.registerJob("job-1", "ws");
+            store.completeJob("job-1", "ws", "b", "c2", true);
+            assertNull("the loop's own new head dispatches", guard.skip("ws", true, "c2", REVIEW));
+            store.registerJob("job-2", "ws");
+            store.completeJob("job-2", "ws", "b", "c3", true);
+            RemediationBudgetGuard.Skip cap = guard.skip("ws", true, "c3", REVIEW);
+            assertTrue("the cap is reached", cap != null && cap.reason().contains("cap"));
+            assertFalse("the cap is not a repeat", cap.repeat());
+            assertNull("a submission that is not a remediation pass is never skipped",
+                    guard.skip("ws", false, "c3", REVIEW));
+        } finally {
+            store.close();
+        }
+    }
+
     /** When no pull request can be found the guard never skips a pass as a repeat. */
     @Test(timeout = 30000)
     public void noPullRequestNeverSkips() throws Exception {

@@ -496,6 +496,35 @@ and handing the skipped review to the owning workstream would review without the
 owner's build against the new companion code. A watcher in the owning repository
 needs only its own token and read access to the companions, and is opt-in.
 
+**The restarted review is usually a repeat.** The owner's head did not move, so
+the restarted validate run's auto-review is the same pass that already ran on
+that head, and the controller skips it as a repeat ("already ran on commit ...
+and no review thread has opened since"). Without more, nothing then started the
+test runs and the owning pull request sat at `ci: auto-review`, then
+`ci: stalled`. A skipped repeat is therefore treated as a clean review: when the
+validate run's gates passed (`auto-review-submit` sends `SETTLE_WITHOUT_REVIEW`,
+which `submit-agent-job.sh` forwards as `settleWithoutReview`), the controller
+starts the test runs of the owner and of every companion with an open pull
+request, the way a settled review would, and reports `settledCi` in its answer.
+`submit-agent-job.sh` marks the owning head commit with a successful
+`settled-ci` status and the labeller reads **`ci: full tests`**. The same path
+covers automated jobs being off: the controller refuses every automated
+submission, but a passing pass's refusal still starts the test runs (a
+companion's refusal names its owner, so it reads `ci: companion`). A test run
+that then fails has its fix refused like any automated job, so it reads
+`ci: needs attention`, never `ci: auto-fix`.
+
+Why the repeat settles rather than counting companion heads in the dedupe key:
+the controller would have to read every companion head from GitHub on each
+submission and keep them in the remediation record, and most companion moves
+(a master merge, a checkstyle fix) are content the last review already saw, so
+re-reviewing them would only spend passes against the per-PR cap. A companion
+change that does need a look gets a review thread, which lifts the repeat skip,
+and both repositories' test runs and `All Checks` still gate the merge. A
+consumer repository using the shared scripts opts in by setting
+`SETTLE_WITHOUT_REVIEW` on its own submit step from its own "gates passed"
+signal; the controller does the rest with the credentials it already holds.
+
 ## Coverage (`coverage/`)
 
 | Script | Purpose |

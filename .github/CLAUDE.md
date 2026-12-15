@@ -186,6 +186,16 @@ ways, none of which CI depends on:
    wrapper forwards the trigger from its own environment and can itself create
    the workstream. A workstream without it
    leaves its PR unmergeable until someone starts the test run by hand.
+   The controller also starts it when no review is coming for a validate run
+   whose gates passed: `auto-review` publishes `gates_passed`, and
+   `auto-review-submit` passes it as `SETTLE_WITHOUT_REVIEW`. When the
+   controller then refuses the pass because automated jobs are off, or skips it
+   because the same pass already ran on the head commit (only a companion
+   branch moved), it starts the test run of every repository in the pair and
+   `submit-agent-job.sh` marks the head with the `settled-ci` status, which the
+   labeller reads as `ci: full tests`. A failing gate never settles this way,
+   and a test failure while automated jobs are off still dispatches no fix
+   (`ci: needs attention`). See "Pull request pairs" in `tools/ci/README.md`.
    `tools/tests/test_settled_ci_registration.py` pins this.
 2. **The `Start Tests` workflow** (`start-tests.yaml`). Dispatch it on master and
    name the branch. It creates the deployment with the `START_TESTS_TOKEN`

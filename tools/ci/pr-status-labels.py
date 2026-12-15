@@ -38,7 +38,9 @@ What decides each state (``derive``), for the pull request's head commit:
       ``ci: auto-review``. The agent either pushes, which starts a new validate
       run, or finds nothing left to change, which starts the test run. When
       the controller refused it because the pull request reached the per-PR
-      remediation cap: ``ci: review limit``.
+      remediation cap: ``ci: review limit``. When the controller dispatched no
+      review but started the test run itself (the ``settled-ci`` status, see
+      "No review coming" below): ``ci: full tests``.
     - no agent, but the run succeeded and the ``review-settled`` marker is
       present: the review loop settled on ignored-only changes (every change
       since the previous validate run is under a ``.ftignore``-marked
@@ -170,6 +172,19 @@ every one of these statuses, and a new commit carries none, so each clears by
 itself. The labeller still holds no controller credentials: everything it reads
 was written to GitHub by a component that does.
 
+No review coming. A review that will never be dispatched must not read as
+``ci: auto-review``. When a validate run's gates passed, ``auto-review-submit``
+asks the controller to start the test run should it dispatch no review: it
+refuses the pass because automated jobs are off, or skips it because the same
+pass already ran on the head commit and no review thread has opened since (the
+pair's companion branch moved, the primary head did not). The controller then
+starts the test run of every repository in the pair and ``submit-agent-job.sh``
+marks the head commit with a successful ``settled-ci`` status
+(``Config.settled_status``), read as ``ci: full tests`` until the test run
+itself appears and decides the state as usual. A test run that then fails while
+automated jobs are off has its fix refused like any other submission, so it
+reads ``ci: needs attention``, never ``ci: auto-fix``.
+
 An unknown mergeability (``mergeability_unknown``) is never reported as
 ``ci: ready for review``: ``gather`` re-reads the pull request a few times while
 GitHub computes it, and if it is still unknown, ``derive`` keeps an earlier
@@ -277,6 +292,10 @@ COMPANION_STATUS = ""
 # The commit statuses that say whether a remediation agent is really working.
 # See "What an agent was sent" in the module docstring.
 SUBMITTED_STATUS = "remediation-submitted"
+
+# The commit status submit-agent-job.sh sets when the controller dispatched no
+# review and started the test run instead (see "No review coming").
+SETTLED_STATUS = "settled-ci"
 OUTCOME_STATUS = "remediation-outcome"
 REJECTED_STATUS = "remediation-rejected"
 
@@ -426,6 +445,9 @@ class Config:
     submitted_status: str = SUBMITTED_STATUS
     outcome_status: str = OUTCOME_STATUS
     rejected_status: str = REJECTED_STATUS
+    # The context marking a head commit whose test run the controller started
+    # because no review was coming. Read with cap_status, like the three above.
+    settled_status: str = SETTLED_STATUS
     submit_grace_minutes: int = SUBMIT_GRACE_MINUTES
 
     def remediation_statuses(self):
@@ -677,8 +699,12 @@ def derive(facts, now, config=DEFAULTS):
             if facts.get("capped"):
                 return REVIEW_LIMIT, facts["capped"], \
                     "the controller refused the review: per-PR pass limit reached"
-            record = remediation_record(
-                facts, validate.get("run_started_at") or validate.get("created_at"))
+            started = validate.get("run_started_at") or validate.get("created_at")
+            settled = facts.get("settled_ci")
+            if settled and (not started or parse_time(settled) >= parse_time(started)):
+                return FULL_TESTS, settled, \
+                    "no review was dispatched; the controller started the test run"
+            record = remediation_record(facts, started)
             stop = stop_reason(record, config)
             if stop:
                 return NEEDS_ATTENTION, record.get("created_at"), stop
@@ -1087,6 +1113,10 @@ def gather(client, pr, config=DEFAULTS, sleep=time.sleep):
             status for status in (newest_status(statuses, context)
                                   for context in config.remediation_statuses())
             if status]
+        if config.cap_status:
+            settled = newest_status(statuses, config.settled_status)
+            facts["settled_ci"] = settled.get("created_at") \
+                if settled and settled.get("state") == "success" else None
         dependent = newest_status(statuses, config.dependent_status)
         facts["dependent"] = bool(dependent) and dependent.get("state") == "success"
         moved = newest_status(statuses, config.companion_status)

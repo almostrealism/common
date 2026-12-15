@@ -47,7 +47,10 @@ import java.util.function.Function;
  * ({@link RemediationState#isRepeatOf}). That pass would look at exactly what the
  * last one looked at, so it is skipped without being counted. A new commit, a
  * different kind of pass, or a new review thread dispatches as before; so does
- * any pass whose pull request cannot be looked up.</p>
+ * any pass whose pull request cannot be looked up. A repeat is reported as one
+ * ({@link Skip#repeat()}): the loop has settled on this content, so the
+ * endpoint may start the branch's test runs instead of leaving it waiting for a
+ * review that is not coming (see {@code SettledCiHandler}).</p>
  *
  * <p>The second is the <em>cap</em>. Every dispatched remediation pass
  * counts, whether or not it commits and whatever review comments are open;
@@ -244,14 +247,35 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
      */
     public String skipReason(String workstreamId, boolean remediationPass, String triggerCommit,
                              String passLabel) {
+        Skip skip = skip(workstreamId, remediationPass, triggerCommit, passLabel);
+        return skip == null ? null : skip.reason();
+    }
+
+    /**
+     * Returns why a remediation-pass submission should be skipped, or
+     * {@code null} to dispatch it, as {@link #skipReason(String, boolean, String, String)}
+     * does, and also says whether the skip is a {@link Skip#repeat() repeat}: the
+     * pass already ran on this commit and no review thread has opened since, so
+     * the review loop has nothing new to look at. A caller uses that to treat the
+     * skip as a clean review rather than as a stop.
+     *
+     * @param workstreamId    the workstream (branch / PR) key
+     * @param remediationPass whether this is a remediation-pass submission
+     * @param triggerCommit   the commit that triggered the submission, or {@code null}
+     * @param passLabel       the submitter's label for the pass (its description),
+     *                        or {@code null}
+     * @return the skip, or {@code null} to dispatch
+     */
+    public Skip skip(String workstreamId, boolean remediationPass, String triggerCommit,
+                     String passLabel) {
         if (store == null || !remediationPass || workstreamId == null || workstreamId.isEmpty()) {
             return null;
         }
-        String reason = evaluate(workstreamId, triggerCommit, passLabel);
-        if (reason != null) {
-            log("Skipping job submission for workstream " + workstreamId + ": " + reason);
+        Skip skip = evaluate(workstreamId, triggerCommit, passLabel);
+        if (skip != null) {
+            log("Skipping job submission for workstream " + workstreamId + ": " + skip.reason());
         }
-        return reason;
+        return skip;
     }
 
     /**
@@ -262,9 +286,9 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
      * @param workstreamId  the workstream (branch / PR) key
      * @param triggerCommit the commit that triggered the submission, or {@code null}
      * @param passLabel     the submitter's label for the pass, or {@code null}
-     * @return a skip reason, or {@code null} to dispatch
+     * @return the skip, or {@code null} to dispatch
      */
-    private String evaluate(String workstreamId, String triggerCommit, String passLabel) {
+    private Skip evaluate(String workstreamId, String triggerCommit, String passLabel) {
         PullRequestEscalation pr = pullRequest.apply(workstreamId);
         ReviewActivity activity = pr == null ? null : pr.reviewActivity(passLabel);
         RemediationStateStore.Decision decision =
@@ -278,14 +302,14 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
         switch (decision) {
             case BUDGET_SPENT_NOTIFY:
             case BUDGET_SPENT_SILENT:
-                return "Per-PR remediation cap of " + budget
-                    + " passes reached; auto-dispatch paused pending a person";
+                return new Skip("Per-PR remediation cap of " + budget
+                    + " passes reached; auto-dispatch paused pending a person", false);
             case ALREADY_REVIEWED:
-                return "The last remediation pass of this kind already ran on commit "
-                    + triggerCommit + " and no review thread has opened since";
+                return new Skip("The last remediation pass of this kind already ran on commit "
+                    + triggerCommit + " and no review thread has opened since", true);
             case UNAVAILABLE:
-                return "Remediation state could not be read; refusing automated submission "
-                    + "until it can be read again";
+                return new Skip("Remediation state could not be read; refusing automated submission "
+                    + "until it can be read again", false);
             default:
                 return null;
         }
@@ -354,4 +378,17 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
         if (store == null || !remediationPass) return;
         store.registerJob(new RemediationPass(jobId, workstreamId, triggerCommit));
     }
+
+    /**
+     * Why a remediation-pass submission is skipped.
+     *
+     * <p>A {@link #repeat() repeat} is the one skip that says the review loop has
+     * already settled on this content: the same kind of pass ran on the same
+     * commit and nobody has opened a review thread since. The other skips — the
+     * per-PR cap, an unreadable record — stop the loop pending a person.</p>
+     *
+     * @param reason the human-readable reason, reported to the submitter
+     * @param repeat whether the pass repeats the last one with nothing new to look at
+     */
+    public record Skip(String reason, boolean repeat) { }
 }
