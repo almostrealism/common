@@ -250,6 +250,26 @@ positive multiples of `k` (given `T % k == 0`). So the injection lands at every 
 including `a_T`, and correctly never at `t = 0`. The sample row is `(T − m)/k − 1`, from the
 device counter.
 
+**Readout contract.** The injection evaluates `h` and its delta at whatever the collections `h`
+reads hold *during the adjoint sweep*, and the sweep restores only `getState()` and
+`getDrive()`. So `h` is correct only if it is a function of the state alone: a producer built
+over `cp(getState())` and values that never change during or between runs (for example a fixed
+projection matrix). It must not read `getDrive()`, the collections of `getParameters()` or any
+other mutable collection. The drive is the concrete failure. The forward records `y_j` after
+step `(j+1)k − 1`, when the drive holds `u_{(j+1)k−1}`, but before adjoint step `m > 0` the
+drive holds `u_{T−m}`, the row step `m − 1` restored, which is one step later. An `h` that read
+the drive would therefore be differentiated at a drive the forward never paired with that state
+(and at `m = 0` at the right one, so the error would not even be uniform). A trainable
+parameter read by `h` would be evaluated at the right value, because updates apply only after the
+sweep, but its readout contribution to `∂L/∂θ` would be silently missing, since the injection
+accumulates into `λ` only. A trainable readout (a decoder) is therefore not supported by this
+design; it is Q-O. The contract is documented on `TemporalAdjoint` and `TrajectoryModel`. The
+constructors could also enforce the checkable part by walking `h`'s input tree and rejecting
+it when any input `refersTo` (`Producer.refersTo`, which compares match roots) a producer over
+`getDrive()` or a parameter collection. That check carries the same matching caveat as risk 1
+(section 11), and it cannot see a mutable collection the system does not name; whether to add it
+is part of Q-O.
+
 Every graph in steps 1–4 and the injection is the size of one forward step plus its reduced
 delta. `SimulationRunner.stepOperations` already passes the flattened tick through
 `Process.optimized`, so the `matmul` and its transposed reduced delta are isolated the same way
@@ -334,7 +354,7 @@ Its contract is the one `ModelOptimizer` needs:
 | Member | Behaviour |
 |---|---|
 | `getOutputShape()` / `getOutput()` | The readout recording buffer, `(T/k, width)` |
-| constructor | Takes the system, `T`, the readout `h` and its interval `k`. Checks, in this order and each with an `IllegalArgumentException` naming the values: `T > 0`, `k > 0`, then `T % k == 0` (section 3). The positivity checks come first because `T % 0` throws `ArithmeticException` and a negative `k` can pass the modulus test, failing later and less clearly in `SimulationRunner`'s interval check. Builds the forward runner and its recordings; does not build the adjoint (4.4) |
+| constructor | Takes the system, `T`, the readout `h` (a function of the state alone; see the readout contract in 4.3) and its interval `k`. Checks, in this order and each with an `IllegalArgumentException` naming the values: `T > 0`, `k > 0`, then `T % k == 0` (section 3). The positivity checks come first because `T % 0` throws `ArithmeticException` and a negative `k` can pass the modulus test, failing later and less clearly in `SimulationRunner`'s interval check. Builds the forward runner and its recordings; does not build the adjoint (4.4) |
 | `submitForward(dependsOn, drive, initialState?)` | Takes the drive sequence `(T, n_in)` (primary input) and the optional initial state (argument 0). Then, as one host submission: copy them into the model's owned drive-sequence and initial-state buffers, `forward.reset()`, then `forward.run(T)`. The initial state is written by a boundary input of the forward runner at interval `T`, so it is due only before step 0 of that run (see the ordering note below). That input is registered unconditionally and copies from the owned initial-state buffer, which the submission fills with the caller's state or with zeros when none is given, so every sample starts from the stated state and never from what the previous pass left behind |
 | `submitBackward(dependsOn, G)` | On the first call, builds the `TemporalAdjoint`, the adjoint runner and the update list from the current slots (4.4), with the readout injection compiled against the model's owned loss-gradient buffer `(T/k, width)`. Then, as one host submission: copy *this call's* `G` into that owned buffer (see "How a pass binds the caller's collections" below; `G` of a shape other than `(T/k, width)` is rejected with `IllegalArgumentException` when the call is made), `adjoint.reset()`, `adjoint.run(T)`, then the compiled parameter updates |
 | input gradient | The drive-gradient buffer, `∂L/∂u` (and `∂L/∂r_0` alongside), for a caller that chains this model behind another, which is the later implant case |
@@ -653,9 +673,12 @@ central finite differences of `Σ G·readout` at `T ∈ {1, 10}`, native. The ta
 row-scale producer `s` (over a borrowed collection the test perturbs), which is not a
 `TrajectoryModel` parameter and so is checked only here (4.4, section 8). A test asserts that the
 restore reads the correct trajectory row at every adjoint step `m` (`t = T−1−m`) and that the
-injection lands at exactly the readout times. The structural assertion of section 8 holds. A
-`Temporal` other than `RatePopulation` (a linear system `r' = A r + u`, whose adjoint is known in
-closed form) passes the same checks, so the class is not tied to one system.
+injection lands at exactly the readout times. Besides the identity readout of section 8, one
+case uses a non-linear readout of the state alone (a fixed projection followed by `tanh`), so
+that `h.delta` is not the identity and the readout contract of 4.3 is exercised. The structural
+assertion of section 8 holds. A `Temporal` other than `RatePopulation` (a linear system
+`r' = A r + u`, whose adjoint is known in closed form) passes the same checks, so the class is
+not tied to one system.
 
 **Step 4: Extract `TrainableModel`** (`domain/graph`, `engine/optimize`; needs Q-C).
 Section 4.6. A pure refactor.
@@ -822,3 +845,12 @@ None of this filing is done before approval (Q-A).
   `freeze(name)`/clear operation. That avoids touching a widely implemented interface but means
   `setParameterUpdate(name, ParameterUpdate.disabled())` would still build an accumulator and
   a VJP whose result is discarded. Which does the owner prefer?
+- **Q-O. Readouts with inputs other than the state.** 4.3 requires the readout `h` to be a
+  function of the state alone, because the sweep restores only the state and the drive, and the
+  drive it restores before an injection is one step later than the one the forward paired with
+  that readout. Is that restriction acceptable for now? It excludes a trainable decoder inside
+  `h` and a readout that reads the drive directly (a feed-through term). Lifting it would mean
+  recording and restoring every readout input at the readout times and adding `h`'s own
+  parameter VJPs to the injection. Separately, should the constructors reject a readout that
+  visibly reads the drive or a parameter (the input-tree check of 4.3), or should the
+  restriction stay a documented contract only?
