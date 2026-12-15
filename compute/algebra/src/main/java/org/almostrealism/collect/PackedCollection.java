@@ -336,7 +336,7 @@ public class PackedCollection extends MemoryDataAdapter
 	 * @param delegate the backing memory data delegate, or null for owned memory
 	 * @param delegateOffset the element offset within the delegate
 	 * @param order optional traversal ordering to apply; null for default ordering
-	 * @throws IllegalArgumentException if the shape has a total size of zero, or the owned memory or the delegate cannot {@link TraversalPolicy#requireExtentWithin(long) hold it}
+	 * @throws IllegalArgumentException if the shape has a total size of zero, the owned memory cannot {@link TraversalPolicy#requireExtentWithin(long) hold it}, or the ordering of a view addresses positions {@link MemoryData#requireOrderedViewWithinRoot(long) beyond its root's memory}
 	 */
 	public PackedCollection(TraversalPolicy shape, int traversalAxis, MemoryData delegate, int delegateOffset, TraversalOrdering order) {
 		if (shape.getTotalSizeLong() == 0) {
@@ -346,7 +346,7 @@ public class PackedCollection extends MemoryDataAdapter
 		this.shape = shape.traverse(order).traverse(traversalAxis);
 		this.physicalLength = this.shape.getPhysicalLength();
 		setDelegate(delegate, delegateOffset);
-		this.shape.requireExtentWithin(delegate == null ? physicalLength : delegate.getViewCapacity(delegateOffset));
+		if (delegate == null) this.shape.requireExtentWithin(physicalLength); else requireOrderedViewWithinRoot(this.shape.getTotalInputSizeLong());
 		init();
 	}
 

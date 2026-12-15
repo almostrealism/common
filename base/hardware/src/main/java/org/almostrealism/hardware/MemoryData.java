@@ -640,23 +640,34 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	}
 
 	/**
-	 * Returns the number of elements that the ordering of a view of this data, starting at the
-	 * given offset, may address. For data that owns its memory, this is the
-	 * {@link #getViewableLength() viewable length} after the offset, so an ordering that reaches
-	 * past it, such as a shift, would address memory that was never allocated.
+	 * Verifies that the first {@code count} elements of this view, read through its
+	 * {@link #getMemOrdering() memory ordering}, lie within the memory of its
+	 * {@link #getRootDelegate() root}. Only a view with an {@link #getDelegateOrdering() ordering
+	 * of its own} is checked, because a view without one spans no more than the viewed data,
+	 * which {@code setDelegate} already bounds.
 	 *
-	 * <p>Data that is itself a view does not bound this: the ordering of a view of it is composed
-	 * with its own {@link #getMemOrdering() memory ordering}, and an unbounded shift may address
-	 * elements of the data it views beyond its own length, as a reshape of a shifted view does.
-	 * For such data this is {@link Long#MAX_VALUE}, and the data that owns the memory bounds
-	 * the view instead.</p>
+	 * <p>The memory ordering is composed through every view in the chain down to the root, so
+	 * the check counts what each of them does. An ordering of a view of a gather therefore
+	 * addresses the gather's logical elements, of which the root stores fewer than it has
+	 * memory for. An unbounded shift of a view of a view may read past the data it views,
+	 * as a reshape of a shifted view does, but not past the root. The available memory is the
+	 * root's {@link #getDelegatedLength() delegated length} after this view's
+	 * {@link #getOffset() offset} within it.</p>
 	 *
-	 * @param offset the offset of the view within this data
-	 * @return the number of elements a view at that offset may address
+	 * @param count the number of logical elements of this view
+	 * @throws IllegalArgumentException if those elements address positions beyond the root's memory
 	 */
-	default long getViewCapacity(int offset) {
-		// TODO(review): an ordered view composes through this root's ordering, so a gather root (delegated > logical) overstates capacity
-		return getDelegate() == null ? getViewableLength() - (long) offset : Long.MAX_VALUE;
+	default void requireOrderedViewWithinRoot(long count) {
+		TraversalOrdering order = getDelegateOrdering() == null ? null : getMemOrdering();
+		if (order == null || getDelegate() == null) return;
+
+		MemoryData root = getRootDelegate();
+		long available = root.getDelegatedLength() - (long) (getOffset() - root.getOffset());
+		long extent = order.getExtent(count);
+		if (extent > available) {
+			throw new IllegalArgumentException("The ordering of this view addresses " + extent
+					+ " positions, beyond the " + available + " elements of its root's memory");
+		}
 	}
 
 	/**

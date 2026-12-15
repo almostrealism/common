@@ -561,6 +561,58 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 	}
 
 	/**
+	 * An ordered view of a gather addresses the gather's logical elements through the gather's
+	 * own ordering, so it is bounded by where those elements are stored, not by the length of the
+	 * gather's backing memory. A root storing 3 elements at positions 2 to 4 has 5 positions of
+	 * memory, but a view that shifts all 3 of its elements by 2 reaches element 4, position 6.
+	 */
+	@Test(timeout = 10000)
+	public void orderedViewOfGatherIsBoundedByItsMemory() {
+		PackedCollection gather = new PackedCollection(
+				new TraversalPolicy(new DefaultTraversalOrdering(2, OptionalInt.of(3)), 3));
+		assertEquals(3, gather.getMemLength());
+		assertEquals(5, gather.getDelegatedLength());
+		gather.setMem(2, 1.0);
+		gather.setMem(3, 2.0);
+		gather.setMem(4, 3.0);
+
+		try {
+			new PackedCollection(shape(3), 0, gather, 0, new DefaultTraversalOrdering(2, OptionalInt.empty()));
+			Assert.fail("an ordered view should not address past the elements its gather stores");
+		} catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("addresses 7 positions, beyond the 5 elements"));
+		}
+
+		assertReadsThroughMemOrdering(new double[] { 2.0, 3.0 },
+				new PackedCollection(shape(2), 0, gather, 0, new DefaultTraversalOrdering(1, OptionalInt.empty())));
+	}
+
+	/**
+	 * A view of a view composes its ordering with the ordering of the view it reads, so it may
+	 * reach past that view into the rest of the root, but never past the end of the root.
+	 */
+	@Test(timeout = 10000)
+	public void orderedViewOfViewIsBoundedByTheRoot() {
+		PackedCollection root = pack(1.0, 2.0, 3.0, 4.0);
+		DefaultTraversalOrdering two = new DefaultTraversalOrdering(2, OptionalInt.empty());
+		PackedCollection shifted = new PackedCollection(shape(2), 0, root, 0, two);
+		assertReadsThroughMemOrdering(new double[] { 3.0, 4.0 }, shifted);
+
+		try {
+			new PackedCollection(shape(2), 0, shifted, 0, two);
+			Assert.fail("a view of a view should not address past the end of the root");
+		} catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("addresses 6 positions, beyond the 4 elements"));
+		}
+
+		DefaultTraversalOrdering one = new DefaultTraversalOrdering(1, OptionalInt.empty());
+		assertReadsThroughMemOrdering(new double[] { 4.0 }, new PackedCollection(shape(1), 0, shifted, 0, one));
+
+		PackedCollection fromStart = new PackedCollection(shape(1), 0, root, 0, one);
+		assertReadsThroughMemOrdering(new double[] { 4.0 }, new PackedCollection(shape(1), 0, fromStart, 0, two));
+	}
+
+	/**
 	 * A shifted ordering of a fixed number of indices reports the extent of the positions it maps
 	 * to, which includes its offset, so every position it gives is below its length.
 	 */
