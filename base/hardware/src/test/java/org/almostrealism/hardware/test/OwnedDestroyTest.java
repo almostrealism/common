@@ -16,10 +16,14 @@
 
 package org.almostrealism.hardware.test;
 
+import io.almostrealism.code.ComputeContext;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Owned;
+import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.uml.Multiple;
+import org.almostrealism.hardware.MemoryData;
+import org.almostrealism.hardware.jni.NativeInstructionSet;
 import org.almostrealism.hardware.mem.AcceleratedProcessDetails;
 import org.almostrealism.hardware.mem.Bytes;
 import org.almostrealism.hardware.mem.MemoryReplacementManager;
@@ -187,6 +191,42 @@ public class OwnedDestroyTest {
 		private Resource tail;
 	}
 
+	/**
+	 * A native instruction set that owns a resource and declares no {@code destroy()} of its own,
+	 * so it relies on the default inherited through {@link NativeInstructionSet}.
+	 */
+	private static class OwningInstructionSet implements NativeInstructionSet {
+		/** Released by the inherited default destroy. */
+		@Owned
+		private Resource staging;
+		/** Borrowed: never released by destroy. */
+		private Resource shared;
+
+		@Override
+		public ComputeContext<MemoryData> getComputeContext() { return null; }
+
+		@Override
+		public void setComputeContext(ComputeContext<MemoryData> context) { }
+
+		@Override
+		public OperationMetadata getMetadata() { return null; }
+
+		@Override
+		public void setMetadata(OperationMetadata metadata) { }
+
+		@Override
+		public int getParallelism() { return 1; }
+
+		@Override
+		public void setParallelism(int parallelism) { }
+
+		@Override
+		public void apply(long commandQueue, long[] arg, int[] offset, int[] size,
+						  int count, int globalId, long kernelSize) {
+			throw new UnsupportedOperationException();
+		}
+	}
+
 	/** An owner that declares a final owned field, which cannot be cleared. */
 	private static class FinalOwner implements Destroyable {
 		/** Not supported: final. */
@@ -304,6 +344,29 @@ public class OwnedDestroyTest {
 		owner.destroy();
 		Assert.assertEquals(1, alpha.destroyed);
 		Assert.assertEquals(1, late.destroyed);
+	}
+
+	/**
+	 * A {@link NativeInstructionSet} implementation inherits the {@link Destroyable} default, so
+	 * destroy releases its owned field exactly once and leaves its borrowed field alone.
+	 */
+	@Test(timeout = 10000)
+	public void nativeInstructionSetReleasesOwnedFields() {
+		List<String> log = new ArrayList<>();
+		OwningInstructionSet set = new OwningInstructionSet();
+		Resource staging = new Resource(log, "staging");
+		Resource shared = new Resource(log, "shared");
+		set.staging = staging;
+		set.shared = shared;
+
+		set.destroy();
+		set.destroy();
+
+		Assert.assertEquals(1, staging.destroyed);
+		Assert.assertEquals(0, shared.destroyed);
+		Assert.assertNull(set.staging);
+		Assert.assertSame(shared, set.shared);
+		Assert.assertEquals(List.of("staging"), log);
 	}
 
 	/** An overriding destroy that calls the built-in release gets both behaviours, idempotently. */

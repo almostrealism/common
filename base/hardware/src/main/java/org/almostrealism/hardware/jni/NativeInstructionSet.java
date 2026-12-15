@@ -180,7 +180,10 @@ import java.util.stream.Stream;
  *   <li><strong>Compiled:</strong> Via {@link NativeCompiler#compile(NativeInstructionSet, String)}</li>
  *   <li><strong>Loaded:</strong> Via {@code System.load(libraryPath)}</li>
  *   <li><strong>Executed:</strong> Multiple times via {@link #apply(long, long, MemoryData...)}</li>
- *   <li><strong>Destroyed:</strong> {@link #destroy()} is currently a no-op (library stays loaded)</li>
+ *   <li><strong>Destroyed:</strong> {@link #destroy()} is the inherited
+ *       {@link io.almostrealism.lifecycle.Destroyable#destroy()} default, which releases any
+ *       {@link io.almostrealism.lifecycle.Owned} fields of the implementation; the loaded library
+ *       itself is never unloaded</li>
  * </ul>
  *
  * <h2>Thread Safety</h2>
