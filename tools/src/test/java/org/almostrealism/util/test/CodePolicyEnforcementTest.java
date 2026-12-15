@@ -298,8 +298,11 @@ public class CodePolicyEnforcementTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Verifies that the detector allows literal {@code setMem} writes (at both fixed and variable
-	 * offsets) and does not flag a {@code setFrom} MemoryData copy.
+	 * Verifies that the detector allows a single literal {@code setMem} write at a fixed or
+	 * non-loop-derived offset, a whole-content literal array write, and a {@code setFrom} MemoryData
+	 * copy. The {@code setMem(i, 0.0)} here is a single write at a method-parameter offset, not an
+	 * index derived from an enclosing loop, so it must draw neither
+	 * {@code SETMEM_NON_LITERAL_ARGUMENT} nor the loop-index rule {@code SETMEM_LOOP_INDEX}.
 	 */
 	@Test
 	public void testDetectorAllowsLiteralSetMemAndSetFrom() throws IOException {
@@ -326,11 +329,161 @@ public class CodePolicyEnforcementTest extends TestSuiteBase {
 			detector.scan();
 
 			boolean flagged = detector.getViolations().stream()
-					.anyMatch(v -> "SETMEM_NON_LITERAL_ARGUMENT".equals(v.getRule()));
-			Assert.assertFalse("Should not flag literal setMem writes or a setFrom copy", flagged);
+					.anyMatch(v -> "SETMEM_NON_LITERAL_ARGUMENT".equals(v.getRule())
+							|| "SETMEM_LOOP_INDEX".equals(v.getRule()));
+			Assert.assertFalse("Should not flag a single literal setMem write or a setFrom copy",
+					flagged);
 
-			log("Detector correctly allowed literal setMem writes and a setFrom copy.");
+			log("Detector correctly allowed a single literal setMem write and a setFrom copy.");
 
+		} finally {
+			Files.deleteIfExists(testFile);
+			Files.deleteIfExists(tempDir);
+		}
+	}
+
+	/**
+	 * Verifies that the detector flags a literal {@code setMem} written at a loop-derived index —
+	 * {@code setMem(i, 0.5)} inside a {@code for} loop over {@code i} — as {@code SETMEM_LOOP_INDEX}.
+	 * A per-iteration host write fills the whole buffer from the host and is a bulk transfer spelled
+	 * element by element, forbidden even though the value is a literal.
+	 */
+	@Test
+	public void testDetectorCatchesLiteralSetMemInLoop() throws IOException {
+		Path tempDir = Files.createTempDirectory("policy-test-setmem-loop");
+		Path testFile = tempDir.resolve("SetMemLoop.java");
+
+		String violatingCode = """
+				package test;
+				import org.almostrealism.collect.PackedCollection;
+				public class SetMemLoop {
+				    public void fill(PackedCollection dest, int n) {
+				        for (int i = 0; i < n; i++) {
+				            dest.setMem(i, 0.5);
+				        }
+				    }
+				}
+				""";
+
+		Files.writeString(testFile, violatingCode);
+
+		try {
+			CodePolicyViolationDetector detector = new CodePolicyViolationDetector(tempDir);
+			detector.scan();
+
+			boolean flagged = detector.getViolations().stream()
+					.anyMatch(v -> "SETMEM_LOOP_INDEX".equals(v.getRule()));
+			Assert.assertTrue("Should flag a literal setMem at a loop-derived index", flagged);
+
+			log("Detector correctly identified a literal setMem at a loop-derived index.");
+
+		} finally {
+			Files.deleteIfExists(testFile);
+			Files.deleteIfExists(tempDir);
+		}
+	}
+
+	/**
+	 * Verifies that a single literal {@code setMem} at a computed offset that is <em>not</em> a loop
+	 * variable is allowed — it is one write, not a loop filling the whole buffer from the host.
+	 */
+	@Test
+	public void testDetectorAllowsSingleLiteralSetMem() throws IOException {
+		Path tempDir = Files.createTempDirectory("policy-test-setmem-single");
+		Path testFile = tempDir.resolve("SingleSetMem.java");
+
+		String cleanCode = """
+				package test;
+				import org.almostrealism.collect.PackedCollection;
+				public class SingleSetMem {
+				    public void write(PackedCollection dest, int offset) {
+				        dest.setMem(offset, 1.0);
+				    }
+				}
+				""";
+
+		Files.writeString(testFile, cleanCode);
+
+		try {
+			CodePolicyViolationDetector detector = new CodePolicyViolationDetector(tempDir);
+			detector.scan();
+
+			boolean flagged = detector.getViolations().stream()
+					.anyMatch(v -> "SETMEM_LOOP_INDEX".equals(v.getRule())
+							|| "SETMEM_NON_LITERAL_ARGUMENT".equals(v.getRule()));
+			Assert.assertFalse("Should not flag a single literal setMem outside a loop", flagged);
+
+			log("Detector correctly allowed a single literal setMem outside a loop.");
+
+		} finally {
+			Files.deleteIfExists(testFile);
+			Files.deleteIfExists(tempDir);
+		}
+	}
+
+	/**
+	 * Verifies that a loop variable whose name contains {@code $} — a legal Java identifier the
+	 * loop-header patterns accept — is still recognized in the index, so the literal write is
+	 * flagged as {@code SETMEM_LOOP_INDEX}.
+	 */
+	@Test(timeout = 60000)
+	public void testDetectorCatchesLiteralSetMemAtDollarLoopIndex() throws IOException {
+		String code = """
+				package test;
+				import org.almostrealism.collect.PackedCollection;
+				public class DollarLoop {
+				    public void fill(PackedCollection dest, int n) {
+				        for (int i$ = 0; i$ < n; i$++) dest.setMem(i$, 1.0);
+				    }
+				}
+				""";
+
+		Assert.assertTrue("Should flag a literal setMem at a $-named loop index",
+				hasLoopIndexViolation("DollarLoop", code));
+	}
+
+	/**
+	 * Verifies that an identifier compared with {@code ==} inside a {@code for} initializer is not
+	 * taken for a loop variable: {@code limit} is not loop-controlled, so a literal write at
+	 * {@code limit} is a single fixed-offset write and not a {@code SETMEM_LOOP_INDEX} violation.
+	 */
+	@Test(timeout = 60000)
+	public void testDetectorIgnoresEqualityOperandInLoopInit() throws IOException {
+		String code = """
+				package test;
+				import org.almostrealism.collect.PackedCollection;
+				public class EqualityInit {
+				    public void write(PackedCollection dest, int limit, int n) {
+				        for (int i = (limit == 0 ? 1 : 2); i < n; i++) {
+				            dest.setMem(limit, 0.5);
+				        }
+				    }
+				}
+				""";
+
+		Assert.assertFalse("Should not treat an equality operand in the init as a loop variable",
+				hasLoopIndexViolation("EqualityInit", code));
+	}
+
+	/**
+	 * Scans a single-file source tree holding {@code code} and reports whether the detector raised
+	 * a {@code SETMEM_LOOP_INDEX} violation for it.
+	 *
+	 * @param className  the simple name of the class declared by {@code code}
+	 * @param code       the Java source to scan
+	 * @return           whether a {@code SETMEM_LOOP_INDEX} violation was reported
+	 * @throws IOException if the temporary source tree cannot be written
+	 */
+	private boolean hasLoopIndexViolation(String className, String code) throws IOException {
+		Path tempDir = Files.createTempDirectory("policy-test-setmem-loop-index");
+		Path testFile = tempDir.resolve(className + ".java");
+		Files.writeString(testFile, code);
+
+		try {
+			CodePolicyViolationDetector detector = new CodePolicyViolationDetector(tempDir);
+			detector.scan();
+			return detector.getViolations().stream()
+					.anyMatch(v -> "SETMEM_LOOP_INDEX".equals(v.getRule()));
 		} finally {
 			Files.deleteIfExists(testFile);
 			Files.deleteIfExists(tempDir);
