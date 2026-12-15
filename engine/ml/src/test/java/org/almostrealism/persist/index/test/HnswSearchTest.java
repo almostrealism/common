@@ -280,6 +280,26 @@ public class HnswSearchTest extends TestSuiteBase {
 		Assert.assertTrue(results.isEmpty());
 	}
 
+	/**
+	 * A search for zero results on a populated HNSW index returns an empty list, and a search
+	 * for a negative number of results is rejected with an {@link IllegalArgumentException}.
+	 */
+	@Test(timeout = 30000)
+	public void hnswSearchLimitZeroReturnsEmpty() {
+		HnswIndex index = new HnswIndex(3, 8, 50, SimilarityMetric.COSINE);
+		index.insert("a", vec(1.0, 0.0, 0.0));
+		index.insert("b", vec(0.0, 1.0, 0.0));
+
+		Assert.assertTrue(index.search(vec(1.0, 0.0, 0.0), 0).isEmpty());
+
+		try {
+			index.search(vec(1.0, 0.0, 0.0), -1);
+			Assert.fail("A negative result count was accepted");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertEquals(2, index.size());
+		}
+	}
+
 	/** Records without vectors are unaffected by vector search operations. */
 	@Test(timeout = 30000)
 	public void mixedRecordsWithAndWithoutVectors() {
