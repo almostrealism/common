@@ -21,6 +21,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import io.almostrealism.compute.ComputeRequirement;
+import org.almostrealism.bioscience.connectome.ConnectomeNetwork;
 import org.almostrealism.bioscience.connectome.NeuronConnectome;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
@@ -167,6 +168,17 @@ public abstract class NeuronConnectomeChecks extends TestSuiteBase {
 		try (Reader reader = Files.newBufferedReader(new File(directory, name).toPath(), StandardCharsets.UTF_8)) {
 			return JsonParser.parseReader(reader);
 		}
+	}
+
+	/**
+	 * Returns the synapse weight a Brian2 reference ran with: the recorded one, or the model's for
+	 * a manifest that predates recording it.
+	 *
+	 * @param manifest the reference's manifest
+	 * @return the synaptic potential of one synapse in millivolts
+	 */
+	protected static double synapseWeight(JsonObject manifest) {
+		return manifest.has("synapse_mv") ? manifest.get("synapse_mv").getAsDouble() : ConnectomeNetwork.SYNAPSE_WEIGHT;
 	}
 
 	/**

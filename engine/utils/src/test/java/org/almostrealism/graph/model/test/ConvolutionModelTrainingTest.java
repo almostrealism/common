@@ -194,7 +194,7 @@ public class ConvolutionModelTrainingTest extends TestSuiteBase implements Model
 				if (i > 0) compiled.reset();
 
 				Collections.shuffle(data);
-				Dataset<PackedCollection> all = Dataset.of(data).batch(batchSize);
+				Dataset<PackedCollection> all = Dataset.of(data).batch(batchSize, true);
 				List<Dataset<PackedCollection>> split = all.split(0.8);
 
 				double[] accuracy =

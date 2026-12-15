@@ -336,6 +336,32 @@ def test_fp16_upcast_to_fp32(tmp_path):
     np.testing.assert_array_equal(loaded["t"], values.astype(np.float32))
 
 
+def test_sharded_checkpoint_reads_each_tensor_from_its_shard(tmp_path):
+    from safetensors.numpy import save_file
+    save_file({"a.weight": np.array([1.0, 2.0], dtype=np.float32)},
+              str(tmp_path / "model-00001-of-00002.safetensors"))
+    save_file({"b.weight": np.array([[0.5], [-1.5]], dtype=np.float16)},
+              str(tmp_path / "model-00002-of-00002.safetensors"))
+    (tmp_path / "config.json").write_text("{}")
+
+    checkpoint = core.ShardedCheckpoint(str(tmp_path))
+    assert checkpoint.keys() == ["a.weight", "b.weight"]
+    np.testing.assert_array_equal(checkpoint.tensor("a.weight"), [1.0, 2.0])
+    b = checkpoint.tensor("b.weight")
+    assert b.dtype == np.float32
+    np.testing.assert_array_equal(b, [[0.5], [-1.5]])
+    with pytest.raises(KeyError):
+        checkpoint.tensor("c.weight")
+
+
+def test_sharded_checkpoint_rejects_a_tensor_in_two_shards(tmp_path):
+    from safetensors.numpy import save_file
+    for shard in ("x.safetensors", "y.safetensors"):
+        save_file({"a.weight": np.zeros(2, dtype=np.float32)}, str(tmp_path / shard))
+    with pytest.raises(ValueError, match="more than one shard"):
+        core.ShardedCheckpoint(str(tmp_path))
+
+
 # ---------------------------------------------------------------------------
 # Weight-norm folding transform (reusable form of the inlined AE folding)
 # ---------------------------------------------------------------------------

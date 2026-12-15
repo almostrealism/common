@@ -33,6 +33,9 @@ import io.flowtree.msg.NodeProxy;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -49,6 +52,7 @@ import java.util.regex.Pattern;
 import io.flowtree.controller.FlowTreeController;
 import io.flowtree.controller.JobLifecycleRecorder;
 import io.flowtree.github.GitHubProxyHandler;
+import io.flowtree.github.PullRequest;
 import io.flowtree.github.RunnerMonitor;
 import io.flowtree.tracker.TaskCloseOutReconciler;
 import io.flowtree.tracker.TrackerService;
@@ -65,6 +69,7 @@ import io.flowtree.workstream.Workstream;
 import io.flowtree.slack.SlackListener;
 import io.flowtree.slack.SlackNotifier;
 import io.flowtree.slack.NotifierRegistry;
+import io.flowtree.slack.StandardJob;
 import org.almostrealism.io.AlertRecipients;
 import org.almostrealism.util.SmsOptOutRegistry;
 import io.flowtree.workstream.WorkspaceEntry;
@@ -149,7 +154,7 @@ import io.flowtree.submission.PhaseConfigResolver;
  * @see FlowTreeController
  */
 // TODO(review): file is approaching the 1600-line checkstyle FileLength hard limit (currently ~1580); plan a split into focused collaborators before it crosses the limit.
-public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
+public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, StandardJob.SubmissionPath {
 
     /** Default port for the API endpoint. */
     public static final int DEFAULT_PORT = 7780;
@@ -362,8 +367,17 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
         return delayedJobs != null && delayedJobs.isPending(taskId);
     }
 
-    /** Sets the SlackListener used for job creation. */
-    public void setListener(SlackListener listener) { this.listener = listener; }
+    /**
+     * Sets the SlackListener used for job creation, and gives it this
+     * endpoint as the submission path for the standard jobs its slash
+     * commands submit.
+     *
+     * @param listener the listener, or {@code null}
+     */
+    public void setListener(SlackListener listener) {
+        this.listener = listener;
+        if (listener != null) listener.setSubmissionPath(this);
+    }
 
     /**
      * Sets the {@link CompletionListenerFanout} used to spawn wake-up
@@ -453,8 +467,8 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
     }
 
     /**
-     * Points {@code GET /api/tracker/claimable} and {@code POST /api/tracker/claim}
-     * at the tracker service.
+     * Points {@code GET /api/tracker/claimable}, {@code POST /api/tracker/claim}
+     * and the GitHub webhook's merge archive offers at the tracker service.
      *
      * @param url       the tracker base URL (e.g., "http://ar-tracker:8030")
      * @param authToken the tracker bearer token, or {@code null} when it has none
@@ -462,6 +476,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
     public void setTrackerService(String url, String authToken) {
         this.tracker = new TrackerService(url, authToken);
         this.trackerQueryHandler = new TrackerQueryHandler(tracker, notifiers);
+        githubWebhook.setTracker(tracker);
     }
 
     /**
@@ -796,7 +811,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
         if (workspaceConfigResp != null) return workspaceConfigResp;
         if (Method.POST.equals(method)) {
             if ("/api/submit".equals(uri)) {
-                return handleSubmit(session, null);
+                return handleSubmit(readBody(session), null);
             }
 
             if (GitHubWebhookHandler.PATH.equals(uri)) {
@@ -833,7 +848,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
                 } else if ("/blocked".equals(suffix)) {
                     return blockedEndpointHandler().handlePost(session, jobId);
                 } else if ("/submit".equals(suffix)) {
-                    return handleSubmit(session, workstreamId);
+                    return handleSubmit(readBody(session), workstreamId);
                 } else if ("/update".equals(suffix)) {
                     return workstreamRegistrationHandler().handleUpdate(session, workstreamId);
                 } else if ("/settled-ci".equals(suffix)) {
@@ -845,7 +860,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
                 } else if ("/delete".equals(suffix)) {
                     return lifecycleHandler().handleDelete(session, workstreamId);
                 } else {
-                    return handleStatusEvent(session, workstreamId);
+                    return statusEventHandler().handle(readBody(session), workstreamId);
                 }
             }
         }
@@ -900,12 +915,11 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
      * {@code skipped: true}, {@code matchedAsDependentRepo: true} and the owning workstream's id.
      * The branch's work is coordinated on that workstream and the companion-PR mechanism.</p>
      *
-     * @param session          the HTTP session
+     * @param body             the request body, or {@code null} when it could not be read
      * @param pathWorkstreamId the workstream identifier from the URL path (fallback)
      * @return JSON response with {@code ok}, {@code jobId}, and {@code workstreamId}
      */
-    private Response handleSubmit(IHTTPSession session, String pathWorkstreamId) {
-        String body = readBody(session);
+    private Response handleSubmit(String body, String pathWorkstreamId) {
         if (body == null) {
             return errorResponse("Failed to read request body");
         }
@@ -1295,6 +1309,44 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
     }
 
     /**
+     * Submits a job from a JSON request body by exactly the path
+     * {@code POST /api/submit} takes, so an in-process submitter (a Slack
+     * command, for one) is held to every submit-time guard: the test-execution
+     * limits, the per-PR remediation cap, the git-identity and no-agents
+     * checks, and the stale-submission guard. A guard that skips the job
+     * answers {@code skipped: true} with its {@code reason}.
+     *
+     * @param body the request body, with the same fields {@code POST /api/submit} accepts
+     * @return the JSON body {@code POST /api/submit} would have returned
+     */
+    @Override
+    public String submit(String body) {
+        try (InputStream data = handleSubmit(body, null).getData()) {
+            return new String(data.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            return "{\"ok\":false,\"error\":\"" + JsonFieldExtractor.escapeJson(e.getMessage()) + "\"}";
+        }
+    }
+
+    /**
+     * Returns the head commit of the open pull request on a branch, looked up
+     * through the controller's GitHub proxy.
+     *
+     * @param repoUrl the repository URL
+     * @param branch  the branch (the pull request head)
+     * @return the commit, or {@code null} when there is no open pull request or
+     *         it cannot be looked up
+     */
+    @Override
+    public String pullRequestHead(String repoUrl, String branch) {
+        if (repoUrl == null || branch == null || branch.isEmpty()) return null;
+        String ownerRepo = GitHubProxyHandler.extractOwnerRepo(repoUrl);
+        if (ownerRepo == null) return null;
+        PullRequest pr = githubProxyHandler.findOpenPullRequest(ownerRepo, branch);
+        return pr == null ? null : pr.headSha();
+    }
+
+    /**
      * Builds the shell-command submission handler bound to this endpoint.
      * See {@link ShellCommandSubmissionHandler}.
      *
@@ -1307,77 +1359,14 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
     }
 
     /**
-     * Handles POST to {@code /api/workstreams/{id}} or
-     * {@code /api/workstreams/{id}/jobs/{jobId}} -- receives a status event
-     * from an agent and delegates to the {@link SlackNotifier}.
+     * Builds the status-event handler bound to this endpoint's current
+     * collaborators. See {@link StatusEventHandler}.
      *
-     * <p>The event is rebuilt from the posted body by
-     * {@link JobCompletionEvent#fromStatusBody}. A {@link JobCompletionEvent.Status#SUCCESS}
-     * completion always attempts the auto-pull-request path; a
-     * {@link JobCompletionEvent.Status#DEGRADED} one attempts it only when
-     * {@link JobCompletionEvent#shouldAutoPublishDegraded()} holds: the grader
-     * marked the outcome auto-publishable (today only a signal-killed but
-     * productive primary) and the job delivered something to open a pull request
-     * for. Every other {@code DEGRADED} reason is discarded. {@code publish} itself no-ops
-     * when no pull request was requested, so the gate only decides whether to
-     * attempt one; every other completion discards the pending context.</p>
+     * @return a fresh handler reflecting the current stats store and recorder
      */
-    private Response handleStatusEvent(IHTTPSession session, String workstreamId) {
-        String body = readBody(session);
-        if (body == null) {
-            return errorResponse("Failed to read request body");
-        }
-
-        String status = JsonFieldExtractor.extractString(body, "status");
-        if (status == null || status.isEmpty()) {
-            return errorResponse("Missing required field: status");
-        }
-
-        String jobId = JsonFieldExtractor.extractString(body, "jobId");
-        String description = JsonFieldExtractor.extractString(body, "description");
-
-        JobCompletionEvent.Status eventStatus;
-        try {
-            eventStatus = JobCompletionEvent.Status.valueOf(status);
-        } catch (IllegalArgumentException e) {
-            return errorResponse("Invalid status: " + status);
-        }
-
-        // Rebuild the event from the posted body (inverse of toJson); self-notify
-        // is resolved from the server-side registry, not the body.
-        JobCompletionEvent event = JobCompletionEvent.fromStatusBody(jobId, eventStatus, description, body);
-        event.withSelfNotify(jobId != null && selfNotifyJobs.remove(jobId));
-
-        log("Status event: " + eventStatus + " for job " + jobId + " in workstream " + workstreamId);
-
-        // DEGRADED publishes only for the auto-publishable, delivered outcome;
-        // see JobCompletionEvent.shouldAutoPublishDegraded().
-        boolean shouldPublish = eventStatus == JobCompletionEvent.Status.SUCCESS
-                || (eventStatus == JobCompletionEvent.Status.DEGRADED
-                        && event.shouldAutoPublishDegraded());
-        if (jobId != null && shouldPublish) {
-            autoPrPublisher.publish(event);
-        } else if (jobId != null) {
-            autoPrPublisher.discard(jobId);
-        }
-
-        settledCiHandler.onJobCompleted(workstreamId, event);
-
-        // Every status event is also a liveness signal, so the stuck-job
-        // scanner sees progress without the agent posting anything extra.
-        if (jobId != null) {
-            statsQueryHandler.recordHeartbeat(jobId, Instant.now());
-        }
-        if (eventStatus == JobCompletionEvent.Status.STARTED) {
-            // Controller-owned STARTED row with node identity; see JobLifecycleRecorder.
-            jobLifecycleRecorder.recordStarted(jobId, workstreamId, description,
-                    JsonFieldExtractor.extractString(body, "node"), Instant.now());
-            notifiers.completionListener(workstreamId).onJobStarted(workstreamId, event);
-        } else {
-            completeJob(workstreamId, event);
-        }
-        return newFixedLengthResponse(Response.Status.OK,
-                "application/json", "{\"ok\":true}");
+    private StatusEventHandler statusEventHandler() {
+        return new StatusEventHandler(this::errorResponse, selfNotifyJobs, autoPrPublisher,
+                settledCiHandler, statsQueryHandler, jobLifecycleRecorder, notifiers, this::completeJob);
     }
 
     /**

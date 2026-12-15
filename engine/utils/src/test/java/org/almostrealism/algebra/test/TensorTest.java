@@ -65,4 +65,18 @@ public class TensorTest extends TestSuiteBase {
 		Assert.assertNull(tensor.get(0, 1));
 		Assert.assertEquals(2, tensor.getTotalSize());
 	}
+
+	/**
+	 * A tensor with padding gaps renders as a string. The {@code Leaf(null)} placeholders
+	 * a sparse insert adds dereferenced their absent value in {@code toString} and threw
+	 * a {@link NullPointerException}; they now render as {@code null}.
+	 */
+	@Test(timeout = 60000)
+	public void toStringRendersPaddingGaps() {
+		Tensor<String> tensor = new Tensor<>();
+		tensor.insert("a", 0, 0);
+		tensor.insert("b", 0, 3);
+
+		Assert.assertEquals("[[a, null, null, b]]", tensor.toString());
+	}
 }

@@ -408,7 +408,7 @@ layer block_with_imports(size: int) {
 
 ## Builtin catalog
 
-The 39 built-ins dispatched by `PdslBuiltins` (package-private). These are the domain-agnostic
+The 43 built-ins dispatched by `PdslBuiltins` (package-private). These are the domain-agnostic
 core, available to every program. The attention and rotary position primitives of the
 machine-learning engine are an extension, cataloged under
 [The machine-learning extension](#the-machine-learning-extension). The interpreter itself evaluates
@@ -430,6 +430,7 @@ means neither the code nor a test settles it.
 | `dense` | `dense(w)`, `dense(w, b)` | `[..., in]` → `[..., out]`, with `w` `[out, in]` | `LayerFeatures.dense` | input: passes; `w`, `b`: trains (registered weights). In `dense(w)`, `w` may instead be a producer, such as a `mixture` member's chosen weight: it is then an operand computed when the layer runs, and constant (not a registered weight) |
 | `embedding` | `embedding(table)` | token ids of any shape `s` → `s` with a trailing `dim` axis (`[seq_len]` → `[seq_len, dim]`); each id is replaced by its row of the `[vocab, dim]` `table` | `LayerFeatures.embedding` | ids: none (they are indices); `table`: trains (registered weight; each position's gradient accumulates into the row it selected, `EmbeddingLogSoftmaxPrimitivesTest.embeddingAccumulatesEveryPositionsGradientIntoItsRow`) |
 | `conv1d` | `conv1d(w, b, stride, padding)`, `conv1d(w, stride, padding)` | `[batch, in_ch, len]` → `[batch, out_ch, len']`, with `w` `[out_ch, in_ch, kernel]` | `ConvolutionLayerFeatures.convolution1d` | input: passes; `w`, `b`: trains (registered weights); no PDSL gradient test |
+| `conv2d` | `conv2d(w, b, stride, padding)`, `conv2d(w, stride, padding)` | `[batch, in_ch, h, w]` → `[batch, out_ch, (h + 2 * padding - kernel) / stride + 1, (w + 2 * padding - kernel) / stride + 1]`, with `w` `[out_ch, in_ch, kernel, kernel]`; PyTorch's `Conv2d(in_ch, out_ch, kernel, stride, padding)` | `ConvolutionLayerFeatures.convolution2d(TraversalPolicy, PackedCollection, PackedCollection, int, int, ...)` | input: passes; `w`, `b`: trains (registered weights); no PDSL gradient test |
 | `conv_transpose1d` | `conv_transpose1d(w, b, stride, padding, output_padding)`, `conv_transpose1d(w, stride, padding, output_padding)` | `[batch, in_ch, len]` → `[batch, out_ch, (len - 1) * stride - 2 * padding + kernel + output_padding]`, with `w` `[in_ch, out_ch, kernel]` | `ConvolutionLayerFeatures.convTranspose1d` | input: passes; `w`, `b`: trains (registered weights); no PDSL gradient test |
 | `rmsnorm` | `rmsnorm(w, eps)`, `rmsnorm(w, b, eps)` (`b` may be `null`) | shape preserved; normalizes runs of `w`'s last-axis length | `NormalizationLayerFeatures.rmsnorm` | input: passes; `w`, `b`: trains (registered weights); `eps`: build-time constant |
 | `layernorm` | `layernorm(w, b, eps)` (`b` may be `null`; `w` required) | shape preserved; runs of `size(w)` must tile the input | `NormalizationLayerFeatures.norm` | input: passes (`SequenceAttentionAssetTest.qkLayerNormGradientsMatchJavaAssembly`); `w`, `b`: trains (registered weights) |
@@ -438,7 +439,8 @@ means neither the code nor a test settles it.
 | `log_softmax` | `log_softmax()` | `[rows, size]` (exactly 2 axes) preserved; each row's log-probabilities, `(x − m) − log Σ exp(x − m)` over the last axis where `m` is the row maximum, so the result stays finite for large logits | `ActivationFeatures.logSoftmax` | input: passes (`EmbeddingLogSoftmaxPrimitivesTest.logSoftmaxPassesTheGradientOfEachRow`) |
 | `silu` | `silu()` | preserved | `ActivationFeatures.silu` | input: passes |
 | `relu` | `relu()` | preserved | `ActivationFeatures.relu` | input: passes |
-| `gelu` | `gelu()` | preserved | `ActivationFeatures.gelu` | input: passes |
+| `gelu` | `gelu()` | preserved; the tanh approximation, PyTorch's `GELU(approximate="tanh")` | `ActivationFeatures.gelu` | input: passes |
+| `gelu_erf` | `gelu_erf()` | preserved; the exact form `0.5 · x · (1 + erf(x / √2))`, PyTorch's default `GELU()` and Hugging Face's `"gelu"` | `ActivationFeatures.geluErf` (`erf` is `CollectionFeatures.erf`, absolute error below 1.5e-7) | input: passes |
 | `sigmoid` | `sigmoid()` | preserved | `ActivationFeatures.sigmoid` | input: passes |
 | `tanh_act` | `tanh_act()` | preserved | `ActivationFeatures.tanh` | input: passes |
 | `cos` | `cos()` | preserved; applies cosine element-wise | `PdslBuiltins.callTrigonometric` (`layer` around `cos`) | input: passes (the cosine producer defines its own derivative) |
@@ -446,6 +448,7 @@ means neither the code nor a test settles it.
 | `snake` | `snake(alpha, beta)` | `[batch, ch, len]` preserved; `alpha`, `beta` `[ch]` | `ActivationFeatures.snake` | input: passes; `alpha`, `beta`: **constant**. They are copied into pre-broadcast tensors at build time and not registered as weights, so they do not train despite the "learnable" name. |
 | `scale` | `scale(f)` | preserved; `f` normalized to shape `[1]` (number, collection or producer) | `LayerFeatures.layer` around `multiply` | input: passes; `f`: **constant**. Under vectorized `for each channel`, `scale(bank[channel])` takes a `[channels]` bank. |
 | `scale` | `scale(factors, axis)`, `scale(factors, axis, w1, ..., wN)` | preserved; `factors` `[batch, length(axis)]`, one factor per batch entry and position along `axis` (a 0 masks a position) | `LayerFeatures.scale(shape, axis, factors, weights)` | input: passes; `factors`: constant, **except** that the non-null `w1..wN` it was computed from are registered weights and train (`DifferentialAttentionAssetTest.theLearnedLambdaReceivesItsGradient`) |
+| `add` | `add(t)` (a collection or producer) | preserved; `t`'s shape must be the input's trailing axes, and `t` is added to every block of them: a `[13, 1280]` position table to each chunk of a `[chunks, 13, 1280]` input | `LayerFeatures.addBroadcast` | input: passes; `t`: **constant** |
 | `modulate` | `modulate(factors, offsets, axis)` | preserved; `factors` and `offsets` each `[batch, length(axis)]`: every element is multiplied by the factor of its batch entry and position along `axis` and has that position's offset added, `factor * x + offset`, across the other non-batch axes. Along axis 2 of a `[batch, seq_len, dim]` activation this is the feature-wise affine (FiLM) modulation of adaptive layer normalization | `LayerFeatures.modulate(shape, axis, factors, offsets)` | input: passes, times the factors (`ModulatePrimitiveTest.axisModulationPassesTheGradientTimesItsFactors`); `factors`, `offsets`: constant |
 
 ### Shape and routing
@@ -484,6 +487,7 @@ part of a backward pass.
 | `shape` | `shape(d0, d1, ...)` (integers, not a shape literal) | `TraversalPolicy` | `TraversalPolicy` constructor | not a graph value |
 | `range` | `range(source, [shape], offset)` | a zero-copy `PackedCollection` view | `PackedCollection.range` | not a graph value; a view of `source` that trains with `source` wherever it is used as a weight |
 | `zeros` | `zeros([shape])` | a new zero-filled `PackedCollection`, one per call | `PackedCollection` + `clear()` | not a graph value (state storage) |
+| `sinusoids` | `sinusoids(length, channels)` (`channels` even, at least 4) | the producer of the `[length, channels]` sinusoidal position table: row `p` holds `sin(p · wᵢ)` then `cos(p · wᵢ)`, `wᵢ = 10000^(−i / (channels/2 − 1))`, the table of the Transformer and of Whisper-style audio encoders | `LayerFeatures.sinusoidalPositions` | constant: a producer computed when the stage that reads it runs |
 | `top_k_router` | `top_k_router(w, k, renormalize)`, with `w` `[members, width]` | a `PdslRouter`, used only after `by` in a `mixture`: it scores every member with `w @ input`, chooses the `k` highest (ties to the lower position, `CollectionFeatures.indicesOfMax`), and gates them with the softmax of their scores, over every member or, when `renormalize` is `true`, over the chosen `k` alone | `LayerRoutingFeatures.topKRouting` | input: passes the incoming gradient through unchanged, so layers before a `mixture` train; `w` and the discrete top-k selection: none — the scores and gate weights are written as a side effect and do not train |
 
 ## Extending PDSL
@@ -557,11 +561,11 @@ same purpose, and normalizes its tensor arguments through `PdslPrimitiveContext.
 | `weighted_values` | `weighted_values(values)` | `[heads, seq_len]` → `[1, heads * head_size]` | `AttentionFeatures.weightedValues` | input: passes; `values`: constant |
 | `sequence_causal_mask` | `sequence_causal_mask()` | `[batch, heads, queries, keys]` preserved | `SequenceAttentionFeatures.causalLogitMask` | input: passes (`SequenceAttentionAssetTest.causalGradientsMatchJavaAssembly`) |
 | `key_mask` | `key_mask(mask)` | `[batch, heads, queries, keys]` preserved; `mask` `[batch, keys]`, with 1 for valid and 0 for masked | `LayerFeatures.layer` adding `(mask - 1) * MASKED_LOGIT_PENALTY` | input: passes; `mask`: constant |
-| `rope_rotation` | `rope_rotation([heads, head_size / 2, 2], freq_cis, position)`, which returns a `Block` | preserved | `RotationFeatures.ropeRotation` | input: passes; not verified by a test; `freq_cis`, `position`: constant |
+| `rope_rotation` | `rope_rotation([heads, head_size / 2, 2], freq_cis, position)`, which returns a `Block`; or the per-head form `rope_rotation(heads, head_size, freq_cis, position)` | shape form: preserved; per-head form: total `heads * head_size` → `[heads, head_size]`, element `i` of each head rotating with element `i + head_size / 2` | `RotationFeatures.ropeRotation`; per-head form: `RotationFeatures.splitHalfRopeRotation` | input: passes; not verified by a test (per-head forward values: `AttentionPrimitivesTest.fusedRotationMatchesTheThreeStageRotation`); `freq_cis`, `position`: constant |
 | `sequence_rope` | `sequence_rope(inv_freq)`, or `sequence_rope(angles)` with a two-dimensional `[seq_len, n]` angle table whose row `p` holds the angle of each rotated pair of position `p` (axial or prefix-skipping position schemes) | `[batch, heads, seq_len, head_dim]` preserved; the leading `2 * size(inv_freq)` (or `2 * n`) features rotate | `RotationFeatures.applyRotaryPositionEmbedding` | input: passes (`SequenceAttentionAssetTest` gradient tests); `inv_freq`, `angles`: constant |
 | `mra_rope_rotation` | `mra_rope_rotation([heads, head_size / 2, 2], head_groups)`, which returns a `Block`; `head_groups` is a Java `HeadGroupConfig[]` argument | preserved | `RotationFeatures.mraRopeRotation` | input: not verified; group tables: constant |
-| `split_half_rope` | `split_half_rope(heads, head_size)` | total `heads * head_size` → `[heads, head_size / 2, 2]` | `RotationFeatures.reshapeToSplitHalfRope` | input: not verified |
-| `merge_half_rope` | `merge_half_rope(heads, head_size)`, which returns a `Block` | `[heads, head_size / 2, 2]` → `[heads, head_size]` | `RotationFeatures.reshapeFromSplitHalfRope` | input: not verified |
+| `split_half_rope` | `split_half_rope(heads, head_size)` | total `heads * head_size` → `[heads, head_size / 2, 2]` | `AttentionFeatures.reshapeToSplitHalfRope` | input: not verified |
+| `merge_half_rope` | `merge_half_rope(heads, head_size)`, which returns a `Block` | `[heads, head_size / 2, 2]` → `[heads, head_size]` | `AttentionFeatures.reshapeFromSplitHalfRope` | input: not verified |
 | `rope_freqs` | `rope_freqs(theta, head_size, seq_len)`, a build-time value | `CollectionProducer` `[seq_len, head_size / 2, 2]` | `RotationFeatures.computeRopeFreqs` | constant |
 
 ## Errors and diagnostics
@@ -783,7 +787,7 @@ Each limit below is recorded with its evidence. Fixing any of them changes this 
   the output shape that the arrow suggests.
 - **Parameter types are not checked**, except `producer([shape])`. A `weight [shape]` shape is
   parsed and ignored. A wrong value surfaces later, as a cast or shape error inside a built-in.
-- **Several built-ins cast instead of normalizing.** `conv1d`, `conv_transpose1d`, `rmsnorm`,
+- **Several built-ins cast instead of normalizing.** `conv1d`, `conv2d`, `conv_transpose1d`, `rmsnorm`,
   `layernorm`, `dynamic_tanh`, `snake`, `sequence_rope` and `range` cast their tensor arguments to
   `PackedCollection`, so a producer argument fails with `ClassCastException`, not a
   `PdslParseException`. `dense` accepts a producer for its weight in the one-argument form (that is
