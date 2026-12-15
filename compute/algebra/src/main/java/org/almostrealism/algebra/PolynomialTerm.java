@@ -87,16 +87,38 @@ public class PolynomialTerm {
 	/** Sets the coefficient of this PolynomialTerm object to the specified double value. */
 	public void setCoefficient(double coefficient) {
 		this.coefficient = coefficient;
+		clearDerivatives();
 	}
 	
 	/** Sets the exponent on X of this PolynomialTerm object to the specified integer value. */
-	public void setExpOfX(int x) { this.expOfX = x; }
+	public void setExpOfX(int x) {
+		this.expOfX = x;
+		clearDerivatives();
+	}
 	
 	/** Sets the exponent on Y of this PolynomialTerm object to the specified integer value. */
-	public void setExpOfY(int y) { this.expOfY = y; }
+	public void setExpOfY(int y) {
+		this.expOfY = y;
+		clearDerivatives();
+	}
 	
 	/** Sets the exponent on Z of this PolynomialTerm object to the specified integer value. */
-	public void setExpOfZ(int z) { this.expOfZ = z; }
+	public void setExpOfZ(int z) {
+		this.expOfZ = z;
+		clearDerivatives();
+	}
+
+	/**
+	 * Discards the cached partial derivatives, so that the next call to
+	 * {@link #getDx()}, {@link #getDy()} or {@link #getDz()} derives them from
+	 * the current coefficient and exponents rather than from the values this
+	 * term held when they were first computed.
+	 */
+	private void clearDerivatives() {
+		this.dx = null;
+		this.dy = null;
+		this.dz = null;
+	}
 	
 	/** Returns the coefficient of this PolynomialTerm object as a double value. */
 	public double getCoefficient() { return this.coefficient; }
