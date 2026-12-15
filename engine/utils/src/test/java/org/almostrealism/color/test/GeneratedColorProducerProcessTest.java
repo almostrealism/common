@@ -135,4 +135,30 @@ public class GeneratedColorProducerProcessTest extends TestSuiteBase {
 		Assert.assertTrue(((GeneratedColorProducer<?>) optimized).getProducer() instanceof ProducerWithRankAdapter);
 		assertColor(((Producer<PackedCollection>) optimized).evaluateExplicit());
 	}
+
+	/**
+	 * A color producer reads what its wrapped producer reads, whether or not the wrapped producer
+	 * is a collection computation. A wrapped collection computation reads its operands and nothing
+	 * unrelated. A wrapped producer that is not a computation exposes no inputs, so the color
+	 * producer's own inputs are empty; it must still be presented as a value input, and as it
+	 * cannot be inspected it is taken to read any target, rather than to read nothing.
+	 */
+	@Test(timeout = 60000)
+	public void readsWhatTheWrappedProducerReads() {
+		Producer<PackedCollection> leftValue = cp(left);
+		Producer<PackedCollection> rightValue = cp(right);
+		Producer<PackedCollection> unrelated = cp(pack(9.0, 9.0, 9.0));
+
+		GeneratedColorProducer<String> computed = GeneratedColorProducer.fromProducer(GENERATOR,
+				c(leftValue).add(rightValue));
+		Assert.assertTrue(computed.mayRead(leftValue));
+		Assert.assertTrue(computed.mayRead(rightValue));
+		Assert.assertFalse(computed.mayRead(unrelated));
+
+		Producer<PackedCollection> opaque = () -> args -> left;
+		GeneratedColorProducer<String> wrapped = GeneratedColorProducer.fromProducer(GENERATOR, opaque);
+		Assert.assertTrue(wrapped.getInputs().isEmpty());
+		Assert.assertTrue(wrapped.valueInputs().anyMatch(in -> in == opaque));
+		Assert.assertTrue(wrapped.mayRead(leftValue));
+	}
 }

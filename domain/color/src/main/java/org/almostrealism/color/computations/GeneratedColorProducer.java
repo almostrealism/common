@@ -39,6 +39,8 @@ import org.almostrealism.collect.PackedCollection;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 /**
  * A {@link CollectionProducerComputation} that pairs a generator object with a lazily-evaluated
@@ -144,6 +146,19 @@ public class GeneratedColorProducer<T> implements Generated<T, Producer<PackedCo
 	public List<Producer<PackedCollection>> getInputs() {
 		return p instanceof CollectionProducerComputation ?
 				((CollectionProducerComputation) p).getInputs() : Collections.emptyList();
+	}
+
+	/**
+	 * Presents the wrapped producer as the one value this instance reads, since its value is the
+	 * wrapped producer's value. The {@link #getInputs() inputs} are those of the wrapped producer
+	 * only when it is a collection computation, so they would hide what any other wrapped
+	 * producer reads from {@link Producer#mayRead(Producer)}.
+	 *
+	 * @return the wrapped producer, or nothing when no producer has been set
+	 */
+	@Override
+	public Stream<? extends Supplier<?>> valueInputs() {
+		return p == null ? Stream.empty() : Stream.of(p);
 	}
 
 	/**
