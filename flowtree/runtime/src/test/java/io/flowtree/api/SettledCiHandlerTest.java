@@ -113,11 +113,11 @@ public class SettledCiHandlerTest extends TestSuiteBase {
         }
 
         @Override
-        public PullRequest findOpenPullRequest(String ownerRepo, String branch) {
-            if (!openPullRequests.contains(ownerRepo)) return null;
+        public List<PullRequest> listPullRequestsForBranch(String ownerRepo, String branch) {
+            if (!openPullRequests.contains(ownerRepo)) return List.of();
             ObjectNode json = new ObjectMapper().createObjectNode().put("state", "open");
             json.putObject("head").put("sha", "c0ffee");
-            return new PullRequest(json);
+            return List.of(new PullRequest(json));
         }
     }
 

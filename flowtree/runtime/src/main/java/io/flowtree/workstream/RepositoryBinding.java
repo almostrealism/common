@@ -188,11 +188,13 @@ final class RepositoryBinding implements ConsoleFeatures {
      * String, String, String)}): when only a companion branch moved since the
      * primary's last run, the primary is tested again against the new
      * companion revision, while a repeat for the same pair still starts
-     * nothing. Each dependent is tested alone. When the head of a companion pull
-     * request cannot be read, nothing is started and the outcome is
-     * {@link CiTrigger.Outcome#FAILED}: keying the primary on the companions it
-     * could read would let an earlier run against a different companion revision
-     * count as {@link CiTrigger.Outcome#ALREADY_STARTED}.</p>
+     * nothing. Each dependent is tested alone. When a dependent's pull requests
+     * cannot be listed (no token, or GitHub unreachable), or the head of a
+     * companion pull request cannot be read, nothing is started and the outcome
+     * is {@link CiTrigger.Outcome#FAILED}: keying the primary on the companions
+     * it could read would let an earlier run against a different companion
+     * revision count as {@link CiTrigger.Outcome#ALREADY_STARTED}. Only a
+     * successful listing with no open pull request leaves a dependent out.</p>
      *
      * @param github     the GitHub operations, holding the per-organisation tokens
      * @param githubOrg  the primary repository's organisation whose token to
@@ -213,7 +215,14 @@ final class RepositoryBinding implements ConsoleFeatures {
         if (dependentRepos != null) {
             for (String dependent : dependentRepos) {
                 String ownerRepo = GitHubProxyHandler.extractOwnerRepo(dependent);
-                PullRequest pr = ownerRepo == null ? null : github.findOpenPullRequest(ownerRepo, branch);
+                if (ownerRepo == null) continue;
+                List<PullRequest> prs = github.listPullRequestsForBranch(ownerRepo, branch);
+                if (prs == null) {
+                    warn("Settled CI " + settledCiTrigger.spec() + " for " + branch
+                            + " not started: the pull requests of " + ownerRepo + " could not be read");
+                    return CiTrigger.Outcome.FAILED;
+                }
+                PullRequest pr = prs.stream().filter(PullRequest::isOpen).findFirst().orElse(null);
                 if (pr == null) continue;
                 if (pr.headSha() == null) {
                     warn("Settled CI " + settledCiTrigger.spec() + " for " + branch
