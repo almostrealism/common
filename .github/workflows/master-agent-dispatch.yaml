@@ -1232,14 +1232,17 @@ jobs:
   # out-of-scope work into, which nothing processes, so duplicates pile up,
   # already-fixed tasks stay open, and master-blocking failures are lost among
   # the rest. Tracker-only and reversible: it folds duplicates into their oldest
-  # task with tracker_add_artifact (never closing), lists candidate already-fixed
-  # tasks against origin/master with their fixing commit for a person to close,
-  # raises master-blocking and recurring tasks (giving master blockers the active
+  # task with tracker_add_artifact (never closing), closes an already-fixed task
+  # only when it cites the fixing commit on master (read in its code) and, for a
+  # task naming a test, a later master run where that test passed, recording both
+  # in a dated "Closed by backlog triage:" note (reopening reverses it), lists
+  # the other already-fixed candidates for a person to close, raises master-blocking and recurring tasks (giving master blockers the active
   # release and the `ready` stage, as master-fix does), files backlog tasks for
   # review comments left unresolved on PRs merged within a window derived from
   # min-interval-days (the builder's LOOKBACK_DAYS/LOOKBACK_SINCE), and posts a
-  # ranked shortlist with send_message. Closing a task and promoting a non-blocking one
-  # to `ready` stay with a person. It holds the `planner` role so it can edit
+  # ranked shortlist with send_message, every closure reported with its evidence.
+  # Any other closing, declining, and promoting a non-blocking task to `ready`
+  # stay with a person. It holds the `planner` role so it can edit
   # tasks it does not own (it owns none). Daily, because the backlog grows every
   # day; a pilot like flaky-qa/concept-qa/generalization-qa, gated by the shared
   # MAX_OPEN_PRS so it does not raise the open-PR limit. It makes no file change:
@@ -1274,7 +1277,7 @@ jobs:
       # It edits tasks it does not own (it owns none), so it holds the planner
       # role — the deliberate, role-bearing home for the master-blocking raise.
       tracker-capabilities: planner
-      description: "Triage the tracker backlog: fold duplicates, raise blockers, shortlist"
+      description: "Triage the tracker backlog: fold duplicates, close proven fixes, raise blockers, shortlist"
       controller-url: ${{ vars.FLOWTREE_CONTROLLER_URL }}
       cf-access-client-id: ${{ vars.FLOWTREE_CF_ACCESS_CLIENT_ID }}
     secrets:

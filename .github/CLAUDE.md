@@ -1979,7 +1979,8 @@ its out-of-scope work and nothing processes it, so it grows without bound:
 duplicates pile up, already-fixed tasks stay open, and the failures that block
 master are lost among the rest. The round is **tracker-only and reversible**: it
 folds duplicate tasks into their oldest with `tracker_add_artifact` (never
-closing), lists candidate already-fixed tasks against `origin/master` with the
+closing), closes an already-fixed task only behind an evidence gate (below),
+lists every other already-fixed candidate against `origin/master` with its
 fixing commit for a person to close, raises the priority of master-blocking and
 recurring tasks — giving a master blocker the active release and the `ready`
 stage through the shared `raise-master-blocking.txt` fragment the master-fix
@@ -1998,9 +1999,27 @@ history, reads every review thread (resolved ones included), review body and
 conversation comment, files a task for each concern that no reply and no merged
 code addressed — after checking for an existing open task on the same concern, so
 overlapping windows do not file duplicates — and reports the pull requests it
-looked at, the tasks it filed and the comments it dismissed, with the reason. Closing a
-task and promoting a non-blocking one to `ready` stay with a person; the prompt
-says so. Its workstream holds the `planner` role (it edits tasks it does not
+looked at, the tasks it filed and the comments it dismissed, with the reason.
+
+The round's close authority is evidence-gated (the prompt's "Closing an
+already-fixed task" section). It may close a task only when it can cite all of:
+the specific fixing commit, by full SHA, confirmed on master with
+`git merge-base --is-ancestor` and verified by reading the code at that commit
+(a matching commit title is not evidence, and the change must still stand on
+master); for a task that names a test class or `Class#method`, a completed master
+"Build and Test" run whose head descends from that commit and whose job log
+shows that test ran and passed (a green run that skipped or never selected the
+test does not count); and a closing note naming both, written in the same
+`tracker_update_task` call that sets `status` to `closed`, as a first line
+`Closed by backlog triage: <UTC date>. ...` prefixed to the unchanged
+description. The note makes each closure reviewable on the task itself, and
+reopening the task reverses it; a task a person reopened after such a closure is
+never closed again by the round. Nothing else is closed: not a stale-looking
+task, not a duplicate. The round never declines a task, never promotes a
+non-blocking one to `ready`, and leaves any candidate it is unsure of open and
+on the shortlist. Its `send_message` summary opens with every closure and its
+evidence (commit, what it changed, and the run and job for a named test), or
+"no tasks closed". Its workstream holds the `planner` role (it edits tasks it does not
 own), scoped to this repository's own tracker project. It changes no files, so a
 run that commits nothing settles like a defect hunt with no finding — no pull
 request, no loop, no `ci: needs attention` — which is why it carries no
@@ -2110,7 +2129,8 @@ linked to no workstream — lifting its priority, moving it to `ready` and
 assigning the active release — and editing a task it does not own needs that
 role, so the grant is what makes the escalation operative rather than refused.
 The grant is scoped to this round; the other QA callers of `qa-round.yaml` pass
-no tracker role (`backlog-triage` is the one exception, for the same escalation).
+no tracker role (`backlog-triage` is the one exception, for the same escalation
+and its evidence-gated closing of already-fixed tasks).
 
 Where it runs is decided by the gate too: it prints `required_labels`, which is
 `{"platform":"macos"}` when any failing test failed on a Metal lane

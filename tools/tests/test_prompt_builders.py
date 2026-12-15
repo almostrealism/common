@@ -946,6 +946,63 @@ class PromptBuilderTests(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
 
+    def test_backlog_triage_closes_only_behind_the_evidence_gate(self):
+        """The round may close an already-fixed task only when it cites the
+        fixing commit on master, verified by reading the code rather than
+        matching a title, and, for a task naming a test, a later master run in
+        which that test ran and passed. Rendered as qa-round.yaml renders it,
+        the prompt must state each gate against the substituted base branch,
+        record the closure in a dated note written in the same
+        `tracker_update_task` call, and refuse every other kind of closure."""
+        result = self._render_backlog_triage("1")
+        self.assertEqual(0, result.returncode, result.stderr)
+        text = " ".join(_read(self.output).split())
+        self.assertIn("## Closing an already-fixed task", text)
+        for phrase in ("git merge-base --is-ancestor <sha> origin/master",
+                       "read the code at that commit",
+                       "A commit whose title or message matches the task is not evidence on its own",
+                       "a later master run in which that test passed",
+                       "`analysis.yaml` and branch `master`",
+                       "git merge-base --is-ancestor <fixing sha> <run's head sha>",
+                       "`github_job_logs`", "A green run is not enough by itself",
+                       "no failure, error or skip",
+                       "Closed by backlog triage: <date>. Fixed by <full SHA>",
+                       "date -u +%Y-%m-%d", "sets `status` to `closed`",
+                       "followed by the task's existing description, unchanged",
+                       "anyone who disagrees reopens the task",
+                       "a person reopened it"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
+    def test_backlog_triage_closes_nothing_else_and_reports_every_closure(self):
+        """Beyond the evidence gate the round still closes nothing — not a
+        stale-looking task, not a duplicate — never declines a task and never
+        promotes a non-blocking one, and an unsure candidate stays listed. Its
+        summary opens with every closure and the evidence behind it, and the
+        gate section sits between the numbered steps that refer to it and the
+        limits that stay with a person."""
+        result = self._render_backlog_triage("1")
+        self.assertEqual(0, result.returncode, result.stderr)
+        text = " ".join(_read(self.output).split())
+        for phrase in ("Nothing else is closed by this round",
+                       "looks stale, abandoned, superseded",
+                       "Duplicates are folded as step 1 describes, never closed",
+                       "never close a task because it looks stale",
+                       "do not decline any task",
+                       "do not move a non-master-blocking task to `ready`",
+                       "the task stays open and goes on the shortlist",
+                       "Report every closure",
+                       "never summarize closures as a count",
+                       "no tasks closed",
+                       "the master run's URL and the job in which it passed"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+        self.assertNotIn("Do not close them yourself", text)
+        self.assertLess(text.index("Report every closure"),
+                        text.index("## Closing an already-fixed task"))
+        self.assertLess(text.index("## Closing an already-fixed task"),
+                        text.index("## What stays with a person"))
+
     def _render_backlog_triage(self, interval):
         """Renders backlog-triage.txt through the qa-round builder the way
         qa-round.yaml does, with ``interval`` as MIN_INTERVAL_DAYS (None leaves
