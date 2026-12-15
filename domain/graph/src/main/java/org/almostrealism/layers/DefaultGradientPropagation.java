@@ -161,9 +161,10 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 	 * gradient is known would differentiate the later weights at a point the forward pass
 	 * never evaluated. The gradient of a later weight that
 	 * {@link #readsEarlierWeight(Producer, Producer, int) may read the memory} of an earlier one
-	 * is therefore stored first. Every other gradient is computed by its own update: the first weight's, as no weight has changed when it runs, and any gradient
-	 * that reads none of the earlier weights, such as a dense layer's bias. A layer with a
-	 * single weight, or with independent weight gradients, stores nothing.</p>
+	 * is therefore stored first. Every other gradient is computed by its own update: the first
+	 * weight's, as no weight has changed when it runs, and any gradient that reads none of the
+	 * earlier weights, such as a dense layer's bias. A layer with a single weight, or with
+	 * independent weight gradients, stores nothing.</p>
 	 *
 	 * @throws IllegalArgumentException if any entry in the updates array is {@code null}
 	 */

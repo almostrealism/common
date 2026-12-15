@@ -19,6 +19,7 @@ package org.almostrealism.layers.test;
 import io.almostrealism.relation.Factor;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.collect.computations.DynamicCollectionProducer;
 import org.almostrealism.layers.DefaultGradientPropagation;
 import org.almostrealism.layers.ParameterUpdate;
 import org.almostrealism.util.TestSuiteBase;
@@ -62,6 +63,27 @@ public class DefaultGradientPropagationTest extends TestSuiteBase {
 		Factor<PackedCollection> affine = in -> c(in).multiply(w1).add(w2);
 		DefaultGradientPropagation dense = DefaultGradientPropagation.create("affine", affine, w1, w2);
 		Assert.assertFalse(dense.readsEarlierWeight(g, x, 1));
+	}
+
+	/**
+	 * A gradient that reaches the value of an earlier weight through a producer that exposes no
+	 * tree to walk (a closure over the weight's memory) is taken to read that weight. For
+	 * {@code y = x * v * w2}, where {@code v} is such an opaque producer of the first weight's memory,
+	 * the gradient of {@code w2} reads {@code v}; the walk of that gradient cannot see through
+	 * {@code v} and is incomplete, so the gradient must be stored before any update runs.
+	 */
+	@Test(timeout = 60000)
+	public void opaqueProducerOfAnEarlierWeightIsTreatedAsARead() {
+		PackedCollection first = pack(1.0, 2.0, 3.0, 4.0);
+		Producer<PackedCollection> w1 = p(first);
+		Producer<PackedCollection> w2 = p(pack(-1.0, 0.5, 2.0, 1.5));
+		Producer<PackedCollection> opaque = new DynamicCollectionProducer(shape(SIZE), args -> first);
+		Producer<PackedCollection> x = p(input());
+		Producer<PackedCollection> g = p(upstream());
+
+		Factor<PackedCollection> hidden = in -> c(in).multiply(opaque).multiply(w2);
+		DefaultGradientPropagation propagation = DefaultGradientPropagation.create("hidden", hidden, w1, w2);
+		Assert.assertTrue(propagation.readsEarlierWeight(g, x, 1));
 	}
 
 	/**
