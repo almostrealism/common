@@ -270,9 +270,11 @@ forward.
   p(acc_i))` for every trainable parameter, with `name_i` the parameter's key in
   `getParameters()`. This is exactly how `DefaultGradientPropagation`
   folds gradients into a layer's backward, so `AdamOptimizer` works unchanged.
-- The targets are arbitrary producers, not only `getParameters()`. That lets the validation in
-  section 8 take the gradient with respect to `RatePopulation`'s borrowed row-scale producer,
-  which is not a trainable parameter (it is the type-size normalisation).
+- `TemporalAdjoint`'s targets are arbitrary producers, not only `getParameters()`. That lets the
+  step 3 test take the gradient with respect to `RatePopulation`'s borrowed row-scale producer,
+  which is not a trainable parameter (it is the type-size normalisation). `TrajectoryModel` has
+  slots only for the names in `getParameters()`, so a gradient with respect to the row scale is
+  checked against `TemporalAdjoint` directly, not through the model.
 
 ### 4.5 The trajectory model: what `ModelOptimizer` drives
 
@@ -422,7 +424,8 @@ caller of forward/backward, and `SimulationRunner` still owns every loop over co
 This is the proposed answer to the connectome plan's Q3.
 
 A user trains a population as the training-loop examples show: build a `Dataset` of
-`ValueTarget.of(driveSequence, targetReadout)` (with the initial state as an argument), wrap the
+`ValueTarget.of(driveSequence, targetReadout)` (with the initial state attached through
+`withArguments(initialState)`, which `ModelOptimizer` passes on as argument 0), wrap the
 system in a `TrajectoryModel`, install `AdamOptimizer` on the parameters to fit by name
 (`setParameterUpdate("gain", adam)`, 4.4), and call
 `new ModelOptimizer(trajectoryModel, () -> dataset).optimize(epochs)` once.
@@ -506,15 +509,28 @@ that every pre-activation along the trajectory stays at least a fixed margin abo
 rectifier's kink. The test records the pre-activation and asserts that margin, because a
 central difference across the kink is meaningless. For each horizon `T ∈ {1, 10, 100}`:
 
-- **Analytic:** one `TrajectoryModel` forward plus backward, with every target enabled: `W`
-  (8 sampled entries), `s` (as a producer target), `g`, `b`, `τ`, drive `u` (sampled rows,
-  including `u_0`), and `r_0`.
+- **Loss and `G`.** Both come from `MeanSquaredError` (`engine/optimize`), the `LossProvider`
+  `ModelOptimizer` uses: `L` is the mean of its `loss(output, target)` terms and `G` is its
+  `gradient(output, target)`, evaluated test-side after the forward and passed to
+  `submitBackward`. The harness therefore checks the same `G` a training run would inject.
+- **Analytic:** one `TrajectoryModel` forward plus backward, with every parameter enabled: `W`
+  (8 sampled entries), `g`, `b`, `τ`, plus the drive gradient `∂L/∂u` (sampled rows, including
+  `u_0`) and `∂L/∂r_0` from the model's input-gradient outputs (4.5). Each parameter slot holds
+  a test-side `ParameterUpdate` whose `apply(name, weights, gradient)` copies `gradient` into a
+  per-name test collection and leaves `weights` unchanged. The parameters are then the same for
+  the analytic and numeric sides, and the raw accumulated gradient is what is compared. The
+  row scale `s` is not a `TrajectoryModel` parameter (4.4); its gradient is checked in step 3's
+  `TemporalAdjoint` test, with `s` a borrowed collection wrapped in a producer so that the
+  numeric side can perturb its elements.
 - **Numeric:** `(L(θ + εe_i) − L(θ − εe_i)) / 2ε`, each `L` a forward pass. The perturbation
   and the scalar loss read are test-side, at the top of the call stack, where `.evaluate()` and
-  host reads are allowed.
+  host reads are allowed. Perturbing `r_0` and `u` means perturbing the initial-state and
+  drive collections passed to `submitForward`.
 - **Pass:** `|a − n| ≤ rtol·max(|a|, |n|) + atol` for every checked coordinate, with
-  `ε, rtol, atol = 1e-6, 1e-5, 1e-9` at FP64 precision and `1e-2, 2e-2, 1e-5` at FP32. The
-  tolerances are fixed when the test is first committed and are never loosened afterwards.
+  `ε, rtol, atol = 1e-6, 1e-5, 1e-9` at FP64 precision and `1e-2, 2e-2, 1e-5` at FP32. The test
+  picks the row from the precision the active backend actually runs at, not from the backend's
+  name. The tolerances are fixed when the test is first committed and are never loosened
+  afterwards.
 - **Non-triviality guards:** at `T = 100`, `|∂L/∂u_0|` and `|∂L/∂r_0|` exceed a floor, which
   proves the adjoint really propagated back 100 steps. At `T = 1` the analytic gradient also
   equals a direct one-step `delta` of the readout loss built without the adjoint machinery.
@@ -572,7 +588,9 @@ assigns `nextState()`.
 Section 4.3, with explicit targets and accumulators, readout injection and drive gradient.
 *Acceptance:* driven by a `SimulationRunner` in a test (not through any model), on an `n = 8`
 `RatePopulation` with a hand-supplied `G`, the accumulators, `λ` and the drive gradient match
-central finite differences of `Σ G·readout` at `T ∈ {1, 10}`, native. A test asserts that the
+central finite differences of `Σ G·readout` at `T ∈ {1, 10}`, native. The targets include the
+row-scale producer `s` (over a borrowed collection the test perturbs), which is not a
+`TrajectoryModel` parameter and so is checked only here (4.4, section 8). A test asserts that the
 restore reads the correct trajectory row at every adjoint step (`t = T−1−k`) and that the
 injection lands at exactly the readout times. The structural assertion of section 8 holds. A
 `Temporal` other than `RatePopulation` (a linear system `r' = A r + u`, whose adjoint is known in
