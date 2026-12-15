@@ -292,8 +292,14 @@ mark_settled_ci() {
     case "$outcome" in
         STARTED|ALREADY_STARTED)
             echo "::notice::No review was dispatched ($2); the controller started the full test run ($outcome)"
+            # The target names the validate run that settled, so the labeller
+            # can tell this run's settlement from an overlapping run's.
+            local target=()
+            if [ -n "${GITHUB_RUN_ID:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ]; then
+                target=(-f "target_url=${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}")
+            fi
             mark_head_commit settled-ci "No review dispatched ($2); the full test run was started" \
-                -f state=success -f context=settled-ci
+                -f state=success -f context=settled-ci ${target[@]+"${target[@]}"}
             ;;
         "") return 1 ;;
         *)

@@ -188,7 +188,13 @@ ways, none of which CI depends on:
    leaves its PR unmergeable until someone starts the test run by hand.
    The controller also starts it when no review is coming for a validate run
    whose gates passed: `auto-review` publishes `gates_passed`, and
-   `auto-review-submit` passes it as `SETTLE_WITHOUT_REVIEW`. When the
+   `auto-review-submit` passes it as `SETTLE_WITHOUT_REVIEW`, which is `false`
+   when any of the gates `auto-review` does not wait for
+   (`checkstyle-integrity-check`, `vendor-promotion-log`,
+   `agent-volume-isolation`, `docker-build`; the submit job lists them in its
+   `needs` for this alone) failed or was cancelled. `deploy-rehearsal` is not
+   among them: it runs for up to 90 minutes, and waiting for it would hold every
+   review that long. When the
    controller then refuses the pass because automated jobs are off, or skips it
    because the same pass already ran on the head commit (only a companion
    branch moved), it starts the test run of every repository in the pair and

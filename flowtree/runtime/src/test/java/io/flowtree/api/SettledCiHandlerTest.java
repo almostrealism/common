@@ -18,6 +18,7 @@ package io.flowtree.api;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.controller.RemediationBudgetGuard;
@@ -113,8 +114,10 @@ public class SettledCiHandlerTest extends TestSuiteBase {
 
         @Override
         public PullRequest findOpenPullRequest(String ownerRepo, String branch) {
-            return openPullRequests.contains(ownerRepo)
-                    ? new PullRequest(new ObjectMapper().createObjectNode().put("state", "open")) : null;
+            if (!openPullRequests.contains(ownerRepo)) return null;
+            ObjectNode json = new ObjectMapper().createObjectNode().put("state", "open");
+            json.putObject("head").put("sha", "c0ffee");
+            return new PullRequest(json);
         }
     }
 

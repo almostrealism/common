@@ -245,6 +245,26 @@ public class WorkstreamTest extends TestSuiteBase {
     }
 
     /**
+     * When the head of a companion pull request cannot be read, the settlement
+     * fails closed: nothing is deployed, neither the primary nor the dependent,
+     * because a primary keyed without that companion could match an earlier
+     * deployment made against a different companion revision.
+     */
+    @Test(timeout = 15000)
+    public void testSettledCiFailsWhenCompanionHeadIsUnreadable() {
+        RecordingGitHub github = new RecordingGitHub();
+        github.openPrRepos.add("almostrealism/common");
+        github.prHead = null;
+        Workstream ws = workstreamOn("https://github.com/acme/app.git");
+        ws.setBaseBranch("master");
+        ws.setSettledCiTrigger(CiTrigger.parse("deployment:test"));
+        ws.setDependentRepos(List.of("https://github.com/almostrealism/common.git"));
+
+        assertEquals(CiTrigger.Outcome.FAILED, ws.startSettledCi(github, "feature/shared"));
+        assertTrue("nothing is deployed", github.deployed.isEmpty());
+    }
+
+    /**
      * A {@link GitHubProxyHandler} double that answers the reads a settled-CI
      * trigger makes from in-memory state: every organisation has a token, no
      * commit has a prior deployment, and the dependent repositories named in
@@ -260,7 +280,7 @@ public class WorkstreamTest extends TestSuiteBase {
         /** The deployment task each repository was deployed with, by {@code owner/repo}. */
         private final Map<String, String> tasks = new HashMap<>();
         /** The head commit every open pull request reports; {@code null} for none. */
-        private String prHead;
+        private String prHead = "feed42";
 
         /** Creates a double whose org token resolution and GitHub reads are stubbed. */
         RecordingGitHub() {

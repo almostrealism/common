@@ -315,6 +315,24 @@ class AnalysisWiringTests(unittest.TestCase):
         self.assertNotIn("build-failure", gates[0]["if"])
         self.assertIn("unattributed", gates[0]["env"]["QUALITY_UNATTRIBUTED"])
 
+    def test_a_failed_gate_outside_auto_review_blocks_the_settlement(self):
+        """A validate-run gate auto-review does not wait for (docker-build
+        among them) is in auto-review-submit's needs, and any failed or
+        cancelled need turns SETTLE_WITHOUT_REVIEW off. The submission itself
+        still runs, guarded by !cancelled() and auto-review's own result."""
+        submit = self.jobs["auto-review-submit"]
+        for gate in ("checkstyle-integrity-check", "vendor-promotion-log",
+                     "agent-volume-isolation", "docker-build"):
+            self.assertIn(gate, submit["needs"])
+            self.assertIn(gate, self.jobs["all-checks"]["needs"])
+            self.assertNotIn(gate, self.jobs["auto-review"]["needs"])
+        self.assertNotIn("deploy-rehearsal", submit["needs"])
+        value = self._env("auto-review-submit", "Submit agent job")["SETTLE_WITHOUT_REVIEW"]
+        self.assertIn("!contains(needs.*.result, 'failure')", value)
+        self.assertIn("!contains(needs.*.result, 'cancelled')", value)
+        self.assertTrue(submit["if"].strip().startswith("!cancelled()"))
+        self.assertIn("needs.auto-review.result == 'success'", submit["if"])
+
     def test_a_staged_request_cannot_ask_for_the_test_run(self):
         """The staged request is pull request content; only the trusted caller
         may set SETTLE_WITHOUT_REVIEW."""

@@ -81,6 +81,26 @@ class NoReviewComingTest(unittest.TestCase):
             remediation=[status(labels.SUBMITTED_STATUS, "success", 3)]), NOW)
         self.assertEqual(labels.AUTO_REVIEW, state[0])
 
+    def test_a_settle_naming_this_run_is_full_tests(self):
+        state = labels.derive(validated(settled_ci=stamp(4), settled_ci_run="14"), NOW)
+        self.assertEqual(labels.FULL_TESTS, state[0])
+
+    def test_an_overlapping_runs_settle_does_not_mask_this_runs_review(self):
+        """An earlier run of the same head commit settled after this run
+        started; its status names that run, so this run's review stands."""
+        state = labels.derive(validated(
+            settled_ci=stamp(2), settled_ci_run="13",
+            remediation=[status(labels.SUBMITTED_STATUS, "success", 3)]), NOW)
+        self.assertEqual(labels.AUTO_REVIEW, state[0])
+
+    def test_a_review_dispatched_after_an_unnamed_settle_wins(self):
+        """A settle that names no run is judged by time, and a submission of
+        this run recorded after it means a review was dispatched after all."""
+        state = labels.derive(validated(
+            settled_ci=stamp(6),
+            remediation=[status(labels.SUBMITTED_STATUS, "success", 3)]), NOW)
+        self.assertEqual(labels.AUTO_REVIEW, state[0])
+
     def test_a_refusal_whose_test_run_did_not_start_needs_attention(self):
         state = labels.derive(validated(remediation=[status(
             labels.SUBMITTED_STATUS, "failure", 3,
@@ -151,6 +171,24 @@ class GatherSettledTest(unittest.TestCase):
         gathered = self.gather([status(labels.SETTLED_STATUS, "success", 2)])
         self.assertEqual(stamp(2), gathered["settled_ci"])
         self.assertEqual(labels.FULL_TESTS, labels.derive(gathered, NOW)[0])
+
+    def test_the_settling_run_is_read_from_the_target_url(self):
+        settle = status(labels.SETTLED_STATUS, "success", 2)
+        settle["target_url"] = "https://github.com/owner/repo/actions/runs/14"
+        gathered = self.gather([settle])
+        self.assertEqual("14", gathered["settled_ci_run"])
+        self.assertEqual(labels.FULL_TESTS, labels.derive(gathered, NOW)[0])
+
+    def test_a_settle_naming_another_run_is_not_this_runs(self):
+        settle = status(labels.SETTLED_STATUS, "success", 2)
+        settle["target_url"] = "https://github.com/owner/repo/actions/runs/9"
+        gathered = self.gather([settle])
+        self.assertEqual("9", gathered["settled_ci_run"])
+        self.assertNotEqual(labels.FULL_TESTS, labels.derive(gathered, NOW)[0])
+
+    def test_a_settle_without_a_target_names_no_run(self):
+        gathered = self.gather([status(labels.SETTLED_STATUS, "success", 2)])
+        self.assertIsNone(gathered["settled_ci_run"])
 
     def test_a_non_successful_settle_is_ignored(self):
         gathered = self.gather([status(labels.SETTLED_STATUS, "failure", 2)])

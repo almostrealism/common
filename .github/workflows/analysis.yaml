@@ -5671,7 +5671,9 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   auto-review-submit:
-    needs: [changes, auto-review]
+    # The gates auto-review does not wait for are needed here only so that a
+    # failure of theirs stops SETTLE_WITHOUT_REVIEW; the submission runs anyway.
+    needs: [changes, auto-review, checkstyle-integrity-check, vendor-promotion-log, agent-volume-isolation, docker-build]
     # `!cancelled()` is required, not cosmetic: without a status function the
     # implicit success() covers every job upstream, not just `needs`, and
     # auto-review runs precisely when an upstream job was skipped or failed
@@ -5754,8 +5756,8 @@ jobs:
           # a companion branch moved) — no review is coming, so the controller
           # starts the test run of every repository in the pair and the commit
           # is marked settled-ci (ci: full tests). From the trusted needs
-          # output, never the staged request.
-          SETTLE_WITHOUT_REVIEW: ${{ needs.auto-review.outputs.gates_passed == 'true' && 'true' || 'false' }}
+          # outputs, never the staged request; a failed gate in needs blocks it.
+          SETTLE_WITHOUT_REVIEW: ${{ needs.auto-review.outputs.gates_passed == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && 'true' || 'false' }}
           # Marked with the remediation-cap status when the controller refuses
           # this pass for the per-PR cap, so the pull request's label shows it,
           # and with the dependent-repo status when the controller skips it

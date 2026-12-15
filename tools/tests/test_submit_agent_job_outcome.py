@@ -271,6 +271,29 @@ class SubmitAgentJobOutcomeTest(unittest.TestCase):
         self.assertIn("automated jobs are off", calls)
         self.assertNotIn("context=remediation-submitted", calls)
 
+    def test_the_settled_status_names_the_run_that_settled(self):
+        """The labeller matches a settlement to its validate run by the run id
+        in the status's target URL, so an overlapping run's settlement on the
+        same head commit cannot stand in for this run's."""
+        self._stub_gh()
+        result = self.submit('{"ok":false,"automated":true,"settledCi":"STARTED"}',
+                             CAP_STATUS_SHA="abc123", GH_TOKEN="t", GITHUB_REPOSITORY="o/r",
+                             GITHUB_RUN_ID="777", GITHUB_SERVER_URL="https://github.example")
+        self.assertEqual(0, result.returncode, result.stderr)
+        calls = self._status_calls()
+        self.assertIn("context=settled-ci", calls)
+        self.assertIn("target_url=https://github.example/o/r/actions/runs/777", calls)
+
+    def test_a_settled_status_without_a_run_id_names_no_target(self):
+        self._stub_gh()
+        result = self.submit('{"ok":false,"automated":true,"settledCi":"STARTED"}',
+                             CAP_STATUS_SHA="abc123", GH_TOKEN="t", GITHUB_REPOSITORY="o/r",
+                             GITHUB_RUN_ID="")
+        self.assertEqual(0, result.returncode, result.stderr)
+        calls = self._status_calls()
+        self.assertIn("context=settled-ci", calls)
+        self.assertNotIn("target_url", calls)
+
     def test_an_off_switch_rejection_whose_test_run_failed_to_start_is_a_stop(self):
         result = self.submit_marking_the_cap(
             '{"ok":false,"automated":true,"settledCi":"FAILED"}')

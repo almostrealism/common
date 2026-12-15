@@ -181,7 +181,10 @@ pair's companion branch moved, the primary head did not). The controller then
 starts the test run of every repository in the pair and ``submit-agent-job.sh``
 marks the head commit with a successful ``settled-ci`` status
 (``Config.settled_status``), read as ``ci: full tests`` until the test run
-itself appears and decides the state as usual. A test run that then fails while
+itself appears and decides the state as usual. The status's target URL names
+the validate run that settled, and only that run reads it (``settled_for``): two
+runs of one head commit can overlap, and an earlier run's settlement must not
+hide a review the later run dispatched. A test run that then fails while
 automated jobs are off has its fix refused like any other submission, so it
 reads ``ci: needs attention``, never ``ci: auto-fix``.
 
@@ -588,6 +591,33 @@ def remediation_record(facts, since):
     return newest(records)
 
 
+def settled_for(facts, run, record):
+    """The time the controller started the test run because no review was
+    coming for ``run`` (the ``settled-ci`` status), or None when the status
+    belongs to another run. The status names the validate run that posted it
+    (``settled_ci_run``); when both that and the run's id are known they must
+    match, since a status on the shared head commit may come from an earlier
+    run of the same commit that overlapped this one. A status naming no run is
+    judged by time: it must be no older than the run's start. Either way a
+    remediation ``record`` of this run newer than the status means a review
+    was dispatched after all, and wins."""
+    settled = facts.get("settled_ci")
+    if not settled:
+        return None
+    settled_run = facts.get("settled_ci_run")
+    if settled_run is not None and run.get("id") is not None:
+        if str(settled_run) != str(run["id"]):
+            return None
+    else:
+        started = run.get("run_started_at") or run.get("created_at")
+        if started and parse_time(settled) < parse_time(started):
+            return None
+    if record and parse_time(record.get("created_at")) \
+            and parse_time(record["created_at"]) > parse_time(settled):
+        return None
+    return settled
+
+
 def stop_reason(record, config=DEFAULTS):
     """Why no remediation agent is working, read from ``record`` (from
     ``remediation_record``), or None when the record does not say so — no
@@ -700,11 +730,11 @@ def derive(facts, now, config=DEFAULTS):
                 return REVIEW_LIMIT, facts["capped"], \
                     "the controller refused the review: per-PR pass limit reached"
             started = validate.get("run_started_at") or validate.get("created_at")
-            settled = facts.get("settled_ci")
-            if settled and (not started or parse_time(settled) >= parse_time(started)):
+            record = remediation_record(facts, started)
+            settled = settled_for(facts, validate, record)
+            if settled:
                 return FULL_TESTS, settled, \
                     "no review was dispatched; the controller started the test run"
-            record = remediation_record(facts, started)
             stop = stop_reason(record, config)
             if stop:
                 return NEEDS_ATTENTION, record.get("created_at"), stop
@@ -1115,8 +1145,11 @@ def gather(client, pr, config=DEFAULTS, sleep=time.sleep):
             if status]
         if config.cap_status:
             settled = newest_status(statuses, config.settled_status)
-            facts["settled_ci"] = settled.get("created_at") \
-                if settled and settled.get("state") == "success" else None
+            success = bool(settled) and settled.get("state") == "success"
+            facts["settled_ci"] = settled.get("created_at") if success else None
+            match = re.search(r"/actions/runs/(\d+)", settled.get("target_url") or "") \
+                if success else None
+            facts["settled_ci_run"] = match.group(1) if match else None
         dependent = newest_status(statuses, config.dependent_status)
         facts["dependent"] = bool(dependent) and dependent.get("state") == "success"
         moved = newest_status(statuses, config.companion_status)

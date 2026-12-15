@@ -188,7 +188,11 @@ final class RepositoryBinding implements ConsoleFeatures {
      * String, String, String)}): when only a companion branch moved since the
      * primary's last run, the primary is tested again against the new
      * companion revision, while a repeat for the same pair still starts
-     * nothing. Each dependent is tested alone.</p>
+     * nothing. Each dependent is tested alone. When the head of a companion pull
+     * request cannot be read, nothing is started and the outcome is
+     * {@link CiTrigger.Outcome#FAILED}: keying the primary on the companions it
+     * could read would let an earlier run against a different companion revision
+     * count as {@link CiTrigger.Outcome#ALREADY_STARTED}.</p>
      *
      * @param github     the GitHub operations, holding the per-organisation tokens
      * @param githubOrg  the primary repository's organisation whose token to
@@ -211,8 +215,14 @@ final class RepositoryBinding implements ConsoleFeatures {
                 String ownerRepo = GitHubProxyHandler.extractOwnerRepo(dependent);
                 PullRequest pr = ownerRepo == null ? null : github.findOpenPullRequest(ownerRepo, branch);
                 if (pr == null) continue;
+                if (pr.headSha() == null) {
+                    warn("Settled CI " + settledCiTrigger.spec() + " for " + branch
+                            + " not started: the head of the companion pull request in "
+                            + ownerRepo + " could not be read");
+                    return CiTrigger.Outcome.FAILED;
+                }
                 companions.add(dependent);
-                if (pr.headSha() != null) heads.add(ownerRepo + "@" + pr.headSha());
+                heads.add(ownerRepo + "@" + pr.headSha());
             }
         }
         CiTrigger.Outcome primary = startSettledCiForRepo(github, repoUrl, githubOrg, branch,
