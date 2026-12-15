@@ -205,6 +205,24 @@ class ConversionTest(unittest.TestCase):
                 with open(os.path.join(output, "README.md")) as source:
                     self.assertEqual(disagreeing, "differ from the `signs` entry of its presynaptic neuron" in source.read(), mode)
 
+    def test_provenance_matches_the_real_connectome(self):
+        keys = ("dataset", "source", "source_sha256", "neurons_rule", "min_count",
+                "neurons", "edges", "synapses", "inhibitory_edges")
+        sums = {"edges.csv": "0" * 64}
+        with tempfile.TemporaryDirectory() as root:
+            real = connectome_csr.convert(connectome_csr.synthetic(NEURONS), os.path.join(root, "real"), 2, sums, "t")
+            for mode in connectome_shuffle.MODES:
+                output = os.path.join(root, mode)
+                connectome_csr.convert(connectome_csr.synthetic(NEURONS), output, 2, sums, "t", mode, 5)
+                with open(os.path.join(output, connectome_csr.METADATA_OUTPUT)) as source:
+                    written = json.load(source)
+                for key in keys:
+                    self.assertEqual(real[key], written[key], "%s: %s" % (mode, key))
+            other = connectome_csr.convert(connectome_csr.synthetic(NEURONS), os.path.join(root, "other"), 1, sums,
+                                           "t", "weights", 5)
+            self.assertNotEqual(real["min_count"], other["min_count"])
+            self.assertNotEqual(real["synapses"], other["synapses"])
+
     def test_existing_directory_is_never_overwritten(self):
         with tempfile.TemporaryDirectory() as output:
             marker = os.path.join(output, connectome_csr.METADATA_OUTPUT)

@@ -110,6 +110,16 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 	/** The Poisson seed of every shuffled run. */
 	public static final int SHUFFLED_POISSON_SEED = 0;
 
+	/**
+	 * The entries of {@code connectome.json} a shuffle shares with the real FlyWire 630 connectome:
+	 * its dataset, source and source checksums, edge filter, and the neuron, edge, synapse and
+	 * inhibitory-edge totals, all of which a shuffle of either mode preserves.
+	 */
+	private static final String[] PROVENANCE_KEYS = {
+			"dataset", "source", "source_sha256", "neurons_rule", "min_count",
+			"neurons", "edges", "synapses", "inhibitory_edges"
+	};
+
 	/** The weight shuffle stays below its bound over the full sample. */
 	@Test(timeout = 86400000)
 	@TestDepth(2)
@@ -211,6 +221,9 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 		/** MN9's rate in the Brian2 reference. */
 		private final double referenceRate;
 
+		/** The {@code connectome.json} of the real FlyWire 630 connectome every shuffle must match. */
+		private final JsonObject provenance;
+
 		/**
 		 * Reads the Brian2 reference, failing the test when it is absent.
 		 *
@@ -230,6 +243,8 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 			trials = manifest.get("trials").getAsInt();
 			steps = (int) Math.round(manifest.get("duration_s").getAsDouble() * 1000 / ConnectomeNetwork.DT);
 			synapseWeight = synapseWeight(manifest);
+			provenance = json(flywire630(), METADATA_FILE).getAsJsonObject();
+			Assert.assertEquals("flywire-630", provenance.get("dataset").getAsString());
 
 			try (NeuronConnectome connectome = NeuronConnectome.load(flywire630());
 				 StateDictionary brian = new StateDictionary(reference.getPath())) {
@@ -304,7 +319,10 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 
 		/**
 		 * Returns the directory of one shuffle, failing the test when it is absent or was not
-		 * written from FlyWire 630 by the given mode and seed.
+		 * written from FlyWire 630 by the given mode and seed. A shuffle preserves the edge count
+		 * and the multiset of signed entries, so its {@link #PROVENANCE_KEYS} must equal those of
+		 * the real connectome, and its stored tensors must agree with its own totals; a shuffle of
+		 * a different source, filter or connectome fails here.
 		 *
 		 * @param mode the shuffle mode
 		 * @param seed the shuffle seed
@@ -316,7 +334,10 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 			File directory = new File(requireResourceIn(SHUFFLES_PROPERTY, SHUFFLES_DIRECTORY,
 					name + "/" + NeuronConnectome.TENSORS_FILE, ComputeRequirement.GPU, ComputeRequirement.CPU), name);
 			JsonObject metadata = json(directory, METADATA_FILE).getAsJsonObject();
-			Assert.assertEquals(name, "flywire-630", metadata.get("dataset").getAsString());
+			for (String key : PROVENANCE_KEYS) {
+				Assert.assertEquals(name + " " + key, provenance.get(key), metadata.get(key));
+			}
+			assertTotals(directory);
 			Assert.assertTrue(name + " records no shuffle", metadata.has("shuffle"));
 			JsonObject record = metadata.getAsJsonObject("shuffle");
 			Assert.assertEquals(name, mode, record.get("mode").getAsString());
