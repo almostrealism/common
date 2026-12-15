@@ -265,6 +265,26 @@ public class WorkstreamTest extends TestSuiteBase {
     }
 
     /**
+     * A configured dependent that is not a GitHub repository URL fails the
+     * settlement closed rather than being dropped: its pull requests cannot be
+     * read, so a primary keyed without it could match an earlier deployment, and
+     * neither the primary nor the readable dependent is deployed.
+     */
+    @Test(timeout = 15000)
+    public void testSettledCiFailsWhenDependentIsNotOnGitHub() {
+        RecordingGitHub github = new RecordingGitHub();
+        github.openPrRepos.add("almostrealism/common");
+        Workstream ws = workstreamOn("https://github.com/acme/app.git");
+        ws.setBaseBranch("master");
+        ws.setSettledCiTrigger(CiTrigger.parse("deployment:test"));
+        ws.setDependentRepos(List.of("https://github.com/almostrealism/common.git",
+                "https://example.com/acme/lib.git"));
+
+        assertEquals(CiTrigger.Outcome.FAILED, ws.startSettledCi(github, "feature/shared"));
+        assertTrue("nothing is deployed", github.deployed.isEmpty());
+    }
+
+    /**
      * When a dependent's pull requests cannot be listed at all (no token, or
      * GitHub unreachable), the settlement fails closed rather than treating the
      * dependent as having no companion pull request: a primary keyed without it

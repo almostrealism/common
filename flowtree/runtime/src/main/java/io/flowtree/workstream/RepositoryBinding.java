@@ -170,8 +170,8 @@ final class RepositoryBinding implements ConsoleFeatures {
      * open pull request on the branch, when there is a trigger.
      *
      * <p>Does nothing for the base branch, which has its own CI on every push
-     * and no review loop, and nothing when a repository is not on GitHub or no
-     * token is configured for its organisation.</p>
+     * and no review loop, and nothing when the primary repository is not on
+     * GitHub or no token is configured for a repository's organisation.</p>
      *
      * <p>A dependent repository is only triggered when it has an open pull
      * request on the branch: a review loop that touched only the primary
@@ -188,8 +188,9 @@ final class RepositoryBinding implements ConsoleFeatures {
      * String, String, String)}): when only a companion branch moved since the
      * primary's last run, the primary is tested again against the new
      * companion revision, while a repeat for the same pair still starts
-     * nothing. Each dependent is tested alone. When a dependent's pull requests
-     * cannot be listed (no token, or GitHub unreachable), or the head of a
+     * nothing. Each dependent is tested alone. When a configured dependent is
+     * not a GitHub repository URL, when its pull requests cannot be listed (no
+     * token, or GitHub unreachable), or when the head of a
      * companion pull request cannot be read, nothing is started and the outcome
      * is {@link CiTrigger.Outcome#FAILED}: keying the primary on the companions
      * it could read would let an earlier run against a different companion
@@ -215,7 +216,12 @@ final class RepositoryBinding implements ConsoleFeatures {
         if (dependentRepos != null) {
             for (String dependent : dependentRepos) {
                 String ownerRepo = GitHubProxyHandler.extractOwnerRepo(dependent);
-                if (ownerRepo == null) continue;
+                if (ownerRepo == null) {
+                    warn("Settled CI " + settledCiTrigger.spec() + " for " + branch
+                            + " not started: the dependent repository " + dependent
+                            + " is not a GitHub repository whose pull requests can be read");
+                    return CiTrigger.Outcome.FAILED;
+                }
                 List<PullRequest> prs = github.listPullRequestsForBranch(ownerRepo, branch);
                 if (prs == null) {
                     warn("Settled CI " + settledCiTrigger.spec() + " for " + branch
