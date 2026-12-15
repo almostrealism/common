@@ -444,7 +444,7 @@ public interface SpectralFeatures extends GeometryFeatures, MatrixFeatures {
 	 * twelve pitch classes of twelve-tone equal temperament. The matrix has shape
 	 * {@code [numFreqBins, 12]} with {@code numFreqBins = fftSize / 2 + 1}, so that a spectrum
 	 * {@code [frames, numFreqBins]} times it is the chromagram {@code [frames, 12]}, the same
-	 * orientation as {@link TemporalFeatures#htkMelFilterbank}. Pitch class {@code 0} is C, so that
+	 * orientation as {@link SpectrogramFeatures#htkMelFilterbank}. Pitch class {@code 0} is C, so that
 	 * class {@code c} is the integer semitone {@code c} above C in every octave.
 	 *
 	 * <p>Bin {@code k} sits at {@code k * sampleRate / fftSize} Hz. Its continuous pitch class is

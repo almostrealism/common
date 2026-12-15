@@ -86,6 +86,40 @@ public class SoundDataTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A keyed sound never equals an unkeyed one, even when both name the same
+	 * file, and across both-keyed, neither-keyed and one-keyed pairs every equal
+	 * pair has equal hash codes.
+	 */
+	@Test(timeout = 30000)
+	public void equalityAgreesWithHashCode() {
+		SoundData keyed = SoundData.create(null, "key-1", null);
+		keyed.setFile("/audio/a.wav");
+		SoundData keyedOtherFile = SoundData.create(null, "key-1", null);
+		keyedOtherFile.setFile("/audio/b.wav");
+		SoundData keyedWithStems = SoundData.create(null, "key-1", null);
+		keyedWithStems.setFile("/audio/a.wav");
+		keyedWithStems.setStemFiles(List.of("/audio/stem.wav"));
+		SoundData unkeyed = new SoundData("/audio/a.wav");
+		SoundData unkeyedSame = new SoundData("/audio/a.wav");
+
+		Assert.assertNotEquals("one-keyed pair with the same file", keyed, unkeyed);
+		Assert.assertNotEquals("one-keyed pair with the same file", unkeyed, keyed);
+
+		List<SoundData> all = List.of(keyed, keyedOtherFile, keyedWithStems, unkeyed, unkeyedSame);
+		for (SoundData a : all) {
+			for (SoundData b : all) {
+				Assert.assertEquals("equals must be symmetric", a.equals(b), b.equals(a));
+				if (a.equals(b)) {
+					Assert.assertEquals("equal sounds must have equal hash codes", a.hashCode(), b.hashCode());
+				}
+			}
+		}
+
+		Assert.assertEquals(keyed, keyedOtherFile);
+		Assert.assertEquals(unkeyed, unkeyedSame);
+	}
+
+	/**
 	 * {@link SoundData#create(WaveDataProvider)} returns null for a null provider
 	 * and extracts the resource path from a {@link FileWaveDataProvider}.
 	 */

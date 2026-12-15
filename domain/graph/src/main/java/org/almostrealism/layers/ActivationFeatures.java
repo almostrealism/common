@@ -301,8 +301,9 @@ public interface ActivationFeatures extends GeometryFeatures {
 	}
 
 	/**
-	 * Creates a GELU (Gaussian Error Linear Unit) activation layer factory.
-	 * GELU is defined as: f(x) = 0.5 * x * (1 + tanh(sqrt(2/pi) * (x + 0.044715 * x^3)))
+	 * Creates a GELU (Gaussian Error Linear Unit) activation layer factory, in its tanh
+	 * approximation: f(x) = 0.5 * x * (1 + tanh(sqrt(2/pi) * (x + 0.044715 * x^3))). For the exact
+	 * form, see {@link #geluErf(ComputeRequirement...)}.
 	 *
 	 * @param requirements Optional compute requirements
 	 * @return Function that creates a GELU activation layer for any input shape
@@ -327,6 +328,35 @@ public interface ActivationFeatures extends GeometryFeatures {
 					tanh(x.add(x3.multiply(c(0.044715)))
 							.multiply(c(ROOT_2_BY_PI)));
 			return c(0.5).multiply(x).multiply(tanh.add(c(1)));
+		}, requirements);
+	}
+
+	/**
+	 * Creates a factory for the exact GELU activation, {@code x * Phi(x)} with {@code Phi} the
+	 * standard normal distribution function: f(x) = 0.5 * x * (1 + erf(x / sqrt(2))). This is
+	 * PyTorch's default {@code GELU()}, and Hugging Face's {@code "gelu"} activation, which models
+	 * trained with it (Whisper-style audio encoders among them) expect; {@link #gelu} is the tanh
+	 * approximation, PyTorch's {@code GELU(approximate="tanh")}.
+	 *
+	 * @param requirements optional compute requirements
+	 * @return a function that creates the activation layer for any input shape
+	 */
+	default Function<TraversalPolicy, CellularLayer> geluErf(ComputeRequirement... requirements) {
+		return shape -> geluErf(shape, requirements);
+	}
+
+	/**
+	 * Creates an exact GELU layer, 0.5 * x * (1 + erf(x / sqrt(2))), for the given shape.
+	 *
+	 * @param shape        the input and output shape
+	 * @param requirements optional compute requirements
+	 * @return the activation layer
+	 * @see #geluErf(ComputeRequirement...)
+	 */
+	default CellularLayer geluErf(TraversalPolicy shape, ComputeRequirement... requirements) {
+		return layer("geluErf", shape, shape, input -> {
+			CollectionProducer x = c(input).traverseEach();
+			return c(0.5).multiply(x).multiply(erf(x.multiply(c(1.0 / Math.sqrt(2.0)))).add(c(1.0)));
 		}, requirements);
 	}
 

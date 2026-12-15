@@ -29,6 +29,7 @@ import org.almostrealism.collect.PackedCollection;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.function.DoubleFunction;
 import java.util.stream.Collectors;
 
@@ -267,27 +268,30 @@ public class PatternNote extends PatternNoteAudioAdapter {
 		throw new UnsupportedOperationException();
 	}
 
+	/**
+	 * Compares the delegate, filter and layers of two notes, any of which may be
+	 * {@code null}. The aggregation choice is deliberately not part of the comparison.
+	 *
+	 * @param obj the object to compare with
+	 * @return {@code true} if {@code obj} is a {@code PatternNote} with equal delegate,
+	 *         filter and layers
+	 */
 	@Override
 	public boolean equals(Object obj) {
 		if (!(obj instanceof PatternNote n)) return false;
 
-		boolean eq;
-
-		if (filter != null) {
-			eq = filter.equals(n.filter) && delegate.equals(n.delegate);
-		} else {
-			eq = layers.equals(n.layers);
-		}
-
-		return eq;
+		return Objects.equals(delegate, n.delegate)
+				&& Objects.equals(filter, n.filter)
+				&& Objects.equals(layers, n.layers);
 	}
 
+	/**
+	 * Hashes the same delegate, filter and layers that {@link #equals(Object)} compares.
+	 *
+	 * @return the hash code
+	 */
 	@Override
 	public int hashCode() {
-		if (filter != null) {
-			return filter.hashCode();
-		} else {
-			return layers.hashCode();
-		}
+		return Objects.hash(delegate, filter, layers);
 	}
 }

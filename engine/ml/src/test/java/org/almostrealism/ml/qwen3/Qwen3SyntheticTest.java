@@ -1,14 +1,19 @@
 package org.almostrealism.ml.qwen3;
 
+import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.profile.OperationProfile;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.Console;
+import org.almostrealism.ml.AutoregressiveModel;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Random;
 
@@ -262,6 +267,62 @@ public class Qwen3SyntheticTest extends TestSuiteBase {
 		log("  QK-Norm Q (layer 0): " + qkNormQ.getShape());
 		log("  QK-Norm K (layer 0): " + qkNormK.getShape());
 		log("Shape verification passed!\n");
+	}
+
+	/**
+	 * {@link Qwen3#run(int, String, java.util.function.Consumer)} with a null prompt generates
+	 * unconditionally: generation is seeded with BOS, so sampling at a positive temperature reads
+	 * a real model output and the run emits tokens.
+	 */
+	@Test(timeout = 300000)
+	public void unconditionalGenerationWithNullPrompt() {
+		// The vocabulary must include the BOS embedding row that seeds generation
+		int vocabSize = Qwen3Tokenizer.EOS_TOKEN + 1;
+		Qwen3Config config = new Qwen3Config(64, 192, 2, 4, 4, vocabSize, 32, true, 10000.0);
+		Qwen3 model = new Qwen3(config, createRandomWeights(config, 12345L),
+				Qwen3Tokenizer.createTestTokenizer());
+
+		try {
+			model.setTemperature(0.7);
+
+			List<String> out = new ArrayList<>();
+			model.run(3, null, out::add);
+
+			// The chat markers bracket at least one decoded generation step
+			assertTrue("No tokens were emitted: " + out, out.size() > 2);
+			assertEquals("<|im_start|>\n", out.get(0));
+			assertEquals("<|im_end|>", out.get(out.size() - 1));
+		} finally {
+			model.destroy();
+		}
+	}
+
+	/**
+	 * When the first generated token is EOS no token is timed, so
+	 * {@link Qwen3#run(int, String, java.util.function.Consumer)} reports a duration of zero
+	 * rather than the current time.
+	 */
+	@Test(timeout = 60000)
+	public void eosAsFirstTokenReportsZeroDuration() {
+		Qwen3Config config = new Qwen3Config(64, 192, 2, 4, 4, 100, 32, true, 10000.0);
+		Qwen3 model = new Qwen3(config, null, Qwen3Tokenizer.createTestTokenizer()) {
+			@Override
+			protected AutoregressiveModel<Integer> model(OperationProfile profile,
+														 ComputeRequirement... requirements) {
+				return new AutoregressiveModel<>(new PackedCollection(1), token -> { },
+						() -> new PackedCollection(1), output -> Qwen3Tokenizer.EOS_TOKEN,
+						new PackedCollection(1));
+			}
+		};
+
+		try {
+			List<String> out = new ArrayList<>();
+			assertEquals(0, model.run(5, null, out::add));
+			assertEquals("BOS and the EOS sampled after it should occupy two positions",
+					2, model.getAutoregressiveModel().getCurrentStep());
+		} finally {
+			model.destroy();
+		}
 	}
 
 	/**
