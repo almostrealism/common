@@ -191,6 +191,7 @@ public record MergeArchiveOffer(String workstreamId, Disposition disposition, St
             tasks.addObject().put("id", task.id()).put("title", task.title());
         }
         if (backlogOmitted > 0) json.put("linkedBacklogOmitted", backlogOmitted);
+        // TODO(review): backlogError can echo the tracker's raw error body into GitHub's delivery log
         if (backlogError != null) json.put("linkedBacklogError", backlogError);
         return json;
     }
