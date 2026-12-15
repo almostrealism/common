@@ -483,7 +483,7 @@ class ToolReadinessTest(unittest.TestCase):
     def test_a_check_run_listing_past_the_page_bound_is_not_ready(self, mock_gh, _):
         full = {"total_count": 5000, "check_runs": [
             dict(checks()["check_runs"][0], id=n) for n in range(100)]}
-        pages = github_check_status._CHECK_RUN_MAX_PAGES
+        pages = github_check_status._MAX_PAGES
         mock_gh.side_effect = [pull(labels=(READY,)), runs()] + [full] * pages \
             + [{"total_count": 0}]
         result = server.github_pr_check_status(pr_number=42)
@@ -530,18 +530,55 @@ class ToolReadinessTest(unittest.TestCase):
             result = server.github_pr_check_status(pr_number=42)
             self.assertEqual(result["workflow_runs"], [], malformed)
             self.assertEqual(result["errors"]["workflow_runs_error"]["error"],
-                             "the workflow-run listing carried no list of runs")
+                             "the workflow-run listing carried no workflow_runs list")
             self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED,
                              malformed)
 
-    def test_workflow_run_listing_passes_a_well_formed_listing_through(self, _):
+    @patch.object(server, "_github_request")
+    def test_a_failing_workflow_run_on_a_later_page_blocks(self, mock_gh, _):
+        passing = runs()["workflow_runs"][0]
+        first = {"total_count": 101, "workflow_runs": [
+            dict(passing, id=n) for n in range(100)]}
+        second = {"total_count": 101,
+                  "workflow_runs": runs(conclusion="failure")["workflow_runs"]}
+        forbidden = {"ok": False, "error": "HTTP 403: checks"}
+        mock_gh.side_effect = [pull(labels=(READY,)), first, second, forbidden,
+                               {"total_count": 0}]
+        result = server.github_pr_check_status(pr_number=42)
+        self.assertEqual(len(result["workflow_runs"]), 101)
+        self.assertEqual(result["overall_status"], "failure")
+        self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED)
+        paths = [call.args[1] for call in mock_gh.call_args_list]
+        self.assertTrue(paths[1].endswith(
+            "actions/runs?head_sha=abc123&per_page=100&page=1"), paths)
+        self.assertTrue(paths[2].endswith(
+            "actions/runs?head_sha=abc123&per_page=100&page=2"), paths)
+
+    @patch.object(server, "_github_request")
+    def test_a_truncated_workflow_run_listing_is_not_ready(self, mock_gh, _):
+        mock_gh.side_effect = [pull(labels=(READY,)), dict(runs(), total_count=40),
+                               {"check_runs": [], "total_count": 0},
+                               {"total_count": 0}]
+        result = server.github_pr_check_status(pr_number=42)
+        self.assertEqual(result["workflow_runs"], [])
+        self.assertEqual(result["errors"]["workflow_runs_error"]["error"],
+                         "the workflow-run listing ended after 1 of 40 workflow runs")
+        self.assertEqual(result["overall_status"], "unknown")
+        self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED)
+
+    def test_read_workflow_runs_reads_a_complete_listing(self, _):
         listed = [{"id": 1}, {"id": 2}]
-        self.assertEqual(github_check_status.workflow_run_listing(
-            {"workflow_runs": listed}), listed)
-        self.assertEqual(github_check_status.workflow_run_listing(
-            {"workflow_runs": []}), [])
+        with patch.object(server, "_github_request",
+                          return_value={"workflow_runs": listed,
+                                        "total_count": 2}) as mock_gh:
+            self.assertEqual(github_check_status.read_workflow_runs("o", "r", "a/b"),
+                             {"workflow_runs": listed, "total_count": 2})
+        mock_gh.assert_called_once_with(
+            "GET", "/repos/o/r/actions/runs?head_sha=a%2Fb&per_page=100&page=1")
         failed = {"ok": False, "error": "forbidden"}
-        self.assertIs(github_check_status.workflow_run_listing(failed), failed)
+        with patch.object(server, "_github_request", return_value=failed):
+            self.assertIs(github_check_status.read_workflow_runs("o", "r", "a"),
+                          failed)
 
     @patch.object(server, "_github_request")
     def test_a_dependent_repo_the_scope_left_unread_blocks(self, mock_gh, _):

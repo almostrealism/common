@@ -19,10 +19,10 @@ from urllib.parse import quote
 # Conclusions that count as a clean pass.
 _PASSING = ("success", "skipped", "neutral")
 
-# The check-runs listing is read 100 runs (GitHub's maximum) to a page, over at
-# most this many pages, so a surprising total cannot loop without end.
-_CHECK_RUN_PAGE_SIZE = 100
-_CHECK_RUN_MAX_PAGES = 20
+# Check-run and workflow-run listings are read 100 entries (GitHub's maximum)
+# to a page, over at most this many pages, so a surprising total cannot loop.
+_PAGE_SIZE = 100
+_MAX_PAGES = 20
 
 
 def commit_status_signal(state: str):
@@ -141,19 +141,68 @@ def overall_status(workflow_runs: list, check_runs: list,
     return "mixed"
 
 
-def read_check_runs(owner: str, repo: str, head_sha: str) -> dict:
-    """Read every check run of one commit, following the listing's pages.
+def _read_listing(path: str, key: str, label: str) -> dict:
+    """Read every page of one GitHub listing whose entries sit under ``key``.
 
-    GitHub returns at most one page of check runs per request (30 unless asked
-    for more, 100 at most), and matrix shards retried over several attempts can
-    put a commit well past that, so a failing check may sit on a later page.
-    Pages are requested until the reported ``total_count`` is collected, bounded
-    by :data:`_CHECK_RUN_MAX_PAGES`. A short page ends the listing only when no
+    GitHub returns at most one page per request (30 unless asked for more, 100
+    at most), and matrix shards retried over several attempts can put a commit
+    well past that, so a failing run may sit on a later page. Pages are
+    requested until the reported ``total_count`` is collected, bounded by
+    :data:`_MAX_PAGES`. A short page ends the listing only when no
     ``total_count`` was reported; a short page that leaves the reported total
     uncollected is an incomplete listing and is returned as an error, as is a
-    page whose ``check_runs`` is missing, not a list or holds anything but
-    objects, or whose ``total_count`` is not an integer: an unreadable page is
-    never taken for an empty one.
+    page that is not an object, whose ``key`` is missing, not a list or holds
+    anything but objects, or whose ``total_count`` is not an integer: an
+    unreadable page is never taken for an empty one.
+
+    Args:
+        path: the listing's path, already carrying its query string, if any.
+        key: the field of each page that holds the listed objects.
+        label: what the listing holds, for error messages (``"check-run"``).
+
+    Returns:
+        ``{key: [...], "total_count": n}`` holding every page's entries, or the
+        error dict of the first request that failed. A listing still
+        incomplete after the page bound is reported as an error too, so a
+        caller never mistakes part of a listing for all of it.
+    """
+    noun = label.replace("-", " ") + "s"
+    separator = "&" if "?" in path else "?"
+    collected: list = []
+    total = None
+    for page in range(1, _MAX_PAGES + 1):
+        result = server._github_request(
+            "GET", f"{path}{separator}per_page={_PAGE_SIZE}&page={page}")
+        if isinstance(result, dict) and result.get("ok") is False:
+            return result
+        if not isinstance(result, dict):
+            return {"ok": False, "error": f"Unexpected response listing {noun}"}
+        listed = result.get(key)
+        if not isinstance(listed, list) or not all(isinstance(r, dict) for r in listed):
+            return {"ok": False,
+                    "error": f"the {label} listing carried no {key} list"}
+        reported = result.get("total_count", total)
+        if reported is not None and (isinstance(reported, bool)
+                                     or not isinstance(reported, int)):
+            return {"ok": False,
+                    "error": f"the {label} listing carried no numeric total_count"}
+        collected.extend(listed)
+        total = reported
+        if total is not None and len(collected) >= total:
+            return {key: collected, "total_count": len(collected)}
+        if len(listed) < _PAGE_SIZE:
+            if total is not None:
+                return {"ok": False,
+                        "error": f"the {label} listing ended after "
+                                 f"{len(collected)} of {total} {noun}"}
+            return {key: collected, "total_count": len(collected)}
+    return {"ok": False,
+            "error": f"more than {_MAX_PAGES * _PAGE_SIZE} {noun}; "
+                     "the listing was not read in full"}
+
+
+def read_check_runs(owner: str, repo: str, head_sha: str) -> dict:
+    """Read every check run of one commit, following the listing's pages.
 
     Args:
         owner: Repository owner.
@@ -161,71 +210,33 @@ def read_check_runs(owner: str, repo: str, head_sha: str) -> dict:
         head_sha: The commit whose check runs are read.
 
     Returns:
-        ``{"check_runs": [...], "total_count": n}`` holding every page's runs,
-        or the error dict of the first request that failed. A listing still
-        incomplete after the page bound is reported as an error too, so a
-        caller never mistakes part of the runs for all of them.
+        ``{"check_runs": [...], "total_count": n}``, or an error dict when the
+        listing could not be read in full (see :func:`_read_listing`).
     """
-    collected: list = []
-    total = None
-    for page in range(1, _CHECK_RUN_MAX_PAGES + 1):
-        result = server._github_request(
-            "GET",
-            f"/repos/{owner}/{repo}/commits/{head_sha}/check-runs"
-            f"?per_page={_CHECK_RUN_PAGE_SIZE}&page={page}",
-        )
-        if isinstance(result, dict) and result.get("ok") is False:
-            return result
-        if not isinstance(result, dict):
-            return {"ok": False, "error": "Unexpected response listing check runs"}
-        listed = result.get("check_runs")
-        if not isinstance(listed, list) or not all(isinstance(r, dict) for r in listed):
-            return {"ok": False,
-                    "error": "the check-run listing carried no check_runs list"}
-        reported = result.get("total_count", total)
-        if reported is not None and (isinstance(reported, bool)
-                                     or not isinstance(reported, int)):
-            return {"ok": False,
-                    "error": "the check-run listing carried no numeric total_count"}
-        collected.extend(listed)
-        total = reported
-        if total is not None and len(collected) >= total:
-            return {"check_runs": collected, "total_count": len(collected)}
-        if len(listed) < _CHECK_RUN_PAGE_SIZE:
-            if total is not None:
-                return {"ok": False,
-                        "error": f"the check-run listing ended after "
-                                 f"{len(collected)} of {total} runs"}
-            return {"check_runs": collected, "total_count": len(collected)}
-    return {"ok": False,
-            "error": f"more than {_CHECK_RUN_MAX_PAGES * _CHECK_RUN_PAGE_SIZE} "
-                     "check runs; the listing was not read in full"}
+    return _read_listing(f"/repos/{owner}/{repo}/commits/{head_sha}/check-runs",
+                         "check_runs", "check-run")
 
 
-def workflow_run_listing(result):
-    """The workflow runs carried by one ``actions/runs`` answer, or its error.
+def read_workflow_runs(owner: str, repo: str, head_sha: str) -> dict:
+    """Read every workflow run of one commit, following the listing's pages.
 
-    A failed request, an answer that is not an object, an object whose
-    ``workflow_runs`` is missing or not a list, and a list holding anything but
-    objects are all errors: an unreadable listing is never taken for an empty
-    one, as in :func:`read_check_runs`.
+    A head re-run many times, or one that triggers many workflows, can carry
+    more runs than one page holds, and a failed or still-running run on a
+    later page must not be missed when the workflow runs are the signal the
+    overall status rests on.
 
     Args:
-        result: what ``server._github_request`` returned for the listing.
+        owner: Repository owner.
+        repo: Repository name.
+        head_sha: The commit whose workflow runs are read.
 
     Returns:
-        the list of workflow-run objects, or an ``{"ok": False, "error": ...}``
-        dict describing why the listing could not be read.
+        ``{"workflow_runs": [...], "total_count": n}``, or an error dict when
+        the listing could not be read in full (see :func:`_read_listing`).
     """
-    if isinstance(result, dict) and result.get("ok") is False:
-        return result
-    if not isinstance(result, dict):
-        return {"ok": False, "error": "Unexpected response listing workflow runs"}
-    listed = result.get("workflow_runs")
-    if not isinstance(listed, list) or not all(isinstance(r, dict) for r in listed):
-        return {"ok": False,
-                "error": "the workflow-run listing carried no list of runs"}
-    return listed
+    return _read_listing(
+        f"/repos/{owner}/{repo}/actions/runs?head_sha={quote(head_sha, safe='')}",
+        "workflow_runs", "workflow-run")
 
 
 def read_head(owner: str, repo: str, head_sha: str) -> dict:
@@ -253,16 +264,11 @@ def read_head(owner: str, repo: str, head_sha: str) -> dict:
     # same repository, and a partial answer is more useful than none.
     partial_errors: dict = {}
 
-    # Fetch workflow runs for the head SHA
-    runs_result = server._github_request(
-        "GET",
-        f"/repos/{owner}/{repo}/actions/runs?head_sha={quote(head_sha, safe='')}",
-    )
-
-    listed_runs = workflow_run_listing(runs_result)
-    if isinstance(listed_runs, dict):
-        partial_errors["workflow_runs_error"] = listed_runs
-        listed_runs = []
+    runs_result = read_workflow_runs(owner, repo, head_sha)
+    if runs_result.get("ok") is False:
+        partial_errors["workflow_runs_error"] = runs_result
+        runs_result = {}
+    listed_runs = runs_result.get("workflow_runs", [])
 
     workflow_runs = []
     pipeline_current = False
