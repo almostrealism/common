@@ -108,6 +108,12 @@ public class PullRequestStateCacheTest extends TestSuiteBase {
     private final Set<String> failingHeads = ConcurrentHashMap.newKeySet();
 
     /**
+     * Repositories, by {@code owner/repo}, whose repository-wide requests the
+     * stub answers with a server error, as GitHub does during an outage.
+     */
+    private final Set<String> failingPages = ConcurrentHashMap.newKeySet();
+
+    /**
      * A request the stub holds back until the test releases it.
      *
      * @param arrived counted down when the request reaches the stub
@@ -446,6 +452,35 @@ public class PullRequestStateCacheTest extends TestSuiteBase {
     }
 
     /**
+     * When GitHub fails the repository-wide listing, even a repository small
+     * enough for one page reports its branches as unknown with no
+     * {@code prCount}, never as {@code idle} with none, and no branch is looked
+     * up by head. The failure is not cached: once GitHub answers again, the
+     * next listing reports the branches' pull requests.
+     */
+    @Test(timeout = 30000)
+    public void failedRepositoryPageReportsUnknownAndIsNotCached() throws Exception {
+        String repo = seedRepository("page-outage", 3);
+        String[] branches = {"feature/never-opened", "feature/b-2"};
+        failingPages.add(repo);
+
+        JsonNode during = list(repo, branches);
+        for (String branch : branches) {
+            assertEquals("unknown", rowFor(during, branch).path("lifecycle").asText());
+            assertFalse(rowFor(during, branch).has("prCount"));
+            assertFalse(rowFor(during, branch).has("pullRequestState"));
+            assertEquals(0, headRequestCount(repo, branch));
+        }
+
+        failingPages.remove(repo);
+        JsonNode after = list(repo, branches);
+        assertEquals(0, rowFor(after, "feature/never-opened").path("prCount").asInt(-1));
+        assertEquals("idle", rowFor(after, "feature/never-opened").path("lifecycle").asText());
+        assertEquals(1, rowFor(after, "feature/b-2").path("prCount").asInt(-1));
+        assertEquals("active", rowFor(after, "feature/b-2").path("lifecycle").asText());
+    }
+
+    /**
      * Warms one cache from two threads: the first listing's repository-wide
      * request is held at the stub while pull request 2 merges and a second
      * listing, {@code advanceMs} later, fetches the newer page. The held, older
@@ -665,6 +700,9 @@ public class PullRequestStateCacheTest extends TestSuiteBase {
                 respond(exchange, 502, "{\"message\":\"Server Error\"}");
                 return;
             }
+        } else if (failingPages.contains(repo)) {
+            respond(exchange, 502, "{\"message\":\"Server Error\"}");
+            return;
         }
         int perPage = Integer.parseInt(query.getOrDefault("per_page", "30"));
         for (ObjectNode pr : ordered) {
