@@ -146,9 +146,20 @@ offset by one from what the adjoint wants. Add a sampling phase to recordings:
 - `SimulationRunner.record(selected, interval, capacity)` keeps its meaning (after the step).
 - A new `SimulationRunner.recordBeforeStep(selected, interval, capacity)` (name open, Q-E)
   samples before the step. Row `j` then holds the state entering step `j·interval`, and with
-  `interval = 1` row `t` is `r_t`. The buffer, slot update, index, capacity check and integer
-  row addressing are those of the existing `Recording`. Only the scheduling point and the
-  `isDue` rule differ (`step % interval == 0` before the step, as for inputs).
+  `interval = 1` row `t` is `r_t`. The buffer, slot update, sample index and integer row
+  addressing are those of the existing `Recording`. The scheduling point, the `isDue` rule
+  (`step % interval == 0` evaluated on the step about to run, as for inputs) and the capacity
+  projection differ.
+- **Capacity projection.** `Recording.checkCapacity(from, steps)` today projects
+  `sampleCount + (from + steps) / interval − from / interval`, which counts the multiples of
+  `interval` in `(from, from + steps]`, the after-step boundaries. A before-step recording
+  samples at the multiples in `[from, from + steps)`, so its projection is
+  `sampleCount + ceil((from + steps) / interval) − ceil(from / interval)`. Reusing the after-step
+  rule is wrong on a resumed run: at `from = 1, steps = 1, interval = 2` it predicts a sample
+  (step 2) that a before-step recording does not take, and at `from = 2, steps = 1` it predicts
+  none while step 2 is sampled, so a run could write past capacity. The phase therefore owns
+  its own projection (an overridden `checkCapacity`, or a phase-dependent count of due
+  indices), and both rules agree whenever `from` and `steps` are multiples of `interval`.
 - **Ordering contract.** `run` today submits, per step: due listeners, due inputs, the compiled
   step, due (after-step) recordings. A before-step recording is submitted **after the due
   listeners and inputs and immediately before the compiled step**, so it captures any state a
@@ -268,9 +279,16 @@ the contract must not depend on that.) The same ordering is required of the repl
 `ModelOptimizer` takes a concrete `CompiledModel` but uses only the four members listed in
 section 2. The proposal (Q-C) is to extract them into an interface in `domain/graph`,
 `org.almostrealism.model`, provisionally `TrainableModel extends Destroyable`. `CompiledModel`
-implements it, and `ModelOptimizer`'s field and its `CompiledModel` constructors widen to it.
-The `Model` constructors still compile a `Model` into a `CompiledModel`. No behaviour of any
-existing caller changes. `TrajectoryModel` implements the same interface.
+implements it, and `ModelOptimizer`'s field widens to it. New constructors
+`ModelOptimizer(TrainableModel)` and `ModelOptimizer(TrainableModel, Supplier<Dataset<?>>)` are
+added, and the two existing public `CompiledModel` constructors **stay, delegating to them**.
+Replacing those constructors' parameter type instead would be source-compatible but not
+binary-compatible: a downstream client compiled against `ModelOptimizer(CompiledModel)` links
+against that exact descriptor and would fail with `NoSuchMethodError` until recompiled. Keeping
+both overloads is unambiguous, because a `CompiledModel` argument selects the more specific
+`CompiledModel` overload. The `Model` constructors still compile a `Model` into a
+`CompiledModel`. No behaviour of any existing caller changes. `TrajectoryModel` implements the
+same interface.
 
 The alternative is to subclass `CompiledModel` through its protected constructor. It is
 rejected because `CompiledModel` describes a compiled layer graph: its `InputContainer` list,
@@ -451,8 +469,11 @@ Add the interface (4.1) and `recordBeforeStep` (4.2).
 `recordBeforeStep(state, 1, T)` and asserts that row `t` equals the state entering step `t`
 (row 0 is the initial condition) and that `record(...)` is unchanged. A boundary input that
 writes the recorded state before step 0 is captured in row 0 (the ordering contract of 4.2).
-Interval > 1, the capacity check, and `reset()` are covered. The existing `SimulationRunner` tests in
-`engine/utils` pass. No other class changes.
+Interval > 1 and `reset()` are covered, and the before-step capacity check is tested on
+resumed runs that do not start on an interval boundary (`interval = 2`: `run(1)` then
+`run(1)` from step 1, and a run of 1 starting at step 2), asserting both that a run filling
+the capacity exactly is accepted and that one more sample is rejected before any write. The
+existing `SimulationRunner` tests in `engine/utils` pass. No other class changes.
 
 **Step 2: `RatePopulation` parameters** (`domain/graph`; needs Q11/Q-D/Q-J).
 Section 7.
@@ -478,7 +499,9 @@ closed form) passes the same checks, so the class is not tied to one system.
 **Step 4: Extract `TrainableModel`** (`domain/graph`, `engine/optimize`; needs Q-C).
 Section 4.6. A pure refactor.
 *Acceptance:* `CompiledModel implements TrainableModel`. `ModelOptimizer` holds and accepts a
-`TrainableModel`, and its existing constructors still compile and behave identically.
+`TrainableModel`, and gains `TrainableModel` constructors. Every existing public constructor,
+including both `CompiledModel` ones, keeps its exact signature (binary compatibility, 4.6) and
+behaves identically.
 `ModelOptimizerTests` and `SyntheticDenseTrainingTest` pass. No production caller changes beyond
 the type widening.
 
