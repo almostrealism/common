@@ -219,6 +219,16 @@ class ChangeTests(unittest.TestCase):
         self.assertEqual(1, len(found))
         self.assertIn("func", found[0][1])
 
+    def test_evaluate_after_func_closes_on_the_same_line_is_allowed(self):
+        content = body("PackedCollection out = func(shape(3), args -> p).get().evaluate();")
+        self.assertEqual([], check.violations("", content))
+
+    def test_evaluate_inside_func_on_one_line_is_refused(self):
+        content = body("return func(shape(3), args -> p.get().evaluate(args));")
+        found = check.violations("", content)
+        self.assertEqual(1, len(found))
+        self.assertIn("func", found[0][1])
+
     def test_unchanged_existing_host_math_is_allowed(self):
         before = body("double d = a.getX() * b.getX();")
         after = body("double d = a.getX() * b.getX();", "Producer r = p.add(q);")

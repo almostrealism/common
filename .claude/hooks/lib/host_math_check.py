@@ -264,10 +264,14 @@ def code_violations(code, names):
     return found
 
 
-def func_argument_lines(text):
-    """The 0-based line indices ``text`` spends inside the arguments of a ``func(`` call."""
-    code = code_of_text("\n".join(text.splitlines()))
-    inside = set()
+def func_argument_ranges(code):
+    """The ``(start, end)`` offsets of ``code`` that lie inside the arguments of a ``func(`` call.
+
+    ``start`` is the offset just after the opening parenthesis and ``end`` that of
+    the matching closing one, so a call chained after the ``)`` on the same line,
+    such as ``func(shape(3), args -> p).get().evaluate()``, falls outside it.
+    """
+    ranges = []
     for match in FUNC_CALL.finditer(code):
         depth = 0
         end = len(code)
@@ -280,10 +284,8 @@ def func_argument_lines(text):
                 if depth == 0:
                     end = index
                     break
-        first = code.count("\n", 0, match.start())
-        last = code.count("\n", 0, end)
-        inside.update(range(first, last + 1))
-    return inside
+        ranges.append((match.end(), end))
+    return ranges
 
 
 def added_line_indices(before, after):
@@ -338,15 +340,21 @@ def change_texts(tool, tool_input):
 def violations(before, after):
     """``(line, message)`` pairs for the host math ``after`` adds over ``before``."""
     lines = after.splitlines()
-    code_lines = code_of_text("\n".join(lines)).split("\n")
+    code = code_of_text("\n".join(lines))
+    code_lines = code.split("\n")
     names = vector_names(after)
-    func_lines = func_argument_lines(after)
+    func_ranges = func_argument_ranges(code)
+    line_starts = [0]
+    for code_line in code_lines[:-1]:
+        line_starts.append(line_starts[-1] + len(code_line) + 1)
     found = []
     for index in added_line_indices(before, after):
         line = lines[index]
         for message in code_violations(code_lines[index], names):
             found.append((line.strip(), message))
-        if index in func_lines and EVALUATE_CALL.search(code_lines[index]):
+        if any(start <= line_starts[index] + call.start() < end
+               for call in EVALUATE_CALL.finditer(code_lines[index])
+               for start, end in func_ranges):
             found.append((line.strip(), "calls .evaluate(...) inside a func(...) lambda,"
                                         " computing on the host inside a Producer"))
     return found
