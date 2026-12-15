@@ -17,8 +17,8 @@
 package io.flowtree.slack;
 
 import io.flowtree.Server;
+import io.flowtree.jobs.CiPromptScript;
 import io.flowtree.jobs.CodingAgentJob;
-import io.flowtree.jobs.HarnessStatusReporter;
 import io.flowtree.jobs.JobCompletionEvent;
 import io.flowtree.jobs.McpConfigBuilder;
 import io.flowtree.msg.NodeProxy;
@@ -26,11 +26,6 @@ import org.almostrealism.io.ConsoleFeatures;
 
 import java.io.File;
 import java.io.IOException;
-import java.time.DayOfWeek;
-import java.time.Instant;
-import java.time.LocalDate;
-import java.time.ZoneId;
-import java.time.temporal.TemporalAdjusters;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -42,7 +37,6 @@ import java.util.regex.Pattern;
 import io.flowtree.api.FlowTreeApiEndpoint;
 import io.flowtree.controller.FlowTreeController;
 import io.flowtree.controller.JobStatsStore;
-import io.flowtree.controller.WeeklyStats;
 import io.flowtree.workstream.Workstream;
 import io.flowtree.workstream.WorkstreamConfig;
 import io.flowtree.api.SecretsRequestHandler;
@@ -143,6 +137,12 @@ public class SlackListener implements ConsoleFeatures {
     private String pushedToolsConfig;
     /** Global fallback path for repository checkouts when no workingDirectory is set. */
     private String defaultWorkspacePath;
+
+    /** The standard jobs {@code /flowtree} exposes as subcommands, such as {@code review}. */
+    private StandardJobs standardJobs = StandardJobs.standard(CiPromptScript.defaultDirectory(),
+            StandardJobs.daemonSubmitter());
+    /** The controller's job submission path, which standard jobs are submitted through. */
+    private StandardJob.SubmissionPath submissionPath;
 
     /** In-memory model of the YAML config, used to persist workstream changes to disk. */
     private WorkstreamConfig workstreamConfig;
@@ -734,6 +734,26 @@ public class SlackListener implements ConsoleFeatures {
     }
 
     /**
+     * Sets the controller's job submission path ({@code POST /api/submit}),
+     * which every standard job is submitted through so the submit-time guards
+     * apply to it. Wired by {@link FlowTreeApiEndpoint#setListener}.
+     *
+     * @param submissionPath the submission path
+     */
+    public void setSubmissionPath(StandardJob.SubmissionPath submissionPath) {
+        this.submissionPath = submissionPath;
+    }
+
+    /**
+     * Replaces the registry of standard jobs {@code /flowtree} exposes.
+     *
+     * @param standardJobs the registry
+     */
+    public void setStandardJobs(StandardJobs standardJobs) {
+        this.standardJobs = standardJobs;
+    }
+
+    /**
      * Sets the workstream configuration and file reference for persistence.
      * Called by {@link FlowTreeController} after loading config from YAML.
      *
@@ -802,6 +822,15 @@ public class SlackListener implements ConsoleFeatures {
                     handleSlashArchiveCommand(channelId, args, responder, workspaceId);
                     break;
                 default:
+                    StandardJob job = standardJobs.get(subcommand);
+                    if (job != null) {
+                        Workstream ws = workstreamFor(subcommand, channelId, workspaceId, responder);
+                        if (ws != null) {
+                            standardJobs.submit(job, ws, args, submissionPath, notifier.getStatsStore(),
+                                    resolveNotifier(ws.getWorkspaceId()), responder);
+                        }
+                        break;
+                    }
                     responder.respond(":information_source: *Flowtree Commands*\n"
                         + "*In a workstream's channel* (they act on that workstream):\n"
                         + "  `/flowtree setup <directory> <branch>` \u2014 Set up a workstream for this channel\n"
@@ -812,6 +841,7 @@ public class SlackListener implements ConsoleFeatures {
                         + "  `/flowtree config [key] [value]` \u2014 View or update settings\n"
                         + "  `/flowtree jobs` \u2014 List recent jobs\n"
                         + "  `/flowtree archive [keep-channel]` \u2014 Archive this channel's workstream\n"
+                        + standardJobs.usage()
                         + "*Anywhere* (any channel or a DM with the app):\n"
                         + "  `/flowtree stats [global]` \u2014 Weekly job statistics; this channel's "
                         + "workstream if it has one, else all workstreams\n"
@@ -1198,68 +1228,13 @@ public class SlackListener implements ConsoleFeatures {
     private void handleSlashStatsCommand(String channelId, String args,
                                           SlashCommandResponder ctx,
                                           String workspaceId) throws IOException {
-        // Stats store is global; use primary notifier to retrieve it
-        JobStatsStore statsStore = notifier.getStatsStore();
-        if (statsStore == null) {
+        JobActivityReport report = activityReport();
+        if (report == null) {
             ctx.respond(":warning: Job statistics are not available.");
             return;
         }
-
         boolean global = "global".equalsIgnoreCase(args != null ? args.trim() : "");
-        Workstream ws = global ? null : findWorkstream(workspaceId, channelId);
-
-        if (ws != null) {
-            LocalDate today = LocalDate.now(ZoneId.of("UTC"));
-            LocalDate thisWeekStart = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
-            LocalDate lastWeekStart = thisWeekStart.minusWeeks(1);
-
-            WeeklyStats thisWeek = statsStore.getWeeklyStats(ws.getWorkstreamId(), thisWeekStart);
-            WeeklyStats lastWeek = statsStore.getWeeklyStats(ws.getWorkstreamId(), lastWeekStart);
-
-            StringBuilder sb = new StringBuilder();
-            sb.append(":bar_chart: *Agent Activity \u2014 ").append(ws.getChannelName()).append("*\n\n");
-            sb.append(thisWeek.toSlackMrkdwn("This Week", thisWeekStart));
-            sb.append("\n");
-            sb.append(lastWeek.toSlackMrkdwn("Last Week", lastWeekStart));
-
-            ctx.respond(sb.toString());
-        } else {
-            LocalDate today = LocalDate.now(ZoneId.of("UTC"));
-            LocalDate thisWeekStart = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
-            LocalDate lastWeekStart = thisWeekStart.minusWeeks(1);
-
-            // Build workstream ID to channel name lookup
-            Map<String, String> wsToChannel = new HashMap<>();
-            for (Workstream each : channelToWorkstream.values()) {
-                wsToChannel.put(each.getWorkstreamId(), each.getChannelName());
-            }
-
-            StringBuilder sb = new StringBuilder();
-            sb.append(":bar_chart: *Agent Activity \u2014 All Workstreams*\n\n");
-
-            // Global totals
-            WeeklyStats thisWeekTotal = statsStore.getWeeklyStats(thisWeekStart);
-            WeeklyStats lastWeekTotal = statsStore.getWeeklyStats(lastWeekStart);
-            sb.append(thisWeekTotal.toSlackMrkdwn("This Week (total)", thisWeekStart));
-            sb.append("\n");
-            sb.append(lastWeekTotal.toSlackMrkdwn("Last Week (total)", lastWeekStart));
-
-            // Per-workstream breakdown for this week
-            Map<String, WeeklyStats> thisWeekByWs = statsStore.getWeeklyStatsByWorkstream(thisWeekStart);
-            if (!thisWeekByWs.isEmpty()) {
-                sb.append("\n:mag: *This Week by Workstream*\n");
-                for (Map.Entry<String, WeeklyStats> entry : thisWeekByWs.entrySet()) {
-                    String label = wsToChannel.getOrDefault(entry.getKey(), entry.getKey());
-                    WeeklyStats stats = entry.getValue();
-                    sb.append("  *").append(label).append("*: ");
-                    sb.append(stats.jobCount).append(" jobs, ");
-                    sb.append(HarnessStatusReporter.formatDuration(stats.totalWallClockMs)).append(", ");
-                    sb.append("$").append(String.format("%.2f", stats.totalCostUsd)).append("\n");
-                }
-            }
-
-            ctx.respond(sb.toString());
-        }
+        ctx.respond(report.weekly(global ? null : findWorkstream(workspaceId, channelId)));
     }
 
     /**
@@ -1276,100 +1251,22 @@ public class SlackListener implements ConsoleFeatures {
      */
     private void handleSlashActiveCommand(SlashCommandResponder ctx,
                                            String workspaceId) throws IOException {
-        // Stats store is global; use primary notifier to retrieve it
+        JobActivityReport report = activityReport();
+        ctx.respond(report == null ? ":warning: Job statistics are not available."
+                : report.active(workspaceId));
+    }
+
+    /**
+     * Returns the job-activity report over the controller's statistics and
+     * every registered workstream. The stats store is global (shared across
+     * all workspaces), so the primary notifier's store is used.
+     *
+     * @return the report, or {@code null} when no stats store is configured
+     */
+    private JobActivityReport activityReport() {
         JobStatsStore statsStore = notifier.getStatsStore();
-        if (statsStore == null) {
-            ctx.respond(":warning: Job statistics are not available.");
-            return;
-        }
-
-        Instant since = Instant.now().minusSeconds(7 * 24 * 3600);
-        Map<String, JobStatsStore.WorkstreamActivity> active = statsStore.getActiveWorkstreams(since);
-
-        if (active.isEmpty()) {
-            ctx.respond(":zzz: No workstreams had activity in the last 7 days.");
-            return;
-        }
-
-        // Build workstream ID to Workstream lookup, filtered by workspace
-        Map<String, Workstream> wsById = new HashMap<>();
-        for (Workstream ws : channelToWorkstream.values()) {
-            // In multi-workspace mode, only include workstreams for this workspace
-            // (or workstreams without a workspace ID for backward compatibility)
-            if (workspaceId == null
-                    || ws.getWorkspaceId() == null
-                    || workspaceId.equals(ws.getWorkspaceId())) {
-                wsById.put(ws.getWorkstreamId(), ws);
-            }
-        }
-
-        StringBuilder sb = new StringBuilder();
-        sb.append(":globe_with_meridians: *Active Workstreams \u2014 Last 7 Days*\n\n");
-
-        // Cap total Slack API permalink calls across all workstreams to avoid rate limiting.
-        // The first MAX_PERMALINK_API_CALLS links use the API; the rest fall back to
-        // constructed archive URLs (which resolve in standard Slack workspaces).
-        final int MAX_PERMALINK_API_CALLS = 9;
-        int totalPermalinkApiCalls = 0;
-
-        for (JobStatsStore.WorkstreamActivity activity : active.values()) {
-            Workstream ws = wsById.get(activity.workstreamId);
-            if (ws == null) continue;  // filtered out (different workspace)
-
-            String label = ws.getChannelName();
-            String branch = ws.getDefaultBranch() != null
-                ? "`" + ws.getDefaultBranch() + "`"
-                : "(no branch)";
-            String activityChannelId = ws.getChannelId();
-
-            sb.append("*").append(label).append("*");
-            sb.append(" \u2014 branch: ").append(branch).append("\n");
-            sb.append("  :hammer: ").append(activity.jobCount).append(" jobs");
-            sb.append(" (:white_check_mark: ").append(activity.successCount);
-            sb.append("  :x: ").append(activity.failedCount);
-            if (activity.cancelledCount > 0) {
-                sb.append("  :no_entry_sign: ").append(activity.cancelledCount);
-            }
-            sb.append(")\n");
-
-            if (!activity.recentJobs.isEmpty() && activityChannelId != null) {
-                sb.append("  :link: Recent: ");
-                int linkCount = 0;
-                // Use workspace-specific notifier for permalink API calls
-                SlackNotifier wsNotifier = resolveNotifier(ws.getWorkspaceId());
-                for (String[] jobEntry : activity.recentJobs) {
-                    String slackTs = jobEntry[1];
-                    if (slackTs != null && !slackTs.isEmpty()) {
-                        if (linkCount > 0) sb.append(", ");
-                        String permalink = null;
-                        if (totalPermalinkApiCalls < MAX_PERMALINK_API_CALLS) {
-                            permalink = wsNotifier.getPermalink(activityChannelId, slackTs);
-                            totalPermalinkApiCalls++;
-                        }
-                        if (permalink != null) {
-                            sb.append("<").append(permalink).append("|job>");
-                        } else {
-                            // Fallback: construct URL from channel and ts (resolves in standard workspaces)
-                            String tsForUrl = slackTs.replace(".", "");
-                            sb.append("<https://slack.com/archives/").append(activityChannelId)
-                              .append("/p").append(tsForUrl).append("|job>");
-                        }
-                        linkCount++;
-                        if (linkCount >= 3) break;
-                    }
-                }
-                sb.append("\n");
-            }
-
-            sb.append("\n");
-        }
-
-        String responseText = sb.toString().trim();
-        if (responseText.equals(":globe_with_meridians: *Active Workstreams \u2014 Last 7 Days*")) {
-            ctx.respond(":zzz: No workstreams had activity in the last 7 days.");
-        } else {
-            ctx.respond(responseText);
-        }
+        return statsStore == null ? null
+                : new JobActivityReport(statsStore, channelToWorkstream.values(), this::resolveNotifier);
     }
 
     /**

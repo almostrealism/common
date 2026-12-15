@@ -823,6 +823,19 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
     }
 
     /**
+     * Returns the Slack permalink of a job's thread in a channel.
+     *
+     * @param channelId the channel holding the job's thread
+     * @param jobId     the job
+     * @return the permalink, or {@code null} when the job has no thread or the
+     *         permalink cannot be fetched
+     */
+    public String getJobThreadPermalink(String channelId, String jobId) {
+        String threadTs = getThreadTs(jobId);
+        return threadTs == null ? null : getPermalink(channelId, threadTs);
+    }
+
+    /**
      * Posts a message as a thread reply under an existing message.
      *
      * @param channelId the Slack channel ID

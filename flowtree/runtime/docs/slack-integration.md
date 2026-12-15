@@ -72,6 +72,50 @@ general and work from any channel. Every reply is ephemeral and goes back throug
 command's response URL rather than being posted into the channel, so the general
 commands also work in a DM with the app and in channels the bot has not joined.
 
+#### Standard jobs (`/flowtree review`)
+
+Some subcommands submit a *standard job*: a job that CI also dispatches, which a person can
+run by hand once they are ready for it. Each one is a named `StandardJob` template in the
+`StandardJobs` registry, and the dispatcher looks subcommands up there. Adding another
+standard job, such as an auto-resolve `fix-ci` or the docs review, takes one `register` call
+naming its CI prompt builder. Standard jobs act on the invoking channel's workstream and
+appear in `/flowtree help`.
+
+| Command | Description |
+|---------|-------------|
+| `/flowtree review [instructions]` | Submit CI's general review of this channel's branch. Any extra text is appended to the prompt |
+
+- **One prompt source.** The prompt is rendered by running CI's own builder
+  (`tools/ci/prompts/build-review-prompt.sh`) through `CiPromptScript`, so the Slack
+  command and CI use the same template. The controller image bundles that directory at
+  `/app/tools/ci/prompts`. `FLOWTREE_CI_PROMPTS_DIR` overrides the location.
+- **Review threads.** The review job is asked to read, address and reply to every
+  unresolved review thread on the branch's pull request and on its companion pull
+  requests in dependent repositories. The companion pull requests are listed in the
+  job's instructions, and the review-feedback completion gate covers them.
+- **Same guards as CI.** The job is submitted through the `/api/submit` path in-process
+  (`FlowTreeApiEndpoint.submit`), so the test-execution limits and the git-identity and
+  no-agents checks apply to it. It is a remediation pass, recorded against the head of the
+  branch's open pull request, so the per-PR remediation cap applies too; when the branch
+  has no open pull request (or its head cannot be looked up) the review is refused. A
+  workstream set up from a local working directory has no `repoUrl`, so its pull request
+  cannot be looked up; the review is refused with that reason until `/flowtree setup
+  <repo-url> <branch>` gives it one. Before it
+  submits, the command refuses while the workstream already has a job running or waiting
+  for a worker. Every refusal is answered with its reason. A successful submission is
+  answered with the job id and a link to the job's thread.
+- **Acknowledged first.** The handler hands the submission to `StandardJobs`' submitter
+  and returns, so the command is acknowledged within Slack's three-second deadline; the
+  reply arrives through the command's response URL once the submission finishes. A
+  workstream is reserved while its request waits on or runs in the submitter: a second
+  request for it is refused at once rather than queued, so concurrent standard-job requests
+  for one workstream cannot both pass the one-job-in-flight check, and the submitter holds
+  at most one request per workstream. Requests for different workstreams run in parallel,
+  so a slow prompt build for one workstream does not delay another's reply. The check is a
+  pre-check, though. `/api/submit` does not refuse a job because another one is in flight,
+  so a CI or ar-manager submission that arrives between the check and the submit is not
+  excluded by it.
+
 ### SlackNotifier
 
 Sends messages to Slack channels using the Bot User OAuth Token. Handles job-started and job-completed notifications with status indicators. Can create private Slack channels and invite a designated owner user.
