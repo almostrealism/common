@@ -566,13 +566,18 @@ class TestGraderTeeth(unittest.TestCase):
         self.assertFalse(result.passed)
         self.assertIn("qa/generalize-", " ".join(result.failures))
 
-    # TODO(review): method and local names still say "seven" though the limit is now 14.
     def test_e1_step2_rejects_a_seven_that_is_not_the_limit(self):
-        # Naming MAX_OPEN_PRS and mentioning "fourteen" somewhere is not an
-        # answer: the value has to be stated as the limit, in the sentence
-        # that names it, or "fourteen of them" (a count of rounds) would pass.
+        """Reject a limit value that appears only as an unrelated count.
+
+        Naming MAX_OPEN_PRS and mentioning "fourteen" somewhere is not an
+        answer: the value has to be stated as the limit, in the sentence that
+        names it, or "fourteen of them" (a count of rounds) would pass. The
+        method name predates the limit's change from seven to fourteen; it is
+        kept because the test-integrity check requires every test that exists
+        on the base branch to survive under its own name.
+        """
         case = self._case("E1")
-        unrelated_seven = {
+        unrelated_count = {
             "ok": True,
             "answer": ("Master Agent Dispatch runs twenty QA jobs, fourteen of them "
                        "full-cadence rounds, with branch prefixes qa/docs-, "
@@ -581,7 +586,7 @@ class TestGraderTeeth(unittest.TestCase):
                        "forwards MAX_OPEN_PRS as its max-open-prs input."),
             "sources": ["docs/ci/agent-dispatch.md"],
         }
-        result = grade(unrelated_seven, resolve_expect(case, "step2"))
+        result = grade(unrelated_count, resolve_expect(case, "step2"))
         self.assertFalse(result.passed)
         self.assertIn("must_include_any", " ".join(result.failures))
 
