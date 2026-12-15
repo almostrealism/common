@@ -75,6 +75,103 @@ public class DatasetBatchTest extends TestSuiteBase {
 		Assert.assertTrue(batches(samples(2), 3, true).isEmpty());
 	}
 
+	/** A batch size that is not positive is rejected rather than producing empty batches. */
+	@Test(timeout = 30000)
+	public void nonPositiveBatchSizeIsRejected() {
+		assertRejected(() -> batches(samples(3), 0, false));
+		assertRejected(() -> batches(samples(3), -1, true));
+	}
+
+	/**
+	 * The auxiliary arguments of the samples are stacked into each batch alongside the input,
+	 * in sample order, rather than being dropped.
+	 */
+	@Test(timeout = 30000)
+	public void argumentsAreStackedWithInputs() {
+		List<ValueTarget<PackedCollection>> samples = new ArrayList<>();
+		for (ValueTarget<PackedCollection> sample : samples(5)) {
+			int i = samples.size();
+			samples.add(sample.withArguments(PackedCollection.of(100.0 * i), PackedCollection.of(-i, -2.0 * i, -3.0 * i)));
+		}
+
+		List<ValueTarget<PackedCollection>> batches = batches(samples, 3, false);
+		Assert.assertEquals(2, batches.size());
+
+		int first = 0;
+		for (ValueTarget<PackedCollection> batch : batches) {
+			int size = batch.getInput().getShape().length(0);
+			assertBatch(batch, first, size);
+
+			PackedCollection[] arguments = batch.getArguments();
+			Assert.assertEquals(2, arguments.length);
+			Assert.assertEquals(size, arguments[0].getShape().length(0));
+			Assert.assertEquals(size, arguments[0].getShape().getTotalSize());
+			Assert.assertEquals(size, arguments[1].getShape().length(0));
+			Assert.assertEquals(size * 3, arguments[1].getShape().getTotalSize());
+
+			for (int i = 0; i < size; i++) {
+				int sample = first + i;
+				Assert.assertEquals(100.0 * sample, arguments[0].toDouble(i), 0.0);
+				Assert.assertEquals(-sample, arguments[1].toDouble(3 * i), 0.0);
+				Assert.assertEquals(-2.0 * sample, arguments[1].toDouble(3 * i + 1), 0.0);
+				Assert.assertEquals(-3.0 * sample, arguments[1].toDouble(3 * i + 2), 0.0);
+			}
+
+			first += size;
+		}
+
+		Assert.assertEquals(5, first);
+	}
+
+	/** Samples without arguments produce batches without arguments. */
+	@Test(timeout = 30000)
+	public void noArgumentsYieldsNoBatchArguments() {
+		for (ValueTarget<PackedCollection> batch : batches(samples(4), 2, false)) {
+			Assert.assertEquals(0, batch.getArguments().length);
+		}
+	}
+
+	/** Samples that disagree in their number of arguments cannot be stacked into one batch. */
+	@Test(timeout = 30000)
+	public void mismatchedArgumentCountIsRejected() {
+		List<ValueTarget<PackedCollection>> samples = samples(2);
+		List<ValueTarget<PackedCollection>> stacked = List.of(
+				samples.get(0).withArguments(PackedCollection.of(1.0)), samples.get(1));
+
+		assertRejected(() -> ValueTarget.stack(stacked));
+	}
+
+	/** Samples whose tensors differ in size cannot be stacked into one batch. */
+	@Test(timeout = 30000)
+	public void mismatchedSizesAreRejected() {
+		List<ValueTarget<PackedCollection>> inputs = List.of(
+				ValueTarget.of(PackedCollection.of(1.0, 2.0), PackedCollection.of(1.0)),
+				ValueTarget.of(PackedCollection.of(1.0, 2.0, 3.0), PackedCollection.of(1.0)));
+		assertRejected(() -> ValueTarget.stack(inputs));
+
+		List<ValueTarget<PackedCollection>> arguments = List.of(
+				ValueTarget.<PackedCollection>of(PackedCollection.of(1.0), PackedCollection.of(1.0))
+						.withArguments(PackedCollection.of(1.0)),
+				ValueTarget.<PackedCollection>of(PackedCollection.of(2.0), PackedCollection.of(2.0))
+						.withArguments(PackedCollection.of(1.0, 2.0)));
+		assertRejected(() -> ValueTarget.stack(arguments));
+
+		assertRejected(() -> ValueTarget.stack(new ArrayList<ValueTarget<PackedCollection>>()));
+	}
+
+	/**
+	 * Asserts that the action fails with an {@link IllegalArgumentException}.
+	 */
+	private static void assertRejected(Runnable action) {
+		try {
+			action.run();
+		} catch (IllegalArgumentException expected) {
+			return;
+		}
+
+		Assert.fail("Expected an IllegalArgumentException");
+	}
+
 	/**
 	 * Batches the given samples and collects the batches into a list.
 	 */

@@ -392,11 +392,11 @@ public class ModelOptimizerTests extends TestSuiteBase implements LayerFeatures 
 
 	/**
 	 * {@link TrainingResult#getTotalSteps()} and {@link TrainingProgress#getStep()} count training
-	 * steps, one per sample, not epochs: ten samples trained for three epochs are thirty steps,
-	 * and the progress reported after each epoch is the number of steps completed so far.
+	 * steps, one per dataset entry, not epochs: ten entries trained for three epochs are thirty
+	 * steps, and the progress reported after each epoch is the number of steps completed so far.
 	 */
 	@Test(timeout = 120000)
-	public void totalStepsCountsSamplesNotEpochs() {
+	public void totalStepsCountsDatasetEntriesNotEpochs() {
 		List<ValueTarget<PackedCollection>> samples = regressionSamples(10);
 
 		ModelOptimizer optimizer = new ModelOptimizer(denseModel(initialWeights()), () -> Dataset.of(samples));
@@ -411,6 +411,33 @@ public class ModelOptimizerTests extends TestSuiteBase implements LayerFeatures 
 		Assert.assertFalse("Training stopped early", result.isEarlyStopped());
 		Assert.assertEquals(30, result.getTotalSteps());
 		Assert.assertEquals(Arrays.asList(10, 20, 30), steps);
+	}
+
+	/**
+	 * The steps reported by a call to {@link ModelOptimizer#optimize(int)} are that call's own:
+	 * a second call on the same optimizer starts counting from zero rather than continuing from
+	 * the steps of the first, both in its {@link TrainingResult} and in its progress reports.
+	 */
+	@Test(timeout = 120000)
+	public void totalStepsAreCountedPerOptimizeCall() {
+		List<ValueTarget<PackedCollection>> samples = regressionSamples(10);
+
+		ModelOptimizer optimizer = new ModelOptimizer(denseModel(initialWeights()), () -> Dataset.of(samples));
+		optimizer.setLossFunction(new MeanSquaredError(shape(3).traverseEach()));
+		optimizer.setLogFrequency(0);
+
+		List<Integer> steps = new ArrayList<>();
+		optimizer.setProgressCallback(progress -> steps.add(progress.getStep()));
+
+		TrainingResult first = optimizer.optimize(3);
+		Assert.assertEquals(30, first.getTotalSteps());
+
+		steps.clear();
+		TrainingResult second = optimizer.optimize(2);
+
+		Assert.assertFalse("Training stopped early", second.isEarlyStopped());
+		Assert.assertEquals(20, second.getTotalSteps());
+		Assert.assertEquals(Arrays.asList(10, 20), steps);
 	}
 
 	/**

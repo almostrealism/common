@@ -169,10 +169,6 @@ public class ModelOptimizer implements CodeFeatures {
 	/** Total number of training iterations completed across all calls to optimize. */
 	private int totalIterations;
 
-	/** Total number of training steps (samples that contributed to the loss) across all calls to optimize. */
-	// TODO(review): TrainingResult is per optimize() call but this counter is cumulative; also a step is a batch when batched
-	private int totalSteps;
-
 	/** Number of epochs without validation loss improvement before early stopping; 0 disables. */
 	private int earlyStoppingPatience = 0;
 
@@ -623,6 +619,12 @@ public class ModelOptimizer implements CodeFeatures {
 	 * It also stops, without marking an early stop, when the average loss falls below
 	 * {@link #getLossTarget()}.
 	 * </p>
+	 * <p>
+	 * A training step is one dataset entry whose loss was valid, so it is one batch when the
+	 * dataset is batched. The steps reported through {@link TrainingProgress#getStep()} and
+	 * {@link TrainingResult#getTotalSteps()} are counted from the start of this call, not
+	 * across earlier calls on the same optimizer.
+	 * </p>
 	 *
 	 * @param iterations the maximum number of epochs to run
 	 * @return TrainingResult containing loss history and metrics
@@ -643,6 +645,7 @@ public class ModelOptimizer implements CodeFeatures {
 
 		double bestTrainingLoss = Double.MAX_VALUE;
 		int trainingEpochsWithoutImprovement = 0;
+		int totalSteps = 0;
 
 		for (int i = 0; i < iterations; i++) {
 			double totalLoss = 0.0;

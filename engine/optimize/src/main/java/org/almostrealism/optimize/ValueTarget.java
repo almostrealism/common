@@ -16,10 +16,12 @@
 
 package org.almostrealism.optimize;
 
+import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.MemoryData;
 
 import java.util.List;
+import java.util.function.Function;
 
 /**
  * Represents an input-output pair for supervised learning.
@@ -142,14 +144,19 @@ public interface ValueTarget<T extends MemoryData> {
 	}
 
 	/**
-	 * Stacks value targets into one batched value target. The input and the expected output
-	 * of the result have the shape of the first target's input and expected output with a
-	 * leading dimension equal to the number of targets, and hold each target's data in order.
+	 * Stacks value targets into one batched value target. The input, the expected output and
+	 * each {@link #getArguments() argument} of the result have the shape of the corresponding
+	 * tensor of the first target with a leading dimension equal to the number of targets, and
+	 * hold each target's data in order. Auxiliary arguments, such as masks or timesteps, are
+	 * therefore batched alongside the input rather than discarded.
 	 *
 	 * @param <T>     the type of data in the value targets
-	 * @param targets the value targets to stack; must be non-empty and share their shapes
-	 * @return a value target whose input and expected output are the stacked tensors
-	 * @throws IllegalArgumentException if {@code targets} is empty
+	 * @param targets the value targets to stack; must be non-empty and agree in the sizes of
+	 *                their tensors and in their number of arguments
+	 * @return a value target whose input, expected output and arguments are the stacked tensors
+	 * @throws IllegalArgumentException if {@code targets} is empty, or if any target's input,
+	 *                                  expected output or arguments differ in number or size
+	 *                                  from those of the first target
 	 */
 	static <T extends PackedCollection> ValueTarget<PackedCollection> stack(List<ValueTarget<T>> targets) {
 		if (targets.isEmpty()) {
@@ -157,16 +164,55 @@ public interface ValueTarget<T extends MemoryData> {
 		}
 
 		int count = targets.size();
-		PackedCollection input = new PackedCollection(
-				targets.get(0).getInput().getShape().prependDimension(count).traverse(1));
-		PackedCollection expected = new PackedCollection(
-				targets.get(0).getExpectedOutput().getShape().prependDimension(count).traverse(1));
+		PackedCollection input = stack("input", targets, ValueTarget::getInput);
+		PackedCollection expected = stack("expected output", targets, ValueTarget::getExpectedOutput);
+
+		int argumentCount = targets.get(0).getArguments().length;
+		PackedCollection[] arguments = new PackedCollection[argumentCount];
 
 		for (int i = 0; i < count; i++) {
-			input.set(i, targets.get(i).getInput());
-			expected.set(i, targets.get(i).getExpectedOutput());
+			int n = targets.get(i).getArguments().length;
+			if (n != argumentCount) {
+				throw new IllegalArgumentException("Value target " + i + " has " + n +
+						" arguments, but the first has " + argumentCount);
+			}
 		}
 
-		return of(input, expected);
+		for (int a = 0; a < argumentCount; a++) {
+			int index = a;
+			arguments[a] = stack("argument " + a, targets, t -> t.getArguments()[index]);
+		}
+
+		ValueTarget<PackedCollection> result = of(input, expected);
+		return argumentCount == 0 ? result : result.withArguments(arguments);
+	}
+
+	/**
+	 * Stacks one tensor of each value target into a tensor with a leading dimension equal to the
+	 * number of targets, holding each target's tensor in order.
+	 *
+	 * @param <T>     the type of data in the value targets
+	 * @param name    the name of the tensor, used in the error message
+	 * @param targets the value targets, which must be non-empty
+	 * @param tensor  selects the tensor of a value target to stack
+	 * @return the stacked tensor
+	 * @throws IllegalArgumentException if a target's tensor differs in size from the first one's
+	 */
+	private static <T extends PackedCollection> PackedCollection stack(String name, List<ValueTarget<T>> targets,
+																	   Function<ValueTarget<T>, PackedCollection> tensor) {
+		TraversalPolicy item = tensor.apply(targets.get(0)).getShape();
+		PackedCollection result = new PackedCollection(item.prependDimension(targets.size()).traverse(1));
+
+		for (int i = 0; i < targets.size(); i++) {
+			PackedCollection value = tensor.apply(targets.get(i));
+			if (value.getShape().getTotalSize() != item.getTotalSize()) {
+				throw new IllegalArgumentException("The " + name + " of value target " + i + " has shape " +
+						value.getShape() + ", which differs in size from the first one's shape " + item);
+			}
+
+			result.set(i, value);
+		}
+
+		return result;
 	}
 }
