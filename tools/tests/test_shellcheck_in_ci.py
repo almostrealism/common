@@ -62,6 +62,38 @@ class ShellcheckInCiTests(unittest.TestCase):
             "job %r discovers tools/tests but never installs shellcheck, so "
             "ScriptHygieneTests.test_scripts_are_shellcheck_clean skips" % name)
 
+    def _install_step_run(self):
+        """The ``run`` of the tools/tests job's step that installs shellcheck."""
+        name, job = self._tools_tests_job()
+        for run in _step_runs(job):
+            if "shellcheck" in run and "apt-get install" in run:
+                return run
+        self.fail("job %r has no shellcheck install step" % name)
+
+    def test_the_install_step_fails_when_shellcheck_is_still_missing(self):
+        # The install is conditional (the runner image may already ship it), so
+        # the step must end by running shellcheck unconditionally: otherwise a
+        # failed or skipped install leaves ScriptHygieneTests to skip the lint.
+        lines = [line.strip() for line in self._install_step_run().splitlines()
+                 if line.strip()]
+        self.assertEqual(
+            "shellcheck --version", lines[-1],
+            "the shellcheck install step does not end by verifying shellcheck")
+        self.assertEqual(
+            "fi", lines[-2],
+            "the shellcheck check must run after, not inside, the install block")
+
+    def test_an_apt_update_error_does_not_stop_the_install(self):
+        # A broken third-party apt source makes `apt-get update` exit non-zero
+        # while the Ubuntu archive lists still refresh; that alone must not
+        # abort the step before `apt-get install` is attempted.
+        updates = [line.strip() for line in self._install_step_run().splitlines()
+                   if "apt-get update" in line]
+        self.assertTrue(updates, "the install step no longer runs apt-get update")
+        for line in updates:
+            self.assertIn("||", line,
+                          "an apt-get update error aborts the install: %s" % line)
+
     def test_a_host_install_script_change_triggers_the_tools_tests_job(self):
         # The scripts ScriptHygieneTests lints are shell, not .py, so without a
         # flag of their own a change to one would leave python-tests skipped and
