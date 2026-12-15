@@ -463,6 +463,12 @@ public class PackedCollection extends MemoryDataAdapter
 		return getShape().getOrder();
 	}
 
+	/** {@inheritDoc} A shape that repeats or permutes its elements is not regular. */
+	@Override
+	public boolean isRegularLayout() {
+		return getShape().isRegular() && getMemOrdering() == null;
+	}
+
 	@Override
 	public void setDelegate(MemoryData m, int offset, TraversalOrdering order) {
 		if (m instanceof PackedCollection && ((PackedCollection) m).getShape().equals(getShape())) {

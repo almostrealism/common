@@ -154,9 +154,10 @@ equivalent). That search costs one comparison per entry of the longest row.
 A computation that needs only the stored entries asks the ordering for an enumeration of its
 rows with `TraversalOrdering.segments(cols)`, which gives the start and length of each row and
 the column of each entry. `matmul` does this: when the matrix's ordering enumerates its rows, the
-product is a `SegmentedWeightedSumComputation` — one kernel thread per output element, whose
+product is a `SegmentedWeightedSumComputation` — one work item per output element, whose
 native loop bound (the row length) is read from device memory, each output written once with no
-atomics. It never forms a logical index of the matrix, so the matrix's logical size may exceed
+atomics. On Metal each work item is a SIMD group whose lanes share the row's entries and combine
+their partial sums with `simd_sum`. It never forms a logical index of the matrix, so the matrix's logical size may exceed
 the range of an `int` (only its memory, the entries, is bounded by `int`); because its iteration
 count is data-dependent, it is always compiled into a kernel of its own.
 
