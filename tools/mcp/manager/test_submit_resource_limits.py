@@ -18,9 +18,15 @@ if _MANAGER_DIR not in sys.path:
     sys.path.insert(0, _MANAGER_DIR)
 
 from manager_test_support import server, _grant_all_scopes  # noqa: E402
+from manager_test_support import neutralize_submit_collision_guard  # noqa: E402
 
 
 class TestSubmitResourceLimits(unittest.TestCase):
+
+    def setUp(self):
+        """Turn off the submit collision guard, whose controller and GitHub
+        reads these tests do not mock; they cover what reaches the controller."""
+        neutralize_submit_collision_guard(self)
 
     @patch.object(server, "_controller_post")
     def test_inactivity_timeout_is_forwarded(self, mock_post):
