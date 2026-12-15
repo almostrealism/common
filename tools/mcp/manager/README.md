@@ -172,6 +172,29 @@ once a review thread is marked resolved its comment vanishes from the
 back) — but a review body has no resolved state, so `github_pr_reviews`
 always has the full history.
 
+On a workstream with dependent repositories, one branch can have a pull request
+in every repository: the primary one and a companion PR in each dependent
+repository. Called without `org`/`repo`, `github_pr_find`,
+`github_pr_review_comments`, `github_pr_reviews` and `github_pr_conversation`
+cover all of them (`companion_prs.py`). `github_pr_find` adds a `prs` list with
+the PR in every repository; when the primary lookup fails it still searches
+the companions and reports the failure as `error`. The three listing tools label each item with its
+`repo` and `pr_number`, report the total in `count` and give each repository's
+own count in `prs` (`0` for a repository without an open PR). A repository
+whose listing fails gets an `error` in `prs` instead of a count, and the others
+are still read. Their `pr_number` is optional; when it is left out, the
+branch's open PR is looked up. Passing `org`/`repo` reads that one repository
+only. For a workspace-scoped token, a dependent repository whose GitHub org a
+different workspace names (as a workstream's `repoUrl` or among its
+`dependentRepos`) is left out, because reading it would use that workspace's
+token. The check fails closed: a dependent repository is read only when the
+workspace map shows its org named by the workstream's own workspace alone, so
+it is also left out when the workstream's workspace does not resolve, when the
+workstream list has never been readable, or when a stale map shows no
+workspace naming the org. A dependent repository listed twice in different
+letter case is read once. A dependent repository that is not hosted on GitHub
+is skipped.
+
 The write tools that carry prose — `github_create_pr`, `github_update_pr` and
 `github_pr_reply` — refuse a title, body or comment that carries a private link
 (a claude.ai page link, a bare session id, or an attribution trailer) before the
@@ -449,6 +472,74 @@ PR") is excluded by the matcher. For the rare job that must open a pull request 
 `allow_pr_instruction=true` overrides the check — the same escape-hatch shape as
 `allow_commit_language`. The matcher lives in
 [`prompt_linting.py`](prompt_linting.py) beside the commit-language linter.
+
+## Collision guard
+
+Before it submits, `workstream_submit_task` looks at whether the target branch already
+has work in flight, and **refuses by default** when it does. Two jobs on the same
+branch produce overlapping commits and wasted runs; the guard puts the two signals a
+human reads off the pull request and the workstream in front of the caller at the
+moment of submitting. It blocks when either is true:
+
+- the workstream has an **active** job (`RUNNING` or `UNRESPONSIVE` — a worker holds
+  the branch) or a **pending** job, `SUBMITTED` or `LOST` (`LOST` is a label, not a
+  terminal status: the controller can still dispatch a lost job to a matching worker
+  or re-dispatch it on restart, so it can still take the branch);
+- the branch's open pull request carries an **agent-dispatched** CI label —
+  `ci: auto-review`, `ci: auto-fix` or `ci: implementing`, each meaning CI already sent
+  a coding agent to edit the branch. The other in-progress labels (`ci: validating`,
+  `ci: full tests`) mean CI machinery, not an agent, and do not block.
+
+The job reads need a resolved workstream and are skipped for a brand-new branch, but
+the PR-label read still runs from the submission's `repo_url` and `target_branch`, so
+the label guard cannot be bypassed by submitting to a branch no workstream was
+registered for yet. Both reads are best-effort: a transient controller or GitHub error
+contributes nothing rather than making submission impossible.
+
+A submission that names a `workstream_id` together with a `target_branch` other than
+that workstream's default branch is still checked out on `target_branch` by the
+controller. When another workstream owns that branch, its active and pending jobs
+are read too and block the submission the same way. The same holds for the
+workstream's default branch name in a `repo_url` that names a different repository:
+that is another repository's branch, so its owner is looked up there. An omitted
+`target_branch` counts as the workstream's default branch, as it does for the
+controller, so a bare `repo_url` naming another repository is checked the same way.
+Likewise the PR-label read uses
+the submission's `repo_url` when one is given, since the controller checks the job out
+in that repository, and falls back to the workstream's repository only when it is
+absent; a `repo_url` naming a repository other than the workstream's passes the same
+org and repository scope gates as a brand-new branch. In the workstream's own
+repository, a `target_branch` other than its default branch must still pass the
+repository and branch scope gate, because the workstream authorizes only its own branch
+and another workspace may own that one.
+
+The guard honours the caller's workspace scope. For a brand-new branch, the org parsed
+from `repo_url` must pass `_require_org_in_scope`, the same gate as the direct GitHub
+tools, before any PR lookup is routed to it. A workstream resolved from `target_branch`
+alone is read only when it is in the caller's scope. Anything outside that scope is
+neither read nor described in a refusal, and the controller decides the submission.
+
+`queue_behind_inflight=true` submits anyway, for a caller who has decided the new work
+must follow the in-flight job — it does not reorder or wait, it simply submits now.
+Unlike `sensitive_file_protection_enabled` / `skip_agent_permission_prompts`, this is a
+normal caller decision, not a capability escalation, so an in-flight agent may set it.
+
+The same labels are surfaced in the read tools so the signal is visible before a
+submission is even attempted: `workstream_get_status` and `workstream_context` add a
+`pull_request` block with `labels`, `draft` and `agent_dispatched_labels` (in
+`workstream_context`, whose PR may be closed or merged, `agent_dispatched_labels` is
+empty unless the PR is open), and
+`workstream_list` attaches `pullRequestLabels` / `pullRequestDraft` /
+`agentDispatchedLabels` per entry when called with `include_pull_request_labels=true`
+(a client-side GitHub call per entry with an open PR — narrow the listing first).
+
+CI's own automated dispatch is unaffected: `submit-agent-job.sh` and the staged-request
+scripts POST directly to the controller's `/api/submit` endpoint and never call this
+MCP tool, so there is nothing for CI to opt out of. The agent-dispatched label set is
+pinned in `AGENT_DISPATCHED_PR_LABELS` (in
+[`workstream_submit_tools.py`](workstream_submit_tools.py)), duplicated from the
+`ci:`-label writer `tools/ci/pr-status-labels.py` and held to it by a constant-intent
+test.
 
 ## Letting a Job Edit Agent Tooling (`.claude/hooks/`)
 

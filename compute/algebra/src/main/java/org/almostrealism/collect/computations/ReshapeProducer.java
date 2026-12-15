@@ -384,18 +384,14 @@ public class ReshapeProducer
 	 * members of the reshaped producer where they are stored, and that storage may itself be read
 	 * through an ordering (the entries of a sparse matrix can be stored in another order, or start
 	 * part way into an ordered collection), so the ordering of the explicit shape is read
-	 * {@link Shape#getOrdering(TraversalOrdering) as the reshaped producer reads it}. The result
-	 * of a computed producer is stored in order, so the ordering of the explicit shape alone
-	 * describes it.
+	 * {@link #getOrdering(TraversalOrdering) as this reshape reads any order}.
 	 *
 	 * @return the unbound ordering of this reshape's memory, or {@code null} if this reshape has
 	 *         no ordering of its own
 	 */
 	protected TraversalOrdering getMemoryOrder() {
 		TraversalOrdering own = getOwnOrder();
-		if (own == null) return null;
-
-		return producer instanceof Shape ? ((Shape<?>) producer).getOrdering(own) : own;
+		return own == null ? null : getOrdering(own);
 	}
 
 	/**

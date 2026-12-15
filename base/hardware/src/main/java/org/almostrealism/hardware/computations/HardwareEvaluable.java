@@ -386,6 +386,21 @@ public class HardwareEvaluable<T> implements
 
 	public ContextSpecific<Evaluable<T>> getKernel() { return kernel; }
 
+	/**
+	 * Returns the operation that {@link #withDestination(MemoryBank)} evaluates into the
+	 * destination: the kernel, followed through every nested {@link HardwareEvaluable}, or null
+	 * when a {@link #setShortCircuit(Evaluable) short-circuit} at any level replaces the kernel
+	 * with a host evaluation, which this evaluable would run instead.
+	 *
+	 * @return the innermost kernel, or null when a short-circuit is set
+	 */
+	public Evaluable<?> getDestinationOperation() {
+		if (shortCircuit != null) return null;
+
+		Evaluable<T> ev = getKernel().getValue();
+		return ev instanceof HardwareEvaluable<?> ? ((HardwareEvaluable<?>) ev).getDestinationOperation() : ev;
+	}
+
 	@Override
 	public Multiple<T> createDestination(int size) {
 		return destination == null ? getKernel().getValue().createDestination(size) : destination.createDestination(size);

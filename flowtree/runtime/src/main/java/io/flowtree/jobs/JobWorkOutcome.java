@@ -51,6 +51,9 @@ class JobWorkOutcome {
     /** The outcome recorded by {@link #capture(boolean, Exception)}; {@code null} means nothing was orphaned. */
     private String capturedDescription;
 
+    /** The branch's repositories as recorded by {@link #capture(boolean, Exception)}, or {@code null} before it runs. */
+    private BranchPullRequests capturedPullRequests;
+
     /** Preserves the work of a job that fails after producing it. */
     private final WorkingTreeRescue rescue;
 
@@ -104,6 +107,74 @@ class JobWorkOutcome {
         return !job.getSkippedFiles().isEmpty()
                 && job.getStagedFiles().isEmpty()
                 && !job.hasPublishedCommit();
+    }
+
+    /**
+     * Returns whether the job committed in the repository at {@code repoPath},
+     * the primary repository or a dependent one. A job whose git operations
+     * never ran committed nowhere.
+     *
+     * @param repoPath a repository working directory
+     * @return {@code true} when a commit was made in that repository
+     */
+    boolean committedIn(String repoPath) {
+        GitCommitHandler handler = job.commitHandler();
+        return handler != null && handler.hasCommittedIn(repoPath);
+    }
+
+    /**
+     * Returns the pull-request view of the job's branch across its primary and
+     * dependent repositories. Once {@link #capture(boolean, Exception)} has
+     * run this is the view it recorded while the workspace lock was held,
+     * because the repositories' {@code origin} remotes are read from working
+     * directories that may belong to another job by the time the completion
+     * event is built. Before that it is read from the job's directories now.
+     *
+     * @return the branch's pull requests; never {@code null}
+     */
+    BranchPullRequests branchPullRequests() {
+        return capturedPullRequests != null ? capturedPullRequests : BranchPullRequests.forJob(job);
+    }
+
+    /**
+     * Returns the review threads that hold back a job asked to act on review
+     * feedback: unresolved, unanswered threads on the branch's open pull
+     * requests (see {@link BranchPullRequests#unansweredThreads}), except those
+     * in a repository the job committed to, since that commit may be the fix
+     * the thread asked for. A job whose prompt does not
+     * ask for review feedback is not held to them, and its pull requests are
+     * not looked up.
+     *
+     * @param prompt       the job's task prompt
+     * @param pullRequests the branch's pull requests in every repository
+     * @return the threads left unaddressed, empty when there are none
+     */
+    List<BranchPullRequests.UnansweredThread> unaddressedReviewFeedback(
+            String prompt, BranchPullRequests pullRequests) {
+        if (!BranchPullRequests.asksForReviewFeedback(prompt)) return Collections.emptyList();
+        return pullRequests.unansweredThreads().stream()
+                .filter(thread -> !committedIn(thread.pullRequest().repoPath()))
+                .toList();
+    }
+
+    /**
+     * Returns the repositories whose review feedback a job asked to act on it
+     * could not have checked: the open pull request, or its review threads,
+     * could not be read (see {@link BranchPullRequests#unchecked}). As with
+     * {@link #unaddressedReviewFeedback}, a repository the job committed to
+     * is left out, and a job whose prompt does not ask for review feedback is
+     * not held to any and looks nothing up.
+     *
+     * @param prompt       the job's task prompt
+     * @param pullRequests the branch's pull requests in every repository
+     * @return the repositories left unchecked, empty when there are none
+     */
+    List<BranchPullRequests.UncheckedRepository> uncheckedReviewFeedback(
+            String prompt, BranchPullRequests pullRequests) {
+        if (!BranchPullRequests.asksForReviewFeedback(prompt)) return Collections.emptyList();
+        return pullRequests.unchecked().stream()
+                .filter(repository -> !committedIn(repository.repoPath()))
+                .toList();
     }
 
     /**
@@ -204,6 +275,7 @@ class JobWorkOutcome {
     void capture(boolean locked, Exception error) {
         capturedDescription = computeUnpublishedWork();
         captured = true;
+        capturedPullRequests = BranchPullRequests.forJob(job);
         if (!locked) {
             job.warn("Workspace lock was not held; the completion snapshot of "
                     + job.getWorkingDirectory() + " may not reflect this job alone, so its work"

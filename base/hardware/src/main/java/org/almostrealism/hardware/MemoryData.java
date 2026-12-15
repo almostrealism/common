@@ -30,6 +30,7 @@ import io.almostrealism.relation.Node;
 import org.almostrealism.hardware.mem.Bytes;
 import org.almostrealism.hardware.mem.BytesView;
 
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -519,13 +520,22 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	 * Reads data from an input stream into this memory.
 	 *
 	 * <p>Expects data in double format (8 bytes per element). Reads exactly
-	 * {@code getMemLength() * 8} bytes from the stream.</p>
+	 * {@code getMemLength() * 8} bytes from the stream, and nothing reaches this
+	 * memory unless all of them were read.</p>
 	 *
 	 * @param in Input stream to read from
+	 * @throws EOFException If the stream ends before all of the values were read
 	 * @throws IOException If reading from the stream fails
 	 */
 	default void read(InputStream in) throws IOException {
-		read(ByteBuffer.wrap(in.readNBytes(8 * getMemLength())));
+		int expected = Double.BYTES * getMemLength();
+		byte[] values = in.readNBytes(expected);
+
+		if (values.length < expected) {
+			throw new EOFException("Expected " + expected + " bytes but the stream ended after " + values.length);
+		}
+
+		read(ByteBuffer.wrap(values));
 	}
 
 	/**
@@ -777,6 +787,19 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	 */
 	default TraversalOrdering getMemOrdering(TraversalOrdering order) {
 		return order.compose(getDelegateMemOrdering());
+	}
+
+	/**
+	 * Returns {@code true} when logical element {@code i} of this memory is element {@code i}
+	 * of its backing memory, so that a value written to the backing memory in order is read back
+	 * in the same order. That holds when there is no {@link #getMemOrdering() memory ordering};
+	 * an implementation that maps its logical elements in any other way, such as a shape that
+	 * repeats or permutes them, refines this.
+	 *
+	 * @return whether this memory's logical elements are its backing memory in order
+	 */
+	default boolean isRegularLayout() {
+		return getMemOrdering() == null;
 	}
 
 	/**

@@ -422,6 +422,10 @@ def memory_store(
     except ConnectionError as e:
         return {"ok": False, "error": f"Memory store failed: {e}"}
 
+    if not isinstance(entry, dict) or entry.get("ok") is False or "error" in entry:
+        detail = entry.get("error") if isinstance(entry, dict) else entry
+        return {"ok": False, "error": f"Memory store failed: {detail}"}
+
     entry["ok"] = True
     entry["reformulated_stored"] = rewrite is not None
     if want_reformulation and degraded_reason:

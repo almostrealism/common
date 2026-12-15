@@ -314,11 +314,16 @@ public class HnswIndex implements CodeFeatures, Destroyable {
 	 * vector, and the top results are selected on the host.</p>
 	 *
 	 * @param queryVector query vector (must match configured dimension)
-	 * @param topK        number of results to return
+	 * @param topK        number of results to return; zero yields an empty list
 	 * @return list of (id, similarity) pairs ordered by descending similarity
+	 * @throws IllegalArgumentException if {@code topK} is negative
 	 */
 	public List<IdScore> search(PackedCollection queryVector, int topK) {
-		if (entryPointId == null || size() == 0) {
+		if (topK < 0) {
+			throw new IllegalArgumentException("topK must not be negative, but was " + topK);
+		}
+
+		if (topK == 0 || entryPointId == null || size() == 0) {
 			return new ArrayList<>();
 		}
 
@@ -513,12 +518,14 @@ public class HnswIndex implements CodeFeatures, Destroyable {
 	 * {@code limit} of them, ordered by descending similarity.
 	 *
 	 * @param similarities per-row similarity scores, indexed by storage row
-	 * @param limit        maximum number of results
+	 * @param limit        maximum number of results; none are selected when it is not positive
 	 * @param include      filter deciding which nodes participate
 	 * @return the selected (id, similarity) pairs, best first
 	 */
 	private List<IdScore> topByScore(double[] similarities, int limit,
 									 Predicate<Node> include) {
+		if (limit <= 0) return new ArrayList<>();
+
 		PriorityQueue<IdScore> best = new PriorityQueue<>(
 				Comparator.comparingDouble((IdScore s) -> s.score));
 
