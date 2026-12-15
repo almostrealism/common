@@ -217,7 +217,7 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 		int fftSize = synthesisSize(sourceSize, hopSize);
 
 		if (hopSize >= fftSize) {
-			warn("Hop size " + hopSize + " is not smaller than the largest transform size " + fftSize +
+			warn("Hop size " + hopSize + " is not smaller than the transform size " + fftSize +
 					"; samples between windows will be silent");
 		}
 
