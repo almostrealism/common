@@ -44,6 +44,7 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.CollectionProviderProducer;
 import org.almostrealism.collect.computations.ReshapeProducer;
 import org.almostrealism.hardware.Hardware;
+import org.almostrealism.hardware.HardwareException;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -507,6 +508,35 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 		}
 
 		assertEquals(0, new DefaultTraversalOrdering(0, OptionalInt.of(0)).getLength().getAsInt());
+	}
+
+	/**
+	 * A view at an offset into a collection read through a bounded shift composes the view offset
+	 * with that shift, and the composition reports the shift's extent. Every position the view can
+	 * map stays below that extent, because a view that would reach past the end of the collection
+	 * it delegates to is rejected when it is created.
+	 */
+	@Test(timeout = 10000)
+	public void offsetViewOfBoundedShiftStaysWithinItsLength() {
+		PackedCollection backing = pack(10.0, 20.0, 30.0, 40.0, 50.0);
+		PackedCollection shifted = new PackedCollection(shape(3), 0, backing, 0,
+				new DefaultTraversalOrdering(2, OptionalInt.of(3)));
+		assertReadsThroughMemOrdering(new double[] { 30.0, 40.0, 50.0 }, shifted);
+
+		PackedCollection tail = new PackedCollection(shape(2), 0, shifted, 1);
+		TraversalOrdering order = tail.getMemOrdering();
+		assertReadsThroughMemOrdering(new double[] { 40.0, 50.0 }, tail);
+		assertEquals(5, order.getLength().getAsInt());
+		assertEquals(3, order.indexOf(0));
+		assertEquals(4, order.indexOf(1));
+		assertTrue("the last position should be below the length", order.indexOf(1) < order.getLength().getAsInt());
+
+		try {
+			new PackedCollection(shape(3), 0, shifted, 1);
+			Assert.fail("a view of 3 at offset 1 should not fit within a collection of 3");
+		} catch (HardwareException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("beyond the length"));
+		}
 	}
 
 	/**
