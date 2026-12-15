@@ -2013,8 +2013,9 @@ of the fixed code); for a task that names a test (a Java class or
 function), a completed master "Build and Test" run whose head is that commit or
 descends from it and whose job log shows that test ran and passed — every test
 in it, when the task names a whole class or file (a green run that skipped or
-never selected the test does not count); and a closing note naming both, written in the same
-`tracker_update_task` call that sets `status` to `closed`, as a first line
+never selected the test does not count); and a closing note naming both,
+written in the same `tracker_update_task` call that sets `status` to `closed`,
+as a first line
 `Closed by backlog triage: <UTC date>. ...` prefixed to the unchanged
 description, and repeated as a `comment` artifact so the record survives an edit
 to the description. The round re-reads the task and its artifacts just before
