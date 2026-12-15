@@ -137,6 +137,9 @@ public class InstructionPromptBuilder {
     /** Filesystem paths to dependent repo checkouts made available to the agent. */
     private List<String> dependentRepoPaths;
 
+    /** The branch's pull requests across every repository, or {@code null}. */
+    private BranchPullRequests branchPullRequests;
+
     /**
      * Description of a git tampering violation from a prior session.
      * When set, a stern warning is prepended above all content.
@@ -425,6 +428,21 @@ public class InstructionPromptBuilder {
      */
     public InstructionPromptBuilder setDependentRepoPaths(List<String> dependentRepoPaths) {
         this.dependentRepoPaths = dependentRepoPaths;
+        return this;
+    }
+
+    /**
+     * Sets the branch's pull requests across the primary and dependent
+     * repositories. When the branch spans dependent repositories, the prompt
+     * lists its open pull request in every repository and states that review
+     * feedback on any of them is in scope; a single-repository branch is not
+     * looked up at all.
+     *
+     * @param branchPullRequests the branch's pull requests, or {@code null} for none
+     * @return this builder for chaining
+     */
+    public InstructionPromptBuilder setBranchPullRequests(BranchPullRequests branchPullRequests) {
+        this.branchPullRequests = branchPullRequests;
         return this;
     }
 
@@ -887,6 +905,7 @@ public class InstructionPromptBuilder {
             sb.append("top-level review verdicts and their bodies (a reviewer's overview text, or ");
             sb.append("GitHub Copilot's per-round summary) -- that content is invisible to ");
             sb.append("github_pr_review_comments and github_pr_conversation.\n\n");
+            appendBranchPullRequests(sb);
 
             sb.append("Use github_update_pr to correct a pull request's title or description ");
             sb.append("when it no longer matches the branch; it edits only those two fields, ");
@@ -1031,7 +1050,10 @@ public class InstructionPromptBuilder {
             sb.append("repository and to make the changes the primary repository's fix ");
             sb.append("genuinely requires — they are NOT the target of the task. Do not go ");
             sb.append("hunting for work in them; change one only when the primary repository's ");
-            sb.append("fix cannot be completed without it.\n\n");
+            sb.append("fix cannot be completed without it. The one exception is review feedback ");
+            sb.append("on this branch's own pull requests: a review thread on the branch's pull ");
+            sb.append("request in a dependent repository is part of this branch's work, and ");
+            sb.append("resolving it there is in scope.\n\n");
             sb.append("They are on the same branch (");
             sb.append(targetBranch != null ? targetBranch : "default");
             sb.append(") and any changes you make in them will be committed automatically when ");
@@ -1283,6 +1305,34 @@ public class InstructionPromptBuilder {
         sb.append("\n--- END USER REQUEST ---");
 
         return sb.toString();
+    }
+
+    /**
+     * Appends the Pull Requests on This Branch section when the branch spans
+     * dependent repositories: the branch's open pull request in every
+     * repository, and that review feedback on any of them is in scope. Without
+     * it an agent asked to resolve PR comments reads the primary pull request,
+     * finds it clean, and reports success while a companion pull request in a
+     * dependent repository still has open threads.
+     *
+     * @param sb the prompt under construction
+     */
+    private void appendBranchPullRequests(StringBuilder sb) {
+        if (branchPullRequests == null || !branchPullRequests.spansDependentRepositories()) return;
+        sb.append("## Pull Requests on This Branch\n");
+        sb.append("This branch lives in more than one repository, so it can have a pull ");
+        sb.append("request in each: the primary repository's and a companion pull request in ");
+        sb.append("each dependent repository. Its open pull requests are:\n");
+        sb.append(branchPullRequests.listing("- ", "(none found; check again with github_pr_find)"));
+        sb.append("\nReview feedback on ANY of these pull requests is part of this branch's ");
+        sb.append("work and in scope. A request about \"PR comments\" or review feedback ");
+        sb.append("covers every one of them, not just the primary repository's. Called ");
+        sb.append("without org/repo, github_pr_find, github_pr_review_comments, ");
+        sb.append("github_pr_reviews and github_pr_conversation return results for every ");
+        sb.append("repository, each labelled by repo; reply to a thread with github_pr_reply, ");
+        sb.append("passing that thread's org/repo and pr_number. A job asked to act on ");
+        sb.append("review feedback does not end as a success while a thread on any of ");
+        sb.append("these pull requests is unresolved, unanswered and unaddressed.\n\n");
     }
 
     /**
