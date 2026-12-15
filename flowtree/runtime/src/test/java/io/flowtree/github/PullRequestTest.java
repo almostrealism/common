@@ -16,16 +16,20 @@
 
 package io.flowtree.github;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 /**
  * Tests {@link PullRequest}'s URL parsers, which recover a pull request's
  * number and its repository's {@code owner/repo} from a pull-request URL when
- * no richer context (an auto-PR context, a listing's JSON) is available.
+ * no richer context (an auto-PR context, a listing's JSON) is available, and
+ * how it tells a pull request from a fork apart from the listed repository's own.
  */
 public class PullRequestTest extends TestSuiteBase {
 
@@ -73,5 +77,24 @@ public class PullRequestTest extends TestSuiteBase {
         assertNull(PullRequest.ownerRepoFromUrl("https://github.com/acme/app"));
         assertNull(PullRequest.ownerRepoFromUrl("https://gitlab.com/acme/app/pull/9"));
         assertNull(PullRequest.ownerRepoFromUrl("https://github.com.evil.example/acme/app/pull/9"));
+    }
+
+    /**
+     * A pull request is from another repository only when its head repository
+     * is present and differs, ignoring case; a deleted fork's pull request,
+     * which has no head repository, is not.
+     */
+    @Test(timeout = 30000)
+    public void isFromOtherRepositoryComparesHeadRepository() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        PullRequest own = new PullRequest(mapper.readTree(
+                "{\"head\":{\"ref\":\"feature\",\"repo\":{\"full_name\":\"Acme/App\"}}}"));
+        PullRequest fork = new PullRequest(mapper.readTree(
+                "{\"head\":{\"ref\":\"feature\",\"repo\":{\"full_name\":\"someone/app\"}}}"));
+        PullRequest deletedFork = new PullRequest(mapper.readTree(
+                "{\"head\":{\"ref\":\"feature\",\"repo\":null}}"));
+        assertFalse(own.isFromOtherRepository("acme/app"));
+        assertTrue(fork.isFromOtherRepository("acme/app"));
+        assertFalse(deletedFork.isFromOtherRepository("acme/app"));
     }
 }

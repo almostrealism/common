@@ -193,22 +193,30 @@ def workstream_list(
             the most recent job that recorded one. Absent when no recent
             job did. Same per-workstream cost as ``include_status``, and
             served from the same read when both are requested.
-        include_pull_request_state: When ``True``, each entry also carries
-            ``pullRequestState`` (the GitHub-derived state for the branch's
-            most recently updated PR — ``open`` / ``closed`` / ``merged``
-            plus ``mergedAt`` / ``closedAt`` / ``number`` / ``url``) and
-            ``prCount`` (the total number of PRs the branch has had across
-            all states). The lookup is coalesced by repository so a
-            multi-row list that lives on two repositories issues two
-            GitHub calls, not one per workstream. Cached for 60 s by the
-            controller. Off by default because the GitHub call is the
-            first thing a slow listing can pay for.
+        include_pull_request_state: When ``True``, each entry whose
+            branch's pull requests are known carries ``prCount`` (the
+            number of PRs the branch has had, in every state; ``0`` means
+            it has none) and, when that is not zero,
+            ``pullRequestState`` (the GitHub-derived state of its most
+            recent PR — ``open`` / ``closed`` / ``merged`` plus
+            ``mergedAt`` / ``closedAt`` / ``number`` / ``url``). The
+            controller reads one page of the repository's 100 most
+            recently updated PRs per repository (cached 60 s), and asks
+            GitHub by head branch for each listed branch that page does
+            not cover, up to 100 such lookups per listing (each cached
+            for an hour). An entry whose pull requests are not known —
+            GitHub unreachable, or the branch past that per-listing
+            budget — has no ``prCount``; repeat the listing to fill it
+            in. Off by default because the GitHub calls are the first
+            thing a slow listing can pay for.
         include_lifecycle: When ``True``, each entry carries ``lifecycle``
             and ``lifecycleReason``. ``lifecycle`` is one of
             ``"standing"`` / ``"orchestrator"`` / ``"active"`` /
             ``"merged"`` / ``"abandoned"`` / ``"idle"`` / ``"unknown"``.
             Standing and orchestrator workstreams are classified from
-            their ``kind`` and never report ``merged``. Requires the same
+            their ``kind`` and never report ``merged``. ``"unknown"``
+            is reported when the branch's pull requests are not known
+            (see ``include_pull_request_state``), never ``"idle"``. Requires the same
             GitHub lookup as ``include_pull_request_state``; the cost
             is opt-in.
         idle_days: Window (in days) used by the ``lifecycle`` classifier

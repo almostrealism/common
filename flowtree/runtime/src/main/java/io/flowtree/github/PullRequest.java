@@ -209,6 +209,21 @@ public record PullRequest(JsonNode json) {
     }
 
     /**
+     * Returns whether the head branch is known to live in a repository other
+     * than {@code ownerRepo}, as it does for a pull request from a fork. A
+     * pull request whose head repository GitHub omits (a deleted fork) is not
+     * reported as one, since nothing shows it is from elsewhere.
+     *
+     * @param ownerRepo the {@code owner/repo} the pull request was listed on
+     * @return {@code true} when {@code head.repo.full_name} is present and
+     *         names a different repository, ignoring case
+     */
+    public boolean isFromOtherRepository(String ownerRepo) {
+        String headRepo = json.path("head").path("repo").path("full_name").asText(null);
+        return headRepo != null && !headRepo.equalsIgnoreCase(ownerRepo);
+    }
+
+    /**
      * Returns the name of the branch the pull request merges into.
      *
      * @return the {@code base.ref}, or {@code null} when absent
