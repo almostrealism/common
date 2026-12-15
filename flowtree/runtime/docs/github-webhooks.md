@@ -55,6 +55,9 @@ carries `linkedBacklogOmitted`).
 
 A job counts as running or pending when the job store still records it as
 `STARTED` or `SUBMITTED` with no completion, however long ago it was accepted.
+A job the controller has announced but not yet written to the store (one
+submitted from Slack or through the shell-command endpoint) counts too, unless
+the store records it as finished. Each job is listed once.
 
 The offer is also returned in the response body as `archiveOffer`, so it is
 visible in GitHub's *Recent Deliveries*:

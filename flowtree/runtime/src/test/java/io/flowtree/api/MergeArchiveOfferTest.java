@@ -24,6 +24,7 @@ import io.flowtree.api.GitHubWebhookHandler.Delivery;
 import io.flowtree.api.GitHubWebhookHandler.Outcome;
 import io.flowtree.api.MergeArchiveOffer.Disposition;
 import io.flowtree.controller.JobStatsStore;
+import io.flowtree.controller.PendingJob;
 import io.flowtree.github.GitHubWebhookSignature;
 import io.flowtree.jobs.JobCompletionEvent;
 import io.flowtree.slack.NotifierRegistry;
@@ -36,16 +37,19 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
-import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -106,6 +110,12 @@ public class MergeArchiveOfferTest extends TestSuiteBase {
     /** Stand-in for the tracker service. */
     private HttpServer tracker;
 
+    /** The job store a test attached to the notifier, or {@code null}. */
+    private JobStatsStore store;
+
+    /** The temporary directory holding {@link #store}, or {@code null}. */
+    private Path storeDir;
+
     /**
      * Registers one workstream, starts the tracker stub and builds the handler.
      *
@@ -129,10 +139,48 @@ public class MergeArchiveOfferTest extends TestSuiteBase {
         handler.setTracker(new TrackerService("http://127.0.0.1:" + tracker.getAddress().getPort(), null));
     }
 
-    /** Stops the tracker stub. */
+    /**
+     * Stops the tracker stub, and closes and deletes the job store when a
+     * test opened one.
+     *
+     * @throws IOException if the store directory cannot be deleted
+     */
     @After
-    public void tearDown() {
+    public void tearDown() throws IOException {
         if (tracker != null) tracker.stop(0);
+        if (store != null) store.close();
+        if (storeDir != null) {
+            try (Stream<Path> paths = Files.walk(storeDir)) {
+                for (Path path : paths.sorted(Comparator.reverseOrder()).collect(Collectors.toList())) {
+                    Files.delete(path);
+                }
+            }
+        }
+    }
+
+    /**
+     * Opens a job store in a temporary directory and attaches it to the
+     * notifier; {@link #tearDown()} closes and deletes it.
+     *
+     * @param opened the store to open, not yet initialized
+     * @return the opened store
+     */
+    private <S extends JobStatsStore> S attachStore(S opened) {
+        opened.initialize();
+        store = opened;
+        registry.primary().setStatsStore(opened);
+        return opened;
+    }
+
+    /**
+     * Returns the database path for a store in a fresh temporary directory.
+     *
+     * @return the database path
+     * @throws IOException if the directory cannot be created
+     */
+    private String storePath() throws IOException {
+        storeDir = Files.createTempDirectory("merge-offer-store");
+        return storeDir.resolve("stats").toString();
     }
 
     /**
@@ -422,27 +470,116 @@ public class MergeArchiveOfferTest extends TestSuiteBase {
      */
     @Test(timeout = 60000)
     public void oldPendingJobBeyondHistoryWindowDefersOffer() throws IOException {
-        File dir = Files.createTempDirectory("merge-offer-store").toFile();
-        JobStatsStore store = new JobStatsStore(new File(dir, "stats").getAbsolutePath());
-        store.initialize();
-        try {
-            Instant base = Instant.now().minusSeconds(3600);
-            store.recordJobSubmitted("job-old", WORKSTREAM, "old work", null, null, base);
-            for (int i = 0; i < 110; i++) {
-                String id = "job-" + i;
-                store.recordJobStarted(id, WORKSTREAM, "work", base.plusSeconds(60 + i));
-                store.recordJobCompleted(WORKSTREAM, JobCompletionEvent.success(id, "work"));
+        JobStatsStore jobs = attachStore(new JobStatsStore(storePath()));
+        Instant base = Instant.now().minusSeconds(3600);
+        jobs.recordJobSubmitted("job-old", WORKSTREAM, "old work", null, null, base);
+        for (int i = 0; i < 110; i++) {
+            String id = "job-" + i;
+            jobs.recordJobStarted(id, WORKSTREAM, "work", base.plusSeconds(60 + i));
+            jobs.recordJobCompleted(WORKSTREAM, JobCompletionEvent.success(id, "work"));
+        }
+        assertFalse(jobs.getRecentJobs(WORKSTREAM, 100).stream()
+                .anyMatch(e -> "job-old".equals(e.getJobId())));
+
+        MergeArchiveOffer offer = deliverClosed("d-old-pending", true).archiveOffer();
+
+        assertEquals(Disposition.DEFERRED, offer.disposition());
+        assertEquals(List.of("job-old"), offer.inFlightJobIds());
+    }
+
+    /**
+     * A submission announced to the notifier but never written to the store
+     * (the Slack and shell-command paths) still defers the offer when a store
+     * is configured.
+     *
+     * @throws IOException if the store directory cannot be created
+     */
+    @Test(timeout = 30000)
+    public void submissionMissingFromStoreDefersOffer() throws IOException {
+        JobStatsStore jobs = attachStore(new JobStatsStore(storePath()));
+        registry.primary().onJobSubmitted(WORKSTREAM, JobCompletionEvent.started("job-slack", "slack work"));
+        assertNull(jobs.getJob("job-slack"));
+        posted.clear();
+
+        MergeArchiveOffer offer = deliverClosed("d-unpersisted", true).archiveOffer();
+
+        assertEquals(Disposition.DEFERRED, offer.disposition());
+        assertEquals(List.of("job-slack"), offer.inFlightJobIds());
+        assertTrue(posted.get(0), posted.get(0).contains("`job-slack`"));
+    }
+
+    /**
+     * A job the notifier still remembers as running, but which the store
+     * records as finished, does not defer the offer.
+     *
+     * @throws IOException if the store directory cannot be created
+     */
+    @Test(timeout = 30000)
+    public void jobFinishedInStoreDoesNotDeferOffer() throws IOException {
+        JobStatsStore jobs = attachStore(new JobStatsStore(storePath()));
+        jobs.recordJobStarted("job-elsewhere", WORKSTREAM, "work", Instant.now().minusSeconds(60));
+        registry.primary().onJobStarted(WORKSTREAM, JobCompletionEvent.started("job-elsewhere", "work"));
+        jobs.recordJobCompleted(WORKSTREAM, JobCompletionEvent.success("job-elsewhere", "work"));
+
+        MergeArchiveOffer offer = deliverClosed("d-finished-elsewhere", true).archiveOffer();
+
+        assertEquals(Disposition.OFFERED, offer.disposition());
+        assertTrue(offer.inFlightJobIds().isEmpty());
+    }
+
+    /**
+     * A job known to both the store and the notifier is named once.
+     *
+     * @throws IOException if the store directory cannot be created
+     */
+    @Test(timeout = 30000)
+    public void jobKnownToStoreAndNotifierIsNamedOnce() throws IOException {
+        JobStatsStore jobs = attachStore(new JobStatsStore(storePath()));
+        jobs.recordJobSubmitted("job-both", WORKSTREAM, "work", null, null, Instant.now().minusSeconds(60));
+        registry.primary().onJobSubmitted(WORKSTREAM,
+                new JobCompletionEvent("job-both", JobCompletionEvent.Status.SUBMITTED, "work"));
+
+        assertEquals(List.of("job-both"), deliverClosed("d-both", true).archiveOffer().inFlightJobIds());
+    }
+
+    /**
+     * A job that starts between the store's pending and active queries is
+     * returned by both of them, and is still named only once.
+     *
+     * @throws IOException if the store directory cannot be created
+     */
+    @Test(timeout = 30000)
+    public void jobStartingBetweenStoreQueriesIsNamedOnce() throws IOException {
+        JobStatsStore jobs = attachStore(new StartsAfterPendingQuery(storePath()));
+        jobs.recordJobSubmitted("job-moving", WORKSTREAM, "work", null, null, Instant.now().minusSeconds(60));
+
+        MergeArchiveOffer offer = deliverClosed("d-moving", true).archiveOffer();
+
+        assertEquals(Disposition.DEFERRED, offer.disposition());
+        assertEquals(List.of("job-moving"), offer.inFlightJobIds());
+    }
+
+    /**
+     * A store whose pending jobs all start as soon as they have been listed,
+     * so the next active-job query sees them again.
+     */
+    private static final class StartsAfterPendingQuery extends JobStatsStore {
+        /**
+         * Creates the store.
+         *
+         * @param dbPath the database path
+         */
+        StartsAfterPendingQuery(String dbPath) {
+            super(dbPath);
+        }
+
+        @Override
+        public synchronized List<PendingJob> getPendingJobs(String workstreamId) {
+            List<PendingJob> pending = super.getPendingJobs(workstreamId);
+            for (PendingJob job : pending) {
+                recordJobStarted(job.jobId(), job.workstreamId(), "work", Instant.now());
             }
-            assertFalse(store.getRecentJobs(WORKSTREAM, 100).stream()
-                    .anyMatch(e -> "job-old".equals(e.getJobId())));
-            registry.primary().setStatsStore(store);
-
-            MergeArchiveOffer offer = deliverClosed("d-old-pending", true).archiveOffer();
-
-            assertEquals(Disposition.DEFERRED, offer.disposition());
-            assertEquals(List.of("job-old"), offer.inFlightJobIds());
-        } finally {
-            store.close();
+            return pending;
         }
     }
 }

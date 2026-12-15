@@ -42,6 +42,7 @@ import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -1105,18 +1106,34 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
      * because newer ones finished. Without a store the in-memory history is
      * all there is.</p>
      *
+     * <p>The store is not the only record of a submission: a job accepted
+     * through a path that notifies without persisting (a Slack message, the
+     * shell-command endpoint) exists only in the in-memory history until a
+     * worker reports it started. Every in-flight job of that history is
+     * therefore included too, unless the store records it as finished. Each
+     * job is listed once, even when it moves from pending to running between
+     * the two store queries.</p>
+     *
      * @param workstreamId the workstream identifier
-     * @return a (possibly empty) list of running or pending job IDs
+     * @return a (possibly empty) list of distinct running or pending job IDs
      */
     public List<String> getInFlightJobIds(String workstreamId) {
+        Set<JobCompletionEvent.Status> inFlight = EnumSet.of(
+                JobCompletionEvent.Status.SUBMITTED, JobCompletionEvent.Status.STARTED);
         if (workstreamId == null || statsStore == null) {
-            return getJobIds(workstreamId, EnumSet.of(JobCompletionEvent.Status.SUBMITTED,
-                    JobCompletionEvent.Status.STARTED));
+            return getJobIds(workstreamId, inFlight);
         }
-        List<String> ids = new ArrayList<>();
+        Set<String> ids = new LinkedHashSet<>();
         statsStore.getPendingJobs(workstreamId).forEach(job -> ids.add(job.jobId()));
         statsStore.getActiveJobs(workstreamId).forEach(job -> ids.add(job.jobId()));
-        return ids;
+        List<JobCompletionEvent> remembered = new ArrayList<>(
+                jobHistory.getOrDefault(workstreamId, Collections.emptyMap()).values());
+        for (JobCompletionEvent event : remembered) {
+            if (!inFlight.contains(event.getStatus()) || ids.contains(event.getJobId())) continue;
+            JobCompletionEvent persisted = statsStore.getJob(event.getJobId());
+            if (persisted == null || inFlight.contains(persisted.getStatus())) ids.add(event.getJobId());
+        }
+        return new ArrayList<>(ids);
     }
 
     /**
