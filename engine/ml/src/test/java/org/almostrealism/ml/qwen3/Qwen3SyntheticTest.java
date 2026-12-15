@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.fail;
 
 /**
@@ -320,6 +321,45 @@ public class Qwen3SyntheticTest extends TestSuiteBase {
 			assertEquals(0, model.run(5, null, out::add));
 			assertEquals("BOS and the EOS sampled after it should occupy two positions",
 					2, model.getAutoregressiveModel().getCurrentStep());
+		} finally {
+			model.destroy();
+		}
+	}
+
+	/**
+	 * {@link Qwen3#generate(int[], int, int...)} feeds the prompt, stops at the first of any of
+	 * the stop tokens (which it includes), and refuses a prompt and limit that would not fit in
+	 * the {@link Qwen3Config#seqLen} positions of the caches before feeding anything.
+	 */
+	@Test(timeout = 60000)
+	public void generateStopsAtAnyStopTokenAndChecksCacheLength() {
+		Qwen3Config config = new Qwen3Config(64, 192, 2, 4, 4, 100, 8, true, 10000.0);
+		List<Integer> loaded = new ArrayList<>();
+		Qwen3 model = new Qwen3(config, null, Qwen3Tokenizer.createTestTokenizer()) {
+			@Override
+			protected AutoregressiveModel<Integer> model(OperationProfile profile,
+														 ComputeRequirement... requirements) {
+				return new AutoregressiveModel<>(new PackedCollection(1), loaded::add,
+						() -> new PackedCollection(1), output -> loaded.get(loaded.size() - 1) + 1,
+						new PackedCollection(1));
+			}
+		};
+
+		try {
+			assertArrayEquals(new int[] { 11, 12, 13 }, model.generate(new int[] { 9, 10 }, 6, 20, 13));
+			assertEquals(List.of(9, 10, 11, 12, 13), loaded);
+
+			assertArrayEquals(new int[] { 4, 5 }, model.generate(new int[] { 3 }, 2));
+
+			loaded.clear();
+			try {
+				model.generate(new int[] { 1, 2, 3 }, 6, 4);
+				fail("A prompt of 3 tokens and 6 more fit in 8 positions");
+			} catch (IllegalArgumentException expected) {
+				assertTrue("A refused prompt was fed to the model", loaded.isEmpty());
+			}
+
+			assertArrayEquals(new int[] { 4, 5, 6, 7, 8 }, model.generate(new int[] { 1, 2, 3 }, 5));
 		} finally {
 			model.destroy();
 		}
