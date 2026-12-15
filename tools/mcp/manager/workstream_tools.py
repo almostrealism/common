@@ -205,7 +205,7 @@ def workstream_list(
             repository has more PRs than that page holds, it also asks
             GitHub by head branch for each listed branch, since the page
             may omit a branch's older PRs, up to 100 such lookups per
-            listing (each cached for an hour). An entry whose pull requests are not known —
+            listing (each cached for up to an hour). An entry whose pull requests are not known —
             GitHub unreachable, or the branch past that per-listing
             budget — has no ``prCount``; repeat the listing to fill it
             in. Off by default because the GitHub calls are the first

@@ -16,6 +16,7 @@
 
 package io.flowtree.api;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -54,13 +55,19 @@ import io.flowtree.workstream.Workstream;
  * <p>The second lookup is bounded and cached so that a listing of hundreds of
  * workstreams stays cheap. At most {@link #MAX_BRANCH_LOOKUPS_PER_WARM} branch
  * lookups run per {@link #warm} call, and each result is kept for
- * {@link #BRANCH_TTL_MS}. The long lifetime is safe because a branch lookup is
- * only ever combined with a fresh repository page, which takes precedence: any
- * change to one of the branch's pull requests (a new one opened, one merged or
- * closed) updates that pull request, which brings it onto the next repository
- * page in its current state. A branch the budget did not reach is reported as
- * unknown ({@code null}), never with a partial history, and is looked up by a
- * later listing.</p>
+ * {@link #BRANCH_TTL_MS} at most. A branch lookup is only ever combined with a
+ * fresh repository page, which takes precedence: any change to one of the
+ * branch's pull requests (a new one opened, one merged or closed) updates that
+ * pull request, which brings it onto the next repository page in its current
+ * state. That holds only while the page still reaches back to when the lookup
+ * was taken; once enough other pull requests have been updated to push a
+ * changed one off the page again, the lookup's copy of it may be out of date.
+ * Each lookup therefore records the newest update on the page it was taken
+ * against, and is used only while the current page's oldest update is no later
+ * than that; otherwise the branch is looked up again. Both times are GitHub's
+ * own, so the check does not depend on this process's clock. A branch the
+ * budget did not reach is reported as unknown ({@code null}), never with a
+ * partial history, and is looked up by a later listing.</p>
  *
  * <p>Every {@link #warm} call first discards the entries that have outlived
  * their lifetime, so the cache holds only what recent listings asked about
@@ -75,10 +82,10 @@ final class PullRequestStateCache {
     static final long REPOSITORY_TTL_MS = 60_000L;
 
     /**
-     * How long a head-filtered branch lookup is used, in milliseconds. See the
-     * class javadoc for why it can far exceed {@link #REPOSITORY_TTL_MS}.
+     * The longest a head-filtered branch lookup is used, in milliseconds. See
+     * the class javadoc for why it can far exceed {@link #REPOSITORY_TTL_MS},
+     * and for the page coverage that retires a lookup sooner.
      */
-    // TODO(review): a PR that leaves the page within the TTL reverts to the lookup's older, possibly stale copy.
     static final long BRANCH_TTL_MS = 60 * 60_000L;
 
     /** The most head-filtered branch lookups one {@link #warm} call issues. */
@@ -91,9 +98,15 @@ final class PullRequestStateCache {
      *                     grouped by head branch, most recently updated first
      * @param complete     whether the page holds every pull request of the
      *                     repository, so a branch it omits has none
+     * @param oldestUpdate the earliest {@code updated_at} on the page, or
+     *                     {@code null} when it carries none; every pull request
+     *                     updated later is on the page
+     * @param newestUpdate the latest {@code updated_at} on the page, or
+     *                     {@code null} when it carries none
      * @param resolvedAtMs when the page was fetched, in epoch milliseconds
      */
     private record RepositoryPage(Map<String, List<JsonNode>> byBranch, boolean complete,
+                                  Instant oldestUpdate, Instant newestUpdate,
                                   long resolvedAtMs) {
         /**
          * Returns whether the page is younger than {@link #REPOSITORY_TTL_MS}.
@@ -102,6 +115,20 @@ final class PullRequestStateCache {
          */
         boolean fresh(long nowMs) {
             return nowMs - resolvedAtMs <= REPOSITORY_TTL_MS;
+        }
+
+        /**
+         * Returns whether the page holds every pull request of the repository
+         * updated after {@code since}: either the page is the whole repository,
+         * or its oldest update is no later than {@code since}.
+         *
+         * @param since a GitHub {@code updated_at} time, or {@code null}
+         * @return {@code false} when {@code since} or the page's oldest update
+         *         is unknown and the page is not the whole repository
+         */
+        boolean reachesBack(Instant since) {
+            if (complete) return true;
+            return since != null && oldestUpdate != null && !oldestUpdate.isAfter(since);
         }
 
         /**
@@ -118,15 +145,22 @@ final class PullRequestStateCache {
         static RepositoryPage of(String ownerRepo, JsonNode listing, long nowMs) {
             if (listing == null || !listing.isArray()) return null;
             Map<String, List<JsonNode>> byBranch = new LinkedHashMap<>();
+            Instant oldest = null;
+            Instant newest = null;
             for (JsonNode node : listing) {
                 PullRequest pr = new PullRequest(node);
+                Instant updated = pr.updatedAt();
+                if (updated != null) {
+                    if (oldest == null || updated.isBefore(oldest)) oldest = updated;
+                    if (newest == null || updated.isAfter(newest)) newest = updated;
+                }
                 if (pr.isFromOtherRepository(ownerRepo)) continue;
                 String branchName = pr.headBranch();
                 if (branchName == null || branchName.isEmpty()) continue;
                 byBranch.computeIfAbsent(branchName, k -> new ArrayList<>()).add(node);
             }
             boolean complete = listing.size() < GitHubProxyHandler.PULL_REQUEST_PAGE_SIZE;
-            return new RepositoryPage(byBranch, complete, nowMs);
+            return new RepositoryPage(byBranch, complete, oldest, newest, nowMs);
         }
     }
 
@@ -135,9 +169,14 @@ final class PullRequestStateCache {
      *
      * @param pullRequests the branch's pull requests, most recently updated
      *                     first; empty when it has none
+     * @param coveredSince the newest {@code updated_at} on the repository page
+     *                     the lookup was taken against, or {@code null} when
+     *                     that page carried none; any pull request updated
+     *                     after it may have changed since the lookup
      * @param resolvedAtMs when the lookup ran, in epoch milliseconds
      */
-    private record BranchLookup(List<JsonNode> pullRequests, long resolvedAtMs) {
+    private record BranchLookup(List<JsonNode> pullRequests, Instant coveredSince,
+                                long resolvedAtMs) {
         /**
          * Returns whether the lookup is younger than {@link #BRANCH_TTL_MS}.
          *
@@ -145,6 +184,19 @@ final class PullRequestStateCache {
          */
         boolean fresh(long nowMs) {
             return nowMs - resolvedAtMs <= BRANCH_TTL_MS;
+        }
+
+        /**
+         * Returns whether this lookup may be combined with {@code page}: it is
+         * younger than {@link #BRANCH_TTL_MS}, and {@code page} holds every
+         * pull request updated since the lookup, so the page's copy supersedes
+         * any of the lookup's pull requests that changed afterwards.
+         *
+         * @param page  the repository's current page
+         * @param nowMs the current time, in epoch milliseconds
+         */
+        boolean answersWith(RepositoryPage page, long nowMs) {
+            return fresh(nowMs) && page.reachesBack(coveredSince);
         }
 
         /**
@@ -204,7 +256,7 @@ final class PullRequestStateCache {
      * the lookup budget allows: refreshes the page of every repository they
      * live on whose page is missing or stale, then looks up, within
      * {@link #MAX_BRANCH_LOOKUPS_PER_WARM}, each branch whose page is not the
-     * whole repository and no fresh branch lookup has answered. Entries that have
+     * whole repository and no branch lookup answers alongside that page. Entries that have
      * outlived their lifetime are discarded first.
      *
      * @param handler     the GitHub client to query
@@ -232,12 +284,15 @@ final class PullRequestStateCache {
             String branch = ws.getDefaultBranch();
             if (!needsBranchLookup(ownerRepo, branch)) continue;
             budget--;
+            RepositoryPage page = repositories.get(ownerRepo);
+            if (page == null) continue;
+            Instant coveredSince = page.newestUpdate();
             List<PullRequest> found = handler.listPullRequestsForBranch(ownerRepo, branch);
             if (found == null) continue;
             List<JsonNode> pullRequests = new ArrayList<>();
             for (PullRequest pr : found) pullRequests.add(pr.json());
             branches.put(new BranchKey(ownerRepo, branch),
-                    new BranchLookup(List.copyOf(pullRequests), clock.getAsLong()));
+                    new BranchLookup(List.copyOf(pullRequests), coveredSince, clock.getAsLong()));
         }
     }
 
@@ -260,7 +315,7 @@ final class PullRequestStateCache {
         List<JsonNode> listed = page.byBranch().getOrDefault(branch, List.of());
         if (page.complete()) return listed;
         BranchLookup lookup = branches.get(new BranchKey(ownerRepo, branch));
-        return lookup != null && lookup.fresh(now) ? lookup.after(listed) : null;
+        return lookup != null && lookup.answersWith(page, now) ? lookup.after(listed) : null;
     }
 
     /**
@@ -297,8 +352,8 @@ final class PullRequestStateCache {
     /**
      * Returns whether {@link #warm} must ask GitHub about {@code branch}
      * directly: its repository page is present and fresh but does not hold
-     * the whole repository, and no fresh branch lookup
-     * answers it. A missing or stale page means its refresh just failed (the
+     * the whole repository, and no branch lookup
+     * {@link BranchLookup#answersWith answers} it alongside that page. A missing or stale page means its refresh just failed (the
      * eviction at the start of {@link #warm} removes a stale page before the
      * refresh), so GitHub is not asked again branch by branch.
      *
@@ -313,6 +368,6 @@ final class PullRequestStateCache {
         if (page == null || !page.fresh(now)) return false;
         if (page.complete()) return false;
         BranchLookup lookup = branches.get(new BranchKey(ownerRepo, branch));
-        return lookup == null || !lookup.fresh(now);
+        return lookup == null || !lookup.answersWith(page, now);
     }
 }

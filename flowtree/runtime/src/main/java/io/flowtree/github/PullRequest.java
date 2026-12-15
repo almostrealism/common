@@ -19,6 +19,8 @@ package io.flowtree.github;
 import com.fasterxml.jackson.databind.JsonNode;
 import io.flowtree.git.RepositoryUrl;
 
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -115,6 +117,23 @@ public record PullRequest(JsonNode json) {
      */
     public int number() {
         return json.path("number").asInt();
+    }
+
+    /**
+     * Returns when the pull request was last updated. Opening, merging,
+     * closing, pushing to or commenting on it all move this time forward.
+     *
+     * @return the {@code updated_at} time, or {@code null} when the listing
+     *         omits it or it is not an ISO-8601 instant
+     */
+    public Instant updatedAt() {
+        String text = json.path("updated_at").asText("");
+        if (text.isEmpty()) return null;
+        try {
+            return Instant.parse(text);
+        } catch (DateTimeParseException e) {
+            return null;
+        }
     }
 
     /**

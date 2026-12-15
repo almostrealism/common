@@ -24,6 +24,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import fi.iki.elonen.NanoHTTPD.IHTTPSession;
 import io.flowtree.github.GitHubProxyHandler;
+import io.flowtree.github.PullRequest;
 import io.flowtree.workstream.Workstream;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.After;
@@ -317,6 +318,44 @@ public class PullRequestStateCacheTest extends TestSuiteBase {
         assertEquals(0, cache.repositoryPageCount());
         assertEquals(0, cache.branchLookupCount());
         assertNull(cache.pullRequests(repo, "feature/b-1"));
+    }
+
+    /**
+     * A branch lookup is used only while the repository page still holds every
+     * pull request updated since the lookup. Once a pull request of the branch
+     * changes and then enough other pull requests are updated to push it off
+     * the page again, the lookup's older copy is not used; the branch is
+     * looked up again and reports the pull request's current state.
+     */
+    @Test(timeout = 30000)
+    public void branchLookupIsRetiredOnceAChangedPullRequestLeavesThePage() {
+        String repo = seedRepository("left-page", 150);
+        Instant base = Instant.parse("2026-01-01T00:00:00Z");
+        List<ObjectNode> prs = seeded.get(repo);
+        AtomicLong now = new AtomicLong(1_000_000L);
+        PullRequestStateCache cache = new PullRequestStateCache(now::get);
+
+        cache.warm(handler, List.of(workstream(repo, "feature/b-2")));
+        assertTrue(new PullRequest(cache.pullRequests(repo, "feature/b-2").get(0)).isOpen());
+
+        prs.removeIf(pr -> pr.path("number").asInt() == 2);
+        prs.add(pullRequest(repo, 2, "feature/b-2", base.plusSeconds(200 * 3600L), false));
+        now.addAndGet(PullRequestStateCache.REPOSITORY_TTL_MS + 1);
+        cache.warm(handler, List.of(workstream(repo, "feature/b-2")));
+        List<JsonNode> onPage = cache.pullRequests(repo, "feature/b-2");
+        assertEquals(1, onPage.size());
+        assertTrue("the page's copy supersedes the lookup's", new PullRequest(onPage.get(0)).isMerged());
+        assertEquals("the page still reaches back to the lookup", 1, headRequestCount(repo, "feature/b-2"));
+
+        for (int n = 151; n <= 250; n++) {
+            prs.add(pullRequest(repo, n, "feature/c-" + n, base.plusSeconds((300L + n) * 3600L), false));
+        }
+        now.addAndGet(PullRequestStateCache.REPOSITORY_TTL_MS + 1);
+        cache.warm(handler, List.of(workstream(repo, "feature/b-2")));
+        List<JsonNode> afterLeaving = cache.pullRequests(repo, "feature/b-2");
+        assertEquals("the branch is looked up again", 2, headRequestCount(repo, "feature/b-2"));
+        assertEquals(1, afterLeaving.size());
+        assertTrue("the stale open copy is not reported", new PullRequest(afterLeaving.get(0)).isMerged());
     }
 
     /**

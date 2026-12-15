@@ -20,6 +20,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
+import java.time.Instant;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
@@ -96,5 +98,20 @@ public class PullRequestTest extends TestSuiteBase {
         assertFalse(own.isFromOtherRepository("acme/app"));
         assertTrue(fork.isFromOtherRepository("acme/app"));
         assertFalse(deletedFork.isFromOtherRepository("acme/app"));
+    }
+
+    /**
+     * {@link PullRequest#updatedAt()} parses GitHub's ISO-8601 {@code updated_at}
+     * and yields {@code null} when it is absent, {@code null}, empty or malformed.
+     */
+    @Test(timeout = 30000)
+    public void updatedAtParsesIsoInstantsAndRejectsTheRest() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        assertEquals(Instant.parse("2026-12-15T13:23:06Z"), new PullRequest(mapper.readTree(
+                "{\"updated_at\":\"2026-12-15T13:23:06Z\"}")).updatedAt());
+        assertNull(new PullRequest(mapper.readTree("{}")).updatedAt());
+        assertNull(new PullRequest(mapper.readTree("{\"updated_at\":null}")).updatedAt());
+        assertNull(new PullRequest(mapper.readTree("{\"updated_at\":\"\"}")).updatedAt());
+        assertNull(new PullRequest(mapper.readTree("{\"updated_at\":\"yesterday\"}")).updatedAt());
     }
 }
