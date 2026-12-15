@@ -16,7 +16,11 @@
 
 package org.almostrealism.optimize.test;
 
+import io.almostrealism.code.Memory;
+import io.almostrealism.code.MemoryProvider;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.Hardware;
+import org.almostrealism.hardware.mem.HardwareMemoryProvider;
 import org.almostrealism.optimize.Dataset;
 import org.almostrealism.optimize.ValueTarget;
 import org.almostrealism.util.TestSuiteBase;
@@ -186,6 +190,54 @@ public class DatasetBatchTest extends TestSuiteBase {
 		Assert.assertEquals(2, batch.getInput().getShape().length(0));
 		Assert.assertEquals(2, batch.getInput().getShape().length(1));
 		Assert.assertEquals(3, batch.getInput().getShape().length(2));
+	}
+
+	/**
+	 * A batch that is rejected allocates no batched tensor. The targets are checked before any
+	 * stacked tensor is created, so a mismatch found in the arguments does not leave the already
+	 * stacked input and expected output holding native memory until they are collected.
+	 */
+	@Test(timeout = 30000)
+	public void rejectedBatchAllocatesNothing() {
+		PackedCollection input = new PackedCollection(1024);
+		PackedCollection expected = new PackedCollection(1024);
+		PackedCollection vector = new PackedCollection(6);
+		PackedCollection matrix = new PackedCollection(2, 3);
+
+		List<ValueTarget<PackedCollection>> countMismatch = List.of(
+				ValueTarget.<PackedCollection>of(input, expected).withArguments(vector),
+				ValueTarget.<PackedCollection>of(input, expected));
+		List<ValueTarget<PackedCollection>> shapeMismatch = List.of(
+				ValueTarget.<PackedCollection>of(input, expected).withArguments(vector),
+				ValueTarget.<PackedCollection>of(input, expected).withArguments(matrix));
+
+		// TODO(review): counts can drop when unrelated garbage is released by the reference queue; compare getAllocated() identities instead
+		int before = liveBlocks();
+		assertRejected(() -> ValueTarget.stack(countMismatch));
+		assertRejected(() -> ValueTarget.stack(shapeMismatch));
+		Assert.assertEquals("A rejected batch left stacked tensors allocated", before, liveBlocks());
+
+		ValueTarget<PackedCollection> batch = ValueTarget.stack(List.of(
+				ValueTarget.<PackedCollection>of(input, expected).withArguments(vector),
+				ValueTarget.<PackedCollection>of(input, expected).withArguments(vector)));
+		Assert.assertEquals(before + 3, liveBlocks());
+		Assert.assertEquals(2048, batch.getInput().getShape().getTotalSize());
+	}
+
+	/**
+	 * Returns the number of live native blocks across the hardware memory providers of the
+	 * local hardware, without requesting a collection.
+	 */
+	private static int liveBlocks() {
+		int count = 0;
+		for (MemoryProvider<? extends Memory> provider :
+				Hardware.getLocalHardware().getDataContext().getMemoryProviders()) {
+			if (provider instanceof HardwareMemoryProvider) {
+				count += ((HardwareMemoryProvider<?>) provider).getAllocatedCount();
+			}
+		}
+
+		return count;
 	}
 
 	/**

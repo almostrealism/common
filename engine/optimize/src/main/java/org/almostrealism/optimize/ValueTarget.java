@@ -163,14 +163,8 @@ public interface ValueTarget<T extends MemoryData> {
 			throw new IllegalArgumentException("Cannot stack an empty list of value targets");
 		}
 
-		int count = targets.size();
-		PackedCollection input = stack("input", targets, ValueTarget::getInput);
-		PackedCollection expected = stack("expected output", targets, ValueTarget::getExpectedOutput);
-
 		int argumentCount = targets.get(0).getArguments().length;
-		PackedCollection[] arguments = new PackedCollection[argumentCount];
-
-		for (int i = 0; i < count; i++) {
+		for (int i = 0; i < targets.size(); i++) {
 			int n = targets.get(i).getArguments().length;
 			if (n != argumentCount) {
 				throw new IllegalArgumentException("Value target " + i + " has " + n +
@@ -178,9 +172,19 @@ public interface ValueTarget<T extends MemoryData> {
 			}
 		}
 
+		requireMatchingShapes("input", targets, ValueTarget::getInput);
+		requireMatchingShapes("expected output", targets, ValueTarget::getExpectedOutput);
 		for (int a = 0; a < argumentCount; a++) {
 			int index = a;
-			arguments[a] = stack("argument " + a, targets, t -> t.getArguments()[index]);
+			requireMatchingShapes("argument " + a, targets, t -> t.getArguments()[index]);
+		}
+
+		PackedCollection input = stack(targets, ValueTarget::getInput);
+		PackedCollection expected = stack(targets, ValueTarget::getExpectedOutput);
+		PackedCollection[] arguments = new PackedCollection[argumentCount];
+		for (int a = 0; a < argumentCount; a++) {
+			int index = a;
+			arguments[a] = stack(targets, t -> t.getArguments()[index]);
 		}
 
 		ValueTarget<PackedCollection> result = of(input, expected);
@@ -188,31 +192,47 @@ public interface ValueTarget<T extends MemoryData> {
 	}
 
 	/**
-	 * Stacks one tensor of each value target into a tensor with a leading dimension equal to the
-	 * number of targets, holding each target's tensor in order.
+	 * Verifies that one tensor of each value target has the shape of the first target's tensor.
+	 * This runs before any batched tensor is allocated, so a rejected batch leaves no memory behind.
 	 *
 	 * @param <T>     the type of data in the value targets
 	 * @param name    the name of the tensor, used in the error message
 	 * @param targets the value targets, which must be non-empty
-	 * @param tensor  selects the tensor of a value target to stack
-	 * @return the stacked tensor
+	 * @param tensor  selects the tensor of a value target to check
 	 * @throws IllegalArgumentException if a target's tensor differs in shape from the first one's;
 	 *                                  tensors of equal size but different dimensions are rejected
 	 *                                  because the batch would carry the first target's dimensions
 	 */
-	private static <T extends PackedCollection> PackedCollection stack(String name, List<ValueTarget<T>> targets,
+	private static <T extends PackedCollection> void requireMatchingShapes(String name, List<ValueTarget<T>> targets,
+																		   Function<ValueTarget<T>, PackedCollection> tensor) {
+		TraversalPolicy item = tensor.apply(targets.get(0)).getShape();
+
+		for (int i = 1; i < targets.size(); i++) {
+			TraversalPolicy shape = tensor.apply(targets.get(i)).getShape();
+			if (!shape.equalsIgnoreAxis(item)) {
+				throw new IllegalArgumentException("The " + name + " of value target " + i + " has shape " +
+						shape + ", which differs from the first one's shape " + item);
+			}
+		}
+	}
+
+	/**
+	 * Stacks one tensor of each value target into a tensor with a leading dimension equal to the
+	 * number of targets, holding each target's tensor in order. The shapes must already have been
+	 * verified with {@link #requireMatchingShapes(String, List, Function)}.
+	 *
+	 * @param <T>     the type of data in the value targets
+	 * @param targets the value targets, which must be non-empty
+	 * @param tensor  selects the tensor of a value target to stack
+	 * @return the stacked tensor
+	 */
+	private static <T extends PackedCollection> PackedCollection stack(List<ValueTarget<T>> targets,
 																	   Function<ValueTarget<T>, PackedCollection> tensor) {
 		TraversalPolicy item = tensor.apply(targets.get(0)).getShape();
 		PackedCollection result = new PackedCollection(item.prependDimension(targets.size()).traverse(1));
 
 		for (int i = 0; i < targets.size(); i++) {
-			PackedCollection value = tensor.apply(targets.get(i));
-			if (!value.getShape().equalsIgnoreAxis(item)) {
-				throw new IllegalArgumentException("The " + name + " of value target " + i + " has shape " +
-						value.getShape() + ", which differs from the first one's shape " + item);
-			}
-
-			result.set(i, value);
+			result.set(i, tensor.apply(targets.get(i)));
 		}
 
 		return result;
