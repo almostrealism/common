@@ -18,6 +18,11 @@ package org.almostrealism.hardware.test;
 
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Owned;
+import io.almostrealism.relation.Evaluable;
+import io.almostrealism.uml.Multiple;
+import org.almostrealism.hardware.mem.AcceleratedProcessDetails;
+import org.almostrealism.hardware.mem.Bytes;
+import org.almostrealism.hardware.mem.MemoryReplacementManager;
 import org.junit.Assert;
 import org.junit.Test;
 
@@ -371,6 +376,76 @@ public class OwnedDestroyTest {
 		StringOwner owner = new StringOwner();
 		Assert.assertNull(owner.name);
 		assertRejected(owner, "must be Destroyable or Iterable");
+	}
+
+	/**
+	 * {@link AcceleratedProcessDetails#destroy()} releases its owned temporary destinations
+	 * through the built-in release even when returning a destination lease fails first, rethrows
+	 * that lease failure, and releases nothing further when destroyed again.
+	 */
+	@Test(timeout = 10000)
+	public void processDetailsReleaseOwnedDestinationsDespiteLeaseFailure() {
+		List<CountingBytes> created = new ArrayList<>();
+		Evaluable<Bytes> evaluable = new Evaluable<>() {
+			@Override
+			public Bytes evaluate(Object... args) { throw new UnsupportedOperationException(); }
+
+			@Override
+			public Multiple<Bytes> createDestination(int size) {
+				CountingBytes destination = new CountingBytes(size);
+				created.add(destination);
+				return destination;
+			}
+		};
+
+		AcceleratedProcessDetails details = new AcceleratedProcessDetails(
+				new Object[0], 0, new MemoryReplacementManager(null, null, null), Runnable::run);
+		details.createTemporaryDestination(evaluable, 4);
+		details.createTemporaryDestination(evaluable, 8);
+		Assert.assertTrue(details.hasResources());
+
+		IllegalStateException leaseFailure = new IllegalStateException("lease failed");
+		details.addDestinationLease(() -> { throw leaseFailure; });
+
+		try {
+			details.destroy();
+			Assert.fail("The lease failure must propagate");
+		} catch (IllegalStateException e) {
+			Assert.assertSame(leaseFailure, e);
+		}
+
+		Assert.assertEquals(2, created.size());
+		for (CountingBytes destination : created) {
+			Assert.assertEquals("each owned destination is destroyed once", 1, destination.destroyed);
+		}
+		Assert.assertFalse("nothing is held after destroy", details.hasResources());
+
+		details.destroy();
+		for (CountingBytes destination : created) {
+			Assert.assertEquals("a second destroy releases nothing further", 1, destination.destroyed);
+		}
+	}
+
+	/** A destination buffer that counts how many times it is destroyed. */
+	private static final class CountingBytes extends Bytes {
+		/** The number of times this buffer has been destroyed. */
+		private int destroyed;
+
+		/**
+		 * Allocates the buffer.
+		 *
+		 * @param length the number of elements
+		 */
+		CountingBytes(int length) {
+			super(length);
+		}
+
+		/** Records the destroy, then frees the memory. */
+		@Override
+		public void destroy() {
+			destroyed++;
+			super.destroy();
+		}
 	}
 
 	/**
