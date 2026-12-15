@@ -343,8 +343,8 @@ an experiment too.) Every replica is stimulated and silenced alike.
 
 What silencing means is the model's, read from the `model.py` whose checksum the Brian2 references
 record: its `silence` sets `w` to zero on every synapse whose **presynaptic** index is the silenced
-neuron's. The repository's README says "to and from", but the code changes only the outgoing
-synapses. This is *output* silencing, not clamping. A silenced neuron still integrates its input
+neuron's. The model repository's own README describes silencing as "to and from" the neuron, but
+its code changes only the outgoing synapses. This is *output* silencing, not clamping. A silenced neuron still integrates its input
 and may still spike, and its spikes appear in the model's spike table and in `meanRates`; none of
 them reaches another neuron. A clamped neuron, held below threshold, would have no spikes of its
 own, although downstream activity would be the same. The platform applies the zero once, to the

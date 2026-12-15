@@ -492,15 +492,22 @@ def named_set(args, prefix):
 
 
 def require_second_rate(indices2, rate2):
-    """Checks that a second stimulated set has a rate. A rate of zero is a
-    rate, the lower bound of the platform's range, so only an absent option
-    (``None``) is rejected.
+    """Checks that a second stimulated set has a rate the platform can replay.
+    ``ConnectomeNetwork.stimulate`` accepts a rate from zero up to one kick per
+    step (10 kHz at ``DT_MS``), and the same test is made here, so a reference
+    is never written that the platform could not reproduce.
 
     Raises:
-        SystemExit: if there is a second set and no rate for it.
+        SystemExit: if there is a second set and no rate for it, or its rate is
+            not a number, negative or above one kick per step.
     """
-    if indices2 and rate2 is None:
+    if not indices2:
+        return
+    if rate2 is None:
         raise SystemExit("--rate2 is needed for a second stimulated set")
+    if not (rate2 >= 0 and rate2 * 1e-3 * DT_MS <= 1.0):
+        raise SystemExit("--rate2 %s Hz is not within [0, %g], at most one kick per step"
+                         % (rate2, 1.0 / (1e-3 * DT_MS)))
 
 
 def experiment_command(args):

@@ -256,6 +256,15 @@ class SilencingTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             brian2_reference.require_second_rate([1], None)
 
+    def test_second_rate_range(self):
+        # The platform's range is [0, one kick per step]; the bounds are accepted.
+        brian2_reference.require_second_rate([1], 10000.0)
+        for rate in (-1.0, 10001.0, float("nan"), float("inf")):
+            with self.assertRaises(SystemExit):
+                brian2_reference.require_second_rate([1], rate)
+        # Without a second set the rate is not read.
+        brian2_reference.require_second_rate([], 10001.0)
+
     def test_parse_options(self):
         self.assertEqual([], brian2_reference.parse_ints(None))
         self.assertEqual([3, 12], brian2_reference.parse_ints("3,12"))

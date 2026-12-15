@@ -16,7 +16,6 @@
 
 package org.almostrealism.bioscience.connectome.test;
 
-import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import io.almostrealism.compute.ComputeRequirement;
 import org.almostrealism.bioscience.connectome.ConnectomeNetwork;
@@ -36,7 +35,6 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.stream.IntStream;
 import java.util.stream.LongStream;
-import java.util.stream.StreamSupport;
 
 /**
  * The sugar-sensing experiment of Shiu et al. (2024) on whole-brain connectomes, compared with the
@@ -469,35 +467,6 @@ public class ConnectomeNetworkDatasetTest extends NeuronConnectomeChecks {
 
 			assertRatesAgree(actual, expected, connectome.indicesOf(recorded));
 		}
-	}
-
-	/**
-	 * Returns the neuron indices a manifest records under a key, or none when it predates
-	 * recording them.
-	 *
-	 * @param manifest the reference's manifest
-	 * @param key      the key of the indices
-	 * @return the indices
-	 */
-	// TODO(review): move indices/bodyIds to NeuronConnectomeChecks beside synapseWeight; ConnectomeShuffleDatasetTest repeats this parsing
-	private static int[] indices(JsonObject manifest, String key) {
-		return !manifest.has(key) ? new int[0]
-				: StreamSupport.stream(manifest.getAsJsonArray(key).spliterator(), false)
-						.mapToInt(JsonElement::getAsInt).toArray();
-	}
-
-	/**
-	 * Returns the body ids a manifest records under a key, as strings, or none when it predates
-	 * recording them.
-	 *
-	 * @param manifest the reference's manifest
-	 * @param key      the key of the body ids
-	 * @return the body ids
-	 */
-	private static long[] bodyIds(JsonObject manifest, String key) {
-		return !manifest.has(key) ? new long[0]
-				: StreamSupport.stream(manifest.getAsJsonArray(key).spliterator(), false)
-						.mapToLong(e -> Long.parseLong(e.getAsString())).toArray();
 	}
 
 	/**
