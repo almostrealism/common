@@ -28,7 +28,9 @@ import java.util.Random;
  *
  * <h2>Algorithm</h2>
  * <ol>
- *   <li>For each frequency frame, extract magnitude values</li>
+ *   <li>For each frequency frame, extract magnitude values, spreading each bin across
+ *       the transform bins of its band when the transform is enlarged to overlap the
+ *       hop (see {@link #synthesisSize(int, int)})</li>
  *   <li>Give each bin one phase, continued coherently from frame to frame, to
  *       create the complex spectrum</li>
  *   <li>Ensure conjugate symmetry for real-valued output</li>
@@ -153,13 +155,13 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 	 * ripple. A synthesis-only {@code sum(w)} denominator is used, not {@code sum(w^2)},
 	 * because no analysis window was ever applied.</p>
 	 *
-	 * <p>This requires {@code hop < fftSize}, which every real caller satisfies
-	 * ({@code fftSize} is twice the bin count and the hop is below the sample rate).
-	 * Where a hop leaves a sample that no window covers — at {@code hop >= fftSize}, or
-	 * the first sample, which the periodic Hann window begins at zero — the window
-	 * accumulator is zero there, the frame accumulator is zero there too, and the sample
-	 * comes out silent rather than not-a-number. A hop at or above {@code fftSize} is
-	 * logged once per conversion.</p>
+	 * <p>The transform is twice the bin count, enlarged by {@link #synthesisSize(int, int)}
+	 * when the hop is not smaller than that, so in the normal case {@code hop < fftSize}
+	 * and consecutive windows overlap: every sample but the first (where the periodic Hann
+	 * window is zero) is covered. When enlarging it would pass {@link #MAX_FFT_SIZE}, the
+	 * output is gapped instead, which is supported: a sample no window covers has a zero
+	 * window accumulator and a zero frame accumulator, so it comes out silent rather than
+	 * not-a-number. A gapped conversion is logged once.</p>
 	 *
 	 * <p>The transient buffers used for synthesis are released in a {@code finally} block,
 	 * so a failure part-way through (allocation, kernel compilation, or evaluation) does not
@@ -203,18 +205,19 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 					freqBins + " bins require " + expectedSize);
 		}
 
-		// FFT size is 2x frequency bins for real signals
-		int fftSize = freqBins * 2;
-		if (fftSize > MAX_FFT_SIZE) {
+		// The source spectrum is 2x frequency bins for real signals
+		int sourceSize = freqBins * 2;
+		if (sourceSize > MAX_FFT_SIZE) {
 			throw new IllegalArgumentException("Frequency data has " + freqBins + " bins, but at most " +
 					(MAX_FFT_SIZE / 2) + " are supported");
 		}
 
-		// Hop size between frames
+		// Hop size between frames, and a transform long enough to overlap it
 		int hopSize = (int) (sampleRate / freqSampleRate);
+		int fftSize = synthesisSize(sourceSize, hopSize);
 
 		if (hopSize >= fftSize) {
-			warn("Hop size " + hopSize + " is not smaller than the transform size " + fftSize +
+			warn("Hop size " + hopSize + " is not smaller than the largest transform size " + fftSize +
 					"; samples between windows will be silent");
 		}
 
@@ -296,6 +299,31 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 	}
 
 	/**
+	 * Returns the transform size used to synthesize frames {@code hop} samples apart from a
+	 * spectrum of {@code sourceSize / 2} bins: {@code sourceSize} itself when it already
+	 * exceeds the hop, and otherwise {@code sourceSize} doubled until it does, so consecutive
+	 * windows overlap. The doubling stops at {@link #MAX_FFT_SIZE}, so a hop at or above
+	 * that leaves gaps between windows.
+	 *
+	 * <p>The frequency analysis in {@link WaveDetailsFactory} measures each bin over a
+	 * stride much longer than {@code 2 * bins} samples (with its defaults, 32 bins every
+	 * 8192 samples at 44.1 kHz), so a transform of only {@code 2 * bins} would cover a
+	 * small fraction of each hop and leave the rest silent.</p>
+	 *
+	 * @param sourceSize twice the number of source bins
+	 * @param hop        the number of samples between consecutive frames
+	 * @return the transform size, {@code sourceSize} times a power of two
+	 */
+	public static int synthesisSize(int sourceSize, int hop) {
+		int size = sourceSize;
+		while (size <= hop && size * 2 <= MAX_FFT_SIZE) {
+			size *= 2;
+		}
+
+		return size;
+	}
+
+	/**
 	 * Overlap-adds one frame's {@code fftSize}-length contribution into a padded
 	 * accumulator at {@code startSample}, through a fixed-position segment buffer so
 	 * that a single compiled operation serves every frame. The accumulator's current
@@ -362,35 +390,40 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 	 * @param channels the number of channels in {@code freqData}
 	 * @param frames   the number of frames
 	 * @param bins     the number of magnitude values per frame
-	 * @param fftSize  the transform size, {@code 2 * bins}
+	 * @param fftSize  the transform size, {@code 2 * bins} times a power of two (see
+	 *                 {@link #synthesisSize(int, int)}); each source bin then fills
+	 *                 {@code fftSize / (2 * bins)} adjacent transform bins
 	 * @param hopSize  the number of samples between consecutive frames
 	 * @param random   the generator the base phases are drawn from
-	 * @return the spectra, shaped (frames, 2 * bins, 2), each in interleaved
+	 * @return the spectra, shaped (frames, fftSize, 2), each in interleaved
 	 *         format [re0, im0, re1, im1, ...]
 	 */
 	private PackedCollection createComplexSpectra(PackedCollection freqData, int channels,
 												  int frames, int bins, int fftSize, int hopSize,
 												  Random random) {
+		int spread = fftSize / (2 * bins);
+		int synthesisBins = fftSize / 2;
+
 		PackedCollection binPhase = null;
 		PackedCollection angle = null;
 
 		try {
-			// One realized base phase per bin; the DC bin is zeroed so that it stays real.
-			binPhase = rand(shape(bins), random)
+			// One realized base phase per transform bin; the DC bin is zeroed so that it stays real.
+			binPhase = rand(shape(synthesisBins), random)
 					.multiply(2 * Math.PI)
-					.multiply(greaterThan(integers(0, bins), c(0.5), c(1.0), c(0.0)))
+					.multiply(greaterThan(integers(0, synthesisBins), c(0.5), c(1.0), c(0.0)))
 					.evaluate();
 
 			// The base phase repeated across every frame: basePhase[t][k] = binPhase[k].
 			CollectionProducer basePhase = repeat(frames, traverse(0, cp(binPhase)))
-					.reshape(shape(frames, bins));
+					.reshape(shape(frames, synthesisBins));
 
 			// Frame number mod N and bin number, each from its own bounded sequence broadcast
 			// over the table. The absolute frame number is never formed as a value.
-			CollectionProducer frameIndex = repeat(bins, traverse(1, frameResidues(frames, fftSize)))
-					.reshape(shape(frames, bins));
-			CollectionProducer binIndex = repeat(frames, traverse(0, integers(0, bins)))
-					.reshape(shape(frames, bins));
+			CollectionProducer frameIndex = repeat(synthesisBins, traverse(1, frameResidues(frames, fftSize)))
+					.reshape(shape(frames, synthesisBins));
+			CollectionProducer binIndex = repeat(frames, traverse(0, integers(0, synthesisBins)))
+					.reshape(shape(frames, synthesisBins));
 
 			// Per (frame, bin) advance 2*pi*m/N, m = (t mod N) * (k * (hop mod N) mod N) mod N.
 			CollectionProducer binStep = multiplyMod(binIndex, c((double) (hopSize % fftSize)), fftSize);
@@ -400,10 +433,14 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 			// Realize the full phase table once: the per-bin base phase plus the advance.
 			angle = basePhase.add(advance).evaluate();
 
-			CollectionProducer magnitude = channels == 1 ? cp(freqData).reshape(shape(frames, bins, 1)) :
+			CollectionProducer sourceMagnitude = channels == 1 ? cp(freqData).reshape(shape(frames, bins)) :
 					cp(freqData).reshape(shape(channels, frames * bins)).permute(1, 0)
-							.sum(1).divide(channels).reshape(shape(frames, bins, 1));
-			CollectionProducer phase = cp(angle).reshape(shape(frames, bins, 1));
+							.sum(1).divide(channels).reshape(shape(frames, bins));
+
+			// Each source bin covers 'spread' adjacent transform bins, the band it was measured over.
+			CollectionProducer magnitude = (spread == 1 ? sourceMagnitude :
+					repeat(spread, traverse(2, sourceMagnitude))).reshape(shape(frames, synthesisBins, 1));
+			CollectionProducer phase = cp(angle).reshape(shape(frames, synthesisBins, 1));
 
 			CollectionProducer half = concat(2,
 					magnitude.multiply(cos(phase)),

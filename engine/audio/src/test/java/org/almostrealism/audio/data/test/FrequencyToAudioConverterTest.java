@@ -18,6 +18,7 @@ package org.almostrealism.audio.data.test;
 
 import org.almostrealism.audio.data.FrequencyToAudioConverter;
 import org.almostrealism.audio.data.WaveDetails;
+import org.almostrealism.audio.data.WaveDetailsFactory;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.time.computations.WindowComputation;
@@ -412,16 +413,48 @@ public class FrequencyToAudioConverterTest extends TestSuiteBase {
 	}
 
 	/**
-	 * At a hop of twice the transform size, the samples between windows are covered by
-	 * no synthesis window. The weighted overlap-add divides a zero numerator by the
-	 * floored zero window sum there, so those samples must come out exactly silent (and
-	 * finite, never not-a-number), while the samples each window does cover still carry
-	 * the held tone.
+	 * The transform only grows when the hop would otherwise leave gaps: below the hop it
+	 * doubles until it exceeds it, and it never passes
+	 * {@link FrequencyToAudioConverter#MAX_FFT_SIZE}.
+	 */
+	@Test(timeout = 10000)
+	public void synthesisSizeOverlapsTheHop() {
+		Assert.assertEquals(STEADY_FFT, FrequencyToAudioConverter.synthesisSize(STEADY_FFT, STEADY_HOP));
+		Assert.assertEquals(4 * STEADY_FFT, FrequencyToAudioConverter.synthesisSize(STEADY_FFT, 2 * STEADY_FFT));
+		Assert.assertEquals(16384, FrequencyToAudioConverter.synthesisSize(64, 8192));
+		Assert.assertEquals(FrequencyToAudioConverter.MAX_FFT_SIZE,
+				FrequencyToAudioConverter.synthesisSize(64, 4 * FrequencyToAudioConverter.MAX_FFT_SIZE));
+	}
+
+	/**
+	 * At a hop of twice the source transform size, a transform of {@code 2 * bins} would
+	 * leave most of each hop uncovered. The converter must enlarge the transform instead,
+	 * so the held band carries through every block of the output with no silent gap.
 	 */
 	@Test(timeout = 120000)
-	public void hopBeyondTransformSilencesUncoveredSamples() {
+	public void hopBeyondSourceTransformLeavesNoGaps() {
 		int hop = 2 * STEADY_FFT;
 		int frames = 20;
+		WaveDetails details = steadyDetails(frames, 32);
+		details.setFreqSampleRate((double) STEADY_SAMPLE_RATE / hop);
+		new FrequencyToAudioConverter(new Random(1234)).convert(details);
+
+		Assert.assertEquals(frames * hop, details.getData().getMemLength());
+		assertNoSilentBlock(details.getData(), STEADY_FFT / 4);
+	}
+
+	/**
+	 * A hop at or above {@link FrequencyToAudioConverter#MAX_FFT_SIZE} cannot be overlapped,
+	 * so the output is gapped. The weighted overlap-add divides a zero numerator by the
+	 * floored zero window sum at the samples no window covers, so they must come out exactly
+	 * silent (and finite, never not-a-number), while the samples each window does cover
+	 * still carry the held band.
+	 */
+	@Test(timeout = 240000)
+	public void hopBeyondLargestTransformSilencesUncoveredSamples() {
+		int fft = FrequencyToAudioConverter.MAX_FFT_SIZE;
+		int hop = 2 * fft;
+		int frames = 3;
 		WaveDetails details = steadyDetails(frames, 32);
 		details.setFreqSampleRate((double) STEADY_SAMPLE_RATE / hop);
 		new FrequencyToAudioConverter(new Random(1234)).convert(details);
@@ -435,17 +468,84 @@ public class FrequencyToAudioConverterTest extends TestSuiteBase {
 			Assert.assertEquals("First sample of frame " + t + " is under a zero window",
 					0.0, audio[start], 0.0);
 
-			for (int n = start + STEADY_FFT; n < start + hop; n++) {
+			for (int n = start + fft; n < start + hop; n++) {
 				Assert.assertEquals("Uncovered sample " + n + " must be silent", 0.0, audio[n], 0.0);
 			}
 
 			double sum = 0.0;
-			for (int n = start + STEADY_FFT / 4; n < start + 3 * STEADY_FFT / 4; n++) {
+			for (int n = start + fft / 4; n < start + 3 * fft / 4; n++) {
 				sum += audio[n] * audio[n];
 			}
 
-			Assert.assertTrue("Frame " + t + " lost its tone where the window covers it",
-					Math.sqrt(sum / (STEADY_FFT / 2)) > 0.1);
+			Assert.assertTrue("Frame " + t + " lost its band where the window covers it",
+					Math.sqrt(sum / (fft / 2)) > 0.01);
+		}
+	}
+
+	/**
+	 * Frequency data produced by {@link WaveDetailsFactory} at its default bins and window
+	 * must reconstruct with full overlap. The factory measures each frame over a stride of
+	 * several thousand samples (8192 at 44.1 kHz with the defaults) but only
+	 * {@link WaveDetailsFactory#defaultBins} bins, so a transform of {@code 2 * bins} would
+	 * cover 64 samples of every 8192 and leave the rest silent. Here a tone is analysed by the
+	 * factory, its audio is discarded, and the frequency-only details go back through
+	 * {@link WaveDetailsFactory#forExisting(WaveDetails)}, the path spatial drawings take.
+	 */
+	@Test(timeout = 240000)
+	public void factoryDefaultAnalysisReconstructsWithoutGaps() {
+		int sampleRate = 44100;
+		int frames = 2 * sampleRate;
+		WaveDetails analysed = new WaveDetails("analysed", sampleRate);
+		analysed.setChannelCount(1);
+		analysed.setFrameCount(frames);
+		analysed.setData(sin(integers(0, frames).multiply(2 * Math.PI * 440.0 / sampleRate))
+				.reshape(shape(1, frames)).evaluate());
+
+		WaveDetailsFactory factory = new WaveDetailsFactory(sampleRate);
+		factory.forExisting(analysed);
+
+		int hop = (int) (analysed.getSampleRate() / analysed.getFreqSampleRate());
+		int sourceSize = 2 * analysed.getFreqBinCount();
+		log("Factory defaults: hop " + hop + ", source transform " + sourceSize +
+				", synthesis transform " + FrequencyToAudioConverter.synthesisSize(sourceSize, hop));
+		Assert.assertEquals(WaveDetailsFactory.defaultBins, analysed.getFreqBinCount());
+		Assert.assertTrue("The fixture must exercise a hop beyond the source transform",
+				hop >= sourceSize);
+
+		WaveDetails drawing = new WaveDetails("frequency-only", sampleRate);
+		drawing.setFreqData(analysed.getFreqData());
+		drawing.setFreqChannelCount(analysed.getFreqChannelCount());
+		drawing.setFreqBinCount(analysed.getFreqBinCount());
+		drawing.setFreqFrameCount(analysed.getFreqFrameCount());
+		drawing.setFreqSampleRate(analysed.getFreqSampleRate());
+		factory.forExisting(drawing);
+
+		Assert.assertNotNull("The frequency-only path produced no audio", drawing.getData());
+		Assert.assertEquals(drawing.getFreqFrameCount() * hop, drawing.getData().getMemLength());
+		assertNoSilentBlock(drawing.getData(), 256);
+	}
+
+	/**
+	 * Asserts that the audio is finite and that every {@code block}-sample block carries
+	 * at least a hundredth of the whole signal's RMS, so no stretch of it is a silent gap.
+	 *
+	 * @param data  the audio to check
+	 * @param block the length of each block
+	 */
+	private void assertNoSilentBlock(PackedCollection data, int block) {
+		assertAllFinite("Audio contains a non-finite sample", data);
+		double[] audio = data.toArray(0, data.getMemLength());
+
+		double total = 0.0;
+		for (double sample : audio) total += sample * sample;
+		double rms = Math.sqrt(total / audio.length);
+
+		for (int start = 0; start + block <= audio.length; start += block) {
+			double sum = 0.0;
+			for (int n = start; n < start + block; n++) sum += audio[n] * audio[n];
+			double blockRms = Math.sqrt(sum / block);
+			Assert.assertTrue("Block at sample " + start + " is silent (RMS " + blockRms +
+					" against " + rms + " overall)", blockRms > 0.01 * rms);
 		}
 	}
 
