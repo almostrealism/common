@@ -416,12 +416,11 @@ public class AudioLibrary implements ConsoleFeatures {
 		return writes.update(identifier, this::resolveDetails, change, this::store, ownership::releaseRead);
 	}
 
-	/** Writes a job's record ({@link RecordWrites#writeAnalysed}); false when a removal rejected it ({@link RecordOwnership#abandon}). */
+	/** Writes a job's record ({@link RecordWrites#writeAnalysed}), {@link RecordOwnership#abandon abandoning} it unless written. */
 	private boolean persistAnalysed(WaveDetails details, long ticket, boolean persistent, boolean created) {
-		boolean written = writes.writeAnalysed(details, ticket, id -> store == null ? detailsCache.get(id) : store.get(id),
-				ownership::releaseRead, d -> { if (persistent) d.setPersistent(true); store(d); });
-		if (!written) ownership.abandon(details, created);
-		return written;
+		return writes.writeAnalysed(details, ticket, id -> store == null ? detailsCache.get(id) : store.get(id),
+				ownership::releaseRead, d -> { if (persistent) d.setPersistent(true); store(d); },
+				d -> ownership.abandon(d, created));
 	}
 
 	/**
@@ -717,7 +716,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * identifiers back to file paths (when the file tree holds the audio files).</p>
 	 *
 	 * <p>The completeness index is updated with the write ({@link #indexed}). The write
-	 * takes the record's lock and is reported to record listeners.</p>
+	 * takes the record's lock, starts a new record history ({@link RecordWrites#replace}) and is reported to record listeners.</p>
 	 *
 	 * @param details the WaveDetails to add (must have non-null identifier)
 	 * @throws IllegalArgumentException if details.getIdentifier() is null
@@ -725,7 +724,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	public void include(WaveDetails details) {
 		if (details.getIdentifier() == null) throw new IllegalArgumentException();
 
-		writes.write(details, d -> {
+		writes.replace(details, d -> {
 			indexed(d, () -> {
 				if (store != null) store.put(d.getIdentifier(), d);
 				else detailsCache.put(d.getIdentifier(), d);
@@ -1002,6 +1001,7 @@ public class AudioLibrary implements ConsoleFeatures {
 
 			// A write indexed the record under its lock (store); otherwise index the current record
 			if (!written) publish(id, persistent);
+			if (persistent) details.setPersistent(true);
 			return details;
 		} catch (Exception e) {
 			warn("Failed to create WaveDetails for " + provider.getKey() + " ("
@@ -1016,14 +1016,14 @@ public class AudioLibrary implements ConsoleFeatures {
 		}
 	}
 
-	/** Indexes a complete record no job wrote, under its lock, from the current record (it may have changed). */
+	/** Indexes a complete record no job wrote, under its lock, from the current record; writes a persistence asked for. */
 	private void publish(String identifier, boolean persistent) {
-		updateIf(identifier, current -> {
-			if (persistent) current.setPersistent(true);
+		ownership.releaseRead(updateIf(identifier, current -> {
+			if (persistent && !current.isPersistent()) { current.setPersistent(true); return true; }
 			if (isComplete(current)) completeIdentifiers.add(identifier);
 			indexPersistence(current);
 			return false;
-		});
+		}));
 	}
 
 	/**

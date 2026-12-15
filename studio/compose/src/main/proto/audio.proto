@@ -98,6 +98,11 @@ message WaveDetailData {
   int32 key_correction_revision = 30;
   int32 tempo_correction_revision = 31;
 
+  // Marks the record's history: a record that replaced the stored one wholesale gets a
+  // new value, so an analysis job holding a copy of the replaced record does not compare
+  // its correction revisions with the replacement's. 0 when never replaced. Additive.
+  int64 history = 32;
+
   reserved 1;
 }
 

@@ -33,7 +33,9 @@ import java.util.Objects;
  *   <li>{@link #estimated} writes an estimate only when the revision is still the one the
  *       estimator saw before it ran;</li>
  *   <li>{@link #copyCorrectionFrom} carries a stored record's correction onto a job's copy, and
- *       also its version and revision when the two revisions differ.</li>
+ *       also its version and revision when the two revisions differ; when the two copies do not
+ *       share one record history (a revision only orders changes within one history) it takes the
+ *       stored revision, and the stored version unless the job estimated the attribute itself.</li>
  * </ul>
  *
  * @param <T> the type of the attribute's value
@@ -47,6 +49,13 @@ public final class EstimatedValue<T> {
 
 	/** Counts changes to the correction (set, set to none, or removed). */
 	private volatile int revision;
+
+	/**
+	 * Whether {@link #estimated} produced the current version on this copy since the copy was last
+	 * merged with a stored record ({@link #copyCorrectionFrom}), rather than the version being read
+	 * with the copy. Not persisted: a decoded copy has made no estimate of its own.
+	 */
+	private boolean freshEstimate;
 
 	/**
 	 * Returns the computed and user slots.
@@ -83,6 +92,7 @@ public final class EstimatedValue<T> {
 	 */
 	public synchronized void setEstimatorVersion(String version) {
 		estimatorVersion = version == null ? "" : version;
+		freshEstimate = false;
 	}
 
 	/**
@@ -103,7 +113,11 @@ public final class EstimatedValue<T> {
 	 */
 	public synchronized boolean correct(ValueOption<T> correction) {
 		if (Objects.equals(value.user(), correction)) return false;
-		if (correction == null) estimatorVersion = "";
+		if (correction == null) {
+			estimatorVersion = "";
+			freshEstimate = false;
+		}
+
 		value = value.withUser(correction);
 		revision++;
 		return true;
@@ -124,6 +138,7 @@ public final class EstimatedValue<T> {
 		if (revision != expectedRevision) return false;
 		value = value.withComputed(computed);
 		estimatorVersion = version == null ? "" : version;
+		freshEstimate = true;
 		return true;
 	}
 
@@ -133,9 +148,17 @@ public final class EstimatedValue<T> {
 	 * stored estimator version and revision are carried too: the correction changed after this
 	 * copy was read, and a removal in between cleared the version this copy may still hold.
 	 *
-	 * @param stored the stored record's attribute
+	 * <p>When the two do not share one record history (the stored record replaced the one this copy
+	 * was read from), their revisions cannot be compared, so the stored revision is always taken, and
+	 * so is the stored estimator version unless this copy {@linkplain #estimated estimated} the
+	 * attribute itself since it was last merged: a fresh estimate of the same audio is current, while
+	 * a version merely read with the replaced record may be one the replacement's history cleared.</p>
+	 *
+	 * @param stored      the stored record's attribute
+	 * @param sameHistory whether this copy and {@code stored} come from the same record history
+	 *                    (the record was not replaced in between); revisions are only comparable then
 	 */
-	public void copyCorrectionFrom(EstimatedValue<T> stored) {
+	public void copyCorrectionFrom(EstimatedValue<T> stored, boolean sameHistory) {
 		OverridableValue<T> storedValue;
 		String storedVersion;
 		int storedRevision;
@@ -148,11 +171,11 @@ public final class EstimatedValue<T> {
 		}
 
 		synchronized (this) {
-			if (revision != storedRevision || value.isUserSet() != storedValue.isUserSet()) {
-				estimatorVersion = storedVersion;
-				revision = storedRevision;
-			}
+			boolean changed = revision != storedRevision || value.isUserSet() != storedValue.isUserSet();
+			if (sameHistory ? changed : !freshEstimate) estimatorVersion = storedVersion;
+			if (!sameHistory || changed) revision = storedRevision;
 
+			freshEstimate = false;
 			value = value.withUserCorrectionOf(storedValue);
 		}
 	}

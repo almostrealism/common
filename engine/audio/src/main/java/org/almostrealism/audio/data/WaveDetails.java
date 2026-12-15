@@ -176,6 +176,9 @@ public class WaveDetails implements CodeFeatures, Node {
 	 */
 	private final EstimatedValue<InstrumentClassification> instrument = new EstimatedValue<>();
 
+	/** Shared by every copy of one stored record; a wholesale replacement gets a new one ({@code RecordWrites.replace}). */
+	private volatile long history;
+
 	/** Musical key: computed and user slots, estimator version and correction revision. */
 	private final EstimatedValue<MusicalKey> key = new EstimatedValue<>();
 
@@ -1385,7 +1388,8 @@ public class WaveDetails implements CodeFeatures, Node {
 	 * {@linkplain #getKeyCorrectionRevision() correction revision}, so when the revision of the
 	 * key (or tempo) differs between the two records — even if the correction was set and
 	 * removed again, ending in the same user-set state — the stored record's correction,
-	 * estimator version <em>and</em> revision are kept ({@link EstimatedValue#copyCorrectionFrom}).</p>
+	 * estimator version <em>and</em> revision are kept ({@link EstimatedValue#copyCorrectionFrom}), as they are
+	 * (but for a version this copy freshly estimated) when the stored record has another {@link #getHistory() history}.</p>
 	 *
 	 * <p>The {@link #isPersistent() persistent} flag is taken from the stored record too, so a record
 	 * marked (or unmarked) persistent while the analysis ran keeps that state. A writer that itself asks
@@ -1397,12 +1401,22 @@ public class WaveDetails implements CodeFeatures, Node {
 	public void copyUserFieldsFrom(WaveDetails stored) {
 		if (stored == null || stored == this) return;
 
+		long storedHistory = stored.history;
+		boolean sameHistory = history == storedHistory;
+		history = storedHistory;
+
 		rank = stored.rank;
 		persistent = stored.persistent;
-		instrument.copyCorrectionFrom(stored.instrument);
-		key.copyCorrectionFrom(stored.key);
-		tempo.copyCorrectionFrom(stored.tempo);
+		instrument.copyCorrectionFrom(stored.instrument, sameHistory);
+		key.copyCorrectionFrom(stored.key, sameHistory);
+		tempo.copyCorrectionFrom(stored.tempo, sameHistory);
 	}
+
+	/** Returns the persisted marker shared by the copies of one record history; {@code 0} until replaced. */
+	public long getHistory() { return history; }
+
+	/** Sets the {@link #getHistory() history marker}, restoring a stored record's or starting a new one. */
+	public void setHistory(long history) { this.history = history; }
 
 	/**
 	 * Returns how many times the key correction has changed (set, set to none, or removed).
@@ -1414,11 +1428,7 @@ public class WaveDetails implements CodeFeatures, Node {
 	 */
 	public int getKeyCorrectionRevision() { return key.revision(); }
 
-	/**
-	 * Restores the key correction revision of a stored record; called after its corrections.
-	 *
-	 * @param revision the persisted revision
-	 */
+	/** Restores the key correction revision of a stored record; called after its corrections. */
 	public void setKeyCorrectionRevision(int revision) { key.setRevision(revision); }
 
 	/**
@@ -1429,11 +1439,7 @@ public class WaveDetails implements CodeFeatures, Node {
 	 */
 	public int getTempoCorrectionRevision() { return tempo.revision(); }
 
-	/**
-	 * Restores the tempo correction revision of a stored record; called after its corrections.
-	 *
-	 * @param revision the persisted revision
-	 */
+	/** Restores the tempo correction revision of a stored record; called after its corrections. */
 	public void setTempoCorrectionRevision(int revision) { tempo.setRevision(revision); }
 
 	/**

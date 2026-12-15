@@ -26,6 +26,7 @@ import java.util.Objects;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -221,21 +222,48 @@ public final class RecordWrites implements ConsoleFeatures {
 	 */
 	public boolean writeAnalysed(WaveDetails details, long ticket, Function<String, WaveDetails> readStored,
 								 Consumer<WaveDetails> releaseStored, Consumer<WaveDetails> write) {
+		return writeAnalysed(details, ticket, readStored, releaseStored, write, d -> { });
+	}
+
+	/**
+	 * {@link #writeAnalysed(WaveDetails, long, Function, Consumer, Consumer)} that hands the job's record to
+	 * {@code abandon} whenever it was not written: rejected by a removal, or because reading the stored
+	 * record, carrying its fields over, the write itself or a listener's lock-holding work threw. So a
+	 * record the job alone owns is not dropped unreleased when the store fails to write it.
+	 *
+	 * @param details       the job's record
+	 * @param ticket        the ticket the job took before reading the record
+	 * @param readStored    reads the stored record, or returns {@code null} when there is none
+	 * @param releaseStored releases a record {@code readStored} returned, once its fields are carried over
+	 * @param write         writes the record
+	 * @param abandon       receives the job's record when it was not written
+	 * @return {@code true} when the record was written, {@code false} when the record was
+	 *         removed while the job ran
+	 */
+	public boolean writeAnalysed(WaveDetails details, long ticket, Function<String, WaveDetails> readStored,
+								 Consumer<WaveDetails> releaseStored, Consumer<WaveDetails> write,
+								 Consumer<WaveDetails> abandon) {
 		String identifier = details.getIdentifier();
+		boolean written = false;
 
-		synchronized (lockFor(identifier)) {
-			Long removed = removedAt.get(identifier);
-			if (removed != null && removed > ticket) return false;
+		try {
+			synchronized (lockFor(identifier)) {
+				Long removed = removedAt.get(identifier);
+				if (removed != null && removed > ticket) return false;
 
-			WaveDetails stored = readStored.apply(identifier);
-			try {
-				details.copyUserFieldsFrom(stored);
-			} finally {
-				if (stored != null && stored != details) releaseStored.accept(stored);
+				WaveDetails stored = readStored.apply(identifier);
+				try {
+					details.copyUserFieldsFrom(stored);
+				} finally {
+					if (stored != null && stored != details) releaseStored.accept(stored);
+				}
+
+				write(details, write);
+				written = true;
+				return true;
 			}
-
-			write(details, write);
-			return true;
+		} finally {
+			if (!written) abandon.accept(details);
 		}
 	}
 
@@ -251,6 +279,30 @@ public final class RecordWrites implements ConsoleFeatures {
 			write.accept(details);
 			written(details);
 		}
+	}
+
+	/**
+	 * Writes a record that replaces the stored record of its identifier wholesale (an included record),
+	 * rather than one changed from a copy of it: gives it a new {@linkplain WaveDetails#getHistory() history
+	 * marker} under the lock, then {@linkplain #write writes} it. Its correction revisions count changes to a
+	 * different record, so an analysis job holding a copy of the replaced record must not compare its own
+	 * revisions with them; the differing marker makes {@link WaveDetails#copyUserFieldsFrom(WaveDetails)}
+	 * keep this record's revisions, and its estimator versions except those the job freshly estimated.
+	 *
+	 * @param details the replacing record
+	 * @param write   writes the record
+	 */
+	public void replace(WaveDetails details, Consumer<WaveDetails> write) {
+		write(details, d -> {
+			long previous = d.getHistory();
+			long next;
+			do {
+				next = ThreadLocalRandom.current().nextLong();
+			} while (next == 0 || next == previous);
+
+			d.setHistory(next);
+			write.accept(d);
+		});
 	}
 
 	/**

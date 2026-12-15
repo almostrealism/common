@@ -42,6 +42,7 @@ import org.junit.Test;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -449,14 +450,113 @@ public class AudioLibraryUpdateTest extends TestSuiteBase {
 		if (lib.getStore() != null) written.releaseAllData();
 		Assert.assertFalse("the record is still complete", lib.getAllIdentifiers().contains(id));
 
-		String file;
-		try (Stream<Path> files = Files.list(samplesDir)) {
-			file = files.findFirst().orElseThrow().toString();
-		}
-
-		CompletableFuture<WaveDetails> job = lib.getDetailsForFile(file, true);
+		CompletableFuture<WaveDetails> job = lib.getDetailsForFile(sampleFile(), true);
 		Assert.assertTrue("the analysis job did not start", tempo.started.await(60, TimeUnit.SECONDS));
 		return job;
+	}
+
+	/**
+	 * Returns the path of the one sample file.
+	 *
+	 * @return the sample file's path
+	 * @throws IOException if the samples directory cannot be listed
+	 */
+	private String sampleFile() throws IOException {
+		try (Stream<Path> files = Files.list(samplesDir)) {
+			return files.findFirst().orElseThrow().toString();
+		}
+	}
+
+	/**
+	 * In a store-backed library, a job whose store write throws (an unchecked I/O failure) releases
+	 * the snapshot it analysed, just as a job whose write a removal rejects does: no decoded record
+	 * keeps its frequency data or audio.
+	 *
+	 * @throws Exception if the library fails
+	 */
+	@Test(timeout = 180000)
+	public void jobWhoseWriteFailsReleasesItsRecord() throws Exception {
+		String id = identifier();
+		BlockingTempoEstimator tempo = new BlockingTempoEstimator("tempo-a");
+		store.decoded.clear();
+		CompletableFuture<WaveDetails> job = startNonPersistentJob(library, id, tempo);
+		Assert.assertFalse("the job decoded no record", store.decoded.isEmpty());
+
+		store.failNextPut = true;
+		tempo.release.countDown();
+		Assert.assertNull("a failed job returned a record", job.handle((d, e) -> d).get(120, TimeUnit.SECONDS));
+		Assert.assertFalse("the store write did not fail", store.failNextPut);
+		for (WaveDetails decoded : store.decoded) {
+			Assert.assertNull("the failed job's record kept its frequency data", decoded.getFreqData());
+			Assert.assertNull("the failed job's record kept its audio", decoded.getData());
+		}
+	}
+
+	/**
+	 * Asking for persistence of a record that needs no analysis (complete, but not in the
+	 * completeness index) writes the flag: it is in the store, and still there after reopening it.
+	 *
+	 * @throws Exception if the library fails
+	 */
+	@Test(timeout = 180000)
+	public void persistenceOfACompleteRecordSurvivesReopening() throws Exception {
+		String id = identifier();
+		library.getWaveDetailsFactory().setTempoEstimator(new BlockingTempoEstimator("tempo-a", 0));
+		library.update(id, details -> details.setPersistent(false)).releaseAllData();
+		Assert.assertFalse("the record is still indexed as complete", library.getAllIdentifiers().contains(id));
+
+		// The record holds every analysis the factory now computes, so the job only publishes it
+		library.getWaveDetailsFactory().setTempoEstimator(null);
+		WaveDetails details = library.getDetailsForFileAwait(sampleFile(), true);
+		Assert.assertNotNull(details);
+		Assert.assertTrue(library.getPersistentIdentifiers().contains(id));
+		Assert.assertTrue("the record needing no analysis was not published", library.getAllIdentifiers().contains(id));
+
+		library.stop();
+		library = null;
+		store.close();
+		store = new TrackingStore(tempDir.resolve("store").toFile());
+		Assert.assertTrue("the persistent flag was lost on reopening", store.get(id).isPersistent());
+		Assert.assertTrue("the returned record is not persistent", details.isPersistent());
+	}
+
+	/**
+	 * A record included while a job holds a copy of the record it replaces, with the same correction
+	 * revision and no correction but a cleared key estimator version, keeps that cleared version: the
+	 * replacement starts a new record history, so the job's equal revision does not let it write its
+	 * older version back, and the next pass estimates the key.
+	 *
+	 * @throws Exception if the library fails
+	 */
+	@Test(timeout = 180000)
+	public void replacementIncludedDuringAnalysisKeepsItsClearedVersion() throws Exception {
+		String id = identifier();
+		StubKeyEstimator key = new StubKeyEstimator("key-a");
+		library.getWaveDetailsFactory().setKeyEstimator(key);
+		library.refresh().get(120, TimeUnit.SECONDS);
+		Assert.assertEquals(1, key.calls.get());
+
+		BlockingTempoEstimator tempo = new BlockingTempoEstimator("tempo-a");
+		library.getWaveDetailsFactory().setTempoEstimator(tempo);
+		CompletableFuture<Void> pass = library.refresh();
+		Assert.assertTrue(tempo.started.await(60, TimeUnit.SECONDS));
+		Assert.assertEquals("a current key is not estimated", 1, key.calls.get());
+
+		WaveDetails replacement = store.get(id);
+		replacement.setKeyEstimatorVersion("");
+		Assert.assertEquals(0, replacement.getKeyCorrectionRevision());
+		Assert.assertFalse(replacement.isKeyUserSet());
+		library.include(replacement);
+		replacement.releaseAllData();
+
+		tempo.release.countDown();
+		pass.get(120, TimeUnit.SECONDS);
+		Assert.assertEquals("analysis must not fail: " + errors, 0, errors.size());
+
+		Assert.assertEquals("the job wrote its version back over the replacement's",
+				"", store.get(id).getKeyEstimatorVersion());
+		library.refresh().get(120, TimeUnit.SECONDS);
+		Assert.assertEquals("the key was not re-estimated", 2, key.calls.get());
 	}
 
 	/**
@@ -739,6 +839,28 @@ public class AudioLibraryUpdateTest extends TestSuiteBase {
 
 		/** Run once, after the next record is decoded; cleared before it runs. */
 		private volatile Runnable afterNextGet;
+
+		/** When set, the next write throws as a failed disk write would; cleared as it throws. */
+		private volatile boolean failNextPut;
+
+		@Override
+		public void put(String identifier, WaveDetails details) {
+			failIfAsked();
+			super.put(identifier, details);
+		}
+
+		@Override
+		public void put(String identifier, WaveDetails details, PackedCollection embeddingVector) {
+			failIfAsked();
+			super.put(identifier, details, embeddingVector);
+		}
+
+		/** Throws an unchecked I/O failure, once, when {@link #failNextPut} is set. */
+		private void failIfAsked() {
+			if (!failNextPut) return;
+			failNextPut = false;
+			throw new UncheckedIOException(new IOException("simulated write failure"));
+		}
 
 		@Override
 		public WaveDetails get(String identifier) {

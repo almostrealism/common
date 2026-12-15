@@ -263,6 +263,11 @@ correction is still re-estimated on the next pass, even when it was set and remo
 job ran. The estimator itself also reads the revision before it runs and writes its estimate only if
 it is unchanged (`WaveDetails.setEstimatedKey`, `setEstimatedTempo`), which covers a library with no
 store, where the job and the correction share one instance and there is no second copy to compare.
+Revisions only order changes within one record history. `include` replaces a record wholesale with
+one built elsewhere, whose revisions count changes to a different record, so it gives the
+replacement a new history marker (`RecordWrites.replace`, persisted as `history`). When the job's
+copy and the stored record have different markers, the job takes the stored revision and the stored
+estimator version, keeping its own version only for an attribute it freshly estimated itself.
 The stored record read for the merge is a store's disposable snapshot, released once its fields are
 carried over; without a store it is the instance cached now, which `include` may have replaced
 while the job ran, so the job merges into it rather than writing over it.
