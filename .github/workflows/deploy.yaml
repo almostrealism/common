@@ -358,7 +358,7 @@ jobs:
             echo "::notice::Job intake closed for the duration of the agent install"
           else
             echo "reopen=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Controller unreachable — skipping drain"
+            echo "::warning::Controller unreachable — skipping the wait; the confirmation below decides whether the install may run"
           fi
 
       - name: Wait for in-flight agent jobs to finish
@@ -369,10 +369,11 @@ jobs:
           DRAIN_TIMEOUT_SECONDS: '1800'
         run: ./tools/ci/drain-agent-jobs.sh
 
+      # Not gated on reopen: restarting the host Server kills its running
+      # jobs, and a controller that could not close intake proves none of
+      # them finished. --confirm fails on an unreachable controller.
       - name: Confirm no agent job is in flight
-        if: >-
-          steps.quiesce.outputs.reopen == 'true' &&
-          github.event.inputs.skip_drain != 'true'
+        if: github.event.inputs.skip_drain != 'true'
         run: ./tools/ci/drain-agent-jobs.sh --confirm
 
       - name: Verify the runner account and report the host

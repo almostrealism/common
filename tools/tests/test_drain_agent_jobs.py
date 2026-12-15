@@ -145,11 +145,22 @@ class ConfirmTest(DrainAgentJobsTest):
 class DeployWorkflowWiringTest(unittest.TestCase):
     """Every drain in the deploy workflow is followed by its strict guard."""
 
-    def test_each_drain_is_confirmed_before_anything_restarts(self):
+    @staticmethod
+    def _jobs():
         import yaml
         path = os.path.join(_REPO_ROOT, ".github", "workflows", "deploy.yaml")
         with open(path) as handle:
-            jobs = yaml.safe_load(handle)["jobs"]
+            return yaml.safe_load(handle)["jobs"]
+
+    @staticmethod
+    def _confirm_step(job):
+        for step in job.get("steps", []):
+            if step.get("run", "").strip() == "./tools/ci/drain-agent-jobs.sh --confirm":
+                return step
+        return None
+
+    def test_each_drain_is_confirmed_before_anything_restarts(self):
+        jobs = self._jobs()
         drains = 0
         for name, job in jobs.items():
             steps = job.get("steps", [])
@@ -162,9 +173,31 @@ class DeployWorkflowWiringTest(unittest.TestCase):
                     following.get("run", "").strip(),
                     "./tools/ci/drain-agent-jobs.sh --confirm",
                     "job %r drains without confirming the drain" % name)
-                # Same gate: the guard runs whenever the drain ran.
-                self.assertEqual(following.get("if"), step.get("if"), name)
         self.assertEqual(drains, 2, "expected the deploy and deploy-macos-agent drains")
+
+    def test_the_controller_stack_deploy_confirms_whenever_it_drained(self):
+        # The stack deploy may be repairing a controller that is down, so its
+        # guard shares the drain's gate rather than blocking that repair.
+        steps = self._jobs()["deploy"]["steps"]
+        drain = next(s for s in steps
+                     if s.get("run", "").strip() == "./tools/ci/drain-agent-jobs.sh")
+        self.assertEqual(self._confirm_step(self._jobs()["deploy"]).get("if"),
+                         drain.get("if"))
+
+    def test_the_host_agent_install_confirms_even_when_intake_did_not_close(self):
+        # Reinstalling the host Server kills its running jobs. A controller
+        # that could not close intake proves nothing about them, so the guard
+        # must not be gated on the quiesce step: only skip_drain lifts it.
+        job = self._jobs()["deploy-macos-agent"]
+        confirm = self._confirm_step(job)
+        self.assertIsNotNone(confirm, "deploy-macos-agent has no --confirm step")
+        gate = confirm.get("if", "")
+        self.assertNotIn("reopen", gate)
+        self.assertNotIn("always()", gate)
+        self.assertEqual(gate.strip(), "github.event.inputs.skip_drain != 'true'")
+        names = [s.get("name") for s in job["steps"]]
+        self.assertLess(names.index(confirm["name"]),
+                        names.index("Build, install and restart the native agent"))
 
 
 if __name__ == "__main__":

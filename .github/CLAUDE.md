@@ -1465,9 +1465,14 @@ controller stack alone.
 Each drain is followed by `drain-agent-jobs.sh --confirm`, one strict reading
 of `/api/jobs/in-flight` that fails on any in-flight job and on an answer it
 cannot read (which the wait loop counts as zero), and also on an unreachable
-controller, since intake was closed on a reachable one and losing it proves
-nothing about the host Servers' jobs. `tools/tests/test_drain_agent_jobs.py` pins the guard and
-its wiring after both drains.
+controller, since losing it proves nothing about the host Servers' jobs. In
+`deploy` the guard runs whenever the drain ran: a controller that was already
+unreachable is one the stack deploy may be there to repair. In
+`deploy-macos-agent` it runs unless `skip_drain` is set, even when intake could
+not be closed — reinstalling the host Server kills its running jobs, so an
+unreachable controller fails the job before `install.sh` instead of letting
+the restart proceed blind. `tools/tests/test_drain_agent_jobs.py` pins the
+guard and both gates.
 
 **Each deploy prunes what it superseded.** Because every build is
 `--no-cache --pull`, a deploy leaves the previous images untagged and writes a
