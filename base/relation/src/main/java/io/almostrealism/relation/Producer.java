@@ -310,15 +310,15 @@ public interface Producer<T> extends Supplier<Evaluable<? extends T>>, Computabl
 	/**
 	 * Returns {@code true} unless it can be determined that the value of this producer is
 	 * computed without reading the value of the target. Unlike {@link #containsMatch(Producer)},
-	 * which follows only the {@link #matchableInputs() matchable inputs}, this also follows every
-	 * {@link Process#getChildren() process child} at any depth, so an input held constant with
+	 * which follows only the {@link #matchableInputs() matchable inputs}, this follows every
+	 * {@link #valueInputs() value input} at any depth, so an input held constant with
 	 * respect to differentiation (a stop-gradient) is still searched: its value is read all the
 	 * same. A producer that {@link #refersTo(Producer) refers to} the target reads it; a
 	 * {@link #isMatchRoot() match root} that does not reads nothing else; and a producer that is
-	 * neither a match root nor a {@link Process}, or a process child that is not a producer, is
+	 * neither a match root nor a {@link Process}, or a value input that is not a producer, is
 	 * assumed to read the target, as its inputs cannot be inspected. A value captured by a
-	 * producer outside both its children and its matchable inputs is not seen, which is the
-	 * contract {@link #matchableInputs()} already places on such a producer. Each distinct
+	 * producer outside its value inputs is not seen, which is the contract
+	 * {@link #matchableInputs()} already places on such a producer. Each distinct
 	 * producer is visited once, so a graph that shares a computation among several consumers is
 	 * searched in time proportional to its size.
 	 *
@@ -344,13 +344,27 @@ public interface Producer<T> extends Supplier<Evaluable<? extends T>>, Computabl
 		if (refersTo(target)) return true;
 		if (!(this instanceof Process)) return !isMatchRoot();
 
-		Collection<? extends Process<?, ?>> children = ((Process<?, ?>) this).getChildren();
-		// TODO(review): a Process.of-wrapped child already covered by matchableInputs() still answers true; extra buffering only
-		if (children != null && children.stream().anyMatch(child -> !(child instanceof Producer)
-				|| ((Producer<?>) child).mayRead(target, visited))) {
-			return true;
-		}
+		return valueInputs().anyMatch(in -> !(in instanceof Producer)
+				|| ((Producer<?>) in).mayRead(target, visited));
+	}
 
-		return matchableInputs().anyMatch(in -> ((Producer<?>) in).mayRead(target, visited));
+	/**
+	 * Returns everything whose value this producer reads, which is what
+	 * {@link #mayRead(Producer)} searches. Unlike {@link #matchableInputs()}, this includes an
+	 * input held constant with respect to differentiation, whose value is read all the same. An
+	 * entry that is not a {@link Producer} cannot be inspected, so it is assumed to read any
+	 * target. By default these are the {@link Process#getChildren() process children}, when this
+	 * producer is a {@link Process}, followed by the {@link #matchableInputs() matchable inputs}.
+	 * A producer whose children present some inputs wrapped rather than as producers should
+	 * override this method to present those inputs themselves, or each wrapper will be taken to
+	 * read every target.
+	 *
+	 * @return the suppliers whose values this producer reads
+	 */
+	default Stream<? extends Supplier<?>> valueInputs() {
+		Collection<? extends Process<?, ?>> children =
+				this instanceof Process ? ((Process<?, ?>) this).getChildren() : null;
+		Stream<? extends Supplier<?>> childStream = children == null ? Stream.empty() : children.stream();
+		return Stream.concat(childStream, matchableInputs());
 	}
 }

@@ -37,6 +37,7 @@ import org.almostrealism.io.SystemUtils;
 
 import java.util.Collection;
 import java.util.List;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 /**
@@ -119,6 +120,21 @@ public interface CollectionProducerComputation extends
 	 */
 	@Override
 	default Stream<? extends Producer<?>> matchableInputs() {
+		List<Producer<PackedCollection>> inputs = getInputs();
+		return inputs == null ? Stream.empty() : inputs.stream();
+	}
+
+	/**
+	 * Presents the {@link #getInputs() inputs} of this computation as everything it reads.
+	 * Its {@link #getChildren() children} are those same inputs, with any input that is not a
+	 * {@link Process} wrapped, and a wrapper cannot be inspected; the inputs themselves can.
+	 * Unlike {@link #matchableInputs()}, this is not narrowed by a computation held constant
+	 * with respect to differentiation, as its inputs are read all the same.
+	 *
+	 * @return the inputs of this computation, empty when they are not set
+	 */
+	@Override
+	default Stream<? extends Supplier<?>> valueInputs() {
 		List<Producer<PackedCollection>> inputs = getInputs();
 		return inputs == null ? Stream.empty() : inputs.stream();
 	}

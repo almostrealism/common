@@ -433,6 +433,44 @@ public class ProducerHookTest extends TestSuiteBase implements MatrixFeatures {
 	}
 
 	/**
+	 * A computation's input that is not a {@link Process} appears among its children only
+	 * wrapped, and a wrapper cannot be inspected; the computation presents the input itself as a
+	 * {@link Producer#valueInputs() value input}, so a source of values that is not a process does
+	 * not make the computation read every target. A computation held constant with respect to
+	 * differentiation still reads the inputs of the computation it holds.
+	 */
+	@Test(timeout = 60000)
+	public void nonProcessInputsAreReadThemselves() {
+		PackedCollection x = pack(1.0, 2.0, 3.0);
+		Producer<PackedCollection> source = new Producer<>() {
+			@Override
+			public Evaluable<PackedCollection> get() {
+				return args -> x;
+			}
+
+			@Override
+			public boolean isMatchRoot() {
+				return true;
+			}
+		};
+		Assert.assertFalse(source instanceof Process);
+
+		Producer<PackedCollection> other = p(pack(4.0, 5.0, 6.0));
+		Producer<PackedCollection> unrelated = p(pack(7.0, 8.0, 9.0));
+		CollectionAddComputation sum = new CollectionAddComputation(shape(3), source, other);
+
+		Assert.assertTrue(sum.valueInputs().anyMatch(in -> in == source));
+		Assert.assertTrue(sum.mayRead(source));
+		Assert.assertTrue(sum.mayRead(other));
+		Assert.assertFalse(sum.mayRead(unrelated));
+
+		CollectionProducer stopped = stopGradient(sum);
+		Assert.assertTrue(stopped.mayRead(source));
+		Assert.assertTrue(stopped.mayRead(other));
+		Assert.assertFalse(stopped.mayRead(unrelated));
+	}
+
+	/**
 	 * {@link Producer#containsMatch(Producer)} stops at the first input that contains the
 	 * target: a later input is never searched once an earlier one has matched, and is
 	 * searched exactly once when no earlier one does.
