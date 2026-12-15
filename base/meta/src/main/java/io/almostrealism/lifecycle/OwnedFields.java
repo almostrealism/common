@@ -60,6 +60,7 @@ final class OwnedFields {
 		int depth = 0;
 
 		for (Class<?> c = type; c != null && c != Object.class; c = c.getSuperclass()) {
+			// TODO(review): getDeclaredFields resolves every field type, so a missing optional class now fails the default destroy()
 			for (Field field : c.getDeclaredFields()) {
 				if (!field.isAnnotationPresent(Owned.class)) continue;
 

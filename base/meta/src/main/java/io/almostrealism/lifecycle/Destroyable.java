@@ -133,7 +133,9 @@ public interface Destroyable extends AutoCloseable {
 	 * a class that declares no owned fields it does nothing at all. An override with further
 	 * cleanup must call the {@code destroy()} it overrides ({@code super.destroy()}, or
 	 * {@code Destroyable.super.destroy()} when the class implements this interface directly),
-	 * so that this default always runs.</p>
+	 * so that this default always runs. That call is not checked: an override anywhere in the
+	 * hierarchy that does not make it leaves the owned fields of every class unreleased, without
+	 * any error.</p>
 	 *
 	 * <p>Each owned field is read and cleared to {@code null} while holding this object's
 	 * monitor, and the values are destroyed afterwards with the failure aggregation of
@@ -159,7 +161,6 @@ public interface Destroyable extends AutoCloseable {
 	 *                               or neither {@link Destroyable} nor {@link Iterable}
 	 */
 	default void destroy() {
-		// TODO(review): nothing enforces that overrides call super.destroy(); a leaking chain silently skips @Owned fields
 		OwnedFields.of(getClass()).release(this);
 	}
 
