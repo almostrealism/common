@@ -74,7 +74,10 @@ import io.flowtree.workstream.Workstream;
  * rather than every repository and branch the process has ever listed.</p>
  *
  * <p>Instances are thread-safe: concurrent listings may warm and read one
- * cache, at worst repeating a lookup.</p>
+ * cache, at worst repeating a lookup. A repository page is dated from when it
+ * was requested, and a page whose response arrives late never replaces one
+ * requested after it. A late branch lookup needs no such guard, because its
+ * coverage time comes from the page it was taken against.</p>
  */
 final class PullRequestStateCache {
 
@@ -103,11 +106,24 @@ final class PullRequestStateCache {
      *                     updated later is on the page
      * @param newestUpdate the latest {@code updated_at} on the page, or
      *                     {@code null} when it carries none
-     * @param resolvedAtMs when the page was fetched, in epoch milliseconds
+     * @param resolvedAtMs when the page was requested, in epoch milliseconds
      */
     private record RepositoryPage(Map<String, List<JsonNode>> byBranch, boolean complete,
                                   Instant oldestUpdate, Instant newestUpdate,
                                   long resolvedAtMs) {
+        /**
+         * Returns this page unless {@code held} was requested after it, in
+         * which case {@code held} is kept. A response that arrives after one
+         * requested later describes GitHub as it was earlier, so it must not
+         * replace that newer page. On a tie this page is kept.
+         *
+         * @param held the page the cache already holds
+         * @return the page to keep
+         */
+        RepositoryPage replacing(RepositoryPage held) {
+            return resolvedAtMs >= held.resolvedAtMs() ? this : held;
+        }
+
         /**
          * Returns whether the page is younger than {@link #REPOSITORY_TTL_MS}.
          *
@@ -139,7 +155,7 @@ final class PullRequestStateCache {
          *
          * @param ownerRepo the {@code owner/repo} that was listed
          * @param listing   the listing GitHub returned, or {@code null}
-         * @param nowMs     when the listing was fetched, in epoch milliseconds
+         * @param nowMs     when the listing was requested, in epoch milliseconds
          * @return the grouped page, or {@code null} when there is no listing
          */
         static RepositoryPage of(String ownerRepo, JsonNode listing, long nowMs) {
@@ -272,9 +288,10 @@ final class PullRequestStateCache {
         for (String ownerRepo : repositoryNames) {
             RepositoryPage existing = repositories.get(ownerRepo);
             if (existing != null && existing.fresh(clock.getAsLong())) continue;
+            long requestedAt = clock.getAsLong();
             RepositoryPage page = RepositoryPage.of(ownerRepo,
-                    handler.listPullRequestsByRepo(ownerRepo), clock.getAsLong());
-            if (page != null) repositories.put(ownerRepo, page);
+                    handler.listPullRequestsByRepo(ownerRepo), requestedAt);
+            if (page != null) repositories.merge(ownerRepo, page, (held, fetched) -> fetched.replacing(held));
         }
 
         int budget = MAX_BRANCH_LOOKUPS_PER_WARM;

@@ -46,6 +46,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -86,8 +90,26 @@ public class PullRequestStateCacheTest extends TestSuiteBase {
      */
     private final List<String> unsortedRequests = new CopyOnWriteArrayList<>();
 
+    /**
+     * Repository-wide listings the stub holds back, keyed by {@code owner/repo}:
+     * the answer is built from the pull requests seeded when the request
+     * arrives and sent once the test releases it. Each is held once.
+     */
+    private final Map<String, Hold> holds = new ConcurrentHashMap<>();
+
+    /**
+     * A request the stub holds back until the test releases it.
+     *
+     * @param arrived counted down when the request reaches the stub
+     * @param release the stub answers once this is counted down
+     */
+    private record Hold(CountDownLatch arrived, CountDownLatch release) { }
+
     /** The stub GitHub server. */
     private HttpServer server;
+
+    /** Serves the stub's requests concurrently, so a held request blocks no other. */
+    private ExecutorService serverThreads;
 
     /** The client under test, pointed at {@link #server}. */
     private GitHubProxyHandler handler;
@@ -97,6 +119,8 @@ public class PullRequestStateCacheTest extends TestSuiteBase {
     public void setUp() throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", this::serve);
+        serverThreads = Executors.newCachedThreadPool();
+        server.setExecutor(serverThreads);
         server.start();
         handler = new GitHubProxyHandler(Map.of(OWNER, "tok"),
                 "http://127.0.0.1:" + server.getAddress().getPort());
@@ -105,7 +129,9 @@ public class PullRequestStateCacheTest extends TestSuiteBase {
     /** Stops the stub server and fails the test if it received an unsorted request. */
     @After
     public void tearDown() {
+        holds.values().forEach(hold -> hold.release().countDown());
         if (server != null) server.stop(0);
+        if (serverThreads != null) serverThreads.shutdownNow();
         assertTrue("requests without sort=updated&direction=desc: " + unsortedRequests,
                 unsortedRequests.isEmpty());
     }
@@ -359,6 +385,40 @@ public class PullRequestStateCacheTest extends TestSuiteBase {
     }
 
     /**
+     * When two listings warm one cache at once, the repository page whose
+     * response arrives last is not necessarily the newest: a slow response to
+     * an earlier request describes GitHub as it was before. Such a page must
+     * not replace the page a later listing requested, or a pull request that
+     * merged in between is reported open again for the page's whole lifetime.
+     */
+    @Test(timeout = 30000)
+    public void lateRepositoryPageDoesNotReplaceANewerOne() throws Exception {
+        String repo = seedRepository("late-page", 3);
+        AtomicLong now = new AtomicLong(1_000_000L);
+        PullRequestStateCache cache = new PullRequestStateCache(now::get);
+        Hold hold = new Hold(new CountDownLatch(1), new CountDownLatch(1));
+        holds.put(repo, hold);
+
+        Thread earlier = new Thread(() -> cache.warm(handler, List.of(workstream(repo, "feature/b-2"))));
+        earlier.start();
+        assertTrue("the earlier listing reaches GitHub", hold.arrived().await(10, TimeUnit.SECONDS));
+
+        List<ObjectNode> prs = seeded.get(repo);
+        prs.removeIf(pr -> pr.path("number").asInt() == 2);
+        prs.add(pullRequest(repo, 2, "feature/b-2", Instant.parse("2026-02-01T00:00:00Z"), false));
+        now.addAndGet(1_000L);
+        cache.warm(handler, List.of(workstream(repo, "feature/b-2")));
+        assertTrue(new PullRequest(cache.pullRequests(repo, "feature/b-2").get(0)).isMerged());
+
+        hold.release().countDown();
+        earlier.join(10_000L);
+        assertFalse("the earlier listing finishes", earlier.isAlive());
+        List<JsonNode> kept = cache.pullRequests(repo, "feature/b-2");
+        assertEquals(1, kept.size());
+        assertTrue("the page requested later is kept", new PullRequest(kept.get(0)).isMerged());
+    }
+
+    /**
      * Seeds {@code count} pull requests on a repository of their own, one per
      * branch {@code feature/b-<n>}, numbered and updated in order so that pull
      * request {@code count} is the most recently updated. Pull request 2 is
@@ -501,7 +561,17 @@ public class PullRequestStateCacheTest extends TestSuiteBase {
             if (body.size() >= perPage) break;
             if (branch == null || branch.equals(pr.path("head").path("ref").asText())) body.add(pr);
         }
-        respond(exchange, 200, MAPPER.writeValueAsString(body));
+        String answer = MAPPER.writeValueAsString(body);
+        Hold hold = branch == null ? holds.remove(repo) : null;
+        if (hold != null) {
+            hold.arrived().countDown();
+            try {
+                hold.release().await(20, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        respond(exchange, 200, answer);
     }
 
     /** Decodes a raw query string into its first value per name. */
