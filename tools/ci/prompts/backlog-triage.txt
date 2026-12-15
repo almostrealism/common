@@ -144,7 +144,13 @@ not pass one stays open and goes on the shortlist, whatever your confidence.
 
 2. **For a task that names a test, a master run that includes the fix, in
    which that test passed.** A task names a test when its title or description
-   names a test class or a `Class#method`. For such a task, find a completed
+   names a Java test class or a `Class#method`, or a Python test: a test file
+   (`test_x.py`), a pytest node id (`path/test_x.py::test_name`), a unittest id
+   (`module.Class.test_name`, or `test_name (module.Class)` as its log prints
+   it), or a `test_*` function. Python tests are held to this gate exactly as
+   Java tests are: their suites run in the same master workflow, and a Python
+   test that no job of that workflow runs can never pass this gate, so its task
+   stays open. For such a task, find a completed
    master "Build and Test" run (`github_list_workflow_runs` with workflow
    `analysis.yaml` and branch `${BASE_BRANCH}`) whose head commit is the fixing
    commit or a descendant of it — `git merge-base --is-ancestor <fixing sha>
@@ -155,9 +161,10 @@ not pass one stays open and goes on the shortlist, whatever your confidence.
    run, that the named test ran and passed: open the run with
    `github_workflow_run_status`, find the job that runs the test, and read that
    job's log with `github_job_logs` (or the Surefire reports the run kept) for
-   the test's own result. A green run is not
-   enough by itself: the test may have been skipped, excluded by the run's test
-   depth or profile, or in a job that did not run. The test must appear as run,
+   the test's own result — for a Python test, its own `ok`/`PASSED` line in
+   the unittest or pytest output. A green run is not enough by itself: the
+   test may have been skipped, excluded by the run's test depth or profile, or
+   in a job that did not run. The test must appear as run,
    with no failure, error or skip. If no such run exists yet, the task stays
    open; the next round will find the run.
 

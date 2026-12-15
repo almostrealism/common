@@ -2006,7 +2006,8 @@ already-fixed task" section). It may close a task only when it can cite all of:
 the specific fixing commit, by full SHA, confirmed on master with
 `git merge-base --is-ancestor` and verified by reading the code at that commit
 (a matching commit title is not evidence, and the change must still stand on
-master); for a task that names a test class or `Class#method`, a completed master
+master); for a task that names a test (a Java class or `Class#method`, or a Python
+test file, pytest node id, unittest id or `test_*` function), a completed master
 "Build and Test" run whose head is that commit or descends from it and whose job
 log shows that test ran and passed (a green run that skipped or never selected
 the test does not count); and a closing note naming both, written in the same

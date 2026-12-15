@@ -950,8 +950,9 @@ class PromptBuilderTests(unittest.TestCase):
         """The round may close an already-fixed task only when it cites the
         fixing commit on master, verified by reading the code rather than
         matching a title, and, for a task naming a test, a master run at or
-        after the fixing commit in which that test ran and passed. Rendered as qa-round.yaml renders it,
-        the prompt must state each gate against the substituted base branch,
+        after the fixing commit in which that test ran and passed. Rendered as
+        qa-round.yaml renders it, the prompt must state each gate against the
+        substituted base branch,
         record the closure in a dated note written in the same
         `tracker_update_task` call, and refuse every other kind of closure."""
         result = self._render_backlog_triage("1")
@@ -976,6 +977,29 @@ class PromptBuilderTests(unittest.TestCase):
                        "a person reopened it"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
+
+    def test_backlog_triage_holds_python_tests_to_the_run_gate(self):
+        """This repository's master workflow runs Python suites as well as
+        Java ones, so a task naming a Python test — a test file, a pytest node
+        id, a unittest id or a `test_*` function — must face the same run gate
+        as a `Class#method`. Otherwise such a task could be closed with no
+        master run showing its test passed."""
+        result = self._render_backlog_triage("1")
+        self.assertEqual(0, result.returncode, result.stderr)
+        text = " ".join(_read(self.output).split())
+        for phrase in ("names a Java test class or a `Class#method`, or a Python test",
+                       "a pytest node id (`path/test_x.py::test_name`)",
+                       "a unittest id (`module.Class.test_name`",
+                       "or a `test_*` function",
+                       "Python tests are held to this gate exactly as Java tests are",
+                       "a Python test that no job of that workflow runs can never pass this gate",
+                       "its own `ok`/`PASSED` line"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+        gate = text[text.index("## Closing an already-fixed task"):
+                    text.index("3. **A closing note on the task")]
+        self.assertIn("pytest node id", gate)
+        self.assertNotIn("names a test class or a `Class#method`. For such", text)
 
     def test_backlog_triage_never_recloses_a_task_a_person_reopened(self):
         """The record of an automated closure must survive a person editing the
