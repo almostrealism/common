@@ -122,8 +122,8 @@ public class Vertex extends Vector {
 	 * @return a new {@link Vector} with scaled normal values
 	 */
 	public Vector getNormal(double d) {
-		Vector norm = n.clone();
-		norm.multiplyBy(d);
+		Vector norm = new Vector();
+		scale(cp(n), cp(pack(d))).into(norm).evaluate();
 		return norm;
 	}
 
@@ -135,7 +135,7 @@ public class Vertex extends Vector {
 	 * @param norm the normal vector to add
 	 */
 	public void addNormal(Vector norm) {
-		this.n.addTo(norm);
+		add(cp(n), cp(norm)).into(n).evaluate();
 	}
 
 	/**
@@ -145,7 +145,7 @@ public class Vertex extends Vector {
 	 * @param norm the normal vector to subtract
 	 */
 	public void removeNormal(Vector norm) {
-		this.n.subtractFrom(norm);
+		subtract(cp(n), cp(norm)).into(n).evaluate();
 	}
 
 	// public boolean equals(Object obj) { return (obj instanceof Vertex && super.equals(obj)); }

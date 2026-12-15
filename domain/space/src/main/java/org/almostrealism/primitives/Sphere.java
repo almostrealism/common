@@ -103,7 +103,9 @@ public class Sphere extends AbstractSurface implements DistanceEstimator, CodeFe
 	public double getIndexOfRefraction(Vector p) {
 		double s = this.getSize();
 		
-		if (p.subtract(this.getLocation()).lengthSq() <= s * s + Intersection.e) {
+		double distanceSq = lengthSq(subtract(cp(p), cp(getLocation()))).evaluate().toDouble();
+
+		if (distanceSq <= s * s + Intersection.e) {
 			return super.getIndexOfRefraction();
 		} else {
 			return 1.0;
@@ -283,7 +285,9 @@ public class Sphere extends AbstractSurface implements DistanceEstimator, CodeFe
 
 	@Override
 	public double estimateDistance(Ray r) {
-		return r.getOrigin().subtract(getLocation()).length() - getSize();
+		// TODO(review): evaluates a graph per call; a ray-march loop over this would evaluate per step
+		return length(subtract(cp(r.getOrigin()), cp(getLocation())))
+				.subtract(c(getSize())).evaluate().toDouble();
 	}
 
 	@Override

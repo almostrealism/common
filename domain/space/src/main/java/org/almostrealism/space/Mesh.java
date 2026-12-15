@@ -21,6 +21,7 @@ import io.almostrealism.relation.Graph;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Pair;
 import org.almostrealism.algebra.Vector;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.RGB;
 import org.almostrealism.color.ShadableSurface;
@@ -180,7 +181,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	}
 	
   /** The list of vertex positions (as {@link Vertex} objects) for this mesh. */
-  private List points;
+  private List<Vertex> points;
 
   /** The list of triangle connectivity data (as {@code int[3]} index arrays). */
   private List triangles;
@@ -213,7 +214,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
   	 * Constructs an empty {@link Mesh} with no vertices or triangles.
   	 */
   	public Mesh() {
-  		this.points = new ArrayList();
+  		this.points = new ArrayList<>();
   		this.triangles = new ArrayList();
   		this.clearIgnoreCache();
   		this.clearTriangleCache();
@@ -227,7 +228,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
   	 * 					are indices in the points array.
   	 */
   	public Mesh(Vector[] points, int[][] triangles) {
-  		this.points = new ArrayList();
+  		this.points = new ArrayList<>();
   		this.triangles = new ArrayList();
   		this.clearIgnoreCache();
   		this.clearTriangleCache();
@@ -322,9 +323,9 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
   	public int addTriangle(int p1, int p2, int p3, boolean clearcache) {
 		if (p1 == p2 || p2 == p3 || p3 == p1) return -1;
 
-		Vertex v1 = (Vertex) this.points.get(p1);
-		Vertex v2 = (Vertex) this.points.get(p2);
-		Vertex v3 = (Vertex) this.points.get(p3);
+		Vertex v1 = this.points.get(p1);
+		Vertex v2 = this.points.get(p2);
+		Vertex v3 = this.points.get(p3);
 
 		Triangle t = new Triangle(v1, v2, v3);
 
@@ -448,7 +449,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 		if (this.points == null) return null;
 
 		if (b)
-			return (Vertex[]) this.points.toArray(new Vertex[0]);
+			return this.points.toArray(new Vertex[0]);
 		else
 			return null;
 	}
@@ -506,15 +507,30 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	/**
 	 * Returns the mesh point data as a packed collection for hardware-accelerated processing.
 	 *
-	 * @return packed collection of vertex positions organized by triangle
-	 * @throws RuntimeException if no vertex data provider is configured
+	 * <p>When a {@link VertexData} provider is configured the data comes from it; otherwise the
+	 * positions of the three vertices of every triangle are copied from the vertex list into a
+	 * new collection.</p>
+	 *
+	 * @return packed collection of vertex positions organized by triangle, shaped
+	 *         {@code (N, 3, 3)} for {@code N} triangles
 	 */
 	public PackedCollection getMeshPointData() {
-  		if (vertexData == null) {
-  			throw new RuntimeException("Not implemented");
+		if (vertexData != null) {
+			return vertexData.getMeshPointData();
 		}
 
-  		return vertexData.getMeshPointData();
+		int[][] t = getTriangleData(true);
+		Vertex[] v = getVectors(true);
+		PackedCollection corners = Vector.table(3, t.length);
+
+		// TODO(review): per-vertex setFrom copy loop; consider one gather over a packed vertex bank
+		for (int i = 0; i < t.length; i++) {
+			for (int j = 0; j < 3; j++) {
+				corners.setFrom(9 * i + 3 * j, v[t[i][j]], 0, 3);
+			}
+		}
+
+		return corners;
 	}
 
 	/**
@@ -618,9 +634,9 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 		if (this.vertexData == null) {
 			int[] v = (int[]) this.triangles.get(face);
 			
-			Vertex v1 = (Vertex) this.points.get(v[0]);
-			Vertex v2 = (Vertex) this.points.get(v[1]);
-			Vertex v3 = (Vertex) this.points.get(v[2]);
+			Vertex v1 = this.points.get(v[0]);
+			Vertex v2 = this.points.get(v[1]);
+			Vertex v3 = this.points.get(v[2]);
 			
 			t = new Triangle(v1, v2, v3, Mesh.white.clone());
 		} else {
@@ -724,26 +740,20 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	 * @return  The number of ignored triangles.
 	 */
 	public int downsample(double l, double p) {
-		int[][] t = this.getTriangleData(true);
-		Vector[] v = this.getVectors(true);
-		
+		if (this.ignore.length == 0) return 0;
+
+		TriangleFeatures tf = TriangleFeatures.getInstance();
+		double[] perimeters = tf.perimeter(cp(getMeshPointData())).evaluate().toArray();
+
 		int total = 0;
-		
-		for (int i = 0; i < t.length; i++) {
-			Vector v0 = v[t[i][0]];
-			Vector v1 = v[t[i][1]];
-			Vector v2 = v[t[i][2]];
-			
-			double d0 = v0.subtract(v1).length();
-			double d1 = v1.subtract(v2).length();
-			double d2 = v2.subtract(v0).length();
-			
-			if ((d0 + d1 + d2) < l && Math.random() < p) {
+
+		for (int i = 0; i < perimeters.length; i++) {
+			if (perimeters[i] < l && Math.random() < p) {
 				this.ignore[i] = true;
 				total++;
 			}
 		}
-		
+
 		return total;
 	}
 	
@@ -755,69 +765,62 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	 * @return  The index of the triangle at the opposite end of the prisim that is created by extrusion.
 	 */
 	public int extrudeFace(int face, double l) {
-		return this.extrudeFace(face,
-				new Vector(((Triangle) this.triangles.get(face)).getNormalAt(Vector.blank()).get().evaluate(), 0).multiply(l));
+		Producer<PackedCollection> normal = getTriangle(face).getNormalAt(Vector.blank());
+		return this.extrudeFace(face, new Vector(scale(normal, cp(pack(l))).evaluate(), 0));
 	}
-	
+
 	/**
-	 * Extrudes the specified face with an offset of the specified vector.~
-	 * This method probably does not work properly.
-	 * 
+	 * Extrudes the specified face with an offset of the specified vector.
+	 *
 	 * @param face  Index of triangle to extrude.
 	 * @param n  Normal to offset by.
 	 * @return  The index of the triangle at the opposite end of the prisim that is created by extrusion.
 	 */
 	public int extrudeFace(int face, Vector n) {
-		Triangle t = this.getTriangle(face);
-		
-		Vector v1 = t.getVertices()[0];
-		Vector v2 = t.getVertices()[1];
-		Vector v3 = t.getVertices()[2];
-		
-		int p1 = this.indexOf(v1);
-		int p2 = this.indexOf(v2);
-		int p3 = this.indexOf(v3);
-		
-		int a = this.addVector(v1.add(n));
-		int b = this.addVector(v2.add(n));
-		int c = this.addVector(v3.add(n));
-		
-		this.addTriangle(p1, p2, a);
-		this.addTriangle(p2, b, a);
-		this.addTriangle(p2, p3, b);
-		this.addTriangle(p2, c, b);
-		this.addTriangle(p3, p1, c);
-		this.addTriangle(p3, a, c);
-		
-		return this.addTriangle(a, b, c);
+		Vector[] v = this.getTriangle(face).getVertices();
+		return this.extrudeFace(this.indexOf(v[0]), this.indexOf(v[1]), this.indexOf(v[2]), n);
 	}
-	
+
 	/**
 	 * Extrudes the specified face with an offset of the specified vector.
-	 * 
+	 *
+	 * <p>The three offset vertices are computed together by a single evaluation.</p>
+	 *
 	 * @param p1  Index of first point of triangle to extrude.
-	 * @param p1  Index of second point of triangle to extrude.
-	 * @param p1  Index of third point of triangle to extrude.
+	 * @param p2  Index of second point of triangle to extrude.
+	 * @param p3  Index of third point of triangle to extrude.
 	 * @param n  Normal to offset by.
 	 * @return  The index of the triangle at the opposite end of the prisim that is created by extrusion.
 	 */
 	public int extrudeFace(int p1, int p2, int p3, Vector n) {
-		Vector v1 = (Vector) this.points.get(p1);
-		Vector v2 = (Vector) this.points.get(p2);
-		Vector v3 = (Vector) this.points.get(p3);
-		
-		int a = this.addVector(v1.add(n));
-		int b = this.addVector(v2.add(n));
-		int c = this.addVector(v3.add(n));
-		
+		TriangleFeatures tf = TriangleFeatures.getInstance();
+		CollectionProducer corners = tf.points(vertex(p1), vertex(p2), vertex(p3));
+		CollectionProducer shift = cp(n).reshape(shape(1, 3));
+		PackedCollection offset = corners.add(tf.points(shift, shift, shift)).evaluate();
+
+		int a = this.addVector(new Vector(offset, 0));
+		int b = this.addVector(new Vector(offset, 3));
+		int c = this.addVector(new Vector(offset, 6));
+
 		this.addTriangle(p1, p2, a);
 		this.addTriangle(p2, b, a);
 		this.addTriangle(p2, p3, b);
 		this.addTriangle(p2, c, b);
 		this.addTriangle(p3, p1, c);
 		this.addTriangle(p3, a, c);
-		
+
 		return this.addTriangle(a, b, c);
+	}
+
+	/**
+	 * Returns a producer for the position of the vertex at the specified index, shaped
+	 * {@code (1, 3)} so that it can be packed with others along the first axis.
+	 *
+	 * @param index the index of the vertex
+	 * @return producer for the vertex position
+	 */
+	private CollectionProducer vertex(int index) {
+		return cp(this.points.get(index)).reshape(shape(1, 3));
 	}
 
 	/**
@@ -893,39 +896,6 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 				new DimensionAwareKernel<>(kernel));
 	}
 
-	/**
-	 * Updates the ignore flags for all cached triangles based on whether their normals
-	 * face toward or away from the given ray origin.
-	 *
-	 * @param r the ray to test back-face visibility against
-	 */
-	private void removeBackFaces(Ray r) {
-		int b = 0;
-
-		i: for (int i = 0; i < tcache.length; i++) {
-			if (!removeBackFaces) {
-				ignore[i] = false;
-				continue i;
-			}
-
-			Vector trv = tcache[i].getVertices()[0].subtract(r.getOrigin());
-			double dt = new Vector(tcache[i].getNormalAt(Vector.blank()).get()
-					.evaluate(), 0).dotProduct(trv);
-
-			if ((!getShadeFront() && !getShadeBack()) ||
-					(!getShadeFront() && dt < 0.0) ||
-					(!getShadeBack() && dt > 0.0) ||
-					(dt == 0.0)) {
-				b++;
-				ignore[i] = true;
-			} else {
-				ignore[i] = false;
-			}
-		}
-
-		if (b > 0) log("Removed " + b + " back faces.");
-	}
-	
 	/**
 	 * Does nothing.
 	 */
