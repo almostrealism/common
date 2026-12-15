@@ -290,13 +290,13 @@ public class ConnectomeNetwork implements Temporal, Setup, Destroyable, Collecti
 	 *
 	 * @param rate    the rate of the Poisson input to each neuron of the set, in hertz
 	 * @param neurons the indices of the neurons, none of which is already stimulated; possibly none
-	 * @throws IllegalArgumentException if the rate is negative or above one kick per step, or a
+	 * @throws IllegalArgumentException if the rate is not a number, negative or above one kick per step, or a
 	 *                                  neuron is out of range, named twice or already stimulated
 	 * @throws IllegalStateException    if the step or the setup has already been built
 	 */
 	public void stimulate(double rate, int... neurons) {
 		requireUnbuilt();
-		if (rate < 0 || rate * 1e-3 * DT > 1.0) {
+		if (!(rate >= 0 && rate * 1e-3 * DT <= 1.0)) {
 			throw new IllegalArgumentException("Rate " + rate + " Hz is not within [0, "
 					+ 1.0 / (1e-3 * DT) + "], at most one kick per step");
 		}

@@ -179,6 +179,7 @@ public class ConnectomeNetworkTest extends NeuronConnectomeChecks {
 			ConnectomeNetwork network = new ConnectomeNetwork(connectome, 150.0, 0, 0);
 			network.silence(5);
 			assertRejected("negative rate", () -> network.stimulate(-1.0, 1));
+			assertRejected("rate not a number", () -> network.stimulate(Double.NaN, 1));
 			assertRejected("rate above one kick per step", () -> network.stimulate(10001.0, 1));
 			assertRejected("negative neuron", () -> network.stimulate(50.0, -1));
 			assertRejected("neuron " + n, () -> network.stimulate(50.0, 1, n));

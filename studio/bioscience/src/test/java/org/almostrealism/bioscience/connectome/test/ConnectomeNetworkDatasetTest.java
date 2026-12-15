@@ -479,6 +479,7 @@ public class ConnectomeNetworkDatasetTest extends NeuronConnectomeChecks {
 	 * @param key      the key of the indices
 	 * @return the indices
 	 */
+	// TODO(review): move indices/bodyIds to NeuronConnectomeChecks beside synapseWeight; ConnectomeShuffleDatasetTest repeats this parsing
 	private static int[] indices(JsonObject manifest, String key) {
 		return !manifest.has(key) ? new int[0]
 				: StreamSupport.stream(manifest.getAsJsonArray(key).spliterator(), false)
@@ -497,17 +498,6 @@ public class ConnectomeNetworkDatasetTest extends NeuronConnectomeChecks {
 		return !manifest.has(key) ? new long[0]
 				: StreamSupport.stream(manifest.getAsJsonArray(key).spliterator(), false)
 						.mapToLong(e -> Long.parseLong(e.getAsString())).toArray();
-	}
-
-	/**
-	 * Returns the synapse weight a Brian2 reference ran with: the recorded one, or the model's for
-	 * a manifest that predates recording it.
-	 *
-	 * @param manifest the reference's manifest
-	 * @return the synaptic potential of one synapse in millivolts
-	 */
-	private static double synapseWeight(JsonObject manifest) {
-		return manifest.has("synapse_mv") ? manifest.get("synapse_mv").getAsDouble() : ConnectomeNetwork.SYNAPSE_WEIGHT;
 	}
 
 	/**
