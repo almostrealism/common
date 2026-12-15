@@ -145,11 +145,17 @@ offset by one from what the adjoint wants. Add a sampling phase to recordings:
 
 - `SimulationRunner.record(selected, interval, capacity)` keeps its meaning (after the step).
 - A new `SimulationRunner.recordBeforeStep(selected, interval, capacity)` (name open, Q-E)
-  samples at the point in the step where boundary inputs run. Row `j` then holds the state
-  entering step `j·interval`, and with `interval = 1` row `t` is `r_t`. The buffer, slot
-  update, index, capacity check and integer row addressing are those of the existing
-  `Recording`. Only the scheduling point and the `isDue` rule differ (`step % interval == 0`
-  before the step, as for inputs).
+  samples before the step. Row `j` then holds the state entering step `j·interval`, and with
+  `interval = 1` row `t` is `r_t`. The buffer, slot update, index, capacity check and integer
+  row addressing are those of the existing `Recording`. Only the scheduling point and the
+  `isDue` rule differ (`step % interval == 0` before the step, as for inputs).
+- **Ordering contract.** `run` today submits, per step: due listeners, due inputs, the compiled
+  step, due (after-step) recordings. A before-step recording is submitted **after the due
+  listeners and inputs and immediately before the compiled step**, so it captures any state a
+  boundary input wrote at that step (for example the initial-state input of 4.5 or the replay
+  restore of 4.7). Recording before the inputs would store a row that is not the state the step
+  read. The "Order of one step" list in `SimulationRunner`'s class javadoc gains this item, and
+  step 1's acceptance test covers it with an input that writes the recorded state.
 
 The trajectory is therefore a `SimulationRunner` recording, owned and released by the runner,
 written on the device and never read by the host. Memory is `T × n` values without
@@ -239,7 +245,7 @@ Its contract is the one `ModelOptimizer` needs:
 | Member | Behaviour |
 |---|---|
 | `getOutputShape()` / `getOutput()` | The readout recording buffer, `(T/k, width)` |
-| `submitForward(dependsOn, drive, initialState?)` | Binds the drive sequence `(T, n_in)` (primary input) and the optional initial state (argument 0, zeros if absent). Then, as one host submission: a compiled write of the initial state, `forward.reset()`, `forward.run(T)` |
+| `submitForward(dependsOn, drive, initialState?)` | Binds the drive sequence `(T, n_in)` (primary input) and the optional initial state (argument 0, zeros if absent). Then, as one host submission: `forward.reset()`, then `forward.run(T)`. The initial state is written by a boundary input of the forward runner at interval `T`, so it is due only before step 0 of that run (see the ordering note below) |
 | `submitBackward(dependsOn, G)` | Binds `G`. Then, as one host submission: `adjoint.reset()`, `adjoint.run(T)`, then the compiled parameter updates |
 | input gradient | The drive-gradient buffer, `∂L/∂u` (and `∂L/∂r_0` alongside), for a caller that chains this model behind another, which is the later implant case |
 
@@ -247,6 +253,15 @@ Both submissions are host submissions (`Submittable.of`), because each contains 
 `SimulationRunner.run` that ends in its own wait. That costs one host synchronization per pass,
 which is negligible against `T` steps. Inside each run the steps are chained without host waits,
 as today.
+
+*Why the initial state is a boundary input, not a write before the run.* `SimulationRunner.reset()`
+calls `Lifecycle.reset()` on the system when it is a `Lifecycle`, and the system's `setup()` (when
+it is a `Setup`) is dispatched at the start of the next `run`, before step 0. Either can clear the
+state. A host-side write placed before `reset()` is lost to the first; one placed between
+`reset()` and `run(T)` is still lost to the second. A boundary input due before step 0 runs after
+both, which holds for every `DifferentiableTemporal`, not only for systems that reset nothing.
+(`RatePopulation` today is neither a `Setup` nor a `Lifecycle`, so either order would work for it;
+the contract must not depend on that.) The same ordering is required of the replay restore in 4.7.
 
 ### 4.6 Extracting the interface `ModelOptimizer` depends on
 
@@ -279,8 +294,12 @@ horizon needs it (Q-H). The design is settled now so that the earlier steps do n
   row `offset + step`. `offset` is a one-element device collection: 0 for the forward run, and
   for a replay the segment start, written by a compiled operation from the adjoint counter.
 - The adjoint runner gets a **boundary listener at interval `C`**. Before adjoint steps
-  `0, C, 2C, ...` it dispatches a compiled restore (state ← checkpoint row
-  `T/C − 1 − k/C`, offset ← `T − C − k`), then `replay.reset()` and `replay.run(C)`.
+  `0, C, 2C, ...` it dispatches a compiled write of `offset ← T − C − k` (from the adjoint
+  counter), then `replay.reset()` and `replay.run(C)`. The state restore (state ← checkpoint row
+  `offset / C`, which is `T/C − 1 − k/C`) is a **boundary input of the replay runner at interval
+  `C`**, so it is due only before replay step 0. It therefore runs after the system's
+  `Lifecycle.reset()` and `setup()`, for the reason given at the end of 4.5, and before the
+  replay's before-step recording, per the ordering contract of 4.2.
   Replaying `C` steps from `r_{T−(s+1)C}` ends with the state at `r_{T−sC}`. That is exactly
   the state the readout injection due at the same boundary must read, and listeners run before
   inputs. The adjoint's restore reads segment row `C − 1 − (k mod C)`.
@@ -358,10 +377,17 @@ r' = d ⊙ r + (1 − d) ⊙ f(g ⊙ s ⊙ (W r) + b + input),     d = exp(−dt
 - **`DifferentiableTemporal`:** `getState()` is `rates`, `getDrive()` is `input`, and
   `nextState()` is the expression above, which `tick()` now assigns. `getParameters()` returns
   `weights`, `g`, `b` and `τ`. The row-scale producer is not a parameter.
-- **Getters.** `getGain()` and `getDecay()` today return `double`s that callers may use.
-  `getGain()` becomes the gain collection, and `getDecay()` is replaced by `getTimeConstant()`.
-  The callers in `CellTypeRateChecks`/`CellTypeRateModelTest` and `RatePopulationTest` are
-  updated. An existing test may be edited for an intended API change but not weakened.
+- **Getters.** `getGain()` and `getDecay()` today are public and return `double`s. In this
+  repository only `RatePopulationTest` calls them (`CellTypeRateChecks`, `CellTypeRateModelTest`
+  and `CellTypeSugarCircuitTest` construct populations but do not call either getter). The
+  draft proposal was that `getGain()` becomes the gain collection and `getDecay()` is replaced by
+  `getTimeConstant()`. That is a source- and binary-incompatible change to a public class of an
+  open-source library, and updating in-repository callers does not protect downstream consumers.
+  The non-breaking alternative is to keep `getGain()`/`getDecay()` with their signatures
+  (deprecated, and defined only when gain and `τ` are single values) and add distinct accessors
+  for the collections, e.g. `getGainValues()` and `getTimeConstants()`. But a `double` getter
+  over a device-read collection is a host read, which the plan otherwise avoids. Which way to go
+  is Q-J. Either way, an existing test may be edited for an intended API change but not weakened.
 
 *Equivalence.* Reading `g` and `τ` from memory instead of folding constants can change FP32
 rounding in the last place. The acceptance bound for "unchanged behaviour" is therefore stated
@@ -423,14 +449,15 @@ The order is a dependency chain. Steps 1 and 4 are independent of each other and
 Add the interface (4.1) and `recordBeforeStep` (4.2).
 *Acceptance:* a new test steps a small element-local system with
 `recordBeforeStep(state, 1, T)` and asserts that row `t` equals the state entering step `t`
-(row 0 is the initial condition) and that `record(...)` is unchanged. Interval > 1, the
-capacity check, and `reset()` are covered. The existing `SimulationRunner` tests in
+(row 0 is the initial condition) and that `record(...)` is unchanged. A boundary input that
+writes the recorded state before step 0 is captured in row 0 (the ordering contract of 4.2).
+Interval > 1, the capacity check, and `reset()` are covered. The existing `SimulationRunner` tests in
 `engine/utils` pass. No other class changes.
 
-**Step 2: `RatePopulation` parameters** (`domain/graph`; needs Q11/Q-D).
+**Step 2: `RatePopulation` parameters** (`domain/graph`; needs Q11/Q-D/Q-J).
 Section 7.
-*Acceptance:* `RatePopulationTest` passes, with the getter edits only. New tests: a per-unit
-gain equal to the scalar reproduces the scalar population's rates; a bias of `b` equals driving
+*Acceptance:* `RatePopulationTest` passes, with getter edits only if Q-J chooses the breaking
+change, and unedited otherwise. New tests: a per-unit gain equal to the scalar reproduces the scalar population's rates; a bias of `b` equals driving
 the scalar population with `input + b`; a per-unit `τ` equal to the scalar reproduces it; and
 `destroy()` releases the owned `g`/`b`/`τ` but not borrowed ones. `CellTypeSugarCircuitTest` and
 `CellTypeRateModelTest` pass unchanged in their assertions. On the 250-type fixture the
@@ -481,10 +508,12 @@ the test reports which), on native and on the Metal lane. Peak recording memory 
 `(T/C + C)·n`, asserted from the recording capacities. `T % C != 0` is rejected at
 construction.
 
-Steps 1–6 replace the single S7 task `27b10238`. After approval, `27b10238` is re-scoped to
-step 5, and steps 1–4, 6 and 7 are filed as tasks it depends on. That filing is not done before
-approval (Q-A).
-<!-- TODO(review): "Steps 1–6 replace S7" yet step 7 is also filed here, while Q-H asks whether to file step 7 now; reconcile. -->
+Steps 1–6 replace the single S7 task `27b10238`; the connectome plan's S7 does not ask for
+checkpointing, so step 7 is not part of that replacement. After approval, `27b10238` is
+re-scoped to step 5, steps 1–4 are filed as tasks it depends on, and step 6 is filed as a task
+that depends on it. Step 7 depends on step 5 and is filed only if the owner answers Q-H with
+"now". Otherwise it is not filed, and section 4.7 keeps its design until a horizon needs it.
+None of this filing is done before approval (Q-A).
 
 ---
 
@@ -550,3 +579,8 @@ approval (Q-A).
 - **Q-I. Gradient outputs.** Should the drive and initial-state gradients (`∂L/∂u`,
   `∂L/∂r_0`) be part of step 5, as proposed, since the implant needs them? Or should step 5
   return parameter gradients only?
+- **Q-J. `RatePopulation` getter compatibility.** Section 7 needs per-unit gain and `τ`. Should
+  `getGain()`/`getDecay()` change type (a breaking change to a public API, with only
+  `RatePopulationTest` affected in this repository), or stay as deprecated scalar getters
+  beside new collection accessors? The latter keeps downstream code compiling but needs a host
+  read, or a stored copy of the scalar, to answer a `double` getter.
