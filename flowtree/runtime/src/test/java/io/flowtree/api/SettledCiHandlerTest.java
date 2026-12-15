@@ -98,12 +98,13 @@ public class SettledCiHandlerTest extends TestSuiteBase {
         }
 
         @Override
-        public boolean hasDeployment(String ownerRepo, String sha, String environment, String token) {
+        public boolean hasDeployment(String ownerRepo, String sha, String environment, String task,
+                                     String token) {
             return alreadyDeployed;
         }
 
         @Override
-        public boolean createDeployment(String ownerRepo, String ref, String environment,
+        public boolean createDeployment(String ownerRepo, String ref, String environment, String task,
                                         String description, String token) {
             if (refuse) return false;
             deployed.add(ownerRepo + "@" + ref);

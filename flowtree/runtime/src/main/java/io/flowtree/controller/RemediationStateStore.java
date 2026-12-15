@@ -153,23 +153,12 @@ public class RemediationStateStore extends ControllerDatabase {
         try (PreparedStatement ps = connection().prepareStatement(sql)) {
             ps.setString(1, jobId);
             ps.setString(2, workstreamId);
-            ps.setString(3, emptyToNull(pass.triggerCommit()));
-            ps.setString(4, emptyToNull(pass.dispatchId()));
+            ps.setString(3, pass.triggerCommit());
+            ps.setString(4, pass.dispatchId());
             ps.executeUpdate();
         } catch (SQLException e) {
             warn("Failed to register remediation job " + jobId + ": " + e.getMessage());
         }
-    }
-
-    /**
-     * Returns {@code value}, or {@code null} when it is empty, so an empty value
-     * is stored as an absent one.
-     *
-     * @param value the value to store, or {@code null}
-     * @return {@code value}, or {@code null} when it is {@code null} or empty
-     */
-    private static String emptyToNull(String value) {
-        return value == null || value.isEmpty() ? null : value;
     }
 
     /**

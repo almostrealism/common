@@ -262,7 +262,12 @@ and no review thread has opened since, which is what happens when only a
 companion branch moved) — `SettledCiHandler` starts the
 settled CI exactly as a settled review would, on the primary repository and on
 every dependent repository with an open pull request on the branch. The answer
-carries the outcome as `settledCi`. With automated jobs off the workstream is
+carries the outcome as `settledCi`. The primary repository's deployment is
+keyed on the heads of those companion pull requests as well as its own
+(`CiTrigger.start` with companions, recorded as the deployment task
+`deploy:<owner/repo@sha,...>`), so when only a companion moved the primary's
+unchanged head is tested again against the new companion revision, and a repeat
+for the same pair still starts nothing. With automated jobs off the workstream is
 only resolved, never registered, and a branch that resolves as a dependent
 repository is answered `matchedAsDependentRepo` instead, since its owner's
 submission starts the runs of both. The per-PR cap and an unreadable remediation

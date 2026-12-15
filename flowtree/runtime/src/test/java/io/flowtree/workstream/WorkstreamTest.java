@@ -17,6 +17,7 @@
 package io.flowtree.workstream;
 
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.flowtree.github.CiTrigger;
 import io.flowtree.github.GitHubProxyHandler;
 import io.flowtree.github.PullRequest;
@@ -25,6 +26,7 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -221,6 +223,28 @@ public class WorkstreamTest extends TestSuiteBase {
     }
 
     /**
+     * The primary repository builds on its dependents, so its test deployment is
+     * keyed on the heads of the companion pull requests: when only a companion
+     * branch moves, the primary's unchanged head is tested again against the new
+     * companion revision. Each dependent is deployed with no companion key.
+     */
+    @Test(timeout = 15000)
+    public void testSettledCiKeysPrimaryOnCompanionHeads() {
+        RecordingGitHub github = new RecordingGitHub();
+        github.openPrRepos.add("almostrealism/common");
+        github.prHead = "c0ffee";
+        Workstream ws = workstreamOn("https://github.com/acme/app.git");
+        ws.setBaseBranch("master");
+        ws.setSettledCiTrigger(CiTrigger.parse("deployment:test"));
+        ws.setDependentRepos(List.of("https://github.com/almostrealism/common.git"));
+
+        assertEquals(CiTrigger.Outcome.STARTED, ws.startSettledCi(github, "feature/shared"));
+        assertEquals("deploy:almostrealism/common@c0ffee", github.tasks.get("acme/app"));
+        assertTrue("the dependent is deployed", github.deployed.contains("almostrealism/common"));
+        assertNull("the dependent is tested alone", github.tasks.get("almostrealism/common"));
+    }
+
+    /**
      * A {@link GitHubProxyHandler} double that answers the reads a settled-CI
      * trigger makes from in-memory state: every organisation has a token, no
      * commit has a prior deployment, and the dependent repositories named in
@@ -233,6 +257,10 @@ public class WorkstreamTest extends TestSuiteBase {
         private final Set<String> deployed = new HashSet<>();
         /** The {@code owner/repo} of each repository that reports an open pull request. */
         private final Set<String> openPrRepos = new HashSet<>();
+        /** The deployment task each repository was deployed with, by {@code owner/repo}. */
+        private final Map<String, String> tasks = new HashMap<>();
+        /** The head commit every open pull request reports; {@code null} for none. */
+        private String prHead;
 
         /** Creates a double whose org token resolution and GitHub reads are stubbed. */
         RecordingGitHub() {
@@ -250,21 +278,25 @@ public class WorkstreamTest extends TestSuiteBase {
         }
 
         @Override
-        public boolean hasDeployment(String ownerRepo, String sha, String environment, String token) {
+        public boolean hasDeployment(String ownerRepo, String sha, String environment, String task,
+                                     String token) {
             return false;
         }
 
         @Override
-        public boolean createDeployment(String ownerRepo, String ref, String environment,
+        public boolean createDeployment(String ownerRepo, String ref, String environment, String task,
                                         String description, String token) {
             deployed.add(ownerRepo);
+            tasks.put(ownerRepo, task);
             return true;
         }
 
         @Override
         public PullRequest findOpenPullRequest(String ownerRepo, String branch) {
-            return openPrRepos.contains(ownerRepo)
-                    ? new PullRequest(JsonNodeFactory.instance.objectNode()) : null;
+            if (!openPrRepos.contains(ownerRepo)) return null;
+            ObjectNode json = JsonNodeFactory.instance.objectNode();
+            if (prHead != null) json.putObject("head").put("sha", prHead);
+            return new PullRequest(json);
         }
     }
 }

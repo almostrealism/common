@@ -517,6 +517,18 @@ that then fails has its fix refused like any automated job, so it reads
 running, or that failed, is skipped without starting anything: the review's own
 completion (or a new commit) moves the pull request on.
 
+The owner's test run is keyed on the pair, not on the owner's head alone. A
+`deployment:` trigger starts nothing for a commit that already has its
+deployment, and after a companion-only move the owner's head is the commit an
+earlier settled run already deployed. So the controller records the companion
+pull requests' heads as the deployment's task (`deploy:owner/name@sha,...`)
+and counts only a deployment of the same owner commit with the same companions
+as started: a companion move deploys the unchanged owner head again, against
+the new companion code, while a retried submission for the same pair still
+starts nothing. A companion's own run is keyed on its head alone. A
+`workflow:` trigger has no such record and keys on the head commit only; its
+checks gate nothing.
+
 Why the repeat settles rather than counting companion heads in the dedupe key:
 the controller would have to read every companion head from GitHub on each
 submission and keep them in the remediation record, and most companion moves

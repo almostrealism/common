@@ -36,6 +36,15 @@ package io.flowtree.controller;
 public record RemediationPass(String jobId, String workstreamId, String triggerCommit, String dispatchId) {
 
     /**
+     * Creates a pass, taking an empty trigger commit or dispatch identity to
+     * mean that none was named, so a pass carries {@code null} for either.
+     */
+    public RemediationPass {
+        if (triggerCommit != null && triggerCommit.isEmpty()) triggerCommit = null;
+        if (dispatchId != null && dispatchId.isEmpty()) dispatchId = null;
+    }
+
+    /**
      * Creates a pass registered without a dispatch identity, which can be
      * reported on but can never settle the loop.
      *
@@ -57,7 +66,6 @@ public record RemediationPass(String jobId, String workstreamId, String triggerC
      * @return {@code true} when the pass is about {@code headSha}
      */
     public boolean isAbout(String headSha) {
-        return triggerCommit == null || triggerCommit.isEmpty()
-                || triggerCommit.equalsIgnoreCase(headSha);
+        return triggerCommit == null || triggerCommit.equalsIgnoreCase(headSha);
     }
 }
