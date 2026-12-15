@@ -655,7 +655,10 @@ public class GitHubProxyHandler implements ConsoleFeatures {
      * the order {@link #listPullRequestsByRepo} uses. Unlike
      * {@link #listPullRequestsByRepo}, the branch is filtered by GitHub, so an
      * old branch's pull request is found however many others the repository
-     * has. Missing token or transport failure returns {@code null}.
+     * has. GitHub's {@code head} filter names only the owner, so a pull request
+     * from another repository of the same owner can match it; such a pull
+     * request is {@link PullRequest#isFromOtherRepository left out}. Missing
+     * token or transport failure returns {@code null}.
      *
      * @param ownerRepo the {@code owner/repo} path component
      * @param branch    the head branch name
@@ -665,11 +668,15 @@ public class GitHubProxyHandler implements ConsoleFeatures {
     public List<PullRequest> listPullRequestsForBranch(String ownerRepo, String branch) {
         if (ownerRepo == null || branch == null || branch.isEmpty()) return null;
         String owner = ownerRepo.substring(0, Math.max(0, ownerRepo.indexOf('/')));
-        JsonNode listing = queryPullRequests(ownerRepo, "state=all&per_page=" + PULL_REQUEST_PAGE_SIZE + "&sort=updated&direction=desc&head="
+        JsonNode listing = queryPullRequests(ownerRepo, "state=all&per_page=" + PULL_REQUEST_PAGE_SIZE
+                + "&sort=updated&direction=desc&head="
                 + URLEncoder.encode(owner + ":" + branch, StandardCharsets.UTF_8));
         if (listing == null || !listing.isArray()) return null;
         List<PullRequest> prs = new ArrayList<>();
-        listing.forEach(pr -> prs.add(new PullRequest(pr)));
+        for (JsonNode node : listing) {
+            PullRequest pr = new PullRequest(node);
+            if (!pr.isFromOtherRepository(ownerRepo)) prs.add(pr);
+        }
         return prs;
     }
 

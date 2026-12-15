@@ -201,10 +201,11 @@ def workstream_list(
             recent PR — ``open`` / ``closed`` / ``merged`` plus
             ``mergedAt`` / ``closedAt`` / ``number`` / ``url``). The
             controller reads one page of the repository's 100 most
-            recently updated PRs per repository (cached 60 s), and asks
-            GitHub by head branch for each listed branch that page does
-            not cover, up to 100 such lookups per listing (each cached
-            for an hour). An entry whose pull requests are not known —
+            recently updated PRs per repository (cached 60 s); when the
+            repository has more PRs than that page holds, it also asks
+            GitHub by head branch for each listed branch, since the page
+            may omit a branch's older PRs, up to 100 such lookups per
+            listing (each cached for an hour). An entry whose pull requests are not known —
             GitHub unreachable, or the branch past that per-listing
             budget — has no ``prCount``; repeat the listing to fill it
             in. Off by default because the GitHub calls are the first

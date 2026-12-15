@@ -140,41 +140,94 @@ public class PullRequestStateCacheTest extends TestSuiteBase {
     }
 
     /**
-     * A branch the first page covers is answered from that page with no
-     * head-filtered request, and a branch looked up once is not looked up
-     * again by the next listing.
+     * On a repository with more pull requests than the first page holds, every
+     * listed branch is looked up by head, whether or not the page mentions it,
+     * because the page need not show all of a branch's pull requests; a branch
+     * looked up once is not looked up again by the next listing.
      */
     @Test(timeout = 30000)
-    public void fallbackIsNotCalledForBranchesTheFirstPageCovers() throws Exception {
+    public void branchesOfAnIncompleteFirstPageAreLookedUpOnce() throws Exception {
         String repo = seedRepository("covered", 150);
 
         JsonNode rows = list(repo, "feature/b-120", "feature/b-1");
         assertEquals(2, rows.size());
         assertEquals("merged", rowFor(rows, "feature/b-120").path("lifecycle").asText());
+        assertEquals(1, rowFor(rows, "feature/b-120").path("prCount").asInt(-1));
         assertEquals("merged", rowFor(rows, "feature/b-1").path("lifecycle").asText());
-        assertEquals(0, headRequestCount(repo, "feature/b-120"));
+        assertEquals(1, headRequestCount(repo, "feature/b-120"));
         assertEquals(1, headRequestCount(repo, "feature/b-1"));
 
         list(repo, "feature/b-120", "feature/b-1");
-        assertEquals(0, headRequestCount(repo, "feature/b-120"));
+        assertEquals("a cached branch lookup is reused", 1, headRequestCount(repo, "feature/b-120"));
         assertEquals("a cached branch lookup is reused", 1, headRequestCount(repo, "feature/b-1"));
     }
 
     /**
-     * On a repository whose whole history fits on the first page, a branch the
-     * page does not mention has no pull request: it reports {@code prCount: 0}
-     * and {@code idle} without any head-filtered request.
+     * A branch whose recent pull request is on the first page but whose older
+     * merged pull request is not reports both: {@code prCount: 2}, the recent
+     * one's state, and the {@code merged} lifecycle the older one earns, rather
+     * than the {@code abandoned} that the recent closed pull request alone
+     * would give. The pull request on both listings is counted once.
      */
     @Test(timeout = 30000)
-    public void completeFirstPageAnswersAbsentBranchesWithoutFallback() throws Exception {
+    public void olderPullRequestsOfABranchOnTheFirstPageAreCounted() throws Exception {
+        String repo = seedRepository("history", 150);
+        ObjectNode closed = pullRequest(repo, 700, "feature/b-1",
+                Instant.parse("2027-01-01T00:00:00Z"), false);
+        closed.putNull("merged_at");
+        seeded.get(repo).add(closed);
+
+        JsonNode row = single(list(repo, "feature/b-1"));
+
+        assertEquals(2, row.path("prCount").asInt(-1));
+        assertEquals(700, row.path("pullRequestState").path("number").asInt());
+        assertEquals("closed", row.path("pullRequestState").path("state").asText());
+        assertEquals("merged", row.path("lifecycle").asText());
+        assertEquals(1, headRequestCount(repo, "feature/b-1"));
+    }
+
+    /**
+     * GitHub's {@code head} filter names only the owner, so the head-filtered
+     * lookup can return a pull request opened from another repository of the
+     * same owner on a branch of the same name. That pull request is not the
+     * branch's own and is neither counted nor allowed to make the row active.
+     */
+    @Test(timeout = 30000)
+    public void branchLookupLeavesOutPullRequestsFromOtherRepositories() throws Exception {
+        String repo = seedRepository("same-owner", 150);
+        ObjectNode foreign = pullRequest(repo, 800, "feature/b-1",
+                Instant.parse("2025-01-01T00:00:00Z"), true);
+        ((ObjectNode) foreign.path("head").path("repo")).put("full_name", OWNER + "/elsewhere");
+        seeded.get(repo).add(foreign);
+
+        JsonNode row = single(list(repo, "feature/b-1"));
+
+        assertEquals(1, row.path("prCount").asInt(-1));
+        assertEquals(1, row.path("pullRequestState").path("number").asInt());
+        assertEquals("merged", row.path("lifecycle").asText());
+    }
+
+    /**
+     * On a repository whose whole history fits on the first page, the page
+     * answers every branch without any head-filtered request: a branch it does
+     * not mention has no pull request and reports {@code prCount: 0} and
+     * {@code idle}, and a branch it mentions reports its pull requests.
+     */
+    @Test(timeout = 30000)
+    public void completeFirstPageAnswersEveryBranchWithoutFallback() throws Exception {
         String repo = seedRepository("small", 3);
 
-        JsonNode row = single(list(repo, "feature/never-opened"));
+        JsonNode rows = list(repo, "feature/never-opened", "feature/b-2");
 
-        assertEquals(0, row.path("prCount").asInt(-1));
-        assertFalse(row.has("pullRequestState"));
-        assertEquals("idle", row.path("lifecycle").asText());
+        JsonNode absent = rowFor(rows, "feature/never-opened");
+        assertEquals(0, absent.path("prCount").asInt(-1));
+        assertFalse(absent.has("pullRequestState"));
+        assertEquals("idle", absent.path("lifecycle").asText());
+        JsonNode covered = rowFor(rows, "feature/b-2");
+        assertEquals(1, covered.path("prCount").asInt(-1));
+        assertEquals("active", covered.path("lifecycle").asText());
         assertEquals(0, headRequestCount(repo, "feature/never-opened"));
+        assertEquals(0, headRequestCount(repo, "feature/b-2"));
     }
 
     /**

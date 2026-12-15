@@ -100,8 +100,8 @@ final class WorkstreamListing {
      * <p>All default to off, so the cost of the listing is unchanged for a
      * caller that does not ask for them. The PR and lifecycle enrichments
      * cost one GitHub call per distinct repository in the surviving set, plus
-     * a bounded number of per-branch calls for branches that call does not
-     * cover; {@link PullRequestStateCache} describes the bound and how long
+     * a bounded number of per-branch calls on a repository whose pull requests
+     * that call does not cover in full; {@link PullRequestStateCache} describes the bound and how long
      * each result is reused.</p>
      *
      * @param session     the request, whose query parameters carry the filters
