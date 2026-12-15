@@ -146,7 +146,7 @@ public class SerializedCollections implements Iterable<PackedCollection> {
 				pushback.unread(next);
 				return true;
 			} catch (IOException e) {
-				throw failure(e);
+				throw failure(new UncheckedIOException(e));
 			}
 		}
 
@@ -157,6 +157,8 @@ public class SerializedCollections implements Iterable<PackedCollection> {
 		 * @throws NoSuchElementException if the sequence has ended
 		 * @throws UncheckedIOException if the collection cannot be read, including a
 		 *         stream that ends part of the way through it; the stream is closed first
+		 * @throws RuntimeException if the serialized shape is malformed (for example a
+		 *         dimension of zero); the stream is closed first and the failure rethrown
 		 */
 		@Override
 		public PackedCollection next() {
@@ -165,6 +167,8 @@ public class SerializedCollections implements Iterable<PackedCollection> {
 			try {
 				return PackedCollection.load(in);
 			} catch (IOException e) {
+				throw failure(new UncheckedIOException(e));
+			} catch (RuntimeException e) {
 				throw failure(e);
 			}
 		}
@@ -188,13 +192,11 @@ public class SerializedCollections implements Iterable<PackedCollection> {
 		/**
 		 * Closes the stream after a read failed and returns the failure to throw.
 		 *
-		 * @param e the read failure
-		 * @return the unchecked exception carrying {@code e}, with any failure to close
-		 *         the stream attached as suppressed
+		 * @param failure the read failure
+		 * @param <E> the type of the failure
+		 * @return {@code failure}, with any failure to close the stream attached as suppressed
 		 */
-		private UncheckedIOException failure(IOException e) {
-			UncheckedIOException failure = new UncheckedIOException(e);
-
+		private <E extends RuntimeException> E failure(E failure) {
 			try {
 				close();
 			} catch (UncheckedIOException closeFailure) {

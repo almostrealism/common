@@ -24,6 +24,8 @@ import org.junit.Test;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
 import java.io.EOFException;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -167,6 +169,53 @@ public class SerializedCollectionsTest extends TestSuiteBase {
 
 		Assert.assertTrue(in.closed);
 		Assert.assertFalse(records.hasNext());
+	}
+
+	/**
+	 * A collection whose serialized shape is malformed (a dimension too large to
+	 * represent) fails with the runtime error the shape decoder reports, and the stream
+	 * is closed before that error reaches the caller.
+	 */
+	@Test(timeout = 60000)
+	public void malformedHeaderFailsAndCloses() throws IOException {
+		ByteArrayOutputStream header = new ByteArrayOutputStream();
+		try (DataOutputStream out = new DataOutputStream(header)) {
+			out.writeInt(1);
+			out.writeInt(0);
+			out.writeLong(Long.MAX_VALUE);
+		}
+
+		byte[] bytes = header.toByteArray();
+		ReadOnlyStream in = new ReadOnlyStream(bytes, bytes.length);
+
+		SerializedCollections.Records records = PackedCollection.loadCollections(in).iterator();
+		Assert.assertTrue(records.hasNext());
+		try {
+			records.next();
+			Assert.fail("A collection with a malformed shape must not be returned");
+		} catch (UnsupportedOperationException e) {
+			Assert.assertTrue(in.closed);
+		}
+
+		Assert.assertTrue(in.closed);
+		Assert.assertFalse(records.hasNext());
+	}
+
+	/**
+	 * {@link PackedCollection#load(DataInputStream)} reports a stream that ends part of
+	 * the way through the values with an {@link EOFException}, rather than returning a
+	 * partly filled collection.
+	 */
+	@Test(timeout = 60000)
+	public void loadFailsOnTruncatedValues() throws IOException {
+		byte[] full = bytes(PackedCollection.of(1.0, 2.0, 3.0));
+
+		try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(full, 0, full.length - 1))) {
+			PackedCollection.load(in);
+			Assert.fail("A truncated collection must not be returned");
+		} catch (EOFException e) {
+			Assert.assertNotNull(e);
+		}
 	}
 
 	/**

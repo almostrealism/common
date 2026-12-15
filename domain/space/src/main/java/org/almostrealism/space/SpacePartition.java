@@ -511,18 +511,19 @@ public class SpacePartition<T extends ShadableSurface> extends SurfaceGroup<T> {
 	 * Returns a {@link ContinuousField} representing the ray-surface intersection
 	 * for this partition.
 	 *
-	 * <p>If the BSP tree has been loaded, this method uses the tree structure to
-	 * accelerate intersection tests. Otherwise, it falls back to the standard
-	 * linear search from {@link SurfaceGroup}.
+	 * <p>If the BSP tree has not been loaded, this method uses the linear search
+	 * from {@link SurfaceGroup}. Traversal of a loaded tree is not implemented:
+	 * once {@link #loadTree(int)} has run, this method returns {@code null} for
+	 * every ray, including one that hits a surface of the partition.
 	 *
 	 * @param ray the ray producer to test for intersection
-	 * @return a continuous field representing the intersection, or {@code null} if no intersection
+	 * @return a continuous field representing the intersection, or {@code null} if no
+	 *         intersection or if the BSP tree has been loaded
 	 */
 	@Override
 	public ContinuousField intersectAt(Producer ray) {
 		if (this.root == null) return super.intersectAt(ray);
 
-		// TODO(review): Node.intersectAt() is a stub returning null, so the javadoc's "accelerate" claim is false once loadTree() runs
 		TransformMatrix t = getTransform(true);
 		boolean ut = t != null;
 		Producer<Ray> r = ray;

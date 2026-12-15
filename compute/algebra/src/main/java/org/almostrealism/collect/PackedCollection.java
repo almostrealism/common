@@ -1410,8 +1410,9 @@ public class PackedCollection extends MemoryDataAdapter
 
 	/**
 	 * Reads one collection written by {@link #save(OutputStream)}: its shape, then its values.
-	 * The values are read in full before any reach the collection, so a stream that ends part
-	 * of the way through them fails rather than yielding a partly filled collection.
+	 * The values are read in full before the collection is allocated, so a stream that ends
+	 * part of the way through them fails without yielding a partly filled collection and
+	 * without leaving native memory allocated for one.
 	 *
 	 * @param in the stream to read from, positioned at the start of a saved collection
 	 * @return the collection read
@@ -1419,10 +1420,11 @@ public class PackedCollection extends MemoryDataAdapter
 	 * @throws IOException if the stream cannot be read
 	 */
 	public static PackedCollection load(DataInputStream in) throws IOException {
-		PackedCollection collection = new PackedCollection(TraversalPolicy.load(in));
-		byte[] values = new byte[Double.BYTES * collection.getMemLength()];
-		// TODO(review): MemoryData.read(InputStream) still accepts a short read silently; fix it there
+		TraversalPolicy shape = TraversalPolicy.load(in);
+		byte[] values = new byte[Double.BYTES * shape.getTotalSize()];
 		in.readFully(values);
+
+		PackedCollection collection = new PackedCollection(shape);
 		collection.read(ByteBuffer.wrap(values));
 		return collection;
 	}

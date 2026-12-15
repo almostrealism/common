@@ -62,8 +62,7 @@ import java.util.Random;
  * @see Gene
  * @see ScaleFactor
  */
-// TODO(review): implementing CollectionFeatures only for c(1.0) puts the whole mixin API on this map and Alloy
-public class ProbabilisticFactory<V> extends HashMap<Factory<V>, Double> implements Factory<V>, CollectionFeatures {
+public class ProbabilisticFactory<V> extends HashMap<Factory<V>, Double> implements Factory<V> {
 	/** Random number generator used to sample from the probability distribution over factories. */
 	private final Random random = new Random();
 
@@ -90,7 +89,7 @@ public class ProbabilisticFactory<V> extends HashMap<Factory<V>, Double> impleme
 	 */
 	public ProbabilisticFactory(List<? extends Factory<V>> factories, Gene<PackedCollection> probabilities) {
 		for (int i = 0; i < factories.size(); i++) {
-			Producer<PackedCollection> probability = probabilities.valueAt(i).getResultant(c(1.0));
+			Producer<PackedCollection> probability = probabilities.valueAt(i).getResultant(CollectionFeatures.getInstance().c(1.0));
 			put(factories.get(i), probability.evaluate().toDouble(0));
 		}
 	}
