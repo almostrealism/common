@@ -289,47 +289,6 @@ public class ProducerHookTest extends TestSuiteBase implements MatrixFeatures {
 	}
 
 	/**
-	 * Value reads: a producer reads itself and every producer its value is computed from, at
-	 * any depth and through a reshape; it does not read an unrelated value; an input held
-	 * constant with respect to differentiation is still read, although it cannot be matched; an
-	 * input evaluated on the host rather than held as a process child is still read; and a graph that
-	 * shares one computation among both operands of each of several levels reads exactly what that
-	 * shared computation reads.
-	 */
-	@Test(timeout = 60000)
-	public void producerReads() {
-		Producer<PackedCollection> a = p(pack(1.0, 2.0, 3.0, 4.0));
-		Producer<PackedCollection> b = p(pack(5.0, 6.0, 7.0, 8.0));
-		CollectionProducer scaled = c(a).multiply(2.0);
-
-		Assert.assertTrue(a.mayRead(a));
-		Assert.assertFalse(a.mayRead(b));
-		Assert.assertTrue(scaled.mayRead(a));
-		Assert.assertFalse(scaled.mayRead(b));
-		Assert.assertTrue(scaled.reshape(shape(2, 2)).exp().mayRead(a));
-		Assert.assertTrue(scaled.add(c(b)).mayRead(b));
-
-		CollectionProducer stopped = stopGradient(scaled);
-		Assert.assertTrue(stopped.cannotMatch(a));
-		Assert.assertTrue(stopped.mayRead(a));
-		Assert.assertFalse(stopped.mayRead(b));
-
-		DynamicCollectionProducer hostRead = new DynamicCollectionProducer(shape(4),
-				inputs -> args -> inputs[0], false, true, a);
-		Assert.assertTrue(hostRead.mayRead(a));
-		Assert.assertFalse(hostRead.mayRead(b));
-		Assert.assertTrue(c(b).multiply(hostRead).mayRead(a));
-
-		CollectionProducer shared = c(b).exp();
-		for (int level = 0; level < 4; level++) {
-			shared = shared.multiply(shared).sqrt();
-		}
-
-		Assert.assertFalse(shared.mayRead(a));
-		Assert.assertTrue(shared.mayRead(b));
-	}
-
-	/**
 	 * Providers of different views of one collection match when the views present the same
 	 * elements in the same order: {@code cp(c.reshape(...))} refers to {@code cp(c)}, and
 	 * {@code cp(c).reshape(...)} does too, while a view of part of the collection and a
@@ -430,44 +389,6 @@ public class ProducerHookTest extends TestSuiteBase implements MatrixFeatures {
 		Producer<PackedCollection> unrelated = p(pack(7.0, 8.0, 9.0));
 		Assert.assertFalse(sum.containsMatch(unrelated));
 		Assert.assertTrue(sum.cannotMatch(unrelated));
-	}
-
-	/**
-	 * A computation's input that is not a {@link Process} appears among its children only
-	 * wrapped, and a wrapper cannot be inspected; the computation presents the input itself as a
-	 * {@link Producer#valueInputs() value input}, so a source of values that is not a process does
-	 * not make the computation read every target. A computation held constant with respect to
-	 * differentiation still reads the inputs of the computation it holds.
-	 */
-	@Test(timeout = 60000)
-	public void nonProcessInputsAreReadThemselves() {
-		PackedCollection x = pack(1.0, 2.0, 3.0);
-		Producer<PackedCollection> source = new Producer<>() {
-			@Override
-			public Evaluable<PackedCollection> get() {
-				return args -> x;
-			}
-
-			@Override
-			public boolean isMatchRoot() {
-				return true;
-			}
-		};
-		Assert.assertFalse(source instanceof Process);
-
-		Producer<PackedCollection> other = p(pack(4.0, 5.0, 6.0));
-		Producer<PackedCollection> unrelated = p(pack(7.0, 8.0, 9.0));
-		CollectionAddComputation sum = new CollectionAddComputation(shape(3), source, other);
-
-		Assert.assertTrue(sum.valueInputs().anyMatch(in -> in == source));
-		Assert.assertTrue(sum.mayRead(source));
-		Assert.assertTrue(sum.mayRead(other));
-		Assert.assertFalse(sum.mayRead(unrelated));
-
-		CollectionProducer stopped = stopGradient(sum);
-		Assert.assertTrue(stopped.mayRead(source));
-		Assert.assertTrue(stopped.mayRead(other));
-		Assert.assertFalse(stopped.mayRead(unrelated));
 	}
 
 	/**

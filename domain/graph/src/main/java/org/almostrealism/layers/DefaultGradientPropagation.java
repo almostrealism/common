@@ -30,6 +30,7 @@ import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Receptor;
 import org.almostrealism.hardware.OperationList;
+import org.almostrealism.hardware.mem.MemoryRegionList;
 import org.almostrealism.io.SystemUtils;
 
 import java.util.ArrayList;
@@ -158,9 +159,9 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 	 * of them is updated: the gradient of one weight may read another (the factors of a
 	 * product of several weights, for instance), so updating each weight as soon as its
 	 * gradient is known would differentiate the later weights at a point the forward pass
-	 * never evaluated. The gradient of a later weight that {@link Producer#mayRead(Producer) may
-	 * read} an earlier one is therefore stored first. Every other gradient is computed by its
-	 * own update: the first weight's, as no weight has changed when it runs, and any gradient
+	 * never evaluated. The gradient of a later weight that
+	 * {@link #readsEarlierWeight(Producer, Producer, int) may read the memory} of an earlier one
+	 * is therefore stored first. Every other gradient is computed by its own update: the first weight's, as no weight has changed when it runs, and any gradient
 	 * that reads none of the earlier weights, such as a dense layer's bias. A layer with a
 	 * single weight, or with independent weight gradients, stores nothing.</p>
 	 *
@@ -224,8 +225,7 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 			int weightSize = shape(weights[i]).getTotalSize();
 			Producer<PackedCollection> weightFlat = reshape(shape(weightSize), weights[i]);
 
-			Producer<PackedCollection> deltaOutDeltaWeight =
-					function.get().delta(weights[i], ReduceAxis.OUT, gradient).reshape(weightSize).each();
+			Producer<PackedCollection> deltaOutDeltaWeight = weightGradient(gradient, input, i);
 
 			if (readsEarlierWeight(deltaOutDeltaWeight, i)) {
 				PackedCollection weightGradient = new PackedCollection(shape(weightSize));
@@ -258,19 +258,62 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 	}
 
 	/**
-	 * Returns {@code true} if the gradient of the weight at {@code index} may read any of the
-	 * weights before it, whose updates are applied before that gradient would otherwise be
-	 * evaluated. Such a gradient must be stored before any update runs; one that reads none of
-	 * them (a dense layer's bias, whose gradient is the upstream gradient alone) is evaluated
-	 * by its own update, as every value it reads is still the one the forward pass used.
+	 * Returns {@code true} if the gradient of the weight at {@code index}, formed by this
+	 * propagation's operator for the given upstream gradient and input, may read the memory of
+	 * any of the weights before it, whose updates are applied before that gradient would otherwise
+	 * be evaluated. Such a gradient must be stored before any update runs; one that reads none of
+	 * them (a dense layer's bias, whose gradient is the upstream gradient alone) is evaluated by
+	 * its own update, as every value it reads is still the one the forward pass used.
 	 *
-	 * @param weightGradient the gradient of the weight at {@code index}
+	 * @param gradient the upstream gradient ({@code δLoss/δOut})
+	 * @param input    the layer input
+	 * @param index    the position of the weight in {@link #weights}
+	 * @return {@code false} only if the gradient is known to read none of the earlier weights
+	 */
+	public boolean readsEarlierWeight(Producer<PackedCollection> gradient,
+									  Producer<PackedCollection> input, int index) {
+		return readsEarlierWeight(weightGradient(gradient, input, index), index);
+	}
+
+	/**
+	 * Forms the gradient of the weight at {@code index}: the operator's
+	 * {@link ReduceAxis#OUT output-reduced} delta with respect to that weight, weighted by the
+	 * upstream gradient and flattened to the weight's total size.
+	 *
+	 * @param gradient the upstream gradient ({@code δLoss/δOut})
+	 * @param input    the layer input
+	 * @param index    the position of the weight in {@link #weights}
+	 * @return the flattened {@code δOut/δWeight} of the weight at {@code index}
+	 */
+	private Producer<PackedCollection> weightGradient(Producer<PackedCollection> gradient,
+													  Producer<PackedCollection> input, int index) {
+		int weightSize = shape(weights[index]).getTotalSize();
+		CollectionProducer function = (CollectionProducer) operator.getResultant(input);
+		return function.delta(weights[index], ReduceAxis.OUT, gradient).reshape(weightSize).each();
+	}
+
+	/**
+	 * Returns {@code true} if a gradient this propagation formed for the weight at {@code index}
+	 * may read the memory of any earlier weight.
+	 *
+	 * <p>The memory each side holds is found by walking its process tree with
+	 * {@link MemoryRegionList#providers(Process)}. When either walk is not
+	 * {@link MemoryRegionList#isComplete() complete}, or an earlier weight exposes no region, the
+	 * gradient may read memory the walk could not find, so it is taken to read the weight.</p>
+	 *
+	 * @param weightGradient the gradient of the weight at {@code index}, from {@link #weightGradient}
 	 * @param index          the position of that weight in {@link #weights}
 	 * @return {@code false} only if the gradient is known to read none of the earlier weights
 	 */
-	public boolean readsEarlierWeight(Producer<PackedCollection> weightGradient, int index) {
+	private boolean readsEarlierWeight(Producer<PackedCollection> weightGradient, int index) {
+		if (index == 0) return false;
+
+		MemoryRegionList reads = MemoryRegionList.providers(Process.asProcess(weightGradient));
+		if (!reads.isComplete()) return true;
+
 		for (int j = 0; j < index; j++) {
-			if (weightGradient.mayRead(weights[j])) return true;
+			MemoryRegionList weight = MemoryRegionList.providers(Process.asProcess(weights[j]));
+			if (!weight.isComplete() || weight.isEmpty() || reads.overlaps(weight)) return true;
 		}
 
 		return false;

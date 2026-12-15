@@ -18,7 +18,6 @@ package org.almostrealism.layers.test;
 
 import io.almostrealism.relation.Factor;
 import io.almostrealism.relation.Producer;
-import org.almostrealism.calculus.ReduceAxis;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.DefaultGradientPropagation;
 import org.almostrealism.layers.ParameterUpdate;
@@ -57,12 +56,12 @@ public class DefaultGradientPropagationTest extends TestSuiteBase {
 
 		Factor<PackedCollection> product = in -> c(in).multiply(w1).multiply(w2);
 		DefaultGradientPropagation factors = DefaultGradientPropagation.create("product", product, w1, w2);
-		Assert.assertFalse(factors.readsEarlierWeight(gradient(product, x, w1, g), 0));
-		Assert.assertTrue(factors.readsEarlierWeight(gradient(product, x, w2, g), 1));
+		Assert.assertFalse(factors.readsEarlierWeight(g, x, 0));
+		Assert.assertTrue(factors.readsEarlierWeight(g, x, 1));
 
 		Factor<PackedCollection> affine = in -> c(in).multiply(w1).add(w2);
 		DefaultGradientPropagation dense = DefaultGradientPropagation.create("affine", affine, w1, w2);
-		Assert.assertFalse(dense.readsEarlierWeight(gradient(affine, x, w2, g), 1));
+		Assert.assertFalse(dense.readsEarlierWeight(g, x, 1));
 	}
 
 	/**
@@ -145,21 +144,5 @@ public class DefaultGradientPropagationTest extends TestSuiteBase {
 	 */
 	private PackedCollection upstream() {
 		return pack(1.0, 0.25, -0.5, 2.0);
-	}
-
-	/**
-	 * Forms the gradient of a weight the way {@link DefaultGradientPropagation} forms it.
-	 *
-	 * @param operator the forward operator of the layer
-	 * @param input    the layer input
-	 * @param weight   the weight to differentiate with respect to
-	 * @param upstream the upstream gradient
-	 * @return the output-reduced delta of the operator with respect to the weight
-	 */
-	private Producer<PackedCollection> gradient(Factor<PackedCollection> operator,
-												Producer<PackedCollection> input,
-												Producer<PackedCollection> weight,
-												Producer<PackedCollection> upstream) {
-		return c(operator.getResultant(input)).delta(weight, ReduceAxis.OUT, upstream);
 	}
 }
