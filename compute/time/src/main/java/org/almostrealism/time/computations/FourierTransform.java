@@ -99,8 +99,8 @@ import java.util.List;
  *   <li>Input must declare a {@link Shape}, through whose ordering it is read</li>
  * </ul>
  *
- * @see TemporalFeatures#fft(int, Producer, io.almostrealism.compute.ComputeRequirement...)
- * @see TemporalFeatures#ifft(int, Producer, io.almostrealism.compute.ComputeRequirement...)
+ * @see org.almostrealism.time.SpectrogramFeatures#fft(int, Producer, io.almostrealism.compute.ComputeRequirement...)
+ * @see org.almostrealism.time.SpectrogramFeatures#ifft(int, Producer, io.almostrealism.compute.ComputeRequirement...)
  *
  * @author Michael Murray
  */

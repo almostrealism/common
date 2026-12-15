@@ -61,6 +61,15 @@ import java.util.stream.IntStream;
  * signed synapse count arriving at every neuron, computed as a sparse product. A model scales it
  * by its weight per synapse.</p>
  *
+ * <p>A shuffled control written by {@code connectome_csr.py --shuffle} has the same form, with
+ * its mode and seed recorded under {@code shuffle} in {@code connectome.json}. A {@code degree}
+ * shuffle keeps every entry equal to its presynaptic neuron's sign times a synapse count. A
+ * {@code weights} shuffle permutes the signed entries across the edges (the control of Shiu et
+ * al.), so an entry carries the sign of the weight it received and may disagree with
+ * {@link #getSigns()}, which still holds each neuron's transmitter sign. The dynamics read only
+ * the stored entries; code that relies on the entries agreeing with the signs must not be given
+ * a {@code weights} shuffle.</p>
+ *
  * <p>This type knows the file layout and nothing about dynamics. It owns the loaded tensors and
  * the index collections of the ordering, and releases them in {@link #destroy()}.</p>
  *
@@ -202,7 +211,8 @@ public class NeuronConnectome implements CollectionFeatures, Destroyable {
 
 	/**
 	 * Returns the signed weight matrix, {@code [N, N]}, row = postsynaptic neuron, column =
-	 * presynaptic neuron, each entry the presynaptic sign times the synapse count. Its shape
+	 * presynaptic neuron, each entry the presynaptic sign times the synapse count (except in a
+	 * {@code weights} shuffle, whose entries are permuted across the edges). Its shape
 	 * carries the compressed-sparse-row ordering, so a product with it is a sparse product.
 	 *
 	 * @return the weight matrix, owned by this connectome
