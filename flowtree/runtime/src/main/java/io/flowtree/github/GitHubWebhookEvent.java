@@ -126,6 +126,18 @@ public record GitHubWebhookEvent(String eventType, JsonNode payload) {
     }
 
     /**
+     * Returns whether this delivery reports a pull request being merged: a
+     * {@code pull_request.closed} whose pull request is merged.
+     *
+     * @return {@code true} for a merge
+     */
+    public boolean isMerge() {
+        PullRequest pr = pullRequest();
+        return "pull_request".equals(eventType) && "closed".equals(action())
+                && pr != null && pr.isMerged();
+    }
+
+    /**
      * Returns the Slack message announcing this delivery.
      *
      * @return the message text (Slack mrkdwn), or {@code null} when this kind

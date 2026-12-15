@@ -45,14 +45,11 @@ import java.nio.ByteBuffer;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.Arrays;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -1418,58 +1415,47 @@ public class PackedCollection extends MemoryDataAdapter
 	}
 
 	/**
+	 * Reads one collection written by {@link #save(OutputStream)}: its shape, then its values.
+	 * The values are read in full before the collection is allocated, so a stream that ends
+	 * part of the way through them fails without yielding a partly filled collection and
+	 * without leaving native memory allocated for one.
+	 *
+	 * @param in the stream to read from, positioned at the start of a saved collection
+	 * @return the collection read
+	 * @throws java.io.EOFException if the stream ends before the collection does
+	 * @throws IOException if the stream cannot be read
+	 */
+	public static PackedCollection load(DataInputStream in) throws IOException {
+		TraversalPolicy shape = TraversalPolicy.load(in);
+		byte[] values = new byte[Double.BYTES * shape.getTotalSize()];
+		in.readFully(values);
+
+		PackedCollection collection = new PackedCollection(shape);
+		collection.read(ByteBuffer.wrap(values));
+		return collection;
+	}
+
+	/**
 	 * Loads all collections serialized in the given file. Collections are read
-	 * lazily as the returned {@link Iterable} is traversed; any I/O error
-	 * encountered while opening or reading the file is wrapped in a
-	 * {@link RuntimeException}.
+	 * lazily as the returned {@link Iterable} is traversed, and every iterator opens
+	 * the file afresh; see {@link SerializedCollections}.
 	 *
 	 * @param src the file to load collections from
 	 * @return an iterable of the deserialized collections
 	 */
-	public static Iterable<PackedCollection> loadCollections(File src) {
-		try {
-			return loadCollections(new FileInputStream(src));
-		} catch (FileNotFoundException e) {
-			throw new RuntimeException(e);
-		}
+	public static SerializedCollections loadCollections(File src) {
+		return new SerializedCollections(src);
 	}
 
 	/**
-	 * Loads all collections serialized in the given input stream.
+	 * Loads all collections serialized in the given input stream. The stream can be
+	 * iterated once and is closed when the iteration ends; see {@link SerializedCollections}.
 	 *
 	 * @param in the input stream to read collections from
 	 * @return an iterable of the deserialized collections
 	 */
-	public static Iterable<PackedCollection> loadCollections(InputStream in) {
-		DataInputStream dis = new DataInputStream(in);
-
-		return () -> new Iterator<>() {
-			@Override
-			public boolean hasNext() {
-				try {
-					if (dis.available() <= 0) {
-						dis.close();
-						return false;
-					}
-
-					return true;
-				} catch (IOException e) {
-					throw new RuntimeException(e);
-				}
-			}
-
-			@Override
-			public PackedCollection next() {
-				try {
-					TraversalPolicy shape = TraversalPolicy.load(dis);
-					PackedCollection collection = new PackedCollection(shape);
-					collection.read(dis);
-					return collection;
-				} catch (IOException e) {
-					throw new RuntimeException(e);
-				}
-			}
-		};
+	public static SerializedCollections loadCollections(InputStream in) {
+		return new SerializedCollections(in);
 	}
 
 	/**

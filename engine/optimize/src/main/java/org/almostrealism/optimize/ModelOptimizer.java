@@ -619,6 +619,12 @@ public class ModelOptimizer implements CodeFeatures {
 	 * It also stops, without marking an early stop, when the average loss falls below
 	 * {@link #getLossTarget()}.
 	 * </p>
+	 * <p>
+	 * A training step is one dataset entry whose loss was valid, so it is one batch when the
+	 * dataset is batched. The steps reported through {@link TrainingProgress#getStep()} and
+	 * {@link TrainingResult#getTotalSteps()} are counted from the start of this call, not
+	 * across earlier calls on the same optimizer.
+	 * </p>
 	 *
 	 * @param iterations the maximum number of epochs to run
 	 * @return TrainingResult containing loss history and metrics
@@ -639,6 +645,7 @@ public class ModelOptimizer implements CodeFeatures {
 
 		double bestTrainingLoss = Double.MAX_VALUE;
 		int trainingEpochsWithoutImprovement = 0;
+		int totalSteps = 0;
 
 		for (int i = 0; i < iterations; i++) {
 			double totalLoss = 0.0;
@@ -669,6 +676,7 @@ public class ModelOptimizer implements CodeFeatures {
 
 					totalLoss += ls;
 					count++;
+					totalSteps++;
 
 					if (receptor != null)
 						receptor.push(() -> args -> ls).get().run();
@@ -723,7 +731,7 @@ public class ModelOptimizer implements CodeFeatures {
 			// Progress callback, reported before any stop decision so the final epoch is observed
 			if (progressCallback != null) {
 				progressCallback.accept(new TrainingProgress(
-						i, totalIterations, averageLoss, avgValidationLoss
+						i, totalSteps, averageLoss, avgValidationLoss
 				));
 			}
 
@@ -774,7 +782,7 @@ public class ModelOptimizer implements CodeFeatures {
 		return new TrainingResult(
 				trainLossHistory,
 				validationLossHistory,
-				totalIterations,
+				totalSteps,
 				bestEpoch,
 				bestValidationLoss,
 				trainingTime,
