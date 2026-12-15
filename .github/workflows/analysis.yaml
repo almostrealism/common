@@ -3140,6 +3140,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Extract crash reports
+        id: extract-crash-reports
         if: always()
         env:
           CRASH_REPORT_DIR: ${{ runner.temp }}/crash-reports
@@ -3148,7 +3149,7 @@ jobs:
           ./tools/ci/extract-crash-reports.sh "${{ runner.temp }}"/mvn-*.log
 
       - name: Upload Crash Reports
-        if: always()
+        if: always() && steps.extract-crash-reports.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           overwrite: true
@@ -3352,6 +3353,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Extract crash reports
+        id: extract-crash-reports
         if: always()
         env:
           CRASH_REPORT_DIR: ${{ runner.temp }}/crash-reports
@@ -3360,7 +3362,7 @@ jobs:
           ./tools/ci/extract-crash-reports.sh "${{ runner.temp }}"/mvn-*.log
 
       - name: Upload Crash Reports
-        if: always()
+        if: always() && steps.extract-crash-reports.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           overwrite: true
@@ -3543,6 +3545,7 @@ jobs:
       # A forked JVM or the native driver that crashed leaves its cause in hs_err,
       # replay and dumpstream files and the host's kernel log, not in surefire XML.
       - name: Extract crash reports
+        id: extract-crash-reports
         if: always()
         env:
           CRASH_REPORT_DIR: ${{ runner.temp }}/crash-reports
@@ -3552,7 +3555,7 @@ jobs:
           ./tools/ci/extract-crash-reports.sh "${{ runner.temp }}"/mvn-*.log
 
       - name: Upload Crash Reports
-        if: always()
+        if: always() && steps.extract-crash-reports.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           overwrite: true
@@ -3744,6 +3747,7 @@ jobs:
       # A forked JVM or the native driver that crashed leaves its cause in hs_err,
       # replay and dumpstream files and the host's kernel log, not in surefire XML.
       - name: Extract crash reports
+        id: extract-crash-reports
         if: always()
         env:
           CRASH_REPORT_DIR: ${{ runner.temp }}/crash-reports
@@ -3752,7 +3756,7 @@ jobs:
           ./tools/ci/extract-crash-reports.sh "${{ runner.temp }}"/mvn-*.log
 
       - name: Upload Crash Reports
-        if: always()
+        if: always() && steps.extract-crash-reports.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           overwrite: true
@@ -3919,6 +3923,7 @@ jobs:
       # A forked JVM or the native driver that crashed leaves its cause in hs_err,
       # replay and dumpstream files and the host's kernel log, not in surefire XML.
       - name: Extract crash reports
+        id: extract-crash-reports
         if: always()
         env:
           CRASH_REPORT_DIR: ${{ runner.temp }}/crash-reports
@@ -3927,7 +3932,7 @@ jobs:
           ./tools/ci/extract-crash-reports.sh "${{ runner.temp }}"/mvn-*.log
 
       - name: Upload Crash Reports
-        if: always()
+        if: always() && steps.extract-crash-reports.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           overwrite: true
@@ -4141,6 +4146,7 @@ jobs:
       # A forked JVM or the native driver that crashed leaves its cause in hs_err,
       # replay and dumpstream files and the host's kernel log, not in surefire XML.
       - name: Extract crash reports
+        id: extract-crash-reports
         if: always()
         env:
           CRASH_REPORT_DIR: ${{ runner.temp }}/crash-reports
@@ -4150,7 +4156,7 @@ jobs:
           ./tools/ci/extract-crash-reports.sh "${{ runner.temp }}"/mvn-*.log
 
       - name: Upload Crash Reports
-        if: always()
+        if: always() && steps.extract-crash-reports.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           overwrite: true
@@ -4382,6 +4388,7 @@ jobs:
       # A forked JVM or the native driver that crashed leaves its cause in hs_err,
       # replay and dumpstream files and the host's kernel log, not in surefire XML.
       - name: Extract crash reports
+        id: extract-crash-reports
         if: always()
         env:
           CRASH_REPORT_DIR: ${{ runner.temp }}/crash-reports
@@ -4390,7 +4397,7 @@ jobs:
           ./tools/ci/extract-crash-reports.sh "${{ runner.temp }}"/mvn-*.log
 
       - name: Upload Crash Reports
-        if: always()
+        if: always() && steps.extract-crash-reports.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           overwrite: true
@@ -4600,6 +4607,7 @@ jobs:
       # A forked JVM or the native driver that crashed leaves its cause in hs_err,
       # replay and dumpstream files and the host's kernel log, not in surefire XML.
       - name: Extract crash reports
+        id: extract-crash-reports
         if: always()
         env:
           CRASH_REPORT_DIR: ${{ runner.temp }}/crash-reports
@@ -4608,7 +4616,7 @@ jobs:
           ./tools/ci/extract-crash-reports.sh "${{ runner.temp }}"/mvn-*.log
 
       - name: Upload Crash Reports
-        if: always()
+        if: always() && steps.extract-crash-reports.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           overwrite: true

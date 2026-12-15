@@ -527,11 +527,15 @@ be collected separately. Every test lane does this the same way:
 
 1. Each Maven test step runs under `set -o pipefail` and tees its output to
    `${{ runner.temp }}/mvn-<module>-test.log`.
-2. An `always()` step, **Extract crash reports**, runs
+2. An `always()` step, **Extract crash reports** (step id
+   `extract-crash-reports`), runs
    `tools/ci/extract-crash-reports.sh "${{ runner.temp }}"/mvn-*.log` with
    `CRASH_REPORT_DIR` and `CRASH_REPORT_ARTIFACT` (the artifact name) set.
-3. An `always()` step, **Upload Crash Reports**, uploads the directory as that
-   artifact with `if-no-files-found: ignore`.
+3. A step, **Upload Crash Reports**, uploads the directory as that artifact with
+   `if-no-files-found: ignore`. It runs under
+   `always() && steps.extract-crash-reports.outcome == 'success'`: when
+   `CRASH_REPORT_DIR` holds files the script did not write, the script exits 1
+   and leaves the directory untouched, and that directory must not be published.
 
 When nothing crashed the script deletes its directory, so a clean run uploads
 nothing. When something did, the artifact holds:

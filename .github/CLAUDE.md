@@ -1260,7 +1260,9 @@ driver SIGABRT or SIGSEGV, a JIT compiler crash) writes no surefire XML. Each
 lane's Maven test steps therefore run under `set -o pipefail` and tee their
 output to `${{ runner.temp }}/mvn-<module>-test.log`. An `always()` **Extract
 crash reports** step runs `tools/ci/extract-crash-reports.sh` over those logs,
-and an `always()` **Upload Crash Reports** step uploads the result. The CPU lanes
+and an **Upload Crash Reports** step uploads the result only when that extraction
+succeeded (`steps.extract-crash-reports.outcome == 'success'`), so a directory the
+script refused to replace is never published. The CPU lanes
 upload `crash-reports-cpu` and `crash-reports-media` (7 days). The accelerator
 lanes upload `crash-reports-mac-group-*`, `crash-reports-media-mac-group-*`,
 `crash-reports-cl-group-*`, `crash-reports-media-cl-group-*`,

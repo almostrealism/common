@@ -12,8 +12,10 @@ same wiring:
   ``${{ runner.temp }}/mvn-*.log``, where the extraction step finds it;
 - an ``always()`` extraction step names the artifact it fills, so the job
   summary can name it too;
-- an ``always()`` upload of a ``crash-reports-*`` artifact with that name and a
-  short retention.
+- an upload of a ``crash-reports-*`` artifact with that name and a short
+  retention, run only when the extraction succeeded: the script exits 1 and
+  leaves ``CRASH_REPORT_DIR`` untouched when it holds files the script did not
+  write, and that directory must not be published.
 
 The ``auto-resolve`` job downloads every ``crash-reports-*`` artifact into its own
 directory, so one lane's ``crash-summary.txt`` cannot overwrite another's.
@@ -45,6 +47,9 @@ _CPU_LANE_ARTIFACTS = {
 
 # The lanes on self-hosted macOS runners, whose DiagnosticReports outlive a job.
 _MACOS_LANES = ("test-mac", "test-media-mac")
+
+# The condition every crash-report upload runs under.
+_UPLOAD_IF = "always() && steps.extract-crash-reports.outcome == 'success'"
 
 # The longest retention a GPU lane's crash reports may have, in days.
 _MAX_RETENTION_DAYS = 3
@@ -83,13 +88,14 @@ class GpuLaneCrashReportsTest(unittest.TestCase):
             with self.subTest(job=job_name):
                 extract = _step(job, "Extract crash reports")
                 self.assertEqual("always()", extract["if"])
+                self.assertEqual("extract-crash-reports", extract["id"])
                 self.assertIn("./tools/ci/extract-crash-reports.sh", extract["run"])
                 self.assertIn('"${{ runner.temp }}"/mvn-*.log', extract["run"])
                 self.assertEqual(artifact, extract["env"]["CRASH_REPORT_ARTIFACT"])
                 crash_dir = extract["env"]["CRASH_REPORT_DIR"]
 
                 upload = _step(job, "Upload Crash Reports")
-                self.assertEqual("always()", upload["if"])
+                self.assertEqual(_UPLOAD_IF, upload["if"])
                 self.assertEqual("actions/upload-artifact@v4", upload["uses"])
                 self.assertEqual(artifact, upload["with"]["name"])
                 self.assertEqual(crash_dir + "/", upload["with"]["path"])
@@ -128,6 +134,15 @@ class GpuLaneCrashReportsTest(unittest.TestCase):
                 upload = _step(job, "Upload Crash Reports")
                 self.assertEqual(artifact, upload["with"]["name"])
                 self.assertEqual(extract["env"]["CRASH_REPORT_DIR"] + "/", upload["with"]["path"])
+
+    def test_upload_skips_a_refused_output_dir(self):
+        """No lane publishes the output dir when extraction failed, e.g. refused a foreign directory."""
+        for job_name in list(_GPU_LANE_ARTIFACTS) + list(_CPU_LANE_ARTIFACTS):
+            job = self.jobs[job_name]
+            with self.subTest(job=job_name):
+                extract = _step(job, "Extract crash reports")
+                upload = _step(job, "Upload Crash Reports")
+                self.assertIn("steps.%s.outcome == 'success'" % extract["id"], upload["if"])
 
     def test_analysis_keeps_each_artifact_apart(self):
         download = _step(self.jobs["auto-resolve"], "Download Crash Reports")
