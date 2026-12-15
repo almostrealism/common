@@ -2015,9 +2015,8 @@ descends from it and whose job logs show that test ran and passed — every test
 in it, when the task names a whole class or file, read across every job and
 matrix shard that runs it (a green run that skipped or never selected the test
 does not count, and one shard does not vouch for another); and a closing note
-naming both,
-written in the same `tracker_update_task` call that sets `status` to `closed`,
-as a first line
+naming both — one test sentence per named test — written in the same
+`tracker_update_task` call that sets `status` to `closed`, as a first line
 `Closed by backlog triage: <UTC date>. ...` prefixed to the unchanged
 description, and repeated as a `comment` artifact so the record survives an edit
 to the description. The round re-reads the task and its artifacts just before
@@ -2034,10 +2033,10 @@ promotes a non-blocking one to `ready`, and leaves any candidate it is unsure of
 open and on the shortlist. Its `send_message` summary opens with every closure
 and its evidence (commit, what it changed, and the run and jobs for a named
 test), or "no tasks closed". Its workstream holds the `planner` role (it edits
-tasks it does not own), scoped to this repository's own tracker project. It changes no files, so a
-run that commits nothing settles like a defect hunt with no finding — no pull
-request, no loop, no `ci: needs attention` — which is why it carries no
-`ENFORCE_CHANGES` and no `REQUIRED_LABELS`. Its empty branch is deleted by the
+tasks it does not own), scoped to this repository's own tracker project. It
+changes no files, so a run that commits nothing settles like a defect hunt with
+no finding — no pull request, no loop, no `ci: needs attention` — which is why
+it carries no `ENFORCE_CHANGES` and no `REQUIRED_LABELS`. Its empty branch is deleted by the
 next round (see "A round branch that never carried a commit" above), so the
 daily runs do not accumulate branches. Like `flaky-qa`, `concept-qa` and
 `generalization-qa` it is a **pilot**, gated by the shared `MAX_OPEN_PRS`. Its

@@ -165,6 +165,21 @@ class BacklogTriageCloseGateTests(unittest.TestCase):
         self.assertNotIn("find the job that runs the test", text)
         self.assertNotIn(", job <job name>.", text)
 
+    def test_backlog_triage_closing_note_names_every_test(self):
+        """A task can name several tests, and gate 2 checks each of them, so
+        the closing note's single test sentence must repeat once per named test
+        on the same first line; otherwise the note records the evidence for
+        only one test and the closure is not reviewable for the rest."""
+        result = self._render_backlog_triage("1")
+        self.assertEqual(0, result.returncode, result.stderr)
+        text = " ".join(_read(self.output).split())
+        self.assertIn("When the task names several tests, write one test sentence "
+                      "for each, still on that first line", text)
+        self.assertLess(text.index("Closed by backlog triage: <date>. Fixed by"),
+                        text.index("write one test sentence for each"))
+        self.assertLess(text.index("write one test sentence for each"),
+                        text.index("record the same note as a `comment` artifact"))
+
     def test_backlog_triage_revalidates_evidence_against_the_task_as_reread(self):
         """Evidence gathered against the task's first read does not cover a
         requirement or test a person added since. The re-read just before
