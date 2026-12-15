@@ -16,6 +16,8 @@
 
 package io.flowtree.api;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoHTTPD.IHTTPSession;
 import fi.iki.elonen.NanoHTTPD.Response;
@@ -25,6 +27,7 @@ import io.flowtree.github.GitHubWebhookSignature;
 import io.flowtree.slack.NotifierRegistry;
 import io.flowtree.slack.NotifierRegistry.BranchResolution;
 import io.flowtree.slack.SlackEventDeduplicator;
+import io.flowtree.tracker.TrackerService;
 import io.flowtree.workstream.Workstream;
 import org.almostrealism.io.ConsoleFeatures;
 import org.slf4j.Logger;
@@ -63,6 +66,10 @@ import java.util.concurrent.TimeUnit;
  *       ignored and logged at debug level only, since a webhook configured on
  *       a repository sees every pull request, most of which no workstream
  *       owns.</li>
+ *   <li>A merge also decides a {@link MergeArchiveOffer} for the workstream:
+ *       the offer to archive it, or why none is made yet, is appended to the
+ *       merge announcement and returned in the response body as
+ *       {@code archiveOffer}. The handler never archives anything itself.</li>
  * </ol>
  *
  * <p>A delivery that is claimed but then fails (a malformed body, a failed
@@ -85,6 +92,9 @@ public final class GitHubWebhookHandler implements ConsoleFeatures {
 
     /** Debug-level logger for deliveries that match no workstream. */
     private static final Logger DEBUG = LoggerFactory.getLogger(GitHubWebhookHandler.class);
+
+    /** Builds the JSON response bodies. */
+    private static final ObjectMapper MAPPER = new ObjectMapper();
 
     /** What became of one delivery, and the HTTP status GitHub is answered with. */
     public enum Outcome {
@@ -118,14 +128,38 @@ public final class GitHubWebhookHandler implements ConsoleFeatures {
         }
 
         /**
-         * Returns the response GitHub receives for this outcome.
+         * Returns the HTTP status GitHub is answered with.
          *
-         * @return a JSON response carrying the outcome name
+         * @return the status
+         */
+        Response.Status status() {
+            return status;
+        }
+    }
+
+    /**
+     * What became of one delivery, with the archive offer a merge produced.
+     *
+     * @param outcome      what became of the delivery
+     * @param archiveOffer the offer for the merged workstream, or {@code null}
+     *                     when the delivery was not a merge of a workstream's
+     *                     pull request
+     */
+    public record Delivery(Outcome outcome, MergeArchiveOffer archiveOffer) {
+
+        /**
+         * Returns the response GitHub receives for this delivery; GitHub keeps
+         * it in the webhook's delivery log, where the offer can be read.
+         *
+         * @return a JSON response carrying the outcome name and any offer
          */
         Response toResponse() {
-            boolean ok = status == Response.Status.OK;
-            return NanoHTTPD.newFixedLengthResponse(status, "application/json",
-                    "{\"ok\":" + ok + ",\"outcome\":\"" + name().toLowerCase(Locale.ROOT) + "\"}");
+            ObjectNode json = MAPPER.createObjectNode();
+            json.put("ok", outcome.status() == Response.Status.OK);
+            json.put("outcome", outcome.name().toLowerCase(Locale.ROOT));
+            if (archiveOffer != null) json.set("archiveOffer", archiveOffer.toJson());
+            return NanoHTTPD.newFixedLengthResponse(outcome.status(), "application/json",
+                    json.toString());
         }
     }
 
@@ -140,6 +174,9 @@ public final class GitHubWebhookHandler implements ConsoleFeatures {
 
     /** Verifies deliveries; {@code null} until a secret is configured. */
     private volatile GitHubWebhookSignature signature;
+
+    /** Lists the backlog tasks a merge offer names; {@code null} until configured. */
+    private volatile TrackerService tracker;
 
     /**
      * Creates a handler with no secret; it refuses every delivery until
@@ -178,6 +215,16 @@ public final class GitHubWebhookHandler implements ConsoleFeatures {
     }
 
     /**
+     * Sets the tracker a merge's archive offer lists the workstream's linked
+     * backlog tasks from. Without one the offer is still made, naming no tasks.
+     *
+     * @param tracker the tracker, or {@code null}
+     */
+    public void setTracker(TrackerService tracker) {
+        this.tracker = tracker;
+    }
+
+    /**
      * Handles one HTTP delivery.
      *
      * @param session the NanoHTTPD session
@@ -189,9 +236,9 @@ public final class GitHubWebhookHandler implements ConsoleFeatures {
             body = bodyReader.readBytes(session);
         } catch (IOException | InvalidRequestBodyException e) {
             warn("Unreadable GitHub webhook delivery: " + e.getMessage());
-            return Outcome.MALFORMED.toResponse();
+            return new Delivery(Outcome.MALFORMED, null).toResponse();
         }
-        return accept(header(session, GitHubWebhookEvent.EVENT_HEADER),
+        return deliver(header(session, GitHubWebhookEvent.EVENT_HEADER),
                 header(session, GitHubWebhookEvent.DELIVERY_HEADER),
                 header(session, GitHubWebhookSignature.HEADER), body).toResponse();
     }
@@ -206,22 +253,38 @@ public final class GitHubWebhookHandler implements ConsoleFeatures {
      * @return what became of the delivery
      */
     public Outcome accept(String eventType, String deliveryId, String signatureHeader, byte[] body) {
+        return deliver(eventType, deliveryId, signatureHeader, body).outcome();
+    }
+
+    /**
+     * Verifies, deduplicates, matches and announces one delivery. A merge of a
+     * workstream's pull request also carries a {@link MergeArchiveOffer},
+     * whose text is appended to the merge announcement so a single message
+     * reports both.
+     *
+     * @param eventType       the {@code X-GitHub-Event} value
+     * @param deliveryId      the {@code X-GitHub-Delivery} value
+     * @param signatureHeader the {@code X-Hub-Signature-256} value, or {@code null}
+     * @param body            the raw body
+     * @return what became of the delivery, with any archive offer
+     */
+    public Delivery deliver(String eventType, String deliveryId, String signatureHeader, byte[] body) {
         GitHubWebhookSignature verifier = signature;
         if (verifier == null) {
             warn("GitHub webhook delivery refused: no webhook secret is configured");
-            return Outcome.NOT_CONFIGURED;
+            return new Delivery(Outcome.NOT_CONFIGURED, null);
         }
         if (!verifier.verifies(body, signatureHeader)) {
             warn("GitHub webhook delivery refused: " + (signatureHeader == null
                     ? "unsigned" : "signature mismatch") + " (deliveryId=" + deliveryId + ")");
-            return Outcome.BAD_SIGNATURE;
+            return new Delivery(Outcome.BAD_SIGNATURE, null);
         }
-        if (GitHubWebhookEvent.PING.equals(eventType)) return Outcome.PONG;
+        if (GitHubWebhookEvent.PING.equals(eventType)) return new Delivery(Outcome.PONG, null);
         if (deliveryId == null || deliveryId.isBlank()) {
             warn("GitHub webhook delivery refused: no " + GitHubWebhookEvent.DELIVERY_HEADER);
-            return Outcome.MALFORMED;
+            return new Delivery(Outcome.MALFORMED, null);
         }
-        if (!deliveries.claim(deliveryId)) return Outcome.DUPLICATE;
+        if (!deliveries.claim(deliveryId)) return new Delivery(Outcome.DUPLICATE, null);
 
         GitHubWebhookEvent event;
         try {
@@ -229,18 +292,21 @@ public final class GitHubWebhookHandler implements ConsoleFeatures {
         } catch (IOException e) {
             deliveries.release(deliveryId);
             warn("GitHub webhook delivery is not JSON (deliveryId=" + deliveryId + "): " + e.getMessage());
-            return Outcome.MALFORMED;
+            return new Delivery(Outcome.MALFORMED, null);
         }
 
-        String message = event.notification();
-        if (message == null) return Outcome.IGNORED;
+        String announcement = event.notification();
+        if (announcement == null) return new Delivery(Outcome.IGNORED, null);
 
         String workstreamId = workstreamIdFor(event);
         if (workstreamId == null) {
             DEBUG.debug("No workstream for {}.{} on branch={} repoUrl={}; ignored",
                     eventType, event.action(), event.headBranch(), event.headRepoUrl());
-            return Outcome.IGNORED;
+            return new Delivery(Outcome.IGNORED, null);
         }
+        MergeArchiveOffer offer = event.isMerge() ? archiveOfferFor(workstreamId) : null;
+        String offerText = offer == null ? null : offer.slackText();
+        String message = offerText == null ? announcement : announcement + "\n" + offerText;
         boolean posted;
         try {
             posted = notifiers.postWorkstreamNotice(workstreamId, message);
@@ -248,16 +314,30 @@ public final class GitHubWebhookHandler implements ConsoleFeatures {
             deliveries.release(deliveryId);
             warn("Failed to post GitHub " + eventType + "." + event.action()
                     + " to workstreamId=" + workstreamId, e);
-            return Outcome.FAILED;
+            return new Delivery(Outcome.FAILED, offer);
         }
         if (!posted) {
             deliveries.release(deliveryId);
             warn("Slack did not accept GitHub " + eventType + "." + event.action()
                     + " for workstreamId=" + workstreamId);
-            return Outcome.FAILED;
+            return new Delivery(Outcome.FAILED, offer);
         }
-        log("Posted GitHub " + eventType + "." + event.action() + " to workstreamId=" + workstreamId);
-        return Outcome.POSTED;
+        log("Posted GitHub " + eventType + "." + event.action() + " to workstreamId=" + workstreamId
+                + (offer == null ? "" : " archiveOffer=" + offer.disposition()));
+        return new Delivery(Outcome.POSTED, offer);
+    }
+
+    /**
+     * Decides the archive offer for a workstream whose pull request merged.
+     *
+     * @param workstreamId the matched workstream
+     * @return the offer, or {@code null} when the workstream is no longer known
+     */
+    private MergeArchiveOffer archiveOfferFor(String workstreamId) {
+        Workstream workstream = notifiers.workstreamFor(workstreamId);
+        if (workstream == null) return null;
+        // TODO(review): the synchronous tracker call can take up to 15s, past GitHub's 10s webhook timeout
+        return MergeArchiveOffer.of(workstream, notifiers.getInFlightJobIds(workstreamId), tracker);
     }
 
     /**

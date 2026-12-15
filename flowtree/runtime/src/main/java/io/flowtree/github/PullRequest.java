@@ -18,6 +18,7 @@ package io.flowtree.github;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import io.flowtree.git.RepositoryUrl;
+import io.flowtree.slack.SlackNotifier;
 
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -160,23 +161,7 @@ public record PullRequest(JsonNode json) {
         String label = "PR #" + number();
         String url = htmlUrl();
         String link = url == null || url.isEmpty() ? label : "<" + url + "|" + label + ">";
-        return title().isEmpty() ? link : link + " (" + escapeSlackText(title()) + ")";
-    }
-
-    /**
-     * Escapes the three characters Slack reserves in message text, so
-     * contributor-controlled text cannot be read as a mention or as link
-     * markup. The ampersand is replaced first so the entities the others
-     * introduce are not re-escaped.
-     *
-     * @param text the raw text
-     * @return the text with {@code &}, {@code <} and {@code >} replaced by
-     *         their Slack HTML entities
-     */
-    private static String escapeSlackText(String text) {
-        return text.replace("&", "&amp;")
-                .replace("<", "&lt;")
-                .replace(">", "&gt;");
+        return title().isEmpty() ? link : link + " (" + SlackNotifier.escapeText(title()) + ")";
     }
 
     /**

@@ -26,6 +26,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -77,14 +78,32 @@ public class TrackerService {
          * @throws IOException when the status is an error or the body is not JSON
          */
         List<String> strings(String field) throws IOException {
+            List<String> values = new ArrayList<>();
+            json().path(field).forEach(v -> values.add(v.asText()));
+            return values;
+        }
+
+        /**
+         * Parses the body as JSON, requiring a successful status.
+         *
+         * @return the parsed body
+         * @throws IOException when the status is an error or the body is not JSON
+         */
+        JsonNode json() throws IOException {
             if (status >= 400) {
                 throw new IOException("tracker returned HTTP " + status + ": " + body);
             }
-            List<String> values = new ArrayList<>();
-            MAPPER.readTree(body).path(field).forEach(v -> values.add(v.asText()));
-            return values;
+            return MAPPER.readTree(body);
         }
     }
+
+    /**
+     * A tracker task as a headline: enough to name it in a message.
+     *
+     * @param id    the task id
+     * @param title the task title
+     */
+    public record TaskHeadline(String id, String title) { }
 
     /**
      * What became of the branch a claimed task was linked to, as the tracker
@@ -206,6 +225,27 @@ public class TrackerService {
         body.put("workstream_id", workstreamId);
         body.put("outcome", outcome.wireName());
         return post("/v1/close-out", body).strings("task_ids");
+    }
+
+    /**
+     * Lists the open tasks in the {@code backlog} stage that are still linked
+     * to a workstream. Close-out only touches ready tasks, so these are the
+     * linked tasks a finished branch leaves behind: each has to be closed, or
+     * unlinked so it can be picked up afresh.
+     *
+     * @param workstreamId the workstream the tasks are linked to
+     * @return the tasks, at most the tracker's page limit of 200
+     * @throws IOException when the tracker cannot be reached or refuses
+     */
+    public List<TaskHeadline> openBacklogTasks(String workstreamId) throws IOException {
+        JsonNode reply = get("/v1/tasks?workstream_id="
+                + URLEncoder.encode(workstreamId, StandardCharsets.UTF_8)
+                + "&stage=backlog&status=open&fields=headlines&limit=200").json();
+        List<TaskHeadline> tasks = new ArrayList<>();
+        for (JsonNode task : reply.path("tasks")) {
+            tasks.add(new TaskHeadline(task.path("id").asText(), task.path("title").asText("")));
+        }
+        return tasks;
     }
 
     /**

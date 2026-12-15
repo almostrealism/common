@@ -39,10 +39,12 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import io.flowtree.controller.FlowTreeController;
@@ -1089,18 +1091,42 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
      * @return a (possibly empty) list of active job IDs
      */
     public List<String> getActiveJobIds(String workstreamId) {
-        List<String> active = new ArrayList<>();
-        if (workstreamId == null) return active;
+        return getJobIds(workstreamId, EnumSet.of(JobCompletionEvent.Status.STARTED));
+    }
+
+    /**
+     * Returns the job IDs of jobs on the given workstream that are running
+     * ({@link JobCompletionEvent.Status#STARTED}) or accepted but not yet
+     * picked up by a worker ({@link JobCompletionEvent.Status#SUBMITTED}).
+     *
+     * @param workstreamId the workstream identifier
+     * @return a (possibly empty) list of running or pending job IDs
+     */
+    public List<String> getInFlightJobIds(String workstreamId) {
+        return getJobIds(workstreamId, EnumSet.of(JobCompletionEvent.Status.SUBMITTED,
+                JobCompletionEvent.Status.STARTED));
+    }
+
+    /**
+     * Returns the IDs of the workstream's recent jobs whose status is one of
+     * {@code statuses}, reading the persistent store when configured and the
+     * in-memory history otherwise.
+     *
+     * @param workstreamId the workstream identifier
+     * @param statuses     the statuses to select
+     * @return a (possibly empty) list of job IDs
+     */
+    private List<String> getJobIds(String workstreamId, Set<JobCompletionEvent.Status> statuses) {
+        List<String> ids = new ArrayList<>();
+        if (workstreamId == null) return ids;
         List<JobCompletionEvent> recent = statsStore != null
                 ? statsStore.getRecentJobs(workstreamId, MAX_JOB_HISTORY)
                 : new ArrayList<>(jobHistory.getOrDefault(workstreamId,
                         Collections.emptyMap()).values());
         for (JobCompletionEvent event : recent) {
-            if (event.getStatus() == JobCompletionEvent.Status.STARTED) {
-                active.add(event.getJobId());
-            }
+            if (statuses.contains(event.getStatus())) ids.add(event.getJobId());
         }
-        return active;
+        return ids;
     }
 
     /**
@@ -1487,5 +1513,19 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
      */
     public static String truncate(String s, int maxLength) {
         return Truncation.ELLIPSIS.apply(s, maxLength);
+    }
+
+    /**
+     * Escapes the three characters Slack reserves in message text, so text
+     * from outside the controller (a pull request or task title) cannot be read
+     * as a mention or as link markup. The ampersand is replaced first so the
+     * entities the others introduce are not re-escaped.
+     *
+     * @param text the raw text
+     * @return the text with {@code &}, {@code <} and {@code >} replaced by
+     *         their Slack HTML entities
+     */
+    public static String escapeText(String text) {
+        return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
     }
 }

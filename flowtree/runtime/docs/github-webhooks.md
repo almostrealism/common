@@ -29,6 +29,39 @@ payload has no `pull_request` object, such as `check_suite`, also needs its
 branch and repository read in `GitHubWebhookEvent.headBranch()` and
 `headRepoUrl()`.
 
+## Archive offer on merge
+
+A merge usually means the workstream is finished, so the merge announcement
+also says what should become of the workstream
+(`io.flowtree.api.MergeArchiveOffer`). The controller never archives on its
+own; the offer is carried out with `/flowtree archive` or `workstream_archive`.
+
+| Workstream | What is added to the merge announcement |
+|------------|-----------------------------------------|
+| `kind` `standing` or `orchestrator`, or granted the `planner` tracker role | Nothing: it outlives any one pull request. |
+| A job is running (`STARTED`) or accepted but not started (`SUBMITTED`) | No offer; the jobs are named, to archive once they finish. |
+| Otherwise | The offer to archive, listing the open `backlog` tasks still linked to the workstream. |
+
+Close-out (`TaskCloseOutReconciler`) closes the linked `ready` tasks when the
+pull request merges, but leaves `backlog` tasks linked. Each one listed in the
+offer should be closed, or unlinked so it can be picked up afresh. The tasks
+are read from the tracker (`GET /v1/tasks?workstream_id=...&stage=backlog&status=open`);
+when the tracker cannot be reached the offer is still made and says the tasks
+could not be listed.
+
+The offer is also returned in the response body as `archiveOffer`, so it is
+visible in GitHub's *Recent Deliveries*:
+
+```json
+{"ok": true, "outcome": "posted",
+ "archiveOffer": {"workstreamId": "...", "disposition": "offered",
+                  "reason": "no job running or pending", "inFlightJobIds": [],
+                  "linkedBacklogTasks": [{"id": "...", "title": "..."}]}}
+```
+
+`disposition` is `offered`, `deferred` or `not_eligible`; `linkedBacklogError`
+is present when the tracker could not be asked.
+
 ## Routing a delivery to a workstream
 
 A delivery reaches the workstream whose `defaultBranch` is the pull request's
@@ -62,7 +95,8 @@ belong to no workstream.
 
 The response body is `{"ok": <bool>, "outcome": "<outcome>"}`, where the outcome
 is one of `posted`, `ignored`, `pong`, `duplicate`, `bad_signature`,
-`not_configured`, `malformed` or `failed`.
+`not_configured`, `malformed` or `failed`. A merge of a workstream's pull
+request adds `archiveOffer` (see above).
 
 ## Setup
 
