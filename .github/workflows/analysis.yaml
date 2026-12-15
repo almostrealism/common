@@ -2357,10 +2357,20 @@ jobs:
       # themselves when shellcheck is not on PATH. Install it so that lint runs
       # here rather than silently skipping. tools/tests/test_shellcheck_in_ci.py
       # pins this step to the job that discovers tools/tests.
+      #
+      # The runner image often ships shellcheck already. When it does not, an
+      # unrelated third-party apt source that fails `apt-get update` (an
+      # unsigned repository) must not stop the install: the Ubuntu archive
+      # lists still refresh, and `apt-get install` fails on its own if
+      # shellcheck cannot be installed. The final `shellcheck --version` fails
+      # the step whenever shellcheck is still missing, so the lint never skips.
       - name: Install shellcheck
         run: |
-          sudo apt-get update
-          sudo apt-get install -y shellcheck
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get update || echo "::warning::apt-get update reported errors; installing shellcheck from the package lists it did refresh"
+            sudo apt-get install -y shellcheck
+          fi
+          shellcheck --version
 
       - name: Run ar-manager MCP tests
         run: python3 -m unittest discover -v -s tools/mcp/manager -p "test_*.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
