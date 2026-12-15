@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -75,8 +76,9 @@ import io.flowtree.workstream.Workstream;
  *
  * <p>Instances are thread-safe: concurrent listings may warm and read one
  * cache, at worst repeating a lookup. Repository pages and branch lookups are
- * dated from when they were requested, and one whose response arrives late
- * never replaces one requested after it. For a page this keeps a merged pull
+ * numbered in the order they were requested, and one whose response arrives
+ * late never replaces one requested after it. The number, not the clock,
+ * decides, because two requests can be issued within the same millisecond. For a page this keeps a merged pull
  * request from being reported open again; a late branch lookup would stay
  * correct, since its coverage time comes from the page it was taken against,
  * but it would displace a newer lookup that stays usable longer and so cause
@@ -110,21 +112,22 @@ final class PullRequestStateCache {
      * @param newestUpdate the latest {@code updated_at} on the page, or
      *                     {@code null} when it carries none
      * @param resolvedAtMs when the page was requested, in epoch milliseconds
+     * @param order        the page's place in the order requests were issued
      */
     private record RepositoryPage(Map<String, List<JsonNode>> byBranch, boolean complete,
                                   Instant oldestUpdate, Instant newestUpdate,
-                                  long resolvedAtMs) {
+                                  long resolvedAtMs, long order) {
         /**
          * Returns this page unless {@code held} was requested after it, in
          * which case {@code held} is kept. A response that arrives after one
          * requested later describes GitHub as it was earlier, so it must not
-         * replace that newer page. On a tie this page is kept.
+         * replace that newer page.
          *
          * @param held the page the cache already holds
          * @return the page to keep
          */
         RepositoryPage replacing(RepositoryPage held) {
-            return resolvedAtMs >= held.resolvedAtMs() ? this : held;
+            return order > held.order() ? this : held;
         }
 
         /**
@@ -159,9 +162,10 @@ final class PullRequestStateCache {
          * @param ownerRepo the {@code owner/repo} that was listed
          * @param listing   the listing GitHub returned, or {@code null}
          * @param nowMs     when the listing was requested, in epoch milliseconds
+         * @param order     the listing's place in the order requests were issued
          * @return the grouped page, or {@code null} when there is no listing
          */
-        static RepositoryPage of(String ownerRepo, JsonNode listing, long nowMs) {
+        static RepositoryPage of(String ownerRepo, JsonNode listing, long nowMs, long order) {
             if (listing == null || !listing.isArray()) return null;
             Map<String, List<JsonNode>> byBranch = new LinkedHashMap<>();
             Instant oldest = null;
@@ -179,7 +183,7 @@ final class PullRequestStateCache {
                 byBranch.computeIfAbsent(branchName, k -> new ArrayList<>()).add(node);
             }
             boolean complete = listing.size() < GitHubProxyHandler.PULL_REQUEST_PAGE_SIZE;
-            return new RepositoryPage(byBranch, complete, oldest, newest, nowMs);
+            return new RepositoryPage(byBranch, complete, oldest, newest, nowMs, order);
         }
     }
 
@@ -193,21 +197,21 @@ final class PullRequestStateCache {
      *                     that page carried none; any pull request updated
      *                     after it may have changed since the lookup
      * @param resolvedAtMs when the lookup was requested, in epoch milliseconds
+     * @param order        the lookup's place in the order requests were issued
      */
     private record BranchLookup(List<JsonNode> pullRequests, Instant coveredSince,
-                                long resolvedAtMs) {
+                                long resolvedAtMs, long order) {
         /**
          * Returns this lookup unless {@code held} was requested after it, in
          * which case {@code held} is kept. A lookup requested later was taken
          * against a page at least as new, so it stays usable at least as long;
-         * a slow response to an earlier request must not replace it. On a tie
-         * this lookup is kept.
+         * a slow response to an earlier request must not replace it.
          *
          * @param held the lookup the cache already holds
          * @return the lookup to keep
          */
         BranchLookup replacing(BranchLookup held) {
-            return resolvedAtMs >= held.resolvedAtMs() ? this : held;
+            return order > held.order() ? this : held;
         }
 
         /**
@@ -267,6 +271,13 @@ final class PullRequestStateCache {
     /** Branch lookups keyed by repository and branch. */
     private final Map<BranchKey, BranchLookup> branches = new ConcurrentHashMap<>();
 
+    /**
+     * Numbers every GitHub request in the order it is issued, so that a late
+     * response can be told from a newer one even when both were requested
+     * within the same millisecond.
+     */
+    private final AtomicLong requestOrder = new AtomicLong();
+
     /** The source of the current time, in epoch milliseconds. */
     private final LongSupplier clock;
 
@@ -292,6 +303,13 @@ final class PullRequestStateCache {
      * whole repository and no branch lookup answers alongside that page. Entries that have
      * outlived their lifetime are discarded first.
      *
+     * <p>Once a branch lookup on a repository fails, no other branch of that
+     * repository is looked up in the same call; those branches stay unknown
+     * until a later listing. When GitHub is unreachable every lookup would
+     * otherwise wait out its own timeout, one after another, on the listing's
+     * request path, so an outage costs one failed lookup per repository rather
+     * than one per branch.</p>
+     *
      * @param handler     the GitHub client to query
      * @param workstreams the workstreams about to be reported
      */
@@ -306,27 +324,34 @@ final class PullRequestStateCache {
             RepositoryPage existing = repositories.get(ownerRepo);
             if (existing != null && existing.fresh(clock.getAsLong())) continue;
             long requestedAt = clock.getAsLong();
+            long order = requestOrder.incrementAndGet();
             RepositoryPage page = RepositoryPage.of(ownerRepo,
-                    handler.listPullRequestsByRepo(ownerRepo), requestedAt);
+                    handler.listPullRequestsByRepo(ownerRepo), requestedAt, order);
             if (page != null) repositories.merge(ownerRepo, page, (held, fetched) -> fetched.replacing(held));
         }
 
         int budget = MAX_BRANCH_LOOKUPS_PER_WARM;
+        Set<String> unreachable = new HashSet<>();
         for (Workstream ws : workstreams) {
             if (budget <= 0) break;
             String ownerRepo = GitHubProxyHandler.extractOwnerRepo(ws.getRepoUrl());
             String branch = ws.getDefaultBranch();
-            if (!needsBranchLookup(ownerRepo, branch)) continue;
+            if (unreachable.contains(ownerRepo) || !needsBranchLookup(ownerRepo, branch)) continue;
             budget--;
             RepositoryPage page = repositories.get(ownerRepo);
             if (page == null) continue;
             Instant coveredSince = page.newestUpdate();
             long requestedAt = clock.getAsLong();
+            long order = requestOrder.incrementAndGet();
             List<PullRequest> found = handler.listPullRequestsForBranch(ownerRepo, branch);
-            if (found == null) continue;
+            if (found == null) {
+                unreachable.add(ownerRepo);
+                continue;
+            }
             List<JsonNode> pullRequests = new ArrayList<>();
             for (PullRequest pr : found) pullRequests.add(pr.json());
-            BranchLookup lookup = new BranchLookup(List.copyOf(pullRequests), coveredSince, requestedAt);
+            BranchLookup lookup = new BranchLookup(List.copyOf(pullRequests), coveredSince,
+                    requestedAt, order);
             branches.merge(new BranchKey(ownerRepo, branch), lookup, (held, fetched) -> fetched.replacing(held));
         }
     }

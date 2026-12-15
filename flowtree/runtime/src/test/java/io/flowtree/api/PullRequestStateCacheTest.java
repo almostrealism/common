@@ -44,6 +44,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -98,6 +99,13 @@ public class PullRequestStateCacheTest extends TestSuiteBase {
      * held once.
      */
     private final Map<String, Hold> holds = new ConcurrentHashMap<>();
+
+    /**
+     * Repositories, by {@code owner/repo}, whose head-filtered requests the
+     * stub answers with a server error, as GitHub does during an outage. The
+     * request is still counted in {@link #headRequests}.
+     */
+    private final Set<String> failingHeads = ConcurrentHashMap.newKeySet();
 
     /**
      * A request the stub holds back until the test releases it.
@@ -395,7 +403,59 @@ public class PullRequestStateCacheTest extends TestSuiteBase {
      */
     @Test(timeout = 30000)
     public void lateRepositoryPageDoesNotReplaceANewerOne() throws Exception {
-        String repo = seedRepository("late-page", 3);
+        assertLatePageIsNotKept("late-page", 1_000L);
+    }
+
+    /**
+     * A late repository page is not kept even when it and the newer page were
+     * requested within the same millisecond, so the clock cannot tell them
+     * apart; the order in which they were requested still does.
+     */
+    @Test(timeout = 30000)
+    public void lateRepositoryPageRequestedInTheSameMillisecondIsNotKept() throws Exception {
+        assertLatePageIsNotKept("late-page-same-ms", 0L);
+    }
+
+    /**
+     * While a GitHub outage makes head-filtered lookups fail, one listing
+     * issues one failed lookup per repository rather than one per branch, and
+     * reports the branches it did not look up as unknown. Once GitHub answers
+     * again, the next listing looks every branch up.
+     */
+    @Test(timeout = 30000)
+    public void failedBranchLookupStopsTheRestOfTheRepositoryForThatListing() throws Exception {
+        String repo = seedRepository("outage", 150);
+        String[] branches = {"feature/b-1", "feature/b-3", "feature/b-4"};
+        failingHeads.add(repo);
+
+        JsonNode during = list(repo, branches);
+        int requested = 0;
+        for (String branch : branches) {
+            requested += headRequestCount(repo, branch);
+            assertEquals("unknown", rowFor(during, branch).path("lifecycle").asText());
+            assertFalse(rowFor(during, branch).has("prCount"));
+        }
+        assertEquals("one failed lookup for the repository", 1, requested);
+
+        failingHeads.remove(repo);
+        JsonNode after = list(repo, branches);
+        for (String branch : branches) {
+            assertEquals(1, rowFor(after, branch).path("prCount").asInt(-1));
+            assertEquals("merged", rowFor(after, branch).path("lifecycle").asText());
+        }
+    }
+
+    /**
+     * Warms one cache from two threads: the first listing's repository-wide
+     * request is held at the stub while pull request 2 merges and a second
+     * listing, {@code advanceMs} later, fetches the newer page. The held, older
+     * response must not replace that page.
+     *
+     * @param name      distinguishes the repository from other tests'
+     * @param advanceMs how far the clock moves between the two requests
+     */
+    private void assertLatePageIsNotKept(String name, long advanceMs) throws Exception {
+        String repo = seedRepository(name, 3);
         AtomicLong now = new AtomicLong(1_000_000L);
         PullRequestStateCache cache = new PullRequestStateCache(now::get);
         Hold hold = new Hold(new CountDownLatch(1), new CountDownLatch(1));
@@ -408,7 +468,7 @@ public class PullRequestStateCacheTest extends TestSuiteBase {
         List<ObjectNode> prs = seeded.get(repo);
         prs.removeIf(pr -> pr.path("number").asInt() == 2);
         prs.add(pullRequest(repo, 2, "feature/b-2", Instant.parse("2026-02-01T00:00:00Z"), false));
-        now.addAndGet(1_000L);
+        now.addAndGet(advanceMs);
         cache.warm(handler, List.of(workstream(repo, "feature/b-2")));
         assertTrue(new PullRequest(cache.pullRequests(repo, "feature/b-2").get(0)).isMerged());
 
@@ -601,6 +661,10 @@ public class PullRequestStateCacheTest extends TestSuiteBase {
         String branch = head == null ? null : head.substring(head.indexOf(':') + 1);
         if (branch != null) {
             headRequests.computeIfAbsent(repo + ":" + branch, k -> new AtomicInteger()).incrementAndGet();
+            if (failingHeads.contains(repo)) {
+                respond(exchange, 502, "{\"message\":\"Server Error\"}");
+                return;
+            }
         }
         int perPage = Integer.parseInt(query.getOrDefault("per_page", "30"));
         for (ObjectNode pr : ordered) {
