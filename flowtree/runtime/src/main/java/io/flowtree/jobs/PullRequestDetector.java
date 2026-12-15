@@ -22,8 +22,6 @@ import io.flowtree.git.RepositoryUrl;
 import io.flowtree.github.PullRequest;
 import org.almostrealism.io.ConsoleFeatures;
 
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Optional;
@@ -245,12 +243,8 @@ public class PullRequestDetector implements ConsoleFeatures {
     }
 
     /**
-     * Queries the GitHub API through the controller's proxy endpoint.
-     *
-     * <p>The controller base URL is derived from the workstream URL by
-     * stripping the {@code /api/workstreams/...} suffix. The proxy
-     * response wraps the GitHub response as
-     * {@code {"status":200,"body":[...]}}.</p>
+     * Queries the GitHub API through the controller's proxy endpoint; see
+     * {@link ControllerGitHubProxy}.
      *
      * @param apiPath       the GitHub API path to proxy
      * @param workstreamUrl the workstream URL used to resolve the
@@ -260,55 +254,8 @@ public class PullRequestDetector implements ConsoleFeatures {
      * @return the unwrapped response body, or {@code null} on failure
      */
     private String queryViaProxy(String apiPath, String workstreamUrl, String org) {
-        try {
-            String resolvedUrl = WorkspaceResolver.resolveWorkstreamUrl(workstreamUrl);
-
-            String controllerBase = WorkspaceResolver.extractControllerBaseUrl(resolvedUrl);
-            if (controllerBase == null) {
-                log("Cannot derive controller base from workstream URL: " + resolvedUrl);
-                return null;
-            }
-
-            String proxyUrl = controllerBase + "/api/github/proxy?url="
-                + URLEncoder.encode(apiPath, StandardCharsets.UTF_8);
-            if (org != null && !org.isEmpty()) {
-                proxyUrl += "&org=" + URLEncoder.encode(org, StandardCharsets.UTF_8);
-            }
-
-            HttpURLConnection conn = (HttpURLConnection) new URL(proxyUrl).openConnection();
-            conn.setRequestMethod("GET");
-            conn.setConnectTimeout(10000);
-            conn.setReadTimeout(10000);
-
-            int responseCode = conn.getResponseCode();
-            if (responseCode != 200) {
-                String errorBody = "";
-                if (conn.getErrorStream() != null) {
-                    errorBody = new String(conn.getErrorStream().readAllBytes(), StandardCharsets.UTF_8);
-                }
-                log("GitHub proxy returned " + responseCode + " for PR query: " + errorBody);
-                return null;
-            }
-
-            String proxyResponse = new String(conn.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-            JsonNode proxyRoot = objectMapper.readTree(proxyResponse);
-
-            int ghStatus = proxyRoot.has("status") ? proxyRoot.get("status").asInt() : 0;
-            if (ghStatus != 200) {
-                log("GitHub proxy: GitHub returned status " + ghStatus);
-                return null;
-            }
-
-            JsonNode bodyNode = proxyRoot.get("body");
-            if (bodyNode != null) {
-                return bodyNode.toString();
-            }
-
-            return null;
-        } catch (Exception e) {
-            log("GitHub proxy request failed: " + e.getMessage());
-            return null;
-        }
+        JsonNode body = new ControllerGitHubProxy(workstreamUrl).get(org, apiPath);
+        return body == null ? null : body.toString();
     }
 
     /**

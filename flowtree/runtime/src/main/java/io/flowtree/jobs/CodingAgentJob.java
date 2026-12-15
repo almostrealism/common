@@ -943,6 +943,7 @@ public class CodingAgentJob extends GitManagedJob {
                 .setTaskId(getTaskId())
                 .setPlanningDocument(planningDocument)
                 .setDependentRepoPaths(getDependentRepoPaths())
+                .setBranchPullRequests(BranchPullRequests.forJob(this))
                 .setGitHubMcpEnabled(true)
                 .setGitTamperingViolation(gitTamperingViolation)
                 .setInvalidFilesViolation(invalidFilesViolation)
