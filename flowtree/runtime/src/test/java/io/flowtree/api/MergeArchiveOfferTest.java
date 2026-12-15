@@ -98,6 +98,13 @@ public class MergeArchiveOfferTest extends TestSuiteBase {
     /** How long the tracker stub waits before answering, in milliseconds. */
     private long trackerDelayMillis;
 
+    /**
+     * When positive, the tracker stub sends its reply one byte at a time with
+     * this many milliseconds between bytes, each gap far shorter than any
+     * per-read timeout.
+     */
+    private long trackerByteIntervalMillis;
+
     /** The registered workstream. */
     private Workstream workstream;
 
@@ -201,7 +208,20 @@ public class MergeArchiveOfferTest extends TestSuiteBase {
         byte[] reply = trackerTasks.getBytes(StandardCharsets.UTF_8);
         exchange.sendResponseHeaders(trackerStatus, reply.length);
         try (OutputStream out = exchange.getResponseBody()) {
-            out.write(reply);
+            if (trackerByteIntervalMillis <= 0) {
+                out.write(reply);
+                return;
+            }
+            for (byte b : reply) {
+                out.write(b);
+                out.flush();
+                try {
+                    Thread.sleep(trackerByteIntervalMillis);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
         }
     }
 
@@ -451,6 +471,28 @@ public class MergeArchiveOfferTest extends TestSuiteBase {
 
         long start = System.nanoTime();
         Delivery delivery = deliverClosed("d-slow", true);
+        long elapsedMillis = (System.nanoTime() - start) / 1_000_000;
+
+        assertEquals(Outcome.POSTED, delivery.outcome());
+        assertEquals(Disposition.OFFERED, delivery.archiveOffer().disposition());
+        assertTrue("delivery took " + elapsedMillis + "ms", elapsedMillis < 6000);
+        assertTrue(String.valueOf(delivery.archiveOffer().backlogError()),
+                delivery.archiveOffer().backlogError() != null);
+        assertTrue(posted.get(0), posted.get(0).contains("could not be listed"));
+    }
+
+    /**
+     * A tracker that answers at once but then sends its reply a byte at a time
+     * cannot hold the webhook reply either: the lookup's two-second bound is a
+     * deadline for the whole exchange, not a timeout on each read. The stub's
+     * full reply would take about ten seconds to arrive.
+     */
+    @Test(timeout = 30000)
+    public void tricklingTrackerDoesNotHoldTheDelivery() {
+        trackerByteIntervalMillis = 300;
+
+        long start = System.nanoTime();
+        Delivery delivery = deliverClosed("d-trickle", true);
         long elapsedMillis = (System.nanoTime() - start) / 1_000_000;
 
         assertEquals(Outcome.POSTED, delivery.outcome());

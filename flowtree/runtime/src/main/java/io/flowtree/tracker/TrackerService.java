@@ -22,14 +22,21 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.flowtree.github.PullRequest;
 
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.net.HttpURLConnection;
+import java.io.InterruptedIOException;
 import java.net.URI;
 import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * The task tracker, as the controller reaches it over its REST API.
@@ -45,16 +52,20 @@ public class TrackerService {
     /** JSON parser and builder for request and reply bodies. */
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    /** Connect timeout, in milliseconds, for requests with no deadline of their own. */
+    /** Connect timeout, in milliseconds, of every request. */
     private static final int CONNECT_TIMEOUT_MILLIS = 5000;
 
-    /** Read timeout, in milliseconds, for requests with no deadline of their own. */
-    private static final int READ_TIMEOUT_MILLIS = 10000;
+    /**
+     * Deadline, in milliseconds, for a whole request with no deadline of its
+     * own: connecting, sending, and reading every byte of the reply.
+     */
+    private static final int REQUEST_DEADLINE_MILLIS = 15000;
 
     /**
-     * Connect and read timeout, in milliseconds, of {@link #openBacklogTasks}.
+     * Deadline, in milliseconds, for the whole of {@link #openBacklogTasks}.
      * It is answered inside a GitHub webhook delivery, which GitHub abandons
-     * after ten seconds, so the lookup gives up well before that.
+     * after ten seconds, so the lookup gives up well before that, however
+     * slowly the tracker trickles its reply.
      */
     static final int BACKLOG_TIMEOUT_MILLIS = 2000;
 
@@ -67,6 +78,9 @@ public class TrackerService {
     /** The tracker's bearer token, or {@code null} when it runs without one. */
     private final String authToken;
 
+    /** Sends the requests, over HTTP/1.1 so no protocol upgrade is attempted. */
+    private final HttpClient client;
+
     /**
      * Creates a client for the tracker at {@code baseUrl}.
      *
@@ -76,6 +90,10 @@ public class TrackerService {
     public TrackerService(String baseUrl, String authToken) {
         this.baseUrl = baseUrl.replaceAll("/+$", "");
         this.authToken = authToken == null || authToken.isEmpty() ? null : authToken;
+        this.client = HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
+                .connectTimeout(Duration.ofMillis(CONNECT_TIMEOUT_MILLIS))
+                .build();
     }
 
     /**
@@ -198,7 +216,7 @@ public class TrackerService {
      * @throws IOException when the tracker cannot be reached
      */
     public Reply get(String pathAndQuery) throws IOException {
-        return send("GET", pathAndQuery, null, CONNECT_TIMEOUT_MILLIS, READ_TIMEOUT_MILLIS);
+        return send("GET", pathAndQuery, null, REQUEST_DEADLINE_MILLIS);
     }
 
     /**
@@ -210,8 +228,7 @@ public class TrackerService {
      * @throws IOException when the tracker cannot be reached
      */
     public Reply post(String path, JsonNode body) throws IOException {
-        return send("POST", path, MAPPER.writeValueAsString(body),
-                CONNECT_TIMEOUT_MILLIS, READ_TIMEOUT_MILLIS);
+        return send("POST", path, MAPPER.writeValueAsString(body), REQUEST_DEADLINE_MILLIS);
     }
 
     /**
@@ -281,7 +298,7 @@ public class TrackerService {
         JsonNode reply = send("GET", "/v1/tasks?workstream_id="
                 + URLEncoder.encode(workstreamId, StandardCharsets.UTF_8)
                 + "&stage=backlog&status=open&fields=headlines&limit=" + PAGE_LIMIT,
-                null, BACKLOG_TIMEOUT_MILLIS, BACKLOG_TIMEOUT_MILLIS).json();
+                null, BACKLOG_TIMEOUT_MILLIS).json();
         List<TaskHeadline> tasks = new ArrayList<>();
         for (JsonNode task : reply.path("tasks")) {
             tasks.add(new TaskHeadline(task.path("id").asText(), task.path("title").asText("")));
@@ -290,38 +307,44 @@ public class TrackerService {
     }
 
     /**
-     * Sends one request and reads the whole reply.
+     * Sends one request and reads the whole reply, all within one deadline.
+     * The deadline is absolute, not a per-read inactivity timeout: a tracker
+     * that sends its reply a few bytes at a time still cannot hold the caller
+     * past it, and the abandoned exchange is cancelled.
      *
-     * @param method HTTP method
-     * @param path   path below the base URL
-     * @param body   JSON body, or {@code null} for none
-     * @param connectTimeoutMillis how long to wait for the connection
-     * @param readTimeoutMillis    how long to wait for the reply
+     * @param method         HTTP method
+     * @param path           path below the base URL
+     * @param body           JSON body, or {@code null} for none
+     * @param deadlineMillis how long the whole exchange may take
      * @return the reply
-     * @throws IOException when the tracker cannot be reached in time
+     * @throws IOException when the tracker cannot be reached, or does not
+     *                     answer in full before the deadline
      */
-    private Reply send(String method, String path, String body,
-                       int connectTimeoutMillis, int readTimeoutMillis) throws IOException {
-        HttpURLConnection conn = (HttpURLConnection) URI.create(baseUrl + path).toURL().openConnection();
-        conn.setRequestMethod(method);
-        conn.setRequestProperty("Accept", "application/json");
-        if (authToken != null) {
-            conn.setRequestProperty("Authorization", "Bearer " + authToken);
-        }
-        conn.setConnectTimeout(connectTimeoutMillis);
-        conn.setReadTimeout(readTimeoutMillis);
-        if (body != null) {
-            conn.setDoOutput(true);
-            conn.setRequestProperty("Content-Type", "application/json");
-            try (OutputStream out = conn.getOutputStream()) {
-                out.write(body.getBytes(StandardCharsets.UTF_8));
-            }
-        }
-        int status = conn.getResponseCode();
-        InputStream in = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
-        if (in == null) return new Reply(status, "");
-        try (InputStream stream = in) {
-            return new Reply(status, new String(stream.readAllBytes(), StandardCharsets.UTF_8));
+    private Reply send(String method, String path, String body, int deadlineMillis) throws IOException {
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(baseUrl + path))
+                .timeout(Duration.ofMillis(deadlineMillis))
+                .header("Accept", "application/json")
+                .method(method, body == null ? HttpRequest.BodyPublishers.noBody()
+                        : HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
+        if (body != null) request.header("Content-Type", "application/json");
+        if (authToken != null) request.header("Authorization", "Bearer " + authToken);
+        CompletableFuture<HttpResponse<String>> exchange = client.sendAsync(request.build(),
+                HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        try {
+            HttpResponse<String> response = exchange.get(deadlineMillis, TimeUnit.MILLISECONDS);
+            return new Reply(response.statusCode(), response.body() == null ? "" : response.body());
+        } catch (TimeoutException e) {
+            exchange.cancel(true);
+            throw new HttpTimeoutException("tracker did not answer " + method + " " + path
+                    + " within " + deadlineMillis + " ms");
+        } catch (InterruptedException e) {
+            exchange.cancel(true);
+            Thread.currentThread().interrupt();
+            throw new InterruptedIOException("interrupted waiting for the tracker");
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof IOException) throw (IOException) cause;
+            throw new IOException("tracker request failed: " + cause, cause);
         }
     }
 }

@@ -48,8 +48,9 @@ offer should be closed, or unlinked so it can be picked up afresh. The tasks
 are read from the tracker (`GET /v1/tasks?workstream_id=...&stage=backlog&status=open`);
 when the tracker cannot be reached the offer is still made and says the tasks
 could not be listed. The lookup happens before GitHub is answered, so it is a
-single request with a two-second connect and read timeout, well inside
-GitHub's ten-second delivery window. It reads one page of up to 200 tasks;
+single request with a two-second deadline for the whole exchange (a tracker
+that sends its reply slowly is cut off too), well inside GitHub's ten-second
+delivery window. It reads one page of up to 200 tasks;
 when more are linked, the offer says how many it left out (and the response
 carries `linkedBacklogOmitted`).
 

@@ -41,7 +41,6 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -74,10 +73,8 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
     private final Map<String, Workstream> workstreams;
     /** Maps job ID to the Slack thread timestamp of its notification thread. */
     private final Map<String, String> jobThreadTs;
-    /** Stores the last {@link #MAX_JOB_HISTORY} completion events per workstream, keyed by workstream ID then job ID. */
-    private final Map<String, Map<String, JobCompletionEvent>> jobHistory;
-    /** Flat index of all known {@link JobCompletionEvent} objects keyed by job ID. */
-    private final Map<String, JobCompletionEvent> jobById;
+    /** The latest event of each of the last {@link #MAX_JOB_HISTORY} jobs per workstream. */
+    private final JobHistory jobHistory;
     /** Records the most recent job start time (epoch ms) for each workstream, used for rate-limiting. */
     private final Map<String, Long> lastJobStartTime;
     /** Optional callback invoked with each Slack message text before it is sent. */
@@ -102,8 +99,7 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
     public SlackNotifier(String botToken) {
         this.workstreams = new HashMap<>();
         this.jobThreadTs = new HashMap<>();
-        this.jobHistory = new HashMap<>();
-        this.jobById = new ConcurrentHashMap<>();
+        this.jobHistory = new JobHistory(MAX_JOB_HISTORY);
         this.lastJobStartTime = new ConcurrentHashMap<>();
 
         if (botToken != null && !botToken.isEmpty()) {
@@ -994,17 +990,7 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
      * @param event        the job event to track
      */
     private void trackJob(String workstreamId, JobCompletionEvent event) {
-        if (event.getJobId() == null) return;
-
-        Map<String, JobCompletionEvent> jobs = jobHistory.computeIfAbsent(
-            workstreamId, k -> new LinkedHashMap<String, JobCompletionEvent>() {
-                @Override
-                protected boolean removeEldestEntry(Map.Entry<String, JobCompletionEvent> eldest) {
-                    return size() > MAX_JOB_HISTORY;
-                }
-            });
-        jobs.put(event.getJobId(), event);
-        jobById.put(event.getJobId(), event);
+        jobHistory.record(workstreamId, event);
     }
 
     /**
@@ -1015,13 +1001,7 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
      * @return the workstream ID, or {@code null}
      */
     public String getWorkstreamIdForJob(String jobId) {
-        if (jobId == null) return null;
-        for (Map.Entry<String, Map<String, JobCompletionEvent>> entry : jobHistory.entrySet()) {
-            if (entry.getValue().containsKey(jobId)) {
-                return entry.getKey();
-            }
-        }
-        return null;
+        return jobId == null ? null : jobHistory.workstreamOf(jobId);
     }
 
     /**
@@ -1038,7 +1018,7 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
             JobCompletionEvent persisted = statsStore.getJob(jobId);
             if (persisted != null) return persisted;
         }
-        return jobById.get(jobId);
+        return jobHistory.latest(jobId);
     }
 
     /**
@@ -1054,9 +1034,7 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
             return statsStore.getRecentJobs(workstreamId, limit);
         }
         // In-memory fallback: history is oldest-first; return newest-first slice
-        Map<String, JobCompletionEvent> history = jobHistory.get(workstreamId);
-        if (history == null) return Collections.emptyList();
-        List<JobCompletionEvent> all = new ArrayList<>(history.values());
+        List<JobCompletionEvent> all = jobHistory.events(workstreamId);
         int fromIndex = Math.max(0, all.size() - limit);
         List<JobCompletionEvent> page = new ArrayList<>(all.subList(fromIndex, all.size()));
         Collections.reverse(page);
@@ -1067,12 +1045,10 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
      * Returns recent jobs for a workstream, ordered from oldest to newest.
      *
      * @param workstreamId the workstream identifier
-     * @return an unmodifiable map of job ID to event, or an empty map
+     * @return an unmodifiable copy mapping job ID to event, or an empty map
      */
     public Map<String, JobCompletionEvent> getRecentJobs(String workstreamId) {
-        Map<String, JobCompletionEvent> jobs = jobHistory.get(workstreamId);
-        if (jobs == null) return Collections.emptyMap();
-        return Collections.unmodifiableMap(jobs);
+        return jobHistory.eventsByJob(workstreamId);
     }
 
     /**
@@ -1126,9 +1102,7 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
         Set<String> ids = new LinkedHashSet<>();
         statsStore.getPendingJobs(workstreamId).forEach(job -> ids.add(job.jobId()));
         statsStore.getActiveJobs(workstreamId).forEach(job -> ids.add(job.jobId()));
-        List<JobCompletionEvent> remembered = new ArrayList<>(
-                jobHistory.getOrDefault(workstreamId, Collections.emptyMap()).values());
-        for (JobCompletionEvent event : remembered) {
+        for (JobCompletionEvent event : jobHistory.events(workstreamId)) {
             if (!inFlight.contains(event.getStatus()) || ids.contains(event.getJobId())) continue;
             JobCompletionEvent persisted = statsStore.getJob(event.getJobId());
             if (persisted == null || inFlight.contains(persisted.getStatus())) ids.add(event.getJobId());
@@ -1150,8 +1124,7 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
         if (workstreamId == null) return ids;
         List<JobCompletionEvent> recent = statsStore != null
                 ? statsStore.getRecentJobs(workstreamId, MAX_JOB_HISTORY)
-                : new ArrayList<>(jobHistory.getOrDefault(workstreamId,
-                        Collections.emptyMap()).values());
+                : jobHistory.events(workstreamId);
         for (JobCompletionEvent event : recent) {
             if (statuses.contains(event.getStatus())) ids.add(event.getJobId());
         }
