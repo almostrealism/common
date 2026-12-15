@@ -270,7 +270,10 @@ record stop the loop for a person and never settle it, and so does a repeat of a
 pass that is still running or that failed: the remediation record remembers
 whether the last dispatched pass ended without a change to review
 (`RemediationState.isLastPassSettled()`), and only that outcome is a clean
-review.
+review. Only the job registered for the last dispatch
+(`RemediationState.getLastDispatchedJob()`) can settle it. When a new review
+thread sends a second pass for the same commit, the first pass finishing does
+not settle the loop while the second is still running.
 
 A commit whose changed paths all fall under a directory marked `.ftignore` ends
 the loop the same way, even though it is a pushed commit. The job that made it

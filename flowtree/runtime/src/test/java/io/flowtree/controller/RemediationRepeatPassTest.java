@@ -489,4 +489,120 @@ public class RemediationRepeatPassTest extends TestSuiteBase {
                         List.of(), true).reviewActivity(REVIEW));
         assertFalse(activity(REVIEW).hasNothingNewSince(null));
     }
+
+    /**
+     * Two passes sent for the same commit, the second because a review thread
+     * opened: the first one ending cleanly while the second runs does not settle
+     * the loop, so a repeat of the second is not taken for a clean review. Only
+     * the second pass ending cleanly settles it.
+     */
+    @Test(timeout = 30000)
+    public void anEarlierPassOnTheSameCommitDoesNotSettleALaterOne() throws Exception {
+        File dir = Files.createTempDirectory("remediation-repeat").toFile();
+        RemediationStateStore store = newStore(dir);
+        try {
+            RemediationBudgetGuard guard = new RemediationBudgetGuard(store, 10, (ws, msg) -> true,
+                    ws -> null, ws -> pullRequest(OLD_THREAD, NEW_THREAD));
+            assertSame(RemediationStateStore.Decision.DISPATCH,
+                    store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD)));
+            guard.dispatched("first", "ws", true, "c1");
+            assertEquals("first", store.get("ws").getLastDispatchedJob());
+
+            assertNull("a new review thread sends a second pass", guard.skip("ws", true, "c1", REVIEW));
+            assertNull("a new dispatch has no job until one is registered",
+                    store.get("ws").getLastDispatchedJob());
+            guard.dispatched("second", "ws", true, "c1");
+            assertEquals("second", store.get("ws").getLastDispatchedJob());
+
+            RemediationState late = store.completeJob("first", "ws", "b", null, true, true);
+            assertFalse("the earlier pass does not settle the later one",
+                    late != null && late.isLastPassSettled());
+            RemediationBudgetGuard.Skip running = guard.skip("ws", true, "c1", REVIEW);
+            assertTrue(running != null);
+            assertFalse("the second pass is still running", running.settled());
+
+            assertTrue(store.completeJob("second", "ws", "b", null, true, true).isLastPassSettled());
+            RemediationBudgetGuard.Skip settled = guard.skip("ws", true, "c1", REVIEW);
+            assertTrue("the last pass ending cleanly settles the loop",
+                    settled != null && settled.settled());
+        } finally {
+            store.close();
+        }
+    }
+
+    /**
+     * An earlier pass finishing between a new dispatch and the registration of
+     * that dispatch's job settles nothing, since the new dispatch has no job yet.
+     */
+    @Test(timeout = 30000)
+    public void aPassEndingBeforeTheNextJobIsRegisteredDoesNotSettle() throws Exception {
+        File dir = Files.createTempDirectory("remediation-repeat").toFile();
+        RemediationStateStore store = newStore(dir);
+        try {
+            store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD));
+            store.registerJob(new RemediationPass("first", "ws", "c1"));
+            assertSame(RemediationStateStore.Decision.DISPATCH,
+                    store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD, NEW_THREAD)));
+            store.completeJob("first", "ws", "b", null, true, true);
+            assertFalse(store.get("ws").isLastPassSettled());
+            assertSame(RemediationStateStore.Decision.ALREADY_REVIEWED,
+                    store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD, NEW_THREAD)));
+        } finally {
+            store.close();
+        }
+    }
+
+    /**
+     * A job registered for another commit, or for none, does not become the job
+     * of the last dispatch, and the dispatch's job survives a controller restart.
+     */
+    @Test(timeout = 30000)
+    public void theDispatchedJobIsTiedToTheCommitAndPersisted() throws Exception {
+        File dir = Files.createTempDirectory("remediation-repeat").toFile();
+        RemediationStateStore store = newStore(dir);
+        try {
+            store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD));
+            store.registerJob(new RemediationPass("other", "ws", "c0"));
+            store.registerJob(new RemediationPass("unnamed", "ws", null));
+            store.registerJob("legacy", "ws");
+            assertNull(store.get("ws").getLastDispatchedJob());
+            store.registerJob(new RemediationPass("job-1", "ws", "c1"));
+            store.registerJob(new RemediationPass("no-record", "ws-without-dispatch", "c1"));
+            assertNull("registering does not create a record",
+                    store.get("ws-without-dispatch").getLastDispatchedCommit());
+        } finally {
+            store.close();
+        }
+        RemediationStateStore reopened = newStore(dir);
+        try {
+            assertEquals("job-1", reopened.get("ws").getLastDispatchedJob());
+            assertTrue(reopened.completeJob("job-1", "ws", "b", null, true, true).isLastPassSettled());
+        } finally {
+            reopened.close();
+        }
+    }
+
+    /** The record takes only a pass for its last dispatched commit as that dispatch's job. */
+    @Test(timeout = 30000)
+    public void theRecordSettlesOnlyForItsDispatchedJob() {
+        RemediationState dispatched = RemediationState.empty("ws").afterDispatch("c1", activity(REVIEW));
+        assertSame(dispatched, dispatched.withDispatchedJob(new RemediationPass("j", "ws", "c2")));
+        assertSame(dispatched, dispatched.withDispatchedJob(new RemediationPass("j", "ws", "")));
+        assertSame(dispatched, dispatched.withDispatchedJob(new RemediationPass(null, "ws", "c1")));
+        assertSame("no job is registered yet", dispatched,
+                dispatched.afterPassSettled(new RemediationPass("j", "ws", "c1")));
+
+        RemediationState registered = dispatched.withDispatchedJob(new RemediationPass("j", "ws", "c1"));
+        assertEquals("j", registered.getLastDispatchedJob());
+        assertSame(registered, registered.afterPassSettled(new RemediationPass("k", "ws", "c1")));
+        assertSame(registered, registered.afterPassSettled(new RemediationPass("j", "ws", null)));
+        RemediationState settled = registered.afterPassSettled(new RemediationPass("j", "ws", "c1"));
+        assertTrue(settled.isLastPassSettled());
+        assertEquals("j", settled.afterNotified().getLastDispatchedJob());
+        assertEquals("j", settled.afterForeignCommitReset().getLastDispatchedJob());
+        assertEquals("j", settled.withProducedCommit("p").getLastDispatchedJob());
+        assertNull("a new dispatch forgets the job", settled.afterDispatch("c1", activity(REVIEW))
+                .getLastDispatchedJob());
+        assertFalse(settled.withDispatchedJob(new RemediationPass("j2", "ws", "c1")).isLastPassSettled());
+    }
 }
