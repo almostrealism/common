@@ -112,18 +112,44 @@ public interface Destroyable extends AutoCloseable {
 	 * idempotent - calling it multiple times should be safe and have no effect
 	 * after the first call.</p>
 	 *
-	 * <p>The default implementation does nothing, allowing implementations to
-	 * only override when cleanup is needed.</p>
+	 * <p>The default implementation releases this object's {@link Owned} fields with
+	 * {@link #destroyOwned()}, and does nothing else; for a class that declares no owned
+	 * fields it does nothing at all. An implementation with further cleanup overrides this
+	 * method and calls {@link #destroyOwned()} from it.</p>
 	 *
 	 * <p><strong>Implementation Guidelines:</strong></p>
 	 * <ul>
 	 *   <li>Make this method idempotent (safe to call multiple times)</li>
+	 *   <li>Declare what the object creates and owns with {@link Owned} rather than
+	 *       releasing it by hand, and never release a value a caller supplied</li>
 	 *   <li>Set resource references to null after cleanup</li>
 	 *   <li>Handle cleanup failures gracefully</li>
 	 *   <li>Don't throw checked exceptions (use runtime exceptions if needed)</li>
 	 * </ul>
 	 */
-	default void destroy() { }
+	default void destroy() { destroyOwned(); }
+
+	/**
+	 * Destroys the value of every {@link Owned} field of this object, in the order
+	 * {@link Owned} defines, and clears those fields.
+	 *
+	 * <p>Each field is read and cleared to {@code null} while holding this object's monitor,
+	 * and the values are destroyed afterwards with the failure aggregation of
+	 * {@link #releaseAll(Iterable)}: every value is attempted, the first failure is rethrown
+	 * once all have run, and later failures are attached to it as suppressed. Because the
+	 * fields are cleared first, calling this again — or destroying the object twice — releases
+	 * nothing further, and a {@code null} field is skipped. Fields that are not annotated are
+	 * never touched, which is what keeps borrowed values (see {@link Owned}) alive.</p>
+	 *
+	 * <p>The owned fields of a class are found by reflection once and cached, so this costs a
+	 * read and a write per owned field.</p>
+	 *
+	 * @throws IllegalStateException if an {@link Owned} field of this class is static, final,
+	 *                               or neither {@link Destroyable} nor {@link Iterable}
+	 */
+	default void destroyOwned() {
+		OwnedFields.of(getClass()).release(this);
+	}
 
 	/**
 	 * Closes this resource by delegating to {@link #destroy()}.

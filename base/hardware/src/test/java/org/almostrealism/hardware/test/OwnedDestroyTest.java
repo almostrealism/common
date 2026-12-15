@@ -1,0 +1,369 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+package org.almostrealism.hardware.test;
+
+import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
+import org.junit.Assert;
+import org.junit.Test;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Iterator;
+import java.util.List;
+
+/**
+ * Validates the built-in {@link Destroyable#destroy()} for {@link Owned} fields
+ * ({@link Destroyable#destroyOwned()}): release order, partial-failure aggregation, idempotence,
+ * null fields, borrowed fields that must survive, {@link Iterable} fields, and rejection of
+ * fields that cannot be owned.
+ *
+ * <p>Unlike most tests in this project, this one does not extend {@code TestSuiteBase}:
+ * that class lives in the engine layer, which sits above this module.</p>
+ */
+public class OwnedDestroyTest {
+
+	/** A resource that records each time it is destroyed, and optionally fails. */
+	private static class Resource implements Destroyable {
+		/** The log every resource of one test appends its name to when destroyed. */
+		private final List<String> log;
+		/** The name recorded in the log. */
+		private final String name;
+		/** The failure thrown when destroyed, or {@code null}. */
+		private final RuntimeException failure;
+		/** The number of times this resource has been destroyed. */
+		private int destroyed;
+
+		/**
+		 * Creates a resource that does not fail.
+		 *
+		 * @param log  the shared destroy log
+		 * @param name the name recorded in the log
+		 */
+		Resource(List<String> log, String name) {
+			this(log, name, null);
+		}
+
+		/**
+		 * Creates a resource.
+		 *
+		 * @param log     the shared destroy log
+		 * @param name    the name recorded in the log
+		 * @param failure the failure to throw when destroyed, or {@code null}
+		 */
+		Resource(List<String> log, String name, RuntimeException failure) {
+			this.log = log;
+			this.name = name;
+			this.failure = failure;
+		}
+
+		@Override
+		public void destroy() {
+			destroyed++;
+			log.add(name);
+			if (failure != null) throw failure;
+		}
+	}
+
+	/** An owner with fields of every kind: owned with explicit orders, owned by default, borrowed. */
+	private static class Owner implements Destroyable {
+		/** Released after the default-order fields. */
+		@Owned(order = 1)
+		private Resource late;
+		/** Released in name order with {@link #beta}, after {@link #early}. */
+		@Owned
+		private Resource alpha;
+		/** Released in name order with {@link #alpha}, after {@link #early}. */
+		@Owned
+		private Resource beta;
+		/** Released first. */
+		@Owned(order = -1)
+		private Resource early;
+		/** Left null: skipped. */
+		@Owned
+		private Resource absent;
+		/** Supplied by the caller and not annotated, so never released. */
+		private Resource borrowed;
+	}
+
+	/** A subclass whose owned field is released before its superclass's at the same order. */
+	private static class DerivedOwner extends Owner {
+		/** Released before the superclass's default-order fields. */
+		@Owned
+		private Resource zeta;
+	}
+
+	/** An owner with further cleanup, which calls the built-in release itself. */
+	private static class CleaningOwner implements Destroyable {
+		/** The owned resource. */
+		@Owned
+		private Resource buffer;
+		/** The number of times the further cleanup ran. */
+		private int cleanups;
+
+		@Override
+		public void destroy() {
+			cleanups++;
+			destroyOwned();
+		}
+	}
+
+	/** An owner of a list of resources. */
+	private static class ListOwner implements Destroyable {
+		/** The owned resources, released in iteration order. */
+		@Owned
+		private List<Object> buffers;
+	}
+
+	/** An owner of an Iterable released before a plain owned resource. */
+	private static class MixedOwner implements Destroyable {
+		/** Released first; its iteration may fail. */
+		@Owned(order = -1)
+		private Iterable<Object> buffers;
+		/** Released after {@link #buffers}. */
+		@Owned
+		private Resource tail;
+	}
+
+	/** An owner that declares a final owned field, which cannot be cleared. */
+	private static class FinalOwner implements Destroyable {
+		/** Not supported: final. */
+		@Owned
+		private final Resource resource = null;
+	}
+
+	/** An owner that declares a static owned field, which no instance owns. */
+	private static class StaticOwner implements Destroyable {
+		/** Not supported: static. */
+		@Owned
+		private static Resource resource;
+	}
+
+	/** An owner that declares an owned field of a type that cannot be released. */
+	private static class StringOwner implements Destroyable {
+		/** Not supported: neither Destroyable nor Iterable. */
+		@Owned
+		private String name;
+	}
+
+	/**
+	 * Fields are released in ascending order, then subclass first, then by name; null fields
+	 * are skipped, every owned field is cleared, and the borrowed field survives untouched.
+	 */
+	@Test(timeout = 10000)
+	public void releasesInDefinedOrderAndKeepsBorrowed() {
+		List<String> log = new ArrayList<>();
+		DerivedOwner derived = new DerivedOwner();
+		Owner owner = derived;
+		owner.late = new Resource(log, "late");
+		owner.alpha = new Resource(log, "alpha");
+		owner.beta = new Resource(log, "beta");
+		owner.early = new Resource(log, "early");
+		derived.zeta = new Resource(log, "zeta");
+		Resource borrowed = new Resource(log, "borrowed");
+		owner.borrowed = borrowed;
+
+		derived.destroy();
+
+		Assert.assertEquals(List.of("early", "zeta", "alpha", "beta", "late"), log);
+		Assert.assertNull(owner.late);
+		Assert.assertNull(owner.alpha);
+		Assert.assertNull(owner.beta);
+		Assert.assertNull(owner.early);
+		Assert.assertNull(derived.zeta);
+		Assert.assertNull(owner.absent);
+		Assert.assertSame(borrowed, owner.borrowed);
+		Assert.assertEquals(0, borrowed.destroyed);
+	}
+
+	/** Destroying twice releases each owned value exactly once. */
+	@Test(timeout = 10000)
+	public void doubleDestroyReleasesOnce() {
+		List<String> log = new ArrayList<>();
+		Owner owner = new Owner();
+		Resource alpha = new Resource(log, "alpha");
+		owner.alpha = alpha;
+
+		owner.destroy();
+		owner.destroy();
+		owner.close();
+
+		Assert.assertEquals(1, alpha.destroyed);
+		Assert.assertEquals(List.of("alpha"), log);
+	}
+
+	/** An owner whose owned fields are all null destroys without error and releases nothing. */
+	@Test(timeout = 10000)
+	public void allNullFieldsAreSkipped() {
+		List<String> log = new ArrayList<>();
+		Owner owner = new DerivedOwner();
+		Resource borrowed = new Resource(log, "borrowed");
+		owner.borrowed = borrowed;
+
+		owner.destroy();
+		new ListOwner().destroy();
+
+		Assert.assertTrue(log.isEmpty());
+		Assert.assertSame(borrowed, owner.borrowed);
+		Assert.assertNull(owner.alpha);
+	}
+
+	/**
+	 * A failing release does not stop the later ones: the first failure is rethrown with later
+	 * ones suppressed, and every field is cleared so a retry releases nothing again.
+	 */
+	@Test(timeout = 10000)
+	public void failureDoesNotSkipLaterFields() {
+		List<String> log = new ArrayList<>();
+		IllegalStateException first = new IllegalStateException("first");
+		IllegalArgumentException second = new IllegalArgumentException("second");
+
+		Owner owner = new Owner();
+		owner.early = new Resource(log, "early", first);
+		Resource alpha = new Resource(log, "alpha", second);
+		owner.alpha = alpha;
+		Resource late = new Resource(log, "late");
+		owner.late = late;
+
+		try {
+			owner.destroy();
+			Assert.fail("The first failure must propagate");
+		} catch (IllegalStateException e) {
+			Assert.assertSame(first, e);
+			Assert.assertEquals(1, e.getSuppressed().length);
+			Assert.assertSame(second, e.getSuppressed()[0]);
+		}
+
+		Assert.assertEquals(List.of("early", "alpha", "late"), log);
+		Assert.assertNull(owner.early);
+		Assert.assertNull(owner.alpha);
+		Assert.assertNull(owner.late);
+
+		owner.destroy();
+		Assert.assertEquals(1, alpha.destroyed);
+		Assert.assertEquals(1, late.destroyed);
+	}
+
+	/** An overriding destroy that calls the built-in release gets both behaviours, idempotently. */
+	@Test(timeout = 10000)
+	public void overrideCallsBuiltInRelease() {
+		List<String> log = new ArrayList<>();
+		CleaningOwner owner = new CleaningOwner();
+		Resource buffer = new Resource(log, "buffer");
+		owner.buffer = buffer;
+
+		owner.destroy();
+		owner.destroy();
+
+		Assert.assertEquals(2, owner.cleanups);
+		Assert.assertEquals(1, buffer.destroyed);
+		Assert.assertNull(owner.buffer);
+	}
+
+	/** An Iterable field releases its Destroyable elements in order and skips the others. */
+	@Test(timeout = 10000)
+	public void iterableFieldReleasesEachElement() {
+		List<String> log = new ArrayList<>();
+		ListOwner owner = new ListOwner();
+		Resource first = new Resource(log, "first");
+		Resource second = new Resource(log, "second");
+		owner.buffers = new ArrayList<>(Arrays.asList(first, "not destroyable", null, second));
+
+		owner.destroy();
+		owner.destroy();
+
+		Assert.assertEquals(List.of("first", "second"), log);
+		Assert.assertNull(owner.buffers);
+	}
+
+	/**
+	 * A failure while iterating an owned Iterable is aggregated like any other release failure:
+	 * the elements before it and the other owned fields are still released.
+	 */
+	@Test(timeout = 10000)
+	public void iterationFailureDoesNotSkipOtherFields() {
+		List<String> log = new ArrayList<>();
+		IllegalStateException failure = new IllegalStateException("iteration");
+		Resource head = new Resource(log, "head");
+
+		MixedOwner owner = new MixedOwner();
+		owner.buffers = () -> new Iterator<Object>() {
+			private int position;
+
+			@Override
+			public boolean hasNext() { return true; }
+
+			@Override
+			public Object next() {
+				if (position++ == 0) return head;
+				throw failure;
+			}
+		};
+		Resource tail = new Resource(log, "tail");
+		owner.tail = tail;
+
+		try {
+			owner.destroy();
+			Assert.fail("The iteration failure must propagate");
+		} catch (IllegalStateException e) {
+			Assert.assertSame(failure, e);
+		}
+
+		Assert.assertEquals(List.of("head", "tail"), log);
+		Assert.assertNull(owner.buffers);
+		Assert.assertNull(owner.tail);
+		Assert.assertEquals(1, tail.destroyed);
+	}
+
+	/** An owned field that is final is rejected, since it cannot be cleared. */
+	@Test(timeout = 10000)
+	public void finalFieldIsRejected() {
+		FinalOwner owner = new FinalOwner();
+		Assert.assertNull(owner.resource);
+		assertRejected(owner, "must not be final");
+	}
+
+	/** An owned field that is static is rejected, since no single instance owns it. */
+	@Test(timeout = 10000)
+	public void staticFieldIsRejected() {
+		Assert.assertNull(StaticOwner.resource);
+		assertRejected(new StaticOwner(), "must not be static");
+	}
+
+	/** An owned field that is neither Destroyable nor Iterable is rejected. */
+	@Test(timeout = 10000)
+	public void unreleasableTypeIsRejected() {
+		StringOwner owner = new StringOwner();
+		Assert.assertNull(owner.name);
+		assertRejected(owner, "must be Destroyable or Iterable");
+	}
+
+	/**
+	 * Asserts that destroying the given owner fails because of how its owned field is declared.
+	 *
+	 * @param owner   the owner with an unsupported owned field
+	 * @param message the text the failure message must contain
+	 */
+	private static void assertRejected(Destroyable owner, String message) {
+		try {
+			owner.destroy();
+			Assert.fail("An unsupported owned field must be rejected");
+		} catch (IllegalStateException e) {
+			Assert.assertTrue(e.getMessage(), e.getMessage().contains(message));
+		}
+	}
+}
