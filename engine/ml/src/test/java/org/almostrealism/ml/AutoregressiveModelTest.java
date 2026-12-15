@@ -135,4 +135,41 @@ public class AutoregressiveModelTest extends TestSuiteBase {
 			model.destroy();
 		}
 	}
+
+	/**
+	 * {@link AutoregressiveModel#reset()} discards the current token, so the last token of one
+	 * sequence never seeds the next: an unprompted sequence started after a reset without a new
+	 * current token is rejected, and one given a new current token is seeded from it alone.
+	 */
+	@Test(timeout = 60000)
+	public void resetDiscardsPreviousSequenceToken() {
+		RecordingGenerator generator = new RecordingGenerator();
+		AutoregressiveModel<Integer> model = generator.model;
+
+		try {
+			model.reset();
+			model.setCurrentToken(1);
+			model.setPrompt(null, 0);
+			Assert.assertEquals(Integer.valueOf(11), model.next());
+			Assert.assertEquals(Integer.valueOf(21), model.next());
+
+			model.reset();
+			Assert.assertNull(model.getCurrentToken());
+			Assert.assertEquals(0, model.getCurrentStep());
+			Assert.assertEquals(0.0, model.getPosition().toDouble(0), 0.0);
+			try {
+				model.next();
+				Assert.fail("Generation after reset was seeded from the previous sequence's token");
+			} catch (IllegalStateException expected) {
+				Assert.assertEquals(List.of(1, 11, 21), generator.loaded);
+			}
+
+			model.setCurrentToken(2);
+			Assert.assertEquals(Integer.valueOf(12), model.next());
+			Assert.assertEquals(List.of(1, 11, 21, 2, 12), generator.loaded);
+			Assert.assertEquals(2, model.getCurrentStep());
+		} finally {
+			model.destroy();
+		}
+	}
 }

@@ -229,7 +229,13 @@ public class AutoregressiveModel<T> implements Destroyable {
 
 	/**
 	 * Returns to the start of a sequence, zeroing both the device-resident
-	 * {@link #position} and the host-side step index, and discarding any cached output.
+	 * {@link #position} and the host-side step index, and discarding any cached output and
+	 * the {@link #getCurrentToken() current token}.
+	 *
+	 * <p>Clearing the current token means the previous sequence's last token never carries
+	 * over into the next one: a sequence started without a prompt must be given its first
+	 * token (for example BOS) with {@link #setCurrentToken(Object)} after this call, and
+	 * {@link #next()} rejects one that was not.</p>
 	 *
 	 * <p>The zeroing runs as a compiled operation over a constant of zero, so it compiles
 	 * once and no value is transferred from the host.</p>
@@ -238,6 +244,7 @@ public class AutoregressiveModel<T> implements Destroyable {
 		resetPosition.run();
 		this.currentStep = 0;
 		this.cachedOutput = null;
+		this.currentToken = null;
 	}
 
 	/**
@@ -401,7 +408,6 @@ public class AutoregressiveModel<T> implements Destroyable {
 	 * @throws IllegalStateException if there is no current token to seed generation with
 	 */
 	private void seed() {
-		// TODO(review): reset() keeps currentToken, so an unprompted run without setCurrentToken seeds from the prior sequence's last token
 		if (currentToken == null) {
 			throw new IllegalStateException("Generation without a prompt requires a current token, " +
 					"such as BOS, set with setCurrentToken");
