@@ -93,9 +93,9 @@ is refused when it:
 Known blind spots, which the CI detector must cover: `add`/`subtract`/... on a `Vector`
 returned by a method call (`getLocation().subtract(p)`), arithmetic on a component
 copied into a local first (`double x = v.getX();` then `x * y`), and other component
-accessors (`getRed()`, `getA()`).
-
-<!-- TODO(review): code_of_text blanks any line starting with "*", so a wrapped-expression continuation such as "    * b.getX();" is missed; list it as a blind spot or narrow the rule to fragments. -->
+accessors (`getRed()`, `getA()`), and a fragment whose first line is a wrapped
+continuation starting with `*` (`    * b.getX();`), which cannot be told apart from the
+middle of a comment. Inside a whole file such a line is judged.
 
 ### `.claude/hooks/lib/host_math_check.py`
 
@@ -206,9 +206,13 @@ def code_of_text(text):
     One scan over the whole text, so a block comment is removed across every
     line it spans and an inline ``/* ... */`` is removed from the middle of a
     line. String literals (and text blocks) become ``""`` so concatenation can
-    still be recognised; character literals become ``' '``. A line left starting
-    with ``*`` is a comment continuation from a fragment whose opening ``/*``
-    the edit did not include, and is blanked too.
+    still be recognised; character literals become ``' '``.
+
+    A fragment may also hold the middle of a comment whose opening ``/*`` the
+    edit did not include. Two shapes are taken as such and blanked: the run of
+    lines starting with ``*`` that opens the text, and a ``*/`` with no opening
+    ``/*``, together with the run of ``*`` lines just above it. Any other line
+    starting with ``*`` is Java, such as a wrapped ``a\\n    * b.getX()``.
     """
     out = []
     index = 0
@@ -239,8 +243,36 @@ def code_of_text(text):
             else:
                 out.append(text[index])
                 index += 1
-    lines = "".join(out).split("\n")
-    return "\n".join("" if line.strip().startswith("*") else line for line in lines)
+    return "\n".join(without_unopened_comments("".join(out).split("\n")))
+
+
+def starts_with_star(line):
+    """Whether ``line``, leading whitespace aside, starts with ``*``."""
+    return line.lstrip().startswith("*")
+
+
+def without_unopened_comments(lines):
+    """Scanned ``lines`` with the comment text of an unopened ``/*`` blanked.
+
+    The scan has already removed every comment that opens in the text, so a
+    ``*/`` still present closes one that opened before the fragment began.
+    """
+    lines = list(lines)
+    comment = set()
+    for index, line in enumerate(lines):
+        close = line.find("*/")
+        if close < 0:
+            continue
+        lines[index] = blank(line[:close + 2]) + line[close + 2:]
+        above = index - 1
+        while above >= 0 and starts_with_star(lines[above]):
+            comment.add(above)
+            above -= 1
+    index = 0
+    while index < len(lines) and starts_with_star(lines[index]):
+        comment.add(index)
+        index += 1
+    return ["" if index in comment else line for index, line in enumerate(lines)]
 
 
 def code_of(line):
@@ -300,7 +332,15 @@ def has_one_argument(code, open_index):
 
 def line_violations(line, names):
     """The host-math forms a single added line introduces, as messages."""
-    code = code_of(line)
+    return code_violations(code_of(line), names)
+
+
+def code_violations(code, names):
+    """The host-math forms in ``code``, a line ``code_of_text`` has already scanned.
+
+    Scanning such a line again on its own would take a wrapped continuation
+    starting with ``*`` for the opening of a comment fragment.
+    """
     if not code.strip():
         return []
     found = []
@@ -406,7 +446,7 @@ def violations(before, after):
     found = []
     for index in added_line_indices(before, after):
         line = lines[index]
-        for message in line_violations(code_lines[index], names):
+        for message in code_violations(code_lines[index], names):
             found.append((line.strip(), message))
         if index in func_lines and EVALUATE_CALL.search(code_lines[index]):
             found.append((line.strip(), "calls .evaluate(...) inside a func(...) lambda,"
@@ -688,6 +728,21 @@ class ChangeTests(unittest.TestCase):
         lines = {line for line, _ in check.violations("", content)}
         self.assertEqual({"a.addTo(b);"}, lines)
 
+    def test_a_wrapped_line_starting_with_multiplication_is_judged(self):
+        content = body("double d = scale", "    * b.getX();", "double e = scale",
+                       "    * 2.0;")
+        lines = {line for line, _ in check.violations("", content)}
+        self.assertEqual({"* b.getX();"}, lines)
+
+    def test_a_fragment_opening_inside_a_comment_is_ignored(self):
+        fragment = " * Unlike a.add(b), this\n * keeps n.getX() * 2 a Producer.\n */"
+        self.assertEqual([], check.violations("", fragment))
+
+    def test_code_after_an_unopened_comment_close_is_judged(self):
+        after = "class T {\n}\n * not a.addTo(b)\n */ a.addTo(c);\n"
+        lines = {line for line, _ in check.violations("class T {\n}\n", after)}
+        self.assertEqual({"*/ a.addTo(c);"}, lines)
+
     def test_evaluate_outside_func_is_not_a_func_finding(self):
         content = body("PackedCollection out = p.get().evaluate();")
         self.assertEqual([], check.violations("", content))
@@ -824,7 +879,8 @@ installed. The session that wrote them extracted all three files into a scratch 
 and ran the whole suite there: all 32 tests passed (33 with the later `this`/`super`
 product test, which a review pass confirmed passes against the core above; 36 with the
 three comment-handling tests added when `code_of_text` became a single scan that removes
-block comments across lines). That run included the wrapper test,
+block comments across lines; 39 with the three tests added when a line starting with `*`
+stopped being blanked unless it is the text of an unopened comment). That run included the wrapper test,
 and the registration test checked against a copy of `.claude/settings.json` with the
 entry from step 2 added.
 
