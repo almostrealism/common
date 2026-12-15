@@ -138,9 +138,15 @@ not pass one stays open and goes on the shortlist, whatever your confidence.
    matches the task is not evidence on its own: the title can promise a fix the
    diff does not contain, address only part of the task, or have been reverted
    since. Check that too: the code the fix changed must still be in that state
-   on `origin/${BASE_BRANCH}` (`git log <sha>..origin/${BASE_BRANCH}` on those
-   files shows any later change). A task that asks for several things is fixed
-   only when every one of them is.
+   on `origin/${BASE_BRANCH}`. Listing the later commits is not that check, so
+   compare the code itself: run `git diff <sha> origin/${BASE_BRANCH} --
+   <paths the fix changed>`, and for every later commit that touched those
+   paths (`git log <sha>..origin/${BASE_BRANCH} -- <paths>`) read its diff
+   with `git show`. The gate fails when any of the lines the fix added or
+   changed is gone, reverted or altered so that it no longer does what the
+   task asks — a revert, a partial revert or a rewrite of the fixed code all
+   count. A task that asks for several things is fixed only when every one of
+   them is.
 
 2. **For a task that names a test, a master run that includes the fix, in
    which that test passed.** A task names a test when its title or description
