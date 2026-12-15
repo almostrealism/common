@@ -557,6 +557,14 @@ directory holds at most `CRASH_MAX_COLLECTED` (10) files. Host captures keep
 A host command that is missing or refused (for example `dmesg` in an
 unprivileged container) records that instead of failing the step.
 
+**Paths named in logs.** An hs_err or replay path that a fatal-error banner
+names is collected only when it is a regular file, not a symlink, whose
+directory (symlinks resolved) lies below the workspace or one of
+`CRASH_TEMP_DIRS` (default `$RUNNER_TEMP`, `$TMPDIR` and `/tmp`, where the JVM
+writes these files when its working directory is not writable). Any other path
+is refused and recorded in `crash-summary.txt`, so a path printed by a test
+cannot have an unrelated host file uploaded in the artifact.
+
 | Artifact Name | Produced By | Retention |
 |---------------|-------------|-----------|
 | `crash-reports-cpu` | `test` | 7 days |

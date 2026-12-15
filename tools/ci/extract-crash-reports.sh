@@ -13,7 +13,8 @@
 # fatal error message names ("An error report file ... is saved as:
 # <path>") are collected too when that path exists, and so are the JIT
 # compiler replay files (replay_pid*.log) a compiler crash writes beside
-# them.
+# them. A path parsed from a log is collected only when it lies, symlinks
+# resolved, below the current directory or a CRASH_TEMP_DIRS entry.
 #
 # When a crash was found, the host's evidence for a native driver crash
 # is captured too, each piece bounded: core-dump settings and the core
@@ -35,6 +36,11 @@
 #   CRASH_MAX_FILE_BYTES    - bytes kept of each collected dumpstream, hs_err,
 #                             replay or diagnostic report file (default 2097152)
 #   CRASH_MAX_COLLECTED     - files collected per kind (default 10)
+#   CRASH_TEMP_DIRS         - colon-separated directories outside the current
+#                             one that hs_err and replay files may be collected
+#                             from, where the JVM writes them when its working
+#                             directory is not writable (default
+#                             $RUNNER_TEMP:$TMPDIR:/tmp)
 #   CRASH_HOST_LOG_MINUTES  - look-back window for kernel logs and macOS
 #                             diagnostic reports (default 240)
 #   CRASH_HOST_LOG_LINES    - lines kept of each host log capture (default 300)
@@ -234,6 +240,50 @@ collect_crash_file() {
     echo 1
 }
 
+# Print the physical path of a directory, symlinks resolved; nothing
+# when the directory does not exist.
+canonical_dir() {
+    (cd "$1" 2>/dev/null && pwd -P) || true
+}
+
+# The directories a crash file may be collected from: the workspace and
+# the temporary directories the JVM falls back to for its crash files.
+CRASH_ROOTS=("$(canonical_dir "$PWD")")
+IFS=':' read -r -a temp_dirs <<< "${CRASH_TEMP_DIRS:-${RUNNER_TEMP:-}:${TMPDIR:-}:/tmp}"
+for temp_dir in "${temp_dirs[@]}"; do
+    [ -n "$temp_dir" ] || continue
+    temp_root=$(canonical_dir "$temp_dir")
+    if [ -n "$temp_root" ]; then
+        CRASH_ROOTS+=("$temp_root")
+    fi
+done
+
+# Succeed when a file's physical directory lies within one of CRASH_ROOTS,
+# so neither ".." nor a symlinked parent directory can lead outside them.
+within_crash_roots() {
+    local dir root
+    dir=$(canonical_dir "$(dirname "$1")")
+    [ -n "$dir" ] || return 1
+    for root in "${CRASH_ROOTS[@]}"; do
+        if [ "$dir" = "$root" ] || [ "${dir#"$root"/}" != "$dir" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Collect a crash file whose path was found by search or parsed from log
+# output, refusing one that lies outside CRASH_ROOTS: a path printed by a
+# test must not have unrelated host files copied into the uploaded artifact.
+collect_reported_crash_file() {
+    [ -f "$1" ] || return 0
+    if ! within_crash_roots "$1"; then
+        echo "# WARN: refusing crash path outside the workspace and temp directories: $1" >> "$SUMMARY_FILE"
+        return 0
+    fi
+    collect_crash_file "$@"
+}
+
 # ── Collect .dumpstream files from surefire-reports ────────────────
 dumpstream_count=0
 while IFS= read -r dumpfile; do
@@ -254,14 +304,14 @@ replay_count=0
 # cannot match, and collect_crash_file dedupes by destination basename, so a
 # file this run copied is skipped if the search re-reaches it.
 while IFS= read -r errfile; do
-    if [ -n "$(collect_crash_file "$errfile" "$HS_ERR_DIR")" ]; then
+    if [ -n "$(collect_reported_crash_file "$errfile" "$HS_ERR_DIR")" ]; then
         hs_err_count=$((hs_err_count + 1))
     fi
 done < <({ find . -name 'hs_err_pid*.log' -type f 2>/dev/null || true
            cat "$@" "${DUMPSTREAM_DIR}"/* 2>/dev/null \
                | grep -oE '/[^ '"'"'"]*hs_err_pid[0-9]+\.log' | sort -u || true; })
 while IFS= read -r replayfile; do
-    if [ -n "$(collect_crash_file "$replayfile" "$REPLAY_DIR")" ]; then
+    if [ -n "$(collect_reported_crash_file "$replayfile" "$REPLAY_DIR")" ]; then
         replay_count=$((replay_count + 1))
     fi
 done < <({ find . -name 'replay_pid*.log' -type f 2>/dev/null || true

@@ -163,6 +163,67 @@ class ExtractCrashReportsTest(unittest.TestCase):
         with open(os.path.join(self.out, "crash-reports", "crash-summary.txt")) as f:
             self.assertIn("replay_pid4242.log", f.read())
 
+    def name_replay_in_log(self, path):
+        """Append a JIT compiler crash banner naming the given replay file to the Maven log."""
+        with open(self.log, "a") as f:
+            f.write("# Compiler replay data is saved as:\n# %s\n" % path)
+
+    def make_outside_dir(self, prefix):
+        """Create a directory that run_script's CRASH_TEMP_DIRS does not cover."""
+        path = tempfile.mkdtemp(prefix=prefix)
+        self.addCleanup(shutil.rmtree, path, True)
+        return path
+
+    def write_replay(self, directory, content="JvmtiExport can_access_local_variables 0\n"):
+        """Write replay_pid4242.log into a directory and return its path."""
+        path = os.path.join(directory, "replay_pid4242.log")
+        with open(path, "w") as f:
+            f.write(content)
+        return path
+
+    def test_replay_named_in_log_within_temp_dir_is_collected(self):
+        """A replay file the log names in a CRASH_TEMP_DIRS directory is collected."""
+        temp_root = self.make_outside_dir("crash-temp-root-")
+        self.name_replay_in_log(self.write_replay(temp_root))
+        self.run_script(CRASH_TEMP_DIRS=temp_root)
+        collected = os.path.join(self.out, "crash-reports", "replay", "replay_pid4242.log")
+        self.assertTrue(os.path.isfile(collected))
+
+    def test_replay_named_in_log_outside_roots_is_refused(self):
+        """A log-named path outside the workspace and temp directories is not uploaded."""
+        temp_root = self.make_outside_dir("crash-temp-root-")
+        outside = self.make_outside_dir("crash-unrelated-")
+        replay = self.write_replay(outside, "UNRELATED RUNNER DATA\n")
+        self.name_replay_in_log(replay)
+        out = self.run_script(CRASH_TEMP_DIRS=temp_root)
+        self.assertEqual([], os.listdir(os.path.join(self.out, "crash-reports", "replay")))
+        self.assertNotIn("UNRELATED RUNNER DATA", out)
+        with open(os.path.join(self.out, "crash-reports", "crash-summary.txt")) as f:
+            summary = f.read()
+        self.assertIn("# WARN: refusing crash path outside the workspace and temp directories: "
+                      + replay, summary)
+        self.assertNotIn("## JIT compiler replay files collected", summary)
+
+    def test_replay_behind_symlinked_directory_is_refused(self):
+        """A symlinked directory inside a root cannot lead the collector outside it."""
+        temp_root = self.make_outside_dir("crash-temp-root-")
+        outside = self.make_outside_dir("crash-unrelated-")
+        self.write_replay(outside, "UNRELATED RUNNER DATA\n")
+        os.symlink(outside, os.path.join(temp_root, "escape"))
+        self.name_replay_in_log(os.path.join(temp_root, "escape", "replay_pid4242.log"))
+        self.run_script(CRASH_TEMP_DIRS=temp_root)
+        self.assertEqual([], os.listdir(os.path.join(self.out, "crash-reports", "replay")))
+
+    def test_replay_named_with_parent_segments_is_refused(self):
+        """A ".." segment cannot lead a log-named path out of a root."""
+        temp_root = self.make_outside_dir("crash-temp-root-")
+        outside = self.make_outside_dir("crash-unrelated-")
+        self.write_replay(outside, "UNRELATED RUNNER DATA\n")
+        escaping = os.path.join(temp_root, "..", os.path.basename(outside), "replay_pid4242.log")
+        self.name_replay_in_log(escaping)
+        self.run_script(CRASH_TEMP_DIRS=temp_root)
+        self.assertEqual([], os.listdir(os.path.join(self.out, "crash-reports", "replay")))
+
     def test_collected_file_size_bounded(self):
         shutil.copy(_HS_ERR_FIXTURE, os.path.join(self.root, "engine", _HS_ERR))
         self.run_script(CRASH_MAX_FILE_BYTES="200")
