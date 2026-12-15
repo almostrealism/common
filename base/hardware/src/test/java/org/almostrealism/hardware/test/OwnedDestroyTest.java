@@ -301,18 +301,7 @@ public class OwnedDestroyTest {
 		Resource head = new Resource(log, "head");
 
 		MixedOwner owner = new MixedOwner();
-		owner.buffers = () -> new Iterator<Object>() {
-			private int position;
-
-			@Override
-			public boolean hasNext() { return true; }
-
-			@Override
-			public Object next() {
-				if (position++ == 0) return head;
-				throw failure;
-			}
-		};
+		owner.buffers = failingAfter(head, failure);
 		Resource tail = new Resource(log, "tail");
 		owner.tail = tail;
 
@@ -327,6 +316,38 @@ public class OwnedDestroyTest {
 		Assert.assertNull(owner.buffers);
 		Assert.assertNull(owner.tail);
 		Assert.assertEquals(1, tail.destroyed);
+	}
+
+	/**
+	 * When iterating an owned Iterable fails after reaching an element whose destroy also fails,
+	 * the iteration failure is the one rethrown and the element's failure is suppressed on it.
+	 */
+	@Test(timeout = 10000)
+	public void iterationFailureIsNotHiddenByElementFailure() {
+		List<String> log = new ArrayList<>();
+		IllegalStateException iteration = new IllegalStateException("iteration");
+		IllegalArgumentException element = new IllegalArgumentException("element");
+		Resource head = new Resource(log, "head", element);
+
+		MixedOwner owner = new MixedOwner();
+		owner.buffers = failingAfter(head, iteration);
+		Resource tail = new Resource(log, "tail");
+		owner.tail = tail;
+
+		try {
+			owner.destroy();
+			Assert.fail("The iteration failure must propagate");
+		} catch (IllegalStateException e) {
+			Assert.assertSame(iteration, e);
+			Assert.assertEquals(1, e.getSuppressed().length);
+			Assert.assertSame(element, e.getSuppressed()[0]);
+		}
+
+		Assert.assertEquals(List.of("head", "tail"), log);
+		Assert.assertEquals(1, head.destroyed);
+		Assert.assertEquals(1, tail.destroyed);
+		Assert.assertNull(owner.buffers);
+		Assert.assertNull(owner.tail);
 	}
 
 	/** An owned field that is final is rejected, since it cannot be cleared. */
@@ -350,6 +371,28 @@ public class OwnedDestroyTest {
 		StringOwner owner = new StringOwner();
 		Assert.assertNull(owner.name);
 		assertRejected(owner, "must be Destroyable or Iterable");
+	}
+
+	/**
+	 * Returns an Iterable whose iterator yields {@code head} and then throws {@code failure}.
+	 *
+	 * @param head    the only element reached before the failure
+	 * @param failure the failure thrown by the second call to {@code next()}
+	 * @return the failing Iterable
+	 */
+	private static Iterable<Object> failingAfter(Object head, RuntimeException failure) {
+		return () -> new Iterator<Object>() {
+			private int position;
+
+			@Override
+			public boolean hasNext() { return true; }
+
+			@Override
+			public Object next() {
+				if (position++ == 0) return head;
+				throw failure;
+			}
+		};
 	}
 
 	/**

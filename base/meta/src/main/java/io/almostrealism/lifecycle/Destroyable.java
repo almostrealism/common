@@ -56,9 +56,12 @@ import java.util.List;
  * }</pre>
  *
  * <h2>Default Implementation</h2>
- * <p>The default {@link #destroy()} implementation is a no-op, allowing implementations
- * to only override it when actual cleanup is needed. This follows the pattern of
- * optional resource management.</p>
+ * <p>The default {@link #destroy()} implementation releases the object's {@link Owned}
+ * fields through {@link #destroyOwned()} and does nothing else, so for a class without owned
+ * fields it is a no-op. A class whose only cleanup is releasing what it created declares those
+ * fields {@link Owned} and needs no {@code destroy()} of its own; a class with further cleanup
+ * overrides {@link #destroy()} and must call {@link #destroyOwned()} from it, or its owned
+ * fields are never released.</p>
  *
  * <h2>Static Helper Method</h2>
  * <p>The {@link #destroy(Object)} static method provides a convenient way to
@@ -74,14 +77,24 @@ import java.util.List;
  * <p><strong>Basic implementation:</strong></p>
  * <pre>{@code
  * public class GPUBuffer implements Destroyable {
- *     private CLBuffer buffer;
+ *     @Owned private PackedCollection staging;   // released by the default destroy()
+ * }
+ * }</pre>
+ *
+ * <p><strong>Implementation with further cleanup:</strong></p>
+ * <pre>{@code
+ * public class KernelRunner implements Destroyable {
+ *     @Owned private PackedCollection workspace;
+ *     private CLKernel kernel;
  *
  *     @Override
  *     public void destroy() {
- *         if (buffer != null) {
- *             buffer.release();
- *             buffer = null;
+ *         if (kernel != null) {
+ *             kernel.release();
+ *             kernel = null;
  *         }
+ *
+ *         destroyOwned();
  *     }
  * }
  * }</pre>

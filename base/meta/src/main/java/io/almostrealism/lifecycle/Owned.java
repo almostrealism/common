@@ -29,7 +29,11 @@ import java.lang.annotation.Target;
  * <p>A {@link Destroyable} releases its owned fields with {@link Destroyable#destroyOwned()},
  * which the default {@link Destroyable#destroy()} calls. A class whose only cleanup is
  * releasing what it created therefore needs no {@code destroy()} of its own; a class with
- * further cleanup overrides {@code destroy()} and calls {@code destroyOwned()} from it.</p>
+ * further cleanup overrides {@code destroy()} and calls {@code destroyOwned()} from it.
+ * An override that never reaches {@code destroyOwned()} — including one inherited from a
+ * superclass — leaves every owned field of the object unreleased, and nothing currently
+ * reports it, so check the effective {@code destroy()} of a class before annotating its
+ * fields.</p>
  *
  * <pre>{@code
  * public class Resampler implements Destroyable {
@@ -75,7 +79,6 @@ import java.lang.annotation.Target;
  *
  * @see Destroyable#destroyOwned()
  */
-// TODO(review): an overriding destroy() that never calls destroyOwned() silently leaks @Owned fields; no check exists
 @Documented
 @Retention(RetentionPolicy.RUNTIME)
 @Target(ElementType.FIELD)

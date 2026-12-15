@@ -99,7 +99,9 @@ final class OwnedFields {
 	 * is rethrown, and later failures are attached to it as suppressed. The value of an
 	 * {@link Iterable} field counts as one release, so a failure while iterating it does not
 	 * prevent the release of the other fields, and the elements reached before that failure
-	 * are still destroyed.</p>
+	 * are still destroyed. The iteration failure is the one rethrown for that field, with any
+	 * failure destroying those elements attached to it as suppressed, so a cleanup failure
+	 * never hides the reason the iteration stopped.</p>
 	 *
 	 * @param owner the object whose owned fields to release
 	 */
@@ -135,9 +137,11 @@ final class OwnedFields {
 								elementReleases.add(((Destroyable) element)::destroy);
 							}
 						}
-					} finally {
-						Destroyable.releaseAll(elementReleases);
+					} catch (RuntimeException | Error e) {
+						elementReleases.add(0, () -> { throw e; });
 					}
+
+					Destroyable.releaseAll(elementReleases);
 				});
 			}
 		}
