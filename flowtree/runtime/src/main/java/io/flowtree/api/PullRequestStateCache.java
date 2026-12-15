@@ -74,10 +74,13 @@ import io.flowtree.workstream.Workstream;
  * rather than every repository and branch the process has ever listed.</p>
  *
  * <p>Instances are thread-safe: concurrent listings may warm and read one
- * cache, at worst repeating a lookup. A repository page is dated from when it
- * was requested, and a page whose response arrives late never replaces one
- * requested after it. A late branch lookup needs no such guard, because its
- * coverage time comes from the page it was taken against.</p>
+ * cache, at worst repeating a lookup. Repository pages and branch lookups are
+ * dated from when they were requested, and one whose response arrives late
+ * never replaces one requested after it. For a page this keeps a merged pull
+ * request from being reported open again; a late branch lookup would stay
+ * correct, since its coverage time comes from the page it was taken against,
+ * but it would displace a newer lookup that stays usable longer and so cause
+ * needless repeat lookups.</p>
  */
 final class PullRequestStateCache {
 
@@ -189,10 +192,24 @@ final class PullRequestStateCache {
      *                     the lookup was taken against, or {@code null} when
      *                     that page carried none; any pull request updated
      *                     after it may have changed since the lookup
-     * @param resolvedAtMs when the lookup ran, in epoch milliseconds
+     * @param resolvedAtMs when the lookup was requested, in epoch milliseconds
      */
     private record BranchLookup(List<JsonNode> pullRequests, Instant coveredSince,
                                 long resolvedAtMs) {
+        /**
+         * Returns this lookup unless {@code held} was requested after it, in
+         * which case {@code held} is kept. A lookup requested later was taken
+         * against a page at least as new, so it stays usable at least as long;
+         * a slow response to an earlier request must not replace it. On a tie
+         * this lookup is kept.
+         *
+         * @param held the lookup the cache already holds
+         * @return the lookup to keep
+         */
+        BranchLookup replacing(BranchLookup held) {
+            return resolvedAtMs >= held.resolvedAtMs() ? this : held;
+        }
+
         /**
          * Returns whether the lookup is younger than {@link #BRANCH_TTL_MS}.
          *
@@ -304,12 +321,13 @@ final class PullRequestStateCache {
             RepositoryPage page = repositories.get(ownerRepo);
             if (page == null) continue;
             Instant coveredSince = page.newestUpdate();
+            long requestedAt = clock.getAsLong();
             List<PullRequest> found = handler.listPullRequestsForBranch(ownerRepo, branch);
             if (found == null) continue;
             List<JsonNode> pullRequests = new ArrayList<>();
             for (PullRequest pr : found) pullRequests.add(pr.json());
-            branches.put(new BranchKey(ownerRepo, branch),
-                    new BranchLookup(List.copyOf(pullRequests), coveredSince, clock.getAsLong()));
+            BranchLookup lookup = new BranchLookup(List.copyOf(pullRequests), coveredSince, requestedAt);
+            branches.merge(new BranchKey(ownerRepo, branch), lookup, (held, fetched) -> fetched.replacing(held));
         }
     }
 

@@ -91,9 +91,11 @@ public class PullRequestStateCacheTest extends TestSuiteBase {
     private final List<String> unsortedRequests = new CopyOnWriteArrayList<>();
 
     /**
-     * Repository-wide listings the stub holds back, keyed by {@code owner/repo}:
-     * the answer is built from the pull requests seeded when the request
-     * arrives and sent once the test releases it. Each is held once.
+     * Listings the stub holds back, keyed by {@code owner/repo} for a
+     * repository-wide listing and by {@code owner/repo:branch} for a
+     * head-filtered one: the answer is built from the pull requests seeded
+     * when the request arrives and sent once the test releases it. Each is
+     * held once.
      */
     private final Map<String, Hold> holds = new ConcurrentHashMap<>();
 
@@ -419,6 +421,50 @@ public class PullRequestStateCacheTest extends TestSuiteBase {
     }
 
     /**
+     * When two listings look up one branch at once, a slow response to the
+     * earlier lookup must not replace the lookup a later listing took against
+     * a newer page. The later lookup stays usable while the page reaches back
+     * to its own, newer coverage time; were it replaced, the branch would be
+     * looked up again as soon as the page stopped reaching back to the older one.
+     */
+    @Test(timeout = 30000)
+    public void lateBranchLookupDoesNotReplaceANewerOne() throws Exception {
+        String repo = seedRepository("late-lookup", 150);
+        String branch = "feature/b-2";
+        Instant base = Instant.parse("2026-01-01T00:00:00Z");
+        List<ObjectNode> prs = seeded.get(repo);
+        AtomicLong now = new AtomicLong(1_000_000L);
+        PullRequestStateCache cache = new PullRequestStateCache(now::get);
+        Hold hold = new Hold(new CountDownLatch(1), new CountDownLatch(1));
+        holds.put(repo + ":" + branch, hold);
+
+        Thread earlier = new Thread(() -> cache.warm(handler, List.of(workstream(repo, branch))));
+        earlier.start();
+        assertTrue("the earlier lookup reaches GitHub", hold.arrived().await(10, TimeUnit.SECONDS));
+
+        for (int n = 151; n <= 160; n++) {
+            prs.add(pullRequest(repo, n, "feature/c-" + n, base.plusSeconds(n * 3600L), false));
+        }
+        now.addAndGet(PullRequestStateCache.REPOSITORY_TTL_MS + 1);
+        cache.warm(handler, List.of(workstream(repo, branch)));
+        assertEquals(2, headRequestCount(repo, branch));
+
+        hold.release().countDown();
+        earlier.join(10_000L);
+        assertFalse("the earlier listing finishes", earlier.isAlive());
+
+        for (int n = 161; n <= 255; n++) {
+            prs.add(pullRequest(repo, n, "feature/c-" + n, base.plusSeconds(n * 3600L), false));
+        }
+        now.addAndGet(PullRequestStateCache.REPOSITORY_TTL_MS + 1);
+        cache.warm(handler, List.of(workstream(repo, branch)));
+        assertEquals("the later lookup still answers", 2, headRequestCount(repo, branch));
+        List<JsonNode> answered = cache.pullRequests(repo, branch);
+        assertEquals(1, answered.size());
+        assertTrue(new PullRequest(answered.get(0)).isOpen());
+    }
+
+    /**
      * Seeds {@code count} pull requests on a repository of their own, one per
      * branch {@code feature/b-<n>}, numbered and updated in order so that pull
      * request {@code count} is the most recently updated. Pull request 2 is
@@ -562,7 +608,7 @@ public class PullRequestStateCacheTest extends TestSuiteBase {
             if (branch == null || branch.equals(pr.path("head").path("ref").asText())) body.add(pr);
         }
         String answer = MAPPER.writeValueAsString(body);
-        Hold hold = branch == null ? holds.remove(repo) : null;
+        Hold hold = holds.remove(branch == null ? repo : repo + ":" + branch);
         if (hold != null) {
             hold.arrived().countDown();
             try {
