@@ -180,8 +180,8 @@ public class SpacePartition<T extends ShadableSurface> extends SurfaceGroup<T> {
 			boolean right = false, left = false;
 			
 			int v0 = this.checkSide(v[0]);
-			int v1 = this.checkSide(v[0]);
-			int v2 = this.checkSide(v[0]);
+			int v1 = this.checkSide(v[1]);
+			int v2 = this.checkSide(v[2]);
 			
 			if (v0 == Node.RIGHT) {
 				right = true;
@@ -495,6 +495,19 @@ public class SpacePartition<T extends ShadableSurface> extends SurfaceGroup<T> {
 	public boolean isTreeLoaded() { return (this.root != null); }
 
 	/**
+	 * Returns the indices of the surfaces stored directly at the root node of the
+	 * BSP tree, which are the surfaces that span the root's splitting plane.
+	 *
+	 * @return the root's surface indices, an empty array when no surface is stored
+	 *         at the root, or {@code null} if the tree has not been loaded
+	 */
+	public int[] getRootSurfaceIndices() {
+		if (this.root == null) return null;
+		int[] indices = this.root.getSurfaces();
+		return indices == null ? new int[0] : indices.clone();
+	}
+
+	/**
 	 * Returns a {@link ContinuousField} representing the ray-surface intersection
 	 * for this partition.
 	 *
@@ -507,6 +520,9 @@ public class SpacePartition<T extends ShadableSurface> extends SurfaceGroup<T> {
 	 */
 	@Override
 	public ContinuousField intersectAt(Producer ray) {
+		if (this.root == null) return super.intersectAt(ray);
+
+		// TODO(review): Node.intersectAt() is a stub returning null, so the javadoc's "accelerate" claim is false once loadTree() runs
 		TransformMatrix t = getTransform(true);
 		boolean ut = t != null;
 		Producer<Ray> r = ray;

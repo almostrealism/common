@@ -539,7 +539,7 @@ public class GraphicsConverter {
 			}
 
 			if (notify != null) {
-				Image img = Toolkit.getDefaultToolkit().createImage(new MemoryImageSource(j + 1, image[0].length, data, 0, image.length));
+				Image img = Toolkit.getDefaultToolkit().createImage(new MemoryImageSource(image.length, j + 1, data, 0, image.length));
 				notify.get().evaluate(img);
 			}
 		}
@@ -589,7 +589,7 @@ public class GraphicsConverter {
 			}
 
 			if (notify != null) {
-				Image img = Toolkit.getDefaultToolkit().createImage(new MemoryImageSource(j + 1, image[0].length, data, 0, image.length));
+				Image img = Toolkit.getDefaultToolkit().createImage(new MemoryImageSource(image.length, j + 1, data, 0, image.length));
 				notify.get().evaluate(img);
 			}
 		}

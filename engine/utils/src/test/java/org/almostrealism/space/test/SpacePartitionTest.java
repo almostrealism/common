@@ -78,4 +78,40 @@ public class SpacePartitionTest extends TestSuiteBase {
 		ContinuousField field = partition.intersectAt(ray(0.0, 0.0, 5.0, 0.0, 0.0, -1.0));
 		Assert.assertNull(field);
 	}
+
+	/**
+	 * A triangle whose first vertex is on the negative side of the root YZ plane
+	 * and whose other vertices are on the positive side spans the plane, so
+	 * loadTree must store it at the root. A triangle entirely on the positive
+	 * side must be routed to a child instead.
+	 */
+	@Test(timeout = 30000)
+	public void spanningTriangleStoredAtRoot() {
+		SpacePartition<Triangle> partition = new SpacePartition<>();
+		partition.addSurface(new Triangle(new Vector(-1.0, 0.0, 0.0),
+				new Vector(1.0, 0.0, 0.0), new Vector(1.0, 1.0, 0.0)));
+		partition.addSurface(new Triangle(new Vector(2.0, 0.0, 0.0),
+				new Vector(3.0, 0.0, 0.0), new Vector(2.0, 1.0, 0.0)));
+		partition.loadTree();
+
+		Assert.assertArrayEquals(new int[] {0}, partition.getRootSurfaceIndices());
+	}
+
+	/** Before a tree is loaded, no root surface indices are reported. */
+	@Test(timeout = 30000)
+	public void rootSurfaceIndicesNullBeforeLoad() {
+		Assert.assertNull(twoTriangles().getRootSurfaceIndices());
+	}
+
+	/**
+	 * Without a loaded tree, intersectAt falls back to the linear search of
+	 * {@link org.almostrealism.space.SurfaceGroup} rather than failing.
+	 */
+	@Test(timeout = 30000)
+	public void intersectAtWithoutTreeFallsBackToLinearSearch() {
+		SpacePartition<Triangle> partition = twoTriangles();
+		ContinuousField field = partition.intersectAt(ray(0.0, 0.0, 5.0, 0.0, 0.0, -1.0));
+		Assert.assertNotNull(field);
+		Assert.assertFalse(partition.isTreeLoaded());
+	}
 }
