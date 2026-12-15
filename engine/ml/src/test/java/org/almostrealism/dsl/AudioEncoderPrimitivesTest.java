@@ -257,6 +257,21 @@ public class AudioEncoderPrimitivesTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A convolution block with a negative padding is rejected rather than silently convolving a
+	 * cropped input shape that no longer matches the block's declared input.
+	 */
+	@Test(timeout = 60000)
+	public void negativePaddingBlockIsRejected() {
+		PackedCollection filters = new PackedCollection(shape(FILTERS, INPUT.length(1), KERNEL, KERNEL));
+		try {
+			convolution2d(INPUT, filters, null, 1, -1);
+			Assert.fail("a convolution block with a negative padding was accepted");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("non-negative padding"));
+		}
+	}
+
+	/**
 	 * The error function is odd, zero at zero, saturates at one, and agrees with its power series
 	 * across [-3, 3] to within the approximation's stated error.
 	 */

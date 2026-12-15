@@ -526,8 +526,8 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 	 * @param padding      the number of zeros added to both sides of each spatial axis
 	 * @param requirements optional compute requirements
 	 * @return the convolution block
-	 * @throws IllegalArgumentException if the shapes do not describe a 2-D convolution, or the
-	 *                                  stride is not positive
+	 * @throws IllegalArgumentException if the shapes do not describe a 2-D convolution, the
+	 *                                  stride is not positive, or the padding is negative
 	 */
 	default Block convolution2d(TraversalPolicy inputShape, PackedCollection filters,
 								PackedCollection biases, int stride, int padding,
@@ -548,8 +548,8 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 	 * @param setup        the operations that initialize the filters and biases, if any
 	 * @param requirements optional compute requirements
 	 * @return the convolution block
-	 * @throws IllegalArgumentException if the shapes do not describe a 2-D convolution, or the
-	 *                                  stride is not positive
+	 * @throws IllegalArgumentException if the shapes do not describe a 2-D convolution, the
+	 *                                  stride is not positive, or the padding is negative
 	 */
 	private Block convolution2d(TraversalPolicy inputShape, PackedCollection filters,
 								PackedCollection biases, int stride, int padding,
@@ -557,6 +557,10 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 		if (inputShape.getDimensions() != 4 || filters.getShape().getDimensions() != 4) {
 			throw new IllegalArgumentException("A 2-D convolution requires a 4-D input and 4-D filters, not "
 					+ inputShape + " and " + filters.getShape());
+		}
+
+		if (padding < 0) {
+			throw new IllegalArgumentException("Convolution requires a non-negative padding, not " + padding);
 		}
 
 		int batch = inputShape.length(0);
