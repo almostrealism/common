@@ -142,26 +142,34 @@ not pass one stays open and goes on the shortlist, whatever your confidence.
    files shows any later change). A task that asks for several things is fixed
    only when every one of them is.
 
-2. **For a task that names a test, a later master run in which that test
-   passed.** A task names a test when its title or description names a test
-   class or a `Class#method`. For such a task, find a completed master
-   "Build and Test" run (`github_list_workflow_runs` with workflow
-   `analysis.yaml` and branch `${BASE_BRANCH}`) whose head commit comes after
-   the fixing commit — `git merge-base --is-ancestor <fixing sha> <run's head
-   sha>` must succeed. Then show, from that run, that the named test ran and
-   passed: open the run with `github_workflow_run_status`, find the job that
-   runs the test, and read that job's log with `github_job_logs` (or the
-   Surefire reports the run kept) for the test's own result. A green run is not
+2. **For a task that names a test, a master run that includes the fix, in
+   which that test passed.** A task names a test when its title or description
+   names a test class or a `Class#method`. For such a task, find a completed
+   master "Build and Test" run (`github_list_workflow_runs` with workflow
+   `analysis.yaml` and branch `${BASE_BRANCH}`) whose head commit is the fixing
+   commit or a descendant of it — `git merge-base --is-ancestor <fixing sha>
+   <run's head sha>` must succeed, and it succeeds for both. A run at the
+   fixing commit itself qualifies: it is the run that tested the fix, and gate 1
+   already shows the fix still stands on master. A run whose head precedes the
+   fix, or sits on another line of history, never does. Then show, from that
+   run, that the named test ran and passed: open the run with
+   `github_workflow_run_status`, find the job that runs the test, and read that
+   job's log with `github_job_logs` (or the Surefire reports the run kept) for
+   the test's own result. A green run is not
    enough by itself: the test may have been skipped, excluded by the run's test
    depth or profile, or in a job that did not run. The test must appear as run,
    with no failure, error or skip. If no such run exists yet, the task stays
    open; the next round will find the run.
 
-3. **A closing note on the task that names both.** Close the task with one
-   `tracker_update_task` call that sets `status` to `closed` and replaces the
-   `description` with the closing note followed by the task's existing
-   description, unchanged. The note is a single first line, dated with today's
-   UTC date (`date -u +%Y-%m-%d`), in this form:
+3. **A closing note on the task that names both.** Immediately before closing,
+   read the task again with `tracker_get_task` and its artifacts with
+   `tracker_list_artifacts`, and close it only if it is still open and passes
+   the reopen check below on what you just read; anything a person did since you
+   first read it wins. Close the task with one `tracker_update_task` call that
+   sets `status` to `closed` and replaces the `description` with the closing
+   note followed by the task's existing description, unchanged. The note is a
+   single first line, dated with today's UTC date (`date -u +%Y-%m-%d`), in
+   this form:
 
        Closed by backlog triage: <date>. Fixed by <full SHA> (<what the commit changed that fixes the task>). <test> passed in <master run URL>, job <job name>.
 
@@ -169,11 +177,16 @@ not pass one stays open and goes on the shortlist, whatever your confidence.
    what makes the closure reviewable — a person reads it on the task itself —
    and reversible: anyone who disagrees reopens the task. Never close a task
    without writing the note in the same call, and never drop or rewrite the
-   description that follows it.
+   description that follows it. Right after that call, record the same note
+   as a `comment` artifact with `tracker_add_artifact`. The description can be
+   edited away; the artifact keeps a record of the closure on the task that the
+   reopen check can still find.
 
-Do not close a task that already begins with a "Closed by backlog triage:" line
-but is open again: a person reopened it, which is a decision about that task,
-not an oversight. List it on the shortlist instead.
+Do not close a task that was closed by this round before and is open again: a
+person reopened it, which is a decision about that task, not an oversight. A
+task was closed by this round before when its description contains a
+"Closed by backlog triage:" line anywhere, or any of its artifacts does. List
+it on the shortlist instead.
 
 Nothing else is closed by this round. A task that looks stale, abandoned,
 superseded, obsolete, too vague to act on or no longer wanted is **not**

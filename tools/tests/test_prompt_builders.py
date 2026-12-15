@@ -949,8 +949,8 @@ class PromptBuilderTests(unittest.TestCase):
     def test_backlog_triage_closes_only_behind_the_evidence_gate(self):
         """The round may close an already-fixed task only when it cites the
         fixing commit on master, verified by reading the code rather than
-        matching a title, and, for a task naming a test, a later master run in
-        which that test ran and passed. Rendered as qa-round.yaml renders it,
+        matching a title, and, for a task naming a test, a master run at or
+        after the fixing commit in which that test ran and passed. Rendered as qa-round.yaml renders it,
         the prompt must state each gate against the substituted base branch,
         record the closure in a dated note written in the same
         `tracker_update_task` call, and refuse every other kind of closure."""
@@ -961,9 +961,12 @@ class PromptBuilderTests(unittest.TestCase):
         for phrase in ("git merge-base --is-ancestor <sha> origin/master",
                        "read the code at that commit",
                        "A commit whose title or message matches the task is not evidence on its own",
-                       "a later master run in which that test passed",
+                       "a master run that includes the fix, in which that test passed",
                        "`analysis.yaml` and branch `master`",
                        "git merge-base --is-ancestor <fixing sha> <run's head sha>",
+                       "is the fixing commit or a descendant of it",
+                       "A run at the fixing commit itself qualifies",
+                       "A run whose head precedes the fix",
                        "`github_job_logs`", "A green run is not enough by itself",
                        "no failure, error or skip",
                        "Closed by backlog triage: <date>. Fixed by <full SHA>",
@@ -973,6 +976,28 @@ class PromptBuilderTests(unittest.TestCase):
                        "a person reopened it"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
+
+    def test_backlog_triage_never_recloses_a_task_a_person_reopened(self):
+        """The record of an automated closure must survive a person editing the
+        description, and a reopen made after the round first read the task must
+        win. The prompt therefore re-reads the task and its artifacts just
+        before closing, repeats the closing note as a `comment` artifact, and
+        treats a note found in either place on an open task as a person's
+        reopen, not as a candidate to close again."""
+        result = self._render_backlog_triage("1")
+        self.assertEqual(0, result.returncode, result.stderr)
+        text = " ".join(_read(self.output).split())
+        for phrase in ("Immediately before closing, read the task again with `tracker_get_task`",
+                       "its artifacts with `tracker_list_artifacts`",
+                       "close it only if it is still open",
+                       "anything a person did since you first read it wins",
+                       "record the same note as a `comment` artifact with `tracker_add_artifact`",
+                       "its description contains a \"Closed by backlog triage:\" line anywhere, or any of its artifacts does"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+        self.assertNotIn("already begins with a \"Closed by backlog triage:\" line", text)
+        self.assertLess(text.index("Immediately before closing"),
+                        text.index("Close the task with one `tracker_update_task` call"))
 
     def test_backlog_triage_closes_nothing_else_and_reports_every_closure(self):
         """Beyond the evidence gate the round still closes nothing — not a

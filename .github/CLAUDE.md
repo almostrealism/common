@@ -2007,14 +2007,19 @@ the specific fixing commit, by full SHA, confirmed on master with
 `git merge-base --is-ancestor` and verified by reading the code at that commit
 (a matching commit title is not evidence, and the change must still stand on
 master); for a task that names a test class or `Class#method`, a completed master
-"Build and Test" run whose head descends from that commit and whose job log
-shows that test ran and passed (a green run that skipped or never selected the
-test does not count); and a closing note naming both, written in the same
+"Build and Test" run whose head is that commit or descends from it and whose job
+log shows that test ran and passed (a green run that skipped or never selected
+the test does not count); and a closing note naming both, written in the same
 `tracker_update_task` call that sets `status` to `closed`, as a first line
 `Closed by backlog triage: <UTC date>. ...` prefixed to the unchanged
-description. The note makes each closure reviewable on the task itself, and
-reopening the task reverses it; a task a person reopened after such a closure is
-never closed again by the round. Nothing else is closed: not a stale-looking
+description, and repeated as a `comment` artifact so the record survives an edit
+to the description. The round re-reads the task and its artifacts just before
+closing, so a person's change since its first read wins. The note makes each
+closure reviewable on the task itself, and reopening the task reverses it; a
+task whose description or artifacts carry such a note, but which is open again,
+was reopened by a person and is never closed again by the round. The tracker has
+no conditional update, so a reopen that lands between that re-read and the close
+is still possible; the window is one tool call. Nothing else is closed: not a stale-looking
 task, not a duplicate. The round never declines a task, never promotes a
 non-blocking one to `ready`, and leaves any candidate it is unsure of open and
 on the shortlist. Its `send_message` summary opens with every closure and its
