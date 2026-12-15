@@ -50,9 +50,18 @@ final class OwnedFields {
 	/**
 	 * Collects and validates the owned fields of {@code type} and its superclasses.
 	 *
+	 * <p>Every class in the hierarchy is inspected with {@link Class#getDeclaredFields()}, which
+	 * resolves the type of each declared field, annotated or not. A class with a field whose type
+	 * cannot be loaded at runtime (an absent optional dependency) therefore fails here with a
+	 * {@link LinkageError} rather than being skipped. Skipping it could leak an owned field that
+	 * class declares. Because {@link ClassValue} does not cache a failed computation, the same
+	 * error is raised again on every later release.</p>
+	 *
 	 * @param type the class whose owned fields to collect
 	 * @throws IllegalStateException if an {@link Owned} field is static, final, or of a type
 	 *                               that cannot be released
+	 * @throws NoClassDefFoundError  if the type of a field declared in the hierarchy cannot be
+	 *                               loaded
 	 */
 	private OwnedFields(Class<?> type) {
 		List<Field> found = new ArrayList<>();
@@ -60,7 +69,6 @@ final class OwnedFields {
 		int depth = 0;
 
 		for (Class<?> c = type; c != null && c != Object.class; c = c.getSuperclass()) {
-			// TODO(review): getDeclaredFields resolves every field type, so a missing optional class now fails the default destroy()
 			for (Field field : c.getDeclaredFields()) {
 				if (!field.isAnnotationPresent(Owned.class)) continue;
 
