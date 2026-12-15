@@ -408,7 +408,7 @@ layer block_with_imports(size: int) {
 
 ## Builtin catalog
 
-The 38 built-ins dispatched by `PdslBuiltins` (package-private). These are the domain-agnostic
+The 39 built-ins dispatched by `PdslBuiltins` (package-private). These are the domain-agnostic
 core, available to every program. The attention and rotary position primitives of the
 machine-learning engine are an extension, cataloged under
 [The machine-learning extension](#the-machine-learning-extension). The interpreter itself evaluates
