@@ -190,8 +190,9 @@ The key decision is that **the backward sweep is itself a dynamical system**, wi
 `DifferentiableTemporal`, the trajectory and drive recordings, the readout `h`, the loss-gradient
 collection `G`, and a list of `(target producer, accumulator collection)` pairs. It also takes
 the device step counter of the runner that will step it, through the existing caller-supplied
-counter constructor of `SimulationRunner`. Its adjoint step counter `k` maps to forward time
-`t = T − 1 − k`.
+counter constructor of `SimulationRunner`. Its adjoint step counter `m` maps to forward time
+`t = T − 1 − m`. (Throughout this plan `k` is only the readout interval and `m` only the adjoint
+step index; the two are never the same quantity.)
 
 **Setup** (run by the runner before the first step, and again after `reset()`): zero `λ`, every
 accumulator and the drive-gradient buffer.
@@ -202,7 +203,7 @@ synchronization, per the step contract:
 1. *Restore.* `a(cp(state), row t of the trajectory)` and `a(cp(drive), row t of the drive
    recording)`. The drive recording is the forward runner's own record of the drive each step
    read (4.5), not the caller's drive sequence. Both rows are gathers keyed on the device
-   counter (`t = T−1−k`), formed as in
+   counter (`t = T−1−m`), formed as in
    `docs/internals/dynamic-indexing.md` ("Gather"), with the row offset formed on integers as
    `Recording` does.
 2. *Parameter and drive VJPs.* For each trainable target `θ_i`:
@@ -215,11 +216,11 @@ synchronization, per the step contract:
 
 **Readout injection** is a *boundary input* of the adjoint runner at the readout interval `k`:
 `a(cp(λ), cp(λ).add(h.delta(cp(state), OUT, row of G)))`. It is element-local in `λ`. Before
-adjoint step `k′` the state collection holds `r_{T−k′}`: before step 0 it holds the forward
-run's final state `r_T`, and afterwards it holds whatever step `k′−1` restored. The input is
-due before steps `0, k, 2k, ...`, which are exactly the times `T − k′` that are positive
-multiples of `k` (given `T % k == 0`). So the injection lands at every readout sample,
-including `a_T`, and correctly never at `t = 0`. The sample row is `(T − k′)/k − 1`, from the
+adjoint step `m` the state collection holds `r_{T−m}`: before step 0 it holds the forward
+run's final state `r_T`, and afterwards it holds whatever step `m−1` restored. The input is
+due before adjoint steps `m = 0, k, 2k, ...`, which are exactly the times `T − m` that are
+positive multiples of `k` (given `T % k == 0`). So the injection lands at every readout sample,
+including `a_T`, and correctly never at `t = 0`. The sample row is `(T − m)/k − 1`, from the
 device counter.
 
 Every graph in steps 1–4 and the injection is the size of one forward step plus its reduced
@@ -262,7 +263,16 @@ forward.
     when a slot changes is possible but is not proposed; see Q-M.)
   - Whether the all-parameters setter should include the coupling matrix is Q-K.
 - A parameter whose update is `ParameterUpdate.disabled()` gets **no accumulator and no VJP
-  operation at all**. This matters for cost: the gradient with respect to an `n × n`
+  operation at all**. Today nothing can tell that an update is the disabled one:
+  `ParameterUpdate.disabled()` returns a fresh lambda on every call, the interface has no
+  query, and `DefaultGradientPropagation` never needs one because it simply applies the empty
+  `OperationList`. Comparing against a stored instance or `instanceof` would break the
+  "honor the interface" rule (an `AdamOptimizer` wrapped around a frozen parameter would not
+  match either). The proposal is therefore a `default boolean isEnabled()` on
+  `ParameterUpdate`, returning `true`, which `disabled()` overrides to return `false` (a named
+  implementation rather than a lambda). Adding a default method is source- and
+  binary-compatible. That change is part of step 5; the alternative is Q-N. This matters for
+  cost: the gradient with respect to an `n × n`
   `W` is an `n²` outer-product accumulation per step, which at 11,751 types is 138 M
   multiply-adds per adjoint step. The fitted parameters of the connectome plan's S8 are `n`
   values each.
@@ -392,16 +402,22 @@ horizon needs it (Q-H). The design is settled now so that the earlier steps do n
   segment start, written by a compiled operation from the adjoint counter. The drive recording
   itself is not checkpointed. It stays `T × n_in`, which Q-H should weigh when the drive is per
   unit.
-- The adjoint runner gets a **boundary listener at interval `C`**. Before adjoint steps
-  `0, C, 2C, ...` it dispatches a compiled write of `offset ← T − C − k` (from the adjoint
-  counter), then `replay.reset()` and `replay.run(C)`. The state restore (state ← checkpoint row
-  `offset / C`, which is `T/C − 1 − k/C`) is a **boundary input of the replay runner at interval
-  `C`**, so it is due only before replay step 0. It therefore runs after the system's
+- The adjoint runner gets a **boundary listener at interval `C`**. Before adjoint
+  steps `m = 0, C, 2C, ...` it dispatches a compiled write of `offset ← T − C − m` (from the
+  adjoint counter), then `replay.reset()` and `replay.run(C)`. The state restore (state ←
+  checkpoint row `offset / C`, which is `T/C − 1 − m/C`) is a **boundary input of the replay
+  runner at interval `C`**, so it is due only before replay step 0. It therefore runs after the system's
   `Lifecycle.reset()` and `setup()`, for the reason given at the end of 4.5, and before the
   replay's before-step recording, per the ordering contract of 4.2.
-  Replaying `C` steps from `r_{T−(s+1)C}` ends with the state at `r_{T−sC}`. That is exactly
-  the state the readout injection due at the same boundary must read, and listeners run before
-  inputs. The adjoint's restore reads segment row `C − 1 − (k mod C)`.
+  For segment `p = m/C`, replaying `C` steps from `r_{T−(p+1)C}` ends with the state at
+  `r_{T−pC}`, which is `r_{T−m}`. That is exactly the state the readout injection due at the
+  same boundary must read, and listeners run before inputs. The adjoint's restore reads segment
+  row `C − 1 − (m mod C)`, which is `r_{T−1−m}`.
+- **Interaction with the readout interval.** The listener is due at multiples of `C` and the
+  injection at multiples of `k`; both are adjoint-runner schedules, and `run` dispatches every
+  due listener before every due input at the same step, so no relation between `C` and `k` is
+  required beyond `T % C == 0` and `T % k == 0`. Step 7 tests a `C` that is not a multiple of
+  `k`, for example `T = 120, C = 10, k = 4`.
 - Cost: one forward, one full replay and one adjoint, about `2F + A` instead of `F + A`.
 - Correctness rests on the replay being deterministic. `RatePopulation`'s step has no atomics
   and no random numbers, but the acceptance test (section 9, step 7) compares checkpointed and
@@ -591,7 +607,7 @@ Section 4.3, with explicit targets and accumulators, readout injection and drive
 central finite differences of `Σ G·readout` at `T ∈ {1, 10}`, native. The targets include the
 row-scale producer `s` (over a borrowed collection the test perturbs), which is not a
 `TrajectoryModel` parameter and so is checked only here (4.4, section 8). A test asserts that the
-restore reads the correct trajectory row at every adjoint step (`t = T−1−k`) and that the
+restore reads the correct trajectory row at every adjoint step `m` (`t = T−1−m`) and that the
 injection lands at exactly the readout times. The structural assertion of section 8 holds. A
 `Temporal` other than `RatePopulation` (a linear system `r' = A r + u`, whose adjoint is known in
 closed form) passes the same checks, so the class is not tied to one system.
@@ -614,8 +630,10 @@ and on the Metal CI lane of the pull request. A training test fits a student pop
 `ModelOptimizer.optimize(epochs)` call: the loss falls by a fixed factor, and the fitted `g`/`b`
 approach the teacher's. The new classes contain no loop over steps, samples or epochs, and the
 code-policy check passes. A disabled parameter has no accumulator and no VJP operation
-(asserted on the compiled adjoint). The parameter mapping of 4.4 is tested: a new model trains
-nothing; `setParameterUpdate(name, update)` enables exactly that parameter; an unknown name and
+(asserted on the compiled adjoint), both for a slot left at its default and for one explicitly
+set to `ParameterUpdate.disabled()` after `setParameterUpdate(update)` enabled every slot
+(Q-K, Q-N); `ParameterUpdate.isEnabled()` (or the Q-N alternative) lands in this step. The
+parameter mapping of 4.4 is tested: a new model trains nothing; `setParameterUpdate(name, update)` enables exactly that parameter; an unknown name and
 a setter called after the first backward both throw. A parameter enabled by name after the model
 is constructed but before the first backward does get an accumulator and a nonzero gradient,
 which guards the construction order of 4.4. The constructor rejects `T = 0`, `T < 0`, `k = 0`
@@ -638,7 +656,9 @@ profile included. The page states measured numbers only, labelled with the machi
 
 **Step 7: Checkpointing** (`domain/graph`, `compute/time`; only when a horizon needs it, Q-H).
 Section 4.7.
-*Acceptance:* at `T = 100, C = 10` the checkpointed gradients equal the uncheckpointed gradients to
+*Acceptance:* at `T = 100, C = 10, k = 5` and at `T = 120, C = 10, k = 4` (a checkpoint
+interval that is not a multiple of the readout interval, 4.7) the checkpointed gradients equal
+the uncheckpointed gradients to
 the FP tolerance of section 8 (exactly, if the replay is bitwise deterministic on that backend;
 the test reports which), on native and on the Metal lane. Peak state-recording memory is
 `(T/C + C)·n`, asserted from the recording capacities. The drive recording, `T·n_in`, is not
@@ -741,3 +761,11 @@ None of this filing is done before approval (Q-A).
   rebuild the adjoint and its runner when a slot changes (a recompile per change), or to take
   the parameter-to-update map in the `TrajectoryModel` constructor and drop the setters'
   post-construction use. Is the first-backward freeze acceptable?
+- **Q-N. How a frozen parameter is recognised.** 4.4 proposes `ParameterUpdate.isEnabled()`
+  (default `true`, `false` for `disabled()`), so a slot holding a disabled update costs nothing
+  and Q-K's "disable `W` by name" really removes the `n²` accumulation. The alternative keeps
+  `ParameterUpdate` unchanged and has `TrajectoryModel` track trainability itself: a slot is
+  either unset (frozen, no accumulator) or holds an update, with a separate
+  `freeze(name)`/clear operation. That avoids touching a widely implemented interface but means
+  `setParameterUpdate(name, ParameterUpdate.disabled())` would still build an accumulator and
+  a VJP whose result is discarded. Which does the owner prefer?
