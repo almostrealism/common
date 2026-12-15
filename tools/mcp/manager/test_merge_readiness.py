@@ -346,6 +346,14 @@ class LatestCheckRunsTest(unittest.TestCase):
         self.assertEqual(github_check_status.latest_check_runs(runs_), runs_)
         self.assertEqual(github_check_status.latest_check_runs([]), [])
 
+    def test_same_named_runs_without_a_suite_are_not_grouped(self):
+        failed = self.check_run(5, suite=None, conclusion="failure")
+        passed = self.check_run(9, suite=None)
+        runs_ = [failed, passed]
+        self.assertEqual(github_check_status.latest_check_runs(runs_), runs_)
+        self.assertEqual(github_check_status.overall_status(
+            [], runs_, "", True, False), "failure")
+
 
 @patch.object(server, "_resolve_github_repo",
               return_value=("owner", "repo", "project/plan-x", None))
@@ -512,6 +520,28 @@ class ToolReadinessTest(unittest.TestCase):
         self.assertEqual(result["errors"]["workflow_runs_error"]["error"],
                          "Unexpected response listing workflow runs")
         self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED)
+
+    @patch.object(server, "_github_request")
+    def test_a_malformed_workflow_runs_listing_is_not_ready(self, mock_gh, _):
+        for malformed in ({}, {"workflow_runs": None}, {"workflow_runs": "x"},
+                          {"workflow_runs": ["not a run"]}):
+            mock_gh.reset_mock()
+            mock_gh.side_effect = [pull(labels=(READY,)), malformed, checks()]
+            result = server.github_pr_check_status(pr_number=42)
+            self.assertEqual(result["workflow_runs"], [], malformed)
+            self.assertEqual(result["errors"]["workflow_runs_error"]["error"],
+                             "the workflow-run listing carried no list of runs")
+            self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED,
+                             malformed)
+
+    def test_workflow_run_listing_passes_a_well_formed_listing_through(self, _):
+        listed = [{"id": 1}, {"id": 2}]
+        self.assertEqual(github_check_status.workflow_run_listing(
+            {"workflow_runs": listed}), listed)
+        self.assertEqual(github_check_status.workflow_run_listing(
+            {"workflow_runs": []}), [])
+        failed = {"ok": False, "error": "forbidden"}
+        self.assertIs(github_check_status.workflow_run_listing(failed), failed)
 
     @patch.object(server, "_github_request")
     def test_a_dependent_repo_the_scope_left_unread_blocks(self, mock_gh, _):

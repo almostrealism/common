@@ -55,7 +55,9 @@ def latest_check_runs(check_runs: list) -> list:
     and the highest id (ids increase with creation) wins, as in the labeller's
     ``check_conclusion``. The suite is part of the key so that two workflows
     with a job of the same name are never merged, which would let one hide the
-    other's failure. A run without an id cannot be ordered and is kept as is.
+    other's failure. A run without an id cannot be ordered, and a run without a
+    suite cannot be told apart from a same-named run of another workflow; each
+    such run is kept as is rather than grouped.
 
     Args:
         check_runs: shaped check runs, each with ``id``, ``check_suite_id`` and
@@ -66,8 +68,8 @@ def latest_check_runs(check_runs: list) -> list:
     """
     newest: dict = {}
     for position, run in enumerate(check_runs):
-        if run.get("id") is None:
-            key = ("unordered", position, None)
+        if run.get("id") is None or run.get("check_suite_id") is None:
+            key = ("ungrouped", position, None)
         else:
             key = (run.get("check_suite_id"), run.get("name"))
         current = newest.get(key)
@@ -189,6 +191,32 @@ def read_check_runs(owner: str, repo: str, head_sha: str) -> dict:
                      "check runs; the listing was not read in full"}
 
 
+def workflow_run_listing(result):
+    """The workflow runs carried by one ``actions/runs`` answer, or its error.
+
+    A failed request, an answer that is not an object, an object whose
+    ``workflow_runs`` is missing or not a list, and a list holding anything but
+    objects are all errors: an unreadable listing is never taken for an empty
+    one, as in :func:`read_check_runs`.
+
+    Args:
+        result: what ``server._github_request`` returned for the listing.
+
+    Returns:
+        the list of workflow-run objects, or an ``{"ok": False, "error": ...}``
+        dict describing why the listing could not be read.
+    """
+    if isinstance(result, dict) and result.get("ok") is False:
+        return result
+    if not isinstance(result, dict):
+        return {"ok": False, "error": "Unexpected response listing workflow runs"}
+    listed = result.get("workflow_runs")
+    if not isinstance(listed, list) or not all(isinstance(r, dict) for r in listed):
+        return {"ok": False,
+                "error": "the workflow-run listing carried no list of runs"}
+    return listed
+
+
 def read_head(owner: str, repo: str, head_sha: str) -> dict:
     """Read every CI signal GitHub holds for one head commit.
 
@@ -220,31 +248,27 @@ def read_head(owner: str, repo: str, head_sha: str) -> dict:
         f"/repos/{owner}/{repo}/actions/runs?head_sha={quote(head_sha, safe='')}",
     )
 
-    if isinstance(runs_result, dict) and runs_result.get("ok") is False:
-        partial_errors["workflow_runs_error"] = runs_result
-        runs_result = {}
-    elif not isinstance(runs_result, dict):
-        partial_errors["workflow_runs_error"] = {
-            "ok": False, "error": "Unexpected response listing workflow runs"}
-        runs_result = {}
+    listed_runs = workflow_run_listing(runs_result)
+    if isinstance(listed_runs, dict):
+        partial_errors["workflow_runs_error"] = listed_runs
+        listed_runs = []
 
     workflow_runs = []
     pipeline_current = False
 
-    if isinstance(runs_result, dict):
-        for run in runs_result.get("workflow_runs", []):
-            if run.get("head_sha") == head_sha:
-                pipeline_current = True
-            workflow_runs.append({
-                "run_id": run.get("id"),
-                "name": run.get("name", ""),
-                "status": run.get("status", ""),
-                "conclusion": run.get("conclusion"),
-                "head_sha": run.get("head_sha", ""),
-                "created_at": run.get("created_at", ""),
-                "updated_at": run.get("updated_at", ""),
-                "html_url": run.get("html_url", ""),
-            })
+    for run in listed_runs:
+        if run.get("head_sha") == head_sha:
+            pipeline_current = True
+        workflow_runs.append({
+            "run_id": run.get("id"),
+            "name": run.get("name", ""),
+            "status": run.get("status", ""),
+            "conclusion": run.get("conclusion"),
+            "head_sha": run.get("head_sha", ""),
+            "created_at": run.get("created_at", ""),
+            "updated_at": run.get("updated_at", ""),
+            "html_url": run.get("html_url", ""),
+        })
 
     check_result = read_check_runs(owner, repo, head_sha)
 
