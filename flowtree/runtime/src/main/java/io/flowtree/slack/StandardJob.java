@@ -220,7 +220,9 @@ public final class StandardJob implements ConsoleFeatures {
      * because another is in flight, so a submission from another source (CI,
      * ar-manager) that lands between the check and the submit is not excluded
      * by this check. A remediation pass is refused when its branch has no
-     * resolvable open pull request, since the per-PR cap could not count it.</p>
+     * resolvable open pull request, since the per-PR cap could not count it;
+     * a workstream with no repository URL (one set up from a local working
+     * directory) is refused with that reason, since no lookup is possible.</p>
      *
      * @param workstream   the invoking channel's workstream
      * @param instructions extra instructions to append to the prompt, or {@code null}
@@ -248,7 +250,13 @@ public final class StandardJob implements ConsoleFeatures {
 
         String head = null;
         if (remediationPass) {
-            head = path.pullRequestHead(workstream.getRepoUrl(), workstream.getDefaultBranch());
+            String repoUrl = workstream.getRepoUrl();
+            if (repoUrl == null || repoUrl.isEmpty()) {
+                return ":warning: " + command + " was not submitted: this workstream has no repository URL, "
+                        + "so its pull request cannot be looked up. Set one with `/flowtree setup "
+                        + "<repo-url> " + workstream.getDefaultBranch() + "`.";
+            }
+            head = path.pullRequestHead(repoUrl, workstream.getDefaultBranch());
             if (head == null || head.isEmpty()) {
                 return ":warning: " + command + " was not submitted: no open pull request was found for `"
                         + workstream.getDefaultBranch() + "`, and a remediation pass is counted against "

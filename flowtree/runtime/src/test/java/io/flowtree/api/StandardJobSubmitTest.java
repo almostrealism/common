@@ -67,6 +67,9 @@ public class StandardJobSubmitTest extends FlowTreeApiSubmitTestBase {
     /** The workstream's branch. */
     private static final String BRANCH = "feature/standard-jobs";
 
+    /** The workstream's repository, where the branch's pull request is looked up. */
+    private static final String REPO_URL = "https://github.com/example/standard-jobs.git";
+
     /** The head commit of the branch's open pull request, as the test lookup reports it. */
     private static final String HEAD = "0123456789abcdef0123456789abcdef01234567";
 
@@ -111,6 +114,7 @@ public class StandardJobSubmitTest extends FlowTreeApiSubmitTestBase {
         Workstream ws = new Workstream(WORKSTREAM_ID, CHANNEL, "#standard");
         ws.setDefaultBranch(BRANCH);
         ws.setBaseBranch("master");
+        ws.setRepoUrl(REPO_URL);
         ws.setGitUserName("Test User");
         ws.setGitUserEmail("test@example.com");
         notifier.registerWorkstream(ws);
@@ -135,7 +139,7 @@ public class StandardJobSubmitTest extends FlowTreeApiSubmitTestBase {
 
             @Override
             public String pullRequestHead(String repoUrl, String branch) {
-                return BRANCH.equals(branch) ? HEAD : null;
+                return REPO_URL.equals(repoUrl) && BRANCH.equals(branch) ? HEAD : null;
             }
         });
     }
@@ -323,6 +327,7 @@ public class StandardJobSubmitTest extends FlowTreeApiSubmitTestBase {
         Workstream other = new Workstream("ws-no-pr", "C_NO_PR", "#no-pr");
         other.setDefaultBranch("feature/no-pull-request");
         other.setBaseBranch("master");
+        other.setRepoUrl(REPO_URL);
         listener.registerWorkstream(other);
 
         String reply = run("review", "C_NO_PR");
@@ -332,6 +337,29 @@ public class StandardJobSubmitTest extends FlowTreeApiSubmitTestBase {
         assertTrue("nothing is queued without a pull request head", server.queued.isEmpty());
         assertEquals("no remediation pass is counted", 0,
                 remediationStore.get("ws-no-pr").getPassCount());
+    }
+
+    /**
+     * A review for a workstream with no repository URL, as one set up from a
+     * local working directory has, is refused naming that cause rather than a
+     * missing pull request, and the pull request is never looked up.
+     */
+    @Test(timeout = 60000)
+    public void reviewWithoutARepositoryUrlIsRefused() {
+        Workstream local = new Workstream("ws-local", "C_LOCAL", "#local");
+        local.setDefaultBranch(BRANCH);
+        local.setBaseBranch("master");
+        listener.registerWorkstream(local);
+
+        String reply = run("review", "C_LOCAL");
+
+        assertTrue(reply, reply.contains("was not submitted"));
+        assertTrue(reply, reply.contains("this workstream has no repository URL"));
+        assertTrue(reply, reply.contains("`/flowtree setup <repo-url> " + BRANCH + "`"));
+        assertFalse(reply, reply.contains("no open pull request"));
+        assertTrue("nothing is queued without a repository", server.queued.isEmpty());
+        assertEquals("no remediation pass is counted", 0,
+                remediationStore.get("ws-local").getPassCount());
     }
 
     /**

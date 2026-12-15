@@ -97,7 +97,10 @@ appear in `/flowtree help`.
   (`FlowTreeApiEndpoint.submit`), so the test-execution limits and the git-identity and
   no-agents checks apply to it. It is a remediation pass, recorded against the head of the
   branch's open pull request, so the per-PR remediation cap applies too; when the branch
-  has no open pull request (or its head cannot be looked up) the review is refused. Before it
+  has no open pull request (or its head cannot be looked up) the review is refused. A
+  workstream set up from a local working directory has no `repoUrl`, so its pull request
+  cannot be looked up; the review is refused with that reason until `/flowtree setup
+  <repo-url> <branch>` gives it one. Before it
   submits, the command refuses while the workstream already has a job running or waiting
   for a worker. Every refusal is answered with its reason. A successful submission is
   answered with the job id and a link to the job's thread.
