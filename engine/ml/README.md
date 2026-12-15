@@ -266,7 +266,9 @@ the checkpoint's chat template for a user message holding the clip, with one `<|
 encoder row, and the captioner extends `Qwen3` by feeding those rows in place of the
 placeholders' embeddings. The decoder (`/pdsl/qwen3_moe.pdsl`, 48 layers of 128 experts) is
 compiled once and holds about 116 GB of 32-bit weights, so it needs
-`AR_HARDWARE_MEMORY_SCALE=10`; it decodes about two tokens per second.
+`AR_HARDWARE_MEMORY_SCALE=10`. On a large Apple silicon host it decodes about three tokens per
+second, though decoding sometimes slows to about 1.8 s per token for minutes at a time, for a
+reason not yet found.
 `engine/ml/scripts/qwen3_omni_caption_reference.py` computes the same caption with numpy alone.
 For describing a whole sample library, see `SampleCaptions` in `studio/compose`.
 

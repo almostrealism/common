@@ -18,9 +18,11 @@ package org.almostrealism.ml.qwen3;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.dsl.PdslLoader;
+import org.almostrealism.hardware.Input;
 import org.almostrealism.dsl.PdslNode;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.CompiledModel;
@@ -206,21 +208,18 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 * Describes a clip in prose.
 	 *
 	 * @param waveform the clip: mono samples at the audio configuration's
-	 *                 {@link Qwen3OmniAudioConfig#sampleRate sample rate}, at least one
-	 *                 {@link Qwen3OmniAudioConfig#hopSize hop} long
+	 *                 {@link Qwen3OmniAudioConfig#sampleRate sample rate}, long enough for its
+	 *                 {@link Qwen3OmniAudioConfig#features features}
 	 * @param limit    the most tokens the caption may have
 	 * @return the caption's token ids, ending with the end of the answer unless the limit was
 	 *         reached first
-	 * @throws IllegalArgumentException if the clip is shorter than one hop, or its prompt and
-	 *                                  {@code limit} tokens do not fit in the decoder's caches
+	 * @throws IllegalArgumentException if the features reject the clip as too short, or its
+	 *                                  prompt and {@code limit} tokens do not fit in the decoder's
+	 *                                  caches
 	 */
 	public int[] captionTokens(PackedCollection waveform, int limit) {
-		int frames = audio.frames(waveform.getShape().getTotalSize());
-		if (frames < 1) {
-			throw new IllegalArgumentException("A clip of " + waveform.getShape().getTotalSize()
-					+ " samples is shorter than one hop of " + audio.hopSize);
-		}
-
+		int samples = waveform.getShape().getTotalSize();
+		int frames = audio.frames(samples);
 		int[] prompt = prompt(audio.positions(frames));
 		if (prompt.length + limit > getConfig().seqLen) {
 			throw new IllegalArgumentException("A clip of " + frames + " frames needs a prompt of "
@@ -228,7 +227,6 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 					+ getConfig().seqLen + " positions");
 		}
 
-		int samples = waveform.getShape().getTotalSize();
 		try (CompiledModel features = features(samples); CompiledModel encoder = encoder(frames)) {
 			clip = encoder.forward(features.forward(waveform.reshape(shape(samples))));
 			clipRows = audio.positions(frames);
@@ -253,16 +251,19 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 
 	/**
 	 * Returns the {@link Qwen3OmniAudioConfig#features Whisper features} compiled for a clip of
-	 * the given length.
+	 * the given length. The features are built for the length before anything else, so a clip
+	 * they reject as too short is refused by them, with their reason.
 	 *
 	 * @param samples the clip's number of samples
 	 * @return the compiled features, from the waveform {@code [samples]} to the encoder's padded
 	 *         input
+	 * @throws IllegalArgumentException if the features reject a clip of this length
 	 */
 	private CompiledModel features(int samples) {
-		Model features = new Model(shape(samples));
-		features.add(layer("whisperFeatures", shape(samples),
-				audio.inputShape(audio.frames(samples)), audio::features));
+		TraversalPolicy input = shape(samples);
+		TraversalPolicy output = shape(audio.features(Input.value(input, 0)));
+		Model features = new Model(input);
+		features.add(layer("whisperFeatures", input, output, audio::features));
 		return features.compile(false);
 	}
 

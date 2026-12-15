@@ -20,6 +20,7 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.reflect.TypeToken;
 import org.almostrealism.audio.data.WaveData;
+import org.almostrealism.audio.format.AudioFileType;
 import org.almostrealism.io.Console;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.ml.qwen3.Qwen3OmniCaptioner;
@@ -42,9 +43,10 @@ import java.util.stream.Stream;
  * kept in a JSON file that maps each sample's path, relative to the library's root, to its
  * caption.
  *
- * <p>{@link #captionLibrary(File, int)} walks the library and captions every WAV file the file
- * does not already describe, writing the file after each one, so a run over a large library can
- * be stopped and resumed. Each sample is {@link WaveData#mono(int) mixed down and resampled} to
+ * <p>{@link #captionLibrary(File, int)} walks the library and captions every audio file of a
+ * format {@link WaveData#load(File)} reads (an {@link AudioFileType}) that the file does not
+ * already describe, writing the file after each one, so a run over a large library can be
+ * stopped and resumed. Each sample is {@link WaveData#mono(int) mixed down and resampled} to
  * the captioner's rate and, when longer than the captioner's
  * {@link Qwen3OmniCaptioner#getMaxSamples() longest clip}, only its beginning is described.</p>
  *
@@ -148,7 +150,8 @@ public class SampleCaptions implements ConsoleFeatures {
 	}
 
 	/**
-	 * Captions every WAV file under a library's root that has no caption yet, in path order,
+	 * Captions every audio file of an {@link AudioFileType} under a library's root that has no
+	 * caption yet, in path order,
 	 * saving after each one. A file that cannot be read, or is too short to describe, is
 	 * reported and skipped.
 	 *
@@ -161,7 +164,7 @@ public class SampleCaptions implements ConsoleFeatures {
 		List<Path> samples;
 		try (Stream<Path> files = Files.walk(root.toPath())) {
 			samples = files.filter(Files::isRegularFile)
-					.filter(p -> p.getFileName().toString().toLowerCase().endsWith(".wav"))
+					.filter(p -> AudioFileType.forFileName(p.getFileName().toString()) != null)
 					.sorted().collect(Collectors.toList());
 		}
 
