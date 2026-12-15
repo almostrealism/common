@@ -123,10 +123,15 @@ public interface DifferentiableTemporal extends Temporal {
         parameters. It is the same producer tick() assigns into the next-state buffer. */
     CollectionProducer nextState();
 
-    /** The device-read collections the step depends on and a trainer may update. */
-    List<PackedCollection> getParameters();
+    /** The device-read collections the step depends on and a trainer may update, keyed by a
+        name that is stable for the system and unique within it, in a fixed iteration order. */
+    Map<String, PackedCollection> getParameters();
 }
 ```
+
+The parameter names are what a trainer addresses parameters by (4.4) and what each
+`ParameterUpdate.apply(name, weights, gradient)` receives, so they are part of the contract and
+not merely labels. `RatePopulation`'s are listed in section 7.
 
 The contract is that `tick()` must be exactly "assign `nextState()` to a next buffer, then copy
 it back". `RatePopulation` already has this shape, so it builds its tick from `nextState()`
@@ -171,13 +176,15 @@ offset by one from what the adjoint wants. Add a sampling phase to recordings:
 The trajectory is therefore a `SimulationRunner` recording, owned and released by the runner,
 written on the device and never read by the host. Memory is `T × n` values without
 checkpointing. For the 11,751-type matrix at `T = 200` that is 2.35 M values (9.4 MB in FP32).
+The drive recording of 4.5 adds `T × n_in` values, which is at most the same again when the drive
+is per unit.
 
 ### 4.3 The adjoint as a `Temporal` stepped by its own `SimulationRunner`
 
 The key decision is that **the backward sweep is itself a dynamical system**, with state
 `λ = a_{t+1}`, and a `SimulationRunner` steps it. A new class in `compute/time`,
 `TemporalAdjoint implements Temporal, Setup, Destroyable` (name open, Q-B), is built from a
-`DifferentiableTemporal`, the trajectory recording, the readout `h`, the loss-gradient
+`DifferentiableTemporal`, the trajectory and drive recordings, the readout `h`, the loss-gradient
 collection `G`, and a list of `(target producer, accumulator collection)` pairs. It also takes
 the device step counter of the runner that will step it, through the existing caller-supplied
 counter constructor of `SimulationRunner`. Its adjoint step counter `k` maps to forward time
@@ -190,7 +197,9 @@ accumulator and the drive-gradient buffer.
 synchronization, per the step contract:
 
 1. *Restore.* `a(cp(state), row t of the trajectory)` and `a(cp(drive), row t of the drive
-   sequence)`. Both rows are gathers keyed on the device counter (`t = T−1−k`), formed as in
+   recording)`. The drive recording is the forward runner's own record of the drive each step
+   read (4.5), not the caller's drive sequence. Both rows are gathers keyed on the device
+   counter (`t = T−1−k`), formed as in
    `docs/internals/dynamic-indexing.md` ("Gather"), with the row offset formed on integers as
    `Recording` does.
 2. *Parameter and drive VJPs.* For each trainable target `θ_i`:
@@ -224,15 +233,32 @@ forward.
 
 - Accumulators are owned collections, one per *trainable* target, zeroed by the adjoint's setup.
   So an accumulated gradient is per sample, matching `ModelOptimizer`'s per-sample backward.
-- Which targets are trainable follows the existing `Learning` convention: the trajectory model
-  (4.5) holds one `ParameterUpdate` per parameter, and a parameter whose update is
-  `ParameterUpdate.disabled()` (the default for the coupling matrix, Q-G) gets **no accumulator
-  and no VJP operation at all**. This matters for cost: the gradient with respect to an `n × n`
+- **The parameter-to-update mapping.** `Learning` declares only one method,
+  `setParameterUpdate(update)`, which installs a single strategy everywhere. It does not
+  enumerate parameters, and `RatePopulation` does not implement it. The mapping is therefore
+  owned by the trajectory model (4.5), keyed by the names of
+  `DifferentiableTemporal.getParameters()` (4.1), and modelled on `DefaultGradientPropagation`,
+  which pairs the `Learning` setter with a per-weight `setParameterUpdate(int index, update)`:
+  - The constructor builds one update slot per entry of `getParameters()`, every slot initially
+    `ParameterUpdate.disabled()`. A model on which nothing is set trains nothing, and the
+    coupling matrix stays frozen unless the caller asks for it (Q-G).
+  - `TrajectoryModel implements Learning`. `setParameterUpdate(update)` installs `update` on every
+    parameter, which is what `Learning` means for every other implementation.
+  - `setParameterUpdate(String name, update)` replaces one slot. An unknown name is rejected with
+    an exception naming the known parameters rather than ignored.
+  - The slots are read when the adjoint and the update list are compiled, on the first
+    `submitBackward`. As with `DefaultGradientPropagation`, updates must be assigned before the
+    first backward pass. A setter called after compilation throws rather than being silently
+    ignored, because the set of accumulators is fixed by then.
+  - Whether the all-parameters setter should include the coupling matrix is Q-K.
+- A parameter whose update is `ParameterUpdate.disabled()` gets **no accumulator and no VJP
+  operation at all**. This matters for cost: the gradient with respect to an `n × n`
   `W` is an `n²` outer-product accumulation per step, which at 11,751 types is 138 M
   multiply-adds per adjoint step. The fitted parameters of the connectome plan's S8 are `n`
   values each.
 - After the sweep, one compiled `OperationList` applies `update_i.apply(name_i, p(θ_i),
-  p(acc_i))` for every trainable parameter. This is exactly how `DefaultGradientPropagation`
+  p(acc_i))` for every trainable parameter, with `name_i` the parameter's key in
+  `getParameters()`. This is exactly how `DefaultGradientPropagation`
   folds gradients into a layer's backward, so `AdamOptimizer` works unchanged.
 - The targets are arbitrary producers, not only `getParameters()`. That lets the validation in
   section 8 take the gradient with respect to `RatePopulation`'s borrowed row-scale producer,
@@ -246,8 +272,9 @@ composes:
 - the `DifferentiableTemporal` system;
 - a **forward** `SimulationRunner` over the system with a caller-supplied counter, a boundary
   input at interval 1 writing row `t` of the drive sequence into `getDrive()`, a before-step
-  recording of the state at interval 1 (the trajectory), and an after-step recording of the
-  readout `h` at interval `k` (the model output);
+  recording of the state at interval 1 (the trajectory), a before-step recording of `getDrive()`
+  at interval 1 (the drive recording, which the adjoint restores from), and an after-step
+  recording of the readout `h` at interval `k` (the model output);
 - an **adjoint** `SimulationRunner` over a `TemporalAdjoint` (4.3);
 - one `ParameterUpdate` per parameter (`Learning`), and the compiled update list (4.4).
 
@@ -273,6 +300,28 @@ state. A host-side write placed before `reset()` is lost to the first; one place
 both, which holds for every `DifferentiableTemporal`, not only for systems that reset nothing.
 (`RatePopulation` today is neither a `Setup` nor a `Lifecycle`, so either order would work for it;
 the contract must not depend on that.) The same ordering is required of the replay restore in 4.7.
+
+*Why the backward reads only what the forward recorded.* `ModelOptimizer.optimize` issues the
+next sample's `submitForward` immediately after the previous sample's `submitBackward`, with only
+the backward's completion as its dependency. `CompiledModel` documents the matching contract:
+inputs and the output gradient are "bound to the pass as it is issued", so a caller may hand the
+next pass other inputs as soon as the call returns. `TrajectoryModel` keeps the same contract:
+
+- The drive sequence and initial state are bound when `submitForward` is called, and read only
+  by the forward run. The adjoint never reads them. It restores `u_t` from the drive recording
+  and `r_t` from the trajectory, both written by the forward of the same sample. The next
+  sample's forward, which overwrites both recordings, is ordered after this backward's
+  completion. Rebinding the drive for sample `i + 1` therefore cannot change the gradients of
+  sample `i`.
+- `G` is bound when `submitBackward` is called. Its contents must not change until the
+  backward's completion fires, which is `CompiledModel`'s rule too. `ModelOptimizer` respects it
+  because it writes the next loss gradient only after the next forward, which is ordered after
+  this backward.
+
+With the host submissions above, each call runs its whole pass before it returns
+(`Submittable.of` waits for the dependency, runs the operation and returns `null`), so today
+nothing overlaps anyway. The contract is stated so that it stays correct if the passes are
+later issued without that host wait. It costs the drive recording's memory (4.2).
 
 ### 4.6 Extracting the interface `ModelOptimizer` depends on
 
@@ -309,8 +358,12 @@ horizon needs it (Q-H). The design is settled now so that the earlier steps do n
   `C ≈ √T` the memory is about `2√T·n`.
 - A **replay `SimulationRunner`** over the same system holds a before-step recording at interval
   1 with capacity `C`, which is the segment trajectory. The drive gather in both runners reads
-  row `offset + step`. `offset` is a one-element device collection: 0 for the forward run, and
-  for a replay the segment start, written by a compiled operation from the adjoint counter.
+  row `offset + step`: the forward from the bound drive sequence, the replay from the forward's
+  drive recording, so a replay never reads a binding the caller may already have replaced (4.5).
+  `offset` is a one-element device collection: 0 for the forward run, and for a replay the
+  segment start, written by a compiled operation from the adjoint counter. The drive recording
+  itself is not checkpointed. It stays `T × n_in`, which Q-H should weigh when the drive is per
+  unit.
 - The adjoint runner gets a **boundary listener at interval `C`**. Before adjoint steps
   `0, C, 2C, ...` it dispatches a compiled write of `offset ← T − C − k` (from the adjoint
   counter), then `replay.reset()` and `replay.run(C)`. The state restore (state ← checkpoint row
@@ -344,7 +397,8 @@ This is the proposed answer to the connectome plan's Q3.
 
 A user trains a population as the training-loop examples show: build a `Dataset` of
 `ValueTarget.of(driveSequence, targetReadout)` (with the initial state as an argument), wrap the
-system in a `TrajectoryModel`, install `AdamOptimizer` on the parameters to fit, and call
+system in a `TrajectoryModel`, install `AdamOptimizer` on the parameters to fit by name
+(`setParameterUpdate("gain", adam)`, 4.4), and call
 `new ModelOptimizer(trajectoryModel, () -> dataset).optimize(epochs)` once.
 
 ---
@@ -393,8 +447,9 @@ r' = d ⊙ r + (1 − d) ⊙ f(g ⊙ s ⊙ (W r) + b + input),     d = exp(−dt
   constructor does not keep compile-time constants, because two kernels for one request is
   exactly what `compute/CLAUDE.md` forbids.
 - **`DifferentiableTemporal`:** `getState()` is `rates`, `getDrive()` is `input`, and
-  `nextState()` is the expression above, which `tick()` now assigns. `getParameters()` returns
-  `weights`, `g`, `b` and `τ`. The row-scale producer is not a parameter.
+  `nextState()` is the expression above, which `tick()` now assigns. `getParameters()` returns,
+  in this order, `"weights"` → `W`, `"gain"` → `g`, `"bias"` → `b` and `"timeConstant"` → `τ`
+  (names open with Q-B). The row-scale producer is not a parameter.
 - **Getters.** `getGain()` and `getDecay()` today are public and return `double`s. In this
   repository only `RatePopulationTest` calls them (`CellTypeRateChecks`, `CellTypeRateModelTest`
   and `CellTypeSugarCircuitTest` construct populations but do not call either getter). The
@@ -478,9 +533,10 @@ existing `SimulationRunner` tests in `engine/utils` pass. No other class changes
 **Step 2: `RatePopulation` parameters** (`domain/graph`; needs Q11/Q-D/Q-J).
 Section 7.
 *Acceptance:* `RatePopulationTest` passes, with getter edits only if Q-J chooses the breaking
-change, and unedited otherwise. New tests: a per-unit gain equal to the scalar reproduces the scalar population's rates; a bias of `b` equals driving
-the scalar population with `input + b`; a per-unit `τ` equal to the scalar reproduces it; and
-`destroy()` releases the owned `g`/`b`/`τ` but not borrowed ones. `CellTypeSugarCircuitTest` and
+change, and unedited otherwise. New tests: a per-unit gain equal to the scalar reproduces the
+scalar population's rates; a bias of `b` equals driving the scalar population with
+`input + b`; a per-unit `τ` equal to the scalar reproduces it; and `destroy()` releases the
+owned `g`/`b`/`τ` but not borrowed ones. `CellTypeSugarCircuitTest` and
 `CellTypeRateModelTest` pass unchanged in their assertions. On the 250-type fixture the
 scalar-constructor rates agree with the pre-change rates to 1e-6 relative (recorded from
 `master` in the same job). `RatePopulation implements DifferentiableTemporal`, and `tick()`
@@ -514,7 +570,11 @@ and on the Metal CI lane of the pull request. A training test fits a student pop
 `ModelOptimizer.optimize(epochs)` call: the loss falls by a fixed factor, and the fitted `g`/`b`
 approach the teacher's. The new classes contain no loop over steps, samples or epochs, and the
 code-policy check passes. A disabled parameter has no accumulator and no VJP operation
-(asserted on the compiled adjoint).
+(asserted on the compiled adjoint). The parameter mapping of 4.4 is tested: a new model trains
+nothing; `setParameterUpdate(name, update)` enables exactly that parameter; an unknown name and
+a setter called after the first backward both throw. A per-pass test issues sample 2's
+`submitForward` with a different drive directly after sample 1's `submitBackward`, before
+waiting on it, and asserts that sample 1's gradients equal those of sample 1 trained alone (4.5).
 
 **Step 6: Scale measurement and the internals page** (`studio/bioscience` test, `docs/internals`).
 The section 8 scale check on the 250-type fixture, plus
@@ -527,8 +587,9 @@ profile included. The page states measured numbers only, labelled with the machi
 Section 4.7.
 *Acceptance:* at `T = 100, C = 10` the checkpointed gradients equal the uncheckpointed gradients to
 the FP tolerance of section 8 (exactly, if the replay is bitwise deterministic on that backend;
-the test reports which), on native and on the Metal lane. Peak recording memory is
-`(T/C + C)·n`, asserted from the recording capacities. `T % C != 0` is rejected at
+the test reports which), on native and on the Metal lane. Peak state-recording memory is
+`(T/C + C)·n`, asserted from the recording capacities. The drive recording, `T·n_in`, is not
+part of that bound. `T % C != 0` is rejected at
 construction.
 
 Steps 1–6 replace the single S7 task `27b10238`; the connectome plan's S7 does not ask for
@@ -607,3 +668,9 @@ None of this filing is done before approval (Q-A).
   `RatePopulationTest` affected in this repository), or stay as deprecated scalar getters
   beside new collection accessors? The latter keeps downstream code compiling but needs a host
   read, or a stored copy of the scalar, to answer a `double` getter.
+- **Q-K. Scope of the all-parameters setter.** `Learning.setParameterUpdate(update)` means "this
+  update everywhere" for every existing implementation, and 4.4 keeps that meaning, so it also
+  enables the coupling matrix's `n²` gradient (Q-G). Is that acceptable, given that a caller who
+  wants `W` frozen must then disable it by name? The alternative is for the all-parameters
+  setter to skip parameters a system marks as frozen by default. That is cheaper at connectome
+  scale, but it gives `Learning` a meaning here that it has nowhere else.
