@@ -177,6 +177,17 @@ public class SplitIndexTraversalOrdering implements TraversalOrdering {
 	}
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The lane collection stores {@link #LANES} lanes per logical index, so only as many
+	 * indices are mapped as it has positions.</p>
+	 */
+	@Override
+	public OptionalInt getMappedIndexCount() {
+		return OptionalInt.of(lanes.getShape().getTotalSize() / LANES);
+	}
+
+	/**
 	 * Decodes, on the host, lane values in the layout produced by {@link #encode(int...)} back
 	 * into the integer positions they represent. This is the inverse of {@link #encode(int...)}.
 	 *

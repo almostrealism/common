@@ -151,10 +151,35 @@ public interface TraversalOrdering extends IndexSet, Signature {
 	 *
 	 * @param count the number of logical indices
 	 * @return the extent of the positions those indices address
+	 * @throws IllegalArgumentException if {@code count} exceeds the
+	 *         {@link #getMappedIndexCount() number of indices this ordering maps}
 	 */
 	default long getExtent(long count) {
+		OptionalInt mapped = getMappedIndexCount();
+		if (mapped.isPresent() && count > mapped.getAsInt()) {
+			throw new IllegalArgumentException(getClass().getSimpleName() + " maps "
+					+ mapped.getAsInt() + " logical indices, fewer than the " + count + " asked about");
+		}
+
 		OptionalInt length = getLength();
 		return length.isPresent() ? length.getAsInt() : count;
+	}
+
+	/**
+	 * Returns the number of logical indices this ordering maps to a position, or empty if every
+	 * non-negative index is mapped. An ordering that looks each index up in a table with one
+	 * entry per index maps only as many indices as the table has entries: an index beyond them
+	 * has no position, and reading it would read past the table. That is unrelated to the
+	 * {@link #getLength() length}, which is the extent of the positions, not the number of
+	 * indices. The default {@link #getExtent(long)} rejects a count beyond this, so memory is
+	 * never stored through indices the ordering cannot map; because a composition asks its
+	 * second ordering about the extent of its first, the same check covers a view whose own
+	 * ordering reaches past the indices an inherited lookup maps.
+	 *
+	 * @return the number of logical indices mapped, or empty if there is no limit
+	 */
+	default OptionalInt getMappedIndexCount() {
+		return OptionalInt.empty();
 	}
 
 	/**

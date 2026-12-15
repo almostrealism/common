@@ -37,10 +37,12 @@ import io.almostrealism.relation.Producer;
 import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.uml.Signature;
 import org.almostrealism.collect.CollectionProducer;
+import org.almostrealism.collect.CompressedRowTraversalOrdering;
 import org.almostrealism.collect.DelegatedCollectionProducer;
 import org.almostrealism.collect.ExplicitIndexTraversalOrdering;
 import org.almostrealism.collect.IndexMaskTraversalOrdering;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.collect.SplitIndexTraversalOrdering;
 import org.almostrealism.collect.computations.CollectionProviderProducer;
 import org.almostrealism.collect.computations.ReshapeProducer;
 import org.almostrealism.hardware.Hardware;
@@ -610,6 +612,83 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 
 		PackedCollection fromStart = new PackedCollection(shape(1), 0, root, 0, one);
 		assertReadsThroughMemOrdering(new double[] { 4.0 }, new PackedCollection(shape(1), 0, fromStart, 0, two));
+	}
+
+	/**
+	 * An ordering that looks each logical index up in a table maps only as many indices as the
+	 * table has entries, however far its positions reach. A collection of more elements than that
+	 * would read past the table, so its extent is refused rather than reported as the table's
+	 * largest position. Orderings that compute a position for every index have no such limit.
+	 */
+	@Test(timeout = 10000)
+	public void lookupOrderingMapsOnlyItsEntries() {
+		ExplicitIndexTraversalOrdering explicit = new ExplicitIndexTraversalOrdering(pack(0, 1));
+		assertEquals(2, explicit.getMappedIndexCount().getAsInt());
+		assertEquals(2, explicit.getExtent(2));
+		assertRefusesExtent(explicit, 3, "maps 2 logical indices, fewer than the 3");
+
+		try {
+			new PackedCollection(new TraversalPolicy(explicit, 4));
+			Assert.fail("a collection should not store more elements than its index table maps");
+		} catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("fewer than the 4"));
+		}
+
+		assertEquals(2, new PackedCollection(new TraversalPolicy(explicit, 2)).getDelegatedLength());
+
+		ExplicitIndexTraversalOrdering ofView = new ExplicitIndexTraversalOrdering(pack(5, 1, 0).range(shape(2), 1));
+		assertEquals("a view of an index table maps only its own entries", 2, ofView.getMappedIndexCount().getAsInt());
+
+		SplitIndexTraversalOrdering split = SplitIndexTraversalOrdering.of(4, 0, 2);
+		assertEquals(3, split.getMappedIndexCount().getAsInt());
+		assertEquals(5, split.getExtent(3));
+		assertRefusesExtent(split, 4, "maps 3 logical indices, fewer than the 4");
+
+		CompressedRowTraversalOrdering rows = CompressedRowTraversalOrdering.of(3, new int[] { 0, 1, 2 }, new int[] { 0, 2 });
+		assertEquals("a sparse matrix maps each of its rows * cols elements", 6, rows.getMappedIndexCount().getAsInt());
+		assertEquals(2, rows.getExtent(6));
+		assertRefusesExtent(rows, 7, "maps 6 logical indices, fewer than the 7");
+
+		assertFalse(new IndexMaskTraversalOrdering(pack(0, 3)).getMappedIndexCount().isPresent());
+		assertFalse(new DefaultTraversalOrdering(2, OptionalInt.of(3)).getMappedIndexCount().isPresent());
+		assertEquals(9, new DefaultTraversalOrdering(2, OptionalInt.of(3)).getExtent(7));
+	}
+
+	/**
+	 * A view with an ordering of its own asks an inherited lookup about the positions its ordering
+	 * gives, so those must be among the logical indices the lookup maps even when the lookup's
+	 * positions all lie within the root. Over a permutation of 4 elements, a 2-element view
+	 * shifted by 3 asks about logical index 4, which the permutation's table has no entry for.
+	 */
+	@Test(timeout = 10000)
+	public void ownOrderingOfViewStaysWithinInheritedLookup() {
+		PackedCollection permutation = permutation();
+
+		try {
+			new PackedCollection(shape(2), 0, permutation, 0, new DefaultTraversalOrdering(3, OptionalInt.empty()));
+			Assert.fail("a view should not ask an inherited lookup about an index it has no entry for");
+		} catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("maps 4 logical indices, fewer than the 5"));
+		}
+
+		assertReadsThroughMemOrdering(new double[] { 40.0, 20.0 },
+				new PackedCollection(shape(2), 0, permutation, 0, new DefaultTraversalOrdering(2, OptionalInt.empty())));
+	}
+
+	/**
+	 * Asserts that the given ordering refuses to report the extent of {@code count} indices.
+	 *
+	 * @param order   the ordering
+	 * @param count   the number of logical indices beyond those it maps
+	 * @param message text the refusal must contain
+	 */
+	protected void assertRefusesExtent(TraversalOrdering order, long count, String message) {
+		try {
+			order.getExtent(count);
+			Assert.fail(order + " should not report the extent of " + count + " indices");
+		} catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains(message));
+		}
 	}
 
 	/**
