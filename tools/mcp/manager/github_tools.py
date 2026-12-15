@@ -1212,16 +1212,9 @@ def github_pr_check_status(
                     "Or supply workstream_id/branch so the open PR can be found",
                 ],
             }
-        lookup = server._find_open_pr_by_branch(owner, repo, effective_branch)
-        if not lookup.get("ok"):
-            return lookup
-        if not lookup.get("found"):
-            return {
-                "ok": False,
-                "error": f"No open PR found for branch '{effective_branch}'",
-                "next_steps": ["Pass pr_number explicitly if the PR is closed"],
-            }
-        pr_data = lookup["pr"]
+        pr_data, lookup_err = _open_pr_detail(owner, repo, effective_branch)
+        if lookup_err:
+            return lookup_err
         effective_pr = pr_data.get("number")
         head_sha = pr_data.get("head", {}).get("sha", "")
         pr_branch = pr_data.get("head", {}).get("ref", effective_branch)
@@ -1233,7 +1226,7 @@ def github_pr_check_status(
     overall = head["overall_status"]
     partial_errors = head["errors"]
     readiness = merge_readiness.assess(
-        owner, repo, pr_data, workstream_id, org, ci_status=overall)
+        owner, repo, pr_data, workstream_id, org, head_ci=head)
 
     next_steps: list = []
     if overall == "no_runs":
@@ -1283,6 +1276,40 @@ def github_pr_check_status(
         result["errors"] = partial_errors
     return result
 
+def _open_pr_detail(owner: str, repo: str, branch: str) -> tuple:
+    """The detail payload of the open PR for ``branch``.
+
+    The by-branch lookup reads GitHub's pull-request listing, whose entries
+    lack the detail-only ``mergeable``/``mergeable_state`` fields that
+    ``merge_readiness`` needs, so the PR it finds is fetched again by number.
+
+    Args:
+        owner: Repository owner.
+        repo: Repository name.
+        branch: The PR's head branch.
+
+    Returns:
+        ``(pr, None)`` with the detail payload, or ``(None, error_dict)`` when
+        the lookup fails, no open PR exists, or the detail cannot be fetched.
+    """
+    lookup = server._find_open_pr_by_branch(owner, repo, branch)
+    if not lookup.get("ok"):
+        return None, lookup
+    if not lookup.get("found"):
+        return None, {
+            "ok": False,
+            "error": f"No open PR found for branch '{branch}'",
+            "next_steps": ["Pass pr_number explicitly if the PR is closed"],
+        }
+    number = lookup["pr"].get("number")
+    detail = server._github_request("GET", f"/repos/{owner}/{repo}/pulls/{number}")
+    if isinstance(detail, dict) and detail.get("ok") is False:
+        return None, detail
+    if not isinstance(detail, dict):
+        return None, {"ok": False, "error": "Unexpected response fetching PR"}
+    return detail, None
+
+
 @mcp.tool()
 def github_pr_labels(
     pr_number: int = 0,
@@ -1299,7 +1326,8 @@ def github_pr_labels(
     threads or a companion PR. ``merge_readiness`` is derived on every call
     from the draft flag, the ``ci:`` labels, the CI runs on the head commit,
     the unresolved review threads and, for a workstream with dependent
-    repositories, each companion PR (its draft flag, head CI and threads):
+    repositories, each companion PR (its draft flag, labels, mergeability,
+    head CI and threads):
 
     - ``plan_awaiting_launch``: a draft, i.e. a plan awaiting the owner's
       approval, however green its CI. Never report it as ready to merge;
@@ -1308,9 +1336,10 @@ def github_pr_labels(
       implementing the approved plan.
     - ``ci_in_progress``: nothing blocks it yet, but CI or the labeller's
       stage is still running.
-    - ``blocked``: failing or missing CI, an unresolved review thread, a
-      merge conflict, "ci: needs attention"/"ci: review limit", or a
-      companion PR that is a draft, failing or has open threads.
+    - ``blocked``: failing, missing or partly unreadable CI, an unresolved
+      review thread, a merge conflict, GitHub's ``blocked`` mergeable state,
+      "ci: needs attention"/"ci: review limit"/"ci: stalled", or a companion
+      PR that is a draft, failing, labelled, conflicted or has open threads.
     - ``ready_to_merge``: not a draft, CI passed on the head commit and no
       unresolved review thread on the PR or any companion PR.
     - ``merged`` / ``closed``: no longer open.
@@ -1380,16 +1409,9 @@ def github_pr_labels(
                     "Or supply workstream_id/branch so the open PR can be found",
                 ],
             }
-        lookup = server._find_open_pr_by_branch(owner, repo, effective_branch)
-        if not lookup.get("ok"):
-            return lookup
-        if not lookup.get("found"):
-            return {
-                "ok": False,
-                "error": f"No open PR found for branch '{effective_branch}'",
-                "next_steps": ["Pass pr_number explicitly if the PR is closed"],
-            }
-        pr_data = lookup["pr"]
+        pr_data, lookup_err = _open_pr_detail(owner, repo, effective_branch)
+        if lookup_err:
+            return lookup_err
         effective_pr = pr_data.get("number")
 
     label_details = []

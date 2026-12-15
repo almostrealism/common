@@ -139,10 +139,13 @@ class TestGithubPrLabels(unittest.TestCase):
     def test_lookup_pr_by_branch_when_number_omitted(self, mock_gh, _):
         # When pr_number is omitted the open PR is found from the branch via
         # the list endpoint, whose PR objects also carry labels and draft.
-        mock_gh.return_value = [self._make_pr(number=7, draft=True, labels=[
+        # The listed PR is then fetched by number for its detail fields.
+        listed = self._make_pr(number=7, draft=True, labels=[
             {"name": "wip", "color": "fbca04", "description": None},
-        ])]
+        ])
+        mock_gh.side_effect = [[listed], listed]
         result = server.github_pr_labels()
+        mock_gh.assert_called_with("GET", "/repos/owner/repo/pulls/7")
         self.assertTrue(result["ok"])
         self.assertEqual(result["pr_number"], 7)
         self.assertTrue(result["draft"])

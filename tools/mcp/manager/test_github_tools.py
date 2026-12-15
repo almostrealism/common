@@ -353,6 +353,7 @@ class TestGithubPrCheckStatus(unittest.TestCase):
     def test_lookup_pr_by_branch(self, mock_gh, mock_repo):
         mock_gh.side_effect = [
             [self._make_pr(7, sha="sha7")],  # PR list
+            self._make_pr(7, sha="sha7"),  # PR detail
             self._make_runs("sha7", [{"head_sha": "sha7"}]),
             {"check_runs": []},
         ]

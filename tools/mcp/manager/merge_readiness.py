@@ -24,11 +24,15 @@ The values of ``merge_readiness``:
   implementing the approved plan and has not pushed its first commit.
 - ``ci_in_progress`` — not a draft, nothing blocks it, but CI on the head is
   still running, the labeller reports a stage still in progress, or GitHub
-  has not yet computed whether the PR merges cleanly.
+  has not yet computed (or the payload does not report) whether the PR
+  merges cleanly.
 - ``blocked`` — not a draft, and something a person or agent must act on
-  stops the merge: failing, stale or missing CI, an unresolved review thread,
-  a merge conflict, the labeller's ``ci: needs attention`` / ``ci: review
-  limit`` / ``ci: stalled``, or a companion PR that is a draft, failing or has open threads.
+  stops the merge: failing, stale, missing or only partly readable CI, an
+  unresolved review thread, a merge conflict, GitHub's ``blocked`` mergeable
+  state (an unmet branch-protection requirement), the labeller's ``ci: needs
+  attention`` / ``ci: review limit`` / ``ci: stalled``, or a companion PR that
+  is a draft, failing, has open threads, or is itself blocked in any of
+  those ways.
 - ``ready_to_merge`` — not a draft, CI passed on the head commit, no
   unresolved review thread on the PR or any companion PR, and no labeller
   stage other than ``ci: ready for review``.
@@ -41,6 +45,10 @@ from typing import Optional
 
 import companion_prs
 import github_check_status
+
+# The status :func:`head_ci_status` reports for a head commit whose CI could
+# only be partly read: some GitHub request failed, so a pass cannot be trusted.
+INCOMPLETE = "incomplete"
 
 MERGED = "merged"
 CLOSED = "closed"
@@ -87,15 +95,18 @@ def derive(pr: dict, ci_status: Optional[str], unresolved: Optional[int],
     """The merge readiness of one pull request from facts already read.
 
     Args:
-        pr: The GitHub PR payload (``draft``, ``state``, ``merged_at``,
-            ``labels`` and, when present, ``mergeable_state`` are read).
-        ci_status: The head commit's overall status
-            (``github_check_status.overall_status``); ``None`` when it was not
-            read, which only happens for a PR that is closed or a draft.
+        pr: The GitHub PR detail payload (``draft``, ``state``,
+            ``merged_at``, ``labels``, ``mergeable`` and ``mergeable_state``
+            are read). A payload without the mergeability fields, such as a
+            pull-request listing entry, never reads as ready to merge.
+        ci_status: The head commit's status from :func:`head_ci_status`;
+            ``None`` when it was not read, which only happens for a PR that is
+            closed or a draft.
         unresolved: The number of unresolved review threads, or ``None`` when
             they could not be read (which blocks: readiness fails closed).
         companions: One dict per open companion PR, each with ``repo`` and
-            ``number`` and either ``error`` or ``draft``, ``ci_status`` and
+            ``number`` and either ``error`` or ``draft``, ``labels`` (names),
+            ``mergeable``, ``mergeable_state``, ``ci_status`` and
             ``unresolved``.
 
     Returns:
@@ -119,20 +130,9 @@ def derive(pr: dict, ci_status: Optional[str], unresolved: Optional[int],
     blockers: list = []
     waiting: list = []
     _ci_reason(ci_status, "the head commit", blockers, waiting)
-    for label in labels:
-        if label in ATTENTION_LABELS:
-            blockers.append(f"the labeller reports '{label}'")
-        elif label in IN_PROGRESS_LABELS:
-            waiting.append(f"the labeller reports '{label}'")
-        elif label in DRAFT_LABELS:
-            waiting.append(f"the labeller still shows '{label}' from the draft; "
-                           "it has not run since the PR was marked ready")
+    _stage_reasons(labels, "this PR", blockers, waiting)
     _thread_reason(unresolved, "this PR", blockers)
-    if pr.get("mergeable_state") == "dirty":
-        blockers.append("merge conflict with the base branch")
-    elif mergeability_unknown(pr):
-        waiting.append("GitHub has not yet computed whether the pull request "
-                       "merges cleanly")
+    _mergeability_reason(pr, "this PR", blockers, waiting)
     for companion in companions:
         name = f"companion PR {companion.get('repo')}#{companion.get('number')}"
         if companion.get("error"):
@@ -141,7 +141,9 @@ def derive(pr: dict, ci_status: Optional[str], unresolved: Optional[int],
         if companion.get("draft"):
             blockers.append(f"{name} is a draft")
         _ci_reason(companion.get("ci_status"), name, blockers, waiting)
+        _stage_reasons(companion.get("labels") or [], name, blockers, waiting)
         _thread_reason(companion.get("unresolved"), name, blockers)
+        _mergeability_reason(companion, name, blockers, waiting)
     if blockers:
         return _result(BLOCKED, blockers + waiting)
     if waiting:
@@ -149,15 +151,39 @@ def derive(pr: dict, ci_status: Optional[str], unresolved: Optional[int],
     return _result(READY_TO_MERGE, [])
 
 
+def head_ci_status(head: dict) -> str:
+    """The CI status readiness reads from ``github_check_status.read_head``.
+
+    ``read_head`` folds whatever it could read into ``overall_status`` and
+    lists the sub-requests that failed under ``errors``. A pass derived from
+    only part of the signals cannot be trusted, so readiness fails closed: any
+    failed sub-request makes the status :data:`INCOMPLETE`, unless what was
+    read already shows a failure.
+
+    Args:
+        head: The ``read_head`` result for one head commit.
+
+    Returns:
+        ``overall_status``, or :data:`INCOMPLETE`.
+    """
+    overall = head.get("overall_status")
+    if head.get("errors") and overall != "failure":
+        return INCOMPLETE
+    return overall
+
+
 def mergeability_unknown(pr: dict) -> bool:
-    """Whether GitHub has not yet computed if ``pr`` merges cleanly.
+    """Whether ``pr`` does not say if it merges cleanly.
 
     GitHub computes mergeability lazily: right after a push, or a change to
     the base branch, the PR detail answers ``mergeable: null`` and
     ``mergeable_state: "unknown"``, and that state may hide a conflict. The
     labeller (``mergeability_unknown`` in ``tools/ci/pr-status-labels.py``)
-    reads it the same way. A payload without either field (a listing entry)
-    is not unknown: it simply does not report mergeability."""
+    reads it the same way. A payload carrying neither field (a pull-request
+    listing entry) does not report mergeability at all, which is unknown
+    too: readiness fails closed rather than trusting a conflict it never saw."""
+    if "mergeable" not in pr and "mergeable_state" not in pr:
+        return True
     return pr.get("mergeable_state") == "unknown" or (
         "mergeable" in pr and pr["mergeable"] is None)
 
@@ -165,6 +191,39 @@ def mergeability_unknown(pr: dict) -> bool:
 def _result(readiness: str, blockers: list) -> dict:
     """The two fields every derivation returns."""
     return {"merge_readiness": readiness, "merge_blockers": blockers}
+
+
+def _stage_reasons(labels: list, subject: str, blockers: list,
+                   waiting: list) -> None:
+    """Append why the labeller's stage on ``subject`` keeps the PR from
+    merging, if it does: an attention label blocks, a stage still running or
+    a draft label left after the PR was marked ready is waiting."""
+    for label in labels:
+        if label in ATTENTION_LABELS:
+            blockers.append(f"the labeller reports '{label}' on {subject}")
+        elif label in IN_PROGRESS_LABELS or label == IMPLEMENTING_LABEL:
+            waiting.append(f"the labeller reports '{label}' on {subject}")
+        elif label in DRAFT_LABELS:
+            waiting.append(f"the labeller still shows '{label}' from the draft "
+                           f"on {subject}; it has not run since the PR was "
+                           "marked ready")
+
+
+def _mergeability_reason(pr: dict, subject: str, blockers: list,
+                         waiting: list) -> None:
+    """Append why GitHub's mergeability of ``subject`` keeps the PR from
+    merging, if it does. ``dirty`` is a conflict and ``blocked`` an unmet
+    branch-protection requirement (a required review or check); both block.
+    Mergeability not yet computed, or not reported, is waiting."""
+    state = pr.get("mergeable_state")
+    if state == "dirty":
+        blockers.append(f"merge conflict between {subject} and its base branch")
+    elif state == "blocked":
+        blockers.append(f"GitHub reports {subject} blocked from merging by an "
+                        "unmet branch-protection requirement")
+    elif mergeability_unknown(pr):
+        waiting.append(f"GitHub has not reported whether {subject} merges "
+                       "cleanly")
 
 
 def _ci_reason(ci_status: Optional[str], subject: str, blockers: list,
@@ -175,6 +234,9 @@ def _ci_reason(ci_status: Optional[str], subject: str, blockers: list,
         return
     if ci_status == "pending":
         waiting.append(f"CI is still running on {subject}")
+    elif ci_status == INCOMPLETE:
+        blockers.append(f"CI on {subject} could only be partly read (a GitHub "
+                        "request failed), so a pass cannot be confirmed")
     else:
         blockers.append(f"CI on {subject} is '{ci_status or 'unknown'}', "
                         "not passing")
@@ -229,51 +291,57 @@ def _companion_facts(owner: str, repo: str, number: int) -> dict:
         error = pr.get("error") if isinstance(pr, dict) else None
         return {"error": error or "the PR could not be fetched"}
     sha = (pr.get("head") or {}).get("sha", "")
-    return {
+    facts = {
         "draft": bool(pr.get("draft")),
-        "ci_status": github_check_status.read_head(owner, repo, sha)["overall_status"]
+        "labels": label_names(pr),
+        "ci_status": head_ci_status(github_check_status.read_head(owner, repo, sha))
         if sha else None,
         "unresolved": unresolved_thread_count(owner, repo, number),
     }
+    for field in ("mergeable", "mergeable_state"):
+        if field in pr:
+            facts[field] = pr[field]
+    return facts
 
 
 def assess(owner: str, repo: str, pr: dict, workstream_id: str = "",
-           org: str = "", ci_status: Optional[str] = None) -> dict:
+           org: str = "", head_ci: Optional[dict] = None) -> dict:
     """Read what :func:`derive` needs about ``pr`` and derive its readiness.
 
     Nothing more is read for a PR that is closed, a draft or being
     implemented: its readiness follows from the payload alone. Otherwise the
-    head commit's CI is read when ``ci_status`` is not given, then the PR's
+    head commit's CI is read when ``head_ci`` is not given, then the PR's
     unresolved review threads and, for a workstream with dependent
     repositories, every open companion PR on the same branch (its draft flag,
-    its head commit's CI and its unresolved threads).
+    labels, mergeability, head commit's CI and unresolved threads).
 
     Args:
         owner: The PR's repository owner.
         repo: The PR's repository name.
-        pr: The GitHub PR payload.
+        pr: The GitHub PR detail payload (``GET /pulls/{number}``), which
+            carries the mergeability fields a listing entry lacks.
         workstream_id: The workstream whose dependent repositories are the
             companions; empty uses the one bound to the request's token.
         org: The caller's explicit org. A caller that addressed one repository
             explicitly asked about that repository alone, so no companions are
             read.
-        ci_status: The head commit's overall status when the caller already
-            read it.
+        head_ci: The head commit's ``github_check_status.read_head`` result
+            when the caller already read it.
 
     Returns:
         dict with ``merge_readiness``, ``merge_blockers``,
         ``unresolved_threads`` (``None`` when not read or unreadable) and
         ``companion_prs`` (one entry per companion PR read).
     """
-    early = derive(pr, ci_status, 0, [])
+    early = derive(pr, None, 0, [])
     if early["merge_readiness"] in (MERGED, CLOSED, PLAN_AWAITING_LAUNCH,
                                     IMPLEMENTATION_IN_PROGRESS):
         return dict(early, unresolved_threads=None, companion_prs=[])
     head = pr.get("head") or {}
-    if ci_status is None:
-        sha = head.get("sha", "")
-        ci_status = github_check_status.read_head(owner, repo, sha)["overall_status"] \
-            if sha else None
+    sha = head.get("sha", "")
+    if head_ci is None and sha:
+        head_ci = github_check_status.read_head(owner, repo, sha)
+    ci_status = head_ci_status(head_ci) if head_ci is not None else None
     unresolved = unresolved_thread_count(owner, repo, pr.get("number"))
     companions = []
     # The pair is explicit when org is: a caller passes org and repo together.
