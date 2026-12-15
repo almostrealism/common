@@ -140,8 +140,10 @@ def read_check_runs(owner: str, repo: str, head_sha: str) -> dict:
     GitHub returns at most one page of check runs per request (30 unless asked
     for more, 100 at most), and matrix shards retried over several attempts can
     put a commit well past that, so a failing check may sit on a later page.
-    Pages are requested until the reported ``total_count`` is collected or a
-    page comes back short, bounded by :data:`_CHECK_RUN_MAX_PAGES`.
+    Pages are requested until the reported ``total_count`` is collected, bounded
+    by :data:`_CHECK_RUN_MAX_PAGES`. A short page ends the listing only when no
+    ``total_count`` was reported; a short page that leaves the reported total
+    uncollected is an incomplete listing and is returned as an error.
 
     Args:
         owner: Repository owner.
@@ -169,8 +171,13 @@ def read_check_runs(owner: str, repo: str, head_sha: str) -> dict:
         listed = result.get("check_runs") or []
         collected.extend(listed)
         total = result.get("total_count", total)
-        if len(listed) < _CHECK_RUN_PAGE_SIZE or (
-                total is not None and len(collected) >= total):
+        if total is not None and len(collected) >= total:
+            return {"check_runs": collected, "total_count": len(collected)}
+        if len(listed) < _CHECK_RUN_PAGE_SIZE:
+            if total is not None:
+                return {"ok": False,
+                        "error": f"the check-run listing ended after "
+                                 f"{len(collected)} of {total} runs"}
             return {"check_runs": collected, "total_count": len(collected)}
     return {"ok": False,
             "error": f"more than {_CHECK_RUN_MAX_PAGES * _CHECK_RUN_PAGE_SIZE} "
@@ -210,6 +217,10 @@ def read_head(owner: str, repo: str, head_sha: str) -> dict:
 
     if isinstance(runs_result, dict) and runs_result.get("ok") is False:
         partial_errors["workflow_runs_error"] = runs_result
+        runs_result = {}
+    elif not isinstance(runs_result, dict):
+        partial_errors["workflow_runs_error"] = {
+            "ok": False, "error": "Unexpected response listing workflow runs"}
         runs_result = {}
 
     workflow_runs = []

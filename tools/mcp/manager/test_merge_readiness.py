@@ -168,6 +168,21 @@ class DeriveTest(unittest.TestCase):
                 f"GitHub reports this PR cannot be merged (mergeable_state "
                 f"'{state}')"], state)
 
+    def test_an_unstable_but_mergeable_pr_blocks(self):
+        result = self.readiness(pull(labels=(READY,), mergeable_state="unstable"))
+        self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED)
+        self.assertEqual(result["merge_blockers"], [
+            "GitHub reports a failing or pending commit status on this PR "
+            "(mergeable_state 'unstable')"])
+        companion = {"repo": "o/dep", "number": 3, "draft": False, "labels": [],
+                     "mergeable": True, "mergeable_state": "unstable",
+                     "ci_status": "success", "unresolved": 0}
+        paired = self.readiness(pull(labels=(READY,)), companions=[companion])
+        self.assertEqual(paired["merge_readiness"], merge_readiness.BLOCKED)
+        self.assertIn("GitHub reports a failing or pending commit status on "
+                      "companion PR o/dep#3 (mergeable_state 'unstable')",
+                      paired["merge_blockers"])
+
     def test_specific_mergeability_reasons_win_over_mergeable_false(self):
         dirty = self.readiness(pull(labels=(READY,), mergeable_state="dirty")
                                | {"mergeable": False})
@@ -466,6 +481,36 @@ class ToolReadinessTest(unittest.TestCase):
         result = server.github_pr_check_status(pr_number=42)
         self.assertIn("check_runs_error", result["errors"])
         self.assertEqual(result["check_runs"], [])
+        self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED)
+
+    @patch.object(server, "_github_request")
+    def test_a_short_page_below_the_reported_total_is_not_ready(self, mock_gh, _):
+        for short in ({"check_runs": [], "total_count": 101},
+                      dict(checks(), total_count=3)):
+            mock_gh.reset_mock()
+            mock_gh.side_effect = [pull(labels=(READY,)), runs(), short,
+                                   {"total_count": 0}]
+            result = server.github_pr_check_status(pr_number=42)
+            self.assertIn("check_runs_error", result["errors"], short)
+            self.assertIn("ended after", result["errors"]["check_runs_error"]["error"])
+            self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED, short)
+            self.assertEqual(mock_gh.call_count, 4, short)
+
+    @patch.object(server, "_github_request")
+    def test_a_short_page_without_a_total_ends_the_listing(self, mock_gh, _):
+        mock_gh.side_effect = [pull(labels=(READY,)), runs(), checks()]
+        result = server.github_pr_check_status(pr_number=42)
+        self.assertNotIn("errors", result)
+        self.assertEqual(len(result["check_runs"]), 1)
+        self.assertEqual(result["merge_readiness"], merge_readiness.READY_TO_MERGE)
+
+    @patch.object(server, "_github_request")
+    def test_an_unreadable_workflow_runs_answer_is_not_ready(self, mock_gh, _):
+        mock_gh.side_effect = [pull(labels=(READY,)), None, checks()]
+        result = server.github_pr_check_status(pr_number=42)
+        self.assertEqual(result["overall_status"], "success")
+        self.assertEqual(result["errors"]["workflow_runs_error"]["error"],
+                         "Unexpected response listing workflow runs")
         self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED)
 
     @patch.object(server, "_github_request")

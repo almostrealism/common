@@ -227,7 +227,10 @@ def _mergeability_reason(pr: dict, subject: str, blockers: list,
     branch-protection requirement (a required review or check); both block.
     Mergeability not yet computed, or not reported, is waiting. Otherwise an
     explicit ``mergeable: false`` blocks whatever the state says: it is
-    GitHub's own verdict that the PR cannot be merged."""
+    GitHub's own verdict that the PR cannot be merged. ``unstable`` blocks as
+    well: GitHub sees a failing or pending commit status on the head, which the
+    CI reading (check runs first, commit status only as a fallback) may not
+    have counted, so a green CI reading is not enough to call the PR ready."""
     state = pr.get("mergeable_state")
     if state == "dirty":
         blockers.append(f"merge conflict between {subject} and its base branch")
@@ -240,6 +243,10 @@ def _mergeability_reason(pr: dict, subject: str, blockers: list,
     elif pr.get("mergeable") is False:
         blockers.append(f"GitHub reports {subject} cannot be merged "
                         f"(mergeable_state '{state}')")
+    elif state == "unstable":
+        # TODO(review): pipeline bookkeeping statuses (failing remediation-submitted/-outcome/-rejected) also make GitHub report unstable.
+        blockers.append(f"GitHub reports a failing or pending commit status on "
+                        f"{subject} (mergeable_state 'unstable')")
 
 
 def _ci_reason(ci_status: Optional[str], subject: str, blockers: list,
