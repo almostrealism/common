@@ -24,9 +24,11 @@ import java.nio.file.Path;
 
 /**
  * Pins the detection contract of {@link ProducerPatternDetector}: within a
- * computation source tree ({@code /ml/src/main/java/} or {@code /studio/}),
- * {@code .evaluate()} and {@code .toDouble()} calls in non-boundary methods
- * are flagged; the same calls outside a computation tree are not.
+ * computation source tree (the main sources of the base, compute and domain
+ * modules, {@code /ml/src/main/java/} or {@code /studio/}), {@code .evaluate()}
+ * and {@code .toDouble()} calls in non-boundary methods are flagged; the same
+ * calls outside a computation tree, in a documented host-build boundary, or
+ * grandfathered in the ledger are not.
  */
 public class ProducerPatternDetectorTest extends PolicyDetectorTestBase {
 
@@ -113,5 +115,94 @@ public class ProducerPatternDetectorTest extends PolicyDetectorTestBase {
 		Assert.assertEquals(1, detector.getViolations().size());
 		Assert.assertEquals("HIDDEN_OPERATION_LAMBDA",
 				detector.getViolations().get(0).getRule());
+	}
+
+	/**
+	 * Scans a {@code forward()} method that evaluates a Producer, written at
+	 * {@code path}, with no ledger.
+	 *
+	 * @param path  the path beneath a temporary root
+	 * @return the detector after the scan
+	 * @throws IOException if the file cannot be written
+	 */
+	private ProducerPatternDetector scanEvaluate(String path) throws IOException {
+		Path file = writeSourceAt(path,
+				"public class Sample {\n" +
+				"\tvoid forward() {\n" +
+				"\t\tresult.evaluate();\n" +
+				"\t}\n" +
+				"}\n");
+		ProducerPatternDetector detector = new ProducerPatternDetector(file.getParent(), ViolationBaseline.empty());
+		detector.scanFile(file);
+		return detector;
+	}
+
+	/** The base, compute and domain layers' main sources are computation trees. */
+	@Test(timeout = 10000)
+	public void detectsEvaluateInBaseComputeAndDomainTrees() throws IOException {
+		for (String path : new String[] {
+				"base/hardware/src/main/java/org/almostrealism/hardware/Sample.java",
+				"compute/geometry/src/main/java/org/almostrealism/geometry/Sample.java",
+				"domain/space/src/main/java/org/almostrealism/space/Sample.java"}) {
+			ProducerPatternDetector detector = scanEvaluate(path);
+			Assert.assertEquals(path, 1, detector.getViolations().size());
+			Assert.assertEquals(ProducerPatternDetector.EVALUATE_RULE, detector.getViolations().get(0).getRule());
+		}
+	}
+
+	/** A module named like a layer under another tree, and test sources, are not scanned. */
+	@Test(timeout = 10000)
+	public void ignoresFlowtreeBaseAndLayerTests() throws IOException {
+		Assert.assertFalse(scanEvaluate("flowtree/base/src/main/java/io/flowtree/Sample.java").hasViolations());
+		Assert.assertFalse(scanEvaluate("domain/space/src/test/java/org/almostrealism/space/Sample.java").hasViolations());
+	}
+
+	/** The documented host-build boundaries may evaluate; other methods of the same files may not. */
+	@Test(timeout = 10000)
+	public void allowsHostBuildBoundaries() throws IOException {
+		Path mesh = writeSourceAt("domain/space/src/main/java/org/almostrealism/space/Mesh.java",
+				"public class Mesh {\n" +
+				"\tpublic static Mesh gridSurface(PackedCollection heights) {\n" +
+				"\t\tPackedCollection v = vertices.evaluate();\n" +
+				"\t\tdouble h = heights.toDouble(0);\n" +
+				"\t\treturn null;\n" +
+				"\t}\n" +
+				"\tpublic void intersect() {\n" +
+				"\t\tPackedCollection v = vertices.evaluate();\n" +
+				"\t}\n" +
+				"}\n");
+		ProducerPatternDetector detector = new ProducerPatternDetector(mesh.getParent(), ViolationBaseline.empty());
+		detector.scanFile(mesh);
+		Assert.assertEquals(1, detector.getViolations().size());
+		Assert.assertEquals(8, detector.getViolations().get(0).getLineNumber());
+
+		Path data = writeSourceAt("domain/space/src/main/java/org/almostrealism/space/MeshData.java",
+				"public class MeshData {\n" +
+				"\tpublic synchronized BoundingVolumeHierarchy getBoundingVolumeHierarchy() {\n" +
+				"\t\tPackedCollection bounds = triangleBounds.evaluate();\n" +
+				"\t\treturn null;\n" +
+				"\t}\n" +
+				"}\n");
+		detector = new ProducerPatternDetector(data.getParent(), ViolationBaseline.empty());
+		detector.scanFile(data);
+		Assert.assertFalse(detector.hasViolations());
+	}
+
+	/** A grandfathered site passes; the same call on an edited line fails. */
+	@Test(timeout = 10000)
+	public void baselinedSitePassesAndEditedLineFails() throws IOException {
+		String path = "domain/space/src/main/java/org/almostrealism/space/Sample.java";
+		String row = ProducerPatternDetector.EVALUATE_RULE + "\t" + path + "\t1\tresult.evaluate();\n";
+		Path file = writeSourceAt(path,
+				"public class Sample {\n" +
+				"\tvoid forward() {\n" +
+				"\t\tresult.evaluate();\n" +
+				"\t\tother.evaluate();\n" +
+				"\t}\n" +
+				"}\n");
+		ProducerPatternDetector detector = new ProducerPatternDetector(file.getParent(), ViolationBaseline.parse(row));
+		detector.scanFile(file);
+		Assert.assertEquals(1, detector.getViolations().size());
+		Assert.assertEquals(4, detector.getViolations().get(0).getLineNumber());
 	}
 }

@@ -18,10 +18,14 @@ fi
 if [[ "$FILE_PATH" == *Test.java || "$FILE_PATH" == *Tests.java ]]; then
     exit 0
 fi
+if [[ "$FILE_PATH" == *flowtree/* || "$FILE_PATH" == */src/test/* ]]; then
+    exit 0
+fi
 
-# Only paths where producer pattern is required
+# Only paths where producer pattern is required: every layer the
+# ProducerPatternDetector and HostMathDetector CI rules scan.
 RELEVANT=false
-for path in "engine/ml/src/main" "engine/audio/src/main" "studio/" "domain/graph/src/main" "compute/algebra/src/main" "compute/geometry/src/main"; do
+for path in "engine/ml/src/main" "engine/audio/src/main" "engine/render/src/main" "studio/" "domain/" "compute/" "base/"; do
     if [[ "$FILE_PATH" == *"$path"* ]]; then
         RELEVANT=true
         break

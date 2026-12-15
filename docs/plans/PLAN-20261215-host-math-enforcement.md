@@ -1,7 +1,7 @@
 ---
-status: in-progress
+status: completed
 created: 2026-12-15
-closed:
+closed: 2026-12-15
 tracker: [3567f0b0-6cab-4a2b-a4a3-d748df59ee94, 0727f5b5-c38b-4f64-8ae7-66b7d5f6aa24]
 ---
 
@@ -19,9 +19,9 @@ The work has three parts, and each can land through a different route:
 |---|---|---|
 | Review-prompt rule | `tools/ci/prompts/general-review.txt` | **Landed** on `ci/qa-retro-20261214-proposals`, pinned by `test_general_review_puts_branch_written_host_math_in_scope` |
 | Retrospective prefix (`qa/master-fix-`) | `.github/workflows/master-agent-dispatch.yaml` | **Landed** on the same branch, pinned by `test_the_retrospective_survey_covers_the_master_fix_round` |
-| Denying PreToolUse edit hook | `.claude/hooks/` and `.claude/settings.json` | **Ready to land, not landed.** The session that built it could not write under `.claude/` (see "Why the hook is not in the tree"). The source and tests are below, to be copied verbatim |
-| CI detector rule and widened detector scope | `engine/utils` detectors, `analysis.yaml` | **Waiting for the owner's authorization.** Specified exactly below |
-| Burn-down baseline in `BURN_DOWN_FILES` | `analysis.yaml` | **Left for the detector step.** It cannot be wired ahead of the detector (see "The baseline") |
+| Denying PreToolUse edit hook | `.claude/hooks/` and `.claude/settings.json` | **Landed** on the same branch, verbatim from the blocks below, registered and run by the `python-tests` job |
+| CI detector rule and widened detector scope | `engine/utils` detectors, `analysis.yaml` | **Landed** under the owner's authorization: `HostMathDetector`, the widened `ProducerPatternDetector` with its `HOST_BUILD_BOUNDARIES` allow-list, and the shared `ViolationBaseline` ledger |
+| Burn-down baseline in `BURN_DOWN_FILES` | `analysis.yaml` | **Landed** with option (b) below: the `BURN_DOWN_FILES` loop skips a ledger absent on `origin/master`, so the change that introduces it passes |
 
 ## Why the hook is not in the tree
 
