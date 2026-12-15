@@ -523,7 +523,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 		Vertex[] v = getVectors(true);
 		PackedCollection corners = Vector.table(3, t.length);
 
-		// TODO(review): per-vertex setFrom copy loop; consider one gather over a packed vertex bank
+		// Host copy loop; tracked as "Kernelize Mesh/DefaultVertexData getMeshPointData triangle-corner gather"
 		for (int i = 0; i < t.length; i++) {
 			for (int j = 0; j < 3; j++) {
 				corners.setFrom(9 * i + 3 * j, v[t[i][j]], 0, 3);

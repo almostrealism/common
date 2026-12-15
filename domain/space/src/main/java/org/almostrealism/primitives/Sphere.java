@@ -285,7 +285,7 @@ public class Sphere extends AbstractSurface implements DistanceEstimator, CodeFe
 
 	@Override
 	public double estimateDistance(Ray r) {
-		// TODO(review): evaluates a graph per call; a ray-march loop over this would evaluate per step
+		// Evaluates per call; tracked as "Give DistanceEstimator a producer form so Sphere.estimateDistance is not evaluated per call"
 		return length(subtract(cp(r.getOrigin()), cp(getLocation())))
 				.subtract(c(getSize())).evaluate().toDouble();
 	}
