@@ -110,7 +110,7 @@ note it in your shortlist for a person.
    your summary with every task you closed in step 2, each with its id, its
    title and its evidence: the fixing commit's full SHA and what in that
    commit's code fixed the task, and, for a task that names a test, the test,
-   the master run's URL and the job in which it passed. A closure is reviewable
+   the master run's URL and every job in which it passed. A closure is reviewable
    only if its evidence is in front of the reviewer, so never summarize closures
    as a count. Write "no tasks closed" when there were none. Then post one
    short, ranked shortlist of the tasks a person should look at next — the
@@ -165,28 +165,38 @@ not pass one stays open and goes on the shortlist, whatever your confidence.
    already shows the fix still stands on master. A run whose head precedes the
    fix, or sits on another line of history, never does. Then show, from that
    run, that the named test ran and passed: open the run with
-   `github_workflow_run_status`, find the job that runs the test, and read that
-   job's log with `github_job_logs` (or the Surefire reports the run kept) for
-   the test's own result — for a Python test, its own `ok`/`PASSED` line in
-   the unittest or pytest output. A green run is not enough by itself: the
-   test may have been skipped, excluded by the run's test depth or profile, or
-   in a job that did not run. The test must appear as run,
+   `github_workflow_run_status`, find every job that runs the test, and read
+   each such job's log with `github_job_logs` (or the Surefire reports the run
+   kept) for the test's own result — for a Python test, its own `ok`/`PASSED`
+   line in the unittest or pytest output. A green run is not enough by itself:
+   the test may have been skipped, excluded by the run's test depth or profile,
+   or in a job that did not run. The test must appear as run,
    with no failure, error or skip. When the task names a whole Java test class
    or a Python test file, every test in it must appear so: one passing method
-   does not vouch for the rest of the class or file. If no such run exists yet,
-   the task stays open; the next round will find the run.
+   does not vouch for the rest of the class or file. A lane's tests can be
+   sharded across several matrix jobs (`AR_TEST_GROUP`/`AR_TEST_GROUPS`), and
+   one lane's job is not another's, so read every job of every lane that runs
+   the module or suite, every shard included, until each test is accounted
+   for. The gate fails for a test you cannot find as passed in some job, and
+   for a test that failed or errored in any job that ran it. If no such
+   run exists yet, the task stays open; the next round will find the run.
 
 3. **A closing note on the task that names both.** Immediately before closing,
    read the task again with `tracker_get_task` and its artifacts with
    `tracker_list_artifacts`, and close it only if it is still open and passes
    the reopen check below on what you just read; anything a person did since you
-   first read it wins. Close the task with one `tracker_update_task` call that
+   first read it wins. Your evidence was gathered against the task as you first
+   read it, so if its title, description or artifacts changed since then — a
+   new requirement, a newly named test — that evidence no longer covers it:
+   run gates 1 and 2 again against what you just read, and write the closing
+   note for that current scope, or leave the task open and list it. Close the
+   task with one `tracker_update_task` call that
    sets `status` to `closed` and replaces the `description` with the closing
    note followed by the task's existing description, unchanged. The note is a
    single first line, dated with today's UTC date (`date -u +%Y-%m-%d`), in
    this form:
 
-       Closed by backlog triage: <date>. Fixed by <full SHA> (<what the commit changed that fixes the task>). <test> passed in <master run URL>, job <job name>.
+       Closed by backlog triage: <date>. Fixed by <full SHA> (<what the commit changed that fixes the task>). <test> passed in <master run URL>, jobs <every job name in which it passed>.
 
    Leave out the test sentence only when the task names no test. The note is
    what makes the closure reviewable — a person reads it on the task itself —

@@ -220,6 +220,28 @@ def _expanded(template):
         _read(template))
 
 
+def render_backlog_triage(output, interval):
+    """Renders backlog-triage.txt to ``output`` through the qa-round builder
+    the way qa-round.yaml does, with ``interval`` as MIN_INTERVAL_DAYS (None
+    leaves it unset), and returns the completed process. Shared with
+    ``test_backlog_triage_close_gate``."""
+    env = dict(os.environ)
+    env.update({
+        "BRANCH": "qa/backlog-triage-20261203-000000",
+        "BASE_BRANCH": "master",
+        "REPO_URL": "git@github.com:example/common.git",
+        "PROMPT": "tools/ci/prompts/backlog-triage.txt",
+    })
+    env.pop("TEMPLATE_VARS", None)
+    env.pop("LEADS_FILE", None)
+    env.pop("MIN_INTERVAL_DAYS", None)
+    if interval is not None:
+        env["MIN_INTERVAL_DAYS"] = interval
+    return subprocess.run(
+        ["bash", os.path.join(_PROMPT_DIR, _GENERIC_QA_BUILDER), _REPO_ROOT, output],
+        env=env, capture_output=True, text=True, timeout=60)
+
+
 class PromptBuilderTests(unittest.TestCase):
     """Runs each builder for real, in a throwaway directory."""
 
@@ -946,136 +968,10 @@ class PromptBuilderTests(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
 
-    def test_backlog_triage_closes_only_behind_the_evidence_gate(self):
-        """The round may close an already-fixed task only when it cites the
-        fixing commit on master, verified by reading the code rather than
-        matching a title, and, for a task naming a test, a master run at or
-        after the fixing commit in which that test ran and passed. Rendered as
-        qa-round.yaml renders it, the prompt must state each gate against the
-        substituted base branch,
-        record the closure in a dated note written in the same
-        `tracker_update_task` call, and refuse every other kind of closure."""
-        result = self._render_backlog_triage("1")
-        self.assertEqual(0, result.returncode, result.stderr)
-        text = " ".join(_read(self.output).split())
-        self.assertIn("## Closing an already-fixed task", text)
-        for phrase in ("git merge-base --is-ancestor <sha> origin/master",
-                       "read the code at that commit",
-                       "A commit whose title or message matches the task is not evidence on its own",
-                       "Listing the later commits is not that check",
-                       "git diff <sha> origin/master -- <paths the fix changed>",
-                       "git log <sha>..origin/master -- <paths>",
-                       "a revert, a partial revert or a rewrite of the fixed code all count",
-                       "a master run that includes the fix, in which that test passed",
-                       "`analysis.yaml` and branch `master`",
-                       "git merge-base --is-ancestor <fixing sha> <run's head sha>",
-                       "is the fixing commit or a descendant of it",
-                       "A run at the fixing commit itself qualifies",
-                       "A run whose head precedes the fix",
-                       "`github_job_logs`", "A green run is not enough by itself",
-                       "no failure, error or skip",
-                       "When the task names a whole Java test class or a Python test file, every test in it must appear so",
-                       "Closed by backlog triage: <date>. Fixed by <full SHA>",
-                       "date -u +%Y-%m-%d", "sets `status` to `closed`",
-                       "followed by the task's existing description, unchanged",
-                       "anyone who disagrees reopens the task",
-                       "a person reopened it"):
-            with self.subTest(phrase=phrase):
-                self.assertIn(phrase, text)
-
-    def test_backlog_triage_holds_python_tests_to_the_run_gate(self):
-        """This repository's master workflow runs Python suites as well as
-        Java ones, so a task naming a Python test — a test file, a pytest node
-        id, a unittest id or a `test_*` function — must face the same run gate
-        as a `Class#method`. Otherwise such a task could be closed with no
-        master run showing its test passed."""
-        result = self._render_backlog_triage("1")
-        self.assertEqual(0, result.returncode, result.stderr)
-        text = " ".join(_read(self.output).split())
-        for phrase in ("names a Java test class or a `Class#method`, or a Python test",
-                       "a pytest node id (`path/test_x.py::test_name`)",
-                       "a unittest id (`module.Class.test_name`",
-                       "or a `test_*` function",
-                       "Python tests are held to this gate exactly as Java tests are",
-                       "a Python test that no job of that workflow runs can never pass this gate",
-                       "its own `ok`/`PASSED` line"):
-            with self.subTest(phrase=phrase):
-                self.assertIn(phrase, text)
-        gate = text[text.index("## Closing an already-fixed task"):
-                    text.index("3. **A closing note on the task")]
-        self.assertIn("pytest node id", gate)
-        self.assertNotIn("names a test class or a `Class#method`. For such", text)
-
-    def test_backlog_triage_never_recloses_a_task_a_person_reopened(self):
-        """The record of an automated closure must survive a person editing the
-        description, and a reopen made after the round first read the task must
-        win. The prompt therefore re-reads the task and its artifacts just
-        before closing, repeats the closing note as a `comment` artifact, and
-        treats a note found in either place on an open task as a person's
-        reopen, not as a candidate to close again."""
-        result = self._render_backlog_triage("1")
-        self.assertEqual(0, result.returncode, result.stderr)
-        text = " ".join(_read(self.output).split())
-        for phrase in ("Immediately before closing, read the task again with `tracker_get_task`",
-                       "its artifacts with `tracker_list_artifacts`",
-                       "close it only if it is still open",
-                       "anything a person did since you first read it wins",
-                       "record the same note as a `comment` artifact with `tracker_add_artifact`",
-                       "its description contains a \"Closed by backlog triage:\" line anywhere, or any of its artifacts does"):
-            with self.subTest(phrase=phrase):
-                self.assertIn(phrase, text)
-        self.assertNotIn("already begins with a \"Closed by backlog triage:\" line", text)
-        self.assertLess(text.index("Immediately before closing"),
-                        text.index("Close the task with one `tracker_update_task` call"))
-
-    def test_backlog_triage_closes_nothing_else_and_reports_every_closure(self):
-        """Beyond the evidence gate the round still closes nothing — not a
-        stale-looking task, not a duplicate — never declines a task and never
-        promotes a non-blocking one, and an unsure candidate stays listed. Its
-        summary opens with every closure and the evidence behind it, and the
-        gate section sits between the numbered steps that refer to it and the
-        limits that stay with a person."""
-        result = self._render_backlog_triage("1")
-        self.assertEqual(0, result.returncode, result.stderr)
-        text = " ".join(_read(self.output).split())
-        for phrase in ("Nothing else is closed by this round",
-                       "looks stale, abandoned, superseded",
-                       "Duplicates are folded as step 1 describes, never closed",
-                       "never close a task because it looks stale",
-                       "do not decline any task",
-                       "do not move a non-master-blocking task to `ready`",
-                       "the task stays open and goes on the shortlist",
-                       "Report every closure",
-                       "never summarize closures as a count",
-                       "no tasks closed",
-                       "the master run's URL and the job in which it passed"):
-            with self.subTest(phrase=phrase):
-                self.assertIn(phrase, text)
-        self.assertNotIn("Do not close them yourself", text)
-        self.assertLess(text.index("Report every closure"),
-                        text.index("## Closing an already-fixed task"))
-        self.assertLess(text.index("## Closing an already-fixed task"),
-                        text.index("## What stays with a person"))
-
     def _render_backlog_triage(self, interval):
-        """Renders backlog-triage.txt through the qa-round builder the way
-        qa-round.yaml does, with ``interval`` as MIN_INTERVAL_DAYS (None leaves
-        it unset), and returns the completed process."""
-        env = dict(os.environ)
-        env.update({
-            "BRANCH": "qa/backlog-triage-20261203-000000",
-            "BASE_BRANCH": "master",
-            "REPO_URL": "git@github.com:example/common.git",
-            "PROMPT": "tools/ci/prompts/backlog-triage.txt",
-        })
-        env.pop("TEMPLATE_VARS", None)
-        env.pop("LEADS_FILE", None)
-        env.pop("MIN_INTERVAL_DAYS", None)
-        if interval is not None:
-            env["MIN_INTERVAL_DAYS"] = interval
-        return subprocess.run(
-            ["bash", os.path.join(_PROMPT_DIR, _GENERIC_QA_BUILDER), _REPO_ROOT, self.output],
-            env=env, capture_output=True, text=True, timeout=60)
+        """Renders backlog-triage.txt into this test's output file; see
+        :func:`render_backlog_triage`."""
+        return render_backlog_triage(self.output, interval)
 
     def test_backlog_triage_review_window_is_derived_from_the_interval(self):
         """The merged-PR window is about one and a half times the round's
