@@ -141,6 +141,31 @@ it back". `RatePopulation` already has this shape, so it builds its tick from `n
 rather than inlining the expression. The interface does not supply a default `tick()`, because
 the next-state buffer and the operation names belong to the system.
 
+**State completeness.** The rest of the design restores a system from what it recorded: every
+sample starts from an initial state written into `getState()` (4.5), the adjoint restores
+`(r_t, u_t)` into `getState()` and `getDrive()` (4.3), and a checkpoint replay restores a
+segment start into `getState()` after `reset()` and setup have run (4.7). That is correct only
+if `getState()` and `getDrive()` are *everything* the step reads that changes from step to step.
+The interface therefore states, in its javadoc, that:
+
+- `nextState()` depends only on `getState()`, `getDrive()`, the collections of
+  `getParameters()` and values that never change during or between runs (for example
+  `RatePopulation`'s borrowed row scale and coupling matrix when they are not trained). There is
+  no hidden recurrent state: no second buffer the step updates, no step counter of the system's
+  own, no random state.
+- If the system is a `Setup` or a `Lifecycle`, its `setup()` and `reset()` may write
+  `getState()` (which the boundary inputs of 4.5 and 4.7 then overwrite) but must not change
+  `getDrive()`'s meaning, the parameters or anything else `nextState()` reads. A trainer's
+  updates would otherwise be undone between samples, or a replay would start from a state that
+  was never recorded.
+
+This is a documented contract, not a runtime check. A system that needs more recurrent state
+packs it into `getState()` (the next paragraph), which then makes it recorded and restored like
+the rest. Step 5 tests the contract through `TrajectoryModel` with a small test system that is a
+`Setup` and a `Lifecycle` whose setup and reset overwrite `getState()` with a nonzero constant:
+its readouts and gradients must equal those of the same system without the hooks. Step 7 repeats
+that test under checkpoint replay.
+
 One state collection is deliberate (Q-F). A system with several state vectors (membrane plus
 conductance) packs them into one collection, or the interface is widened when such a system
 first needs gradients. Spiking systems are out of scope in any case (section 10).
@@ -188,7 +213,9 @@ The key decision is that **the backward sweep is itself a dynamical system**, wi
 `λ = a_{t+1}`, and a `SimulationRunner` steps it. A new class in `compute/time`,
 `TemporalAdjoint implements Temporal, Setup, Destroyable` (name open, Q-B), is built from a
 `DifferentiableTemporal`, the trajectory and drive recordings, the readout `h`, the loss-gradient
-collection `G`, and a list of `(target producer, accumulator collection)` pairs. It also takes
+buffer `G` (in `TrajectoryModel` an owned buffer the model fills on each backward, never the
+caller's collection; see 4.5), and a list of `(target producer, accumulator collection)` pairs.
+It also takes
 the device step counter of the runner that will step it, through the existing caller-supplied
 counter constructor of `SimulationRunner`. Its adjoint step counter `m` maps to forward time
 `t = T − 1 − m`. (Throughout this plan `k` is only the readout interval and `m` only the adjoint
@@ -309,7 +336,7 @@ Its contract is the one `ModelOptimizer` needs:
 | `getOutputShape()` / `getOutput()` | The readout recording buffer, `(T/k, width)` |
 | constructor | Takes the system, `T`, the readout `h` and its interval `k`. Checks, in this order and each with an `IllegalArgumentException` naming the values: `T > 0`, `k > 0`, then `T % k == 0` (section 3). The positivity checks come first because `T % 0` throws `ArithmeticException` and a negative `k` can pass the modulus test, failing later and less clearly in `SimulationRunner`'s interval check. Builds the forward runner and its recordings; does not build the adjoint (4.4) |
 | `submitForward(dependsOn, drive, initialState?)` | Takes the drive sequence `(T, n_in)` (primary input) and the optional initial state (argument 0). Then, as one host submission: copy them into the model's owned drive-sequence and initial-state buffers, `forward.reset()`, then `forward.run(T)`. The initial state is written by a boundary input of the forward runner at interval `T`, so it is due only before step 0 of that run (see the ordering note below). That input is registered unconditionally and copies from the owned initial-state buffer, which the submission fills with the caller's state or with zeros when none is given, so every sample starts from the stated state and never from what the previous pass left behind |
-| `submitBackward(dependsOn, G)` | Binds `G`. On the first call, builds the `TemporalAdjoint`, the adjoint runner and the update list from the current slots (4.4). Then, as one host submission: `adjoint.reset()`, `adjoint.run(T)`, then the compiled parameter updates |
+| `submitBackward(dependsOn, G)` | On the first call, builds the `TemporalAdjoint`, the adjoint runner and the update list from the current slots (4.4), with the readout injection compiled against the model's owned loss-gradient buffer `(T/k, width)`. Then, as one host submission: copy *this call's* `G` into that owned buffer (see "How a pass binds the caller's collections" below; `G` of a shape other than `(T/k, width)` is rejected with `IllegalArgumentException` when the call is made), `adjoint.reset()`, `adjoint.run(T)`, then the compiled parameter updates |
 | input gradient | The drive-gradient buffer, `∂L/∂u` (and `∂L/∂r_0` alongside), for a caller that chains this model behind another, which is the later implant case |
 
 Both submissions are host submissions (`Submittable.of`), because each contains a
@@ -347,10 +374,27 @@ next pass other inputs as soon as the call returns. `TrajectoryModel` keeps the 
   sample's forward, which overwrites both recordings, is ordered after this backward's
   completion. Rebinding the drive for sample `i + 1` therefore cannot change the gradients of
   sample `i`.
-- `G` is bound when `submitBackward` is called. Its contents must not change until the
-  backward's completion fires, which is `CompiledModel`'s rule too. `ModelOptimizer` respects it
-  because it writes the next loss gradient only after the next forward, which is ordered after
-  this backward.
+- `G` is handled the same way. The adjoint, and with it the readout injection, is compiled once
+  (on the first backward), so the injection must not read the `G` collection of whichever call
+  happened to build it: `ModelOptimizer` may pass a different collection for every sample. The
+  injection reads the model's owned loss-gradient buffer instead, and each backward submission
+  first copies its own `G` into that buffer. The caller's `G` must not change until that copy
+  has run, which is `CompiledModel`'s rule too (its contents must not change until the
+  backward's completion fires). `ModelOptimizer` respects it because it writes the next loss
+  gradient only after the next forward, which is ordered after this backward.
+
+*How a pass binds the caller's collections.* The copies above are compiled once, so they cannot
+close over a particular caller collection either. Each reads through a `CollectionContainer`
+(`compute/algebra`, `org.almostrealism.collect.computations`, created with
+`CollectionCreationFeatures.container(shape)`): an operation compiled once against a container
+reads whichever collection is set on it when the operation is issued. This is the mechanism
+`CompiledModel` already uses: its `InputContainer` extends `CollectionContainer`, and
+`submitBackward` sets the output-gradient container before submitting the compiled backward.
+`TrajectoryModel` keeps one container each for the drive sequence, the initial state and `G`.
+The container is set *inside* the submitted host operation, from the collection that call
+captured, immediately before the compiled copy runs. It is not set when the call is made, so a
+later call made before an earlier submission runs cannot redirect that earlier copy. The shape
+check runs when the call is made, as `InputContainer.set` does.
 
 With the host submissions above, each call runs its whole pass before it returns
 (`Submittable.of` waits for the dependency, runs the operation and returns `null`), so today
@@ -431,7 +475,7 @@ horizon needs it (Q-H). The design is settled now so that the earlier steps do n
 |---|---|---|
 | Epochs × samples, validation, patience, early stopping | **`ModelOptimizer.optimize(epochs)`**, unchanged | It calls `submitForward`, the loss gradient and `submitBackward` on a `TrainableModel`, exactly as for a layer model |
 | Forward steps `t = 0 … T−1` | **The forward `SimulationRunner.run(T)`** | `TrajectoryModel.submitForward` calls `run` once. It is a pass, not a loop |
-| Adjoint steps `k = 0 … T−1` | **The adjoint `SimulationRunner.run(T)`** | `TrajectoryModel.submitBackward` calls `run` once |
+| Adjoint steps `m = 0 … T−1` | **The adjoint `SimulationRunner.run(T)`** | `TrajectoryModel.submitBackward` calls `run` once |
 | Replay segments (checkpointing, 4.7) | **The adjoint runner's boundary listener schedule**, plus the **replay `SimulationRunner.run(C)`** | The listener is the documented host hook. It dispatches a compiled restore and one `run(C)` of a different runner, which owns its own steps |
 
 `TrajectoryModel`, `TemporalAdjoint` and the system contain no `for` loop over epochs, samples
@@ -577,7 +621,8 @@ shows up as an oversized operation.
 The order is a dependency chain. Steps 1 and 4 are independent of each other and of step 2.
 
 **Step 1: `DifferentiableTemporal` and before-step recording** (`compute/time`).
-Add the interface (4.1) and `recordBeforeStep` (4.2).
+Add the interface (4.1), with the tick and state-completeness contracts in its javadoc, and
+`recordBeforeStep` (4.2).
 *Acceptance:* a new test steps a small element-local system with
 `recordBeforeStep(state, 1, T)` and asserts that row `t` equals the state entering step `t`
 (row 0 is the initial condition) and that `record(...)` is unchanged. A boundary input that
@@ -645,7 +690,13 @@ initial-state collections it passed, then calls `submitBackward`, and asserts th
 gradients equal those of an untouched run of sample 1. This shows the adjoint reads only the
 recordings. Two consecutive forwards with no initial state both start from zero: the second
 sample's readout equals that sample run on a fresh model, even though the preceding backward
-left the state at `r_0`.
+left the state at `r_0`. Two consecutive backward passes are given two *distinct* `G`
+collections (not one collection overwritten), and the second pass's gradients equal those of
+the second `G` on a fresh model, which shows the once-compiled injection reads the owned
+loss-gradient buffer rather than the first call's collection (4.5). A `G` of the wrong shape is
+rejected. The state-completeness contract of 4.1 is tested with a system whose `Setup` and
+`Lifecycle` hooks overwrite its state: readouts and gradients equal those of the same system
+without the hooks.
 
 **Step 6: Scale measurement and the internals page** (`studio/bioscience` test, `docs/internals`).
 The section 8 scale check on the 250-type fixture, plus
@@ -663,7 +714,9 @@ the FP tolerance of section 8 (exactly, if the replay is bitwise deterministic o
 the test reports which), on native and on the Metal lane. Peak state-recording memory is
 `(T/C + C)·n`, asserted from the recording capacities. The drive recording, `T·n_in`, is not
 part of that bound. `T % C != 0` is rejected at
-construction.
+construction. The step 5 test of a system with state-overwriting `Setup`/`Lifecycle` hooks
+(4.1) passes with checkpointing on, since each replay runs `reset()` and setup before its
+restore.
 
 Steps 1–6 replace the single S7 task `27b10238`; the connectome plan's S7 does not ask for
 checkpointing, so step 7 is not part of that replacement. After approval, `27b10238` is
