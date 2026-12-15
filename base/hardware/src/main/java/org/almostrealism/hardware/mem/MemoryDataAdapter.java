@@ -259,11 +259,8 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	/**
 	 * Verifies that this data, at its {@link #getDelegatedLength() delegated length}, can be a
 	 * view of {@code m} at {@code offset}, without changing anything. A {@code null} delegate is
-	 * always acceptable.
-	 *
-	 * <p>A view of a root spans either its logical elements, which a view without an ordering
-	 * reads through the root's ordering (so a compact root storing 3 of 9 still has 9), or its
-	 * backing memory, the delegated length, which a gather makes the longer of the two.</p>
+	 * always acceptable. The view may span the {@link MemoryData#getViewableLength() viewable
+	 * length} of {@code m}.
 	 *
 	 * @param m      the prospective delegate, or {@code null}
 	 * @param offset the offset within {@code m}
@@ -274,8 +271,7 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	private void checkDelegate(MemoryData m, int offset) {
 		if (m == null) return;
 
-		int extent = m.getDelegate() == null ?
-				Math.max(m.getMemLength(), m.getDelegatedLength()) : m.getMemLength();
+		int extent = m.getViewableLength();
 
 		if (m == this) {
 			throw new IllegalArgumentException("Circular delegate reference");

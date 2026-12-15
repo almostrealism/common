@@ -626,6 +626,40 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	}
 
 	/**
+	 * Returns the number of elements a view of this data may span. A view of data with a
+	 * delegate spans the logical elements of that data. A view of data that owns its memory spans
+	 * either its logical elements, which a view without an ordering reads through this data's
+	 * ordering (so a compact collection storing 3 of 9 elements still has 9), or its backing
+	 * memory, the {@link #getDelegatedLength() delegated length}, whichever is longer (a gather
+	 * makes the backing memory the longer of the two).
+	 *
+	 * @return the number of elements, counted from the start of this data, a view may address
+	 */
+	default int getViewableLength() {
+		return getDelegate() == null ? Math.max(getMemLength(), getDelegatedLength()) : getMemLength();
+	}
+
+	/**
+	 * Returns the number of elements that the ordering of a view of this data, starting at the
+	 * given offset, may address. For data that owns its memory, this is the
+	 * {@link #getViewableLength() viewable length} after the offset, so an ordering that reaches
+	 * past it, such as a shift, would address memory that was never allocated.
+	 *
+	 * <p>Data that is itself a view does not bound this: the ordering of a view of it is composed
+	 * with its own {@link #getMemOrdering() memory ordering}, and an unbounded shift may address
+	 * elements of the data it views beyond its own length, as a reshape of a shifted view does.
+	 * For such data this is {@link Long#MAX_VALUE}, and the data that owns the memory bounds
+	 * the view instead.</p>
+	 *
+	 * @param offset the offset of the view within this data
+	 * @return the number of elements a view at that offset may address
+	 */
+	default long getViewCapacity(int offset) {
+		// TODO(review): an ordered view composes through this root's ordering, so a gather root (delegated > logical) overstates capacity
+		return getDelegate() == null ? getViewableLength() - (long) offset : Long.MAX_VALUE;
+	}
+
+	/**
 	 * If a delegate is set using this method, then the {@link Memory} for the delegate
 	 * should be used to store and retrieve data, with the specified offset. The offset
 	 * size is based on the size of a double, it indicates the number of double values

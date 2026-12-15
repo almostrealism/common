@@ -493,7 +493,8 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 		assertEquals(5, two.indexOf(3));
 		assertEquals(6, two.getExtent(4));
 		assertEquals(4, new DefaultTraversalOrdering().getExtent(4));
-		assertEquals(5, new DefaultTraversalOrdering(2, OptionalInt.of(3)).getExtent(4));
+		assertEquals(6, new DefaultTraversalOrdering(2, OptionalInt.of(3)).getExtent(4));
+		assertEquals(4, new DefaultTraversalOrdering(2, OptionalInt.of(3)).getExtent(2));
 
 		TraversalOrdering shifts = new DefaultTraversalOrdering(1, OptionalInt.empty()).compose(two);
 		assertEquals(6, shifts.indexOf(3));
@@ -515,6 +516,48 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 		PackedCollection view = new PackedCollection(shape(4), 0,
 				pack(1.0, 2.0, 3.0, 4.0, 5.0, 6.0), 0, two);
 		assertReadsThroughMemOrdering(new double[] { 3.0, 4.0, 5.0, 6.0 }, view);
+	}
+
+	/**
+	 * A bounded shift still maps every index past its length, so a collection with more elements
+	 * than the shift's length cannot own memory sized for that length: element three of a shift
+	 * by two over three indices is at position five, past the five positions allocated. A view
+	 * must likewise fit its delegate from its offset on, including the shift, while a view
+	 * through the same shift into a delegate long enough to hold it remains valid.
+	 */
+	@Test(timeout = 10000)
+	public void orderingExtentMustFitStorage() {
+		DefaultTraversalOrdering bounded = new DefaultTraversalOrdering(2, OptionalInt.of(3));
+		assertEquals(5, bounded.indexOf(3));
+
+		try {
+			new PackedCollection(new TraversalPolicy(bounded, 4));
+			Assert.fail("an owned collection should not store an element past its bounded shift");
+		} catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("addresses 6 positions, beyond the 5 elements"));
+		}
+
+		PackedCollection fits = new PackedCollection(new TraversalPolicy(bounded, 3));
+		assertEquals("a bounded shift allocates its offset and length", 5, fits.getDelegatedLength());
+
+		DefaultTraversalOrdering two = new DefaultTraversalOrdering(2, OptionalInt.empty());
+		try {
+			new PackedCollection(shape(4), 0, pack(1.0, 2.0, 3.0, 4.0), 0, two);
+			Assert.fail("a view should not address past the end of its delegate");
+		} catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("beyond the 4 elements"));
+		}
+
+		PackedCollection root = pack(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0);
+		try {
+			new PackedCollection(shape(4), 0, root, 2, two);
+			Assert.fail("the delegate offset and the shift together should not pass the delegate");
+		} catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("beyond the 5 elements"));
+		}
+
+		assertReadsThroughMemOrdering(new double[] { 4.0, 5.0, 6.0, 7.0 },
+				new PackedCollection(shape(4), 0, root, 1, two));
 	}
 
 	/**

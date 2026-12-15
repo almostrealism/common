@@ -1105,22 +1105,26 @@ public class TraversalPolicy extends CollectionExtent implements Traversable<Tra
 	}
 
 	/**
-	 * Returns this policy if memory of its {@link #getPhysicalLength() physical length} can hold
-	 * every element of it: the {@link TraversalOrdering#getExtent(long) extent} the ordering
-	 * addresses for the {@link #getTotalInputSizeLong() total input size} must not exceed that
-	 * length. An unbounded ordering that maps the elements beyond the input size, such as an
-	 * unbounded shift, describes a view into larger memory and cannot be allocated on its own.
+	 * Returns this policy if the given number of elements can hold every element of it: the
+	 * {@link TraversalOrdering#getExtent(long) extent} the ordering addresses for the
+	 * {@link #getTotalInputSizeLong() total input size} must not exceed {@code available}.
 	 *
+	 * <p>For memory this policy owns, {@code available} is its {@link #getPhysicalLength()
+	 * physical length}: an unbounded ordering that maps the elements beyond the input size, such
+	 * as an unbounded shift, describes a view into larger memory and cannot be allocated on its
+	 * own. For a view, it is the number of elements of the viewed data from the start of the
+	 * view. The caller supplies the length it already has, so that an ordering whose length is
+	 * read from an index table is not read again for it; the extent itself is read once.</p>
+	 *
+	 * @param available the number of elements the memory read through this policy provides
 	 * @return this policy
-	 * @throws IllegalArgumentException if the ordering addresses positions beyond the physical
-	 *         length
+	 * @throws IllegalArgumentException if the ordering addresses positions beyond {@code available}
 	 */
-	public TraversalPolicy requireAllocatable() {
-		// TODO(review): getExtent and getPhysicalLength each call order.getLength(), which reads index tables to the host
+	public TraversalPolicy requireExtentWithin(long available) {
 		long extent = order == null ? 0 : order.getExtent(getTotalInputSizeLong());
-		if (extent > getPhysicalLength()) {
+		if (extent > available) {
 			throw new IllegalArgumentException("The ordering of " + this + " addresses " + extent
-					+ " positions, beyond the " + getPhysicalLength() + " elements allocated for it");
+					+ " positions, beyond the " + available + " elements available to it");
 		}
 
 		return this;

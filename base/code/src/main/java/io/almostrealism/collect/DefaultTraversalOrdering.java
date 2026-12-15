@@ -114,13 +114,15 @@ public class DefaultTraversalOrdering implements TraversalOrdering {
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Without a fixed length, the last of the {@code count} indices is mapped to
-	 * {@code offset + count - 1}, so the extent is {@code offset + count} rather than
-	 * {@code count}.</p>
+	 * <p>Every non-negative index has a position, with or without a fixed length, so the last of
+	 * the {@code count} indices is mapped to {@code offset + count - 1} and the extent is
+	 * {@code offset + count}. When {@code count} exceeds a fixed length, this is beyond the
+	 * {@link #getLength() length}, which is how memory sized for that length is found to be too
+	 * small for those indices.</p>
 	 */
 	@Override
 	public long getExtent(long count) {
-		return length.isPresent() ? getLength().getAsInt() : Math.addExact(offset, count);
+		return Math.addExact(offset, count);
 	}
 
 	/**
