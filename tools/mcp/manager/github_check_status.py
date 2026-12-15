@@ -143,7 +143,9 @@ def read_check_runs(owner: str, repo: str, head_sha: str) -> dict:
     Pages are requested until the reported ``total_count`` is collected, bounded
     by :data:`_CHECK_RUN_MAX_PAGES`. A short page ends the listing only when no
     ``total_count`` was reported; a short page that leaves the reported total
-    uncollected is an incomplete listing and is returned as an error.
+    uncollected is an incomplete listing and is returned as an error, as is a
+    page whose ``check_runs`` is missing or not a list: an unreadable page is
+    never taken for an empty one.
 
     Args:
         owner: Repository owner.
@@ -168,7 +170,10 @@ def read_check_runs(owner: str, repo: str, head_sha: str) -> dict:
             return result
         if not isinstance(result, dict):
             return {"ok": False, "error": "Unexpected response listing check runs"}
-        listed = result.get("check_runs") or []
+        listed = result.get("check_runs")
+        if not isinstance(listed, list):
+            return {"ok": False,
+                    "error": "the check-run listing carried no check_runs list"}
         collected.extend(listed)
         total = result.get("total_count", total)
         if total is not None and len(collected) >= total:

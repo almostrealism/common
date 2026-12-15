@@ -392,7 +392,7 @@ class ToolReadinessTest(unittest.TestCase):
                                companion, runs(sha="def456"), checks()]
         found = [{"repo": "owner/dep", "found": True, "number": 5}]
         with patch.object(merge_readiness.companion_prs, "dependent_repos",
-                          return_value=([("owner", "dep")], [])), \
+                          return_value=([("owner", "dep")], [], None)), \
                 patch.object(merge_readiness.companion_prs, "find_prs",
                              return_value=found):
             result = server.github_pr_check_status(pr_number=42)
@@ -407,7 +407,7 @@ class ToolReadinessTest(unittest.TestCase):
                                companion, runs(sha="def456"), checks()]
         found = [{"repo": "owner/dep", "found": True, "number": 5}]
         with patch.object(merge_readiness.companion_prs, "dependent_repos",
-                          return_value=([("owner", "dep")], [])), \
+                          return_value=([("owner", "dep")], [], None)), \
                 patch.object(merge_readiness.companion_prs, "find_prs",
                              return_value=found):
             result = server.github_pr_labels(pr_number=42)
@@ -517,13 +517,60 @@ class ToolReadinessTest(unittest.TestCase):
     def test_a_dependent_repo_the_scope_left_unread_blocks(self, mock_gh, _):
         mock_gh.side_effect = [pull(labels=(READY,)), runs(), checks()]
         with patch.object(merge_readiness.companion_prs, "dependent_repos",
-                          return_value=([], [("other", "dep")])):
+                          return_value=([], [("other", "dep")], None)):
             result = server.github_pr_check_status(pr_number=42)
         self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED)
         self.assertEqual(result["companion_prs"], [
             {"repo": "other/dep", "error": merge_readiness.UNCONFIRMED_SCOPE}])
         self.assertIn("the companion PR in other/dep could not be read: "
                       + merge_readiness.UNCONFIRMED_SCOPE, result["merge_blockers"])
+
+    @patch.object(server, "_github_request")
+    def test_an_unreadable_workstream_blocks_a_green_primary(self, mock_gh, _):
+        mock_gh.side_effect = [pull(labels=(READY,)), runs(), checks()]
+        with patch.object(server, "_get_token_workstream_id", return_value="ws-x"), \
+                patch.object(server, "_find_workstream", return_value=None):
+            result = server.github_pr_check_status(pr_number=42)
+        self.assertEqual(result["overall_status"], "success")
+        self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED)
+        error = ("workstream ws-x could not be read, so its dependent "
+                 "repositories are unknown")
+        self.assertEqual(result["companion_prs"], [
+            {"repo": merge_readiness.UNREAD_DEPENDENTS, "error": error}])
+        self.assertEqual(result["merge_blockers"], [
+            f"the companion PR in {merge_readiness.UNREAD_DEPENDENTS} could not "
+            f"be read: {error}"])
+
+    @patch.object(server, "_github_request")
+    def test_a_workstream_with_no_dependents_stays_ready(self, mock_gh, _):
+        mock_gh.side_effect = [pull(labels=(READY,)), runs(), checks()]
+        with patch.object(server, "_get_token_workstream_id", return_value="ws-x"), \
+                patch.object(server, "_find_workstream",
+                             return_value={"workstreamId": "ws-x"}):
+            result = server.github_pr_check_status(pr_number=42)
+        self.assertEqual(result["companion_prs"], [])
+        self.assertEqual(result["merge_readiness"], merge_readiness.READY_TO_MERGE)
+
+    @patch.object(server, "_github_request")
+    def test_a_check_run_page_without_a_list_is_not_ready(self, mock_gh, _):
+        for malformed in ({}, {"total_count": 1}, {"check_runs": None},
+                          {"check_runs": {"id": 1}, "total_count": 1}):
+            mock_gh.reset_mock()
+            mock_gh.side_effect = [pull(labels=(READY,)), runs(), malformed,
+                                   {"total_count": 0}]
+            result = server.github_pr_check_status(pr_number=42)
+            self.assertEqual(result["errors"]["check_runs_error"]["error"],
+                             "the check-run listing carried no check_runs list",
+                             malformed)
+            self.assertEqual(result["check_runs"], [], malformed)
+            self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED,
+                             malformed)
+
+    def test_an_empty_check_run_listing_is_complete(self, _):
+        with patch.object(server, "_github_request",
+                          return_value={"check_runs": [], "total_count": 0}):
+            self.assertEqual(github_check_status.read_check_runs("o", "r", "abc"),
+                             {"check_runs": [], "total_count": 0})
 
 
 if __name__ == "__main__":

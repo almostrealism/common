@@ -34,7 +34,8 @@ The values of ``merge_readiness``:
   attention`` / ``ci: review limit`` / ``ci: stalled``, or a companion PR that
   is a draft, failing, has open threads, or is itself blocked in any of
   those ways, or a dependent repository whose companion PR could not be
-  looked up or read at all.
+  looked up or read at all, or a workstream whose dependent repositories
+  could not be read.
 - ``ready_to_merge`` — not a draft, CI passed on the head commit, no
   unresolved review thread on the PR or any companion PR, and no labeller
   stage other than ``ci: ready for review``.
@@ -56,6 +57,10 @@ INCOMPLETE = "incomplete"
 # because the caller's workspace scope could not confirm its org.
 UNCONFIRMED_SCOPE = ("its org is not confirmed as named by the workstream's "
                      "own workspace alone, so it was not inspected")
+
+# The ``repo`` :func:`assess` records for the companion entry that stands for
+# every dependent repository when the workstream itself could not be read.
+UNREAD_DEPENDENTS = "the workstream's dependent repositories"
 
 MERGED = "merged"
 CLOSED = "closed"
@@ -230,7 +235,15 @@ def _mergeability_reason(pr: dict, subject: str, blockers: list,
     GitHub's own verdict that the PR cannot be merged. ``unstable`` blocks as
     well: GitHub sees a failing or pending commit status on the head, which the
     CI reading (check runs first, commit status only as a fallback) may not
-    have counted, so a green CI reading is not enough to call the PR ready."""
+    have counted, so a green CI reading is not enough to call the PR ready.
+
+    Known false block: the pipeline's own bookkeeping statuses
+    (``remediation-submitted``, ``-rejected``, ``-cap``, ``-outcome``) are
+    written with state ``failure`` and also make GitHub report ``unstable``,
+    so a head the labeller shows as ``ci: ready for review`` can read as
+    blocked here. That errs on the safe side; telling those contexts apart is
+    a tracked follow-up ("don't let pipeline bookkeeping statuses make an
+    'unstable' PR read as blocked")."""
     state = pr.get("mergeable_state")
     if state == "dirty":
         blockers.append(f"merge conflict between {subject} and its base branch")
@@ -244,7 +257,6 @@ def _mergeability_reason(pr: dict, subject: str, blockers: list,
         blockers.append(f"GitHub reports {subject} cannot be merged "
                         f"(mergeable_state '{state}')")
     elif state == "unstable":
-        # TODO(review): pipeline bookkeeping statuses (failing remediation-submitted/-outcome/-rejected) also make GitHub report unstable.
         blockers.append(f"GitHub reports a failing or pending commit status on "
                         f"{subject} (mergeable_state 'unstable')")
 
@@ -352,7 +364,9 @@ def assess(owner: str, repo: str, pr: dict, workstream_id: str = "",
     labels, mergeability, head commit's CI and unresolved threads). A
     dependent repository the caller's workspace scope leaves unread is
     recorded as a companion with an ``error``, which blocks: readiness never
-    takes "not inspected" for "no companion".
+    takes "not inspected" for "no companion". So is a workstream whose
+    configuration could not be read, under ``repo``
+    :data:`UNREAD_DEPENDENTS`: its companions are unknown, not absent.
 
     Args:
         owner: The PR's repository owner.
@@ -383,9 +397,12 @@ def assess(owner: str, repo: str, pr: dict, workstream_id: str = "",
     ci_status = head_ci_status(head_ci) if head_ci is not None else None
     unresolved = unresolved_thread_count(owner, repo, pr.get("number"))
     # The pair is explicit when org is: a caller passes org and repo together.
-    repos, unconfirmed = companion_prs.dependent_repos(workstream_id, org, "")
+    repos, unconfirmed, unread = companion_prs.dependent_repos(
+        workstream_id, org, "")
     companions = [{"repo": f"{c_owner}/{c_name}", "error": UNCONFIRMED_SCOPE}
                   for c_owner, c_name in unconfirmed]
+    if unread:
+        companions.append({"repo": UNREAD_DEPENDENTS, "error": unread})
     for entry in companion_prs.find_prs(repos, head.get("ref", "")) if repos else []:
         if entry.get("error"):
             companions.append(dict(entry))

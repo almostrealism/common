@@ -56,8 +56,9 @@ def dependent_repos(workstream_id: str, org: str, repo: str) -> tuple:
 
     :func:`companion_repos` keeps only the first list, which suits a listing
     tool. A caller that must fail closed (a merge-readiness verdict) reads the
-    second too: a repository left out was configured but never inspected, which
-    is not the same as having no companion.
+    rest too: a repository left out was configured but never inspected, and a
+    workstream whose configuration could not be read may have companions
+    nobody looked for; neither is the same as having no companion.
 
     Args:
         workstream_id: The workstream named by the caller, or empty to use the
@@ -67,19 +68,24 @@ def dependent_repos(workstream_id: str, org: str, repo: str) -> tuple:
         repo: The caller's explicit repository name.
 
     Returns:
-        ``(readable, unconfirmed)``: two lists of ``(owner, repo)`` tuples in
-        configuration order. ``unconfirmed`` holds the dependent repositories
-        left out because :func:`_dependent_org_in_scope` could not confirm
-        their org for a workspace-scoped caller.
+        ``(readable, unconfirmed, error)``: two lists of ``(owner, repo)``
+        tuples in configuration order, and an error. ``unconfirmed`` holds the
+        dependent repositories left out because
+        :func:`_dependent_org_in_scope` could not confirm their org for a
+        workspace-scoped caller. ``error`` is ``None``, or a reason when a
+        workstream resolved but its configuration could not be read (the
+        controller failed, or the workstream is missing or out of scope): its
+        dependent repositories are then unknown, not absent.
     """
     if org or repo:
-        return [], []
+        return [], [], None
     effective = workstream_id or server._get_token_workstream_id() or ""
     if not effective:
-        return [], []
+        return [], [], None
     ws = server._find_workstream(effective)
     if not isinstance(ws, dict):
-        return [], []
+        return [], [], (f"workstream {effective} could not be read, so its "
+                        "dependent repositories are unknown")
     repos = []
     unconfirmed = []
     seen = set()
@@ -98,7 +104,7 @@ def dependent_repos(workstream_id: str, org: str, repo: str) -> tuple:
             unconfirmed.append(parsed)
             continue
         repos.append(parsed)
-    return repos, unconfirmed
+    return repos, unconfirmed, None
 
 
 def _dependent_org_in_scope(workstream_id: str, owner: str) -> bool:
