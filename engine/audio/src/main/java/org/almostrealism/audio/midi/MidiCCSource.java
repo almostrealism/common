@@ -261,6 +261,11 @@ public class MidiCCSource implements ModulationSource, CodeFeatures {
 
 	/**
 	 * Applies the selected curve to the normalized value.
+	 *
+	 * <p>Each curve is defined on the unipolar range {@code [0, 1]}. In bipolar mode the
+	 * normalized value lies in {@code [-1, 1]}, so the curve is applied to its magnitude
+	 * and the sign is restored, keeping {@code -1}, {@code 0} and {@code +1} fixed and the
+	 * output monotonic across the whole controller travel.</p>
 	 */
 	private double applyCurve(double value) {
 		switch (curve) {
@@ -279,8 +284,10 @@ public class MidiCCSource implements ModulationSource, CodeFeatures {
 				return Math.sqrt(value);
 
 			case S_CURVE:
-				// Attempt a smoother S-curve using sine
-				return 0.5 * (1.0 + Math.sin(Math.PI * (value - 0.5)));
+				// Sine S-curve on [0, 1]; a bipolar value is shaped by magnitude
+				double magnitude = bipolar ? Math.abs(value) : value;
+				double shaped = 0.5 * (1.0 + Math.sin(Math.PI * (magnitude - 0.5)));
+				return bipolar ? Math.signum(value) * shaped : shaped;
 
 			case LINEAR:
 			default:

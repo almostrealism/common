@@ -23,6 +23,7 @@ import repo_config
 import server
 from memory_text import prefers_reformulated, present
 from server import mcp
+from workstream_submit_tools import _agent_dispatched_labels
 
 
 # Fallback silence threshold, used only when talking to an older controller
@@ -49,6 +50,66 @@ def _is_unresponsive(job: dict) -> bool:
     return job.get("sinceHeartbeatSeconds", 0) >= _STALLED_WARNING_SECONDS
 
 
+def _open_pull_request(ws) -> Optional[dict]:
+    """Return the open pull request for a workstream's own branch, or ``None``.
+
+    The repository and branch come only from the workstream record's
+    ``repoUrl`` and ``defaultBranch``; a workstream without them has no open
+    PR here. There is deliberately no fallback to local-git detection, which
+    would attach the PR of whatever checkout the server happens to run in to
+    an unrelated workstream. The GitHub org context is set from the workstream
+    before the lookup, so each lookup routes through that workstream's
+    per-org token, and a failed lookup returns ``None`` rather than raising.
+
+    Args:
+        ws: A workstream dict (a listing entry or a full record), or ``None``.
+
+    Returns:
+        The raw GitHub PR object, or ``None`` when the workstream names no
+        repository or branch, or no open PR is found or the lookup fails.
+    """
+    if not isinstance(ws, dict):
+        return None
+    repo_url = ws.get("repoUrl", "")
+    branch = ws.get("defaultBranch", "")
+    if not repo_url or not branch:
+        return None
+    owner_repo = server._extract_owner_repo(repo_url)
+    if not owner_repo:
+        return None
+    owner, repo = owner_repo
+    server._set_github_org(ws)
+    try:
+        lookup = server._find_open_pr_by_branch(owner, repo, branch)
+    except Exception:
+        return None
+    if (not isinstance(lookup, dict) or not lookup.get("ok")
+            or not lookup.get("found")):
+        return None
+    return lookup.get("pr") or {}
+
+
+def _attach_pull_request_labels(entry: dict) -> None:
+    """Attach open-PR label fields to a ``workstream_list`` entry, in place.
+
+    One GitHub call per entry that has an open PR (see
+    :func:`_open_pull_request`), attaching ``pullRequestLabels``,
+    ``pullRequestDraft`` and ``agentDispatchedLabels``. A failed lookup is
+    isolated to its entry and leaves the others unlabelled rather than
+    aborting the whole list.
+
+    Args:
+        entry: A workstream summary dict from the controller listing.
+    """
+    raw_pr = _open_pull_request(entry)
+    if raw_pr is None:
+        return
+    labels, agent = _agent_dispatched_labels(raw_pr)
+    entry["pullRequestLabels"] = labels
+    entry["pullRequestDraft"] = bool(raw_pr.get("draft"))
+    entry["agentDispatchedLabels"] = agent
+
+
 @mcp.tool()
 def workstream_list(
     include_archived: bool = False,
@@ -62,6 +123,7 @@ def workstream_list(
     include_lifecycle: bool = False,
     idle_days: int = 14,
     lifecycle: str = "",
+    include_pull_request_labels: bool = False,
 ) -> dict:
     """List all registered workstreams with their configuration and capabilities.
 
@@ -161,6 +223,18 @@ def workstream_list(
             ``kind``. Applied server-side after enrichment. Setting this
             implies ``include_lifecycle=True`` — the classification the
             filter matches against does not exist otherwise.
+        include_pull_request_labels: When ``True``, each entry whose branch
+            has an open pull request also carries ``pullRequestLabels`` (the
+            PR's label names), ``pullRequestDraft`` (its draft flag) and
+            ``agentDispatchedLabels`` — the subset of those labels that mean a
+            coding agent is already working the branch (``ci: auto-review`` /
+            ``ci: auto-fix`` / ``ci: implementing``). This is the signal to
+            read before submitting new work to a branch: an agent-dispatched
+            label means a collision. Off by default because, unlike
+            ``include_pull_request_state`` (coalesced and cached by the
+            controller), this is a client-side lookup costing one GitHub call
+            per entry with an open PR — narrow the listing with the filters
+            above before turning it on.
 
     Returns:
         Dictionary with list of workstream summaries.
@@ -206,6 +280,13 @@ def workstream_list(
 
     if isinstance(result, list):
         entries = server._filter_workstreams_by_scope(result)
+        # Client-side PR-label enrichment. The controller-coalesced PR-state
+        # enrichment (include_pull_request_state) is frozen, so labels are
+        # looked up here per entry, each routed through its own org context.
+        if include_pull_request_labels:
+            for entry in entries:
+                if isinstance(entry, dict):
+                    _attach_pull_request_labels(entry)
         response = {
             "ok": True,
             "workstreams": entries,
@@ -272,8 +353,14 @@ def workstream_get_status(workstream_id: str, period: str = "weekly",
             labelled ``SUBMITTED`` or ``LOST`` — and a ``pending_jobs_warning``
             when any is ``LOST``. This is how a stalled or dropped job becomes
             visible before the stuck-job scanner reaches it; the controller is
-            the source of truth for every derived state. Set ``False`` to skip
-            the extra controller reads.
+            the source of truth for every derived state. When the branch has
+            an open pull request the response also carries ``pull_request``
+            with its ``number`` / ``url`` / ``draft`` / ``labels`` and
+            ``agent_dispatched_labels`` — the subset of those labels
+            (``ci: auto-review`` / ``ci: auto-fix`` / ``ci: implementing``)
+            meaning a coding agent is already working the branch, so a new job
+            would collide. The key is omitted when there is no open PR. Set
+            ``False`` to skip the extra controller and GitHub reads.
 
     Returns:
         Dictionary with thisWeek and lastWeek aggregate stats (jobCount,
@@ -330,6 +417,20 @@ def workstream_get_status(workstream_id: str, period: str = "weekly",
                     f"{len(lost)} job(s) are LOST — accepted by the controller "
                     f"but never started on any worker: {names}."
                 )
+
+        # Open-PR labels, from the workstream's own repoUrl/defaultBranch only
+        # (no local-git fallback). Best-effort: a missing repository or a
+        # failed lookup simply omits the pull_request key.
+        raw_pr = _open_pull_request(server._find_workstream(workstream_id))
+        if raw_pr is not None:
+            labels, agent = _agent_dispatched_labels(raw_pr)
+            result["pull_request"] = {
+                "number": raw_pr.get("number"),
+                "url": raw_pr.get("html_url"),
+                "draft": bool(raw_pr.get("draft")),
+                "labels": labels,
+                "agent_dispatched_labels": agent,
+            }
 
     result.setdefault("next_steps", [
         "Use workstream_submit_task to submit a new coding task",
@@ -670,7 +771,12 @@ def workstream_context(
         is found or the repo cannot be resolved. Includes ``number``,
         ``title``, ``url``, ``state``, ``created_at``, ``updated_at``,
         ``merged_at``, ``closed_at``, ``author``, ``base_branch``,
-        and ``head_branch``.
+        ``head_branch``, ``draft``, ``labels`` (the PR's label names) and
+        ``agent_dispatched_labels`` — the subset of those labels
+        (``ci: auto-review`` / ``ci: auto-fix`` / ``ci: implementing``)
+        meaning a coding agent is already working the branch. That subset is
+        empty unless the PR is open: a closed or merged PR keeps its labels
+        in ``labels``, but they no longer mean an agent is working the branch.
 
     Prefer this tool over ``workstream_get_status`` for
     doing-real-work tasks. ``workstream_get_status`` is an operational-
@@ -944,6 +1050,10 @@ def workstream_context(
                 if pr_lookup.get("ok") and pr_lookup.get("found"):
                     raw_pr = pr_lookup.get("pr", {})
                     author = raw_pr.get("user") or raw_pr.get("author") or {}
+                    labels, agent = _agent_dispatched_labels(raw_pr)
+                    # A closed or merged PR's agent labels are historical.
+                    if raw_pr.get("state") != "open":
+                        agent = []
                     pull_request = {
                         "number": raw_pr.get("number"),
                         "title": raw_pr.get("title"),
@@ -956,6 +1066,9 @@ def workstream_context(
                         "author": author.get("login") if author else None,
                         "base_branch": raw_pr.get("base", {}).get("ref") if isinstance(raw_pr.get("base"), dict) else None,
                         "head_branch": raw_pr.get("head", {}).get("ref") if isinstance(raw_pr.get("head"), dict) else None,
+                        "draft": bool(raw_pr.get("draft")),
+                        "labels": labels,
+                        "agent_dispatched_labels": agent,
                     }
                 elif pr_lookup.get("ok") is False:
                     pr_error = pr_lookup.get("error", "GitHub API error")

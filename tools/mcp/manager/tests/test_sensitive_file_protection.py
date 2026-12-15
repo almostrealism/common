@@ -26,6 +26,8 @@ if _MANAGER_DIR not in sys.path:
 with patch.dict(os.environ, {"AR_CONTROLLER_URL": "http://test:7780"}):
     import server
 
+from manager_test_support import neutralize_submit_collision_guard  # noqa: E402
+
 
 def _grant_all_scopes():
     server._set_scopes(
@@ -43,6 +45,11 @@ class TestSubmitSensitiveFileProtectionWireFormat(unittest.TestCase):
     default and an explicit True are both omitted so existing callers
     see no behaviour change.
     """
+
+    def setUp(self):
+        """Turn off the submit collision guard, whose controller and GitHub
+        reads these tests do not mock; they cover what reaches the controller."""
+        neutralize_submit_collision_guard(self)
 
     @patch.object(server, "_controller_post")
     def test_submit_sensitive_file_protection_default_omitted(self, mock_post):
@@ -82,6 +89,10 @@ class TestSubmitAgentSensitiveFileProtectionGuard(unittest.TestCase):
 
     def setUp(self):
         _grant_all_scopes()
+        # The pass-through test mocks _controller_get with a blanket workstream
+        # list, which the collision guard would read as active jobs; the
+        # operator-only guard under test precedes the collision guard.
+        neutralize_submit_collision_guard(self)
         server._set_workspace_scopes(["TAAA"])
         server._set_token_context(workstream_id="ws-self", job_id="job-self")
         server._workspace_map_cache["map"] = None
@@ -205,6 +216,11 @@ class TestSubmitUnscopedOperatorCanBypass(unittest.TestCase):
     by the presence of a workstream binding on the token, not by the
     opt-out itself.
     """
+
+    def setUp(self):
+        """Turn off the submit collision guard, whose controller and GitHub
+        reads these tests do not mock; they cover what reaches the controller."""
+        neutralize_submit_collision_guard(self)
 
     @patch.object(server, "_controller_post")
     def test_sensitive_bypass_unscoped_operator_is_forwarded(self, mock_post):
