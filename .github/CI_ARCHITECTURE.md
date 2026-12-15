@@ -565,6 +565,12 @@ writes these files when its working directory is not writable). Any other path
 is refused and recorded in `crash-summary.txt`, so a path printed by a test
 cannot have an unrelated host file uploaded in the artifact.
 
+**A fresh output tree.** The script removes whatever is at `CRASH_REPORT_DIR`
+and creates the directory and its subdirectories anew before writing, so a
+symlink a test left at that path, or at `hs_err/` or another subdirectory,
+cannot redirect a write to a file elsewhere on the runner, and no file planted
+there earlier is uploaded as crash evidence.
+
 | Artifact Name | Produced By | Retention |
 |---------------|-------------|-----------|
 | `crash-reports-cpu` | `test` | 7 days |

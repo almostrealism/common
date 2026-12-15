@@ -28,7 +28,10 @@
 #   extract-crash-reports.sh <log-file> [log-file ...]
 #
 # Environment:
-#   CRASH_REPORT_DIR        - output directory (default: unique temp directory)
+#   CRASH_REPORT_DIR        - output directory (default: unique temp directory);
+#                             whatever is at this path is removed and the
+#                             directory created afresh, so it must be
+#                             dedicated to this script's output
 #   CRASH_REPORT_ARTIFACT   - name of the artifact the output directory is
 #                             uploaded as; when set and GITHUB_STEP_SUMMARY is
 #                             set, a crash appends a section naming the
@@ -78,8 +81,14 @@ if [ -z "${CRASH_REPORT_DIR:-}" ]; then
         OUTPUT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/crash-reports-XXXXXX")"
     fi
 else
-    OUTPUT_DIR="${CRASH_REPORT_DIR}"
+    OUTPUT_DIR="${CRASH_REPORT_DIR%/}"
 fi
+case "$OUTPUT_DIR" in
+    ""|"/"|"."|"..")
+        echo "extract-crash-reports.sh: unusable CRASH_REPORT_DIR '${CRASH_REPORT_DIR:-}'" >&2
+        exit 1
+        ;;
+esac
 SUMMARY_FILE="${OUTPUT_DIR}/crash-summary.txt"
 DUMPSTREAM_DIR="${OUTPUT_DIR}/dumpstreams"
 HS_ERR_DIR="${OUTPUT_DIR}/hs_err"
@@ -104,7 +113,12 @@ KERNEL_LOG_PATTERN='(amdgpu|kfd|NVRM|Xid|nvidia|drm|segfault|general protection|
 # C library's own abort messages.
 DUMPSTREAM_CAUSE_PATTERN='(fatal error has been detected|SIGSEGV|SIGBUS|SIGABRT|SIGILL|SIGFPE|EXCEPTION_|Problematic frame|^#  *[CVjJv] |[^A-Za-z][CVjJ]  \[|Current thread|error report file|hs_err_pid|free\(\)|malloc|double free|corrupted|Aborted|core dumped|OutOfMemoryError|Internal Error|assert\(|Process Exit Code|Crashed tests)'
 
-mkdir -p "$OUTPUT_DIR" "$DUMPSTREAM_DIR" "$HS_ERR_DIR" "$REPLAY_DIR"
+# The script owns its output tree and builds it fresh. A test that ran
+# earlier could have left the path, or a subdirectory, as a symlink that
+# would redirect each write to a file elsewhere on the runner.
+rm -rf "$OUTPUT_DIR"
+mkdir -p "$(dirname "$OUTPUT_DIR")"
+mkdir "$OUTPUT_DIR" "$DUMPSTREAM_DIR" "$HS_ERR_DIR" "$REPLAY_DIR"
 
 # Truncate each line of stdin to LINE_WIDTH characters and keep at most
 # the number of lines given as the first argument. Callers end the

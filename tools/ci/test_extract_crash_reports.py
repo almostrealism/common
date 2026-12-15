@@ -109,6 +109,68 @@ class ExtractCrashReportsTest(unittest.TestCase):
         self.assertFalse(os.path.exists(collected))
         self.assertNotIn("TOP SECRET KEY MATERIAL", out)
 
+    def make_victim_dir(self):
+        """Return a directory outside the output tree holding one file a redirected write would clobber."""
+        victim = tempfile.mkdtemp(prefix="crash-victim-")
+        self.addCleanup(shutil.rmtree, victim, True)
+        with open(os.path.join(victim, _HS_ERR), "w") as f:
+            f.write("RUNNER FILE\n")
+        return victim
+
+    def assert_victim_untouched(self, victim):
+        """The victim directory still holds exactly its one original file."""
+        self.assertEqual([_HS_ERR], os.listdir(victim))
+        with open(os.path.join(victim, _HS_ERR)) as f:
+            self.assertEqual("RUNNER FILE\n", f.read())
+
+    def test_symlinked_output_subdirectory_is_replaced(self):
+        """A pre-planted symlink at an output subdirectory cannot redirect collected files."""
+        victim = self.make_victim_dir()
+        out_dir = os.path.join(self.out, "crash-reports")
+        os.makedirs(out_dir)
+        os.symlink(victim, os.path.join(out_dir, "hs_err"))
+        shutil.copy(_HS_ERR_FIXTURE, os.path.join(self.root, "engine", _HS_ERR))
+        self.run_script()
+        self.assert_victim_untouched(victim)
+        hs_err_dir = os.path.join(out_dir, "hs_err")
+        self.assertFalse(os.path.islink(hs_err_dir))
+        with open(os.path.join(hs_err_dir, _HS_ERR)) as f, open(_HS_ERR_FIXTURE) as fixture:
+            self.assertEqual(fixture.read(), f.read())
+
+    def test_symlinked_output_directory_is_replaced(self):
+        """A symlink at the output directory itself is removed, never followed."""
+        victim = self.make_victim_dir()
+        out_dir = os.path.join(self.out, "crash-reports")
+        os.symlink(victim, out_dir)
+        shutil.copy(_HS_ERR_FIXTURE, os.path.join(self.root, "engine", _HS_ERR))
+        self.run_script()
+        self.assert_victim_untouched(victim)
+        self.assertFalse(os.path.islink(out_dir))
+        self.assertTrue(os.path.isfile(os.path.join(out_dir, "crash-summary.txt")))
+        self.assertTrue(os.path.isfile(os.path.join(out_dir, "hs_err", _HS_ERR)))
+
+    def test_stale_output_is_discarded(self):
+        """Files left in the output directory before the run are not uploaded as crash evidence."""
+        stale = os.path.join(self.out, "crash-reports", "hs_err", "hs_err_pid1.log")
+        os.makedirs(os.path.dirname(stale))
+        with open(stale, "w") as f:
+            f.write("planted\n")
+        self.place_dumpstream()
+        self.run_script()
+        self.assertFalse(os.path.exists(stale))
+        self.assertTrue(os.path.isfile(
+            os.path.join(self.out, "crash-reports", "dumpstreams", "engine-" + _DUMPSTREAM)))
+
+    def test_root_output_directory_is_rejected(self):
+        """CRASH_REPORT_DIR naming the filesystem root fails before anything is removed."""
+        for value in ("/", "//", "."):
+            env = dict(os.environ, CRASH_REPORT_DIR=value)
+            result = subprocess.run(["bash", _SCRIPT, self.log], cwd=self.root, env=env,
+                                    capture_output=True, text=True, timeout=60)
+            self.assertEqual(1, result.returncode, value)
+            self.assertIn("unusable CRASH_REPORT_DIR", result.stderr)
+        self.assertTrue(os.path.isfile(self.log))
+
     def test_native_frames_bounded(self):
         shutil.copy(_HS_ERR_FIXTURE, os.path.join(self.root, "engine", _HS_ERR))
         out = self.run_script(CRASH_LOG_NATIVE_FRAMES="5")
