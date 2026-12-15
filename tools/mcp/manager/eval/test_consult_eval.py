@@ -468,7 +468,7 @@ class TestGraderTeeth(unittest.TestCase):
                        "qa/coverage-, qa/consolidate-, qa/concept-, qa/generalize-, qa/performance-, "
                        "qa/pdsl- and qa/retro-. The open-PR limit "
                        "MAX_OPEN_PRS is 7."),
-            "sources": [".github/CLAUDE.md"],
+            "sources": ["docs/ci/agent-dispatch.md"],
         }
         result = grade(good, resolve_expect(case, "step2"))
         self.assertTrue(result.passed, result.failures)
@@ -479,7 +479,7 @@ class TestGraderTeeth(unittest.TestCase):
             "ok": True,
             "answer": ("Master Agent Dispatch runs doc-qa with prefix "
                        "qa/docs-. The open-PR limit MAX_OPEN_PRS is 7."),
-            "sources": [".github/CLAUDE.md"],
+            "sources": ["docs/ci/agent-dispatch.md"],
         }
         self.assertFalse(grade(incomplete, resolve_expect(case, "step2")).passed)
 
@@ -494,7 +494,7 @@ class TestGraderTeeth(unittest.TestCase):
                        "qa/docs-, qa/defect-, qa/flaky-, qa/coverage-, "
                        "qa/consolidate-, qa/concept-, qa/generalize-, qa/performance-, qa/pdsl- and "
                        "qa/retro-. It uses 7 workers."),
-            "sources": [".github/CLAUDE.md"],
+            "sources": ["docs/ci/agent-dispatch.md"],
         }
         result = grade(no_limit_name, resolve_expect(case, "step2"))
         self.assertFalse(result.passed)
@@ -511,7 +511,7 @@ class TestGraderTeeth(unittest.TestCase):
                        "qa/defect-, qa/coverage-, qa/consolidate-, "
                        "qa/concept-, qa/generalize-, qa/performance-, qa/pdsl- and qa/retro-; the open-PR "
                        "limit is MAX_OPEN_PRS = 7."),
-            "sources": [".github/CLAUDE.md"],
+            "sources": ["docs/ci/agent-dispatch.md"],
         }
         result = grade(no_flaky, resolve_expect(case, "step2"))
         self.assertFalse(result.passed)
@@ -527,7 +527,7 @@ class TestGraderTeeth(unittest.TestCase):
                        "qa/defect-, qa/flaky-, qa/coverage-, qa/consolidate-, "
                        "qa/generalize-, qa/performance-, qa/pdsl- and qa/retro-; the open-PR "
                        "limit is MAX_OPEN_PRS = 7."),
-            "sources": [".github/CLAUDE.md"],
+            "sources": ["docs/ci/agent-dispatch.md"],
         }
         result = grade(no_concept, resolve_expect(case, "step2"))
         self.assertFalse(result.passed)
@@ -544,7 +544,7 @@ class TestGraderTeeth(unittest.TestCase):
                        "qa/defect-, qa/flaky-, qa/coverage-, qa/consolidate-, "
                        "qa/concept-, qa/performance-, qa/pdsl- and qa/retro-; the open-PR "
                        "limit is MAX_OPEN_PRS = 7."),
-            "sources": [".github/CLAUDE.md"],
+            "sources": ["docs/ci/agent-dispatch.md"],
         }
         result = grade(no_generalize, resolve_expect(case, "step2"))
         self.assertFalse(result.passed)
@@ -562,7 +562,7 @@ class TestGraderTeeth(unittest.TestCase):
                        "qa/defect-, qa/flaky-, qa/coverage-, qa/consolidate-, "
                        "qa/concept-, qa/generalize-, qa/performance-, qa/pdsl- and qa/retro-. Each caller "
                        "forwards MAX_OPEN_PRS as its max-open-prs input."),
-            "sources": [".github/CLAUDE.md"],
+            "sources": ["docs/ci/agent-dispatch.md"],
         }
         result = grade(unrelated_seven, resolve_expect(case, "step2"))
         self.assertFalse(result.passed)
@@ -578,7 +578,7 @@ class TestGraderTeeth(unittest.TestCase):
                        "qa/docs-, qa/defect-, qa/flaky-, qa/coverage-, "
                        "qa/consolidate-, qa/concept-, qa/generalize-, qa/performance-, qa/pdsl- and "
                        "qa/retro-; MAX_OPEN_PRS is not 7."),
-            "sources": [".github/CLAUDE.md"],
+            "sources": ["docs/ci/agent-dispatch.md"],
         }
         result = grade(negated, resolve_expect(case, "step2"))
         self.assertFalse(result.passed)
@@ -596,7 +596,7 @@ class TestGraderTeeth(unittest.TestCase):
                        "qa/consolidate-, qa/concept-, qa/generalize-, qa/performance-, qa/pdsl- and "
                        "qa/retro-; there are seven rounds and MAX_OPEN_PRS is "
                        "merely forwarded as input."),
-            "sources": [".github/CLAUDE.md"],
+            "sources": ["docs/ci/agent-dispatch.md"],
         }
         result = grade(forwarded_only, resolve_expect(case, "step2"))
         self.assertFalse(result.passed)
@@ -610,7 +610,7 @@ class TestGraderTeeth(unittest.TestCase):
                        "qa/defect-, qa/flaky-, qa/coverage-, qa/consolidate-, "
                        "qa/concept-, qa/generalize-, qa/performance-, qa/pdsl- and qa/retro-, and starts no "
                        "round while more than 7 PRs are open (MAX_OPEN_PRS)."),
-            "sources": [".github/CLAUDE.md"],
+            "sources": ["docs/ci/agent-dispatch.md"],
         }
         result = grade(value_first, resolve_expect(case, "step2"))
         self.assertTrue(result.passed, result.failures)
@@ -628,7 +628,7 @@ class TestGraderTeeth(unittest.TestCase):
                        "qa/consolidate-, qa/concept-, qa/generalize-, qa/performance-, qa/pdsl- and "
                        "qa/retro-. There are 7 open PRs; MAX_OPEN_PRS is "
                        "merely forwarded as input."),
-            "sources": [".github/CLAUDE.md"],
+            "sources": ["docs/ci/agent-dispatch.md"],
         }
         result = grade(current_count, resolve_expect(case, "step2"))
         self.assertFalse(result.passed)
@@ -650,7 +650,7 @@ class TestGraderTeeth(unittest.TestCase):
         for limit in accepted:
             with self.subTest(limit=limit):
                 response = {"ok": True, "answer": prefixes + limit,
-                            "sources": [".github/CLAUDE.md"]}
+                            "sources": ["docs/ci/agent-dispatch.md"]}
                 result = grade(response, resolve_expect(case, "step2"))
                 self.assertTrue(result.passed, result.failures)
 
@@ -671,7 +671,7 @@ class TestGraderTeeth(unittest.TestCase):
         for limit in accepted + rejected:
             with self.subTest(limit=limit):
                 response = {"ok": True, "answer": prefixes + limit,
-                            "sources": [".github/CLAUDE.md"]}
+                            "sources": ["docs/ci/agent-dispatch.md"]}
                 result = grade(response, resolve_expect(case, "step2"))
                 self.assertEqual(result.passed, limit in accepted,
                                  result.failures)

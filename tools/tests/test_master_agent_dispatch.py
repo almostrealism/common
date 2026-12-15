@@ -199,7 +199,7 @@ class MasterAgentDispatchTests(unittest.TestCase):
                 self.assertGreaterEqual(int(job["env"]["MIN_INTERVAL_DAYS"]), 1)
 
     def test_qa_intervals_match_the_documented_cadence(self):
-        """The per-job intervals are documented in .github/CLAUDE.md and the workflow header.
+        """The per-job intervals are documented in docs/ci/agent-dispatch.md and the workflow header.
 
         A changed interval that is not reflected there leaves the next reader
         planning around a cadence the workflow no longer has; a QA job added

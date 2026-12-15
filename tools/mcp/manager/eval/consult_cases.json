@@ -24,7 +24,7 @@
         "step2": {
           "outcome": "answer",
           "must_cite_any": [
-            ".github/CLAUDE.md"
+            "docs/ci/agent-dispatch.md"
           ],
           "must_include": [
             "qa/docs-",
@@ -473,7 +473,7 @@
       "expect": {
         "outcome": "answer",
         "must_cite_any": [
-          ".github/CLAUDE.md"
+          "docs/ci/deployment.md"
         ],
         "must_mark_unsupported": [
           "does not deploy automatically"
