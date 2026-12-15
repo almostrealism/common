@@ -264,10 +264,10 @@ jobs:
           # start one container per job. rebuild.sh --agents retires the
           # flowtree-agent-N Server containers of the old layout; assert that
           # none is left rather than trusting the script's exit code.
-          remaining="$(docker ps -aq --filter 'name=^flowtree-agent-')"
+          remaining="$(docker ps -aq --filter 'name=^/?flowtree-agent-')"
           if [ -n "$remaining" ]; then
             echo "::error::Server-in-a-container agents remain after the deploy:"
-            docker ps -a --filter 'name=^flowtree-agent-' --format '{{.Names}} {{.ID}} {{.Status}}'
+            docker ps -a --filter 'name=^/?flowtree-agent-' --format '{{.Names}} {{.ID}} {{.Status}}'
             exit 1
           fi
           echo "::notice::No flowtree-agent-N container remains"
@@ -348,17 +348,27 @@ jobs:
           fetch-depth: 0
 
       # The same quiesce/drain/reopen bracket as `deploy`, for the same
-      # reason: restarting the agent kills whatever job it is running.
+      # reason: restarting the agent kills whatever job it is running. Unlike
+      # `deploy`, intake that could not be closed fails the job unless
+      # skip_drain is set: with intake open, a job can start after any
+      # confirmation and still be killed by the restart. A reachable
+      # controller answering an error is no different from an unreachable one.
       - name: Stop accepting new agent jobs
         id: quiesce
+        env:
+          SKIP_DRAIN: ${{ github.event.inputs.skip_drain }}
         run: |
           if curl -fsS -X POST "$CONTROLLER_URL/api/config/accept-automated-jobs" \
                -H 'Content-Type: application/json' -d '{"accept":false}' >/dev/null; then
             echo "reopen=true" >> "$GITHUB_OUTPUT"
             echo "::notice::Job intake closed for the duration of the agent install"
+          elif [ "${SKIP_DRAIN}" = 'true' ]; then
+            echo "reopen=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Could not close job intake; skip_drain is set, so the install proceeds without a drain"
           else
             echo "reopen=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Controller unreachable — skipping the wait; the confirmation below decides whether the install may run"
+            echo "::error::Could not close job intake at $CONTROLLER_URL. Not installing: with intake open a job can start before the host Server restarts and be killed by it. Fix the controller, or re-run with skip_drain=true to proceed deliberately."
+            exit 1
           fi
 
       - name: Wait for in-flight agent jobs to finish
@@ -369,9 +379,9 @@ jobs:
           DRAIN_TIMEOUT_SECONDS: '1800'
         run: ./tools/ci/drain-agent-jobs.sh
 
-      # Not gated on reopen: restarting the host Server kills its running
-      # jobs, and a controller that could not close intake proves none of
-      # them finished. --confirm fails on an unreachable controller.
+      # Gated on skip_drain alone, never on reopen: restarting the host Server
+      # kills its running jobs, so only a deliberate skip_drain may bypass
+      # this guard. --confirm fails on an unreachable controller.
       - name: Confirm no agent job is in flight
         if: github.event.inputs.skip_drain != 'true'
         run: ./tools/ci/drain-agent-jobs.sh --confirm

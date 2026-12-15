@@ -200,5 +200,83 @@ class DeployWorkflowWiringTest(unittest.TestCase):
                         names.index("Build, install and restart the native agent"))
 
 
+class HostAgentQuiesceTest(unittest.TestCase):
+    """Runs deploy-macos-agent's quiesce script against a fake ``curl``.
+
+    With intake left open a job can start after the zero-count confirmation
+    and still be killed by the host Server restart, so a failed intake close
+    must fail the job unless skip_drain was chosen deliberately.
+    """
+
+    def _run(self, curl_exit, skip_drain):
+        import yaml
+        path = os.path.join(_REPO_ROOT, ".github", "workflows", "deploy.yaml")
+        with open(path) as handle:
+            job = yaml.safe_load(handle)["jobs"]["deploy-macos-agent"]
+        step = next(s for s in job["steps"] if s.get("id") == "quiesce")
+        self.assertEqual(step["env"]["SKIP_DRAIN"],
+                         "${{ github.event.inputs.skip_drain }}")
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = os.path.join(tmp, "curl")
+            with open(fake, "w") as handle:
+                handle.write("#!/bin/sh\nexit %d\n" % curl_exit)
+            os.chmod(fake, 0o755)
+            output = os.path.join(tmp, "output")
+            open(output, "w").close()
+            env = dict(os.environ,
+                       PATH=tmp + os.pathsep + os.environ.get("PATH", ""),
+                       GITHUB_OUTPUT=output,
+                       CONTROLLER_URL="http://controller.invalid",
+                       SKIP_DRAIN=skip_drain)
+            result = subprocess.run(["bash", "-e", "-c", step["run"]], env=env,
+                                    capture_output=True, text=True, timeout=30)
+            with open(output) as handle:
+                return result, handle.read()
+
+    def test_closed_intake_lets_the_install_proceed(self):
+        result, output = self._run(0, "false")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(output.strip(), "reopen=true")
+
+    def test_an_unreachable_controller_fails_before_the_install(self):
+        result, output = self._run(7, "false")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("Could not close job intake", result.stdout)
+        self.assertEqual(output.strip(), "reopen=false")
+
+    def test_a_controller_answering_an_error_fails_before_the_install(self):
+        # curl -f exits 22 on an HTTP 4xx/5xx from a reachable controller.
+        result, output = self._run(22, "")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("skip_drain=true", result.stdout)
+        self.assertEqual(output.strip(), "reopen=false")
+
+    def test_skip_drain_lets_a_failed_close_proceed_deliberately(self):
+        result, output = self._run(22, "true")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("skip_drain is set", result.stdout)
+        self.assertEqual(output.strip(), "reopen=false")
+
+
+class RetiredAgentContainerFilterTest(unittest.TestCase):
+    """The post-deploy check must see Docker's slash-prefixed names too."""
+
+    def test_the_name_filter_tolerates_a_leading_slash(self):
+        import re
+        import yaml
+        path = os.path.join(_REPO_ROOT, ".github", "workflows", "deploy.yaml")
+        with open(path) as handle:
+            steps = yaml.safe_load(handle)["jobs"]["deploy"]["steps"]
+        step = next(s for s in steps
+                    if s.get("name") == "Verify no Server-in-a-container agent remains")
+        filters = re.findall(r"--filter 'name=([^']*)'", step["run"])
+        self.assertEqual(len(filters), 2, step["run"])
+        for pattern in filters:
+            for name in ("flowtree-agent-1", "/flowtree-agent-2"):
+                self.assertTrue(re.search(pattern, name), (pattern, name))
+            for name in ("flowtree-job-1", "/my-flowtree-agent-1"):
+                self.assertIsNone(re.search(pattern, name), (pattern, name))
+
+
 if __name__ == "__main__":
     unittest.main()
