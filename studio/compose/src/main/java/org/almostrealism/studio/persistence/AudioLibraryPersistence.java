@@ -16,7 +16,9 @@
 
 package org.almostrealism.studio.persistence;
 
+import com.google.protobuf.Message;
 import com.google.protobuf.MessageLite;
+import com.google.protobuf.UnknownFieldSet;
 import io.almostrealism.code.Precision;
 import org.almostrealism.audio.AudioLibrary;
 import org.almostrealism.audio.api.Audio;
@@ -24,6 +26,7 @@ import org.almostrealism.audio.data.InstrumentClassification;
 import org.almostrealism.audio.data.OverridableValue;
 import org.almostrealism.audio.data.SampleOrigin;
 import org.almostrealism.audio.data.Tempo;
+import org.almostrealism.audio.data.ValueOption;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.TagModelVersion;
@@ -139,6 +142,15 @@ public class AudioLibraryPersistence {
 
 	/** Rate window in milliseconds for loadSingleDetail call tracking. */
 	static final long SINGLE_DETAIL_RATE_WINDOW_MS = 60_000;
+
+	/**
+	 * The reserved field number of the earlier "user stated none" flag of an instrument, key or
+	 * tempo estimate, read only to migrate records that carry it ({@link #correction}).
+	 */
+	public static final int LEGACY_USER_NONE_FIELD = 3;
+
+	/** The none choice of a user slot; carries nothing. */
+	private static final Audio.NoValue NO_VALUE = Audio.NoValue.getDefaultInstance();
 
 	/**
 	 * Timestamps of recent {@link #loadSingleDetail} calls, used to detect
@@ -922,20 +934,23 @@ public class AudioLibraryPersistence {
 		if (data.hasInstrument()) {
 			Audio.InstrumentEstimate instrument = data.getInstrument();
 			if (instrument.hasComputed()) details.setComputedInstrument(decodeInstrument(instrument.getComputed()));
-			if (instrument.hasUser()) details.setInstrumentOverride(decodeInstrument(instrument.getUser()));
-			else if (instrument.getUserNone()) details.setInstrumentOverrideNone();
+			details.setInstrumentCorrection(correction(
+					instrument.hasLabel() ? decodeInstrument(instrument.getLabel()) : null,
+					instrument.hasNone(), instrument));
 		}
 		if (data.hasKey()) {
 			Audio.KeyEstimate key = data.getKey();
 			if (key.hasComputed()) details.setComputedKey(decodeKey(key.getComputed()));
-			if (key.hasUser()) details.setKeyOverride(decodeKey(key.getUser()));
-			else if (key.getUserNone()) details.setKeyOverrideNone();
+			details.setKeyCorrection(correction(key.hasKey() ? decodeKey(key.getKey()) : null, key.hasNone(), key));
 		}
 		if (data.hasTempo()) {
 			Audio.TempoEstimate tempo = data.getTempo();
-			if (tempo.hasComputed()) details.setComputedTempo(decodeTempo(tempo.getComputed()));
-			if (tempo.hasUser()) details.setTempoOverride(decodeTempo(tempo.getUser()));
-			else if (tempo.getUserNone()) details.setTempoOverrideNone();
+			if (tempo.hasComputed() && !tempo.getComputed().hasNone()) {
+				details.setComputedTempo(decodeTempo(tempo.getComputed()));
+			}
+			boolean userTempo = tempo.hasUser() && !tempo.getUser().hasNone();
+			details.setTempoCorrection(correction(userTempo ? decodeTempo(tempo.getUser()) : null,
+					tempo.hasUser() && tempo.getUser().hasNone(), tempo));
 		}
 		details.setKeyEstimatorVersion(data.getKeyEstimatorVersion());
 		details.setTempoEstimatorVersion(data.getTempoEstimatorVersion());
@@ -950,16 +965,15 @@ public class AudioLibraryPersistence {
 	/**
 	 * Encodes the populated slots of an instrument/type classification.
 	 *
-	 * @param value the computed and override slots; at least one is populated, or the
-	 *              value carries an explicit-none correction
-	 * @return the encoded estimate, carrying only the populated slots and the
-	 *         explicit-none flag
+	 * @param value the computed and user slots; at least one is populated
+	 * @return the encoded estimate, carrying only the populated slots; a none
+	 *         correction is the {@code none} choice of the {@code user} oneof
 	 */
 	private static Audio.InstrumentEstimate encodeInstrument(OverridableValue<InstrumentClassification> value) {
 		Audio.InstrumentEstimate.Builder out = Audio.InstrumentEstimate.newBuilder();
 		if (value.computed() != null) out.setComputed(encodeInstrument(value.computed()));
-		if (value.override() != null) out.setUser(encodeInstrument(value.override()));
-		if (value.isOverrideNone()) out.setUserNone(true);
+		if (value.override() != null) out.setLabel(encodeInstrument(value.override()));
+		if (value.isOverrideNone()) out.setNone(NO_VALUE);
 		return out.build();
 	}
 
@@ -994,16 +1008,15 @@ public class AudioLibraryPersistence {
 	/**
 	 * Encodes the populated slots of a musical key.
 	 *
-	 * @param value the computed and override slots; at least one is populated, or the
-	 *              value carries an explicit-none correction
-	 * @return the encoded estimate, carrying only the populated slots and the
-	 *         explicit-none flag
+	 * @param value the computed and user slots; at least one is populated
+	 * @return the encoded estimate, carrying only the populated slots; a none
+	 *         correction is the {@code none} choice of the {@code user} oneof
 	 */
 	private static Audio.KeyEstimate encodeKey(OverridableValue<MusicalKey> value) {
 		Audio.KeyEstimate.Builder out = Audio.KeyEstimate.newBuilder();
 		if (value.computed() != null) out.setComputed(encodeKey(value.computed()));
-		if (value.override() != null) out.setUser(encodeKey(value.override()));
-		if (value.isOverrideNone()) out.setUserNone(true);
+		if (value.override() != null) out.setKey(encodeKey(value.override()));
+		if (value.isOverrideNone()) out.setNone(NO_VALUE);
 		return out.build();
 	}
 
@@ -1066,16 +1079,15 @@ public class AudioLibraryPersistence {
 	/**
 	 * Encodes the populated slots of a tempo.
 	 *
-	 * @param value the computed and override slots; at least one is populated, or the
-	 *              value carries an explicit-none correction
-	 * @return the encoded estimate, carrying only the populated slots and the
-	 *         explicit-none flag
+	 * @param value the computed and user slots; at least one is populated
+	 * @return the encoded estimate, carrying only the populated slots; a none
+	 *         correction is a user {@code TempoValue} whose measure is {@code none}
 	 */
 	private static Audio.TempoEstimate encodeTempo(OverridableValue<Tempo> value) {
 		Audio.TempoEstimate.Builder out = Audio.TempoEstimate.newBuilder();
 		if (value.computed() != null) out.setComputed(encodeTempo(value.computed()));
 		if (value.override() != null) out.setUser(encodeTempo(value.override()));
-		if (value.isOverrideNone()) out.setUserNone(true);
+		if (value.isOverrideNone()) out.setUser(Audio.TempoValue.newBuilder().setNone(NO_VALUE));
 		return out.build();
 	}
 
@@ -1099,6 +1111,30 @@ public class AudioLibraryPersistence {
 	 */
 	private static Tempo decodeTempo(Audio.TempoValue data) {
 		return new Tempo(data.getBpm(), data.hasConfidence() ? data.getConfidence() : null);
+	}
+
+	/**
+	 * Decodes the user slot of an instrument, key or tempo estimate: the decoded value, or none
+	 * when the slot says the person stated there is no value, or no correction at all.
+	 *
+	 * <p>A record written before the user slot could hold none carried a separate flag, field
+	 * {@value #LEGACY_USER_NONE_FIELD} of the estimate, which the schema now reserves. It is still
+	 * kept by the parser as an unknown field, and is read here as a none correction, so such a
+	 * record is migrated to the new shape the next time it is written.</p>
+	 *
+	 * @param value    the decoded user value, or {@code null} when there is none (or it could not
+	 *                 be read, which is no correction rather than a guess)
+	 * @param none     whether the user slot holds none
+	 * @param estimate the estimate message, checked for the legacy flag
+	 * @param <T>      the type of the attribute's value
+	 * @return the correction, or {@code null} when there is none
+	 */
+	private static <T> ValueOption<T> correction(T value, boolean none, Message estimate) {
+		if (value != null) return ValueOption.of(value);
+		if (none) return ValueOption.none();
+
+		UnknownFieldSet.Field legacy = estimate.getUnknownFields().getField(LEGACY_USER_NONE_FIELD);
+		return legacy.getVarintList().stream().anyMatch(flag -> flag != 0) ? ValueOption.none() : null;
 	}
 
 	/**

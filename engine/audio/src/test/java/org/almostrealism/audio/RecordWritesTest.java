@@ -28,12 +28,14 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 /**
  * Proves that {@link RecordWrites} coordinates every write and removal of one record under that
  * record's lock: listeners hear one record's writes in the order they were made, a removal cannot
  * land between an update's read and write, and an analysis that began before a removal does not
- * recreate the record while one that began after it does.
+ * recreate the record while one that began after it does. It also proves that removal tombstones
+ * are retired once no older analysis is outstanding and that a merged store snapshot is released.
  *
  * <p>Every interleaving is forced: a writer parks inside the lock on a latch, and the test waits
  * until the competing thread is {@link Thread.State#BLOCKED blocked} on that lock before releasing
@@ -48,6 +50,9 @@ public class RecordWritesTest extends TestSuiteBase {
 
 	/** The coordinator under test. */
 	private final RecordWrites writes = new RecordWrites();
+
+	/** A release for a stored record that is shared rather than a snapshot. */
+	private static final Consumer<WaveDetails> NO_RELEASE = details -> { };
 
 	/**
 	 * A second write to a record waits for the first one's listeners, so listeners hear the two
@@ -127,15 +132,80 @@ public class RecordWritesTest extends TestSuiteBase {
 		WaveDetails analysed = new WaveDetails(ID);
 		writes.remove(ID, records::remove);
 
-		Assert.assertFalse(writes.writeAnalysed(analysed, stale, records::get, this::put));
+		Assert.assertFalse(writes.writeAnalysed(analysed, stale, records::get, NO_RELEASE, this::put));
 		Assert.assertNull("the analysis recreated the removed record", records.get(ID));
 		Assert.assertTrue("a dropped write was reported", heard.isEmpty());
 
 		long fresh = writes.begin();
 		WaveDetails added = new WaveDetails(ID);
-		Assert.assertTrue(writes.writeAnalysed(added, fresh, records::get, this::put));
+		Assert.assertTrue(writes.writeAnalysed(added, fresh, records::get, NO_RELEASE, this::put));
 		Assert.assertSame("a record added after the removal was not written", added, records.get(ID));
 		Assert.assertEquals(List.of(added), heard);
+	}
+
+	/**
+	 * An analysis that takes its ticket while a removal's delete is still running (so it may have
+	 * read the record before it went) is dropped too: the tombstone is taken after the delete.
+	 */
+	@Test(timeout = 60000)
+	public void analysisBegunDuringADeleteDoesNotRecreateTheRecord() {
+		records.put(ID, new WaveDetails(ID));
+		long[] during = new long[1];
+
+		writes.remove(ID, id -> {
+			during[0] = writes.begin();
+			records.remove(id);
+		});
+
+		Assert.assertFalse("an analysis begun during the delete recreated the record",
+				writes.writeAnalysed(new WaveDetails(ID), during[0], records::get, NO_RELEASE, this::put));
+		Assert.assertNull(records.get(ID));
+		writes.end(during[0]);
+	}
+
+	/**
+	 * A removal's tombstone is kept only while an analysis that began before it is outstanding: it
+	 * is retired when that analysis ends (even with a newer one still running), and a removal made
+	 * while no analysis is outstanding keeps none, so tombstones do not accumulate.
+	 */
+	@Test(timeout = 60000)
+	public void tombstonesAreRetiredOnceNoOlderAnalysisIsOutstanding() {
+		records.put(ID, new WaveDetails(ID));
+		long older = writes.begin();
+		writes.remove(ID, records::remove);
+		Assert.assertEquals("the tombstone an outstanding analysis needs was retired", 1, writes.tombstoneCount());
+
+		long newer = writes.begin();
+		writes.end(older);
+		Assert.assertEquals("a tombstone no outstanding ticket predates was kept", 0, writes.tombstoneCount());
+		Assert.assertTrue("a newer analysis was dropped",
+				writes.writeAnalysed(new WaveDetails(ID), newer, records::get, NO_RELEASE, this::put));
+		writes.end(newer);
+
+		for (int i = 0; i < 100; i++) writes.remove("removed-" + i, records::remove);
+		Assert.assertEquals("removals with no analysis outstanding left tombstones", 0, writes.tombstoneCount());
+	}
+
+	/**
+	 * The stored record an analysis write reads to merge its person-owned fields is released after
+	 * the merge, once, while the job's own record (which may be the stored instance) never is.
+	 */
+	@Test(timeout = 60000)
+	public void theStoredSnapshotIsReleasedAfterTheMerge() {
+		WaveDetails snapshot = new WaveDetails(ID);
+		snapshot.setRank(4.0);
+		List<WaveDetails> released = new ArrayList<>();
+
+		WaveDetails analysed = new WaveDetails(ID);
+		long ticket = writes.begin();
+		Assert.assertTrue(writes.writeAnalysed(analysed, ticket, id -> snapshot, released::add, this::put));
+		Assert.assertEquals("the stored fields were not merged", 4.0, analysed.getRank(), 0.0);
+		Assert.assertEquals(List.of(snapshot), released);
+
+		released.clear();
+		Assert.assertTrue(writes.writeAnalysed(analysed, ticket, id -> analysed, released::add, this::put));
+		Assert.assertTrue("the job's own record was released", released.isEmpty());
+		writes.end(ticket);
 	}
 
 	/**

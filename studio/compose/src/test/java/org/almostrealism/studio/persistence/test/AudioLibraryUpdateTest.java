@@ -40,6 +40,7 @@ import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -102,8 +103,11 @@ public class AudioLibraryUpdateTest extends TestSuiteBase {
 	/** Directory of the library's sample files. */
 	private Path samplesDir;
 
-	/** The store under test. */
-	private ProtobufWaveDetailsStore store;
+	/** The store under test; it records every record it decodes. */
+	private TrackingStore store;
+
+	/** A library with no store, made by a test that needs one; stopped after the test. */
+	private AudioLibrary memory;
 
 	/** The library under test. */
 	private AudioLibrary library;
@@ -123,7 +127,7 @@ public class AudioLibraryUpdateTest extends TestSuiteBase {
 		samplesDir = Files.createDirectories(tempDir.resolve("samples"));
 		SineWaveFiles.generate(samplesDir, 1, SAMPLE_RATE, SAMPLE_DURATION);
 
-		store = new ProtobufWaveDetailsStore(Files.createDirectories(tempDir.resolve("store")).toFile());
+		store = new TrackingStore(Files.createDirectories(tempDir.resolve("store")).toFile());
 		library = new AudioLibrary(new FileWaveDataProviderNode(samplesDir.toFile()), SAMPLE_RATE, store);
 		library.getWaveDetailsFactory().setFeatureProvider(new LogSpectrumFeatureProvider(
 				FEATURE_FRAMES, BINS, SAMPLE_RATE, SAMPLE_DURATION, MODEL));
@@ -140,6 +144,7 @@ public class AudioLibraryUpdateTest extends TestSuiteBase {
 	@After
 	public void tearDown() throws IOException {
 		if (library != null) library.stop();
+		if (memory != null) memory.stop();
 		if (store != null) store.close();
 	}
 
@@ -197,37 +202,174 @@ public class AudioLibraryUpdateTest extends TestSuiteBase {
 	@Test(timeout = 180000)
 	public void correctionDuringAnalysisSurvivesWithoutAStore() throws Exception {
 		String id = identifier();
-		AudioLibrary memory = new AudioLibrary(new FileWaveDataProviderNode(samplesDir.toFile()), SAMPLE_RATE);
+		memoryLibrary();
 
-		try {
-			memory.getWaveDetailsFactory().setFeatureProvider(new LogSpectrumFeatureProvider(
-					FEATURE_FRAMES, BINS, SAMPLE_RATE, SAMPLE_DURATION, MODEL));
-			memory.setErrorListener(errors::add);
-			memory.refresh().get(120, TimeUnit.SECONDS);
+		BlockingTempoEstimator tempo = new BlockingTempoEstimator("tempo-a");
+		memory.getWaveDetailsFactory().setKeyEstimator(new StubKeyEstimator("key-a"));
+		memory.getWaveDetailsFactory().setTempoEstimator(tempo);
+		CompletableFuture<Void> pass = memory.refresh();
+		Assert.assertTrue(tempo.started.await(60, TimeUnit.SECONDS));
 
-			BlockingTempoEstimator tempo = new BlockingTempoEstimator("tempo-a");
-			memory.getWaveDetailsFactory().setKeyEstimator(new StubKeyEstimator("key-a"));
-			memory.getWaveDetailsFactory().setTempoEstimator(tempo);
-			CompletableFuture<Void> pass = memory.refresh();
-			Assert.assertTrue(tempo.started.await(60, TimeUnit.SECONDS));
+		memory.update(id, details -> {
+			details.setKeyOverride(USER_KEY);
+			details.setTempoOverride(USER_TEMPO);
+			details.setRank(7.0);
+		});
+		tempo.release.countDown();
+		pass.get(120, TimeUnit.SECONDS);
+		Assert.assertEquals("analysis must not fail: " + errors, 0, errors.size());
 
-			memory.update(id, details -> {
-				details.setKeyOverride(USER_KEY);
-				details.setTempoOverride(USER_TEMPO);
-				details.setRank(7.0);
-			});
-			tempo.release.countDown();
-			pass.get(120, TimeUnit.SECONDS);
-			Assert.assertEquals("analysis must not fail: " + errors, 0, errors.size());
+		WaveDetails current = memory.get(id);
+		Assert.assertEquals("the key correction was lost", USER_KEY, current.getKey());
+		Assert.assertEquals("the tempo correction was lost", USER_TEMPO, current.getTempo());
+		Assert.assertEquals("the rank was lost", 7.0, current.getRank(), 0.0);
+		Assert.assertEquals("the job's estimate was lost", COMPUTED_KEY, current.getComputedKey());
+	}
 
-			WaveDetails current = memory.get(id);
-			Assert.assertEquals("the key correction was lost", USER_KEY, current.getKey());
-			Assert.assertEquals("the tempo correction was lost", USER_TEMPO, current.getTempo());
-			Assert.assertEquals("the rank was lost", 7.0, current.getRank(), 0.0);
-			Assert.assertEquals("the job's estimate was lost", COMPUTED_KEY, current.getComputedKey());
-		} finally {
-			memory.stop();
+	/**
+	 * Without a store, a tempo correction set and removed again while the tempo estimator runs on
+	 * the shared instance discards that estimate: the estimator does not write back its version over
+	 * the removal, so the next pass estimates the tempo as the removal asked.
+	 *
+	 * @throws Exception if the library fails
+	 */
+	@Test(timeout = 180000)
+	public void correctionSetAndRemovedDuringEstimationWithoutAStoreIsReEstimated() throws Exception {
+		String id = identifier();
+		memoryLibrary();
+
+		BlockingTempoEstimator tempo = new BlockingTempoEstimator("tempo-a");
+		memory.getWaveDetailsFactory().setTempoEstimator(tempo);
+		CompletableFuture<Void> pass = memory.refresh();
+		Assert.assertTrue(tempo.started.await(60, TimeUnit.SECONDS));
+
+		memory.update(id, details -> details.setTempoOverride(USER_TEMPO));
+		memory.update(id, details -> details.setTempoOverride(null));
+		tempo.release.countDown();
+		pass.get(120, TimeUnit.SECONDS);
+		Assert.assertEquals("analysis must not fail: " + errors, 0, errors.size());
+
+		Assert.assertEquals("the estimator wrote its version back over the removal",
+				"", memory.get(id).getTempoEstimatorVersion());
+		Assert.assertFalse("a record owing a tempo estimate is complete", memory.getAllIdentifiers().contains(id));
+
+		BlockingTempoEstimator again = new BlockingTempoEstimator("tempo-a", 0);
+		memory.getWaveDetailsFactory().setTempoEstimator(again);
+		memory.refresh().get(120, TimeUnit.SECONDS);
+		Assert.assertEquals("the tempo was not re-estimated", 0, again.started.getCount());
+		Assert.assertEquals("tempo-a", memory.get(id).getTempoEstimatorVersion());
+	}
+
+	/**
+	 * Without a store, a record included while a job analyses the cached instance replaces that
+	 * instance; the job's write then merges the person-owned fields of the record now cached rather
+	 * than overwriting it with its stale instance.
+	 *
+	 * @throws Exception if the library fails
+	 */
+	@Test(timeout = 180000)
+	public void analysisWithoutAStoreMergesTheCurrentCachedRecord() throws Exception {
+		String id = identifier();
+		memoryLibrary();
+
+		BlockingTempoEstimator tempo = new BlockingTempoEstimator("tempo-a");
+		memory.getWaveDetailsFactory().setTempoEstimator(tempo);
+		CompletableFuture<Void> pass = memory.refresh();
+		Assert.assertTrue(tempo.started.await(60, TimeUnit.SECONDS));
+
+		WaveDetails replacement = new WaveDetails(id);
+		replacement.setKeyOverride(USER_KEY);
+		replacement.setInstrumentOverrideNone();
+		replacement.setRank(5.0);
+		memory.include(replacement);
+		tempo.release.countDown();
+		pass.get(120, TimeUnit.SECONDS);
+		Assert.assertEquals("analysis must not fail: " + errors, 0, errors.size());
+
+		WaveDetails current = memory.get(id);
+		Assert.assertEquals("the included record's correction was lost", USER_KEY, current.getKey());
+		Assert.assertTrue("the included record's none correction was lost", current.isInstrumentOverrideNone());
+		Assert.assertEquals("the included record's rank was lost", 5.0, current.getRank(), 0.0);
+		Assert.assertEquals("tempo-a", current.getTempoEstimatorVersion());
+	}
+
+	/**
+	 * A removal that lands right after an analysis job's write — here made by a record listener
+	 * during that write, under the record's lock, which is the earliest any removal can run — leaves
+	 * the record out of the completeness and persistence indexes: the job updates them with its
+	 * write, not after it, so it cannot publish the removed identifier again.
+	 *
+	 * @throws Exception if the library fails
+	 */
+	@Test(timeout = 180000)
+	public void removalAfterAJobsWriteIsNotRepublished() throws Exception {
+		String id = identifier();
+		library.getWaveDetailsFactory().setKeyEstimator(new StubKeyEstimator("key-a"));
+		AtomicInteger writesHeard = new AtomicInteger();
+		library.addRecordListener(written -> {
+			if (writesHeard.getAndIncrement() == 0) library.remove(id);
+		});
+
+		library.refresh().get(120, TimeUnit.SECONDS);
+		Assert.assertEquals("analysis must not fail: " + errors, 0, errors.size());
+		Assert.assertEquals("the job did not write", 1, writesHeard.get());
+		Assert.assertNull(store.get(id));
+		Assert.assertFalse("the job republished a removed record", library.getAllIdentifiers().contains(id));
+		Assert.assertFalse(library.getPersistentIdentifiers().contains(id));
+	}
+
+	/**
+	 * A cleanup releases every record the store decodes for it: the scan copy and the second copy the
+	 * atomic update reads, both when the update writes (stale data removed) and when it does not
+	 * (the record was cleaned elsewhere after the scan read it, so the update's re-check finds
+	 * nothing stale).
+	 */
+	@Test(timeout = 180000)
+	public void cleanupReleasesEveryRecordItDecodes() {
+		String id = identifier();
+		addOldModelFeatures(id);
+		WaveFeatureCleanup first = WaveFeatureCleanup.report(library, MODEL);
+		Assert.assertNotNull("the record has no frequency data to release", store.get(id).getFreqData());
+
+		store.decoded.clear();
+		Assert.assertEquals(1, first.remove());
+		assertAllReleased("a cleanup that wrote");
+
+		addOldModelFeatures(id);
+		WaveFeatureCleanup second = WaveFeatureCleanup.report(library, MODEL);
+		store.decoded.clear();
+		store.afterNextGet = () -> store.cleanDirectly(id);
+		Assert.assertEquals("a record cleaned after the scan was counted", 0, second.remove());
+		Assert.assertNull("the store hook did not run", store.afterNextGet);
+		assertAllReleased("a cleanup that wrote nothing");
+	}
+
+	/**
+	 * Asserts that the store decoded at least the scan and update copies since it was last cleared,
+	 * and that every one of them has released its audio and frequency tensors.
+	 *
+	 * @param when describes the cleanup, for the message
+	 */
+	private void assertAllReleased(String when) {
+		Assert.assertTrue(when + " decoded no update copy", store.decoded.size() >= 2);
+		for (WaveDetails decoded : store.decoded) {
+			Assert.assertNull(when + " kept a decoded record's frequency data", decoded.getFreqData());
+			Assert.assertNull(when + " kept a decoded record's audio", decoded.getData());
 		}
+	}
+
+	/**
+	 * Creates {@link #memory}, a library over the same samples with no store, and analyses it once
+	 * with features only.
+	 *
+	 * @throws Exception if the library fails
+	 */
+	private void memoryLibrary() throws Exception {
+		memory = new AudioLibrary(new FileWaveDataProviderNode(samplesDir.toFile()), SAMPLE_RATE);
+		memory.getWaveDetailsFactory().setFeatureProvider(new LogSpectrumFeatureProvider(
+				FEATURE_FRAMES, BINS, SAMPLE_RATE, SAMPLE_DURATION, MODEL));
+		memory.setErrorListener(errors::add);
+		memory.refresh().get(120, TimeUnit.SECONDS);
 	}
 
 	/**
@@ -464,6 +606,47 @@ public class AudioLibraryUpdateTest extends TestSuiteBase {
 
 		library.refresh().get(120, TimeUnit.SECONDS);
 		Assert.assertTrue(library.staleAnalysisKinds().isEmpty());
+	}
+
+	/** A protobuf store that records every record it decodes, so a test can check they are released. */
+	private static final class TrackingStore extends ProtobufWaveDetailsStore {
+		/** Every record {@link #get} returned since the test last cleared it. */
+		private final List<WaveDetails> decoded = Collections.synchronizedList(new ArrayList<>());
+
+		/**
+		 * Creates a store in the given directory.
+		 *
+		 * @param dir the store's directory
+		 */
+		TrackingStore(File dir) {
+			super(dir);
+		}
+
+		/** Run once, after the next record is decoded; cleared before it runs. */
+		private volatile Runnable afterNextGet;
+
+		@Override
+		public WaveDetails get(String identifier) {
+			WaveDetails details = super.get(identifier);
+			if (details != null) decoded.add(details);
+
+			Runnable hook = afterNextGet;
+			afterNextGet = null;
+			if (hook != null) hook.run();
+			return details;
+		}
+
+		/**
+		 * Removes the record's other-model features by writing the store directly, without decoding
+		 * through {@link #get} (so the copy is not tracked) and without the library.
+		 *
+		 * @param identifier the record's identifier
+		 */
+		void cleanDirectly(String identifier) {
+			WaveDetails details = super.get(identifier);
+			details.removeOtherModelFeatures(MODEL);
+			put(identifier, details);
+		}
 	}
 
 	/** A key estimator that reports a settable version and a fixed key, counting its calls. */

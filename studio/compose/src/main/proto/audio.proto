@@ -105,11 +105,23 @@ message WaveDetailData {
 // any user correction; re-analysis writes only `computed` and never `user`.
 message InstrumentEstimate {
   optional InstrumentClassification computed = 1;
-  optional InstrumentClassification user = 2;
-  // True when a person stated there is no value (for example, no key), which
-  // is a correction distinct from leaving `user` unset. Additive; ignored by
-  // earlier releases, which read it as no correction.
-  bool user_none = 3;
+  // The person's correction, assigned directly: a label, or none (the person
+  // stated the sample has no instrument/type). Unset when there is no
+  // correction. `label` keeps the field number of the earlier `user` field, so
+  // records written before the oneof read unchanged.
+  oneof user {
+    InstrumentClassification label = 2;
+    NoValue none = 4;
+  }
+  // Field 3 was a separate "user stated none" flag beside `user`; never reuse it.
+  // A record that still carries it is migrated when it is read.
+  reserved 3;
+  reserved "user_none";
+}
+
+// The "none" choice of a value: a person stated an attribute has no value.
+// Carries nothing; its presence in a oneof is the statement.
+message NoValue {
 }
 
 // One instrument/type label. For the computed slot, `confidence` and
@@ -127,11 +139,20 @@ message InstrumentClassification {
 // Musical key: the machine estimate and, independently, any user correction.
 message KeyEstimate {
   optional MusicalKey computed = 1;
-  optional MusicalKey user = 2;
-  // True when a person stated there is no value (for example, no key), which
-  // is a correction distinct from leaving `user` unset. Additive; ignored by
-  // earlier releases, which read it as no correction.
-  bool user_none = 3;
+  // The person's correction, assigned directly: a key, or none (the person
+  // stated the sample has no key). Unset when there is no correction. A
+  // MusicalKey is an identity (system, tonic, scale) that "no key" does not
+  // have, so none is a choice of the slot rather than a kind of key. `key`
+  // keeps the field number of the earlier `user` field, so records written
+  // before the oneof read unchanged.
+  oneof user {
+    MusicalKey key = 2;
+    NoValue none = 4;
+  }
+  // Field 3 was a separate "user stated none" flag beside `user`; never reuse it.
+  // A record that still carries it is migrated when it is read.
+  reserved 3;
+  reserved "user_none";
 }
 
 // A musical key: a tonic pitch class within a pitch system, and a scale/mode.
@@ -171,16 +192,25 @@ message ScaleReference {
 // Tempo: the machine estimate and, independently, any user correction.
 message TempoEstimate {
   optional TempoValue computed = 1;
+  // The person's correction: a tempo, or a TempoValue holding `none` when the
+  // person stated the sample has no tempo. Unset when there is no correction.
   optional TempoValue user = 2;
-  // True when a person stated there is no value (for example, no key), which
-  // is a correction distinct from leaving `user` unset. Additive; ignored by
-  // earlier releases, which read it as no correction.
-  bool user_none = 3;
+  // Field 3 was a separate "user stated none" flag beside `user`; never reuse it.
+  // A record that still carries it is migrated when it is read.
+  reserved 3;
+  reserved "user_none";
 }
 
-// Tempo in beats per minute. BPM is a double because estimates are fractional.
+// Tempo in beats per minute, or none: some sounds have no tempo. BPM is a
+// double because estimates are fractional.
 message TempoValue {
-  double bpm = 1;
+  oneof measure {
+    // Moved into the oneof with its field number unchanged, so earlier records
+    // read unchanged (a record with no measure set reads as bpm 0, as before).
+    double bpm = 1;
+    // The sound has no tempo.
+    NoValue none = 3;
+  }
   // Estimator confidence in [0, 1]. Unset for a user correction.
   optional double confidence = 2;
 }

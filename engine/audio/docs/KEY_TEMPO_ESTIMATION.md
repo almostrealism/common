@@ -231,42 +231,64 @@ stored version, which re-opens its estimation on the next pass.
 ## Corrections
 
 A person can correct the key, the tempo and the instrument type of a record. Each attribute is an
-`OverridableValue`: the computed value, the person's value, and an explicit "none" state for when the
-person says there is no value ("no key", "no tempo", "no type"). The explicit none resolves to
-`null`, counts as user-set (so estimation stays skipped, exactly as for a value), and is persisted as
-the `user_none` field of `InstrumentEstimate`, `KeyEstimate` and `TempoEstimate`. Records written
-before the field existed read it as `false`, so they load unchanged. Setting the override to `null` removes
+`OverridableValue`: the computed value and the person's correction. The correction slot holds a
+`ValueOption`, so it is assigned directly: a value, or `ValueOption.none()` when the person says there
+is no value ("no key", "no tempo", "no type"); a `null` slot is no correction. A correction to none
+resolves to `null` and counts as user-set (so estimation stays skipped, exactly as for a value).
+`WaveDetails.setKeyCorrection`, `setTempoCorrection` and `setInstrumentCorrection` assign it; the
+`set...Override(value)` and `set...OverrideNone()` methods are shorthands. Assigning `null` removes
 either kind of correction, which (as described under Versioning) clears the attribute's estimator
-version so the next pass estimates it again (`setKeyOverride(null)`, `setTempoOverride(null)`).
+version so the next pass estimates it again.
+
+In the protobuf schema the user slot carries the none choice itself. `TempoValue` codifies none
+(`oneof measure { bpm, none }`), because some sounds have no tempo. A key and a classification have
+no "none" of their own, so `KeyEstimate` and `InstrumentEstimate` hold the correction in a
+`oneof user` whose choices are the value (still field 2, so earlier records read unchanged) or
+`NoValue none`. An earlier draft kept a separate `user_none` flag (field 3) beside the slot; that
+field is reserved, and a record that still carries it is read as a correction to none and written
+back in the new shape (`AudioLibraryPersistence.correction`).
 
 Corrections are made through `AudioLibrary.update(identifier, change)`, which reads the stored
 record, applies the change and writes it back under a per-record lock (`RecordWrites`, striped by
 identifier). A background analysis job holds a copy of the record for the whole of its work, so it
 can be older than a correction made meanwhile. Before writing, the job takes the same lock, re-reads
 the stored record and carries its person-owned fields onto its copy with
-`WaveDetails.copyUserFieldsFrom`: the rank and the corrections (values and explicit nones) of the
+`WaveDetails.copyUserFieldsFrom`: the rank and the corrections (values and nones) of the
 instrument, key and tempo. Every change to the key (or tempo) correction advances a per-attribute
 correction revision, persisted with the record (`key_correction_revision`,
-`tempo_correction_revision`). When the revision differs between the job's copy and the stored
-record, the stored estimator version travels with the correction, so a removed correction is still
-re-estimated on the next pass, even when it was set and removed again while the job ran.
+`tempo_correction_revision`); assigning the correction already present, or removing one that is
+not there, changes nothing and does not advance it. When the revision differs between the job's
+copy and the stored record, the stored estimator version travels with the correction, so a removed
+correction is still re-estimated on the next pass, even when it was set and removed again while the
+job ran. The estimator itself also reads the revision before it runs and writes its estimate only if
+it is unchanged (`WaveDetails.setEstimatedKey`, `setEstimatedTempo`), which covers a library with no
+store, where the job and the correction share one instance and there is no second copy to compare.
+The stored record read for the merge is a store's disposable snapshot, released once its fields are
+carried over; without a store it is the instance cached now, which `include` may have replaced
+while the job ran, so the job merges into it rather than writing over it.
 
 `RecordWrites` coordinates every change to a record under that lock: `update`, analysis writes,
 `include`, `persist` and `remove`. An analysis job takes a ticket before it reads the record, and
 its write is dropped when the record was removed after that, so a removal is never undone by a job
-that started earlier (a pass that starts after the removal adds the record again normally). Each
-write also keeps the library's complete set in step, so a correction that completes a record (a
-stated key where an estimate was owed) makes it visible at once. Without a store the job and a
+that started earlier (a pass that starts after the removal adds the record again normally). The
+removal's tombstone is taken after the delete completes, still under the lock, so a job that took
+its ticket during the delete is dropped too. A job ends its ticket when it finishes, and a tombstone
+is retired as soon as no ticket older than it is outstanding, so tombstones do not accumulate. Each
+write also keeps the library's complete and persistent sets in step, under the same lock, so a
+correction that completes a record (a stated key where an estimate was owed) makes it visible at
+once and a removal made right after a job's write is never published again by that job. Without a store the job and a
 correction share one instance of the record; its instrument, key and tempo slots change under the
 record's own lock, so neither write is lost. `WaveFeatureCleanup.remove` writes through
 `AudioLibrary.updateIf`, which re-checks the record under its lock and writes (and counts) only a
-record that still holds stale data. `AudioLibraryUpdateTest` and `RecordWritesTest` cover the
+record that still holds stale data; in a store-backed library it releases the tensors of the copy
+the update decoded, whether or not it was written. `AudioLibraryUpdateTest` and `RecordWritesTest` cover the
 interleavings.
 
 Every write is reported to listeners added with `AudioLibrary.addRecordListener`, on the writing
 thread while the record's lock is held, so one record's writes are always reported in the order
 they were made and a caller can show values as they are found instead of waiting for the pass to
-end. Listeners must return quickly.
+end. Listeners must return quickly. In a store-backed library a record a listener keeps may have
+had its audio and feature tensors released; its other fields stay readable.
 
 `AudioLibrary.staleAnalysisKinds()` names the analyses (`AnalysisKind`: features, tags, key, tempo)
 whose configured version differs from the one the store was last validated under, so a caller can

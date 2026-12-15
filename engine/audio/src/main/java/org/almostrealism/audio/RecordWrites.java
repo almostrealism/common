@@ -21,7 +21,9 @@ import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.List;
 import java.util.Map;
+import java.util.NavigableSet;
 import java.util.Objects;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
@@ -43,6 +45,8 @@ import java.util.function.Predicate;
  *       and carries its person-owned fields onto the job's copy
  *       ({@link WaveDetails#copyUserFieldsFrom(WaveDetails)}), and is dropped when the record
  *       was {@linkplain #remove removed} after the job {@linkplain #begin() began};</li>
+ *   <li>work that must see the record as it is now without writing it (publishing it to an
+ *       index, say) runs inside an {@link #update} whose change returns {@code false};</li>
  *   <li>a plain write ({@link #write}) of a record built elsewhere, and a {@link #remove},
  *       take the lock too, so neither can land between another writer's read and write.</li>
  * </ul>
@@ -54,6 +58,11 @@ import java.util.function.Predicate;
  *
  * <p>Locks are striped by identifier, so unrelated records rarely contend and the number of
  * lock objects is fixed.</p>
+ *
+ * <p>A removal leaves a tombstone so an analysis that began before it cannot recreate the
+ * record. A tombstone is retired as soon as no analysis that began before it is still
+ * outstanding (each {@link #begin()} is matched by an {@link #end}), so the tombstones held are
+ * bounded by the removals made while analyses run, not by every removal ever made.</p>
  */
 public final class RecordWrites implements ConsoleFeatures {
 	/** Number of lock stripes. */
@@ -70,10 +79,17 @@ public final class RecordWrites implements ConsoleFeatures {
 
 	/**
 	 * The clock value of the latest removal of each removed record, so an analysis that
-	 * {@linkplain #begin() began} earlier is not allowed to recreate it. Only removed
-	 * identifiers are held, and removal is rare (rolling back a save, a cleanup).
+	 * {@linkplain #begin() began} earlier is not allowed to recreate it. A tombstone is retired
+	 * once no older ticket is {@linkplain #outstanding outstanding} ({@link #retireTombstones()}).
 	 */
 	private final Map<String, Long> removedAt = new ConcurrentHashMap<>();
+
+	/**
+	 * The tickets {@linkplain #begin() taken} and not yet {@linkplain #end ended}. Guarded by
+	 * itself; a ticket is taken from the clock and added under that lock, so retirement never
+	 * misses a ticket that has been handed out.
+	 */
+	private final NavigableSet<Long> outstanding = new TreeSet<>();
 
 	/** Creates the lock stripes. */
 	public RecordWrites() {
@@ -103,12 +119,37 @@ public final class RecordWrites implements ConsoleFeatures {
 	 * Returns a ticket for an analysis job about to read a record. Passing it to
 	 * {@link #writeAnalysed} lets that write be dropped when the record is removed after
 	 * this call; a record removed before it can be analysed and written again normally.
+	 * The job must {@link #end} the ticket when it finishes, however it finishes.
 	 *
 	 * @return the ticket
 	 */
 	public long begin() {
-		return clock.incrementAndGet();
+		synchronized (outstanding) {
+			long ticket = clock.incrementAndGet();
+			outstanding.add(ticket);
+			return ticket;
+		}
 	}
+
+	/**
+	 * Ends a ticket from {@link #begin()}: the job will write no more. Retires every tombstone
+	 * that no outstanding ticket is older than.
+	 *
+	 * @param ticket the ticket
+	 */
+	public void end(long ticket) {
+		synchronized (outstanding) {
+			outstanding.remove(ticket);
+			retireTombstones();
+		}
+	}
+
+	/**
+	 * Returns how many removal tombstones are held; for tests of their retirement.
+	 *
+	 * @return the number of tombstones
+	 */
+	int tombstoneCount() { return removedAt.size(); }
 
 	/**
 	 * Reads, changes and writes one record under its lock, then tells the listeners.
@@ -140,23 +181,35 @@ public final class RecordWrites implements ConsoleFeatures {
 	 * then writes it and tells the listeners. Nothing is written when the record was
 	 * {@linkplain #remove removed} after the job's {@linkplain #begin() ticket} was taken.
 	 *
-	 * @param details    the job's record
-	 * @param ticket     the ticket the job took before reading the record
-	 * @param readStored reads the stored record, or returns {@code null} when there is none
-	 *                   (or when the job's copy is itself the stored instance)
-	 * @param write      writes the record
+	 * <p>The stored record is read only to carry its person-owned fields over. When it is a
+	 * snapshot owned by this call (a store returns a disposable copy), {@code releaseStored} frees
+	 * it once that is done; it is never called with the job's own record, which may itself be
+	 * the stored instance.</p>
+	 *
+	 * @param details       the job's record
+	 * @param ticket        the ticket the job took before reading the record
+	 * @param readStored    reads the stored record, or returns {@code null} when there is none
+	 * @param releaseStored releases a record {@code readStored} returned, once its fields are
+	 *                      carried over; a no-op when that record is shared rather than a snapshot
+	 * @param write         writes the record
 	 * @return {@code true} when the record was written, {@code false} when the record was
 	 *         removed while the job ran
 	 */
-	public boolean writeAnalysed(WaveDetails details, long ticket,
-								 Function<String, WaveDetails> readStored, Consumer<WaveDetails> write) {
+	public boolean writeAnalysed(WaveDetails details, long ticket, Function<String, WaveDetails> readStored,
+								 Consumer<WaveDetails> releaseStored, Consumer<WaveDetails> write) {
 		String identifier = details.getIdentifier();
 
 		synchronized (lockFor(identifier)) {
 			Long removed = removedAt.get(identifier);
 			if (removed != null && removed > ticket) return false;
 
-			details.copyUserFieldsFrom(readStored.apply(identifier));
+			WaveDetails stored = readStored.apply(identifier);
+			try {
+				details.copyUserFieldsFrom(stored);
+			} finally {
+				if (stored != null && stored != details) releaseStored.accept(stored);
+			}
+
 			write(details, write);
 			return true;
 		}
@@ -179,6 +232,9 @@ public final class RecordWrites implements ConsoleFeatures {
 	/**
 	 * Removes one record under its lock, so it cannot land between another writer's read and
 	 * write, and records the removal so an analysis that began before it does not recreate it.
+	 * The tombstone is taken from the clock after the delete completes, still under the lock, so
+	 * an analysis that began while the delete ran (and may have read the record before it went)
+	 * holds an older ticket and is dropped too.
 	 *
 	 * @param identifier the record's identifier
 	 * @param delete     deletes the record
@@ -187,9 +243,23 @@ public final class RecordWrites implements ConsoleFeatures {
 		if (identifier == null) return;
 
 		synchronized (lockFor(identifier)) {
-			removedAt.put(identifier, clock.incrementAndGet());
 			delete.accept(identifier);
+			removedAt.put(identifier, clock.incrementAndGet());
 		}
+
+		synchronized (outstanding) {
+			retireTombstones();
+		}
+	}
+
+	/**
+	 * Retires each tombstone that no outstanding ticket is older than: a tombstone only drops the
+	 * writes of tickets taken before it, and every later ticket is allowed to write anyway.
+	 * Called with {@link #outstanding} held.
+	 */
+	private void retireTombstones() {
+		long oldest = outstanding.isEmpty() ? Long.MAX_VALUE : outstanding.first();
+		removedAt.values().removeIf(removed -> removed < oldest);
 	}
 
 	/**

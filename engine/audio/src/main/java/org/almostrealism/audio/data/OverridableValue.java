@@ -24,52 +24,29 @@ import java.util.function.Function;
  *
  * <p>The two values occupy separate slots. Background analysis replaces only
  * the computed slot (through {@link #withComputed(Object)}); only an explicit
- * user correction writes the override slot (through {@link #withOverride(Object)}).
+ * user correction writes the user slot (through {@link #withUser(ValueOption)}).
  * Because the two writers never share a slot, re-analysis cannot overwrite a
  * user correction, and the machine estimate is retained after a correction so it
  * can be re-estimated or compared with the user's value.</p>
  *
- * <p>{@link #resolved()} applies the precedence rule in one place: the override
- * when present, otherwise the computed value. Either slot may be {@code null},
- * meaning absent. Instances are immutable; the {@code with...} methods return a
- * new value.</p>
+ * <p>The user slot holds a {@link ValueOption}, so a person's correction is assigned
+ * directly: either a value, or {@linkplain ValueOption#none() none} (the person stated
+ * the attribute has no value, for example that a sound has no key, against an estimate
+ * that found one). A {@code null} user slot means there is no correction.</p>
  *
- * <p>A person may also say that the attribute has <em>no</em> value (for example,
- * that a sound has no key) against an estimate that found one. That is recorded as
- * an explicit-none override ({@link #withOverrideNone()}): {@link #isUserSet()} is
- * true and {@link #resolved()} is {@code null}, while the computed slot is kept.
- * {@link #withOverride(Object) withOverride(null)} still means "no correction" and
- * clears an explicit-none override.</p>
+ * <p>{@link #resolved()} applies the precedence rule in one place: the user
+ * correction when present (which resolves to {@code null} when it is none),
+ * otherwise the computed value. Instances are immutable; the {@code with...}
+ * methods return a new value.</p>
  *
- * @param computed     the value written by analysis, or {@code null} when none
- * @param override     the value set by a user correction, or {@code null} when none
- * @param overrideNone true when a person stated that the attribute has no value;
- *                     only meaningful when {@code override} is {@code null}
- * @param <T>          the type of the attribute's value
+ * @param computed the value written by analysis, or {@code null} when none
+ * @param user     the correction a person made, or {@code null} when there is none
+ * @param <T>      the type of the attribute's value
  * @see WaveDetails#getKey()
  * @see WaveDetails#getTempo()
  * @see WaveDetails#getInstrument()
  */
-public record OverridableValue<T>(T computed, T override, boolean overrideNone) {
-
-	/**
-	 * Normalises the components so that an explicit-none override never
-	 * coexists with an override value.
-	 */
-	public OverridableValue {
-		if (override != null) overrideNone = false;
-	}
-
-	/**
-	 * Creates a value with the given computed and override slots and no
-	 * explicit-none override.
-	 *
-	 * @param computed the value written by analysis, or {@code null} when none
-	 * @param override the value set by a user correction, or {@code null} when none
-	 */
-	public OverridableValue(T computed, T override) {
-		this(computed, override, false);
-	}
+public record OverridableValue<T>(T computed, ValueOption<T> user) {
 
 	/**
 	 * Returns a value with neither slot populated.
@@ -78,94 +55,103 @@ public record OverridableValue<T>(T computed, T override, boolean overrideNone) 
 	 * @return an empty value
 	 */
 	public static <T> OverridableValue<T> empty() {
-		return new OverridableValue<>(null, null, false);
+		return new OverridableValue<>(null, null);
 	}
 
 	/**
-	 * Returns the value consumers should read: the user override when present,
-	 * {@code null} when a person stated there is none, otherwise the computed value.
+	 * Returns the value consumers should read: the user correction when present
+	 * ({@code null} when a person stated there is none), otherwise the computed value.
 	 *
 	 * @return the resolved value, or {@code null} when there is none
 	 */
 	public T resolved() {
-		if (override != null) return override;
-		return overrideNone ? null : computed;
+		return user != null ? user.value() : computed;
 	}
 
 	/**
 	 * Returns whether the resolved value comes from a user correction, including
 	 * a correction stating that there is no value.
 	 *
-	 * @return true if the override slot is populated or an explicit-none override is set
+	 * @return true if the user slot is populated
 	 */
 	public boolean isUserSet() {
-		return override != null || overrideNone;
+		return user != null;
 	}
 
 	/**
 	 * Returns whether a person stated that the attribute has no value.
 	 *
-	 * @return true if an explicit-none override is set
+	 * @return true if the user slot holds {@linkplain ValueOption#none() none}
 	 */
 	public boolean isOverrideNone() {
-		return overrideNone && override == null;
+		return user != null && user.isNone();
 	}
 
 	/**
-	 * Returns whether neither slot is populated and no explicit-none override is set.
+	 * Returns the value a person assigned.
 	 *
-	 * @return true if both the computed and the override slots are absent and the
-	 *         value carries no explicit-none override
+	 * @return the user correction's value, or {@code null} when there is no correction
+	 *         or the correction is none
+	 */
+	public T override() {
+		return user == null ? null : user.value();
+	}
+
+	/**
+	 * Returns whether neither slot is populated.
+	 *
+	 * @return true if both the computed and the user slots are absent
 	 */
 	public boolean isEmpty() {
-		return computed == null && override == null && !overrideNone;
+		return computed == null && user == null;
 	}
 
 	/**
-	 * Returns a copy with the computed slot replaced and the override untouched.
+	 * Returns a copy with the computed slot replaced and the user slot untouched.
 	 *
 	 * @param value the new computed value, or {@code null} to clear it
 	 * @return the updated value
 	 */
 	public OverridableValue<T> withComputed(T value) {
-		return new OverridableValue<>(value, override, overrideNone);
+		return new OverridableValue<>(value, user);
 	}
 
 	/**
-	 * Returns a copy with the override slot replaced and the computed value untouched.
-	 * Any explicit-none override is cleared.
+	 * Returns a copy with the user slot assigned and the computed value untouched.
+	 *
+	 * @param correction the correction (a value or {@linkplain ValueOption#none() none}),
+	 *                   or {@code null} to remove the correction
+	 * @return the updated value
+	 */
+	public OverridableValue<T> withUser(ValueOption<T> correction) {
+		return new OverridableValue<>(computed, correction);
+	}
+
+	/**
+	 * Returns a copy with the user slot set to a value, or removed when it is {@code null};
+	 * shorthand for {@link #withUser(ValueOption) withUser(ValueOption.ofNullable(value))}.
 	 *
 	 * @param value the new override, or {@code null} to remove the correction
 	 * @return the updated value
 	 */
 	public OverridableValue<T> withOverride(T value) {
-		return new OverridableValue<>(computed, value, false);
+		return withUser(ValueOption.ofNullable(value));
 	}
 
 	/**
-	 * Returns a copy recording that a person stated the attribute has no value.
-	 * The computed slot is kept.
-	 *
-	 * @return the updated value
-	 */
-	public OverridableValue<T> withOverrideNone() {
-		return new OverridableValue<>(computed, null, true);
-	}
-
-	/**
-	 * Returns a copy whose user correction (value or explicit none) is taken
-	 * from {@code other}, keeping this value's computed slot.
+	 * Returns a copy whose user correction is taken from {@code other}, keeping this
+	 * value's computed slot.
 	 *
 	 * @param other the value whose correction is carried over
 	 * @return the updated value
 	 */
 	public OverridableValue<T> withUserCorrectionOf(OverridableValue<T> other) {
-		return new OverridableValue<>(computed, other.override, other.overrideNone);
+		return withUser(other.user);
 	}
 
 	/**
-	 * Returns this value with each populated slot mapped, keeping an explicit-none
-	 * override; an absent slot stays absent.
+	 * Returns this value with each populated slot mapped, keeping a none correction;
+	 * an absent slot stays absent.
 	 *
 	 * @param mapping maps a populated slot's value
 	 * @param <R>     the mapped value type
@@ -173,6 +159,6 @@ public record OverridableValue<T>(T computed, T override, boolean overrideNone) 
 	 */
 	public <R> OverridableValue<R> map(Function<? super T, ? extends R> mapping) {
 		return new OverridableValue<>(computed == null ? null : mapping.apply(computed),
-				override == null ? null : mapping.apply(override), overrideNone);
+				user == null ? null : user.map(mapping));
 	}
 }

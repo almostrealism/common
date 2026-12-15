@@ -169,34 +169,18 @@ public class WaveDetails implements CodeFeatures, Node {
 	private Double rank;
 
 	/**
-	 * Guards every change to the instrument, key and tempo slots, their estimator versions and
-	 * correction revisions. A library without a store hands the same instance to an analysis job
-	 * (which writes computed slots) and to a person's correction (which writes override slots);
-	 * each change replaces an immutable {@link OverridableValue}, so without this lock one of two
-	 * concurrent read-modify-writes of the same slot would be lost.
+	 * Instrument/type classification: computed and user slots. Its estimator version and
+	 * revision are not used (the classification is written with the feature analysis).
+	 * Each attribute guards its own changes, so an analysis job and a person's correction
+	 * sharing this instance (a library with no store) never lose each other's change.
 	 */
-	private final Object slots = new Object();
+	private final EstimatedValue<InstrumentClassification> instrument = new EstimatedValue<>();
 
-	/** Instrument/type classification: computed and user-override slots. */
-	private volatile OverridableValue<InstrumentClassification> instrument = OverridableValue.empty();
+	/** Musical key: computed and user slots, estimator version and correction revision. */
+	private final EstimatedValue<MusicalKey> key = new EstimatedValue<>();
 
-	/** Musical key: computed and user-override slots. */
-	private volatile OverridableValue<MusicalKey> key = OverridableValue.empty();
-
-	/** Tempo: computed and user-override slots. */
-	private volatile OverridableValue<Tempo> tempo = OverridableValue.empty();
-
-	/** The key estimator version the computed key was produced under; empty when never estimated. */
-	private volatile String keyEstimatorVersion = "";
-
-	/** The tempo estimator version the computed tempo was produced under; empty when never estimated. */
-	private volatile String tempoEstimatorVersion = "";
-
-	/** Counts changes to the key correction (set, explicit none or removed); see {@link #copyUserFieldsFrom}. */
-	private volatile int keyCorrectionRevision;
-
-	/** Counts changes to the tempo correction (set, explicit none or removed); see {@link #copyUserFieldsFrom}. */
-	private volatile int tempoCorrectionRevision;
+	/** Tempo: computed and user slots, estimator version and correction revision. */
+	private final EstimatedValue<Tempo> tempo = new EstimatedValue<>();
 
 	/** Where this sample came from, as recorded by the importer; {@code null} when unknown. */
 	private SampleOrigin origin;
@@ -1107,249 +1091,292 @@ public class WaveDetails implements CodeFeatures, Node {
 	 * Returns both slots of the instrument/type classification. Instrument, key
 	 * and tempo share one contract, described on {@link OverridableValue}: analysis
 	 * writes only the computed slot ({@code setComputed...}), only a user correction
-	 * writes the override slot ({@code set...Override}), and the resolved accessor
-	 * ({@link #getInstrument()}, {@link #getKey()}, {@link #getTempo()}) prefers the
-	 * override. The per-attribute accessors below follow that contract.
+	 * writes the user slot ({@code set...Correction}, or the {@code set...Override}
+	 * shorthands), and the resolved accessor ({@link #getInstrument()},
+	 * {@link #getKey()}, {@link #getTempo()}) prefers the correction. A correction is
+	 * assigned directly as a {@link ValueOption}: a value, or
+	 * {@linkplain ValueOption#none() none} when a person states the sample has no
+	 * such value. The per-attribute accessors below follow that contract.
 	 *
 	 * @return the instrument slots, never {@code null}
 	 */
-	public OverridableValue<InstrumentClassification> getInstrumentValue() { return instrument; }
+	public OverridableValue<InstrumentClassification> getInstrumentValue() { return instrument.value(); }
 
 	/**
 	 * Returns the resolved instrument/type; see {@link #getInstrumentValue()}.
 	 *
-	 * @return the override when present, otherwise the computed value, or {@code null}
+	 * @return the correction when present, otherwise the computed value, or {@code null}
 	 */
-	public InstrumentClassification getInstrument() { return instrument.resolved(); }
+	public InstrumentClassification getInstrument() { return instrument.value().resolved(); }
 
 	/**
 	 * Returns the instrument/type produced by analysis.
 	 *
 	 * @return the computed classification, or {@code null}
 	 */
-	public InstrumentClassification getComputedInstrument() { return instrument.computed(); }
+	public InstrumentClassification getComputedInstrument() { return instrument.value().computed(); }
 
 	/**
-	 * Replaces the computed instrument/type, leaving any user override untouched.
+	 * Replaces the computed instrument/type, leaving any user correction untouched.
 	 *
 	 * @param value the classification produced by analysis, or {@code null} to clear it
 	 */
-	public void setComputedInstrument(InstrumentClassification value) {
-		synchronized (slots) { instrument = instrument.withComputed(value); }
+	public void setComputedInstrument(InstrumentClassification value) { instrument.setComputed(value); }
+
+	/**
+	 * Returns the person's correction of the instrument/type.
+	 *
+	 * @return the correction (a label or none), or {@code null} when there is none
+	 */
+	public ValueOption<InstrumentClassification> getInstrumentCorrection() { return instrument.value().user(); }
+
+	/**
+	 * Assigns the person's correction of the instrument/type.
+	 *
+	 * @param correction a label or {@linkplain ValueOption#none() none}, or {@code null} to
+	 *                   remove the correction
+	 * @return whether the correction changed
+	 */
+	public boolean setInstrumentCorrection(ValueOption<InstrumentClassification> correction) {
+		return instrument.correct(correction);
 	}
 
 	/**
-	 * Returns the user correction of the instrument/type.
+	 * Returns the label a person assigned.
 	 *
-	 * @return the user-set classification, or {@code null}
+	 * @return the user-set classification, or {@code null} when there is none or it is none
 	 */
-	public InstrumentClassification getInstrumentOverride() { return instrument.override(); }
+	public InstrumentClassification getInstrumentOverride() { return instrument.value().override(); }
 
 	/**
-	 * Sets or clears the user correction of the instrument/type.
+	 * Sets or removes the user correction of the instrument/type.
 	 *
 	 * @param value the label a person assigned, or {@code null} to remove the correction
 	 */
 	public void setInstrumentOverride(InstrumentClassification value) {
-		synchronized (slots) { instrument = instrument.withOverride(value); }
+		setInstrumentCorrection(ValueOption.ofNullable(value));
 	}
+
+	/**
+	 * Records that a person stated this sample has no instrument/type:
+	 * {@link #setInstrumentCorrection setInstrumentCorrection(ValueOption.none())}.
+	 */
+	public void setInstrumentOverrideNone() { setInstrumentCorrection(ValueOption.none()); }
 
 	/**
 	 * Returns whether the resolved instrument/type is a user correction.
 	 *
-	 * @return true if the override slot is populated
+	 * @return true if the user slot is populated
 	 */
-	public boolean isInstrumentUserSet() { return instrument.isUserSet(); }
-
-	/**
-	 * Records that a person stated this sample has no instrument/type. This is a
-	 * user correction: {@link #isInstrumentUserSet()} is true and
-	 * {@link #getInstrument()} is {@code null}. The computed slot is kept.
-	 */
-	public void setInstrumentOverrideNone() {
-		synchronized (slots) { instrument = instrument.withOverrideNone(); }
-	}
+	public boolean isInstrumentUserSet() { return instrument.value().isUserSet(); }
 
 	/**
 	 * Returns whether a person stated this sample has no instrument/type.
 	 *
-	 * @return true if the instrument carries an explicit-none correction
+	 * @return true if the correction is none
 	 */
-	public boolean isInstrumentOverrideNone() { return instrument.isOverrideNone(); }
+	public boolean isInstrumentOverrideNone() { return instrument.value().isOverrideNone(); }
 
 	/**
 	 * Returns both slots of the musical key; see {@link #getInstrumentValue()}
-	 * for the computed/override contract.
+	 * for the computed/correction contract.
 	 *
 	 * @return the key slots, never {@code null}
 	 */
-	public OverridableValue<MusicalKey> getKeyValue() { return key; }
+	public OverridableValue<MusicalKey> getKeyValue() { return key.value(); }
 
 	/**
 	 * Returns the resolved musical key; see {@link #getInstrumentValue()}.
 	 *
-	 * @return the override when present, otherwise the computed key, or {@code null}
-	 *         when no key is known
+	 * @return the correction when present, otherwise the computed key, or {@code null}
+	 *         when no key is known or a person stated there is none
 	 */
-	public MusicalKey getKey() { return key.resolved(); }
+	public MusicalKey getKey() { return key.value().resolved(); }
 
 	/**
 	 * Returns the key produced by analysis.
 	 *
 	 * @return the computed key, or {@code null}
 	 */
-	public MusicalKey getComputedKey() { return key.computed(); }
+	public MusicalKey getComputedKey() { return key.value().computed(); }
 
 	/**
-	 * Replaces the computed key, leaving any user override untouched.
+	 * Replaces the computed key, leaving any user correction untouched.
 	 *
 	 * @param value the key produced by analysis, or {@code null} to clear it
 	 */
-	public void setComputedKey(MusicalKey value) {
-		synchronized (slots) { key = key.withComputed(value); }
+	public void setComputedKey(MusicalKey value) { key.setComputed(value); }
+
+	/**
+	 * Writes a key estimate and the estimator version it was produced under, unless the key
+	 * correction changed after the estimator read {@code revision}
+	 * ({@link EstimatedValue#estimated}).
+	 *
+	 * @param value    the estimated key, or {@code null} when none was found
+	 * @param version  the key estimator version
+	 * @param revision the {@link #getKeyCorrectionRevision()} read before estimating
+	 * @return whether the estimate was written
+	 */
+	public boolean setEstimatedKey(MusicalKey value, String version, int revision) {
+		return key.estimated(value, version, revision);
 	}
 
 	/**
-	 * Returns the user correction of the key.
+	 * Returns the person's correction of the key.
 	 *
-	 * @return the user-set key, or {@code null}
+	 * @return the correction (a key or none), or {@code null} when there is none
 	 */
-	public MusicalKey getKeyOverride() { return key.override(); }
+	public ValueOption<MusicalKey> getKeyCorrection() { return key.value().user(); }
 
 	/**
-	 * Sets or clears the user correction of the key. Removing an existing correction
-	 * clears the stored {@link #getKeyEstimatorVersion() key estimator version}, so the
-	 * next analysis pass re-estimates the computed key rather than treating a possibly
-	 * stale or absent value as current.
+	 * Assigns the person's correction of the key. A change advances the
+	 * {@link #getKeyCorrectionRevision() correction revision}; assigning the correction already
+	 * present changes nothing. Removing an existing correction clears the stored
+	 * {@link #getKeyEstimatorVersion() key estimator version}, so the next analysis pass
+	 * re-estimates the computed key rather than treating a possibly stale or absent value as
+	 * current. While a correction (including none) is present, analysis does not estimate the key.
+	 *
+	 * @param correction a key or {@linkplain ValueOption#none() none}, or {@code null} to remove
+	 *                   the correction
+	 * @return whether the correction changed
+	 */
+	public boolean setKeyCorrection(ValueOption<MusicalKey> correction) { return key.correct(correction); }
+
+	/**
+	 * Returns the key a person assigned.
+	 *
+	 * @return the user-set key, or {@code null} when there is no correction or it is none
+	 */
+	public MusicalKey getKeyOverride() { return key.value().override(); }
+
+	/**
+	 * Sets or removes the user correction of the key; see {@link #setKeyCorrection}.
 	 *
 	 * @param value the key a person assigned, or {@code null} to remove the correction
 	 */
-	public void setKeyOverride(MusicalKey value) {
-		synchronized (slots) {
-			if (value == null && key.isUserSet()) keyEstimatorVersion = "";
-			key = key.withOverride(value);
-			keyCorrectionRevision++;
-		}
-	}
+	public void setKeyOverride(MusicalKey value) { setKeyCorrection(ValueOption.ofNullable(value)); }
+
+	/**
+	 * Records that a person stated this sample has no key:
+	 * {@link #setKeyCorrection setKeyCorrection(ValueOption.none())}.
+	 */
+	public void setKeyOverrideNone() { setKeyCorrection(ValueOption.none()); }
 
 	/**
 	 * Returns whether the resolved key is a user correction.
 	 *
-	 * @return true if the override slot is populated
+	 * @return true if the user slot is populated
 	 */
-	public boolean isKeyUserSet() { return key.isUserSet(); }
-
-	/**
-	 * Records that a person stated this sample has no key. This is a user correction:
-	 * {@link #isKeyUserSet()} is true, {@link #getKey()} is {@code null}, and analysis
-	 * does not estimate the key while it is present. Removing it with
-	 * {@link #setKeyOverride(MusicalKey) setKeyOverride(null)} clears the stored key
-	 * estimator version, as for any other correction.
-	 */
-	public void setKeyOverrideNone() {
-		synchronized (slots) {
-			key = key.withOverrideNone();
-			keyCorrectionRevision++;
-		}
-	}
+	public boolean isKeyUserSet() { return key.value().isUserSet(); }
 
 	/**
 	 * Returns whether a person stated this sample has no key.
 	 *
-	 * @return true if the key carries an explicit-none correction
+	 * @return true if the correction is none
 	 */
-	public boolean isKeyOverrideNone() { return key.isOverrideNone(); }
+	public boolean isKeyOverrideNone() { return key.value().isOverrideNone(); }
 
 	/**
 	 * Returns both slots of the tempo; see {@link #getInstrumentValue()} for the
-	 * computed/override contract.
+	 * computed/correction contract.
 	 *
 	 * @return the tempo slots, never {@code null}
 	 */
-	public OverridableValue<Tempo> getTempoValue() { return tempo; }
+	public OverridableValue<Tempo> getTempoValue() { return tempo.value(); }
 
 	/**
 	 * Returns the resolved tempo; see {@link #getInstrumentValue()}.
 	 *
-	 * @return the override when present, otherwise the computed tempo, or {@code null}
-	 *         when no tempo is known
+	 * @return the correction when present, otherwise the computed tempo, or {@code null}
+	 *         when no tempo is known or a person stated there is none
 	 */
-	public Tempo getTempo() { return tempo.resolved(); }
+	public Tempo getTempo() { return tempo.value().resolved(); }
 
 	/**
 	 * Returns the tempo produced by analysis.
 	 *
 	 * @return the computed tempo, or {@code null}
 	 */
-	public Tempo getComputedTempo() { return tempo.computed(); }
+	public Tempo getComputedTempo() { return tempo.value().computed(); }
 
 	/**
-	 * Replaces the computed tempo, leaving any user override untouched.
+	 * Replaces the computed tempo, leaving any user correction untouched.
 	 *
 	 * @param value the tempo produced by analysis, or {@code null} to clear it
 	 */
-	public void setComputedTempo(Tempo value) {
-		synchronized (slots) { tempo = tempo.withComputed(value); }
+	public void setComputedTempo(Tempo value) { tempo.setComputed(value); }
+
+	/**
+	 * Writes a tempo estimate; the tempo counterpart of {@link #setEstimatedKey}.
+	 *
+	 * @param value    the estimated tempo, or {@code null} when none was found
+	 * @param version  the tempo estimator version
+	 * @param revision the {@link #getTempoCorrectionRevision()} read before estimating
+	 * @return whether the estimate was written
+	 */
+	public boolean setEstimatedTempo(Tempo value, String version, int revision) {
+		return tempo.estimated(value, version, revision);
 	}
 
 	/**
-	 * Returns the user correction of the tempo.
+	 * Returns the person's correction of the tempo.
 	 *
-	 * @return the user-set tempo, or {@code null}
+	 * @return the correction (a tempo or none), or {@code null} when there is none
 	 */
-	public Tempo getTempoOverride() { return tempo.override(); }
+	public ValueOption<Tempo> getTempoCorrection() { return tempo.value().user(); }
 
 	/**
-	 * Sets or clears the user correction of the tempo. Removing an existing correction
-	 * clears the stored {@link #getTempoEstimatorVersion() tempo estimator version}, so the
-	 * next analysis pass re-estimates the computed tempo rather than treating a possibly
-	 * stale or absent value as current.
+	 * Assigns the person's correction of the tempo; the tempo counterpart of
+	 * {@link #setKeyCorrection}. Some sounds have no tempo, which a person states with
+	 * {@link ValueOption#none()}.
+	 *
+	 * @param correction a tempo or {@linkplain ValueOption#none() none}, or {@code null} to
+	 *                   remove the correction
+	 * @return whether the correction changed
+	 */
+	public boolean setTempoCorrection(ValueOption<Tempo> correction) { return tempo.correct(correction); }
+
+	/**
+	 * Returns the tempo a person assigned.
+	 *
+	 * @return the user-set tempo, or {@code null} when there is no correction or it is none
+	 */
+	public Tempo getTempoOverride() { return tempo.value().override(); }
+
+	/**
+	 * Sets or removes the user correction of the tempo; see {@link #setTempoCorrection}.
 	 *
 	 * @param value the tempo a person assigned, or {@code null} to remove the correction
 	 */
-	public void setTempoOverride(Tempo value) {
-		synchronized (slots) {
-			if (value == null && tempo.isUserSet()) tempoEstimatorVersion = "";
-			tempo = tempo.withOverride(value);
-			tempoCorrectionRevision++;
-		}
-	}
+	public void setTempoOverride(Tempo value) { setTempoCorrection(ValueOption.ofNullable(value)); }
+
+	/**
+	 * Records that a person stated this sample has no tempo:
+	 * {@link #setTempoCorrection setTempoCorrection(ValueOption.none())}.
+	 */
+	public void setTempoOverrideNone() { setTempoCorrection(ValueOption.none()); }
 
 	/**
 	 * Returns whether the resolved tempo is a user correction.
 	 *
-	 * @return true if the override slot is populated
+	 * @return true if the user slot is populated
 	 */
-	public boolean isTempoUserSet() { return tempo.isUserSet(); }
-
-	/**
-	 * Records that a person stated this sample has no tempo. This is a user correction:
-	 * {@link #isTempoUserSet()} is true, {@link #getTempo()} is {@code null}, and analysis
-	 * does not estimate the tempo while it is present. Removing it with
-	 * {@link #setTempoOverride(Tempo) setTempoOverride(null)} clears the stored tempo
-	 * estimator version, as for any other correction.
-	 */
-	public void setTempoOverrideNone() {
-		synchronized (slots) {
-			tempo = tempo.withOverrideNone();
-			tempoCorrectionRevision++;
-		}
-	}
+	public boolean isTempoUserSet() { return tempo.value().isUserSet(); }
 
 	/**
 	 * Returns whether a person stated this sample has no tempo.
 	 *
-	 * @return true if the tempo carries an explicit-none correction
+	 * @return true if the correction is none
 	 */
-	public boolean isTempoOverrideNone() { return tempo.isOverrideNone(); }
+	public boolean isTempoOverrideNone() { return tempo.value().isOverrideNone(); }
 
 	/**
 	 * Carries the person-owned fields of {@code stored} onto this record, so a record
 	 * that was read earlier and has since been changed by analysis can be written back
 	 * without discarding a correction made in the meantime. This is the one place the
 	 * set of person-owned fields is declared: the {@link #getRank() rank} and the
-	 * user corrections (values and explicit-none states) of the instrument, key and
-	 * tempo. Computed slots stay as they are on this record.
+	 * user corrections (values and nones) of the instrument, key and tempo. Computed
+	 * slots stay as they are on this record.
 	 *
 	 * <p>The key and tempo estimator versions travel with their corrections. Removing
 	 * a correction clears its attribute's version so the next pass re-estimates it; an
@@ -1358,7 +1385,7 @@ public class WaveDetails implements CodeFeatures, Node {
 	 * {@linkplain #getKeyCorrectionRevision() correction revision}, so when the revision of the
 	 * key (or tempo) differs between the two records — even if the correction was set and
 	 * removed again, ending in the same user-set state — the stored record's correction,
-	 * estimator version <em>and</em> revision are kept.</p>
+	 * estimator version <em>and</em> revision are kept ({@link EstimatedValue#copyCorrectionFrom}).</p>
 	 *
 	 * @param stored the record currently held by the store; ignored when {@code null}
 	 *               or this same instance
@@ -1366,41 +1393,28 @@ public class WaveDetails implements CodeFeatures, Node {
 	public void copyUserFieldsFrom(WaveDetails stored) {
 		if (stored == null || stored == this) return;
 
-		synchronized (slots) {
-			rank = stored.rank;
-			instrument = instrument.withUserCorrectionOf(stored.instrument);
-
-			if (keyCorrectionRevision != stored.keyCorrectionRevision || key.isUserSet() != stored.key.isUserSet()) {
-				keyEstimatorVersion = stored.keyEstimatorVersion;
-				keyCorrectionRevision = stored.keyCorrectionRevision;
-			}
-			key = key.withUserCorrectionOf(stored.key);
-
-			if (tempoCorrectionRevision != stored.tempoCorrectionRevision || tempo.isUserSet() != stored.tempo.isUserSet()) {
-				tempoEstimatorVersion = stored.tempoEstimatorVersion;
-				tempoCorrectionRevision = stored.tempoCorrectionRevision;
-			}
-			tempo = tempo.withUserCorrectionOf(stored.tempo);
-		}
+		rank = stored.rank;
+		instrument.copyCorrectionFrom(stored.instrument);
+		key.copyCorrectionFrom(stored.key);
+		tempo.copyCorrectionFrom(stored.tempo);
 	}
 
 	/**
-	 * Returns how many times the key correction has changed (set, explicit none or removed).
+	 * Returns how many times the key correction has changed (set, set to none, or removed).
 	 * Persisted with the record so an analysis job can tell, from two copies of it, whether the
-	 * correction changed in between ({@link #copyUserFieldsFrom(WaveDetails)}).
+	 * correction changed in between ({@link #copyUserFieldsFrom(WaveDetails)}), and so an estimate
+	 * begun before a change is not written ({@link #setEstimatedKey}).
 	 *
 	 * @return the key correction revision
 	 */
-	public int getKeyCorrectionRevision() { return keyCorrectionRevision; }
+	public int getKeyCorrectionRevision() { return key.revision(); }
 
 	/**
 	 * Restores the key correction revision of a stored record; called after its corrections.
 	 *
 	 * @param revision the persisted revision
 	 */
-	public void setKeyCorrectionRevision(int revision) {
-		synchronized (slots) { keyCorrectionRevision = revision; }
-	}
+	public void setKeyCorrectionRevision(int revision) { key.setRevision(revision); }
 
 	/**
 	 * Returns how many times the tempo correction has changed; the tempo counterpart of
@@ -1408,48 +1422,42 @@ public class WaveDetails implements CodeFeatures, Node {
 	 *
 	 * @return the tempo correction revision
 	 */
-	public int getTempoCorrectionRevision() { return tempoCorrectionRevision; }
+	public int getTempoCorrectionRevision() { return tempo.revision(); }
 
 	/**
 	 * Restores the tempo correction revision of a stored record; called after its corrections.
 	 *
 	 * @param revision the persisted revision
 	 */
-	public void setTempoCorrectionRevision(int revision) {
-		synchronized (slots) { tempoCorrectionRevision = revision; }
-	}
+	public void setTempoCorrectionRevision(int revision) { tempo.setRevision(revision); }
 
 	/**
 	 * Returns the key estimator version the computed key was produced under.
 	 *
 	 * @return the key estimator version, or an empty string when the key was never estimated
 	 */
-	public String getKeyEstimatorVersion() { return keyEstimatorVersion; }
+	public String getKeyEstimatorVersion() { return key.estimatorVersion(); }
 
 	/**
 	 * Sets the key estimator version the computed key was produced under.
 	 *
 	 * @param version the key estimator version ({@code null} is stored as an empty string)
 	 */
-	public void setKeyEstimatorVersion(String version) {
-		synchronized (slots) { this.keyEstimatorVersion = version == null ? "" : version; }
-	}
+	public void setKeyEstimatorVersion(String version) { key.setEstimatorVersion(version); }
 
 	/**
 	 * Returns the tempo estimator version the computed tempo was produced under.
 	 *
 	 * @return the tempo estimator version, or an empty string when the tempo was never estimated
 	 */
-	public String getTempoEstimatorVersion() { return tempoEstimatorVersion; }
+	public String getTempoEstimatorVersion() { return tempo.estimatorVersion(); }
 
 	/**
 	 * Sets the tempo estimator version the computed tempo was produced under.
 	 *
 	 * @param version the tempo estimator version ({@code null} is stored as an empty string)
 	 */
-	public void setTempoEstimatorVersion(String version) {
-		synchronized (slots) { this.tempoEstimatorVersion = version == null ? "" : version; }
-	}
+	public void setTempoEstimatorVersion(String version) { tempo.setEstimatorVersion(version); }
 
 	/**
 	 * Returns whether an origin has been recorded for this sample.
