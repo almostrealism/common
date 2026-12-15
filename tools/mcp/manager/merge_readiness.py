@@ -277,7 +277,10 @@ def unresolved_thread_count(owner: str, repo: str, number: int) -> Optional[int]
         number: The PR number.
 
     Returns:
-        The count, or ``None`` on any error.
+        The count, or ``None`` on any error. An incomplete page (a missing
+        ``reviewThreads``, ``nodes`` or ``pageInfo``, a thread without an
+        ``isResolved`` flag, or a next page with no new cursor) is an error,
+        so a partial answer is never read as "no unresolved threads".
     """
     count = 0
     cursor = None
@@ -291,13 +294,23 @@ def unresolved_thread_count(owner: str, repo: str, number: int) -> Optional[int]
         pull = (result["data"].get("repository") or {}).get("pullRequest")
         if not isinstance(pull, dict):
             return None
-        threads = pull.get("reviewThreads") or {}
-        count += sum(1 for thread in threads.get("nodes") or []
-                     if not thread.get("isResolved"))
-        page = threads.get("pageInfo") or {}
-        if not page.get("hasNextPage"):
+        threads = pull.get("reviewThreads")
+        if not isinstance(threads, dict):
+            return None
+        nodes = threads.get("nodes")
+        page = threads.get("pageInfo")
+        if not isinstance(nodes, list) or not isinstance(page, dict) \
+                or not isinstance(page.get("hasNextPage"), bool) \
+                or any(not isinstance(thread, dict)
+                       or not isinstance(thread.get("isResolved"), bool)
+                       for thread in nodes):
+            return None
+        count += sum(1 for thread in nodes if not thread["isResolved"])
+        if not page["hasNextPage"]:
             return count
-        cursor = page.get("endCursor")
+        if not page.get("endCursor") or page["endCursor"] == cursor:
+            return None
+        cursor = page["endCursor"]
 
 
 def _companion_facts(owner: str, repo: str, number: int) -> dict:

@@ -46,6 +46,36 @@ def commit_status_signal(state: str):
     return ("in_progress", None)
 
 
+def latest_check_runs(check_runs: list) -> list:
+    """The check runs that are still in force: the newest attempt of each check.
+
+    Re-running a workflow adds new check runs to the same check suite and keeps
+    the earlier attempts listed, so a failed first attempt would otherwise count
+    against a head whose retry passed. Runs are grouped by check suite and name,
+    and the highest id (ids increase with creation) wins, as in the labeller's
+    ``check_conclusion``. The suite is part of the key so that two workflows
+    with a job of the same name are never merged, which would let one hide the
+    other's failure. A run without an id cannot be ordered and is kept as is.
+
+    Args:
+        check_runs: shaped check runs, each with ``id``, ``check_suite_id`` and
+            ``name``.
+
+    Returns:
+        the newest run of each check, in the order the checks were first seen.
+    """
+    newest: dict = {}
+    for position, run in enumerate(check_runs):
+        if run.get("id") is None:
+            key = ("unordered", position, None)
+        else:
+            key = (run.get("check_suite_id"), run.get("name"))
+        current = newest.get(key)
+        if current is None or run["id"] > current["id"]:
+            newest[key] = run
+    return list(newest.values())
+
+
 def _signals(workflow_runs: list, check_runs: list, commit_status_state: str):
     """The ``(status, conclusion)`` pairs the overall status is derived from.
 
@@ -53,9 +83,12 @@ def _signals(workflow_runs: list, check_runs: list, commit_status_state: str):
     keeps behaviour identical for repositories whose checks the token can
     read. When they are absent — unreadable on this repository, for example —
     the workflow runs and the combined commit status stand in for them.
+    Superseded attempts of a check are dropped first (see
+    :func:`latest_check_runs`).
     """
     if check_runs:
-        return [(r.get("status"), r.get("conclusion")) for r in check_runs]
+        return [(r.get("status"), r.get("conclusion"))
+                for r in latest_check_runs(check_runs)]
     signals = [(r.get("status"), r.get("conclusion")) for r in workflow_runs]
     if commit_status_state:
         signals.append(commit_status_signal(commit_status_state))
@@ -218,6 +251,7 @@ def read_head(owner: str, repo: str, head_sha: str) -> dict:
             pipeline_current = True
             check_info = {
                 "id": check.get("id"),
+                "check_suite_id": (check.get("check_suite") or {}).get("id"),
                 "name": check.get("name", ""),
                 "status": check.get("status", ""),
                 "conclusion": check.get("conclusion"),

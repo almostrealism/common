@@ -253,6 +253,84 @@ class DeriveTest(unittest.TestCase):
                           return_value={"errors": [{"message": "nope"}]}):
             self.assertIsNone(merge_readiness.unresolved_thread_count("o", "r", 1))
 
+    def test_an_incomplete_review_thread_page_is_unreadable(self):
+        page = {"hasNextPage": False, "endCursor": None}
+        incomplete = [
+            {},
+            {"nodes": [{"isResolved": False}]},
+            {"pageInfo": page},
+            {"pageInfo": {}, "nodes": []},
+            {"pageInfo": page, "nodes": [{}]},
+            {"pageInfo": page, "nodes": [{"isResolved": None}]},
+            {"pageInfo": {"hasNextPage": True, "endCursor": None}, "nodes": []},
+            {"pageInfo": {"hasNextPage": True, "endCursor": ""}, "nodes": []},
+        ]
+        for threads in incomplete:
+            answer = {"data": {"repository": {"pullRequest": {
+                "reviewThreads": threads}}}}
+            with patch.object(server, "_github_graphql_request",
+                              return_value=answer):
+                self.assertIsNone(
+                    merge_readiness.unresolved_thread_count("o", "r", 1), threads)
+        missing = {"data": {"repository": {"pullRequest": {}}}}
+        with patch.object(server, "_github_graphql_request", return_value=missing):
+            self.assertIsNone(merge_readiness.unresolved_thread_count("o", "r", 1))
+
+    def test_review_threads_are_counted_across_pages(self):
+        def page(cursor, has_next, *resolved):
+            return {"data": {"repository": {"pullRequest": {"reviewThreads": {
+                "pageInfo": {"hasNextPage": has_next, "endCursor": cursor},
+                "nodes": [{"isResolved": flag} for flag in resolved]}}}}}
+        with patch.object(server, "_github_graphql_request", side_effect=[
+                page("c1", True, False, True), page("c2", False, False)]) as gql:
+            self.assertEqual(
+                merge_readiness.unresolved_thread_count("o", "r", 1), 2)
+        self.assertEqual([call.args[1]["cursor"] for call in gql.call_args_list],
+                         [None, "c1"])
+
+    def test_a_repeated_cursor_is_unreadable_rather_than_endless(self):
+        same = {"data": {"repository": {"pullRequest": {"reviewThreads": {
+            "pageInfo": {"hasNextPage": True, "endCursor": "c1"},
+            "nodes": []}}}}}
+        with patch.object(server, "_github_graphql_request",
+                          side_effect=[same, same, same]) as gql:
+            self.assertIsNone(merge_readiness.unresolved_thread_count("o", "r", 1))
+        self.assertEqual(gql.call_count, 2)
+
+
+class LatestCheckRunsTest(unittest.TestCase):
+    """Superseded attempts of a check never decide the overall status."""
+
+    @staticmethod
+    def check_run(run_id, name="build", suite=7, conclusion="success"):
+        return {"id": run_id, "check_suite_id": suite, "name": name,
+                "status": "completed", "conclusion": conclusion}
+
+    def test_a_passing_retry_supersedes_a_failed_attempt(self):
+        failed, retried = self.check_run(5, conclusion="failure"), self.check_run(9)
+        self.assertEqual(github_check_status.latest_check_runs([retried, failed]),
+                         [retried])
+        self.assertEqual(github_check_status.overall_status(
+            [], [failed, retried], "", True, False), "success")
+
+    def test_a_failing_retry_supersedes_a_passing_attempt(self):
+        runs_ = [self.check_run(5), self.check_run(9, conclusion="failure")]
+        self.assertEqual(github_check_status.overall_status(
+            runs_, runs_, "", True, False), "failure")
+
+    def test_same_named_checks_of_different_suites_both_count(self):
+        runs_ = [self.check_run(5, suite=1, conclusion="failure"), self.check_run(9, suite=2)]
+        self.assertEqual(github_check_status.latest_check_runs(runs_), runs_)
+        self.assertEqual(github_check_status.overall_status(
+            [], runs_, "", True, False), "failure")
+
+    def test_differently_named_checks_and_unordered_runs_are_kept(self):
+        unordered = dict(self.check_run(None), conclusion="failure")
+        runs_ = [self.check_run(5, name="a"), self.check_run(6, name="b"), unordered,
+                 dict(unordered)]
+        self.assertEqual(github_check_status.latest_check_runs(runs_), runs_)
+        self.assertEqual(github_check_status.latest_check_runs([]), [])
+
 
 @patch.object(server, "_resolve_github_repo",
               return_value=("owner", "repo", "project/plan-x", None))
@@ -350,7 +428,8 @@ class ToolReadinessTest(unittest.TestCase):
     @patch.object(server, "_github_request")
     def test_a_failing_check_on_a_later_page_blocks(self, mock_gh, _):
         first = {"total_count": 101, "check_runs": [
-            dict(checks()["check_runs"][0], id=n) for n in range(100)]}
+            dict(checks()["check_runs"][0], id=n, name=f"shard {n}")
+            for n in range(100)]}
         second = {"total_count": 101,
                   "check_runs": checks(conclusion="failure")["check_runs"]}
         mock_gh.side_effect = [pull(labels=(READY,)), runs(), first, second]
@@ -361,6 +440,21 @@ class ToolReadinessTest(unittest.TestCase):
         paths = [call.args[1] for call in mock_gh.call_args_list]
         self.assertTrue(paths[2].endswith("check-runs?per_page=100&page=1"), paths)
         self.assertTrue(paths[3].endswith("check-runs?per_page=100&page=2"), paths)
+
+    @patch.object(server, "_github_request")
+    def test_a_rerun_that_passed_does_not_block_on_its_failed_attempt(self, mock_gh, _):
+        suite = {"id": 70}
+        attempts = {"check_runs": [
+            dict(checks(conclusion="failure")["check_runs"][0], id=3,
+                 check_suite=suite),
+            dict(checks()["check_runs"][0], id=8, check_suite=suite)]}
+        mock_gh.side_effect = [pull(labels=(READY,)), runs(), attempts]
+        result = server.github_pr_check_status(pr_number=42)
+        self.assertEqual(len(result["check_runs"]), 2)
+        self.assertEqual([c["check_suite_id"] for c in result["check_runs"]],
+                         [70, 70])
+        self.assertEqual(result["overall_status"], "success")
+        self.assertEqual(result["merge_readiness"], merge_readiness.READY_TO_MERGE)
 
     @patch.object(server, "_github_request")
     def test_a_check_run_listing_past_the_page_bound_is_not_ready(self, mock_gh, _):
