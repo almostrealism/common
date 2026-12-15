@@ -341,7 +341,9 @@ with `*`, which cannot be told apart from the middle of a comment.
 The CI backstop is `HostMathDetector`, run by `CodePolicyViolationDetector` in the
 `code-policy-check` job. It applies the same rules to whole files in every `src/main/java`
 tree, so it catches host math written by any route (a shell command, another agent
-runtime, a person). The sites that existed when it was introduced are grandfathered in
+runtime, a person). Because it reads the whole file, it also judges host math wrapped
+over several lines and the `*` continuation the hook cannot place; the type-dependent
+blind spots above remain blind spots for it too. The sites that existed when it was introduced are grandfathered in
 `engine/utils/src/main/resources/org/almostrealism/util/host-math-violation-baseline.tsv`,
 together with the `.evaluate()`/`.toDouble()` sites exposed when `ProducerPatternDetector`
 was widened to the base, compute and domain layers. That ledger is in the

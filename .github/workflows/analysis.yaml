@@ -1087,6 +1087,7 @@ jobs:
             "engine/utils/src/main/java/org/almostrealism/util/SetMemLiteralsDetector.java"
             "engine/utils/src/main/java/org/almostrealism/util/ProducerPatternDetector.java"
             "engine/utils/src/main/java/org/almostrealism/util/HostMathDetector.java"
+            "engine/utils/src/main/java/org/almostrealism/util/ViolationBaseline.java"
             "engine/utils/src/main/java/org/almostrealism/util/NamingConventionDetector.java"
             "engine/utils/src/main/java/org/almostrealism/util/DuplicateCodeDetector.java"
             "engine/utils/src/main/java/org/almostrealism/util/VersionReferenceDetector.java"

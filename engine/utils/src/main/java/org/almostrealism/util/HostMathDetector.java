@@ -20,6 +20,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -132,6 +133,9 @@ public class HostMathDetector extends PolicyViolationDetector {
 	/** Receivers whose {@code getX()}/{@code getY()} are input-event pixel coordinates. */
 	private static final Pattern EVENT_RECEIVER = Pattern.compile("^(?:e|evt|event|\\w*Event)$");
 
+	/** How far before and after a component call an operator is looked for, across line breaks. */
+	private static final int OPERATOR_WINDOW = 200;
+
 	/** The start of a {@code func(} call that is not a member of another object. */
 	private static final Pattern FUNC_CALL = Pattern.compile("(?<![\\w$.])func\\s*\\(");
 
@@ -180,20 +184,19 @@ public class HostMathDetector extends PolicyViolationDetector {
 			String content = Files.readString(file);
 			String masked = maskCommentsAndStrings(content);
 			String[] lines = content.split("\n", -1);
-			String[] code = masked.split("\n", -1);
-			Pattern receivers = vectorReceiverCalls(masked);
-			Set<Integer> funcLines = funcArgumentLines(masked);
+			int[] lineStarts = lineStarts(masked);
+			Set<Integer> vectorLines = vectorArithmeticLines(masked, lineStarts);
+			Set<Integer> componentLines = componentArithmeticLines(masked, lineStarts);
+			Set<Integer> funcLines = evaluateInFuncLines(masked, lineStarts);
 
-			for (int i = 0; i < code.length; i++) {
+			for (int i = 0; i < lines.length; i++) {
 				String line = lines[i].trim();
-				if (isVectorArithmetic(code[i], receivers)) report(file, i + 1, line, VECTOR_RULE,
+				if (vectorLines.contains(i)) report(file, i + 1, line, VECTOR_RULE,
 						"Host-side Vector arithmetic. ");
-				if (isComponentArithmetic(code[i])) report(file, i + 1, line, COMPONENT_RULE,
+				if (componentLines.contains(i)) report(file, i + 1, line, COMPONENT_RULE,
 						"Arithmetic on a getX()/getY()/getZ() component in host Java. ");
-				if (funcLines.contains(i) && EVALUATE_CALL.matcher(code[i]).find()) {
-					report(file, i + 1, line, FUNC_RULE,
-							".evaluate() inside a func(...) lambda computes on the host inside a Producer. ");
-				}
+				if (funcLines.contains(i)) report(file, i + 1, line, FUNC_RULE,
+						".evaluate() inside a func(...) lambda computes on the host inside a Producer. ");
 			}
 		} catch (IOException e) {
 			warn("Could not read file " + file, e);
@@ -234,75 +237,131 @@ public class HostMathDetector extends PolicyViolationDetector {
 	}
 
 	/**
-	 * Returns the 0-based line indices the masked source spends inside the arguments of a
-	 * {@code func(} call.
+	 * Returns the 0-based line indices of the {@code .evaluate(} calls the masked source
+	 * makes inside the arguments of a {@code func(} call. Offsets, not lines, decide
+	 * containment, so a call after the closing parenthesis on the same line is not judged.
 	 *
-	 * @param masked  the comment- and string-masked source
-	 * @return the line indices inside {@code func(...)} arguments
+	 * @param masked      the comment- and string-masked source
+	 * @param lineStarts  the offset at which each line of {@code masked} starts
+	 * @return the line indices of {@code .evaluate(} calls inside {@code func(...)} arguments
 	 */
-	private Set<Integer> funcArgumentLines(String masked) {
+	private static Set<Integer> evaluateInFuncLines(String masked, int[] lineStarts) {
+		List<int[]> ranges = new ArrayList<>();
+		Matcher func = FUNC_CALL.matcher(masked);
+		while (func.find()) {
+			int close = matchingParen(masked, func.end());
+			ranges.add(new int[] {func.end(), close < 0 ? masked.length() : close});
+		}
+
 		Set<Integer> inside = new HashSet<>();
-		Matcher m = FUNC_CALL.matcher(masked);
-		while (m.find()) {
-			int close = matchingParen(masked, m.end());
-			int end = close < 0 ? masked.length() : close;
-			int first = countLines(masked, m.start()) - 1;
-			int last = countLines(masked, end) - 1;
-			for (int line = first; line <= last; line++) inside.add(line);
+		Matcher evaluate = EVALUATE_CALL.matcher(masked);
+		while (evaluate.find()) {
+			int at = evaluate.start();
+			if (ranges.stream().anyMatch(r -> at >= r[0] && at < r[1])) {
+				inside.add(lineIndex(lineStarts, evaluate.end() - 1));
+			}
 		}
 		return inside;
 	}
 
 	/**
-	 * Whether a masked line calls {@code Vector} host arithmetic.
+	 * Returns the 0-based line indices on which the masked source calls {@code Vector} host
+	 * arithmetic. The whole file is matched, so a call wrapped over several lines is judged;
+	 * each is reported on the line of its method name.
 	 *
-	 * @param code       the masked line
-	 * @param receivers  calls on the names the file declares with type {@code Vector}, or
-	 *                   {@code null} when it declares none
-	 * @return whether the line does host-side vector arithmetic
+	 * @param masked      the comment- and string-masked source
+	 * @param lineStarts  the offset at which each line of {@code masked} starts
+	 * @return the line indices of host-side vector arithmetic
 	 */
-	private static boolean isVectorArithmetic(String code, Pattern receivers) {
-		if (VECTOR_ONLY.matcher(code).find()) return true;
+	private static Set<Integer> vectorArithmeticLines(String masked, int[] lineStarts) {
+		Set<Integer> found = new HashSet<>();
+		Matcher only = VECTOR_ONLY.matcher(masked);
+		while (only.find()) found.add(lineIndex(lineStarts, only.start(1)));
 
-		Matcher product = RECEIVER_PRODUCT.matcher(code);
+		Matcher product = RECEIVER_PRODUCT.matcher(masked);
 		while (product.find()) {
-			if (hasOneArgument(code, product.end() - 1)) return true;
+			if (hasOneArgument(masked, product.end() - 1)) found.add(lineIndex(lineStarts, product.start(2)));
 		}
 
-		if (receivers != null && receivers.matcher(code).find()) return true;
-
-		return VECTOR_EXPRESSION_CALL.matcher(code).find();
+		Pattern receivers = vectorReceiverCalls(masked);
+		for (Pattern shared : receivers == null ? List.of(VECTOR_EXPRESSION_CALL)
+				: List.of(receivers, VECTOR_EXPRESSION_CALL)) {
+			Matcher m = shared.matcher(masked);
+			while (m.find()) found.add(lineIndex(lineStarts, m.start(1)));
+		}
+		return found;
 	}
 
 	/**
-	 * Whether a masked line does arithmetic on a {@code getX()}/{@code getY()}/{@code getZ()}
-	 * result.
+	 * Returns the 0-based line indices on which the masked source does arithmetic on a
+	 * {@code getX()}/{@code getY()}/{@code getZ()} result. The operator is looked for across
+	 * line breaks, so {@code v.getX()} followed by a wrapped {@code * scale} is judged; each
+	 * is reported on the line of the component call.
 	 *
-	 * @param code  the masked line
-	 * @return whether a component result is an operand of arithmetic
+	 * @param masked      the comment- and string-masked source
+	 * @param lineStarts  the offset at which each line of {@code masked} starts
+	 * @return the line indices of component arithmetic
 	 */
-	private static boolean isComponentArithmetic(String code) {
-		Matcher m = COMPONENT.matcher(code);
+	private static Set<Integer> componentArithmeticLines(String masked, int[] lineStarts) {
+		Set<Integer> found = new HashSet<>();
+		Matcher m = COMPONENT.matcher(masked);
 		while (m.find()) {
 			String receiver = m.group(1).replaceAll("(?s)\\s*\\(.*", "");
 			if (EVENT_RECEIVER.matcher(receiver).matches()) continue;
 
-			String after = code.substring(m.end());
-			Matcher opAfter = OPERATOR_AFTER.matcher(after);
-			if (opAfter.find() && !isConcatenation(opAfter.group().replaceAll("[\\s)]", ""),
-					after.substring(opAfter.end()))) {
-				return true;
-			}
-
-			String before = code.substring(0, m.start());
-			Matcher opBefore = OPERATOR_BEFORE.matcher(before);
-			if (opBefore.find()) {
-				String preceding = before.substring(0, opBefore.start()).stripTrailing();
-				String last = preceding.isEmpty() ? "" : preceding.substring(preceding.length() - 1);
-				if (!isConcatenation(opBefore.group(), last)) return true;
-			}
+			String after = masked.substring(m.end(), Math.min(masked.length(), m.end() + OPERATOR_WINDOW));
+			String before = masked.substring(Math.max(0, m.start() - OPERATOR_WINDOW), m.start());
+			if (isOperandOfArithmetic(before, after)) found.add(lineIndex(lineStarts, m.end() - 1));
 		}
-		return false;
+		return found;
+	}
+
+	/**
+	 * Whether the text around a component call makes it an operand of arithmetic.
+	 *
+	 * @param before  the masked text preceding the call
+	 * @param after   the masked text following the call
+	 * @return whether an arithmetic operator, other than string concatenation, applies to it
+	 */
+	private static boolean isOperandOfArithmetic(String before, String after) {
+		Matcher opAfter = OPERATOR_AFTER.matcher(after);
+		if (opAfter.find() && !isConcatenation(opAfter.group().replaceAll("[\\s)]", ""),
+				after.substring(opAfter.end()))) {
+			return true;
+		}
+
+		Matcher opBefore = OPERATOR_BEFORE.matcher(before);
+		if (!opBefore.find()) return false;
+		String preceding = before.substring(0, opBefore.start()).stripTrailing();
+		String last = preceding.isEmpty() ? "" : preceding.substring(preceding.length() - 1);
+		return !isConcatenation(opBefore.group(), last);
+	}
+
+	/**
+	 * Returns the offset at which each line of {@code text} starts.
+	 *
+	 * @param text  the text
+	 * @return the start offset of every line, in order
+	 */
+	private static int[] lineStarts(String text) {
+		List<Integer> starts = new ArrayList<>();
+		starts.add(0);
+		for (int i = 0; i < text.length(); i++) {
+			if (text.charAt(i) == '\n') starts.add(i + 1);
+		}
+		return starts.stream().mapToInt(Integer::intValue).toArray();
+	}
+
+	/**
+	 * Returns the 0-based index of the line containing {@code offset}.
+	 *
+	 * @param lineStarts  the offset at which each line starts
+	 * @param offset      a character offset
+	 * @return the index of the line that contains it
+	 */
+	private static int lineIndex(int[] lineStarts, int offset) {
+		int at = Arrays.binarySearch(lineStarts, offset);
+		return at >= 0 ? at : -at - 2;
 	}
 
 	/**

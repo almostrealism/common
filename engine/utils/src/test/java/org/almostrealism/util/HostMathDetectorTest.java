@@ -107,6 +107,46 @@ public class HostMathDetectorTest extends PolicyDetectorTestBase {
 		Assert.assertEquals(List.of(HostMathDetector.FUNC_RULE), rules(content));
 	}
 
+	/**
+	 * Host math wrapped over several lines is reported on the line of the call: an operator on
+	 * the line after a component, a component on the line after an operator, a Vector call
+	 * whose method name is on the line after its receiver, and a one-argument product whose
+	 * receiver ends the previous line.
+	 */
+	@Test(timeout = 10000)
+	public void detectsHostMathWrappedAcrossLines() throws IOException {
+		String content = body("double x = a.getX()", "\t\t* 2.0;");
+		List<PolicyViolationDetector.Violation> found = scan(MAIN, content, ViolationBaseline.empty());
+		Assert.assertEquals(List.of(HostMathDetector.COMPONENT_RULE),
+				found.stream().map(PolicyViolationDetector.Violation::getRule).collect(Collectors.toList()));
+		Assert.assertEquals(3, found.get(0).getLineNumber());
+
+		found = scan(MAIN, body("double y = 2.0 *", "\t\tb.getY();"), ViolationBaseline.empty());
+		Assert.assertEquals(1, found.size());
+		Assert.assertEquals(4, found.get(0).getLineNumber());
+
+		found = scan(MAIN, body("Object r = a", "\t\t.subtract(b);"), ViolationBaseline.empty());
+		Assert.assertEquals(HostMathDetector.VECTOR_RULE, found.get(0).getRule());
+		Assert.assertEquals(4, found.get(0).getLineNumber());
+
+		found = scan(MAIN, body("double d = a", "\t\t.dotProduct(", "\t\t\tb);"), ViolationBaseline.empty());
+		Assert.assertEquals(1, found.size());
+		Assert.assertEquals(4, found.get(0).getLineNumber());
+	}
+
+	/**
+	 * Wrapping does not turn a Producer form into a violation: a two-argument product whose
+	 * arguments start on the next line, a component followed by a statement on the next line,
+	 * and an {@code .evaluate()} after the {@code func(...)} call has closed.
+	 */
+	@Test(timeout = 10000)
+	public void allowsWrappedProducerForms() throws IOException {
+		String content = body("Object c = Ops.o().crossProduct(", "\t\tp, q);",
+				"double x = a.getX();", "-- count;",
+				"Object v = func(shape(3), args -> p).get().evaluate();");
+		Assert.assertEquals(List.of(), rules(content));
+	}
+
 	/** Producer forms that share a name with the Vector API, and other look-alikes, pass. */
 	@Test(timeout = 10000)
 	public void allowsProducerFormsAndLookAlikes() throws IOException {

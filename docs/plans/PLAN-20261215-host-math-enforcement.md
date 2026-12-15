@@ -23,48 +23,26 @@ The work has three parts, and each can land through a different route:
 | CI detector rule and widened detector scope | `engine/utils` detectors, `analysis.yaml` | **Landed** under the owner's authorization: `HostMathDetector`, the widened `ProducerPatternDetector` with its `HOST_BUILD_BOUNDARIES` allow-list, and the shared `ViolationBaseline` ledger |
 | Burn-down baseline in `BURN_DOWN_FILES` | `analysis.yaml` | **Landed** with option (b) below: the `BURN_DOWN_FILES` loop skips a ledger absent on `origin/master`, so the change that introduces it passes |
 
-## Why the hook is not in the tree
+## How the hook landed
 
-The coding-agent session on `ci/qa-retro-20261214-proposals` had every `Write` and `Edit`
-under `.claude/` refused by the agent harness as an edit to a "sensitive file". The
-session runs with no interactive approver, so the request could not be granted. The
-session did not work around the refusal with shell writes. The hook was built and
-tested from this document instead (see "Verifying the hook from this document"), so the
-code below is the tested version.
+An earlier session on `ci/qa-retro-20261214-proposals` had every `Write` and `Edit` under
+`.claude/` refused by the agent harness as an edit to a "sensitive file", so the hook was
+first built and tested inside this document (see "Verifying the hook from this
+document"). A later session on the same branch could write `.claude/` and landed it from
+the blocks below verbatim. The landed state is:
 
-To land it, a session or person who can write `.claude/` does the following on a `ci/...`
-branch:
+1. `.claude/hooks/lib/host_math_check.py`, `.claude/hooks/block-host-math.sh` (mode 755)
+   and `.claude/hooks/lib/test_host_math_check.py` exist as given below.
+2. The wrapper is registered in `.claude/settings.json`, in the `PreToolUse` entry whose
+   matcher is `Edit|MultiEdit|Write`, after `block-computed-ingest.py`.
+3. The `python-tests` job of `.github/workflows/analysis.yaml` runs the hook's tests in
+   the step "Run host math hook tests".
+4. `docs/internals/agent-hooks.md` has a "Host-math hook" section describing what it
+   judges, its known blind spots and the CI detector backstop.
 
-1. Create `.claude/hooks/lib/host_math_check.py`, `.claude/hooks/block-host-math.sh`
-   (mode 755) and `.claude/hooks/lib/test_host_math_check.py` from the blocks below.
-2. Register the wrapper in `.claude/settings.json`, in the `PreToolUse` entry whose
-   matcher is `Edit|MultiEdit|Write`, after `block-computed-ingest.py`:
-
-   ```json
-   {
-     "type": "command",
-     "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/block-host-math.sh",
-     "description": "Block host-side Java math on lines a Java edit adds under any src/main tree: Vector arithmetic calls (addTo, subtractFrom, multiplyBy, divideBy, dotProduct/crossProduct/normalize() on a receiver, add/subtract/multiply/divide/minus on a Vector), arithmetic on getX()/getY()/getZ() results, and .evaluate() inside a func(...) lambda — Java is orchestration only; express the math with VectorFeatures and ArithmeticFeatures Producers"
-   }
-   ```
-
-3. Add a step to the `python-tests` job of `.github/workflows/analysis.yaml`, after
-   "Run interface bypass hook tests":
-
-   ```yaml
-      # The host-math hook refuses an edit that adds host-side Java math to a
-      # main source tree; its tests drive the --stdin contract end to end and
-      # pin its registration in .claude/settings.json.
-      - name: Run host math hook tests
-        run: python3 -m unittest discover -v -s .claude/hooks/lib -p "test_host_math_check.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
-   ```
-
-4. Add a "Host-math hook" section to `docs/internals/agent-hooks.md`: what it judges,
-   the heuristics and their known blind spots (listed below), and that the CI detector
-   is the backstop.
-5. Optionally add an opencode adapter (`.opencode/plugins/block-host-math.ts`) on the
-   model of `block-vendor-promotion.ts`. The other Java-edit hooks
-   (`block-manual-isolation.py`, `block-interface-bypass.py`) have none yet.
+Nothing in this section remains to be done. An opencode adapter
+(`.opencode/plugins/block-host-math.ts`) was never written; the other Java-edit hooks
+(`block-manual-isolation.py`, `block-interface-bypass.py`) have none either.
 
 ### What the hook judges
 
@@ -90,12 +68,17 @@ is refused when it:
 4. calls `.evaluate(` inside the arguments of a `func(` call, which is how host
    computation was hidden inside something that looked like a Producer.
 
-Known blind spots, which the CI detector must cover: `add`/`subtract`/... on a `Vector`
-returned by a method call (`getLocation().subtract(p)`), arithmetic on a component
-copied into a local first (`double x = v.getX();` then `x * y`), and other component
-accessors (`getRed()`, `getA()`), and a fragment whose first line is a wrapped
-continuation starting with `*` (`    * b.getX();`), which cannot be told apart from the
-middle of a comment. Inside a whole file such a line is judged.
+Known blind spots of the hook. Two of them `HostMathDetector` covers, because it reads
+the whole file: host math wrapped over several lines (an operator on the line after
+`v.getX()`, or `.subtract(b)` on the line after its receiver), and a fragment whose first
+line is a wrapped continuation starting with `*` (`    * b.getX();`), which in an edit
+fragment cannot be told apart from the middle of a comment. The rest need type
+information that neither the hook nor the detector has, so both miss them: `add`/
+`subtract`/... on a `Vector` returned by a method call (`getLocation().subtract(p)`),
+arithmetic on a component copied into a local first (`double x = v.getX();` then
+`x * y`), and other component accessors (`getRed()`, `getA()`). The compiler's
+`[removal]` warnings on the deprecated `Vector` methods remain the authoritative list for
+the first of these.
 
 ### `.claude/hooks/lib/host_math_check.py`
 
@@ -902,7 +885,7 @@ After the hook lands, its tests run in place:
 python3 -m unittest discover -v -s .claude/hooks/lib -p "test_host_math_check.py"
 ```
 
-## The detector step (waiting for the owner's authorization)
+## The detector step (landed under the owner's authorization)
 
 The policy detectors under `engine/utils` are locked on every branch, `ci/...`
 included. The enforcement-tampering check in `analysis.yaml` lists them in
@@ -961,6 +944,12 @@ following, and nothing else.
 Done when a new host-side `Vector` arithmetic call in any main source tree fails both the
 edit hook and CI.
 
+As landed, step 1 widened the scope to the main sources of every `base/`, `compute/` and
+`domain/` module, `engine/ml` and `studio/` (the `engine/` modules other than `ml` were
+left out), and `HostMathDetector` judges each rule across line breaks. Step 6 therefore
+covers the same trees plus `engine/audio`, which the warning covered before this work;
+`engine/render` is not in the warning because the CI rule does not scan it.
+
 ## The baseline
 
 `BURN_DOWN_FILES` cannot be wired ahead of the detector, for two reasons.
@@ -983,4 +972,8 @@ So the detector step must do one of the following:
   skip), with a comment saying why. Under that rule the whole new file is visible as new
   content in the pull request, exactly as for a new protected file.
 
-(a) needs no change to an enforcement script, so it is the default.
+(a) needs no change to an enforcement script. The branch took (b), so the ledger is
+registered in the change that creates it. The skip applies only while the ledger is
+absent on `origin/master`; this branch changes no source the detectors scan, so every
+row it introduces describes a site that already exists on master, and from the merge on
+every row is held to the shrink-only rule.
