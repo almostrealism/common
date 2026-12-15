@@ -85,7 +85,8 @@ Here `r` is the state, `u_t` the drive at step `t` and `θ` the parameters (coll
 the step). A readout `y_j = h(r_{(j+1)k})` is recorded every `k` steps, giving `T/k` samples.
 `T` must be a multiple of `k`: otherwise the after-step recording holds `floor(T/k)` samples,
 `r_T` is not a readout, and the injection row of 4.3 is undefined. A partial tail is not given a
-meaning; `TrajectoryModel`'s constructor rejects `T % k != 0` (4.5). The loss is
+meaning; `TrajectoryModel`'s constructor rejects non-positive `T` or `k` and then `T % k != 0`
+(4.5). The loss is
 `L = ℓ(y, target)`, which `ModelOptimizer`'s `LossProvider` computes. Its gradient `G = ∂L/∂y` has the shape of the recorded readout.
 
 Adjoint, with `a_t = ∂L/∂r_t`:
@@ -248,10 +249,17 @@ forward.
     parameter, which is what `Learning` means for every other implementation.
   - `setParameterUpdate(String name, update)` replaces one slot. An unknown name is rejected with
     an exception naming the known parameters rather than ignored.
-  - The slots are read when the adjoint and the update list are compiled, on the first
-    `submitBackward`. As with `DefaultGradientPropagation`, updates must be assigned before the
-    first backward pass. A setter called after compilation throws rather than being silently
-    ignored, because the set of accumulators is fixed by then.
+  - The slots are read when the `TemporalAdjoint`, its `SimulationRunner` and the update list
+    are **constructed**, and that happens on the first `submitBackward`, not in the
+    `TrajectoryModel` constructor. Deferring compilation alone would not work: the
+    `SimulationRunner` constructor calls `stepOperations(system, step)`, which calls
+    `system.tick()` immediately, so a `TemporalAdjoint` whose `tick()` builds one VJP per
+    enabled target fixes its targets when its runner is built. A runner built in the model's
+    constructor would capture the all-`disabled()` defaults, and no later setter could add an
+    accumulator. As with `DefaultGradientPropagation`, updates must therefore be assigned before
+    the first backward pass. A setter called after that construction throws rather than being
+    silently ignored, because the set of accumulators is fixed by then. (Rebuilding the adjoint
+    when a slot changes is possible but is not proposed; see Q-M.)
   - Whether the all-parameters setter should include the coupling matrix is Q-K.
 - A parameter whose update is `ParameterUpdate.disabled()` gets **no accumulator and no VJP
   operation at all**. This matters for cost: the gradient with respect to an `n × n`
@@ -278,7 +286,8 @@ composes:
   recording of the state at interval 1 (the trajectory), a before-step recording of `getDrive()`
   at interval 1 (the drive recording, which the adjoint restores from), and an after-step
   recording of the readout `h` at interval `k` (the model output);
-- an **adjoint** `SimulationRunner` over a `TemporalAdjoint` (4.3);
+- an **adjoint** `SimulationRunner` over a `TemporalAdjoint` (4.3), both built on the first
+  `submitBackward` from the update slots as they stand then (4.4);
 - one `ParameterUpdate` per parameter (`Learning`), and the compiled update list (4.4).
 
 Its contract is the one `ModelOptimizer` needs:
@@ -286,9 +295,9 @@ Its contract is the one `ModelOptimizer` needs:
 | Member | Behaviour |
 |---|---|
 | `getOutputShape()` / `getOutput()` | The readout recording buffer, `(T/k, width)` |
-| constructor | Takes the system, `T`, the readout `h` and its interval `k`. Rejects `T % k != 0` with an exception naming both (section 3) |
+| constructor | Takes the system, `T`, the readout `h` and its interval `k`. Checks, in this order and each with an `IllegalArgumentException` naming the values: `T > 0`, `k > 0`, then `T % k == 0` (section 3). The positivity checks come first because `T % 0` throws `ArithmeticException` and a negative `k` can pass the modulus test, failing later and less clearly in `SimulationRunner`'s interval check. Builds the forward runner and its recordings; does not build the adjoint (4.4) |
 | `submitForward(dependsOn, drive, initialState?)` | Takes the drive sequence `(T, n_in)` (primary input) and the optional initial state (argument 0). Then, as one host submission: copy them into the model's owned drive-sequence and initial-state buffers, `forward.reset()`, then `forward.run(T)`. The initial state is written by a boundary input of the forward runner at interval `T`, so it is due only before step 0 of that run (see the ordering note below). That input is registered unconditionally and copies from the owned initial-state buffer, which the submission fills with the caller's state or with zeros when none is given, so every sample starts from the stated state and never from what the previous pass left behind |
-| `submitBackward(dependsOn, G)` | Binds `G`. Then, as one host submission: `adjoint.reset()`, `adjoint.run(T)`, then the compiled parameter updates |
+| `submitBackward(dependsOn, G)` | Binds `G`. On the first call, builds the `TemporalAdjoint`, the adjoint runner and the update list from the current slots (4.4). Then, as one host submission: `adjoint.reset()`, `adjoint.run(T)`, then the compiled parameter updates |
 | input gradient | The drive-gradient buffer, `∂L/∂u` (and `∂L/∂r_0` alongside), for a caller that chains this model behind another, which is the later implant case |
 
 Both submissions are host submissions (`Submittable.of`), because each contains a
@@ -589,7 +598,10 @@ approach the teacher's. The new classes contain no loop over steps, samples or e
 code-policy check passes. A disabled parameter has no accumulator and no VJP operation
 (asserted on the compiled adjoint). The parameter mapping of 4.4 is tested: a new model trains
 nothing; `setParameterUpdate(name, update)` enables exactly that parameter; an unknown name and
-a setter called after the first backward both throw. The constructor rejects `T % k != 0`.
+a setter called after the first backward both throw. A parameter enabled by name after the model
+is constructed but before the first backward does get an accumulator and a nonzero gradient,
+which guards the construction order of 4.4. The constructor rejects `T = 0`, `T < 0`, `k = 0`
+and `k < 0` with `IllegalArgumentException` (not `ArithmeticException`), and then `T % k != 0`.
 Per-pass binding (4.5) is tested as the submissions actually behave: `Submittable.of` returns
 only after the pass has run, so "before the backward completes" cannot be observed and is not
 claimed. Instead, after sample 1's `submitForward` returns, the test overwrites the drive and
@@ -704,3 +716,10 @@ None of this filing is done before approval (Q-A).
   does for `G`, that it stays unchanged until the forward completes. With today's synchronous
   submissions both are correct; the copy matters only if passes become asynchronous. Which does
   the owner prefer?
+- **Q-M. When the trainable set is fixed.** 4.4 builds the adjoint on the first `submitBackward`
+  because `SimulationRunner` builds its step in its constructor, so the trainable set is frozen
+  from then on and a later setter throws. That matches `DefaultGradientPropagation`, but rules
+  out schedules that unfreeze a parameter partway through training. The alternatives are to
+  rebuild the adjoint and its runner when a slot changes (a recompile per change), or to take
+  the parameter-to-update map in the `TrajectoryModel` constructor and drop the setters'
+  post-construction use. Is the first-backward freeze acceptable?
