@@ -22,6 +22,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.flowtree.slack.SlackNotifier;
 import io.flowtree.tracker.TrackerService;
 import io.flowtree.tracker.TrackerService.TaskHeadline;
+import io.flowtree.tracker.TrackerService.TaskHeadlines;
 import io.flowtree.workstream.TrackerRoles;
 import io.flowtree.workstream.Workstream;
 
@@ -59,13 +60,15 @@ import java.util.Locale;
  * @param reason         why, in a few words
  * @param inFlightJobIds the running or pending jobs; empty unless deferred
  * @param linkedBacklog  the open backlog tasks still linked; empty unless offered
+ * @param backlogOmitted how many further linked backlog tasks the tracker's
+ *                       first page left out of {@code linkedBacklog}
  * @param backlogError   why the linked tasks could not be listed, or {@code null}
  * @author Michael Murray
  * @see GitHubWebhookHandler
  */
 public record MergeArchiveOffer(String workstreamId, Disposition disposition, String reason,
                                 List<String> inFlightJobIds, List<TaskHeadline> linkedBacklog,
-                                String backlogError) {
+                                int backlogOmitted, String backlogError) {
 
     /** Builds the JSON form returned in the webhook response. */
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -93,8 +96,7 @@ public record MergeArchiveOffer(String workstreamId, Disposition disposition, St
                                        TrackerService tracker) {
         String id = workstream.getWorkstreamId();
         String kind = workstream.getKind();
-        // TODO(review): the standing/orchestrator test duplicates LifecycleClassifier.classify; share one eligibility check
-        if ("standing".equals(kind) || "orchestrator".equals(kind)) {
+        if (LifecycleClassifier.isLongLivedKind(kind)) {
             return notEligible(id, "kind=" + kind + " outlives any one pull request");
         }
         if (workstream.getTrackerCapabilities().contains(TrackerRoles.PLANNER)) {
@@ -104,19 +106,28 @@ public record MergeArchiveOffer(String workstreamId, Disposition disposition, St
         if (!inFlightJobIds.isEmpty()) {
             return new MergeArchiveOffer(id, Disposition.DEFERRED,
                     inFlightJobIds.size() + " job(s) still running or pending",
-                    List.copyOf(inFlightJobIds), List.of(), null);
+                    List.copyOf(inFlightJobIds), List.of(), 0, null);
         }
-        if (tracker == null) {
-            return new MergeArchiveOffer(id, Disposition.OFFERED, "no job running or pending",
-                    List.of(), List.of(), null);
-        }
+        if (tracker == null) return offered(id, new TaskHeadlines(List.of(), 0), null);
         try {
-            return new MergeArchiveOffer(id, Disposition.OFFERED, "no job running or pending",
-                    List.of(), tracker.openBacklogTasks(id), null);
+            return offered(id, tracker.openBacklogTasks(id), null);
         } catch (IOException e) {
-            return new MergeArchiveOffer(id, Disposition.OFFERED, "no job running or pending",
-                    List.of(), List.of(), e.getMessage());
+            return offered(id, new TaskHeadlines(List.of(), 0), e.getMessage() == null ? e.toString() : e.getMessage());
         }
+    }
+
+    /**
+     * Builds an offer to archive a workstream with no job running or pending.
+     *
+     * @param workstreamId the workstream
+     * @param backlog      the linked backlog tasks the tracker listed
+     * @param backlogError why the tasks could not be listed, or {@code null}
+     * @return the offer
+     */
+    private static MergeArchiveOffer offered(String workstreamId, TaskHeadlines backlog,
+                                             String backlogError) {
+        return new MergeArchiveOffer(workstreamId, Disposition.OFFERED, "no job running or pending",
+                List.of(), backlog.tasks(), backlog.omitted(), backlogError);
     }
 
     /**
@@ -128,7 +139,7 @@ public record MergeArchiveOffer(String workstreamId, Disposition disposition, St
      */
     private static MergeArchiveOffer notEligible(String workstreamId, String reason) {
         return new MergeArchiveOffer(workstreamId, Disposition.NOT_ELIGIBLE, reason,
-                List.of(), List.of(), null);
+                List.of(), List.of(), 0, null);
     }
 
     /**
@@ -158,6 +169,7 @@ public record MergeArchiveOffer(String workstreamId, Disposition disposition, St
                 text.append("\n• ").append(SlackNotifier.escapeText(task.title()))
                         .append(" (`").append(task.id()).append("`)");
             }
+            if (backlogOmitted > 0) text.append("\n• … and ").append(backlogOmitted).append(" more");
         }
         return text.toString();
     }
@@ -178,6 +190,7 @@ public record MergeArchiveOffer(String workstreamId, Disposition disposition, St
         for (TaskHeadline task : linkedBacklog) {
             tasks.addObject().put("id", task.id()).put("title", task.title());
         }
+        if (backlogOmitted > 0) json.put("linkedBacklogOmitted", backlogOmitted);
         if (backlogError != null) json.put("linkedBacklogError", backlogError);
         return json;
     }

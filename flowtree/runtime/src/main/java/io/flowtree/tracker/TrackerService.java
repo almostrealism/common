@@ -45,6 +45,22 @@ public class TrackerService {
     /** JSON parser and builder for request and reply bodies. */
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    /** Connect timeout, in milliseconds, for requests with no deadline of their own. */
+    private static final int CONNECT_TIMEOUT_MILLIS = 5000;
+
+    /** Read timeout, in milliseconds, for requests with no deadline of their own. */
+    private static final int READ_TIMEOUT_MILLIS = 10000;
+
+    /**
+     * Connect and read timeout, in milliseconds, of {@link #openBacklogTasks}.
+     * It is answered inside a GitHub webhook delivery, which GitHub abandons
+     * after ten seconds, so the lookup gives up well before that.
+     */
+    static final int BACKLOG_TIMEOUT_MILLIS = 2000;
+
+    /** The tracker's page limit for task listings. */
+    static final int PAGE_LIMIT = 200;
+
     /** The tracker's base URL without a trailing slash, e.g. {@code http://ar-tracker:8030}. */
     private final String baseUrl;
 
@@ -106,6 +122,24 @@ public class TrackerService {
     public record TaskHeadline(String id, String title) { }
 
     /**
+     * One page of task headlines, with how many tasks matched in all.
+     *
+     * @param tasks the tasks on the page
+     * @param total how many tasks matched, at least {@code tasks.size()}
+     */
+    public record TaskHeadlines(List<TaskHeadline> tasks, int total) {
+
+        /**
+         * Returns how many matching tasks the page leaves out.
+         *
+         * @return the number of tasks not on the page, never negative
+         */
+        public int omitted() {
+            return Math.max(0, total - tasks.size());
+        }
+    }
+
+    /**
      * What became of the branch a claimed task was linked to, as the tracker
      * names it in a close-out.
      */
@@ -164,7 +198,7 @@ public class TrackerService {
      * @throws IOException when the tracker cannot be reached
      */
     public Reply get(String pathAndQuery) throws IOException {
-        return send("GET", pathAndQuery, null);
+        return send("GET", pathAndQuery, null, CONNECT_TIMEOUT_MILLIS, READ_TIMEOUT_MILLIS);
     }
 
     /**
@@ -176,7 +210,8 @@ public class TrackerService {
      * @throws IOException when the tracker cannot be reached
      */
     public Reply post(String path, JsonNode body) throws IOException {
-        return send("POST", path, MAPPER.writeValueAsString(body));
+        return send("POST", path, MAPPER.writeValueAsString(body),
+                CONNECT_TIMEOUT_MILLIS, READ_TIMEOUT_MILLIS);
     }
 
     /**
@@ -233,19 +268,25 @@ public class TrackerService {
      * linked tasks a finished branch leaves behind: each has to be closed, or
      * unlinked so it can be picked up afresh.
      *
+     * <p>The lookup is answered within a webhook delivery, so it is one
+     * request bounded by {@link #BACKLOG_TIMEOUT_MILLIS}, not a walk through
+     * every page: past the first {@link #PAGE_LIMIT} tasks the result reports
+     * how many it left out.</p>
+     *
      * @param workstreamId the workstream the tasks are linked to
-     * @return the tasks, at most the tracker's page limit of 200
-     * @throws IOException when the tracker cannot be reached or refuses
+     * @return the first page of tasks, with the number that matched in all
+     * @throws IOException when the tracker cannot be reached in time or refuses
      */
-    public List<TaskHeadline> openBacklogTasks(String workstreamId) throws IOException {
-        JsonNode reply = get("/v1/tasks?workstream_id="
+    public TaskHeadlines openBacklogTasks(String workstreamId) throws IOException {
+        JsonNode reply = send("GET", "/v1/tasks?workstream_id="
                 + URLEncoder.encode(workstreamId, StandardCharsets.UTF_8)
-                + "&stage=backlog&status=open&fields=headlines&limit=200").json();
+                + "&stage=backlog&status=open&fields=headlines&limit=" + PAGE_LIMIT,
+                null, BACKLOG_TIMEOUT_MILLIS, BACKLOG_TIMEOUT_MILLIS).json();
         List<TaskHeadline> tasks = new ArrayList<>();
         for (JsonNode task : reply.path("tasks")) {
             tasks.add(new TaskHeadline(task.path("id").asText(), task.path("title").asText("")));
         }
-        return tasks;
+        return new TaskHeadlines(List.copyOf(tasks), Math.max(tasks.size(), reply.path("total").asInt(0)));
     }
 
     /**
@@ -254,18 +295,21 @@ public class TrackerService {
      * @param method HTTP method
      * @param path   path below the base URL
      * @param body   JSON body, or {@code null} for none
+     * @param connectTimeoutMillis how long to wait for the connection
+     * @param readTimeoutMillis    how long to wait for the reply
      * @return the reply
-     * @throws IOException when the tracker cannot be reached
+     * @throws IOException when the tracker cannot be reached in time
      */
-    private Reply send(String method, String path, String body) throws IOException {
+    private Reply send(String method, String path, String body,
+                       int connectTimeoutMillis, int readTimeoutMillis) throws IOException {
         HttpURLConnection conn = (HttpURLConnection) URI.create(baseUrl + path).toURL().openConnection();
         conn.setRequestMethod(method);
         conn.setRequestProperty("Accept", "application/json");
         if (authToken != null) {
             conn.setRequestProperty("Authorization", "Bearer " + authToken);
         }
-        conn.setConnectTimeout(5000);
-        conn.setReadTimeout(10000);
+        conn.setConnectTimeout(connectTimeoutMillis);
+        conn.setReadTimeout(readTimeoutMillis);
         if (body != null) {
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json");

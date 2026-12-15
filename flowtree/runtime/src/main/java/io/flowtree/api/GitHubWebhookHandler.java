@@ -329,6 +329,10 @@ public final class GitHubWebhookHandler implements ConsoleFeatures {
 
     /**
      * Decides the archive offer for a workstream whose pull request merged.
+     * This runs inside the delivery, before GitHub is answered; the tracker
+     * lookup it may make is bounded by
+     * {@link TrackerService#openBacklogTasks}'s own short timeout so the reply
+     * still reaches GitHub within its ten-second delivery window.
      *
      * @param workstreamId the matched workstream
      * @return the offer, or {@code null} when the workstream is no longer known
@@ -336,7 +340,6 @@ public final class GitHubWebhookHandler implements ConsoleFeatures {
     private MergeArchiveOffer archiveOfferFor(String workstreamId) {
         Workstream workstream = notifiers.workstreamFor(workstreamId);
         if (workstream == null) return null;
-        // TODO(review): the synchronous tracker call can take up to 15s, past GitHub's 10s webhook timeout
         return MergeArchiveOffer.of(workstream, notifiers.getInFlightJobIds(workstreamId), tracker);
     }
 

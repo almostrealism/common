@@ -78,6 +78,19 @@ final class LifecycleClassifier {
     private LifecycleClassifier() { }
 
     /**
+     * Returns whether a workstream {@code kind} names a workstream that
+     * outlives any one pull request ({@code standing} or
+     * {@code orchestrator}), which is therefore never proposed for archival:
+     * neither by {@link #classify} nor by a {@link MergeArchiveOffer}.
+     *
+     * @param kind the workstream kind, may be {@code null}
+     * @return {@code true} for a standing or orchestrator kind
+     */
+    static boolean isLongLivedKind(String kind) {
+        return "standing".equals(kind) || "orchestrator".equals(kind);
+    }
+
+    /**
      * Extracts the {@code "lifecycle"} label from a JSON member fragment built
      * by {@link WorkstreamListing#prAndLifecycleFields}. Used by the listing
      * to apply a server-side filter without re-running the classifier.
@@ -116,7 +129,7 @@ final class LifecycleClassifier {
     static Classification classify(Workstream ws, List<JsonNode> branchPrs, int idleDays,
                                     Instant lastJobAt) {
         String kind = ws.getKind();
-        if ("standing".equals(kind) || "orchestrator".equals(kind)) {
+        if (isLongLivedKind(kind)) {
             return new Classification(kind,
                     "kind=" + kind + " — classifier defers to explicit workstream classification");
         }

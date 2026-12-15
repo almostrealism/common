@@ -1099,12 +1099,24 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
      * ({@link JobCompletionEvent.Status#STARTED}) or accepted but not yet
      * picked up by a worker ({@link JobCompletionEvent.Status#SUBMITTED}).
      *
+     * <p>With a persistent store this asks it for every pending and active
+     * job of the workstream, however old, rather than scanning the bounded
+     * recent-history window: an old job still in flight must not be missed
+     * because newer ones finished. Without a store the in-memory history is
+     * all there is.</p>
+     *
      * @param workstreamId the workstream identifier
      * @return a (possibly empty) list of running or pending job IDs
      */
     public List<String> getInFlightJobIds(String workstreamId) {
-        return getJobIds(workstreamId, EnumSet.of(JobCompletionEvent.Status.SUBMITTED,
-                JobCompletionEvent.Status.STARTED));
+        if (workstreamId == null || statsStore == null) {
+            return getJobIds(workstreamId, EnumSet.of(JobCompletionEvent.Status.SUBMITTED,
+                    JobCompletionEvent.Status.STARTED));
+        }
+        List<String> ids = new ArrayList<>();
+        statsStore.getPendingJobs(workstreamId).forEach(job -> ids.add(job.jobId()));
+        statsStore.getActiveJobs(workstreamId).forEach(job -> ids.add(job.jobId()));
+        return ids;
     }
 
     /**

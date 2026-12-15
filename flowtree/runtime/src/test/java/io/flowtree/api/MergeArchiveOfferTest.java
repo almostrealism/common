@@ -23,6 +23,7 @@ import com.sun.net.httpserver.HttpServer;
 import io.flowtree.api.GitHubWebhookHandler.Delivery;
 import io.flowtree.api.GitHubWebhookHandler.Outcome;
 import io.flowtree.api.MergeArchiveOffer.Disposition;
+import io.flowtree.controller.JobStatsStore;
 import io.flowtree.github.GitHubWebhookSignature;
 import io.flowtree.jobs.JobCompletionEvent;
 import io.flowtree.slack.NotifierRegistry;
@@ -35,11 +36,14 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -86,6 +90,9 @@ public class MergeArchiveOfferTest extends TestSuiteBase {
 
     /** The body the tracker stub answers {@code /v1/tasks} with. */
     private String trackerTasks = "{\"ok\":true,\"tasks\":[],\"total\":0}";
+
+    /** How long the tracker stub waits before answering, in milliseconds. */
+    private long trackerDelayMillis;
 
     /** The registered workstream. */
     private Workstream workstream;
@@ -136,6 +143,13 @@ public class MergeArchiveOfferTest extends TestSuiteBase {
      */
     private void answerTasks(HttpExchange exchange) throws IOException {
         trackerQueries.add(exchange.getRequestURI().getRawQuery());
+        if (trackerDelayMillis > 0) {
+            try {
+                Thread.sleep(trackerDelayMillis);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
         byte[] reply = trackerTasks.getBytes(StandardCharsets.UTF_8);
         exchange.sendResponseHeaders(trackerStatus, reply.length);
         try (OutputStream out = exchange.getResponseBody()) {
@@ -335,5 +349,100 @@ public class MergeArchiveOfferTest extends TestSuiteBase {
         assertEquals(Outcome.POSTED, delivery.outcome());
         assertNull(delivery.archiveOffer());
         assertFalse(posted.get(0), posted.get(0).contains("archive"));
+    }
+
+    /**
+     * When more backlog tasks are linked than the tracker's first page holds,
+     * the offer lists the page and says how many it left out.
+     *
+     * @throws IOException if the response body cannot be read
+     */
+    @Test(timeout = 30000)
+    public void truncatedBacklogSaysHowManyWereLeftOut() throws IOException {
+        trackerTasks = "{\"ok\":true,\"total\":250,\"tasks\":["
+                + "{\"id\":\"task-a\",\"title\":\"First\"},"
+                + "{\"id\":\"task-b\",\"title\":\"Second\"}]}";
+
+        Delivery delivery = deliverClosed("d-truncated", true);
+
+        MergeArchiveOffer offer = delivery.archiveOffer();
+        assertEquals(2, offer.linkedBacklog().size());
+        assertEquals(248, offer.backlogOmitted());
+        String message = posted.get(0);
+        assertTrue(message, message.contains("First (`task-a`)"));
+        assertTrue(message, message.contains("and 248 more"));
+        assertTrue(trackerQueries.get(0), trackerQueries.get(0).contains("limit=200"));
+        assertEquals(248, responseBody(delivery).path("archiveOffer").path("linkedBacklogOmitted").asInt());
+    }
+
+    /**
+     * A tracker reporting no more tasks than it returned leaves nothing out,
+     * and the response carries no omitted count.
+     *
+     * @throws IOException if the response body cannot be read
+     */
+    @Test(timeout = 30000)
+    public void completeBacklogOmitsNothing() throws IOException {
+        trackerTasks = "{\"ok\":true,\"total\":1,\"tasks\":[{\"id\":\"task-a\",\"title\":\"Only\"}]}";
+
+        Delivery delivery = deliverClosed("d-complete", true);
+
+        assertEquals(0, delivery.archiveOffer().backlogOmitted());
+        assertFalse(posted.get(0), posted.get(0).contains("more"));
+        assertTrue(responseBody(delivery).path("archiveOffer").path("linkedBacklogOmitted").isMissingNode());
+    }
+
+    /**
+     * A tracker slower than the lookup's deadline does not hold the webhook
+     * reply past GitHub's ten-second delivery window: the lookup gives up, and
+     * the offer is still made, saying the tasks could not be listed.
+     */
+    @Test(timeout = 30000)
+    public void slowTrackerDoesNotHoldTheDelivery() {
+        trackerDelayMillis = 8000;
+
+        long start = System.nanoTime();
+        Delivery delivery = deliverClosed("d-slow", true);
+        long elapsedMillis = (System.nanoTime() - start) / 1_000_000;
+
+        assertEquals(Outcome.POSTED, delivery.outcome());
+        assertEquals(Disposition.OFFERED, delivery.archiveOffer().disposition());
+        assertTrue("delivery took " + elapsedMillis + "ms", elapsedMillis < 6000);
+        assertTrue(String.valueOf(delivery.archiveOffer().backlogError()),
+                delivery.archiveOffer().backlogError() != null);
+        assertTrue(posted.get(0), posted.get(0).contains("could not be listed"));
+    }
+
+    /**
+     * A job accepted long ago and still pending defers the offer even when
+     * more than a recent-history window of newer jobs has finished since: the
+     * job store is asked for every in-flight job, not only the recent ones.
+     *
+     * @throws IOException if the temporary store directory cannot be created
+     */
+    @Test(timeout = 60000)
+    public void oldPendingJobBeyondHistoryWindowDefersOffer() throws IOException {
+        File dir = Files.createTempDirectory("merge-offer-store").toFile();
+        JobStatsStore store = new JobStatsStore(new File(dir, "stats").getAbsolutePath());
+        store.initialize();
+        try {
+            Instant base = Instant.now().minusSeconds(3600);
+            store.recordJobSubmitted("job-old", WORKSTREAM, "old work", null, null, base);
+            for (int i = 0; i < 110; i++) {
+                String id = "job-" + i;
+                store.recordJobStarted(id, WORKSTREAM, "work", base.plusSeconds(60 + i));
+                store.recordJobCompleted(WORKSTREAM, JobCompletionEvent.success(id, "work"));
+            }
+            assertFalse(store.getRecentJobs(WORKSTREAM, 100).stream()
+                    .anyMatch(e -> "job-old".equals(e.getJobId())));
+            registry.primary().setStatsStore(store);
+
+            MergeArchiveOffer offer = deliverClosed("d-old-pending", true).archiveOffer();
+
+            assertEquals(Disposition.DEFERRED, offer.disposition());
+            assertEquals(List.of("job-old"), offer.inFlightJobIds());
+        } finally {
+            store.close();
+        }
     }
 }
