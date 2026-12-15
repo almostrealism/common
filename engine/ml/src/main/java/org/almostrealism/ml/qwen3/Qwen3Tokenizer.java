@@ -181,10 +181,10 @@ public class Qwen3Tokenizer extends ByteLevelBPETokenizer implements ConsoleFeat
 
 		Qwen3Tokenizer tokenizer = new Qwen3Tokenizer(vocab, new float[vocab.length]);
 		for (Map.Entry<String, JsonElement> e : added.entrySet()) {
-			boolean normalized = e.getValue().getAsJsonObject().has("normalized")
-					&& e.getValue().getAsJsonObject().get("normalized").getAsBoolean();
-			(normalized ? tokenizer.normalizedAddedTokens : tokenizer.addedTokens)
-					.put(content(e), Integer.parseInt(e.getKey()));
+			int id = Integer.parseInt(e.getKey());
+			(flag(e, "normalized") ? tokenizer.normalizedAddedTokens : tokenizer.addedTokens)
+					.put(content(e), id);
+			if (flag(e, "special")) tokenizer.specialAddedTokens.add(id);
 		}
 
 		tokenizer.loadMergesFromFile(path.resolve("merges.txt"));
@@ -199,6 +199,19 @@ public class Qwen3Tokenizer extends ByteLevelBPETokenizer implements ConsoleFeat
 	 */
 	private static String content(Map.Entry<String, JsonElement> entry) {
 		return entry.getValue().getAsJsonObject().get("content").getAsString();
+	}
+
+	/**
+	 * Returns whether one entry of {@code added_tokens_decoder} sets a boolean property, such as
+	 * {@code normalized} or {@code special}; an absent property is false.
+	 *
+	 * @param entry    the entry, keyed by token id
+	 * @param property the property's name
+	 * @return the property's value, or false when it is absent
+	 */
+	private static boolean flag(Map.Entry<String, JsonElement> entry, String property) {
+		JsonObject token = entry.getValue().getAsJsonObject();
+		return token.has(property) && token.get(property).getAsBoolean();
 	}
 
 	/**

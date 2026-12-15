@@ -44,12 +44,24 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=prompt-render.sh
 source "${SCRIPT_DIR}/prompt-render.sh"
 
-# ── Read crash summary if available ────────────────────────────────
+# ── Read crash summaries if available ──────────────────────────────
+# The crash directory holds one subdirectory per crash-reports artifact (one
+# per lane or matrix group that crashed); a summary at its top level is read
+# too. Each summary is headed with the artifact it came from.
 CRASH_SUMMARY=""
 QUOTED_CRASH_SUMMARY=""
-if [ -f "${CRASH_DIR}/crash-summary.txt" ]; then
-    CRASH_SUMMARY=$(redact_ci_shard_variables < "${CRASH_DIR}/crash-summary.txt")
-    QUOTED_CRASH_SUMMARY=$(quote_ci_output < "${CRASH_DIR}/crash-summary.txt")
+COMBINED_SUMMARY=""
+for summary in "${CRASH_DIR}/crash-summary.txt" "${CRASH_DIR}"/*/crash-summary.txt; do
+    [ -f "$summary" ] || continue
+    source_dir=$(basename "$(dirname "$summary")")
+    COMBINED_SUMMARY="${COMBINED_SUMMARY}
+# ── ${source_dir} ──
+$(cat "$summary")
+"
+done
+if [ -n "$COMBINED_SUMMARY" ]; then
+    CRASH_SUMMARY=$(printf '%s\n' "$COMBINED_SUMMARY" | redact_ci_shard_variables)
+    QUOTED_CRASH_SUMMARY=$(printf '%s\n' "$COMBINED_SUMMARY" | quote_ci_output)
 fi
 
 # ── Extract crashed test class names from the summary ──────────────

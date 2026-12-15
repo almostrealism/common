@@ -464,6 +464,6 @@ public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 		}
 
 		output.accept("<|im_end|>");
-		return System.currentTimeMillis() - start;
+		return start == 0 ? 0 : System.currentTimeMillis() - start;
 	}
 }

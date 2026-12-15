@@ -206,6 +206,10 @@ public class SampleCaptions implements ConsoleFeatures {
 			return;
 		}
 
+		if ((args.length - 3) % 2 != 0) {
+			throw new IllegalArgumentException("Option " + args[args.length - 1] + " has no value");
+		}
+
 		int count = Integer.MAX_VALUE;
 		double seconds = DEFAULT_SECONDS;
 		int tokens = DEFAULT_TOKENS;

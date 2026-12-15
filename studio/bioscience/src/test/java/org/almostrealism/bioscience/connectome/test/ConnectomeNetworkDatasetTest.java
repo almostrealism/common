@@ -394,17 +394,6 @@ public class ConnectomeNetworkDatasetTest extends NeuronConnectomeChecks {
 	}
 
 	/**
-	 * Returns the synapse weight a Brian2 reference ran with: the recorded one, or the model's for
-	 * a manifest that predates recording it.
-	 *
-	 * @param manifest the reference's manifest
-	 * @return the synaptic potential of one synapse in millivolts
-	 */
-	private static double synapseWeight(JsonObject manifest) {
-		return manifest.has("synapse_mv") ? manifest.get("synapse_mv").getAsDouble() : ConnectomeNetwork.SYNAPSE_WEIGHT;
-	}
-
-	/**
 	 * Asserts that two sets of mean rates agree within the tolerance of this test.
 	 *
 	 * @param actual   the rates of the network

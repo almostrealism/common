@@ -231,7 +231,13 @@ public class AutoregressiveModel<T> implements Destroyable {
 
 	/**
 	 * Returns to the start of a sequence, zeroing both the device-resident
-	 * {@link #position} and the host-side step index, and discarding any cached output.
+	 * {@link #position} and the host-side step index, and discarding any cached output and
+	 * the {@link #getCurrentToken() current token}.
+	 *
+	 * <p>Clearing the current token means the previous sequence's last token never carries
+	 * over into the next one: a sequence started without a prompt must be given its first
+	 * token (for example BOS) with {@link #setCurrentToken(Object)} after this call, and
+	 * {@link #next()} rejects one that was not.</p>
 	 *
 	 * <p>The zeroing runs as a compiled operation over a constant of zero, so it compiles
 	 * once and no value is transferred from the host.</p>
@@ -240,6 +246,7 @@ public class AutoregressiveModel<T> implements Destroyable {
 		resetPosition.run();
 		this.currentStep = 0;
 		this.cachedOutput = null;
+		this.currentToken = null;
 	}
 
 	/**
@@ -368,7 +375,10 @@ public class AutoregressiveModel<T> implements Destroyable {
 	 * <p>While the step index remains below the prompt length, each prompt token is fed at
 	 * its own position to build the KV cache across the whole prompt. Thereafter each step
 	 * samples from the <em>previous</em> step's output to decide what comes next, feeds that
-	 * token at the current position, and caches this step's output for the step after it.</p>
+	 * token at the current position, and caches this step's output for the step after it.
+	 * When there is no previous output to sample from, because there was no prompt, the
+	 * {@link #setCurrentToken(Object) current token} (for example BOS) is first fed at the
+	 * current position to produce one, and the sampled token takes the position after it.</p>
 	 *
 	 * <p>The forward pass reads the position from the device, where {@link #advance()} left
 	 * it; {@link #reset()} establishes the invariant that the device-resident position
@@ -382,6 +392,7 @@ public class AutoregressiveModel<T> implements Destroyable {
 			cachedOutput = forward();
 			currentToken = prompt[currentStep];
 		} else {
+			if (cachedOutput == null) seed();
 			currentToken = sample(cachedOutput);
 			load(currentToken);
 			cachedOutput = forward();
@@ -419,6 +430,24 @@ public class AutoregressiveModel<T> implements Destroyable {
 		}
 
 		return generated;
+	}
+
+	/**
+	 * Feeds the {@link #setCurrentToken(Object) current token} at the current position and
+	 * advances past it, so that a sequence with no prompt (or with no forward pass since
+	 * {@link #reset()}) has an output to sample its first generated token from.
+	 *
+	 * @throws IllegalStateException if there is no current token to seed generation with
+	 */
+	private void seed() {
+		if (currentToken == null) {
+			throw new IllegalStateException("Generation without a prompt requires a current token, " +
+					"such as BOS, set with setCurrentToken");
+		}
+
+		load(currentToken);
+		cachedOutput = forward();
+		advance();
 	}
 
 	/**
