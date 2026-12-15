@@ -87,6 +87,26 @@ public class DefaultGradientPropagationTest extends TestSuiteBase {
 	}
 
 	/**
+	 * An earlier weight whose memory cannot be found by walking it is taken to be read, even by a
+	 * gradient whose own walk is complete. For {@code y = x * w + b} with {@code w} an opaque producer,
+	 * the bias gradient is the upstream gradient alone and its walk finds only that memory, but the
+	 * walk of {@code w} is incomplete, so nothing proves the bias gradient misses it.
+	 */
+	@Test(timeout = 60000)
+	public void earlierWeightWithoutAWalkableRegionIsTreatedAsRead() {
+		PackedCollection weight = pack(0.5, -2.0, 1.0, 3.0);
+		Producer<PackedCollection> opaque = new DynamicCollectionProducer(shape(SIZE), args -> weight);
+		Producer<PackedCollection> b = p(pack(0.1, 0.2, -0.3, 0.4));
+		Producer<PackedCollection> x = p(input());
+		Producer<PackedCollection> g = p(upstream());
+
+		Factor<PackedCollection> affine = in -> c(in).multiply(opaque).add(b);
+		DefaultGradientPropagation propagation = DefaultGradientPropagation.create("opaque", affine, opaque, b);
+		Assert.assertFalse(propagation.readsEarlierWeight(g, x, 0));
+		Assert.assertTrue(propagation.readsEarlierWeight(g, x, 1));
+	}
+
+	/**
 	 * One step on {@code y = x * w1 * w2} moves each factor by the gradient formed from the other
 	 * factor's value before the step: {@code w1 -= lr * g * x * w2} and {@code w2 -= lr * g * x * w1},
 	 * both with the original weights. Updating {@code w1} before forming the gradient of {@code w2}
