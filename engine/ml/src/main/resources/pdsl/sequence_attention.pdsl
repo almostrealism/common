@@ -61,6 +61,10 @@
  * /pdsl/sdpa.pdsl. The Stable Audio diffusion transformer runs sequence_attention_qk_layernorm, the
  * T5Gemma encoder sequence_attention_softcapped and a decoder language model sequence_attention_causal.
  * The query/key normalizations use an epsilon of 1e-6.
+ *
+ * Besides these twelve, projected_self_attention takes separate, biased query, key and value
+ * projections as weights rather than one fused projection layer, and rotates nothing: the attention of
+ * a Whisper-style audio encoder (see qwen3_omni_audio.pdsl).
  */
 
 import "/pdsl/sdpa.pdsl"
@@ -70,12 +74,22 @@ import "/pdsl/sdpa.pdsl"
  * [batch, seq_len, 3, dim] -> [batch, heads, seq_len, head_dim]. Section 0 holds the queries,
  * section 1 the keys and section 2 the values.
  *
- *   slice      the section's third                          [batch, seq_len, 1, dim]
- *   reshape    each position's dim split into heads         [batch, seq_len, heads, head_dim]
- *   permute    heads ahead of positions                     [batch, heads, seq_len, head_dim]
+ *   slice         the section's third                       [batch, seq_len, 1, dim]
+ *   split_heads   one row per head                          [batch, heads, seq_len, head_dim]
  */
 layer head_rows(batch: int, seq_len: int, heads: int, head_dim: int, section: int) {
     slice([batch, seq_len, 1, heads * head_dim], 0, 0, section, 0)
+    split_heads(batch, seq_len, heads, head_dim)
+}
+
+/**
+ * A sequence laid out one row per head, the inverse of merge_heads:
+ * [batch, seq_len, dim] -> [batch, heads, seq_len, head_dim].
+ *
+ *   reshape    each position's dim split into heads         [batch, seq_len, heads, head_dim]
+ *   permute    heads ahead of positions                     [batch, heads, seq_len, head_dim]
+ */
+layer split_heads(batch: int, seq_len: int, heads: int, head_dim: int) {
     reshape([batch, seq_len, heads, head_dim])
     permute(0, 2, 1, 3)
 }
@@ -102,6 +116,42 @@ layer value_rows(batch: int, seq_len: int, heads: int, head_dim: int, padding_ma
 layer merge_heads(batch: int, seq_len: int, heads: int, head_dim: int) {
     permute(0, 2, 1, 3)
     reshape([batch, seq_len, heads * head_dim])
+}
+
+/**
+ * Bidirectional self-attention with separate, biased query, key and value projections and no
+ * position rotation (a Whisper-style audio encoder, whose positions are added to its input
+ * instead): [batch, seq_len, dim] -> same. Every position attends to every key of its own batch
+ * entry that key_mask allows, so a long sequence cut into windows along the batch axis attends
+ * within each window; key_mask removes the padding of a window that is not full.
+ *
+ *   keys:   dense(wk, bk) → split_heads               [batch, heads, seq_len, head_dim]
+ *   values: dense(wv, bv) → split_heads               [batch, heads, seq_len, head_dim]
+ *   dense(wq, bq) → split_heads                       [batch, heads, seq_len, head_dim]
+ *   sdpa_scores(keys, key_mask)                       [batch, heads, seq_len, seq_len]
+ *   sdpa_context(values)                              [batch, heads, seq_len, head_dim]
+ *   merge_heads                                       [batch, seq_len, dim]
+ *   dense(wo, bo)                                     [batch, seq_len, dim]
+ */
+layer projected_self_attention(batch: int, seq_len: int, heads: int, head_dim: int,
+                               wq: weight, bq: weight, wk: weight, bk: weight,
+                               wv: weight, bv: weight, wo: weight, bo: weight,
+                               key_mask: weight) {
+    branch keys {
+        dense(wk, bk)
+        split_heads(batch, seq_len, heads, head_dim)
+    }
+    branch values {
+        dense(wv, bv)
+        split_heads(batch, seq_len, heads, head_dim)
+    }
+
+    dense(wq, bq)
+    split_heads(batch, seq_len, heads, head_dim)
+    sdpa_scores(keys, key_mask, head_dim)
+    sdpa_context(values)
+    merge_heads(batch, seq_len, heads, head_dim)
+    dense(wo, bo)
 }
 
 /**

@@ -478,13 +478,15 @@ public class Tensor<T> {
 		public boolean isDone() { return true; }
 
 		/**
-		 * Returns a string representation of the wrapped value.
+		 * Returns a string representation of the wrapped value, or {@code "null"} for the
+		 * empty placeholder that {@link Tensor#insert(Object, int...)} adds to pad a
+		 * sub-list up to a sparse index.
 		 *
 		 * @return string representation of the value
 		 */
 		@Override
 		public String toString() {
-			return o.toString();
+			return String.valueOf(o);
 		}
 	}
 

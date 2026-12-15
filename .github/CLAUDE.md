@@ -1255,6 +1255,35 @@ The accelerator jobs upload surefire reports — `surefire-mac-group-*` and
 `surefire-media-cuda-group-*` (CUDA) — so a failure specific to one backend,
 which a Linux CPU run would not surface, is still parsed and auto-resolved.
 
+**Every test lane collects crash reports.** A forked JVM that dies natively (a
+driver SIGABRT or SIGSEGV, a JIT compiler crash) writes no surefire XML. Each
+lane's Maven test steps therefore run under `set -o pipefail` and tee their
+output to `${{ runner.temp }}/mvn-<module>-test.log`. An `always()` **Extract
+crash reports** step runs `tools/ci/extract-crash-reports.sh` over those logs,
+and an **Upload Crash Reports** step uploads the result only when that extraction
+succeeded (`steps.extract-crash-reports.outcome == 'success'`), so a directory the
+script refused to replace is never published. The CPU lanes
+upload `crash-reports-cpu` and `crash-reports-media` (7 days). The accelerator
+lanes upload `crash-reports-mac-group-*`, `crash-reports-media-mac-group-*`,
+`crash-reports-cl-group-*`, `crash-reports-media-cl-group-*`,
+`crash-reports-cuda-group-*` and `crash-reports-media-cuda-group-*`, kept for
+3 days. A clean run uploads nothing. After a crash the artifact holds the crash
+summary, dumpstreams, `hs_err_pid*.log` and `replay_pid*.log` files, plus a
+`host/` directory with:
+
+- core-dump metadata (settings and the core files present, never a core);
+- kernel log lines naming the GPU driver, a faulting process or the OOM killer;
+- a GPU status snapshot;
+- on macOS, the `java*` DiagnosticReports written during this job (newer than
+  the `crash-job-start` marker the lane touches before its tests).
+
+Every file is size- and count-bounded. The step names the artifact and its files
+in the job summary (`CRASH_REPORT_ARTIFACT`). `auto-resolve` downloads the
+`crash-reports-*` artifacts with `merge-multiple: false` because every
+artifact's summary is named `crash-summary.txt`, and `build-vm-crash-prompt.sh`
+quotes each one. See "Crash Report Artifacts" in `CI_ARCHITECTURE.md`.
+`tools/tests/test_gpu_lane_crash_reports.py` pins the accelerator lanes' wiring.
+
 **Every accelerator lane is part of the `all-checks` merge gate.** The CL and
 CUDA jobs were each informational at first, outside the gate and the
 auto-resolve routing, while their backend was new; each was made required once

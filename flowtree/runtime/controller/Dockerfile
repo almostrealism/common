@@ -30,6 +30,12 @@ COPY flowtree/runtime/target/dependency/*.jar /app/lib/
 # agents that could not access workspace secrets at all).
 COPY tools/mcp/secrets/ /app/tools/mcp/secrets/
 
+# Bundle CI's agent-prompt templates and builders. The `/flowtree review`
+# Slack command (and any other StandardJob) renders its prompt by running the
+# same builder CI runs, so the templates stay the single source of truth.
+# CiPromptScript.defaultDirectory finds them at /app/tools/ci/prompts.
+COPY tools/ci/prompts/ /app/tools/ci/prompts/
+
 # Working directory for config files (workstreams.yaml, notification tokens, etc.)
 # Mount /Users/Shared/flowtree/controller here at runtime
 WORKDIR /config
