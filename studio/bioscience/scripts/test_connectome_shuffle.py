@@ -190,6 +190,21 @@ class ConversionTest(unittest.TestCase):
             self.assertEqual(sorted(original["weights"].tolist()), sorted(tensors["weights"].tolist()))
             self.assertNotEqual(original["weights"].tolist(), tensors["weights"].tolist())
 
+    def test_entry_signs_follow_the_mode(self):
+        with tempfile.TemporaryDirectory() as root:
+            real = os.path.join(root, "real")
+            connectome_csr.convert(connectome_csr.synthetic(NEURONS), real, 1, {}, "t")
+            signs = male_cns.read_safetensors(os.path.join(real, connectome_csr.TENSORS_OUTPUT))["signs"]
+            for mode, (seed, disagreeing) in {"weights": (3, True), "degree": (3, False)}.items():
+                output = os.path.join(root, mode)
+                connectome_csr.convert(connectome_csr.synthetic(NEURONS), output, 1, {}, "t", mode, seed)
+                tensors = male_cns.read_safetensors(os.path.join(output, connectome_csr.TENSORS_OUTPUT))
+                self.assertEqual(signs.tolist(), tensors["signs"].tolist(), mode)
+                mismatched = int((np.sign(tensors["weights"]) != tensors["signs"][tensors["presynaptic"]]).sum())
+                self.assertEqual(disagreeing, mismatched > 0, "%s: %d mismatched entries" % (mode, mismatched))
+                with open(os.path.join(output, "README.md")) as source:
+                    self.assertEqual(disagreeing, "differ from the `signs` entry of its presynaptic neuron" in source.read(), mode)
+
     def test_existing_directory_is_never_overwritten(self):
         with tempfile.TemporaryDirectory() as output:
             marker = os.path.join(output, connectome_csr.METADATA_OUTPUT)

@@ -407,6 +407,9 @@ def write_readme(path, dataset, metadata, source_sums, command):
                   "- `signs` still holds each neuron's transmitter sign. The spot checks were made on",
                   "  the connectome before shuffling and are not written, since they describe the real rows.",
                   ""]
+        if metadata["shuffle"]["mode"] == "weights":
+            lines[-1:-1] = ["- Each entry of `weights` carries the sign of the weight it received, which may",
+                            "  differ from the `signs` entry of its presynaptic neuron."]
     if source_sums:
         lines += ["## Sources", ""]
         lines += ["    %s  %s" % (source_sums[name], name) for name in dataset.sources]
