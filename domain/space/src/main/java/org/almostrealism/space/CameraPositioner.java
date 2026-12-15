@@ -16,6 +16,8 @@
 package org.almostrealism.space;
 
 import org.almostrealism.algebra.Vector;
+import org.almostrealism.algebra.VectorFeatures;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.geometry.BoundingSolid;
 import org.almostrealism.projection.PinholeCamera;
 
@@ -24,7 +26,7 @@ import org.almostrealism.projection.PinholeCamera;
  *
  * @author Dan Chivers
  */
-public class CameraPositioner {
+public class CameraPositioner implements VectorFeatures {
     /** The pinhole camera to be repositioned. */
     private final PinholeCamera camera;
 
@@ -84,15 +86,10 @@ public class CameraPositioner {
         // Camera distance.
         double distance = sceneBoundingRadius / Math.sin(Math.min(horizontalFov, verticalFov));
 
-        // Move the camera.
-        Vector moveCamera = cameraDirection.divide(cameraDirection.length()).multiply(-1);
-        Vector cameraPos = moveCamera.multiply(distance);
-
-        // Camera Position.
-        location = sceneMidpoint.add(cameraPos);
-
-        // Viewing direction.
-        direction = sceneMidpoint.subtract(location);
+        // The camera moves away from the centre, opposite the camera direction.
+        CollectionProducer offset = scale(normalize(cp(cameraDirection)), cp(pack(-distance)));
+        location = new Vector(add(cp(sceneMidpoint), offset).evaluate(), 0);
+        direction = new Vector(subtract(cp(sceneMidpoint), cp(location)).evaluate(), 0);
     }
 
     /**

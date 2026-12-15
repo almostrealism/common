@@ -759,6 +759,24 @@ public interface TriangleFeatures extends VectorFeatures {
 	}
 
 	/**
+	 * Computes the perimeter of each triangle in a collection of triangle vertices: the sum of
+	 * the lengths of its three edges.
+	 *
+	 * @param points the vertices of the triangles, shaped {@code (N, 3, 3)}, or {@code (3, 3)}
+	 *               for a single triangle
+	 * @return producer for the perimeters, shaped {@code (N, 1)}, or {@code (1)} for a single
+	 *         triangle
+	 */
+	default CollectionProducer perimeter(Producer<PackedCollection> points) {
+		CollectionProducer p1 = point(points, 0);
+		CollectionProducer p2 = point(points, 1);
+		CollectionProducer p3 = point(points, 2);
+		return length(subtract(p1, p2))
+				.add(length(subtract(p2, p3)))
+				.add(length(subtract(p3, p1)));
+	}
+
+	/**
 	 * Packs three vertex producers into a single 3x3 collection.
 	 *
 	 * @param p1 producer for the first vertex
