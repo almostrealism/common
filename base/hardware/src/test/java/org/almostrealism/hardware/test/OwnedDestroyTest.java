@@ -134,6 +134,34 @@ public class OwnedDestroyTest {
 		private List<Object> buffers;
 	}
 
+	/** A resource that is also an Iterable of other resources, which it does not own. */
+	private static class ResourceGroup extends Resource implements Iterable<Resource> {
+		/** The members, which destroying the group as a whole must leave alone. */
+		private final List<Resource> members;
+
+		/**
+		 * Creates a group.
+		 *
+		 * @param log     the shared destroy log
+		 * @param name    the name recorded in the log
+		 * @param members the members, not destroyed with the group
+		 */
+		ResourceGroup(List<String> log, String name, List<Resource> members) {
+			super(log, name);
+			this.members = members;
+		}
+
+		@Override
+		public Iterator<Resource> iterator() { return members.iterator(); }
+	}
+
+	/** An owner of a value that is both Destroyable and Iterable. */
+	private static class GroupOwner implements Destroyable {
+		/** Destroyed as a whole, not element by element. */
+		@Owned
+		private Iterable<Resource> group;
+	}
+
 	/** An owner of an Iterable released before a plain owned resource. */
 	private static class MixedOwner implements Destroyable {
 		/** Released first; its iteration may fail. */
@@ -293,6 +321,27 @@ public class OwnedDestroyTest {
 
 		Assert.assertEquals(List.of("first", "second"), log);
 		Assert.assertNull(owner.buffers);
+	}
+
+	/**
+	 * A value that is Destroyable as well as Iterable is destroyed as a whole, even when the
+	 * field is declared only as an Iterable, and its elements are not destroyed one by one.
+	 */
+	@Test(timeout = 10000)
+	public void destroyableIterableIsDestroyedAsWhole() {
+		List<String> log = new ArrayList<>();
+		Resource member = new Resource(log, "member");
+		ResourceGroup group = new ResourceGroup(log, "group", List.of(member));
+		GroupOwner owner = new GroupOwner();
+		owner.group = group;
+
+		owner.destroy();
+		owner.destroy();
+
+		Assert.assertEquals(List.of("group"), log);
+		Assert.assertEquals(1, ((Resource) group).destroyed);
+		Assert.assertEquals(0, member.destroyed);
+		Assert.assertNull(owner.group);
 	}
 
 	/**
