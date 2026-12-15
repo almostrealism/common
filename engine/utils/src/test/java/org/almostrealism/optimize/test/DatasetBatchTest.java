@@ -160,6 +160,35 @@ public class DatasetBatchTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Samples whose tensors hold the same number of values in different dimensions cannot be
+	 * stacked, because the batch would present the later ones under the first one's dimensions.
+	 */
+	@Test(timeout = 30000)
+	public void mismatchedShapesOfEqualSizeAreRejected() {
+		PackedCollection matrix = new PackedCollection(2, 3);
+		PackedCollection vector = new PackedCollection(6);
+		PackedCollection scalar = PackedCollection.of(1.0);
+
+		assertRejected(() -> ValueTarget.stack(List.of(
+				ValueTarget.<PackedCollection>of(matrix, scalar),
+				ValueTarget.<PackedCollection>of(vector, scalar))));
+		assertRejected(() -> ValueTarget.stack(List.of(
+				ValueTarget.<PackedCollection>of(scalar, vector),
+				ValueTarget.<PackedCollection>of(scalar, matrix))));
+		assertRejected(() -> ValueTarget.stack(List.of(
+				ValueTarget.<PackedCollection>of(scalar, scalar).withArguments(matrix),
+				ValueTarget.<PackedCollection>of(scalar, scalar).withArguments(vector))));
+
+		ValueTarget<PackedCollection> batch = ValueTarget.stack(List.of(
+				ValueTarget.<PackedCollection>of(matrix, scalar),
+				ValueTarget.<PackedCollection>of(new PackedCollection(2, 3), scalar)));
+		Assert.assertEquals(3, batch.getInput().getShape().getDimensions());
+		Assert.assertEquals(2, batch.getInput().getShape().length(0));
+		Assert.assertEquals(2, batch.getInput().getShape().length(1));
+		Assert.assertEquals(3, batch.getInput().getShape().length(2));
+	}
+
+	/**
 	 * Asserts that the action fails with an {@link IllegalArgumentException}.
 	 */
 	private static void assertRejected(Runnable action) {

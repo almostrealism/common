@@ -401,6 +401,7 @@ public class AutoregressiveModel<T> implements Destroyable {
 	 * @throws IllegalStateException if there is no current token to seed generation with
 	 */
 	private void seed() {
+		// TODO(review): reset() keeps currentToken, so an unprompted run without setCurrentToken seeds from the prior sequence's last token
 		if (currentToken == null) {
 			throw new IllegalStateException("Generation without a prompt requires a current token, " +
 					"such as BOS, set with setCurrentToken");

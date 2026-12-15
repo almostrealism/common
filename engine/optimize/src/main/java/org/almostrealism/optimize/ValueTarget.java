@@ -151,11 +151,11 @@ public interface ValueTarget<T extends MemoryData> {
 	 * therefore batched alongside the input rather than discarded.
 	 *
 	 * @param <T>     the type of data in the value targets
-	 * @param targets the value targets to stack; must be non-empty and agree in the sizes of
+	 * @param targets the value targets to stack; must be non-empty and agree in the shapes of
 	 *                their tensors and in their number of arguments
 	 * @return a value target whose input, expected output and arguments are the stacked tensors
 	 * @throws IllegalArgumentException if {@code targets} is empty, or if any target's input,
-	 *                                  expected output or arguments differ in number or size
+	 *                                  expected output or arguments differ in number or shape
 	 *                                  from those of the first target
 	 */
 	static <T extends PackedCollection> ValueTarget<PackedCollection> stack(List<ValueTarget<T>> targets) {
@@ -196,7 +196,9 @@ public interface ValueTarget<T extends MemoryData> {
 	 * @param targets the value targets, which must be non-empty
 	 * @param tensor  selects the tensor of a value target to stack
 	 * @return the stacked tensor
-	 * @throws IllegalArgumentException if a target's tensor differs in size from the first one's
+	 * @throws IllegalArgumentException if a target's tensor differs in shape from the first one's;
+	 *                                  tensors of equal size but different dimensions are rejected
+	 *                                  because the batch would carry the first target's dimensions
 	 */
 	private static <T extends PackedCollection> PackedCollection stack(String name, List<ValueTarget<T>> targets,
 																	   Function<ValueTarget<T>, PackedCollection> tensor) {
@@ -205,9 +207,9 @@ public interface ValueTarget<T extends MemoryData> {
 
 		for (int i = 0; i < targets.size(); i++) {
 			PackedCollection value = tensor.apply(targets.get(i));
-			if (value.getShape().getTotalSize() != item.getTotalSize()) {
+			if (!value.getShape().equalsIgnoreAxis(item)) {
 				throw new IllegalArgumentException("The " + name + " of value target " + i + " has shape " +
-						value.getShape() + ", which differs in size from the first one's shape " + item);
+						value.getShape() + ", which differs from the first one's shape " + item);
 			}
 
 			result.set(i, value);
