@@ -16,7 +16,9 @@
 
 package org.almostrealism.bioscience.connectome.test;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.bioscience.connectome.ConnectomeNetwork;
 import org.almostrealism.bioscience.connectome.NeuronConnectome;
 import org.almostrealism.collect.CollectionProducer;
@@ -59,6 +61,9 @@ public class ConnectomeNetworkTest extends NeuronConnectomeChecks {
 
 	/** The directory of the sugar circuit's Brian2 reference, under the test resources. */
 	public static final String SUGAR_CIRCUIT_BRIAN2_RESOURCE = "/connectome/sugar-circuit-brian2/";
+
+	/** The file of a text Brian2 reference that holds its kick schedule and spike events. */
+	public static final String EVENTS_FILE = "events.json";
 
 	/** The FlyWire root id of MN9, the proboscis motor neuron the sugar circuit drives. */
 	public static final long MN9 = 720575940660219265L;
@@ -258,9 +263,7 @@ public class ConnectomeNetworkTest extends NeuronConnectomeChecks {
 	 * @throws IOException if the manifest cannot be read
 	 */
 	protected int[] spikesPerNeuron(File reference) throws IOException {
-		return StreamSupport.stream(json(reference, "manifest.json").getAsJsonObject()
-						.getAsJsonArray("spikes_per_neuron").spliterator(), false)
-				.mapToInt(e -> e.getAsInt()).toArray();
+		return ints(json(reference, "manifest.json").getAsJsonObject().getAsJsonArray("spikes_per_neuron"));
 	}
 
 	/**
@@ -325,20 +328,15 @@ public class ConnectomeNetworkTest extends NeuronConnectomeChecks {
 		JsonObject manifest = json(reference, "manifest.json").getAsJsonObject();
 		int steps = manifest.get("steps").getAsInt();
 		double synapseWeight = manifest.get("synapse_mv").getAsDouble();
-		int[] driven = StreamSupport.stream(manifest.getAsJsonArray("driven").spliterator(), false)
-				.mapToInt(e -> e.getAsInt()).toArray();
-		int[] silenced = manifest.has("silenced")
-				? StreamSupport.stream(manifest.getAsJsonArray("silenced").spliterator(), false)
-						.mapToInt(e -> e.getAsInt()).toArray()
-				: new int[0];
+		int[] driven = ints(manifest.getAsJsonArray("driven"));
+		int[] silenced = manifest.has("silenced") ? ints(manifest.getAsJsonArray("silenced")) : new int[0];
 		int[] counts = spikesPerNeuron(reference);
 
 		try (NeuronConnectome connectome = NeuronConnectome.load(directory);
-			 StateDictionary brian = new StateDictionary(reference.getPath())) {
+			 Brian2Events brian = brian2Events(reference, manifest)) {
 			int n = connectome.getNeuronCount();
-			CompressedRowTraversalOrdering schedule = CompressedRowTraversalOrdering.of(n,
-					brian.require("kick_offsets"), brian.require("kick_neurons"));
-			PackedCollection drive = new PackedCollection(shape(steps, n), 0, brian.require("kick_values"), 0, schedule);
+			CompressedRowTraversalOrdering schedule = brian.schedule(n);
+			PackedCollection drive = new PackedCollection(shape(steps, n), 0, brian.getKickValues(), 0, schedule);
 			ConnectomeNetwork network = new ConnectomeNetwork(connectome, drive,
 					synapseWeight, replicas, 0.0, 0, driven);
 			network.silence(silenced);
@@ -347,7 +345,7 @@ public class ConnectomeNetworkTest extends NeuronConnectomeChecks {
 			runner.run(steps);
 
 			double[] actual = spikes.getBuffer().toArray();
-			int[][] expected = byNeuron(brian.require("spikes").toIntArray(), n);
+			int[][] expected = byNeuron(brian.getSpikes(), n);
 			int total = manifest.get("spikes").getAsInt();
 			for (int r = 0; r < replicas; r++) {
 				int replica = r;
@@ -382,6 +380,111 @@ public class ConnectomeNetworkTest extends NeuronConnectomeChecks {
 			schedule.getRowOffsets().destroy();
 			schedule.getColumns().destroy();
 			return counts;
+		}
+	}
+
+	/**
+	 * Reads the kick schedule and spike events of a Brian2 reference. A reference written with
+	 * {@code brian2_reference.py --text} holds them in {@value #EVENTS_FILE} as integer arrays and
+	 * leaves out the kick values, since every kick is the manifest's {@code kick_mv}; they are then
+	 * built from it. Any other reference holds them in safetensors files read through a
+	 * {@link StateDictionary}.
+	 *
+	 * @param reference the directory of the reference
+	 * @param manifest  the reference's manifest
+	 * @return the events, which the caller closes
+	 * @throws IOException if the reference cannot be read
+	 */
+	protected Brian2Events brian2Events(File reference, JsonObject manifest) throws IOException {
+		if (new File(reference, EVENTS_FILE).exists()) {
+			JsonObject events = json(reference, EVENTS_FILE).getAsJsonObject();
+			int[] neurons = ints(events.getAsJsonArray("kick_neurons"));
+			PackedCollection values = c(manifest.get("kick_mv").getAsDouble())
+					.repeat(neurons.length).reshape(shape(neurons.length)).evaluate();
+			return new Brian2Events(ints(events.getAsJsonArray("kick_offsets")), neurons,
+					values, ints(events.getAsJsonArray("spikes")), values);
+		}
+
+		StateDictionary brian = new StateDictionary(reference.getPath());
+		try {
+			return new Brian2Events(brian.require("kick_offsets").toIntArray(),
+					brian.require("kick_neurons").toIntArray(), brian.require("kick_values"),
+					brian.require("spikes").toIntArray(), brian);
+		} catch (RuntimeException e) {
+			brian.destroy();
+			throw e;
+		}
+	}
+
+	/**
+	 * Reads a JSON array of integers.
+	 *
+	 * @param array the array
+	 * @return its elements
+	 */
+	protected static int[] ints(JsonArray array) {
+		return StreamSupport.stream(array.spliterator(), false).mapToInt(e -> e.getAsInt()).toArray();
+	}
+
+	/**
+	 * The kick schedule of a Brian2 reference, in compressed rows by step, and the spikes that
+	 * follow it as {@code (step, neuron)} events, flattened. Closing it releases the memory the
+	 * kick values live in.
+	 */
+	protected static class Brian2Events implements AutoCloseable {
+		/** The offset of each step's first kick, one more than the number of steps. */
+		private final int[] kickOffsets;
+
+		/** The neuron of each kick. */
+		private final int[] kickNeurons;
+
+		/** The membrane kick of each kick, in mV. */
+		private final PackedCollection kickValues;
+
+		/** The spikes, step and neuron interleaved, in step order. */
+		private final int[] spikes;
+
+		/** The owner of the kick values' memory, destroyed on close. */
+		private final Destroyable owner;
+
+		/**
+		 * Creates the events of a reference.
+		 *
+		 * @param kickOffsets the offset of each step's first kick
+		 * @param kickNeurons the neuron of each kick
+		 * @param kickValues  the membrane kick of each kick
+		 * @param spikes      the spikes as interleaved {@code (step, neuron)} events
+		 * @param owner       the owner of the kick values' memory
+		 */
+		public Brian2Events(int[] kickOffsets, int[] kickNeurons, PackedCollection kickValues,
+							int[] spikes, Destroyable owner) {
+			this.kickOffsets = kickOffsets;
+			this.kickNeurons = kickNeurons;
+			this.kickValues = kickValues;
+			this.spikes = spikes;
+			this.owner = owner;
+		}
+
+		/**
+		 * Returns the kick schedule as a sparse ordering of a {@code [steps, neurons]} drive.
+		 *
+		 * @param neurons the number of neurons
+		 * @return the ordering, whose index collections the caller destroys
+		 */
+		public CompressedRowTraversalOrdering schedule(int neurons) {
+			return CompressedRowTraversalOrdering.of(neurons, kickOffsets, kickNeurons);
+		}
+
+		/** Returns the membrane kick of each kick, in mV. */
+		public PackedCollection getKickValues() { return kickValues; }
+
+		/** Returns the spikes, step and neuron interleaved, in step order. */
+		public int[] getSpikes() { return spikes; }
+
+		/** Releases the memory the kick values live in. */
+		@Override
+		public void close() {
+			owner.destroy();
 		}
 	}
 
