@@ -182,7 +182,8 @@ starts the test run of every repository in the pair and ``submit-agent-job.sh``
 marks the head commit with a successful ``settled-ci`` status
 (``Config.settled_status``), read as ``ci: full tests`` until the test run
 itself appears and decides the state as usual. The status's target URL names
-the validate run that settled, and only that run reads it (``settled_for``): two
+the validate run that settled, and only that run reads it (``settled_status``,
+``settled_for``): two
 runs of one head commit can overlap, and an earlier run's settlement must not
 hide a review the later run dispatched. A test run that then fails while
 automated jobs are off has its fix refused like any other submission, so it
@@ -1085,6 +1086,36 @@ def newest_status(statuses, context):
     return None
 
 
+def status_run_id(status):
+    """The id of the workflow run a status's target URL names, as a string, or
+    None when the status is None or its target names no run."""
+    if not status:
+        return None
+    match = re.search(r"/actions/runs/(\d+)", status.get("target_url") or "")
+    return match.group(1) if match else None
+
+
+def settled_status(statuses, run, config=DEFAULTS):
+    """The ``settled-ci`` status (``config.settled_status``) that belongs to the
+    validate ``run``, or None. Two runs of one head commit can overlap, so the
+    newest status overall may be an earlier run's settlement posted after this
+    run's own: the newest status whose target names ``run`` is taken, and only
+    when none does, the newest status naming no run at all (``settled_for``
+    then judges that one by time). A status naming another run is never
+    taken."""
+    run_id = str(run["id"]) if run and run.get("id") is not None else None
+    unnamed = None
+    for status in statuses:
+        if not config.settled_status or status.get("context") != config.settled_status:
+            continue
+        named = status_run_id(status)
+        if named is None:
+            unnamed = unnamed or status
+        elif named == run_id:
+            return status
+    return unnamed
+
+
 def read_detail(client, number, sleep=time.sleep):
     """The pull request's detail, re-read up to ``MERGEABILITY_POLLS`` times
     while GitHub is still computing its mergeability (``mergeability_unknown``).
@@ -1144,13 +1175,10 @@ def gather(client, pr, config=DEFAULTS, sleep=time.sleep):
                                   for context in config.remediation_statuses())
             if status]
         if config.cap_status:
-            # TODO(review): pick the settled-ci status naming this validate run, not the newest overall.
-            settled = newest_status(statuses, config.settled_status)
+            settled = settled_status(statuses, facts["validate_run"], config)
             success = bool(settled) and settled.get("state") == "success"
             facts["settled_ci"] = settled.get("created_at") if success else None
-            match = re.search(r"/actions/runs/(\d+)", settled.get("target_url") or "") \
-                if success else None
-            facts["settled_ci_run"] = match.group(1) if match else None
+            facts["settled_ci_run"] = status_run_id(settled) if success else None
         dependent = newest_status(statuses, config.dependent_status)
         facts["dependent"] = bool(dependent) and dependent.get("state") == "success"
         moved = newest_status(statuses, config.companion_status)

@@ -152,7 +152,8 @@ class AfterTheSettledTestRunTest(unittest.TestCase):
 
 
 class GatherSettledTest(unittest.TestCase):
-    """gather reads the newest settled-ci status, and only a successful one."""
+    """gather reads the settled-ci status of the validate run being labelled
+    (else the newest naming no run), and only a successful one."""
 
     def gather(self, statuses, config=labels.DEFAULTS):
         client = _Client({
@@ -183,8 +184,59 @@ class GatherSettledTest(unittest.TestCase):
         settle = status(labels.SETTLED_STATUS, "success", 2)
         settle["target_url"] = "https://github.com/owner/repo/actions/runs/9"
         gathered = self.gather([settle])
-        self.assertEqual("9", gathered["settled_ci_run"])
+        self.assertIsNone(gathered["settled_ci"])
+        self.assertIsNone(gathered["settled_ci_run"])
         self.assertNotEqual(labels.FULL_TESTS, labels.derive(gathered, NOW)[0])
+
+    def test_an_overlapping_runs_later_settle_does_not_hide_this_runs(self):
+        older = status(labels.SETTLED_STATUS, "success", 1)
+        older["target_url"] = "https://github.com/owner/repo/actions/runs/13"
+        mine = status(labels.SETTLED_STATUS, "success", 3)
+        mine["target_url"] = "https://github.com/owner/repo/actions/runs/14"
+        gathered = self.gather([older, mine])
+        self.assertEqual(stamp(3), gathered["settled_ci"])
+        self.assertEqual("14", gathered["settled_ci_run"])
+        self.assertEqual(labels.FULL_TESTS, labels.derive(gathered, NOW)[0])
+
+    def test_a_settle_naming_this_run_wins_over_a_newer_unnamed_one(self):
+        unnamed = status(labels.SETTLED_STATUS, "success", 1)
+        mine = status(labels.SETTLED_STATUS, "success", 3)
+        mine["target_url"] = "https://github.com/owner/repo/actions/runs/14"
+        gathered = self.gather([unnamed, mine])
+        self.assertEqual(stamp(3), gathered["settled_ci"])
+        self.assertEqual("14", gathered["settled_ci_run"])
+
+    def test_an_unnamed_settle_is_read_beside_another_runs(self):
+        other = status(labels.SETTLED_STATUS, "success", 1)
+        other["target_url"] = "https://github.com/owner/repo/actions/runs/13"
+        unnamed = status(labels.SETTLED_STATUS, "success", 3)
+        gathered = self.gather([other, unnamed])
+        self.assertEqual(stamp(3), gathered["settled_ci"])
+        self.assertIsNone(gathered["settled_ci_run"])
+
+    def test_a_newer_failed_settle_of_this_run_overrides_its_success(self):
+        failed = status(labels.SETTLED_STATUS, "failure", 1)
+        failed["target_url"] = "https://github.com/owner/repo/actions/runs/14"
+        succeeded = status(labels.SETTLED_STATUS, "success", 3)
+        succeeded["target_url"] = "https://github.com/owner/repo/actions/runs/14"
+        gathered = self.gather([failed, succeeded])
+        self.assertIsNone(gathered["settled_ci"])
+
+    def test_settled_status_without_a_run_takes_only_an_unnamed_one(self):
+        named = status(labels.SETTLED_STATUS, "success", 1)
+        named["target_url"] = "https://github.com/owner/repo/actions/runs/14"
+        self.assertIsNone(labels.settled_status([named], None))
+        self.assertIsNone(labels.settled_status([], run("pull_request")))
+        unnamed = status(labels.SETTLED_STATUS, "success", 2)
+        self.assertIs(unnamed, labels.settled_status([named, unnamed], None))
+
+    def test_status_run_id_reads_only_a_run_url(self):
+        self.assertIsNone(labels.status_run_id(None))
+        self.assertIsNone(labels.status_run_id({"target_url": None}))
+        self.assertIsNone(labels.status_run_id(
+            {"target_url": "https://github.com/owner/repo/pull/7"}))
+        self.assertEqual("42", labels.status_run_id(
+            {"target_url": "https://github.com/owner/repo/actions/runs/42/job/1"}))
 
     def test_a_settle_without_a_target_names_no_run(self):
         gathered = self.gather([status(labels.SETTLED_STATUS, "success", 2)])
