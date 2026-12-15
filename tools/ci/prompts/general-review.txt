@@ -28,15 +28,16 @@ governs the code it changes. That is the boundary.
 - **Out of scope — file a follow-up, do not fix it here.** A pre-existing defect
   in code the branch only passes through, a problem in an unrelated module, a
   larger refactor beyond the branch's intent, or a gap the branch was never
-  trying to close. This never covers a line the branch itself wrote: host-side
-  Java math added beside existing host math is the branch's own defect (see
-  "Java is orchestration, not execution" in section 2). Widening the branch to chase these is exactly how a narrowly
+  trying to close. Widening the branch to chase these is exactly how a narrowly
   scoped round grows into a sprawling, hard-to-review change. For each one, file
   a backlog task with `tracker_create_task` (give it the project id, a
   clear title, and a description that says where the problem is and why it is out
   of this branch's scope), and note it in your summary rather than changing the
   code. A genuinely one-line, zero-risk fix adjacent to the work is fine to make;
   anything larger is a follow-up.
+  This never covers a line the branch itself wrote: host-side Java math added
+  beside existing host math is the branch's own defect (see "Java is
+  orchestration, not execution" in section 2).
 - **Always in scope — the vendor-promotion log.** An entry file added to
   `docs/internals/vendor-promotion-log/` is never scope creep, whatever the
   branch set out to do: the root `CLAUDE.md` rule requires any session that

@@ -271,8 +271,7 @@ def line_violations(line, names):
     if vector_only:
         found.append("calls ." + vector_only.group(1) + "(...), host-side vector arithmetic")
     for match in RECEIVER_PRODUCT.finditer(code):
-        if (match.group(1) not in ("this", "super")
-                and has_one_argument(code, match.end() - 1)):
+        if has_one_argument(code, match.end() - 1):
             found.append("calls ." + match.group(2) + "(...) on a Vector,"
                          " host-side vector arithmetic")
             break
@@ -525,6 +524,11 @@ class LineTests(unittest.TestCase):
         self.assertTrue(self.blocked("double d = n.dotProduct(q);", names=()))
         self.assertTrue(self.blocked("double d = getNormal().dotProduct(q);", names=()))
 
+    def test_one_argument_products_on_this_or_super_are_blocked(self):
+        # A Vector subclass such as Vertex inherits the host-side one-argument forms.
+        self.assertTrue(self.blocked("double d = this.dotProduct(q);", names=()))
+        self.assertTrue(self.blocked("Vector n = super.crossProduct(q);", names=()))
+
     def test_normalize_on_a_declared_vector_is_blocked(self):
         self.assertTrue(self.blocked("n.normalize();", names=("n",)))
         self.assertTrue(self.blocked("new Vector(d).normalize();", names=()))
@@ -759,7 +763,8 @@ if __name__ == "__main__":
 
 The blocks above carry a `file=` path, so they can be extracted and run before they are
 installed. The session that wrote them extracted all three files into a scratch tree
-and ran the whole suite there: all 32 tests passed. That run included the wrapper test,
+and ran the whole suite there: all 32 tests passed (33 with the later `this`/`super`
+product test, which a review pass confirmed passes against the core above). That run included the wrapper test,
 and the registration test checked against a copy of `.claude/settings.json` with the
 entry from step 2 added.
 
