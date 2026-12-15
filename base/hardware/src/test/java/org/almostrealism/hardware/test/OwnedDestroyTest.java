@@ -435,17 +435,7 @@ public class OwnedDestroyTest {
 	@Test(timeout = 10000)
 	public void processDetailsReleaseOwnedDestinationsDespiteLeaseFailure() {
 		List<CountingBytes> created = new ArrayList<>();
-		Evaluable<Bytes> evaluable = new Evaluable<>() {
-			@Override
-			public Bytes evaluate(Object... args) { throw new UnsupportedOperationException(); }
-
-			@Override
-			public Multiple<Bytes> createDestination(int size) {
-				CountingBytes destination = new CountingBytes(size);
-				created.add(destination);
-				return destination;
-			}
-		};
+		Evaluable<Bytes> evaluable = countingDestinations(created);
 
 		AcceleratedProcessDetails details = new AcceleratedProcessDetails(
 				new Object[0], 0, new MemoryReplacementManager(null, null, null), Runnable::run);
@@ -473,6 +463,56 @@ public class OwnedDestroyTest {
 		for (CountingBytes destination : created) {
 			Assert.assertEquals("a second destroy releases nothing further", 1, destination.destroyed);
 		}
+	}
+
+	/**
+	 * {@link AcceleratedProcessDetails#destroy()} detaches its owned temporary destinations before
+	 * releasing its other resources, so a destination recorded while that release is in progress
+	 * is not destroyed by the destroy already under way, and is released by the next destroy.
+	 */
+	@Test(timeout = 10000)
+	public void processDetailsDoNotDestroyDestinationRecordedDuringRelease() {
+		List<CountingBytes> created = new ArrayList<>();
+		Evaluable<Bytes> evaluable = countingDestinations(created);
+
+		AcceleratedProcessDetails details = new AcceleratedProcessDetails(
+				new Object[0], 0, new MemoryReplacementManager(null, null, null), Runnable::run);
+		details.createTemporaryDestination(evaluable, 4);
+		details.addDestinationLease(() -> details.createTemporaryDestination(evaluable, 8));
+
+		details.destroy();
+
+		Assert.assertEquals(2, created.size());
+		Assert.assertEquals("the destination held before destroy is destroyed", 1, created.get(0).destroyed);
+		Assert.assertEquals("a destination recorded during the release is left alone",
+				0, created.get(1).destroyed);
+		Assert.assertTrue("the late destination is still held", details.hasResources());
+
+		details.destroy();
+		Assert.assertEquals("the next destroy releases the late destination", 1, created.get(1).destroyed);
+		Assert.assertEquals("the earlier destination is not destroyed again", 1, created.get(0).destroyed);
+		Assert.assertFalse("nothing is held after the second destroy", details.hasResources());
+	}
+
+	/**
+	 * Returns an {@link Evaluable} whose destinations are {@link CountingBytes}, each added to
+	 * {@code created} as it is allocated.
+	 *
+	 * @param created receives every destination the evaluable creates
+	 * @return the evaluable
+	 */
+	private static Evaluable<Bytes> countingDestinations(List<CountingBytes> created) {
+		return new Evaluable<>() {
+			@Override
+			public Bytes evaluate(Object... args) { throw new UnsupportedOperationException(); }
+
+			@Override
+			public Multiple<Bytes> createDestination(int size) {
+				CountingBytes destination = new CountingBytes(size);
+				created.add(destination);
+				return destination;
+			}
+		};
 	}
 
 	/** A destination buffer that counts how many times it is destroyed. */

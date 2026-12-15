@@ -556,10 +556,15 @@ public class AcceleratedProcessDetails implements Destroyable, ConsoleFeatures {
 	 * or write that memory after. Destroying an instance that was already destroyed releases
 	 * nothing further. Both are always attempted, with the failure aggregation of
 	 * {@link Destroyable#releaseAll(Iterable)}.
+	 *
+	 * <p>The owned temporary destinations are detached and destroyed first, before
+	 * {@link #releaseResources()} runs, so a destination recorded while that release is in
+	 * progress belongs to a new list and is not destroyed by this call while its creator may
+	 * still be using it.</p>
 	 */
 	@Override
 	public void destroy() {
-		Destroyable.releaseAll(List.<Runnable>of(this::releaseResources, this::destroyOwned));
+		Destroyable.releaseAll(List.<Runnable>of(this::destroyOwned, this::releaseResources));
 	}
 
 	/**
