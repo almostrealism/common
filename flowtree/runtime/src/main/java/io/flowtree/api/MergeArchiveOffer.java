@@ -154,7 +154,7 @@ public record MergeArchiveOffer(String workstreamId, Disposition disposition, St
             text.append("Not offering to archive this workstream yet: ").append(reason).append(" (");
             for (int i = 0; i < inFlightJobIds.size(); i++) {
                 if (i > 0) text.append(", ");
-                text.append('`').append(inFlightJobIds.get(i)).append('`');
+                text.append('`').append(SlackNotifier.escapeText(inFlightJobIds.get(i))).append('`');
             }
             return text.append("). Archive it once they finish.").toString();
         }
@@ -167,7 +167,7 @@ public record MergeArchiveOffer(String workstreamId, Disposition disposition, St
             text.append("\nOpen backlog tasks still linked to it — close or unlink each:");
             for (TaskHeadline task : linkedBacklog) {
                 text.append("\n• ").append(SlackNotifier.escapeText(task.title()))
-                        .append(" (`").append(task.id()).append("`)");
+                        .append(" (`").append(SlackNotifier.escapeText(task.id())).append("`)");
             }
             if (backlogOmitted > 0) text.append("\n• … and ").append(backlogOmitted).append(" more");
         }

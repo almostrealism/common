@@ -292,13 +292,18 @@ public class TrackerService {
      *
      * @param workstreamId the workstream the tasks are linked to
      * @return the first page of tasks, with the number that matched in all
-     * @throws IOException when the tracker cannot be reached in time or refuses
+     * @throws IOException when the tracker cannot be reached in time, refuses,
+     *                     or answers without a {@code tasks} array (an empty
+     *                     body must not read as "no linked tasks")
      */
     public TaskHeadlines openBacklogTasks(String workstreamId) throws IOException {
         JsonNode reply = send("GET", "/v1/tasks?workstream_id="
                 + URLEncoder.encode(workstreamId, StandardCharsets.UTF_8)
                 + "&stage=backlog&status=open&fields=headlines&limit=" + PAGE_LIMIT,
                 null, BACKLOG_TIMEOUT_MILLIS).json();
+        if (!reply.path("tasks").isArray()) {
+            throw new IOException("tracker reply to the backlog listing has no tasks array");
+        }
         List<TaskHeadline> tasks = new ArrayList<>();
         for (JsonNode task : reply.path("tasks")) {
             tasks.add(new TaskHeadline(task.path("id").asText(), task.path("title").asText("")));

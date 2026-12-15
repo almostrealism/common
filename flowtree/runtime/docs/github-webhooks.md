@@ -46,8 +46,9 @@ Close-out (`TaskCloseOutReconciler`) closes the linked `ready` tasks when the
 pull request merges, but leaves `backlog` tasks linked. Each one listed in the
 offer should be closed, or unlinked so it can be picked up afresh. The tasks
 are read from the tracker (`GET /v1/tasks?workstream_id=...&stage=backlog&status=open`);
-when the tracker cannot be reached the offer is still made and says the tasks
-could not be listed. The lookup happens before GitHub is answered, so it is a
+when the tracker cannot be reached, refuses, or answers without a `tasks` array
+(an empty body included), the offer is still made and says the tasks could not
+be listed. The lookup happens before GitHub is answered, so it is a
 single request with a two-second deadline for the whole exchange (a tracker
 that sends its reply slowly is cut off too), well inside GitHub's ten-second
 delivery window. It reads one page of up to 200 tasks;
@@ -59,6 +60,11 @@ A job counts as running or pending when the job store still records it as
 A job the controller has announced but not yet written to the store (one
 submitted from Slack or through the shell-command endpoint) counts too, unless
 the store records it as finished. Each job is listed once.
+
+The offer is an addition to the merge announcement, never a condition of it:
+if deciding the offer fails (a job store query that throws, for example), the
+failure is logged and the merge is announced without an offer. Task and job
+identifiers in the announcement are escaped like task titles.
 
 The offer is also returned in the response body as `archiveOffer`, so it is
 visible in GitHub's *Recent Deliveries*:

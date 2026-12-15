@@ -53,6 +53,7 @@ import java.util.stream.Stream;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -599,6 +600,85 @@ public class MergeArchiveOfferTest extends TestSuiteBase {
 
         assertEquals(Disposition.DEFERRED, offer.disposition());
         assertEquals(List.of("job-moving"), offer.inFlightJobIds());
+    }
+
+    /**
+     * A tracker that answers 200 with an empty body, or with JSON that has no
+     * {@code tasks} array, is reported as a failed listing rather than read
+     * as a workstream with no linked backlog tasks.
+     */
+    @Test(timeout = 30000)
+    public void trackerReplyWithoutTasksIsReportedNotReadAsEmpty() {
+        trackerTasks = "";
+        MergeArchiveOffer empty = deliverClosed("d-empty-reply", true).archiveOffer();
+        assertEquals(Disposition.OFFERED, empty.disposition());
+        assertNotNull(empty.backlogError());
+        assertTrue(empty.backlogError(), empty.backlogError().contains("no tasks array"));
+        assertTrue(posted.get(0), posted.get(0).contains("could not be listed"));
+
+        trackerTasks = "{\"ok\":true,\"total\":3}";
+        MergeArchiveOffer noArray = deliverClosed("d-no-array", true).archiveOffer();
+        assertTrue(noArray.backlogError(), noArray.backlogError().contains("no tasks array"));
+        assertTrue(noArray.linkedBacklog().isEmpty());
+
+        trackerTasks = "{\"ok\":true,\"total\":0,\"tasks\":[]}";
+        assertNull(deliverClosed("d-empty-array", true).archiveOffer().backlogError());
+    }
+
+    /**
+     * Task and job identifiers are escaped in the announcement like titles
+     * are, so an identifier cannot inject a Slack mention or link.
+     */
+    @Test(timeout = 30000)
+    public void identifiersAreEscapedInAnnouncement() {
+        trackerTasks = "{\"ok\":true,\"total\":1,\"tasks\":[{\"id\":\"<!here>&x\",\"title\":\"t\"}]}";
+        deliverClosed("d-task-id", true);
+        assertTrue(posted.get(0), posted.get(0).contains("(`&lt;!here&gt;&amp;x`)"));
+        assertFalse(posted.get(0), posted.get(0).contains("<!here>"));
+
+        registry.primary().onJobStarted(WORKSTREAM, JobCompletionEvent.started("<!channel>", "work"));
+        posted.clear();
+        deliverClosed("d-job-id", true);
+        assertTrue(posted.get(0), posted.get(0).contains("`&lt;!channel&gt;`"));
+        assertFalse(posted.get(0), posted.get(0).contains("<!channel>"));
+    }
+
+    /**
+     * A job store that throws while the offer is decided does not lose the
+     * merge announcement: it is posted without an offer, and the delivery is
+     * not left claimed.
+     *
+     * @throws IOException if the store directory cannot be created
+     */
+    @Test(timeout = 30000)
+    public void failingJobStoreStillAnnouncesMerge() throws IOException {
+        attachStore(new FailsPendingQuery(storePath()));
+
+        Delivery delivery = deliverClosed("d-store-fails", true);
+
+        assertEquals(Outcome.POSTED, delivery.outcome());
+        assertNull(delivery.archiveOffer());
+        assertEquals(1, posted.size());
+        assertTrue(posted.get(0), posted.get(0).contains("merged into `master` by merger"));
+        assertFalse(posted.get(0), posted.get(0).contains("archive"));
+        assertEquals(Outcome.DUPLICATE, deliverClosed("d-store-fails", true).outcome());
+    }
+
+    /** A store whose pending-job query always fails. */
+    private static final class FailsPendingQuery extends JobStatsStore {
+        /**
+         * Creates the store.
+         *
+         * @param dbPath the database path
+         */
+        FailsPendingQuery(String dbPath) {
+            super(dbPath);
+        }
+
+        @Override
+        public synchronized List<PendingJob> getPendingJobs(String workstreamId) {
+            throw new IllegalStateException("pending-job query failed");
+        }
     }
 
     /**

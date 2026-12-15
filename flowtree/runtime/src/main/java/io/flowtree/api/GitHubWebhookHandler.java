@@ -332,15 +332,25 @@ public final class GitHubWebhookHandler implements ConsoleFeatures {
      * This runs inside the delivery, before GitHub is answered; the tracker
      * lookup it may make is bounded by
      * {@link TrackerService#openBacklogTasks}'s own short timeout so the reply
-     * still reaches GitHub within its ten-second delivery window.
+     * still reaches GitHub within its ten-second delivery window. The offer is
+     * an addition to the announcement, so a failure while deciding it (a job
+     * store query that throws, for example) is logged and the merge is still
+     * announced, without an offer, rather than losing the delivery.
      *
      * @param workstreamId the matched workstream
      * @return the offer, or {@code null} when the workstream is no longer known
+     *         or the offer could not be decided
      */
     private MergeArchiveOffer archiveOfferFor(String workstreamId) {
         Workstream workstream = notifiers.workstreamFor(workstreamId);
         if (workstream == null) return null;
-        return MergeArchiveOffer.of(workstream, notifiers.getInFlightJobIds(workstreamId), tracker);
+        try {
+            return MergeArchiveOffer.of(workstream, notifiers.getInFlightJobIds(workstreamId), tracker);
+        } catch (RuntimeException e) {
+            warn("Could not decide the archive offer for workstreamId=" + workstreamId
+                    + "; announcing the merge without one", e);
+            return null;
+        }
     }
 
     /**
