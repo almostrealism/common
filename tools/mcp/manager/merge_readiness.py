@@ -29,7 +29,8 @@ The values of ``merge_readiness``:
 - ``blocked`` — not a draft, and something a person or agent must act on
   stops the merge: failing, stale, missing or only partly readable CI, an
   unresolved review thread, a merge conflict, GitHub's ``blocked`` mergeable
-  state (an unmet branch-protection requirement), the labeller's ``ci: needs
+  state (an unmet branch-protection requirement) or ``mergeable: false``
+  in any other computed state, the labeller's ``ci: needs
   attention`` / ``ci: review limit`` / ``ci: stalled``, or a companion PR that
   is a draft, failing, has open threads, or is itself blocked in any of
   those ways.
@@ -97,8 +98,8 @@ def derive(pr: dict, ci_status: Optional[str], unresolved: Optional[int],
     Args:
         pr: The GitHub PR detail payload (``draft``, ``state``,
             ``merged_at``, ``labels``, ``mergeable`` and ``mergeable_state``
-            are read). A payload without the mergeability fields, such as a
-            pull-request listing entry, never reads as ready to merge.
+            are read). A payload missing either mergeability field, such as
+            a pull-request listing entry, never reads as ready to merge.
         ci_status: The head commit's status from :func:`head_ci_status`;
             ``None`` when it was not read, which only happens for a PR that is
             closed or a draft.
@@ -179,10 +180,11 @@ def mergeability_unknown(pr: dict) -> bool:
     the base branch, the PR detail answers ``mergeable: null`` and
     ``mergeable_state: "unknown"``, and that state may hide a conflict. The
     labeller (``mergeability_unknown`` in ``tools/ci/pr-status-labels.py``)
-    reads it the same way. A payload carrying neither field (a pull-request
-    listing entry) does not report mergeability at all, which is unknown
-    too: readiness fails closed rather than trusting a conflict it never saw."""
-    if "mergeable" not in pr and "mergeable_state" not in pr:
+    reads it the same way. A payload missing either field (a pull-request
+    listing entry carries neither) does not fully report mergeability, which
+    is unknown too: readiness fails closed rather than trusting a conflict or
+    a branch-protection block it never saw."""
+    if "mergeable" not in pr or "mergeable_state" not in pr:
         return True
     return pr.get("mergeable_state") == "unknown" or (
         "mergeable" in pr and pr["mergeable"] is None)
@@ -214,7 +216,9 @@ def _mergeability_reason(pr: dict, subject: str, blockers: list,
     """Append why GitHub's mergeability of ``subject`` keeps the PR from
     merging, if it does. ``dirty`` is a conflict and ``blocked`` an unmet
     branch-protection requirement (a required review or check); both block.
-    Mergeability not yet computed, or not reported, is waiting."""
+    Mergeability not yet computed, or not reported, is waiting. Otherwise an
+    explicit ``mergeable: false`` blocks whatever the state says: it is
+    GitHub's own verdict that the PR cannot be merged."""
     state = pr.get("mergeable_state")
     if state == "dirty":
         blockers.append(f"merge conflict between {subject} and its base branch")
@@ -224,6 +228,9 @@ def _mergeability_reason(pr: dict, subject: str, blockers: list,
     elif mergeability_unknown(pr):
         waiting.append(f"GitHub has not reported whether {subject} merges "
                        "cleanly")
+    elif pr.get("mergeable") is False:
+        blockers.append(f"GitHub reports {subject} cannot be merged "
+                        f"(mergeable_state '{state}')")
 
 
 def _ci_reason(ci_status: Optional[str], subject: str, blockers: list,

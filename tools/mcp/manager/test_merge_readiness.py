@@ -147,6 +147,44 @@ class DeriveTest(unittest.TestCase):
         self.assertEqual(result["merge_blockers"], [
             "GitHub has not reported whether this PR merges cleanly"])
 
+    def test_a_payload_missing_one_mergeability_field_is_never_ready(self):
+        for missing in ("mergeable", "mergeable_state"):
+            payload = pull(labels=(READY,))
+            del payload[missing]
+            result = self.readiness(payload)
+            self.assertEqual(result["merge_readiness"],
+                             merge_readiness.CI_IN_PROGRESS, missing)
+            self.assertEqual(result["merge_blockers"], [
+                "GitHub has not reported whether this PR merges cleanly"], missing)
+
+    def test_an_explicitly_unmergeable_pr_blocks(self):
+        for state in ("clean", "behind", "unstable", "has_hooks"):
+            result = self.readiness(pull(labels=(READY,), mergeable_state=state)
+                                    | {"mergeable": False})
+            self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED,
+                             state)
+            self.assertEqual(result["merge_blockers"], [
+                f"GitHub reports this PR cannot be merged (mergeable_state "
+                f"'{state}')"], state)
+
+    def test_specific_mergeability_reasons_win_over_mergeable_false(self):
+        dirty = self.readiness(pull(labels=(READY,), mergeable_state="dirty")
+                               | {"mergeable": False})
+        self.assertEqual(dirty["merge_blockers"], [
+            "merge conflict between this PR and its base branch"])
+        unknown = self.readiness(pull(labels=(READY,), mergeable_state="unknown")
+                                 | {"mergeable": False})
+        self.assertEqual(unknown["merge_readiness"], merge_readiness.CI_IN_PROGRESS)
+
+    def test_an_unmergeable_companion_blocks_the_pair(self):
+        companion = {"repo": "o/dep", "number": 3, "draft": False, "labels": [],
+                     "mergeable": False, "mergeable_state": "clean",
+                     "ci_status": "success", "unresolved": 0}
+        result = self.readiness(pull(), companions=[companion])
+        self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED)
+        self.assertIn("GitHub reports companion PR o/dep#3 cannot be merged "
+                      "(mergeable_state 'clean')", result["merge_blockers"])
+
     def test_a_partly_read_head_fails_closed(self):
         result = self.readiness(pull(labels=(READY,)), ci=merge_readiness.INCOMPLETE)
         self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED)
