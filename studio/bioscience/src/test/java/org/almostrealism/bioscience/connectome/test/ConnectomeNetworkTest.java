@@ -161,6 +161,96 @@ public class ConnectomeNetworkTest extends NeuronConnectomeChecks {
 	}
 
 	/**
+	 * A further stimulated set is rejected for a negative rate, a rate above one kick per step
+	 * (10 kHz at the model's 0.1 ms step), a neuron outside the connectome or a neuron named twice;
+	 * silencing is rejected for a neuron outside the connectome or named twice. A rejected call
+	 * changes nothing: the silenced neurons stay those named before, and a rejected set leaves its
+	 * neurons free for a later set.
+	 */
+	@Test(timeout = 300000)
+	public void stimulateAndSilenceRejectInvalidNeurons() throws IOException {
+		try (NeuronConnectome connectome = NeuronConnectome.load(synthetic())) {
+			int n = connectome.getNeuronCount();
+			ConnectomeNetwork network = new ConnectomeNetwork(connectome, 150.0, 0, 0);
+			network.silence(5);
+			assertRejected("negative rate", () -> network.stimulate(-1.0, 1));
+			assertRejected("rate above one kick per step", () -> network.stimulate(10001.0, 1));
+			assertRejected("negative neuron", () -> network.stimulate(50.0, -1));
+			assertRejected("neuron " + n, () -> network.stimulate(50.0, 1, n));
+			assertRejected("neuron 1 twice", () -> network.stimulate(50.0, 1, 1));
+			assertRejected("silenced neuron " + n, () -> network.silence(2, n));
+			assertRejected("silenced neuron -1", () -> network.silence(-1));
+			assertRejected("silenced neuron 2 twice", () -> network.silence(2, 2));
+			Assert.assertArrayEquals(new int[] {5}, network.getSilenced());
+
+			network.stimulate(10000.0, 1);
+			network.stimulate(0.0, 2);
+			network.destroy();
+		}
+	}
+
+	/**
+	 * Silencing neurons and then silencing none before the network runs transmits every spike
+	 * again: under the same Poisson draws the mean rates equal those of a network that was never
+	 * silenced, while keeping neurons 2 and 7 silenced changes the rates downstream of them. The
+	 * synapse weight of the synthetic Brian2 reference makes the connectome carry the stimulated
+	 * neurons' activity.
+	 */
+	@Test(timeout = 300000)
+	public void silencingNoneRestoresTransmission() throws IOException {
+		try (NeuronConnectome connectome = NeuronConnectome.load(synthetic())) {
+			double[] plain = silencedRates(connectome, null);
+			double[] cleared = silencedRates(connectome, new int[0]);
+			double[] silenced = silencedRates(connectome, new int[] {2, 7});
+			Assert.assertArrayEquals(plain, cleared, 0.0);
+
+			long changed = IntStream.range(0, plain.length)
+					.filter(i -> i != 2 && i != 7 && plain[i] != silenced[i]).count();
+			log("downstreamChanged=" + changed);
+			Assert.assertTrue("silencing neurons 2 and 7 changed no other neuron's rate", changed > 0);
+		}
+	}
+
+	/**
+	 * Returns the mean rates of five trials of the synthetic connectome's first five neurons driven
+	 * at 150 Hz with a synapse weight of 4 mV, after silencing neurons 2 and 7 and then the given
+	 * neurons.
+	 *
+	 * @param connectome the synthetic connectome
+	 * @param silenced   the neurons silenced last, or {@code null} to silence nothing at all
+	 * @return the mean rate of each neuron
+	 */
+	private double[] silencedRates(NeuronConnectome connectome, int[] silenced) {
+		ConnectomeNetwork network = new ConnectomeNetwork(connectome, null, 4.0, 1, 150.0, 11, 0, 1, 2, 3, 4);
+		try {
+			if (silenced != null) {
+				network.silence(2, 7);
+				network.silence(silenced);
+				Assert.assertArrayEquals(silenced, network.getSilenced());
+			}
+
+			return network.meanRates(5, 2000).evaluate().toArray();
+		} finally {
+			network.destroy();
+		}
+	}
+
+	/**
+	 * Asserts that a call is rejected with an {@link IllegalArgumentException}.
+	 *
+	 * @param description what the call does wrong
+	 * @param call        the call
+	 */
+	private void assertRejected(String description, Runnable call) {
+		try {
+			call.run();
+			Assert.fail("Accepted " + description);
+		} catch (IllegalArgumentException expected) {
+			log("rejected=" + expected.getMessage());
+		}
+	}
+
+	/**
 	 * Reads the spike count of every neuron that a Brian2 reference's manifest records.
 	 *
 	 * @param reference the directory of the reference
