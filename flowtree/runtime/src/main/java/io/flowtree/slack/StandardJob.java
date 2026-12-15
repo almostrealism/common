@@ -152,17 +152,24 @@ public final class StandardJob implements ConsoleFeatures {
      * output, framed by this template's preface and appendix, followed by the
      * requester's extra instructions when there are any.
      *
+     * <p>The builder's {@code COMMIT_SHA} is the commit under review, as CI
+     * supplies it: the pull request's head for a remediation pass, so the
+     * prompt names the same commit the per-PR cap counts. Only when no
+     * commit is known (a job that is not a remediation pass) does it name
+     * the branch's {@code HEAD}.</p>
+     *
      * @param workstream   the workstream whose branch the job works on
+     * @param commit       the commit under review, or {@code null} for the branch's head
      * @param instructions extra instructions to append, or {@code null}
      * @return the prompt
      * @throws IOException when the CI builder cannot render the prompt
      */
-    public String prompt(Workstream workstream, String instructions) throws IOException {
+    public String prompt(Workstream workstream, String commit, String instructions) throws IOException {
         Map<String, String> env = new HashMap<>();
         env.put("BRANCH", workstream.getDefaultBranch());
         String base = workstream.getBaseBranch();
         env.put("BASE_BRANCH", base == null || base.isEmpty() ? "master" : base);
-        env.put("COMMIT_SHA", "HEAD");
+        env.put("COMMIT_SHA", commit == null || commit.isEmpty() ? "HEAD" : commit);
 
         StringBuilder sb = new StringBuilder();
         if (preface != null) sb.append(preface).append("\n\n");
@@ -248,7 +255,7 @@ public final class StandardJob implements ConsoleFeatures {
 
         String body;
         try {
-            body = request(workstream, prompt(workstream, instructions), head);
+            body = request(workstream, prompt(workstream, head, instructions), head);
         } catch (IOException e) {
             warn("Could not render the " + name + " prompt: " + e.getMessage());
             return ":x: " + command + " was not submitted: its prompt could not be built ("

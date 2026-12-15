@@ -169,12 +169,15 @@ public class StandardJobSubmitTest extends FlowTreeApiSubmitTestBase {
         return prompts.get(0);
     }
 
-    /** Renders CI's review prompt for the test branch exactly as CI's builder does. */
+    /**
+     * Renders CI's review prompt for the test branch exactly as CI's builder
+     * does, for the pull request's head commit.
+     */
     private static String ciReviewPrompt() throws IOException {
         Map<String, String> env = new HashMap<>();
         env.put("BRANCH", BRANCH);
         env.put("BASE_BRANCH", "master");
-        env.put("COMMIT_SHA", "HEAD");
+        env.put("COMMIT_SHA", HEAD);
         return new CiPromptScript(CiPromptScript.defaultDirectory(), "build-review-prompt.sh").render(env);
     }
 
@@ -189,6 +192,8 @@ public class StandardJobSubmitTest extends FlowTreeApiSubmitTestBase {
 
         String prompt = queuedPrompt();
         assertTrue("the prompt carries CI's review prompt verbatim", prompt.contains(ciReviewPrompt().trim()));
+        assertTrue("the prompt names the pull request's head commit", prompt.contains("(commit " + HEAD + ")"));
+        assertFalse("the prompt does not name a symbolic commit", prompt.contains("(commit HEAD)"));
         assertTrue(prompt, prompt.contains("companion pull requests in dependent repositories"));
         assertTrue("the review-feedback completion gate applies",
                 BranchPullRequests.asksForReviewFeedback(prompt));
@@ -204,6 +209,26 @@ public class StandardJobSubmitTest extends FlowTreeApiSubmitTestBase {
 
         assertTrue(reply, reply.contains(factory.getTaskId()));
         assertTrue(reply, reply.contains("<" + THREAD_LINK + "|job thread>"));
+    }
+
+    /**
+     * A prompt rendered with no known commit names the branch's {@code HEAD},
+     * and one rendered for a commit names that commit.
+     */
+    @Test(timeout = 60000)
+    public void promptNamesTheCommitUnderReview() throws IOException {
+        StandardJob review = StandardJobs.standard(CiPromptScript.defaultDirectory(), submitter)
+                .get(StandardJobs.REVIEW);
+        Workstream ws = new Workstream(WORKSTREAM_ID, CHANNEL, "#standard");
+        ws.setDefaultBranch(BRANCH);
+
+        String symbolic = review.prompt(ws, null, null);
+        assertTrue(symbolic, symbolic.contains("(commit HEAD)"));
+        String empty = review.prompt(ws, "", null);
+        assertTrue(empty, empty.contains("(commit HEAD)"));
+        String pinned = review.prompt(ws, HEAD, null);
+        assertTrue(pinned, pinned.contains("(commit " + HEAD + ")"));
+        assertFalse(pinned, pinned.contains("(commit HEAD)"));
     }
 
     /** Text after {@code review} is appended to the standard prompt, after CI's own. */
