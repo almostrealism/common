@@ -18,6 +18,7 @@ package org.almostrealism.audio.data.test;
 
 import org.almostrealism.audio.data.InstrumentClassification;
 import org.almostrealism.audio.data.OverridableValue;
+import org.almostrealism.audio.data.ValueOption;
 import org.almostrealism.audio.data.SampleOrigin;
 import org.almostrealism.audio.data.Tempo;
 import org.almostrealism.audio.data.WaveDetails;
@@ -178,19 +179,22 @@ public class SampleMetadataTest extends TestSuiteBase {
 	}
 
 	/**
-	 * An explicit-none override is a user correction with no value: it hides the computed
+	 * The user slot is assigned none directly: a correction with no value that hides the computed
 	 * value, survives re-analysis, and is cleared by removing the correction or by setting a value.
 	 */
 	@Test(timeout = 10000)
 	public void overrideNoneIsAUserCorrectionWithNoValue() {
-		OverridableValue<String> none = OverridableValue.<String>empty().withComputed("a").withOverrideNone();
+		OverridableValue<String> none = OverridableValue.<String>empty().withComputed("a").withUser(ValueOption.none());
 		Assert.assertTrue(none.isUserSet());
 		Assert.assertTrue(none.isOverrideNone());
+		Assert.assertTrue("the user slot itself holds none", none.user().isNone());
+		Assert.assertNull(none.override());
 		Assert.assertNull(none.resolved());
 		Assert.assertEquals("the estimate is kept", "a", none.computed());
 		Assert.assertFalse(none.isEmpty());
 		Assert.assertFalse("a none with no estimate is still a correction",
-				OverridableValue.<String>empty().withOverrideNone().isEmpty());
+				OverridableValue.<String>empty().withUser(ValueOption.none()).isEmpty());
+		Assert.assertEquals("none maps to none", ValueOption.none(), none.map(String::length).user());
 
 		OverridableValue<String> reanalysed = none.withComputed("c");
 		Assert.assertTrue(reanalysed.isOverrideNone());
@@ -200,6 +204,67 @@ public class SampleMetadataTest extends TestSuiteBase {
 		Assert.assertEquals("a", none.withOverride(null).resolved());
 		Assert.assertEquals("b", none.withOverride("b").resolved());
 		Assert.assertFalse(none.withOverride("b").isOverrideNone());
+	}
+
+	/**
+	 * A correction is assigned to the user slot directly as a value or none, and only a real change
+	 * advances the correction revision: setting the correction already present, or clearing one that
+	 * is not there, changes nothing (so a concurrent analysis write is not made stale for nothing).
+	 */
+	@Test(timeout = 10000)
+	public void correctionsAreAssignedDirectlyAndOnlyChangesAdvanceTheRevision() {
+		WaveDetails details = new WaveDetails("direct");
+		details.setKeyEstimatorVersion("key1");
+		details.setTempoEstimatorVersion("tempo1");
+
+		Assert.assertFalse("clearing an absent key correction changed it", details.setKeyCorrection(null));
+		Assert.assertFalse("clearing an absent tempo correction changed it", details.setTempoCorrection(null));
+		details.setKeyOverride(null);
+		details.setTempoOverride(null);
+		Assert.assertEquals(0, details.getKeyCorrectionRevision());
+		Assert.assertEquals(0, details.getTempoCorrectionRevision());
+		Assert.assertEquals("an absent correction's removal cleared the version", "key1", details.getKeyEstimatorVersion());
+		Assert.assertEquals("tempo1", details.getTempoEstimatorVersion());
+
+		Assert.assertTrue(details.setTempoCorrection(ValueOption.none()));
+		Assert.assertTrue(details.getTempoCorrection().isNone());
+		Assert.assertNull(details.getTempo());
+		Assert.assertFalse("setting none again changed it", details.setTempoCorrection(ValueOption.none()));
+		Assert.assertEquals(1, details.getTempoCorrectionRevision());
+
+		MusicalKey key = MusicalKey.userSet(WesternChromaticSystem.INSTANCE, A, WesternScales.minorShape());
+		Assert.assertTrue(details.setKeyCorrection(ValueOption.of(key)));
+		Assert.assertFalse("setting the same key again changed it", details.setKeyCorrection(ValueOption.of(key)));
+		Assert.assertEquals(key, details.getKeyCorrection().value());
+		Assert.assertTrue("none replaces a value", details.setKeyCorrection(ValueOption.none()));
+		Assert.assertEquals(2, details.getKeyCorrectionRevision());
+
+		Assert.assertTrue(details.setKeyCorrection(null));
+		Assert.assertNull(details.getKeyCorrection());
+		Assert.assertEquals("", details.getKeyEstimatorVersion());
+		Assert.assertEquals(3, details.getKeyCorrectionRevision());
+	}
+
+	/**
+	 * An estimate is written only when the correction revision is still the one read before the
+	 * estimator ran; a correction set and removed in between discards it, so the attribute stays
+	 * owed an estimate as the removal asked.
+	 */
+	@Test(timeout = 10000)
+	public void estimateIsDiscardedWhenTheCorrectionChangedMeanwhile() {
+		WaveDetails details = new WaveDetails("estimate");
+		Tempo estimate = new Tempo(120.0, 0.9);
+
+		int before = details.getTempoCorrectionRevision();
+		details.setTempoOverride(Tempo.userSet(90.0));
+		details.setTempoOverride(null);
+		Assert.assertFalse(details.setEstimatedTempo(estimate, "tempo1", before));
+		Assert.assertNull("a stale estimate was written", details.getComputedTempo());
+		Assert.assertEquals("a stale estimate marked the tempo current", "", details.getTempoEstimatorVersion());
+
+		Assert.assertTrue(details.setEstimatedTempo(estimate, "tempo1", details.getTempoCorrectionRevision()));
+		Assert.assertEquals(estimate, details.getComputedTempo());
+		Assert.assertEquals("tempo1", details.getTempoEstimatorVersion());
 	}
 
 	/** Removing a user-none key or tempo clears its estimator version so it is estimated again. */

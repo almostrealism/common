@@ -186,24 +186,32 @@ public final class WaveFeatureCleanup implements LibraryCleanup {
 	 * is store-backed) so the removal survives a reload.
 	 *
 	 * <p>Staleness is checked again on the stored record under its lock, so an item deleted
-	 * or already cleaned since the scan is neither written nor counted.</p>
+	 * or already cleaned since the scan is neither written nor counted. In a store-backed
+	 * library that record is a second disposable copy the update decoded, so its tensors are
+	 * released whether or not it was written; listeners told about the write keep only its
+	 * other fields ({@link AudioLibrary#addRecordListener}).</p>
 	 *
 	 * @return the number of items from which stale data was removed
 	 */
 	@Override
 	public int remove() {
 		int[] removed = new int[1];
+		boolean detached = library.getStore() != null;
 
 		forEachStale(details -> {
 			// The atomic update removes the data from the stored record, so a correction made
 			// since this copy was read (a key, a tempo, a rank) is not overwritten by it
 			WaveDetails written = library.updateIf(details.getIdentifier(), current -> {
-				if (!stale.test(current)) return false;
-				remover.accept(current);
-				return true;
+				boolean isStale = stale.test(current);
+				if (isStale) remover.accept(current);
+				else if (detached) current.releaseAllData();
+				return isStale;
 			});
 
-			if (written != null) removed[0]++;
+			if (written != null) {
+				removed[0]++;
+				if (detached) written.releaseAllData();
+			}
 		});
 
 		return removed[0];

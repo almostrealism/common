@@ -91,17 +91,7 @@ import java.util.stream.Stream;
  *   <li><b>completeIdentifiers</b>: set of identifiers known to have complete data</li>
  * </ul>
  *
- * <h2>Resolving Identifier to File Path</h2>
- * <p>To get the file path for a given identifier:</p>
- * <pre>{@code
- * WaveDataProvider provider = library.find(identifier);
- * if (provider != null) {
- *     String filePath = provider.getKey();
- * }
- * }</pre>
- * <p>The {@link #find(String)} method searches the file tree for a provider whose
- * identifier matches, then returns it so {@link WaveDataProvider#getKey()} can
- * retrieve the file path.</p>
+ * <p>{@link #find(String)} resolves an identifier to the provider (and so the file path) holding it.</p>
  *
  * <h2>Key Features</h2>
  * <ul>
@@ -391,6 +381,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * Adds a listener told about every record written (by an analysis job, {@link #update},
 	 * {@link #include} or {@link #persist}), on the writing thread while the record's lock is held,
 	 * so one record's writes are reported in order; it must return quickly and must not modify the record.
+	 * In a store-backed library a kept record's audio and feature tensors may already be released.
 	 *
 	 * @param listener the listener to add
 	 */
@@ -431,9 +422,11 @@ public class AudioLibrary implements ConsoleFeatures {
 		return writes.update(identifier, this::resolveDetails, change, this::store);
 	}
 
-	/** Writes a job-computed record ({@link RecordWrites#writeAnalysed}); false when it was removed meanwhile. */
-	private boolean persistAnalysed(WaveDetails details, long ticket) {
-		return writes.writeAnalysed(details, ticket, id -> store == null ? null : store.get(id), this::store);
+	/** Writes a job's record ({@link RecordWrites#writeAnalysed}) over the current one; false when it was removed. */
+	private boolean persistAnalysed(WaveDetails details, long ticket, boolean persistent) {
+		details.setPersistent(persistent || details.isPersistent());
+		return writes.writeAnalysed(details, ticket, id -> store == null ? detailsCache.get(id) : store.get(id),
+				stored -> { if (store != null) stored.releaseAllData(); }, this::store);
 	}
 
 	/**
@@ -987,50 +980,56 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * @return  {@link WaveDetails} for the given provider, or null if an error occurs.
 	 */
 	protected WaveDetails computeDetails(WaveDataProvider provider, boolean persistent) {
+		// Taken before the read, so a removal made while the job runs drops its write
+		long ticket = writes.begin();
 		try {
 			if (!provider.isReadable()) {
 				warn("Failed to create WaveDetails for " + provider.getKey() + " (unreadable)");
 				return null;
 			}
 
-			// Taken before the read, so a removal made while the job runs drops its write
-			long ticket = writes.begin();
 			String id = provider.getIdentifier();
 			WaveDetails details = store != null ? store.get(id) : detailsCache.get(id);
+			boolean written = details == null;
 
 			if (details == null) {
 				details = computeDetails(provider, null, persistent);
-				if (!persistAnalysed(details, ticket)) return null;
+				if (!persistAnalysed(details, ticket, persistent)) return null;
 			}
 
 			// Recompute whenever the factory's completeness decision is not satisfied, so a
 			// version-bumped estimator reaches records already on disk (see computeDetails javadoc).
 			if (!factory.isComplete(details)) {
 				details = computeDetails(provider, details, persistent);
-				if (!persistAnalysed(details, ticket)) return null;
+				if (!persistAnalysed(details, ticket, persistent)) return null;
+				written = true;
 			}
 
-			if (isComplete(details)) {
-				completeIdentifiers.add(id);
-			}
-
-			details.setPersistent(persistent || details.isPersistent());
-			if (details.isPersistent()) persistentIdentifiers.add(id);
+			// A write indexed the record under its lock (store); otherwise index the current record
+			if (!written) publish(id, persistent);
 			return details;
 		} catch (Exception e) {
-			warn("Failed to create WaveDetails for " +
-					provider.getKey() + " (" +
-					Optional.ofNullable(e.getMessage()).orElse(e.getClass().getSimpleName()) + ")");
+			warn("Failed to create WaveDetails for " + provider.getKey() + " ("
+					+ Optional.ofNullable(e.getMessage()).orElse(e.getClass().getSimpleName()) + ")");
 			if (!(e.getCause() instanceof IOException) || !(provider instanceof FileWaveDataProvider)) {
-				if (getErrorListener() == null) {
-					warn(e.getMessage(), e);
-				} else {
-					getErrorListener().accept(e);
-				}
+				Optional.ofNullable(getErrorListener()).orElse(error -> warn(error.getMessage(), error)).accept(e);
 			}
 
 			return null;
+		} finally {
+			writes.end(ticket);
 		}
+	}
+
+	/** Indexes a complete record no job wrote, under its lock, from the current record (it may have changed). */
+	private void publish(String identifier, boolean persistent) {
+		writes.update(identifier, this::resolveDetails, current -> {
+			if (persistent) current.setPersistent(true);
+			if (isComplete(current)) completeIdentifiers.add(identifier);
+			if (current.isPersistent()) persistentIdentifiers.add(identifier);
+			if (store != null) current.releaseAllData();
+			return false;
+		}, this::store);
 	}
 
 	/**
@@ -1094,12 +1093,13 @@ public class AudioLibrary implements ConsoleFeatures {
 	 */
 	public void persist(WaveDetails details) { writes.write(details, this::store); }
 
-	/** The unlocked write behind {@link #persist}, {@link #update} and analysis writes. */
+	/** The write behind {@link #persist}, {@link #update} and analysis writes, made under the record's lock. */
 	private void store(WaveDetails details) {
 		indexed(details, () -> {
 			if (store == null) detailsCache.put(details.getIdentifier(), details);
 			else store.putWithEmbedding(details.getIdentifier(), details, currentModelId());
 		});
+		if (details.isPersistent()) persistentIdentifiers.add(details.getIdentifier());
 	}
 
 	/**

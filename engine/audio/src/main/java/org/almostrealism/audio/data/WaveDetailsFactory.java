@@ -449,20 +449,25 @@ public class WaveDetailsFactory implements CodeFeatures {
 	 * together. A {@code null} estimate&mdash;no key or no tempo found&mdash;is recorded as the absence
 	 * of the value together with the current version, so "analysed, none found" is not re-estimated at
 	 * every launch. The two versions are tracked per attribute so that a key override with a computed
-	 * tempo, or the reverse, cannot mark the un-estimated attribute as current.
+	 * tempo, or the reverse, cannot mark the un-estimated attribute as current. An estimate is written
+	 * only if the attribute's correction revision is unchanged since before the estimator ran
+	 * ({@link WaveDetails#setEstimatedKey}); a library with no store shares this record with a
+	 * person's corrections, and a correction set and removed meanwhile asked for a fresh estimate.
 	 *
 	 * @param existing the record to populate
 	 * @param data     the audio the estimators analyse
 	 */
 	private void estimateKeyAndTempo(WaveDetails existing, WaveData data) {
+		// Each revision is read before the check, so a correction changed while the estimator
+		// runs (even set and removed again) discards the estimate instead of marking it current
+		int keyRevision = existing.getKeyCorrectionRevision();
 		if (!isKeyCurrent(existing)) {
-			existing.setComputedKey(keyEstimator.estimate(data));
-			existing.setKeyEstimatorVersion(keyEstimator.getVersion());
+			existing.setEstimatedKey(keyEstimator.estimate(data), keyEstimator.getVersion(), keyRevision);
 		}
 
+		int tempoRevision = existing.getTempoCorrectionRevision();
 		if (!isTempoCurrent(existing)) {
-			existing.setComputedTempo(tempoEstimator.estimate(data));
-			existing.setTempoEstimatorVersion(tempoEstimator.getVersion());
+			existing.setEstimatedTempo(tempoEstimator.estimate(data), tempoEstimator.getVersion(), tempoRevision);
 		}
 	}
 
