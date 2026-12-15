@@ -139,7 +139,8 @@ public class SlackListener implements ConsoleFeatures {
     private String defaultWorkspacePath;
 
     /** The standard jobs {@code /flowtree} exposes as subcommands, such as {@code review}. */
-    private StandardJobs standardJobs = StandardJobs.standard(CiPromptScript.defaultDirectory());
+    private StandardJobs standardJobs = StandardJobs.standard(CiPromptScript.defaultDirectory(),
+            StandardJobs.serialSubmitter());
     /** The controller's job submission path, which standard jobs are submitted through. */
     private StandardJob.SubmissionPath submissionPath;
 
@@ -822,12 +823,11 @@ public class SlackListener implements ConsoleFeatures {
                     break;
                 default:
                     StandardJob job = standardJobs.get(subcommand);
-                    // TODO(review): submit runs a shell builder, a PR lookup and the submit before the controller acks; this can pass Slack's 3s ack deadline.
                     if (job != null) {
                         Workstream ws = workstreamFor(subcommand, channelId, workspaceId, responder);
                         if (ws != null) {
-                            responder.respond(job.submit(ws, args, submissionPath,
-                                    notifier.getStatsStore(), resolveNotifier(ws.getWorkspaceId())));
+                            standardJobs.submit(job, ws, args, submissionPath, notifier.getStatsStore(),
+                                    resolveNotifier(ws.getWorkspaceId()), responder);
                         }
                         break;
                     }

@@ -16,12 +16,18 @@
 
 package io.flowtree.slack;
 
+import io.flowtree.controller.JobStatsStore;
 import io.flowtree.jobs.CiPromptScript;
+import io.flowtree.workstream.Workstream;
+import org.almostrealism.io.ConsoleFeatures;
 
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
 
 /**
  * The registry of {@link StandardJob} templates that {@code /flowtree} exposes
@@ -30,17 +36,26 @@ import java.util.Map;
  * standard job (an auto-resolve {@code fix-ci}, a docs review) is one
  * {@link #register} call with its CI builder script.
  *
- * <p>{@link #standard(Path)} registers the jobs available today:</p>
+ * <p>{@link #standard(Path, Executor)} registers the jobs available today:</p>
  * <ul>
  *   <li>{@value #REVIEW} — CI's general review ({@code build-review-prompt.sh}),
  *       extended to cover the review threads on the branch's pull request and on
  *       its companion pull requests in dependent repositories.</li>
  * </ul>
  *
+ * <p>Submissions are handed to an {@link Executor} ({@link #submit}) rather
+ * than run on the caller's thread. The slash-command handler is called on the
+ * thread that must acknowledge the command to Slack within three seconds, and
+ * a submission renders a prompt with a shell builder, looks up a pull request
+ * and runs the submit-time guards, any of which can take longer. The
+ * production executor ({@link #serialSubmitter()}) is a single thread, so the
+ * one-job-in-flight check and the submission that records the new job are one
+ * critical section across concurrent requests.</p>
+ *
  * @author Michael Murray
  * @see StandardJob
  */
-public final class StandardJobs {
+public final class StandardJobs implements ConsoleFeatures {
 
     /** The subcommand that submits CI's general review. */
     public static final String REVIEW = "review";
@@ -77,15 +92,44 @@ public final class StandardJobs {
     /** The registered templates, in help-text order. */
     private final Map<String, StandardJob> jobs = new LinkedHashMap<>();
 
+    /** Runs each submission and its reply, off the slash-command acknowledgement thread. */
+    private final Executor submitter;
+
+    /**
+     * Creates an empty registry.
+     *
+     * @param submitter runs each submission; {@link #serialSubmitter()} in production
+     */
+    public StandardJobs(Executor submitter) {
+        this.submitter = submitter;
+    }
+
+    /**
+     * Returns a single daemon thread that runs submissions one at a time, so a
+     * standard job's in-flight check and its submission are never interleaved
+     * with another standard job's, and a pending submission never blocks JVM
+     * shutdown. No thread is started until the first submission.
+     *
+     * @return the executor
+     */
+    public static Executor serialSubmitter() {
+        return Executors.newSingleThreadExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "flowtree-standard-job-submit");
+            thread.setDaemon(true);
+            return thread;
+        });
+    }
+
     /**
      * Returns the registry of today's standard jobs, rendering their prompts
      * with the CI builders in {@code promptDirectory}.
      *
      * @param promptDirectory the CI prompt directory (see {@link CiPromptScript#defaultDirectory()})
+     * @param submitter       runs each submission; {@link #serialSubmitter()} in production
      * @return the registry
      */
-    public static StandardJobs standard(Path promptDirectory) {
-        StandardJobs registry = new StandardJobs();
+    public static StandardJobs standard(Path promptDirectory, Executor submitter) {
+        StandardJobs registry = new StandardJobs(submitter);
         registry.register(new StandardJob(REVIEW,
                 "Submit CI's review of this branch, covering every unresolved review thread on its "
                         + "pull requests; extra text is appended to the prompt",
@@ -111,6 +155,39 @@ public final class StandardJobs {
      */
     public StandardJob get(String name) {
         return name == null ? null : jobs.get(name.toLowerCase(Locale.ROOT));
+    }
+
+    /**
+     * Submits a standard job on this registry's submitter and sends the
+     * outcome to the requester when it is known. Returns at once, so the
+     * caller can acknowledge the slash command before the submission runs.
+     *
+     * @param job          the template to submit
+     * @param workstream   the invoking channel's workstream
+     * @param instructions extra instructions to append to the prompt, or {@code null}
+     * @param path         the controller's submission path, or {@code null} when not wired
+     * @param stats        the job statistics used to find in-flight jobs, or {@code null}
+     * @param notifier     the workstream's notifier, used to link the job thread
+     * @param responder    receives the reply (see {@link StandardJob#submit})
+     */
+    public void submit(StandardJob job, Workstream workstream, String instructions,
+                       StandardJob.SubmissionPath path, JobStatsStore stats, SlackNotifier notifier,
+                       SlackListener.SlashCommandResponder responder) {
+        submitter.execute(() -> {
+            String reply;
+            try {
+                reply = job.submit(workstream, instructions, path, stats, notifier);
+            } catch (RuntimeException e) {
+                warn("Standard job " + job.getName() + " for " + workstream.getWorkstreamId()
+                        + " failed: " + e.getMessage());
+                reply = ":x: `/flowtree " + job.getName() + "` failed: " + e.getMessage();
+            }
+            try {
+                responder.respond(reply);
+            } catch (IOException e) {
+                warn("Could not reply to /flowtree " + job.getName() + ": " + e.getMessage());
+            }
+        });
     }
 
     /**

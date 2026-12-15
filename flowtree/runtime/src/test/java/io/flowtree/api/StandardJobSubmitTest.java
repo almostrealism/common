@@ -41,9 +41,13 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -84,6 +88,13 @@ public class StandardJobSubmitTest extends FlowTreeApiSubmitTestBase {
     /** Replies sent by the most recent command. */
     private final List<String> replies = new ArrayList<>();
 
+    /**
+     * Runs standard-job submissions; the caller's thread, so a command's reply
+     * has arrived when {@code handleSlashCommand} returns, unless a test
+     * replaces it to observe the hand-off.
+     */
+    private Executor submitter = Runnable::run;
+
     /** Wires the stores, a capturing server and a listener bound to one workstream. */
     @Before
     public void wire() throws IOException {
@@ -114,7 +125,7 @@ public class StandardJobSubmitTest extends FlowTreeApiSubmitTestBase {
         listenerNotifier.registerWorkstream(ws);
         listener = new SlackListener(listenerNotifier);
         listener.registerWorkstream(ws);
-        listener.setStandardJobs(StandardJobs.standard(CiPromptScript.defaultDirectory()));
+        listener.setStandardJobs(StandardJobs.standard(CiPromptScript.defaultDirectory(), submitter));
         endpoint.setListener(listener);
         listener.setSubmissionPath(new StandardJob.SubmissionPath() {
             @Override
@@ -258,7 +269,7 @@ public class StandardJobSubmitTest extends FlowTreeApiSubmitTestBase {
     @Test(timeout = 60000)
     public void missingBuilderSubmitsNothing() throws IOException {
         Path empty = Files.createTempDirectory("no-prompts");
-        listener.setStandardJobs(StandardJobs.standard(empty));
+        listener.setStandardJobs(StandardJobs.standard(empty, submitter));
 
         String reply = run("review", CHANNEL);
 
@@ -275,5 +286,96 @@ public class StandardJobSubmitTest extends FlowTreeApiSubmitTestBase {
 
         String help = run("help", "C_NONE");
         assertTrue(help, help.contains("`/flowtree review [instructions]`"));
+    }
+
+    /**
+     * A review whose branch has no open pull request is refused before
+     * anything is rendered or submitted: a remediation pass with no head
+     * commit would escape the per-PR cap.
+     */
+    @Test(timeout = 60000)
+    public void reviewWithoutAPullRequestIsRefused() {
+        Workstream other = new Workstream("ws-no-pr", "C_NO_PR", "#no-pr");
+        other.setDefaultBranch("feature/no-pull-request");
+        other.setBaseBranch("master");
+        listener.registerWorkstream(other);
+
+        String reply = run("review", "C_NO_PR");
+
+        assertTrue(reply, reply.contains("was not submitted"));
+        assertTrue(reply, reply.contains("no open pull request was found for `feature/no-pull-request`"));
+        assertTrue("nothing is queued without a pull request head", server.queued.isEmpty());
+        assertEquals("no remediation pass is counted", 0,
+                remediationStore.get("ws-no-pr").getPassCount());
+    }
+
+    /**
+     * The slash-command handler only hands the submission to the submitter
+     * and returns, so the controller can acknowledge the command to Slack
+     * before the prompt builder, the pull-request lookup and the submit run.
+     */
+    @Test(timeout = 60000)
+    public void reviewIsSubmittedAfterTheHandlerReturns() {
+        List<Runnable> handedOff = new ArrayList<>();
+        submitter = handedOff::add;
+        listener.setStandardJobs(StandardJobs.standard(CiPromptScript.defaultDirectory(), submitter));
+
+        listener.handleSlashCommand("review", CHANNEL, "#channel", replies::add);
+
+        assertTrue("no reply before the submission runs: " + replies, replies.isEmpty());
+        assertTrue("nothing is queued before the submission runs", server.queued.isEmpty());
+        assertEquals("one submission is handed off", 1, handedOff.size());
+
+        handedOff.get(0).run();
+
+        assertEquals(1, replies.size());
+        assertTrue(replies.get(0), replies.get(0).startsWith(":rocket: Submitted"));
+        assertEquals(1, server.queued.size());
+    }
+
+    /**
+     * Two reviews requested at the same moment on the production submitter
+     * queue exactly one job: the in-flight check and the submission that
+     * records the job never interleave, so the second sees the first.
+     */
+    @Test(timeout = 60000)
+    public void concurrentReviewsQueueOneJob() throws InterruptedException {
+        listener.setStandardJobs(StandardJobs.standard(CiPromptScript.defaultDirectory(),
+                StandardJobs.serialSubmitter()));
+        List<String> concurrentReplies = new ArrayList<>();
+        CountDownLatch answered = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Thread> requesters = new ArrayList<>();
+        for (int i = 0; i < 2; i++) {
+            Thread requester = new Thread(() -> {
+                try {
+                    start.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+                listener.handleSlashCommand("review", CHANNEL, "#channel", text -> {
+                    synchronized (concurrentReplies) {
+                        concurrentReplies.add(text);
+                    }
+                    answered.countDown();
+                });
+            });
+            requesters.add(requester);
+            requester.start();
+        }
+        start.countDown();
+        for (Thread requester : requesters) requester.join();
+
+        assertTrue("both requests are answered", answered.await(50, TimeUnit.SECONDS));
+        assertEquals("exactly one review is queued", 1, server.queued.size());
+        String refusal = null;
+        synchronized (concurrentReplies) {
+            for (String reply : concurrentReplies) {
+                if (reply.contains("already has a job in flight")) refusal = reply;
+            }
+        }
+        assertNotNull("the second request is refused: " + concurrentReplies, refusal);
+        assertTrue(refusal, refusal.contains(((CodingAgentJobFactory) server.queued.get(0)).getTaskId()));
     }
 }

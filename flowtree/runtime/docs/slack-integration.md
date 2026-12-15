@@ -96,10 +96,16 @@ appear in `/flowtree help`.
 - **Same guards as CI.** The job is submitted through the `/api/submit` path in-process
   (`FlowTreeApiEndpoint.submit`), so the test-execution limits and the git-identity and
   no-agents checks apply to it. It is a remediation pass, recorded against the head of the
-  branch's open pull request, so the per-PR remediation cap applies too. Before it
+  branch's open pull request, so the per-PR remediation cap applies too; when the branch
+  has no open pull request (or its head cannot be looked up) the review is refused. Before it
   submits, the command refuses while the workstream already has a job running or waiting
   for a worker. Every refusal is answered with its reason. A successful submission is
   answered with the job id and a link to the job's thread.
+- **Acknowledged first.** The handler hands the submission to `StandardJobs`' submitter
+  and returns, so the command is acknowledged within Slack's three-second deadline; the
+  reply arrives through the command's response URL once the submission finishes. The
+  submitter is a single thread, so concurrent requests cannot both pass the
+  one-job-in-flight check.
 
 ### SlackNotifier
 

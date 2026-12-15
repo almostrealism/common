@@ -183,7 +183,8 @@ public final class StandardJob implements ConsoleFeatures {
      * branch's open pull request, as its {@code triggerCommit}: that is what
      * the per-PR remediation cap counts against, exactly as for CI's passes.
      * Without one the cap would read every submission as following a person's
-     * commit and never refuse it.</p>
+     * commit and never refuse it, which is why {@link #submit} refuses a
+     * remediation pass whose pull-request head cannot be resolved.</p>
      *
      * @param workstream    the workstream whose branch the job works on
      * @param prompt        the rendered prompt
@@ -204,6 +205,12 @@ public final class StandardJob implements ConsoleFeatures {
     /**
      * Submits this job for a workstream and returns the reply for the channel:
      * the job and a link to its thread, or why it was not submitted.
+     *
+     * <p>The in-flight check and the submission are one critical section only
+     * when calls are serialized; {@link StandardJobs#submit} runs every
+     * standard-job submission on one thread for that reason. A remediation
+     * pass is refused when its branch has no resolvable open pull request,
+     * since the per-PR cap could not count it.</p>
      *
      * @param workstream   the invoking channel's workstream
      * @param instructions extra instructions to append to the prompt, or {@code null}
@@ -229,10 +236,18 @@ public final class StandardJob implements ConsoleFeatures {
                     + "workstream at a time; run the command again once it finishes.";
         }
 
+        String head = null;
+        if (remediationPass) {
+            head = path.pullRequestHead(workstream.getRepoUrl(), workstream.getDefaultBranch());
+            if (head == null || head.isEmpty()) {
+                return ":warning: " + command + " was not submitted: no open pull request was found for `"
+                        + workstream.getDefaultBranch() + "`, and a remediation pass is counted against "
+                        + "its pull request's head commit.";
+            }
+        }
+
         String body;
         try {
-            String head = remediationPass
-                    ? path.pullRequestHead(workstream.getRepoUrl(), workstream.getDefaultBranch()) : null;
             body = request(workstream, prompt(workstream, instructions), head);
         } catch (IOException e) {
             warn("Could not render the " + name + " prompt: " + e.getMessage());
