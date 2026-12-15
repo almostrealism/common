@@ -3139,11 +3139,11 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-      # TODO(review): CPU lanes set no CRASH_REPORT_ARTIFACT, so they get no job-summary section the CI docs describe for every lane.
       - name: Extract crash reports
         if: always()
         env:
           CRASH_REPORT_DIR: ${{ runner.temp }}/crash-reports
+          CRASH_REPORT_ARTIFACT: crash-reports-cpu
         run: |
           ./tools/ci/extract-crash-reports.sh "${{ runner.temp }}"/mvn-*.log
 
@@ -3355,6 +3355,7 @@ jobs:
         if: always()
         env:
           CRASH_REPORT_DIR: ${{ runner.temp }}/crash-reports
+          CRASH_REPORT_ARTIFACT: crash-reports-media
         run: |
           ./tools/ci/extract-crash-reports.sh "${{ runner.temp }}"/mvn-*.log
 

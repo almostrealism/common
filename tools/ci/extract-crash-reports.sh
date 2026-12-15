@@ -32,8 +32,8 @@
 #                             uploaded as; when set and GITHUB_STEP_SUMMARY is
 #                             set, a crash appends a section naming the
 #                             artifact and the files it holds to the job summary
-#   CRASH_MAX_FILE_BYTES    - bytes kept of each collected hs_err, replay or
-#                             diagnostic report file (default 2097152)
+#   CRASH_MAX_FILE_BYTES    - bytes kept of each collected dumpstream, hs_err,
+#                             replay or diagnostic report file (default 2097152)
 #   CRASH_MAX_COLLECTED     - files collected per kind (default 10)
 #   CRASH_HOST_LOG_MINUTES  - look-back window for kernel logs and macOS
 #                             diagnostic reports (default 240)
@@ -206,28 +206,10 @@ for logfile in "$@"; do
     fi
 done
 
-# ── Collect .dumpstream files from surefire-reports ────────────────
-dumpstream_count=0
-while IFS= read -r dumpfile; do
-    if [ -f "$dumpfile" ]; then
-        # Preserve module context in the filename
-        module_dir=$(echo "$dumpfile" | grep -oP '^\./\K[^/]+' 2>/dev/null || basename "$(dirname "$(dirname "$(dirname "$dumpfile")")")")
-        dest_name="${module_dir}-$(basename "$dumpfile")"
-        # TODO(review): dumpstreams bypass CRASH_MAX_FILE_BYTES/CRASH_MAX_COLLECTED, though the docs say every file is bounded.
-        cp "$dumpfile" "${DUMPSTREAM_DIR}/${dest_name}"
-        dumpstream_count=$((dumpstream_count + 1))
-    fi
-done < <(find . -path "*/surefire-reports/*.dumpstream" -type f 2>/dev/null || true)
-
-# ── Collect hs_err_pid*.log fatal error logs ───────────────────────
-# A forked JVM writes its hs_err log to its working directory unless
-# -XX:ErrorFile says otherwise; the fatal error banner names the path.
-hs_err_count=0
-replay_count=0
-
 # Copy one crash file into a destination directory, keeping at most
 # MAX_FILE_BYTES of it and at most MAX_COLLECTED files per directory.
-# Prints 1 when a file was collected, nothing otherwise.
+# The optional third argument names the copy (default: the file's own
+# name). Prints 1 when a file was collected, nothing otherwise.
 collect_crash_file() {
     local file="$1" dir="$2" dest size
     [ -f "$file" ] || return 0
@@ -238,7 +220,7 @@ collect_crash_file() {
         echo "# WARN: refusing symlinked crash path: ${file}" >> "$SUMMARY_FILE"
         return 0
     fi
-    dest="${dir}/$(basename "$file")"
+    dest="${dir}/${3:-$(basename "$file")}"
     [ -e "$dest" ] && return 0
     if [ "$(find "$dir" -type f | wc -l | tr -d ' ')" -ge "$MAX_COLLECTED" ]; then
         echo "# WARN: collection limit (${MAX_COLLECTED}) reached; not collected: ${file}" >> "$SUMMARY_FILE"
@@ -251,6 +233,22 @@ collect_crash_file() {
     fi
     echo 1
 }
+
+# ── Collect .dumpstream files from surefire-reports ────────────────
+dumpstream_count=0
+while IFS= read -r dumpfile; do
+    # Preserve module context in the filename
+    module_dir=$(echo "$dumpfile" | grep -oP '^\./\K[^/]+' 2>/dev/null || basename "$(dirname "$(dirname "$(dirname "$dumpfile")")")")
+    if [ -n "$(collect_crash_file "$dumpfile" "$DUMPSTREAM_DIR" "${module_dir}-$(basename "$dumpfile")")" ]; then
+        dumpstream_count=$((dumpstream_count + 1))
+    fi
+done < <(find . -path "*/surefire-reports/*.dumpstream" -type f 2>/dev/null || true)
+
+# ── Collect hs_err_pid*.log fatal error logs ───────────────────────
+# A forked JVM writes its hs_err log to its working directory unless
+# -XX:ErrorFile says otherwise; the fatal error banner names the path.
+hs_err_count=0
+replay_count=0
 
 # No OUTPUT_DIR exclusion: find emits ./-relative paths an absolute OUTPUT_DIR
 # cannot match, and collect_crash_file dedupes by destination basename, so a

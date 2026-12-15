@@ -36,6 +36,13 @@ _GPU_LANE_ARTIFACTS = {
     "test-media-cuda": "crash-reports-media-cuda-group-${{ matrix.group }}",
 }
 
+# The CPU lanes keep their crash reports longer, but name them in the job
+# summary the same way.
+_CPU_LANE_ARTIFACTS = {
+    "test": "crash-reports-cpu",
+    "test-media": "crash-reports-media",
+}
+
 # The longest retention a GPU lane's crash reports may have, in days.
 _MAX_RETENTION_DAYS = 3
 
@@ -93,6 +100,17 @@ class GpuLaneCrashReportsTest(unittest.TestCase):
                 self.assertLess(last_test, names.index("Extract crash reports"))
                 self.assertLess(names.index("Extract crash reports"),
                                 names.index("Upload Crash Reports"))
+
+    def test_cpu_lanes_name_their_artifact_in_the_summary(self):
+        for job_name, artifact in _CPU_LANE_ARTIFACTS.items():
+            job = self.jobs[job_name]
+            with self.subTest(job=job_name):
+                extract = _step(job, "Extract crash reports")
+                self.assertEqual("always()", extract["if"])
+                self.assertEqual(artifact, extract["env"]["CRASH_REPORT_ARTIFACT"])
+                upload = _step(job, "Upload Crash Reports")
+                self.assertEqual(artifact, upload["with"]["name"])
+                self.assertEqual(extract["env"]["CRASH_REPORT_DIR"] + "/", upload["with"]["path"])
 
     def test_analysis_keeps_each_artifact_apart(self):
         download = _step(self.jobs["auto-resolve"], "Download Crash Reports")

@@ -179,6 +179,50 @@ class ExtractCrashReportsTest(unittest.TestCase):
         hs_err_dir = os.path.join(self.out, "crash-reports", "hs_err")
         self.assertEqual(2, len(os.listdir(hs_err_dir)))
 
+    def test_dumpstream_size_bounded(self):
+        """A dumpstream is cut to CRASH_MAX_FILE_BYTES like every other crash file."""
+        self.place_dumpstream()
+        with open(os.path.join(self.reports, _DUMPSTREAM), "a") as f:
+            f.write("filler line\n" * 5000)
+        original = os.path.getsize(os.path.join(self.reports, _DUMPSTREAM))
+        self.run_script(CRASH_MAX_FILE_BYTES="200")
+        collected = os.path.join(self.out, "crash-reports", "dumpstreams", "engine-" + _DUMPSTREAM)
+        with open(collected) as f:
+            text = f.read()
+        self.assertIn("truncated to 200 of %d bytes" % original, text)
+        self.assertLess(len(text), 300)
+
+    def test_dumpstream_count_bounded(self):
+        """At most CRASH_MAX_COLLECTED dumpstreams are collected; the rest are named as skipped."""
+        self.place_dumpstream()
+        for n in range(2, 5):
+            shutil.copy(os.path.join(self.reports, _DUMPSTREAM),
+                        os.path.join(self.reports, "2026-11-25T10-00-00_000-jvmRun%d.dumpstream" % n))
+        out = self.run_script(CRASH_MAX_COLLECTED="2")
+        dump_dir = os.path.join(self.out, "crash-reports", "dumpstreams")
+        names = os.listdir(dump_dir)
+        self.assertEqual(2, len(names))
+        self.assertTrue(all(name.startswith("engine-") for name in names))
+        self.assertIn("dumpstream: engine-", out)
+        with open(os.path.join(self.out, "crash-reports", "crash-summary.txt")) as f:
+            summary = f.read()
+        self.assertIn("## Dumpstream files collected: 2", summary)
+        self.assertEqual(2, summary.count("collection limit (2) reached"))
+
+    def test_symlinked_dumpstream_is_refused(self):
+        """A dumpstream path that is a symlink must not have its target collected."""
+        # TODO(review): find -type f already skips this symlink, so collect_crash_file's -L refusal is not reached here.
+        secret_dir = tempfile.mkdtemp(prefix="dumpstream-secret-")
+        self.addCleanup(shutil.rmtree, secret_dir, True)
+        secret = os.path.join(secret_dir, "id_rsa")
+        with open(secret, "w") as f:
+            f.write("TOP SECRET KEY MATERIAL\n")
+        os.symlink(secret, os.path.join(self.reports, _DUMPSTREAM))
+        out = self.run_script()
+        dump_dir = os.path.join(self.out, "crash-reports", "dumpstreams")
+        self.assertEqual([], os.listdir(dump_dir))
+        self.assertNotIn("TOP SECRET KEY MATERIAL", out)
+
     def test_host_evidence_written_on_crash(self):
         self.place_dumpstream()
         self.run_script()
