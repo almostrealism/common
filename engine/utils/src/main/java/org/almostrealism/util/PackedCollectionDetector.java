@@ -38,41 +38,38 @@ import java.util.regex.Pattern;
  *       {@code setMem()}, forcing a full GPU-CPU round trip</li>
  * </ul>
  *
- * <p>Files in {@link #LEGITIMATE_CPU_DOMAINS} and loops inside
- * {@link #INITIALIZATION_METHOD_PATTERNS initialization methods} are exempt.
+ * <p>Literal {@code setMem} writes at a loop-derived index are now owned by
+ * {@link SetMemLiteralsDetector} (its {@link SetMemLiteralsDetector#LOOP_RULE} rule), which
+ * enforces them unconditionally and with its own grandfathered baseline; this detector keeps the
+ * {@code setMem}-in-loop detection only for the non-literal CPU-manipulation shape it has always
+ * reported. Loops inside {@link #INITIALIZATION_METHOD_PATTERNS initialization methods} remain
+ * exempt (one-time setup does not defeat GPU parallelism), and {@link #LEGITIMATE_CPU_DOMAINS},
+ * once a broad domain whitelist, is now reduced to the single site this detector still uniquely
+ * reports and cannot yet migrate.
  *
  * @see PolicyViolationDetector
+ * @see SetMemLiteralsDetector
  */
 public class PackedCollectionDetector extends PolicyViolationDetector {
 
 	/**
-	 * Packages/paths where CPU loops with PackedCollection are legitimate.
-	 * These domains inherently require CPU-side operations or one-time initialization.
+	 * Paths whose {@code PackedCollection} CPU loops cannot yet be migrated and are not caught by
+	 * {@link SetMemLiteralsDetector}, so this detector must continue to let them pass.
+	 *
+	 * <p>This list was once a broad domain whitelist (genetic algorithms, audio format conversion,
+	 * ray-tracing read-back, ML initialization). The host&rarr;device write policy and its
+	 * {@link SetMemLiteralsDetector} — which now flags <em>every</em> {@code setMem} that is
+	 * non-literal or written at a {@linkplain SetMemLiteralsDetector#LOOP_RULE loop-derived index},
+	 * with its own grandfathered baseline and no domain exemptions — have since absorbed that
+	 * coverage, and the one-time-initialization escape below covers genuine setup code regardless of
+	 * domain. What remains is the single site this detector still uniquely reports: the
+	 * mesh-intersection kernel read-back loop in {@code MeshData}, a non-literal CPU loop that the
+	 * loop-index rule does not classify, that {@code SetMemLiteralsDetector} already acknowledges in
+	 * its burn-down exclusions, and that cannot be rewritten as part of this change. It is kept here
+	 * because this detector has no per-site baseline of its own.</p>
 	 */
 	private static final List<String> LEGITIMATE_CPU_DOMAINS = List.of(
-			// Genetic algorithms and optimization - require CPU randomness
-			"/heredity/",
-			"/optimize/",
-			// Audio processing - FFT interfacing, format conversion, testing
-			"BufferOutputLine.java",
-			"FrequencyToAudioConverter.java",
-			"WaveData.java",
-			// Ray tracing - kernel result extraction and setup
-			"LightingEngineAggregator.java",
-			"CachedMeshIntersectionKernel.java",
-			"MeshData.java",
-			"DefaultVertexData.java",
-			// Interactive editing
-			"EditableSpatialWaveDetails.java",
-			// Collection utilities with fallback paths
-			"CollectionFeatures.java",
-			// ML model initialization - one-time setup at model creation
-			"LoRALinear.java",      // Random weight initialization
-			"LayerFeatures.java",   // Weight normalization
-			"TemporalFeatures.java", // Mel filterbank initialization
-			"Qwen3.java",           // RoPE frequency computation
-			"RotationFeatures.java", // Index map creation for RoPE
-			"AttentionFeatures.java" // Index collection setup for attention
+			"MeshData.java"
 	);
 
 	/** Detects {@code setMem(index, expr.toDouble(index))} on a single line. */
@@ -183,7 +180,7 @@ public class PackedCollectionDetector extends PolicyViolationDetector {
 	 * @param lines    the file content split into lines
 	 */
 	private void checkPackedCollectionViolations(Path file, String content, List<String> lines) {
-		// Skip files in domains where CPU loops are legitimate
+		// Skip files whose CPU loops cannot yet be migrated (see LEGITIMATE_CPU_DOMAINS)
 		if (isLegitimeCpuDomain(file)) {
 			return;
 		}
