@@ -172,6 +172,29 @@ once a review thread is marked resolved its comment vanishes from the
 back) — but a review body has no resolved state, so `github_pr_reviews`
 always has the full history.
 
+On a workstream with dependent repositories, one branch can have a pull request
+in every repository: the primary one and a companion PR in each dependent
+repository. Called without `org`/`repo`, `github_pr_find`,
+`github_pr_review_comments`, `github_pr_reviews` and `github_pr_conversation`
+cover all of them (`companion_prs.py`). `github_pr_find` adds a `prs` list with
+the PR in every repository; when the primary lookup fails it still searches
+the companions and reports the failure as `error`. The three listing tools label each item with its
+`repo` and `pr_number`, report the total in `count` and give each repository's
+own count in `prs` (`0` for a repository without an open PR). A repository
+whose listing fails gets an `error` in `prs` instead of a count, and the others
+are still read. Their `pr_number` is optional; when it is left out, the
+branch's open PR is looked up. Passing `org`/`repo` reads that one repository
+only. For a workspace-scoped token, a dependent repository whose GitHub org a
+different workspace names (as a workstream's `repoUrl` or among its
+`dependentRepos`) is left out, because reading it would use that workspace's
+token. The check fails closed: a dependent repository is read only when the
+workspace map shows its org named by the workstream's own workspace alone, so
+it is also left out when the workstream's workspace does not resolve, when the
+workstream list has never been readable, or when a stale map shows no
+workspace naming the org. A dependent repository listed twice in different
+letter case is read once. A dependent repository that is not hosted on GitHub
+is skipped.
+
 The write tools that carry prose — `github_create_pr`, `github_update_pr` and
 `github_pr_reply` — refuse a title, body or comment that carries a private link
 (a claude.ai page link, a bare session id, or an attribution trailer) before the

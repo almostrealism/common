@@ -22,6 +22,7 @@ import org.junit.Before;
 import org.junit.Test;
 
 import java.io.IOException;
+import java.nio.file.Files;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -223,6 +224,91 @@ public class GitTamperingDetectorTest extends TestSuiteBase {
 
         detector.detect();
         assertFalse(detector.isDetected());
+    }
+
+    /** A clean session neither reverts anything nor offers a restart. */
+    @Test(timeout = 60000)
+    public void detectAndRevertLeavesACleanSessionAlone() throws IOException, InterruptedException {
+        GitTamperingDetector detector = new GitTamperingDetector(job, TARGET);
+        detector.recordPreWorkState();
+        work.write("README.md", "uncommitted agent edit\n");
+        int[] restarts = {0};
+
+        detector.detectAndRevert(() -> {
+            restarts[0]++;
+            return true;
+        });
+
+        assertEquals(0, restarts[0]);
+        assertFalse(detector.isDetected());
+        assertFalse(detector.hasRevertedWork());
+        assertEquals("uncommitted agent edit", Files.readString(work.dir().resolve("README.md")).trim());
+    }
+
+    /**
+     * Tampering is reverted before the restart runs, and a restarted session
+     * that leaves no commit is then clean: its uncommitted work survives.
+     */
+    @Test(timeout = 60000)
+    public void detectAndRevertKeepsACompliantRestart() throws IOException, InterruptedException {
+        GitTamperingDetector detector = new GitTamperingDetector(job, TARGET);
+        detector.recordPreWorkState();
+        work.write("a.txt", "a\n");
+        work.commitAll("agent commit");
+
+        detector.detectAndRevert(() -> {
+            try {
+                assertEquals(baseHead, work.git("rev-parse", "HEAD").trim());
+                work.write("a.txt", "redone without committing\n");
+            } catch (IOException | InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+            return true;
+        });
+
+        assertFalse(detector.isDetected());
+        assertTrue(detector.hasRevertedWork());
+        assertEquals(baseHead, work.git("rev-parse", "HEAD").trim());
+        assertEquals("redone without committing", Files.readString(work.dir().resolve("a.txt")).trim());
+    }
+
+    /**
+     * Tampering that persists after the restart is reverted again and stays
+     * detected; a restart handler declining to restart leaves the first
+     * revert in place without a second detection.
+     */
+    @Test(timeout = 60000)
+    public void detectAndRevertRevertsPersistentTampering() throws IOException, InterruptedException {
+        GitTamperingDetector detector = new GitTamperingDetector(job, TARGET);
+        detector.recordPreWorkState();
+        work.write("a.txt", "a\n");
+        work.commitAll("agent commit");
+        int[] restarts = {0};
+
+        detector.detectAndRevert(() -> {
+            restarts[0]++;
+            try {
+                work.write("b.txt", "b\n");
+                work.commitAll("agent commit again");
+            } catch (IOException | InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+            return true;
+        });
+
+        assertEquals(1, restarts[0]);
+        assertTrue(detector.isDetected());
+        assertEquals("Agent created 1 unauthorized commit(s) on " + TARGET + ".", detector.getDescription());
+        assertEquals(baseHead, work.git("rev-parse", "HEAD").trim());
+        assertEquals("", work.git("status", "--porcelain").trim());
+
+        GitTamperingDetector declined = new GitTamperingDetector(job, TARGET);
+        declined.recordPreWorkState();
+        work.write("c.txt", "c\n");
+        work.commitAll("agent commit three");
+        declined.detectAndRevert(() -> false);
+        assertTrue(declined.isDetected());
+        assertEquals(baseHead, work.git("rev-parse", "HEAD").trim());
     }
 
     /**
