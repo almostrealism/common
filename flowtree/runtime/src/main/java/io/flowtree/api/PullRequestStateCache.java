@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.LongSupplier;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import io.flowtree.github.GitHubProxyHandler;
@@ -59,6 +60,10 @@ import io.flowtree.workstream.Workstream;
  * reported as unknown ({@code null}), never as having no pull request, and is
  * looked up by a later listing.</p>
  *
+ * <p>Every {@link #warm} call first discards the entries that have outlived
+ * their lifetime, so the cache holds only what recent listings asked about
+ * rather than every repository and branch the process has ever listed.</p>
+ *
  * <p>Instances are thread-safe: concurrent listings may warm and read one
  * cache, at worst repeating a lookup.</p>
  */
@@ -87,9 +92,13 @@ final class PullRequestStateCache {
      */
     private record RepositoryPage(Map<String, List<JsonNode>> byBranch, boolean complete,
                                   long resolvedAtMs) {
-        /** Returns whether the page is younger than {@link #REPOSITORY_TTL_MS}. */
-        boolean fresh() {
-            return System.currentTimeMillis() - resolvedAtMs <= REPOSITORY_TTL_MS;
+        /**
+         * Returns whether the page is younger than {@link #REPOSITORY_TTL_MS}.
+         *
+         * @param nowMs the current time, in epoch milliseconds
+         */
+        boolean fresh(long nowMs) {
+            return nowMs - resolvedAtMs <= REPOSITORY_TTL_MS;
         }
 
         /**
@@ -100,9 +109,10 @@ final class PullRequestStateCache {
          *
          * @param ownerRepo the {@code owner/repo} that was listed
          * @param listing   the listing GitHub returned, or {@code null}
+         * @param nowMs     when the listing was fetched, in epoch milliseconds
          * @return the grouped page, or {@code null} when there is no listing
          */
-        static RepositoryPage of(String ownerRepo, JsonNode listing) {
+        static RepositoryPage of(String ownerRepo, JsonNode listing, long nowMs) {
             if (listing == null || !listing.isArray()) return null;
             Map<String, List<JsonNode>> byBranch = new LinkedHashMap<>();
             for (JsonNode node : listing) {
@@ -113,21 +123,25 @@ final class PullRequestStateCache {
                 byBranch.computeIfAbsent(branchName, k -> new ArrayList<>()).add(node);
             }
             boolean complete = listing.size() < GitHubProxyHandler.PULL_REQUEST_PAGE_SIZE;
-            return new RepositoryPage(byBranch, complete, System.currentTimeMillis());
+            return new RepositoryPage(byBranch, complete, nowMs);
         }
     }
 
     /**
      * The result of one head-filtered branch lookup.
      *
-     * @param pullRequests the branch's pull requests, newest first; empty when
-     *                     it has none
+     * @param pullRequests the branch's pull requests, most recently updated
+     *                     first; empty when it has none
      * @param resolvedAtMs when the lookup ran, in epoch milliseconds
      */
     private record BranchLookup(List<JsonNode> pullRequests, long resolvedAtMs) {
-        /** Returns whether the lookup is younger than {@link #BRANCH_TTL_MS}. */
-        boolean fresh() {
-            return System.currentTimeMillis() - resolvedAtMs <= BRANCH_TTL_MS;
+        /**
+         * Returns whether the lookup is younger than {@link #BRANCH_TTL_MS}.
+         *
+         * @param nowMs the current time, in epoch milliseconds
+         */
+        boolean fresh(long nowMs) {
+            return nowMs - resolvedAtMs <= BRANCH_TTL_MS;
         }
     }
 
@@ -143,20 +157,38 @@ final class PullRequestStateCache {
     private final Map<String, RepositoryPage> repositories = new ConcurrentHashMap<>();
 
     /** Branch lookups keyed by repository and branch. */
-    // TODO(review): stale BranchLookup entries are never evicted, so this map grows with every branch ever listed.
     private final Map<BranchKey, BranchLookup> branches = new ConcurrentHashMap<>();
+
+    /** The source of the current time, in epoch milliseconds. */
+    private final LongSupplier clock;
+
+    /** Creates a cache that reads the system clock. */
+    PullRequestStateCache() {
+        this(System::currentTimeMillis);
+    }
+
+    /**
+     * Creates a cache that reads {@code clock} to date and age its entries.
+     *
+     * @param clock supplies the current time, in epoch milliseconds
+     */
+    PullRequestStateCache(LongSupplier clock) {
+        this.clock = clock;
+    }
 
     /**
      * Makes {@link #pullRequests} answer for as many of {@code workstreams} as
      * the lookup budget allows: refreshes the page of every repository they
      * live on whose page is missing or stale, then looks up, within
      * {@link #MAX_BRANCH_LOOKUPS_PER_WARM}, each branch that page does not
-     * cover and no fresh branch lookup has answered.
+     * cover and no fresh branch lookup has answered. Entries that have
+     * outlived their lifetime are discarded first.
      *
      * @param handler     the GitHub client to query
      * @param workstreams the workstreams about to be reported
      */
     void warm(GitHubProxyHandler handler, List<Workstream> workstreams) {
+        evictStale();
         Set<String> repositoryNames = new LinkedHashSet<>();
         for (Workstream ws : workstreams) {
             String ownerRepo = GitHubProxyHandler.extractOwnerRepo(ws.getRepoUrl());
@@ -164,8 +196,9 @@ final class PullRequestStateCache {
         }
         for (String ownerRepo : repositoryNames) {
             RepositoryPage existing = repositories.get(ownerRepo);
-            if (existing != null && existing.fresh()) continue;
-            RepositoryPage page = RepositoryPage.of(ownerRepo, handler.listPullRequestsByRepo(ownerRepo));
+            if (existing != null && existing.fresh(clock.getAsLong())) continue;
+            RepositoryPage page = RepositoryPage.of(ownerRepo,
+                    handler.listPullRequestsByRepo(ownerRepo), clock.getAsLong());
             if (page != null) repositories.put(ownerRepo, page);
         }
 
@@ -181,7 +214,7 @@ final class PullRequestStateCache {
             List<JsonNode> pullRequests = new ArrayList<>();
             for (PullRequest pr : found) pullRequests.add(pr.json());
             branches.put(new BranchKey(ownerRepo, branch),
-                    new BranchLookup(List.copyOf(pullRequests), System.currentTimeMillis()));
+                    new BranchLookup(List.copyOf(pullRequests), clock.getAsLong()));
         }
     }
 
@@ -199,20 +232,53 @@ final class PullRequestStateCache {
     List<JsonNode> pullRequests(String ownerRepo, String branch) {
         if (ownerRepo == null || branch == null || branch.isEmpty()) return null;
         RepositoryPage page = repositories.get(ownerRepo);
-        if (page == null || !page.fresh()) return null;
+        long now = clock.getAsLong();
+        if (page == null || !page.fresh(now)) return null;
         List<JsonNode> listed = page.byBranch().get(branch);
         if (listed != null) return listed;
         if (page.complete()) return List.of();
         BranchLookup lookup = branches.get(new BranchKey(ownerRepo, branch));
-        return lookup != null && lookup.fresh() ? lookup.pullRequests() : null;
+        return lookup != null && lookup.fresh(now) ? lookup.pullRequests() : null;
+    }
+
+    /**
+     * Returns how many head-filtered branch lookups the cache currently holds,
+     * fresh or not.
+     *
+     * @return the number of cached branch lookups
+     */
+    int branchLookupCount() {
+        return branches.size();
+    }
+
+    /**
+     * Returns how many repository pages the cache currently holds, fresh or not.
+     *
+     * @return the number of cached repository pages
+     */
+    int repositoryPageCount() {
+        return repositories.size();
+    }
+
+    /**
+     * Discards every repository page and branch lookup that has outlived its
+     * lifetime. A stale entry is never consulted, so dropping it changes no
+     * answer; it only stops the maps from growing with every repository and
+     * branch ever listed.
+     */
+    private void evictStale() {
+        long now = clock.getAsLong();
+        repositories.values().removeIf(page -> !page.fresh(now));
+        branches.values().removeIf(lookup -> !lookup.fresh(now));
     }
 
     /**
      * Returns whether {@link #warm} must ask GitHub about {@code branch}
      * directly: its repository page is present and fresh but neither mentions
      * the branch nor holds the whole repository, and no fresh branch lookup
-     * answers it. A stale page means its refresh just failed, so GitHub is not
-     * asked again branch by branch.
+     * answers it. A missing or stale page means its refresh just failed (the
+     * eviction at the start of {@link #warm} removes a stale page before the
+     * refresh), so GitHub is not asked again branch by branch.
      *
      * @param ownerRepo the {@code owner/repo} the branch lives on, or {@code null}
      * @param branch    the head branch, or {@code null}
@@ -221,9 +287,10 @@ final class PullRequestStateCache {
     private boolean needsBranchLookup(String ownerRepo, String branch) {
         if (ownerRepo == null || branch == null || branch.isEmpty()) return false;
         RepositoryPage page = repositories.get(ownerRepo);
-        if (page == null || !page.fresh()) return false;
+        long now = clock.getAsLong();
+        if (page == null || !page.fresh(now)) return false;
         if (page.complete() || page.byBranch().containsKey(branch)) return false;
         BranchLookup lookup = branches.get(new BranchKey(ownerRepo, branch));
-        return lookup == null || !lookup.fresh();
+        return lookup == null || !lookup.fresh(now);
     }
 }

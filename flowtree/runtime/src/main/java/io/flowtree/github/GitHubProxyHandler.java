@@ -651,7 +651,8 @@ public class GitHubProxyHandler implements ConsoleFeatures {
 
     /**
      * Returns every pull request, open or closed, whose head is {@code branch}
-     * in {@code ownerRepo} itself (not a fork), newest first. Unlike
+     * in {@code ownerRepo} itself (not a fork), most recently updated first,
+     * the order {@link #listPullRequestsByRepo} uses. Unlike
      * {@link #listPullRequestsByRepo}, the branch is filtered by GitHub, so an
      * old branch's pull request is found however many others the repository
      * has. Missing token or transport failure returns {@code null}.
@@ -664,7 +665,7 @@ public class GitHubProxyHandler implements ConsoleFeatures {
     public List<PullRequest> listPullRequestsForBranch(String ownerRepo, String branch) {
         if (ownerRepo == null || branch == null || branch.isEmpty()) return null;
         String owner = ownerRepo.substring(0, Math.max(0, ownerRepo.indexOf('/')));
-        JsonNode listing = queryPullRequests(ownerRepo, "state=all&per_page=" + PULL_REQUEST_PAGE_SIZE + "&head="
+        JsonNode listing = queryPullRequests(ownerRepo, "state=all&per_page=" + PULL_REQUEST_PAGE_SIZE + "&sort=updated&direction=desc&head="
                 + URLEncoder.encode(owner + ":" + branch, StandardCharsets.UTF_8));
         if (listing == null || !listing.isArray()) return null;
         List<PullRequest> prs = new ArrayList<>();

@@ -38,15 +38,20 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 /**
  * The workstream listing's pull-request enrichment on a repository with more
@@ -72,6 +77,14 @@ public class PullRequestStateCacheTest extends TestSuiteBase {
     /** Head-filtered requests the stub received, per {@code owner/repo:branch}. */
     private final Map<String, AtomicInteger> headRequests = new ConcurrentHashMap<>();
 
+    /**
+     * Requests the stub received that did not ask for the most recently
+     * updated pull requests first. The stub runs on the server's own thread,
+     * where a failed assertion would not fail the test, so {@link #tearDown}
+     * checks this list instead.
+     */
+    private final List<String> unsortedRequests = new CopyOnWriteArrayList<>();
+
     /** The stub GitHub server. */
     private HttpServer server;
 
@@ -88,10 +101,12 @@ public class PullRequestStateCacheTest extends TestSuiteBase {
                 "http://127.0.0.1:" + server.getAddress().getPort());
     }
 
-    /** Stops the stub server. */
+    /** Stops the stub server and fails the test if it received an unsorted request. */
     @After
     public void tearDown() {
         if (server != null) server.stop(0);
+        assertTrue("requests without sort=updated&direction=desc: " + unsortedRequests,
+                unsortedRequests.isEmpty());
     }
 
     /**
@@ -193,6 +208,65 @@ public class PullRequestStateCacheTest extends TestSuiteBase {
     }
 
     /**
+     * When a branch beyond the first page has several pull requests, the
+     * reported state is that of the most recently updated one, as it is for a
+     * branch the first page covers, even when an older pull request was
+     * updated after a newer one closed.
+     */
+    @Test(timeout = 30000)
+    public void branchLookupReportsTheMostRecentlyUpdatedPullRequest() throws Exception {
+        String repo = seedRepository("reopened", 150);
+        Instant reopened = Instant.parse("2025-06-01T00:00:00Z");
+        List<ObjectNode> prs = seeded.get(repo);
+        prs.removeIf(pr -> pr.path("number").asInt() == 1);
+        prs.add(pullRequest(repo, 1, "feature/b-1", reopened, true));
+        prs.add(pullRequest(repo, 500, "feature/b-1", reopened.minusSeconds(3600), false));
+
+        JsonNode row = single(list(repo, "feature/b-1"));
+
+        assertEquals(2, row.path("prCount").asInt(-1));
+        assertEquals(1, row.path("pullRequestState").path("number").asInt());
+        assertEquals("open", row.path("pullRequestState").path("state").asText());
+        assertEquals("active", row.path("lifecycle").asText());
+    }
+
+    /**
+     * Entries that have outlived their lifetime are discarded by the next
+     * {@link PullRequestStateCache#warm}, including those of repositories and
+     * branches that listing no longer mentions, while a branch lookup younger
+     * than {@link PullRequestStateCache#BRANCH_TTL_MS} is kept and reused.
+     */
+    @Test(timeout = 30000)
+    public void warmEvictsExpiredEntries() {
+        String repo = seedRepository("evicted", 150);
+        String other = seedRepository("evicted-other", 3);
+        AtomicLong now = new AtomicLong(1_000_000L);
+        PullRequestStateCache cache = new PullRequestStateCache(now::get);
+
+        cache.warm(handler, List.of(workstream(repo, "feature/b-1")));
+        assertEquals(1, cache.repositoryPageCount());
+        assertEquals(1, cache.branchLookupCount());
+        assertEquals(1, cache.pullRequests(repo, "feature/b-1").size());
+
+        now.addAndGet(PullRequestStateCache.REPOSITORY_TTL_MS + 1);
+        cache.warm(handler, List.of(workstream(other, "feature/b-1")));
+        assertEquals("the expired page of the unlisted repository is dropped",
+                1, cache.repositoryPageCount());
+        assertEquals("a branch lookup within its lifetime is kept", 1, cache.branchLookupCount());
+
+        cache.warm(handler, List.of(workstream(repo, "feature/b-1")));
+        assertEquals(1, cache.pullRequests(repo, "feature/b-1").size());
+        assertEquals("the kept lookup answers without a new request",
+                1, headRequestCount(repo, "feature/b-1"));
+
+        now.addAndGet(PullRequestStateCache.BRANCH_TTL_MS + 1);
+        cache.warm(handler, List.of());
+        assertEquals(0, cache.repositoryPageCount());
+        assertEquals(0, cache.branchLookupCount());
+        assertNull(cache.pullRequests(repo, "feature/b-1"));
+    }
+
+    /**
      * Seeds {@code count} pull requests on a repository of their own, one per
      * branch {@code feature/b-<n>}, numbered and updated in order so that pull
      * request {@code count} is the most recently updated. Pull request 2 is
@@ -207,25 +281,54 @@ public class PullRequestStateCacheTest extends TestSuiteBase {
         List<ObjectNode> prs = new ArrayList<>();
         Instant base = Instant.parse("2026-01-01T00:00:00Z");
         for (int n = 1; n <= count; n++) {
-            ObjectNode pr = MAPPER.createObjectNode();
-            pr.put("number", n);
-            pr.put("html_url", "https://github.com/" + repo + "/pull/" + n);
-            pr.put("updated_at", base.plusSeconds(n * 3600L).toString());
-            if (n == 2) {
-                pr.put("state", "open");
-                pr.putNull("merged_at");
-            } else {
-                pr.put("state", "closed");
-                pr.put("merged_at", base.plusSeconds(n * 3600L).toString());
-                pr.put("closed_at", base.plusSeconds(n * 3600L).toString());
-            }
-            ObjectNode head = pr.putObject("head");
-            head.put("ref", "feature/b-" + n);
-            head.putObject("repo").put("full_name", repo);
-            prs.add(pr);
+            prs.add(pullRequest(repo, n, "feature/b-" + n, base.plusSeconds(n * 3600L), n == 2));
         }
         seeded.put(repo, prs);
         return repo;
+    }
+
+    /**
+     * Builds one pull request of {@code repo}, merged when it is not open.
+     *
+     * @param repo    the {@code owner/repo} it belongs to
+     * @param number  its number, which also orders it by creation
+     * @param branch  its head branch
+     * @param updated when it was last updated, and merged when it is not open
+     * @param open    whether it is open
+     * @return the pull request as GitHub's list-pulls endpoint returns it
+     */
+    private static ObjectNode pullRequest(String repo, int number, String branch,
+                                          Instant updated, boolean open) {
+        ObjectNode pr = MAPPER.createObjectNode();
+        pr.put("number", number);
+        pr.put("html_url", "https://github.com/" + repo + "/pull/" + number);
+        pr.put("updated_at", updated.toString());
+        if (open) {
+            pr.put("state", "open");
+            pr.putNull("merged_at");
+        } else {
+            pr.put("state", "closed");
+            pr.put("merged_at", updated.toString());
+            pr.put("closed_at", updated.toString());
+        }
+        ObjectNode head = pr.putObject("head");
+        head.put("ref", branch);
+        head.putObject("repo").put("full_name", repo);
+        return pr;
+    }
+
+    /**
+     * Builds a workstream on {@code repo} whose default branch is {@code branch}.
+     *
+     * @param repo   the {@code owner/repo} it lives on
+     * @param branch its default branch
+     * @return the workstream
+     */
+    private static Workstream workstream(String repo, String branch) {
+        Workstream ws = new Workstream("ws-" + branch, "C-" + branch, "channel-" + branch);
+        ws.setRepoUrl("https://github.com/" + repo + ".git");
+        ws.setDefaultBranch(branch);
+        return ws;
     }
 
     /**
@@ -272,7 +375,10 @@ public class PullRequestStateCacheTest extends TestSuiteBase {
     /**
      * Answers a list-pulls request: the head-filtered form returns that
      * branch's pull requests, and the repository-wide form returns the
-     * {@code per_page} most recently updated.
+     * {@code per_page} most recently updated. Both honour
+     * {@code sort=updated&direction=desc}; without it they fall back to
+     * GitHub's default, newest created first, and the request is recorded in
+     * {@link #unsortedRequests}.
      */
     private void serve(HttpExchange exchange) throws IOException {
         String path = exchange.getRequestURI().getPath();
@@ -285,19 +391,23 @@ public class PullRequestStateCacheTest extends TestSuiteBase {
         String repo = path.substring(prefix.length(), path.length() - suffix.length());
         List<ObjectNode> prs = seeded.getOrDefault(repo, List.of());
         Map<String, String> query = query(exchange.getRequestURI().getRawQuery());
+        List<ObjectNode> ordered = new ArrayList<>(prs);
+        if ("updated".equals(query.get("sort")) && "desc".equals(query.get("direction"))) {
+            ordered.sort(Comparator.comparing((ObjectNode pr) -> pr.path("updated_at").asText()).reversed());
+        } else {
+            unsortedRequests.add(exchange.getRequestURI().toString());
+            ordered.sort(Comparator.comparingInt((ObjectNode pr) -> pr.path("number").asInt()).reversed());
+        }
         ArrayNode body = MAPPER.createArrayNode();
         String head = query.get("head");
-        if (head != null) {
-            String branch = head.substring(head.indexOf(':') + 1);
+        String branch = head == null ? null : head.substring(head.indexOf(':') + 1);
+        if (branch != null) {
             headRequests.computeIfAbsent(repo + ":" + branch, k -> new AtomicInteger()).incrementAndGet();
-            for (ObjectNode pr : prs) {
-                if (branch.equals(pr.path("head").path("ref").asText())) body.add(pr);
-            }
-        } else {
-            assertEquals("updated", query.get("sort"));
-            assertEquals("desc", query.get("direction"));
-            int perPage = Integer.parseInt(query.getOrDefault("per_page", "30"));
-            for (int i = prs.size() - 1; i >= 0 && body.size() < perPage; i--) body.add(prs.get(i));
+        }
+        int perPage = Integer.parseInt(query.getOrDefault("per_page", "30"));
+        for (ObjectNode pr : ordered) {
+            if (body.size() >= perPage) break;
+            if (branch == null || branch.equals(pr.path("head").path("ref").asText())) body.add(pr);
         }
         respond(exchange, 200, MAPPER.writeValueAsString(body));
     }
