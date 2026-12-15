@@ -647,6 +647,50 @@ public class WeightedSumLoopTests extends TestSuiteBase {
 	}
 
 	/**
+	 * A looped weighted sum along the contiguous dimension whose rows hold fewer members than the
+	 * lanes of a Metal work item (24 of 32, looped by lowering {@link WeightedSumComputation#loopThreshold})
+	 * declares a constant term count below the lane count, so it is compiled with one thread for
+	 * each work item rather than leaving lanes with no member to add, and matches the host
+	 * evaluation.
+	 */
+	@Test(timeout = 120000)
+	public void metalShortRowSumsAreNotSummedByLanes() {
+		if (!Hardware.getLocalHardware().isAvailable(ComputeRequirement.MTL)) {
+			log("skipping, Metal is not available");
+			return;
+		}
+
+		int rows = 300;
+		int columns = 24;
+		PackedCollection matrix = track(new PackedCollection(shape(rows, columns)).randFill());
+		PackedCollection vector = track(new PackedCollection(shape(1, columns)).randFill());
+
+		TraversalPolicy result = shape(rows, 1);
+		TraversalPolicy group = shape(1, columns);
+		TraversalPolicy[] shapes = { result, result, result.withRate(0, 1, rows), group, group };
+		List<Integer> laneCounts = new ArrayList<>();
+
+		int threshold = WeightedSumComputation.loopThreshold;
+		WeightedSumComputation.loopThreshold = 16;
+
+		try {
+			LaneRecordingWeightedSum sum = new LaneRecordingWeightedSum(shapes, cp(matrix), cp(vector), laneCounts);
+			Assert.assertTrue("the short rows are summed by a loop", sum.isLooped());
+			Assert.assertTrue("each iteration sums several members", sum.getIterationSteps() > 1);
+
+			assertMatches("Metal short row sums",
+					matmulReference(matrix.toArray(), vector.toArray(), rows, columns, 1),
+					evaluateOnMetal(() -> new LaneRecordingWeightedSum(shapes, cp(matrix), cp(vector), laneCounts)));
+		} finally {
+			WeightedSumComputation.loopThreshold = threshold;
+		}
+
+		Assert.assertFalse("the weighted sum was compiled", laneCounts.isEmpty());
+		Assert.assertTrue("each short row was summed by one thread, not " + laneCounts,
+				laneCounts.stream().allMatch(lanes -> lanes == 1));
+	}
+
+	/**
 	 * A matrix-vector product consumed by a kernel of the same count on Metal, a bias added to
 	 * each row's dot product and the sum passed through a sigmoid, matches the host evaluation:
 	 * whether the weighted sum is embedded in its consumer or, summed by lanes, remains a kernel
