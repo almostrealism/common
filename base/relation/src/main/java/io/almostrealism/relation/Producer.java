@@ -20,8 +20,11 @@ import io.almostrealism.compute.Process;
 import io.almostrealism.lifecycle.Destroyable;
 
 import java.util.Collection;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -302,5 +305,52 @@ public interface Producer<T> extends Supplier<Evaluable<? extends T>>, Computabl
 
 		Optional<? extends Producer<?>> matched = root.matchInput(targetRoot);
 		return matched != null && matched.isEmpty();
+	}
+
+	/**
+	 * Returns {@code true} unless it can be determined that the value of this producer is
+	 * computed without reading the value of the target. Unlike {@link #containsMatch(Producer)},
+	 * which follows only the {@link #matchableInputs() matchable inputs}, this also follows every
+	 * {@link Process#getChildren() process child} at any depth, so an input held constant with
+	 * respect to differentiation (a stop-gradient) is still searched: its value is read all the
+	 * same. A producer that {@link #refersTo(Producer) refers to} the target reads it; a
+	 * {@link #isMatchRoot() match root} that does not reads nothing else; and a producer that is
+	 * neither a match root nor a {@link Process}, or a process child that is not a producer, is
+	 * assumed to read the target, as its inputs cannot be inspected. A value captured by a
+	 * producer outside both its children and its matchable inputs is not seen, which is the
+	 * contract {@link #matchableInputs()} already places on such a producer. Each distinct
+	 * producer is visited once, so a graph that shares a computation among several consumers is
+	 * searched in time proportional to its size.
+	 *
+	 * <p>This is what decides whether a value must be captured before the target is modified:
+	 * a producer that cannot read the target may be evaluated after the target changes.</p>
+	 *
+	 * @param target the producer whose value may be read
+	 * @return {@code false} only if this producer is known not to read the target
+	 */
+	default boolean mayRead(Producer<?> target) {
+		return mayRead(target, Collections.newSetFromMap(new IdentityHashMap<>()));
+	}
+
+	/**
+	 * Searches this producer for a read of the target, skipping producers already visited.
+	 *
+	 * @param target  the producer whose value may be read
+	 * @param visited the producers already searched
+	 * @return {@code false} only if this producer is known not to read the target
+	 */
+	private boolean mayRead(Producer<?> target, Set<Object> visited) {
+		if (!visited.add(this)) return false;
+		if (refersTo(target)) return true;
+		if (!(this instanceof Process)) return !isMatchRoot();
+
+		Collection<? extends Process<?, ?>> children = ((Process<?, ?>) this).getChildren();
+		// TODO(review): a Process.of-wrapped child already covered by matchableInputs() still answers true; extra buffering only
+		if (children != null && children.stream().anyMatch(child -> !(child instanceof Producer)
+				|| ((Producer<?>) child).mayRead(target, visited))) {
+			return true;
+		}
+
+		return matchableInputs().anyMatch(in -> ((Producer<?>) in).mayRead(target, visited));
 	}
 }

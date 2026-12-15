@@ -158,9 +158,11 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 	 * of them is updated: the gradient of one weight may read another (the factors of a
 	 * product of several weights, for instance), so updating each weight as soon as its
 	 * gradient is known would differentiate the later weights at a point the forward pass
-	 * never evaluated. The gradients of the second and later weights are therefore stored
-	 * first; the first weight's update computes its own gradient, as no weight has changed
-	 * when it runs, so a layer with a single weight stores nothing.</p>
+	 * never evaluated. The gradient of a later weight that {@link Producer#mayRead(Producer) may
+	 * read} an earlier one is therefore stored first. Every other gradient is computed by its
+	 * own update: the first weight's, as no weight has changed when it runs, and any gradient
+	 * that reads none of the earlier weights, such as a dense layer's bias. A layer with a
+	 * single weight, or with independent weight gradients, stores nothing.</p>
 	 *
 	 * @throws IllegalArgumentException if any entry in the updates array is {@code null}
 	 */
@@ -225,8 +227,7 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 			Producer<PackedCollection> deltaOutDeltaWeight =
 					function.get().delta(weights[i], ReduceAxis.OUT, gradient).reshape(weightSize).each();
 
-			// TODO(review): buffers every later weight, even independent ones (dense weight+bias); measure the per-step overhead
-			if (i > 0) {
+			if (readsEarlierWeight(deltaOutDeltaWeight, i)) {
 				PackedCollection weightGradient = new PackedCollection(shape(weightSize));
 				op.add(a(getName() + " (\u03b4Out/\u03b4Weights " + i + ")",
 						traverseEach(p(weightGradient)), deltaOutDeltaWeight));
@@ -254,6 +255,25 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 
 		if (next != null) op.add(next.push(p(gradOut)));
 		return op;
+	}
+
+	/**
+	 * Returns {@code true} if the gradient of the weight at {@code index} may read any of the
+	 * weights before it, whose updates are applied before that gradient would otherwise be
+	 * evaluated. Such a gradient must be stored before any update runs; one that reads none of
+	 * them (a dense layer's bias, whose gradient is the upstream gradient alone) is evaluated
+	 * by its own update, as every value it reads is still the one the forward pass used.
+	 *
+	 * @param weightGradient the gradient of the weight at {@code index}
+	 * @param index          the position of that weight in {@link #weights}
+	 * @return {@code false} only if the gradient is known to read none of the earlier weights
+	 */
+	public boolean readsEarlierWeight(Producer<PackedCollection> weightGradient, int index) {
+		for (int j = 0; j < index; j++) {
+			if (weightGradient.mayRead(weights[j])) return true;
+		}
+
+		return false;
 	}
 
 	/**

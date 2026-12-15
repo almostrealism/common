@@ -313,7 +313,9 @@ The layer system turns these deltas into a trainable backward pass.
   an empty operation — so its gradient is never folded back into the weight. Every weight's
   gradient is formed from the weights the forward pass used before any update is applied: the
   gradient of one weight may read another (the four vectors a learned differential-attention lambda
-  is built from, for instance), so the gradients of the second and later weights are stored first.
+  is built from, for instance), so the gradient of a later weight that `Producer.mayRead` an
+  earlier one is stored first. A gradient that reads none of the earlier weights (a dense layer's
+  bias) is computed by its own update, as every value it reads is still the one the forward pass used.
 - **`BackPropagation`** is the strategy interface for propagating a gradient through a layer;
   **`BackPropagationCell`** bridges it to the cell graph, holding the forward input and invoking the
   strategy when a gradient is pushed during the backward pass.
