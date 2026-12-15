@@ -44,6 +44,50 @@ _MAX_RETRIES = 2
 _RETRY_DELAY = 0.5
 
 
+class MemoryServerError(ConnectionError):
+    """An HTTP error status (400 or above) answered by the ar-memory server.
+
+    ar-memory answers its errors with a JSON body such as
+    ``{"ok": false, "error": "content is required"}``. That body describes a
+    failed request, never a result, so it is raised rather than returned.
+    Subclassing :class:`ConnectionError` keeps every caller's existing error
+    path in force.
+
+    Args:
+        status: The HTTP status code.
+        message: The server's ``error`` field, or the start of the raw body
+            when the body carries none.
+    """
+
+    def __init__(self, status: int, message: str):
+        super().__init__(f"ar-memory HTTP {status}: {message}")
+        self.status = status
+        self.message = message
+
+    @classmethod
+    def from_http_error(cls, error: HTTPError) -> "MemoryServerError":
+        """Build the error from an :class:`HTTPError`, reading its body.
+
+        Args:
+            error: The error raised by ``urlopen``.
+
+        Returns:
+            The error carrying the status and the server's message.
+        """
+        try:
+            body = error.read().decode("utf-8", errors="replace")
+        except (OSError, AttributeError):
+            body = ""
+        message = body[:300]
+        try:
+            parsed = json.loads(body)
+            if isinstance(parsed, dict) and parsed.get("error"):
+                message = str(parsed["error"])
+        except json.JSONDecodeError:
+            pass
+        return cls(error.code, message or str(error.reason))
+
+
 class MemoryHTTPClient:
     """HTTP client for the ar-memory REST API.
 
@@ -200,7 +244,7 @@ class MemoryHTTPClient:
             payload["branch"] = branch
 
         result = self._post("/api/memory/search", payload)
-        return result.get("results", result) if isinstance(result, dict) else result
+        return self._unwrap(result, "results")
 
     def search_by_branch(
         self,
@@ -229,7 +273,7 @@ class MemoryHTTPClient:
             "limit": limit,
         }
         result = self._post("/api/memory/branch", payload)
-        return result.get("results", result) if isinstance(result, dict) else result
+        return self._unwrap(result, "results")
 
     def delete(self, entry_id: str, namespace: str = "default") -> dict:
         """Delete a memory entry by ID.
@@ -268,7 +312,7 @@ class MemoryHTTPClient:
         if tag:
             params["tag"] = tag
         result = self._get(f"/api/memory/list?{urlencode(params)}")
-        return result.get("entries", result) if isinstance(result, dict) else result
+        return self._unwrap(result, "entries")
 
     def namespace_stats(
         self,
@@ -294,7 +338,7 @@ class MemoryHTTPClient:
         if params:
             path += f"?{urlencode(params)}"
         result = self._get(path)
-        return result.get("namespaces", result) if isinstance(result, dict) else result
+        return self._unwrap(result, "namespaces")
 
     def health(self) -> dict:
         """Health check for the ar-memory server.
@@ -334,6 +378,29 @@ class MemoryHTTPClient:
     # Internal HTTP methods
     # -----------------------------------------------------------------
 
+    @staticmethod
+    def _unwrap(result: dict | list, key: str) -> list:
+        """Extract the list a listing endpoint returns under ``key``.
+
+        Args:
+            result: The parsed response body.
+            key: The field that holds the list.
+
+        Returns:
+            The list itself, or ``result`` when it already is one.
+
+        Raises:
+            MemoryServerError: If the body is a dict without ``key`` — an
+                error answer (``{"ok": false, "error": ...}``) or an
+                unexpected shape — so it never stands in for the list.
+        """
+        if isinstance(result, list):
+            return result
+        if isinstance(result, dict) and isinstance(result.get(key), list):
+            return result[key]
+        message = result.get("error") if isinstance(result, dict) else None
+        raise MemoryServerError(200, str(message or f"response has no '{key}' list"))
+
     def _get(self, path: str, timeout: int = _REQUEST_TIMEOUT) -> dict | list:
         """GET a JSON resource from the ar-memory server."""
         return self._request("GET", path, timeout=timeout)
@@ -361,6 +428,9 @@ class MemoryHTTPClient:
             Parsed JSON response.
 
         Raises:
+            MemoryServerError: If the server answers with any status of 400
+                or above. A 4xx answer is raised at once; a 5xx answer is
+                retried and raised when the retries are spent.
             ConnectionError: If the server is unreachable after retries.
         """
         url = self._base_url.rstrip("/") + path
@@ -384,16 +454,10 @@ class MemoryHTTPClient:
                         return {"ok": True}
                     return json.loads(body)
             except HTTPError as e:
-                body = e.read().decode("utf-8", errors="replace")
-                try:
-                    return json.loads(body)
-                except json.JSONDecodeError:
-                    last_error = ConnectionError(
-                        f"ar-memory HTTP {e.code}: {body[:300]}"
-                    )
-                    # Don't retry client errors (4xx)
-                    if 400 <= e.code < 500:
-                        raise last_error from e
+                last_error = MemoryServerError.from_http_error(e)
+                # Don't retry client errors (4xx)
+                if 400 <= e.code < 500:
+                    raise last_error from e
             except (URLError, OSError, TimeoutError) as e:
                 last_error = ConnectionError(
                     f"ar-memory unreachable at {url}: {e}"
