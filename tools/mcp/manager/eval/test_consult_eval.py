@@ -467,7 +467,7 @@ class TestGraderTeeth(unittest.TestCase):
                        "branch prefixes qa/docs-, qa/defect-, qa/flaky-, "
                        "qa/coverage-, qa/consolidate-, qa/concept-, qa/generalize-, qa/performance-, "
                        "qa/pdsl- and qa/retro-. The open-PR limit "
-                       "MAX_OPEN_PRS is 7."),
+                       "MAX_OPEN_PRS is 14."),
             "sources": ["docs/ci/agent-dispatch.md"],
         }
         result = grade(good, resolve_expect(case, "step2"))
@@ -478,27 +478,43 @@ class TestGraderTeeth(unittest.TestCase):
         incomplete = {
             "ok": True,
             "answer": ("Master Agent Dispatch runs doc-qa with prefix "
-                       "qa/docs-. The open-PR limit MAX_OPEN_PRS is 7."),
+                       "qa/docs-. The open-PR limit MAX_OPEN_PRS is 14."),
             "sources": ["docs/ci/agent-dispatch.md"],
         }
         self.assertFalse(grade(incomplete, resolve_expect(case, "step2")).passed)
 
     def test_e1_step2_rejects_an_answer_that_omits_the_named_limit(self):
-        # Every prefix and a bare "7" are not enough: the question asks
+        # Every prefix and a bare "14" are not enough: the question asks
         # for the open-PR limit, so the named MAX_OPEN_PRS constant must appear
-        # — otherwise an unrelated 7 would satisfy the check.
+        # — otherwise an unrelated 14 would satisfy the check.
         case = self._case("E1")
         no_limit_name = {
             "ok": True,
             "answer": ("Master Agent Dispatch runs rounds with prefixes "
                        "qa/docs-, qa/defect-, qa/flaky-, qa/coverage-, "
                        "qa/consolidate-, qa/concept-, qa/generalize-, qa/performance-, qa/pdsl- and "
-                       "qa/retro-. It uses 7 workers."),
+                       "qa/retro-. It uses 14 workers."),
             "sources": ["docs/ci/agent-dispatch.md"],
         }
         result = grade(no_limit_name, resolve_expect(case, "step2"))
         self.assertFalse(result.passed)
         self.assertIn("MAX_OPEN_PRS", " ".join(result.failures))
+
+    def test_e1_step2_rejects_the_stale_limit_of_seven(self):
+        # The cited document and the workflow set MAX_OPEN_PRS to 14; an
+        # answer repeating the old value of 7 from a stale note is wrong.
+        case = self._case("E1")
+        stale = {
+            "ok": True,
+            "answer": ("Master Agent Dispatch uses branch prefixes qa/docs-, "
+                       "qa/defect-, qa/flaky-, qa/coverage-, qa/consolidate-, "
+                       "qa/concept-, qa/generalize-, qa/performance-, qa/pdsl- "
+                       "and qa/retro-; the open-PR limit is MAX_OPEN_PRS = 7."),
+            "sources": ["docs/ci/agent-dispatch.md"],
+        }
+        result = grade(stale, resolve_expect(case, "step2"))
+        self.assertFalse(result.passed)
+        self.assertIn("must_include_any", " ".join(result.failures))
 
     def test_e1_step2_rejects_an_answer_that_omits_the_flaky_pilot_prefix(self):
         # The question asks for every QA round. flaky-qa is a pilot round, so
@@ -510,7 +526,7 @@ class TestGraderTeeth(unittest.TestCase):
             "answer": ("Master Agent Dispatch uses branch prefixes qa/docs-, "
                        "qa/defect-, qa/coverage-, qa/consolidate-, "
                        "qa/concept-, qa/generalize-, qa/performance-, qa/pdsl- and qa/retro-; the open-PR "
-                       "limit is MAX_OPEN_PRS = 7."),
+                       "limit is MAX_OPEN_PRS = 14."),
             "sources": ["docs/ci/agent-dispatch.md"],
         }
         result = grade(no_flaky, resolve_expect(case, "step2"))
@@ -526,7 +542,7 @@ class TestGraderTeeth(unittest.TestCase):
             "answer": ("Master Agent Dispatch uses branch prefixes qa/docs-, "
                        "qa/defect-, qa/flaky-, qa/coverage-, qa/consolidate-, "
                        "qa/generalize-, qa/performance-, qa/pdsl- and qa/retro-; the open-PR "
-                       "limit is MAX_OPEN_PRS = 7."),
+                       "limit is MAX_OPEN_PRS = 14."),
             "sources": ["docs/ci/agent-dispatch.md"],
         }
         result = grade(no_concept, resolve_expect(case, "step2"))
@@ -543,21 +559,22 @@ class TestGraderTeeth(unittest.TestCase):
             "answer": ("Master Agent Dispatch uses branch prefixes qa/docs-, "
                        "qa/defect-, qa/flaky-, qa/coverage-, qa/consolidate-, "
                        "qa/concept-, qa/performance-, qa/pdsl- and qa/retro-; the open-PR "
-                       "limit is MAX_OPEN_PRS = 7."),
+                       "limit is MAX_OPEN_PRS = 14."),
             "sources": ["docs/ci/agent-dispatch.md"],
         }
         result = grade(no_generalize, resolve_expect(case, "step2"))
         self.assertFalse(result.passed)
         self.assertIn("qa/generalize-", " ".join(result.failures))
 
+    # TODO(review): method and local names still say "seven" though the limit is now 14.
     def test_e1_step2_rejects_a_seven_that_is_not_the_limit(self):
-        # Naming MAX_OPEN_PRS and mentioning "seven" somewhere is not an
+        # Naming MAX_OPEN_PRS and mentioning "fourteen" somewhere is not an
         # answer: the value has to be stated as the limit, in the sentence
-        # that names it, or "seven of them" (a count of rounds) would pass.
+        # that names it, or "fourteen of them" (a count of rounds) would pass.
         case = self._case("E1")
         unrelated_seven = {
             "ok": True,
-            "answer": ("Master Agent Dispatch runs ten QA jobs, seven of them "
+            "answer": ("Master Agent Dispatch runs twenty QA jobs, fourteen of them "
                        "full-cadence rounds, with branch prefixes qa/docs-, "
                        "qa/defect-, qa/flaky-, qa/coverage-, qa/consolidate-, "
                        "qa/concept-, qa/generalize-, qa/performance-, qa/pdsl- and qa/retro-. Each caller "
@@ -569,7 +586,7 @@ class TestGraderTeeth(unittest.TestCase):
         self.assertIn("must_include_any", " ".join(result.failures))
 
     def test_e1_step2_rejects_a_negated_limit(self):
-        # "MAX_OPEN_PRS is not 7" names the constant and the number but denies
+        # "MAX_OPEN_PRS is not 14" names the constant and the number but denies
         # the value; the limit guard must not accept a negated assertion.
         case = self._case("E1")
         negated = {
@@ -577,7 +594,7 @@ class TestGraderTeeth(unittest.TestCase):
             "answer": ("Master Agent Dispatch runs rounds with prefixes "
                        "qa/docs-, qa/defect-, qa/flaky-, qa/coverage-, "
                        "qa/consolidate-, qa/concept-, qa/generalize-, qa/performance-, qa/pdsl- and "
-                       "qa/retro-; MAX_OPEN_PRS is not 7."),
+                       "qa/retro-; MAX_OPEN_PRS is not 14."),
             "sources": ["docs/ci/agent-dispatch.md"],
         }
         result = grade(negated, resolve_expect(case, "step2"))
@@ -594,7 +611,7 @@ class TestGraderTeeth(unittest.TestCase):
             "answer": ("Master Agent Dispatch runs rounds with prefixes "
                        "qa/docs-, qa/defect-, qa/flaky-, qa/coverage-, "
                        "qa/consolidate-, qa/concept-, qa/generalize-, qa/performance-, qa/pdsl- and "
-                       "qa/retro-; there are seven rounds and MAX_OPEN_PRS is "
+                       "qa/retro-; there are fourteen rounds and MAX_OPEN_PRS is "
                        "merely forwarded as input."),
             "sources": ["docs/ci/agent-dispatch.md"],
         }
@@ -609,7 +626,7 @@ class TestGraderTeeth(unittest.TestCase):
             "answer": ("Master Agent Dispatch uses branch prefixes qa/docs-, "
                        "qa/defect-, qa/flaky-, qa/coverage-, qa/consolidate-, "
                        "qa/concept-, qa/generalize-, qa/performance-, qa/pdsl- and qa/retro-, and starts no "
-                       "round while more than 7 PRs are open (MAX_OPEN_PRS)."),
+                       "round while more than 14 PRs are open (MAX_OPEN_PRS)."),
             "sources": ["docs/ci/agent-dispatch.md"],
         }
         result = grade(value_first, resolve_expect(case, "step2"))
@@ -617,8 +634,8 @@ class TestGraderTeeth(unittest.TestCase):
 
     def test_e1_step2_rejects_a_current_count_that_is_not_the_limit(self):
         # The value-first form must assert a bound, not merely count how many
-        # PRs happen to be open: "There are 7 open PRs; MAX_OPEN_PRS is merely
-        # forwarded as input." mentions 7, PRs and MAX_OPEN_PRS but states no
+        # PRs happen to be open: "There are 14 open PRs; MAX_OPEN_PRS is merely
+        # forwarded as input." mentions 14, PRs and MAX_OPEN_PRS but states no
         # limit, so the guard must reject it.
         case = self._case("E1")
         current_count = {
@@ -626,7 +643,7 @@ class TestGraderTeeth(unittest.TestCase):
             "answer": ("Master Agent Dispatch runs rounds with prefixes "
                        "qa/docs-, qa/defect-, qa/flaky-, qa/coverage-, "
                        "qa/consolidate-, qa/concept-, qa/generalize-, qa/performance-, qa/pdsl- and "
-                       "qa/retro-. There are 7 open PRs; MAX_OPEN_PRS is "
+                       "qa/retro-. There are 14 open PRs; MAX_OPEN_PRS is "
                        "merely forwarded as input."),
             "sources": ["docs/ci/agent-dispatch.md"],
         }
@@ -642,10 +659,10 @@ class TestGraderTeeth(unittest.TestCase):
                     "qa/defect-, qa/flaky-, qa/coverage-, qa/consolidate-, "
                     "qa/concept-, qa/generalize-, qa/performance-, qa/pdsl- and qa/retro-; ")
         accepted = [
-            "no round starts while more than 7 PRs are open (MAX_OPEN_PRS).",
-            "no more than 7 PRs may be open (MAX_OPEN_PRS).",
-            "at most 7 open PRs at a time, enforced by MAX_OPEN_PRS.",
-            "up to 7 open pull requests are allowed (MAX_OPEN_PRS).",
+            "no round starts while more than 14 PRs are open (MAX_OPEN_PRS).",
+            "no more than 14 PRs may be open (MAX_OPEN_PRS).",
+            "at most 14 open PRs at a time, enforced by MAX_OPEN_PRS.",
+            "up to 14 open pull requests are allowed (MAX_OPEN_PRS).",
         ]
         for limit in accepted:
             with self.subTest(limit=limit):
@@ -662,12 +679,12 @@ class TestGraderTeeth(unittest.TestCase):
         prefixes = ("Master Agent Dispatch uses branch prefixes qa/docs-, "
                     "qa/defect-, qa/flaky-, qa/coverage-, qa/consolidate-, "
                     "qa/concept-, qa/generalize-, qa/performance-, qa/pdsl- and qa/retro-; ")
-        accepted = ["MAX_OPEN_PRS is set to 7.",
-                    "MAX_OPEN_PRS is `7`.",
-                    "MAX_OPEN_PRS defaults to seven.",
-                    "MAX_OPEN_PRS: 7."]
-        rejected = ["MAX_OPEN_PRS is `not` 7.",
-                    "MAX_OPEN_PRS is never set to 7."]
+        accepted = ["MAX_OPEN_PRS is set to 14.",
+                    "MAX_OPEN_PRS is `14`.",
+                    "MAX_OPEN_PRS defaults to fourteen.",
+                    "MAX_OPEN_PRS: 14."]
+        rejected = ["MAX_OPEN_PRS is `not` 14.",
+                    "MAX_OPEN_PRS is never set to 14."]
         for limit in accepted + rejected:
             with self.subTest(limit=limit):
                 response = {"ok": True, "answer": prefixes + limit,

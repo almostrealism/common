@@ -74,9 +74,9 @@ until a test run has passed on its head commit. That rests on four rules:
   not need `changes`, carries the same environment condition itself.
 - **The gate runs on `always()`.** A cancelled run then reports the gate as
   failed. With `!cancelled()` it would report it as skipped.
-- **A test run is started by a `deployment`, never by `workflow_dispatch`.**
-  Checks from a `workflow_dispatch` run on a PR head branch do not satisfy a
-  required status check. GitHub evaluates only `push`, `pull_request`,
+- **A pull request's test run is started by a `deployment`, never by
+  `workflow_dispatch`.** Checks from a `workflow_dispatch` run on a PR head
+  branch do not satisfy a required status check. GitHub evaluates only `push`, `pull_request`,
   `pull_request_review`, `pull_request_target`, `deployment` and
   `deployment_status` runs for that. `workflow_dispatch` remains for master and
   for manual full runs; their `Test Checks` gate nothing.
