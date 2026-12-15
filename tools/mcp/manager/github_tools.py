@@ -19,6 +19,7 @@ from urllib.parse import quote
 
 import github_api
 import github_check_status
+import companion_prs
 import private_link_incident
 import server
 from server import mcp
@@ -67,6 +68,48 @@ def _strip_picture_badges(body: str) -> str:
         lambda m: "" if _is_picture_badge(m.group(1)) else m.group(0), body)
 
 
+def _resolve_pr_listing(tool: str, pr_number: int, workstream_id: str,
+                        branch: str, org: str, repo: str) -> tuple:
+    """Resolve the repositories and primary PR a PR-listing tool reads.
+
+    Shared by ``github_pr_review_comments``, ``github_pr_reviews`` and
+    ``github_pr_conversation``: checks scope, resolves the primary repository,
+    looks the primary PR up by branch when ``pr_number`` is ``0``, and lists the
+    dependent repositories whose companion PRs the answer must also cover.
+
+    Args:
+        tool: The calling tool's name, for the audit line.
+        pr_number: The caller's PR number, or ``0`` to look it up by branch.
+        workstream_id: Workstream to resolve the repository from.
+        branch: Branch hint.
+        org: Explicit GitHub org, paired with ``repo``.
+        repo: Explicit repository name, paired with ``org``.
+
+    Returns:
+        ``(owner, repo, pr_number, branch, companions, primary_error, None)``
+        on success or ``(None, None, 0, None, None, None, error_dict)``. When
+        the primary PR lookup fails on a workstream with companions, that is
+        not an overall failure: ``pr_number`` is ``0`` and ``primary_error``
+        carries the lookup's error dict so the companions are still read, as
+        :func:`github_pr_find` does. Without companions the lookup failure is
+        the overall error.
+    """
+    server._require_scope("github")
+    if org and repo:
+        server._require_org_in_scope(org)
+    owner, repo_name, effective_branch, err = server._resolve_github_repo(
+        workstream_id=workstream_id, branch=branch, owner=org, repo=repo)
+    if err:
+        return None, None, 0, None, None, None, err
+    companions = companion_prs.companion_repos(workstream_id, org, repo)
+    number, primary_error = companion_prs.resolve_primary_pr(
+        owner, repo_name, effective_branch, pr_number)
+    if primary_error and not companions:
+        return None, None, 0, None, None, None, primary_error
+    server._audit(tool, pr_number=number)
+    return owner, repo_name, number, effective_branch, companions, primary_error, None
+
+
 @mcp.tool()
 def github_pr_find(
     workstream_id: str = "",
@@ -81,6 +124,12 @@ def github_pr_find(
     already landed needs ``state="merged"`` or ``state="all"`` — a merged
     pull request is invisible to the default, which is why a finished
     workstream can look as though it never had one.
+
+    When called without ``org``/``repo`` on a workstream with dependent
+    repositories, the top-level fields still describe the primary
+    repository's PR, and ``prs`` lists the branch's PR in every repository —
+    the primary one and each dependent repository's companion PR — each
+    labelled by ``repo``.
 
     Args:
         workstream_id: Workstream to resolve repo from. Defaults to token context.
@@ -99,11 +148,16 @@ def github_pr_find(
     Returns:
         PR details if found, or error. The returned ``state`` is GitHub's own
         value, so a merged pull request reports ``closed``; ``merged`` and
-        ``merged_at`` distinguish it.
+        ``merged_at`` distinguish it. When the primary lookup fails on a
+        workstream with dependent repositories, the companions are still
+        searched: the answer is ``found=False`` with the failure in ``error``
+        and on the primary entry of ``prs``. An invalid ``state`` is always
+        returned as the lookup's own ``ok=False`` error.
     """
     server._require_scope("github")
     if org and repo:
         server._require_org_in_scope(org)
+    repo_arg = repo
     owner, repo, effective_branch, err = server._resolve_github_repo(
         workstream_id=workstream_id, branch=branch, owner=org, repo=repo)
     if err:
@@ -113,30 +167,51 @@ def github_pr_find(
            branch=effective_branch, state=state)
 
     lookup = server._find_pr_by_branch(owner, repo, effective_branch, state=state)
+    companions = companion_prs.companion_repos(workstream_id, org, repo_arg)
     if not lookup.get("ok"):
-        return lookup
-    if not lookup.get("found"):
-        return {"ok": True, "found": False, "branch": effective_branch,
-                "searched_state": state}
-    pr = lookup["pr"]
-    return {
-        "ok": True,
-        "found": True,
-        "number": pr.get("number"),
-        "title": pr.get("title"),
-        "url": pr.get("html_url"),
-        "state": pr.get("state"),
-        # Merged is not a GitHub state, so surface it explicitly rather than
-        # making every caller re-derive it from merged_at.
-        "merged": bool(pr.get("merged_at")),
-        "merged_at": pr.get("merged_at"),
-        "branch": effective_branch,
-        "searched_state": state,
-    }
+        # An invalid state is the caller's error, not a lookup failure; report it as such.
+        if not companions or state not in server.PR_STATES:
+            return lookup
+        result = {"ok": True, "found": False, "branch": effective_branch,
+                  "searched_state": state,
+                  "error": lookup.get("error", "PR lookup failed")}
+    elif not lookup.get("found"):
+        result = {"ok": True, "found": False, "branch": effective_branch,
+                  "searched_state": state}
+    else:
+        pr = lookup["pr"]
+        result = {
+            "ok": True,
+            "found": True,
+            "number": pr.get("number"),
+            "title": pr.get("title"),
+            "url": pr.get("html_url"),
+            "state": pr.get("state"),
+            # Merged is not a GitHub state, so surface it explicitly rather than
+            # making every caller re-derive it from merged_at.
+            "merged": bool(pr.get("merged_at")),
+            "merged_at": pr.get("merged_at"),
+            "branch": effective_branch,
+            "searched_state": state,
+        }
+
+    if companions:
+        primary = {"repo": f"{owner}/{repo}", "found": result["found"]}
+        if result["found"]:
+            primary.update({k: result[k] for k in ("number", "url", "title", "state")})
+        if "error" in result:
+            primary["error"] = result["error"]
+        result["repo"] = f"{owner}/{repo}"
+        result["prs"] = [primary] + companion_prs.find_prs(
+            companions, effective_branch, state)
+        result["note"] = ("This workstream has dependent repositories; prs lists "
+                          "the branch's pull request in every repository. Review "
+                          "feedback on any of them is in scope.")
+    return result
 
 @mcp.tool()
 def github_pr_review_comments(
-    pr_number: int,
+    pr_number: int = 0,
     workstream_id: str = "",
     branch: str = "",
     org: str = "",
@@ -151,10 +226,17 @@ def github_pr_review_comments(
     for that. Issue-style conversation comments are a third surface, read
     by ``github_pr_conversation``.
 
+    When called without ``org``/``repo`` on a workstream with dependent
+    repositories, the answer covers the branch's open PR in every repository
+    — the primary one and each dependent repository's companion PR — and
+    labels every item with its ``repo`` and ``pr_number``; ``count`` is the
+    total and ``prs`` gives each repository's PR and its own count.
+
     Args:
-        pr_number: The PR number.
+        pr_number: The PR number in the primary repository. ``0`` (the
+            default) looks up the branch's open PR there.
         workstream_id: Workstream to resolve repo from. Defaults to token context.
-        branch: Branch hint (used for repo resolution if needed).
+        branch: Branch hint (used for repo resolution and PR lookup).
         org: GitHub org (owner) to address directly. Must be passed together
             with ``repo``. Bypasses workstream resolution; scoped tokens are
             checked against this org via the workspace scope gate.
@@ -170,16 +252,32 @@ def github_pr_review_comments(
     Returns:
         List of review comments.
     """
-    server._require_scope("github")
-    if org and repo:
-        server._require_org_in_scope(org)
-    owner, repo, _, err = server._resolve_github_repo(
-        workstream_id=workstream_id, branch=branch, owner=org, repo=repo)
+    owner, repo_name, pr_number, effective_branch, companions, primary_error, err = (
+        _resolve_pr_listing(
+            "github_pr_review_comments", pr_number, workstream_id, branch, org, repo))
     if err:
         return err
+    return companion_prs.combine(
+        "comments", owner, repo_name, pr_number, effective_branch, companions,
+        lambda o, r, n: _fetch_review_comments(o, r, n, include_resolved),
+        primary_error=primary_error)
 
-    server._audit("github_pr_review_comments", pr_number=pr_number)
 
+def _fetch_review_comments(owner: str, repo: str, pr_number: int,
+                           include_resolved: bool) -> dict:
+    """Read the review-thread comments of one pull request.
+
+    Args:
+        owner: Repository owner.
+        repo: Repository name.
+        pr_number: The PR number.
+        include_resolved: Include comments of resolved threads, each with an
+            ``is_resolved`` field.
+
+    Returns:
+        ``{"ok": True, "comments": [...], "count": n}`` (newest first, at most
+        50) or an error dict.
+    """
     # Fetch unresolved review threads via GraphQL (paginated).
     # The REST /pulls/{pr}/comments endpoint caps at 30 per page and does not
     # expose thread-level resolution state, so we use the GraphQL API instead.
@@ -254,7 +352,7 @@ def github_pr_review_comments(
 
 @mcp.tool()
 def github_pr_reviews(
-    pr_number: int,
+    pr_number: int = 0,
     workstream_id: str = "",
     branch: str = "",
     org: str = "",
@@ -277,10 +375,17 @@ def github_pr_reviews(
 
     Uses the REST ``GET /pulls/{pr}/reviews`` endpoint, paginated.
 
+    When called without ``org``/``repo`` on a workstream with dependent
+    repositories, the answer covers the branch's open PR in every repository
+    — the primary one and each dependent repository's companion PR — and
+    labels every item with its ``repo`` and ``pr_number``; ``count`` is the
+    total and ``prs`` gives each repository's PR and its own count.
+
     Args:
-        pr_number: The PR number.
+        pr_number: The PR number in the primary repository. ``0`` (the
+            default) looks up the branch's open PR there.
         workstream_id: Workstream to resolve repo from. Defaults to token context.
-        branch: Branch hint (used for repo resolution if needed).
+        branch: Branch hint (used for repo resolution and PR lookup).
         org: GitHub org (owner) to address directly. Must be passed together
             with ``repo``. Bypasses workstream resolution; scoped tokens are
             checked against this org via the workspace scope gate.
@@ -297,16 +402,30 @@ def github_pr_reviews(
         except for stripped ``<picture>`` badge markup), and count; or
         ok=False with error details.
     """
-    server._require_scope("github")
-    if org and repo:
-        server._require_org_in_scope(org)
-    owner, repo, _, err = server._resolve_github_repo(
-        workstream_id=workstream_id, branch=branch, owner=org, repo=repo)
+    owner, repo_name, pr_number, effective_branch, companions, primary_error, err = (
+        _resolve_pr_listing(
+            "github_pr_reviews", pr_number, workstream_id, branch, org, repo))
     if err:
         return err
+    return companion_prs.combine(
+        "reviews", owner, repo_name, pr_number, effective_branch, companions,
+        lambda o, r, n: _fetch_reviews(o, r, n, head_only),
+        primary_error=primary_error)
 
-    server._audit("github_pr_reviews", pr_number=pr_number, head_only=head_only)
 
+def _fetch_reviews(owner: str, repo: str, pr_number: int, head_only: bool) -> dict:
+    """Read the reviews submitted on one pull request.
+
+    Args:
+        owner: Repository owner.
+        repo: Repository name.
+        pr_number: The PR number.
+        head_only: Keep only reviews of the PR's current head commit.
+
+    Returns:
+        ``{"ok": True, "reviews": [...], "count": n}`` (newest first) or an
+        error dict.
+    """
     head_sha = ""
     if head_only:
         pr_data = server._github_request("GET", f"/repos/{owner}/{repo}/pulls/{pr_number}")
@@ -339,7 +458,7 @@ def github_pr_reviews(
 
 @mcp.tool()
 def github_pr_conversation(
-    pr_number: int,
+    pr_number: int = 0,
     workstream_id: str = "",
     branch: str = "",
     org: str = "",
@@ -353,10 +472,17 @@ def github_pr_conversation(
     conversation thread, where a reviewer's top-level "LGTM" or a bot's
     plain-text status update lands, but never a Copilot review overview.
 
+    When called without ``org``/``repo`` on a workstream with dependent
+    repositories, the answer covers the branch's open PR in every repository
+    — the primary one and each dependent repository's companion PR — and
+    labels every item with its ``repo`` and ``pr_number``; ``count`` is the
+    total and ``prs`` gives each repository's PR and its own count.
+
     Args:
-        pr_number: The PR number.
+        pr_number: The PR number in the primary repository. ``0`` (the
+            default) looks up the branch's open PR there.
         workstream_id: Workstream to resolve repo from. Defaults to token context.
-        branch: Branch hint (used for repo resolution if needed).
+        branch: Branch hint (used for repo resolution and PR lookup).
         org: GitHub org (owner) to address directly. Must be passed together
             with ``repo``. Bypasses workstream resolution; scoped tokens are
             checked against this org via the workspace scope gate.
@@ -365,16 +491,27 @@ def github_pr_conversation(
     Returns:
         List of conversation comments.
     """
-    server._require_scope("github")
-    if org and repo:
-        server._require_org_in_scope(org)
-    owner, repo, _, err = server._resolve_github_repo(
-        workstream_id=workstream_id, branch=branch, owner=org, repo=repo)
+    owner, repo_name, pr_number, effective_branch, companions, primary_error, err = (
+        _resolve_pr_listing(
+            "github_pr_conversation", pr_number, workstream_id, branch, org, repo))
     if err:
         return err
+    return companion_prs.combine(
+        "comments", owner, repo_name, pr_number, effective_branch, companions,
+        _fetch_conversation, primary_error=primary_error)
 
-    server._audit("github_pr_conversation", pr_number=pr_number)
 
+def _fetch_conversation(owner: str, repo: str, pr_number: int) -> dict:
+    """Read the issue-style conversation comments of one pull request.
+
+    Args:
+        owner: Repository owner.
+        repo: Repository name.
+        pr_number: The PR number.
+
+    Returns:
+        ``{"ok": True, "comments": [...], "count": n}`` or an error dict.
+    """
     result = server._github_request("GET", f"/repos/{owner}/{repo}/issues/{pr_number}/comments")
     if isinstance(result, list):
         comments = []

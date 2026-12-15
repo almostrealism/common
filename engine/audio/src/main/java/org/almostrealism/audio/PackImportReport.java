@@ -34,7 +34,7 @@ import java.util.concurrent.CompletableFuture;
  * an archive-level problem rolled the placed files back, so {@link #imported()} is
  * empty while {@link #skipped()} and {@link #rejected()} still describe what was
  * examined. An entry rejected as {@link ArchiveReport.Reason#INVALID_CONTENT} is one
- * whose bytes are not a readable WAV.</p>
+ * whose bytes are not readable audio of the format its extension names.</p>
  *
  * @param packName the pack name recorded for this import
  * @param archive  the general extraction report: the fate of every examined entry

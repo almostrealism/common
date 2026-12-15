@@ -17,6 +17,7 @@
 package org.almostrealism.audio.data;
 
 import io.almostrealism.uml.Named;
+import org.almostrealism.audio.format.AudioFileType;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.io.File;
@@ -104,20 +105,21 @@ public class FileWaveDataProviderNode implements FileWaveDataProviderTree<FileWa
 
 	/**
 	 * Returns whether a file with this name is an audio file the library tree
-	 * reads. This is the single definition of "supported" shared by {@link #get()}
-	 * and by sample-pack import, so the tree and an importer cannot disagree about
-	 * which entries become library samples. A new format (AIFF, FLAC) is added by
-	 * widening this one method.
+	 * reads. This is the single gate shared by {@link #get()} and by sample-pack
+	 * import, so the tree and an importer cannot disagree about which entries
+	 * become library samples. The list of supported extensions itself lives in
+	 * {@link AudioFileType}, which the decoder dispatch also reads.
 	 *
-	 * <p>The test is a case-insensitive {@code .wav} extension. It is safe for any
-	 * name, including names shorter than the extension, so it also removes the
-	 * out-of-bounds failure the previous substring test had on short names.</p>
+	 * <p>The test is a case-insensitive match of the name's extension against
+	 * {@link AudioFileType#supportedExtensions()} ({@code .wav}, {@code .aif},
+	 * {@code .aiff}, {@code .aifc}, {@code .flac}, {@code .mp3}). It is safe for
+	 * any name, including names shorter than an extension.</p>
 	 *
 	 * @param fileName the file name (not a path) to test; may be null
-	 * @return true if the name ends with {@code .wav} ignoring case
+	 * @return true if the name ends with a supported extension ignoring case
 	 */
 	public static boolean isSupported(String fileName) {
-		return fileName != null && fileName.toLowerCase().endsWith(".wav");
+		return AudioFileType.forFileName(fileName) != null;
 	}
 
 	/**
