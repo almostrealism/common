@@ -19,6 +19,8 @@ package org.almostrealism.optimize;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.MemoryData;
 
+import java.util.List;
+
 /**
  * Represents an input-output pair for supervised learning.
  * <p>
@@ -137,5 +139,34 @@ public interface ValueTarget<T extends MemoryData> {
 				return expectedOutput;
 			}
 		};
+	}
+
+	/**
+	 * Stacks value targets into one batched value target. The input and the expected output
+	 * of the result have the shape of the first target's input and expected output with a
+	 * leading dimension equal to the number of targets, and hold each target's data in order.
+	 *
+	 * @param <T>     the type of data in the value targets
+	 * @param targets the value targets to stack; must be non-empty and share their shapes
+	 * @return a value target whose input and expected output are the stacked tensors
+	 * @throws IllegalArgumentException if {@code targets} is empty
+	 */
+	static <T extends PackedCollection> ValueTarget<PackedCollection> stack(List<ValueTarget<T>> targets) {
+		if (targets.isEmpty()) {
+			throw new IllegalArgumentException("Cannot stack an empty list of value targets");
+		}
+
+		int count = targets.size();
+		PackedCollection input = new PackedCollection(
+				targets.get(0).getInput().getShape().prependDimension(count).traverse(1));
+		PackedCollection expected = new PackedCollection(
+				targets.get(0).getExpectedOutput().getShape().prependDimension(count).traverse(1));
+
+		for (int i = 0; i < count; i++) {
+			input.set(i, targets.get(i).getInput());
+			expected.set(i, targets.get(i).getExpectedOutput());
+		}
+
+		return of(input, expected);
 	}
 }

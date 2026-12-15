@@ -169,6 +169,10 @@ public class ModelOptimizer implements CodeFeatures {
 	/** Total number of training iterations completed across all calls to optimize. */
 	private int totalIterations;
 
+	/** Total number of training steps (samples that contributed to the loss) across all calls to optimize. */
+	// TODO(review): TrainingResult is per optimize() call but this counter is cumulative; also a step is a batch when batched
+	private int totalSteps;
+
 	/** Number of epochs without validation loss improvement before early stopping; 0 disables. */
 	private int earlyStoppingPatience = 0;
 
@@ -669,6 +673,7 @@ public class ModelOptimizer implements CodeFeatures {
 
 					totalLoss += ls;
 					count++;
+					totalSteps++;
 
 					if (receptor != null)
 						receptor.push(() -> args -> ls).get().run();
@@ -723,7 +728,7 @@ public class ModelOptimizer implements CodeFeatures {
 			// Progress callback, reported before any stop decision so the final epoch is observed
 			if (progressCallback != null) {
 				progressCallback.accept(new TrainingProgress(
-						i, totalIterations, averageLoss, avgValidationLoss
+						i, totalSteps, averageLoss, avgValidationLoss
 				));
 			}
 
@@ -774,7 +779,7 @@ public class ModelOptimizer implements CodeFeatures {
 		return new TrainingResult(
 				trainLossHistory,
 				validationLossHistory,
-				totalIterations,
+				totalSteps,
 				bestEpoch,
 				bestValidationLoss,
 				trainingTime,

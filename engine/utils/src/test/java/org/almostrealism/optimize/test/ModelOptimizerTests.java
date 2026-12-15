@@ -31,6 +31,7 @@ import org.almostrealism.optimize.LossProvider;
 import org.almostrealism.optimize.MeanAbsoluteError;
 import org.almostrealism.optimize.MeanSquaredError;
 import org.almostrealism.optimize.ModelOptimizer;
+import org.almostrealism.optimize.TrainingProgress;
 import org.almostrealism.optimize.TrainingResult;
 import org.almostrealism.optimize.ValueTarget;
 import org.almostrealism.util.TestSuiteBase;
@@ -387,6 +388,29 @@ public class ModelOptimizerTests extends TestSuiteBase implements LayerFeatures 
 		assertEquals(referenceLoss / samples.size(), result.getFinalTrainLoss(), 1e-6);
 		Assert.assertTrue("Training did not change the weights", compare(initialWeights(), referenceWeights) > 1e-4);
 		assertEquals(referenceWeights, trainedWeights);
+	}
+
+	/**
+	 * {@link TrainingResult#getTotalSteps()} and {@link TrainingProgress#getStep()} count training
+	 * steps, one per sample, not epochs: ten samples trained for three epochs are thirty steps,
+	 * and the progress reported after each epoch is the number of steps completed so far.
+	 */
+	@Test(timeout = 120000)
+	public void totalStepsCountsSamplesNotEpochs() {
+		List<ValueTarget<PackedCollection>> samples = regressionSamples(10);
+
+		ModelOptimizer optimizer = new ModelOptimizer(denseModel(initialWeights()), () -> Dataset.of(samples));
+		optimizer.setLossFunction(new MeanSquaredError(shape(3).traverseEach()));
+		optimizer.setLogFrequency(0);
+
+		List<Integer> steps = new ArrayList<>();
+		optimizer.setProgressCallback(progress -> steps.add(progress.getStep()));
+
+		TrainingResult result = optimizer.optimize(3);
+
+		Assert.assertFalse("Training stopped early", result.isEarlyStopped());
+		Assert.assertEquals(30, result.getTotalSteps());
+		Assert.assertEquals(Arrays.asList(10, 20, 30), steps);
 	}
 
 	/**

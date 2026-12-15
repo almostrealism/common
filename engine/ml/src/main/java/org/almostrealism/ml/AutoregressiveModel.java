@@ -366,7 +366,10 @@ public class AutoregressiveModel<T> implements Destroyable {
 	 * <p>While the step index remains below the prompt length, each prompt token is fed at
 	 * its own position to build the KV cache across the whole prompt. Thereafter each step
 	 * samples from the <em>previous</em> step's output to decide what comes next, feeds that
-	 * token at the current position, and caches this step's output for the step after it.</p>
+	 * token at the current position, and caches this step's output for the step after it.
+	 * When there is no previous output to sample from, because there was no prompt, the
+	 * {@link #setCurrentToken(Object) current token} (for example BOS) is first fed at the
+	 * current position to produce one, and the sampled token takes the position after it.</p>
 	 *
 	 * <p>The forward pass reads the position from the device, where {@link #advance()} left
 	 * it; {@link #reset()} establishes the invariant that the device-resident position
@@ -380,6 +383,7 @@ public class AutoregressiveModel<T> implements Destroyable {
 			cachedOutput = forward();
 			currentToken = prompt[currentStep];
 		} else {
+			if (cachedOutput == null) seed();
 			currentToken = sample(cachedOutput);
 			load(currentToken);
 			cachedOutput = forward();
@@ -387,6 +391,24 @@ public class AutoregressiveModel<T> implements Destroyable {
 
 		advance();
 		return currentToken;
+	}
+
+	/**
+	 * Feeds the {@link #setCurrentToken(Object) current token} at the current position and
+	 * advances past it, so that a sequence with no prompt (or with no forward pass since
+	 * {@link #reset()}) has an output to sample its first generated token from.
+	 *
+	 * @throws IllegalStateException if there is no current token to seed generation with
+	 */
+	private void seed() {
+		if (currentToken == null) {
+			throw new IllegalStateException("Generation without a prompt requires a current token, " +
+					"such as BOS, set with setCurrentToken");
+		}
+
+		load(currentToken);
+		cachedOutput = forward();
+		advance();
 	}
 
 	/**
