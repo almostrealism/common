@@ -480,6 +480,44 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 	}
 
 	/**
+	 * The {@link TraversalOrdering#getExtent(long) extent} of an unbounded shift includes its
+	 * offset: four elements shifted by two reach position five, so they address six positions.
+	 * A collection that owns its memory allocates only the size of its shape for an unbounded
+	 * ordering, so it refuses to store its elements through such a shift rather than address
+	 * memory it never allocated. A bounded shift, which reports its extent as its length, and a
+	 * view of a larger collection through the same unbounded shift remain valid.
+	 */
+	@Test(timeout = 10000)
+	public void ownedStorageRefusesUnboundedShift() {
+		DefaultTraversalOrdering two = new DefaultTraversalOrdering(2, OptionalInt.empty());
+		assertEquals(5, two.indexOf(3));
+		assertEquals(6, two.getExtent(4));
+		assertEquals(4, new DefaultTraversalOrdering().getExtent(4));
+		assertEquals(5, new DefaultTraversalOrdering(2, OptionalInt.of(3)).getExtent(4));
+
+		TraversalOrdering shifts = new DefaultTraversalOrdering(1, OptionalInt.empty()).compose(two);
+		assertEquals(6, shifts.indexOf(3));
+		assertEquals(7, shifts.getExtent(4));
+		assertEquals("a bounded second ordering decides the extent", 3,
+				two.compose(new RepeatTraversalOrdering(3)).getExtent(4));
+
+		try {
+			new PackedCollection(new TraversalPolicy(two, 4));
+			Assert.fail("an owned collection should not store its elements beyond its memory");
+		} catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("beyond the 4 elements"));
+		}
+
+		PackedCollection bounded = new PackedCollection(
+				new TraversalPolicy(new DefaultTraversalOrdering(2, OptionalInt.of(4)), 4));
+		assertEquals("a bounded shift allocates every position", 6, bounded.getDelegatedLength());
+
+		PackedCollection view = new PackedCollection(shape(4), 0,
+				pack(1.0, 2.0, 3.0, 4.0, 5.0, 6.0), 0, two);
+		assertReadsThroughMemOrdering(new double[] { 3.0, 4.0, 5.0, 6.0 }, view);
+	}
+
+	/**
 	 * A shifted ordering of a fixed number of indices reports the extent of the positions it maps
 	 * to, which includes its offset, so every position it gives is below its length.
 	 */

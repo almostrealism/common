@@ -336,7 +336,7 @@ public class PackedCollection extends MemoryDataAdapter
 	 * @param delegate the backing memory data delegate, or null for owned memory
 	 * @param delegateOffset the element offset within the delegate
 	 * @param order optional traversal ordering to apply; null for default ordering
-	 * @throws IllegalArgumentException if the shape has a total size of zero
+	 * @throws IllegalArgumentException if the shape has a total size of zero, or owned memory cannot {@link TraversalPolicy#requireAllocatable() hold it}
 	 */
 	public PackedCollection(TraversalPolicy shape, int traversalAxis, MemoryData delegate, int delegateOffset, TraversalOrdering order) {
 		if (shape.getTotalSizeLong() == 0) {
@@ -344,7 +344,7 @@ public class PackedCollection extends MemoryDataAdapter
 		}
 
 		this.shape = shape.traverse(order).traverse(traversalAxis);
-		this.physicalLength = this.shape.getPhysicalLength();
+		this.physicalLength = (delegate == null ? this.shape.requireAllocatable() : this.shape).getPhysicalLength();
 		setDelegate(delegate, delegateOffset);
 		init();
 	}

@@ -650,6 +650,42 @@ public class CompressedRowDeltaTests extends TestSuiteBase
 	}
 
 	/**
+	 * The entry tangent of a product is read through the ordering of the matrix it perturbs. When
+	 * the tangent is a view with no ordering of its own over a collection whose elements are
+	 * stored rotated by one position and read back through a permutation, each member of the
+	 * matrix is paired with the logical element of the tangent for its entry: the permutation is
+	 * applied exactly once. The rotation is not its own inverse, so applying it twice (once in
+	 * the ordering of the matrix and again where the tangent is read) or not at all gives
+	 * different values. The same view as the entries of the matrix gives the same product.
+	 */
+	@Test(timeout = 120000)
+	public void entryTangentOfPermutedTangent() {
+		Sparse sparse = fixed();
+		int count = COLUMNS.length;
+		double[] logical = { -7.0, 6.0, 5.0, -4.0, 3.0, -1.0, 2.0, 8.0 };
+		PackedCollection stored = pack(8.0, -7.0, 6.0, 5.0, -4.0, 3.0, -1.0, 2.0);
+		PackedCollection permuted = new PackedCollection(shape(count), 0, stored, 0,
+				SplitIndexTraversalOrdering.of(1, 2, 3, 4, 5, 6, 7, 0));
+		PackedCollection tangent = new PackedCollection(shape(count), 0, permuted, 0);
+		Assert.assertNull(tangent.getShape().getOrder());
+		Assert.assertNotNull(tangent.getMemOrdering());
+
+		PackedCollection x = pattern(sparse.cols, 1, 5);
+		CollectionProducer matrix = cp(sparse.matrix(pattern(count, 3, 7)));
+		CollectionProducer jvp = matmul(matrix, cp(x)).delta(matrix, ReduceAxis.IN, cp(tangent));
+		CollectionProducer product = matmul(cp(sparse.matrix(tangent)), cp(x));
+		assertReduced(jvp, count, SegmentedWeightedSumComputation.class);
+
+		double[] expected = sparse.product(logical, host(x), 1);
+		for (ComputeRequirement backend : backends()) {
+			assertValues("product over the permuted tangent on " + backend, expected,
+					evaluate(product, backend).toArray(0, sparse.rows));
+			assertValues("permuted tangent on " + backend, expected,
+					evaluate(jvp, backend).toArray(0, sparse.rows));
+		}
+	}
+
+	/**
 	 * Compares the input gradient of a product over a sparse matrix whose entries are stored in
 	 * reverse and read back through a permutation with the transposed product of the logical
 	 * entries, on every available backend.

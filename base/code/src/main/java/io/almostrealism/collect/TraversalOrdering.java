@@ -141,6 +141,23 @@ public interface TraversalOrdering extends IndexSet, Signature {
 	}
 
 	/**
+	 * Returns the number of physical elements the first {@code count} logical indices of this
+	 * ordering address: every non-negative position {@link #indexOf(Expression)} returns for an
+	 * index below {@code count} is less than it, so memory that stores {@code count} elements
+	 * through this ordering must have at least this many. The default is the
+	 * {@link #getLength() length} when one is reported, and otherwise {@code count}, which holds
+	 * for any unbounded ordering that maps those indices among themselves; an ordering that maps
+	 * them further, as a shift does, reports the larger extent.
+	 *
+	 * @param count the number of logical indices
+	 * @return the extent of the positions those indices address
+	 */
+	default long getExtent(long count) {
+		OptionalInt length = getLength();
+		return length.isPresent() ? length.getAsInt() : count;
+	}
+
+	/**
 	 * Returns an enumeration of the members of this ordering in segments of the given number of
 	 * consecutive logical indices, if this ordering stores the members of each such segment
 	 * contiguously and can locate them directly. A computation that needs only the members of

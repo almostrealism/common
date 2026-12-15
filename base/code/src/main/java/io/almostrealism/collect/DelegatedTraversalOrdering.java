@@ -110,6 +110,18 @@ public class DelegatedTraversalOrdering implements TraversalOrdering, Delegated<
 	/**
 	 * {@inheritDoc}
 	 *
+	 * <p>The first ordering maps the indices to positions below its own extent, and the second
+	 * ordering maps those positions, so the extent is that of the second ordering over the
+	 * extent of the first.</p>
+	 */
+	@Override
+	public long getExtent(long count) {
+		return getDelegate().getExtent(order.getExtent(count));
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
 	 * <p>The composition enumerates the segments the first ordering enumerates: its members, and
 	 * their segments and offsets, are those of the first ordering, and each member is stored where
 	 * the second ordering maps the position the first ordering gives it. A sparse matrix whose

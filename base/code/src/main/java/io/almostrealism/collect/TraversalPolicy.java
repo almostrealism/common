@@ -1105,6 +1105,28 @@ public class TraversalPolicy extends CollectionExtent implements Traversable<Tra
 	}
 
 	/**
+	 * Returns this policy if memory of its {@link #getPhysicalLength() physical length} can hold
+	 * every element of it: the {@link TraversalOrdering#getExtent(long) extent} the ordering
+	 * addresses for the {@link #getTotalInputSizeLong() total input size} must not exceed that
+	 * length. An unbounded ordering that maps the elements beyond the input size, such as an
+	 * unbounded shift, describes a view into larger memory and cannot be allocated on its own.
+	 *
+	 * @return this policy
+	 * @throws IllegalArgumentException if the ordering addresses positions beyond the physical
+	 *         length
+	 */
+	public TraversalPolicy requireAllocatable() {
+		// TODO(review): getExtent and getPhysicalLength each call order.getLength(), which reads index tables to the host
+		long extent = order == null ? 0 : order.getExtent(getTotalInputSizeLong());
+		if (extent > getPhysicalLength()) {
+			throw new IllegalArgumentException("The ordering of " + this + " addresses " + extent
+					+ " positions, beyond the " + getPhysicalLength() + " elements allocated for it");
+		}
+
+		return this;
+	}
+
+	/**
 	 * Returns {@code true} if this policy has no traversal ordering and its input shape
 	 * equals its output shape.
 	 *

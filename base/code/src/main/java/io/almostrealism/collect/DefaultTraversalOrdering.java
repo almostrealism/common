@@ -114,6 +114,18 @@ public class DefaultTraversalOrdering implements TraversalOrdering {
 	/**
 	 * {@inheritDoc}
 	 *
+	 * <p>Without a fixed length, the last of the {@code count} indices is mapped to
+	 * {@code offset + count - 1}, so the extent is {@code offset + count} rather than
+	 * {@code count}.</p>
+	 */
+	@Override
+	public long getExtent(long count) {
+		return length.isPresent() ? getLength().getAsInt() : Math.addExact(offset, count);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
 	 * <p>The mapping is a closed-form function of the index determined by the offset. A fixed
 	 * length also determines the {@link #getLength() extent} of the positions addressed, which
 	 * decides the physical length of a collection read through this ordering, so the signature
