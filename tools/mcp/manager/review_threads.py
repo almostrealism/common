@@ -23,7 +23,7 @@ GitHub requests go through ``server`` so the test suite's patches on
 from typing import Optional
 
 REVIEW_THREADS_QUERY = """
-query($owner: String!, $repo: String!, $pr: Int!, $cursor: String) {
+query($owner: String!, $repo: String!, $pr: Int!, $cursor: String, $threadPage: Int!) {
   viewer { login }
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $pr) {
@@ -31,31 +31,39 @@ query($owner: String!, $repo: String!, $pr: Int!, $cursor: String) {
         pageInfo { hasNextPage endCursor }
         nodes {
           isResolved
-          comments(first: 50) {
+          comments(first: 1) {
             totalCount
-            nodes {
-              databaseId
-              path
-              line
-              originalLine
-              body
-              author { login }
-              createdAt
-              replyTo { databaseId }
-            }
+            nodes { ...ReviewComment }
           }
-          latest: comments(last: 1) {
-            nodes { author { login } }
+          latest: comments(last: $threadPage) {
+            nodes { ...ReviewComment }
           }
         }
       }
     }
   }
 }
+
+fragment ReviewComment on PullRequestReviewComment {
+  databaseId
+  path
+  line
+  originalLine
+  body
+  author { login }
+  createdAt
+  replyTo { databaseId }
+}
 """
-"""Every review thread of a pull request, with each comment's ``replyTo`` and
-each thread's latest comment. ``latest`` is read separately so a thread longer
-than the first page of comments still reports who spoke last."""
+"""Every review thread of a pull request: its root comment (``comments``,
+the first page of one) and its newest comments (``latest``, the last page of
+:data:`THREAD_PAGE`). A thread longer than that page is read as its root plus
+its newest comments, so neither the root, which carries the thread's state,
+nor the latest reply is lost, whatever the thread's length."""
+
+THREAD_PAGE = 50
+"""How many of a thread's newest comments the query reads, passed as its
+``threadPage`` variable."""
 
 MAX_COMMENTS = 50
 """How many of the newest comments ``fetch_review_comments`` selects; the
@@ -85,12 +93,18 @@ def thread_comments(thread: dict, agent_login: Optional[str]) -> list:
         agent_login: The agent account's login, or ``None`` when unknown.
 
     Returns:
-        The thread's comments in thread order.
+        The thread's root followed by its newest comments (at most
+        :data:`THREAD_PAGE`), in thread order, each comment once.
     """
     connection = thread.get("comments") or {}
-    nodes = connection.get("nodes") or []
     latest_nodes = (thread.get("latest") or {}).get("nodes") or []
-    last_author = _login(latest_nodes[-1] if latest_nodes else (nodes[-1] if nodes else None))
+    nodes = []
+    seen = set()
+    for c in (connection.get("nodes") or []) + latest_nodes:
+        if c.get("databaseId") not in seen:
+            seen.add(c.get("databaseId"))
+            nodes.append(c)
+    last_author = _login(nodes[-1] if nodes else None)
 
     comments = []
     for c in nodes:
@@ -136,7 +150,8 @@ def fetch_review_comments(owner: str, repo: str, pr_number: int,
     agent_login = None
     cursor = None
     while True:
-        variables = {"owner": owner, "repo": repo, "pr": pr_number, "cursor": cursor}
+        variables = {"owner": owner, "repo": repo, "pr": pr_number, "cursor": cursor,
+                     "threadPage": THREAD_PAGE}
         result = server._github_graphql_request(REVIEW_THREADS_QUERY, variables)
 
         if isinstance(result, dict) and "errors" in result:
@@ -217,8 +232,10 @@ def _root_of(comment: dict, by_id: dict) -> Optional[int]:
 def thread_root_id(owner: str, repo: str, comment_id: int) -> tuple:
     """Resolve a review comment to the root comment of its thread.
 
-    GitHub's reply endpoint accepts only a thread's root; a comment that is
-    itself a reply names its root in ``in_reply_to_id``.
+    GitHub's reply endpoint accepts only a thread's root. A comment that is
+    itself a reply names its parent in ``in_reply_to_id``; that parent is
+    read in turn until a comment with no parent is reached, so a chain such
+    as 3 -> 2 -> 1 resolves to 1, not to 2.
 
     Args:
         owner: Repository owner.
@@ -226,17 +243,27 @@ def thread_root_id(owner: str, repo: str, comment_id: int) -> tuple:
         comment_id: Any comment of the thread.
 
     Returns:
-        ``(root_id, None)`` or ``(None, error_dict)`` when the comment cannot
-        be read.
+        ``(root_id, None)`` or ``(None, error_dict)`` when a comment of the
+        chain cannot be read or the chain loops back on itself.
     """
-    comment = server._github_request(
-        "GET", f"/repos/{owner}/{repo}/pulls/comments/{comment_id}")
-    if not isinstance(comment, dict) or comment.get("ok") is False or not comment.get("id"):
-        error = comment.get("error") if isinstance(comment, dict) else None
-        return None, {"ok": False,
-                      "error": f"Cannot read review comment {comment_id}: "
-                               f"{error or 'unexpected response'}"}
-    return comment.get("in_reply_to_id") or comment["id"], None
+    current = comment_id
+    seen = set()
+    while current not in seen:
+        seen.add(current)
+        comment = server._github_request(
+            "GET", f"/repos/{owner}/{repo}/pulls/comments/{current}")
+        if not isinstance(comment, dict) or comment.get("ok") is False or not comment.get("id"):
+            error = comment.get("error") if isinstance(comment, dict) else None
+            return None, {"ok": False,
+                          "error": f"Cannot read review comment {current}: "
+                                   f"{error or 'unexpected response'}"}
+        parent = comment.get("in_reply_to_id")
+        if not parent:
+            return comment["id"], None
+        current = parent
+    return None, {"ok": False,
+                  "error": f"Review comment {comment_id} has a reply chain that "
+                           f"loops at comment {current}"}
 
 
 def reply_in_thread(owner: str, repo: str, pr_number: int,

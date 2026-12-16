@@ -262,7 +262,9 @@ def github_pr_review_comments(
     Returns:
         dict with ok, ``comments`` (the newest 50, plus the root of every
         thread they reach, newest first), ``count`` and
-        ``agent_login``; or ok=False with error details.
+        ``agent_login``; or ok=False with error details. With companion
+        PRs, each ``prs`` entry carries its repository's ``agent_login``,
+        and the top-level field is omitted when they differ.
     """
     owner, repo_name, pr_number, effective_branch, companions, primary_error, err = (
         _resolve_pr_listing(

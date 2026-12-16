@@ -88,6 +88,8 @@ class TestGithubPrReplyRequest(unittest.TestCase):
         proxy = _RecordingProxy({
             ("GET", "/repos/owner/repo/pulls/comments/150"):
                 (200, {"id": 150, "in_reply_to_id": 100}),
+            ("GET", "/repos/owner/repo/pulls/comments/100"):
+                (200, {"id": 100, "in_reply_to_id": None}),
             ("POST", "/repos/owner/repo/pulls/7/comments/100/replies"):
                 (201, {"id": 201, "in_reply_to_id": 100}),
         })
@@ -98,8 +100,49 @@ class TestGithubPrReplyRequest(unittest.TestCase):
         self.assertEqual(100, result["in_reply_to_id"])
         self.assertEqual(
             [("GET", "/repos/owner/repo/pulls/comments/150", None),
+             ("GET", "/repos/owner/repo/pulls/comments/100", None),
              ("POST", "/repos/owner/repo/pulls/7/comments/100/replies", {"body": "Done."})],
             proxy.requests)
+
+    def test_reply_chain_is_followed_to_its_root(self, *_):
+        proxy = _RecordingProxy({
+            ("GET", "/repos/owner/repo/pulls/comments/3"): (200, {"id": 3, "in_reply_to_id": 2}),
+            ("GET", "/repos/owner/repo/pulls/comments/2"): (200, {"id": 2, "in_reply_to_id": 1}),
+            ("GET", "/repos/owner/repo/pulls/comments/1"): (200, {"id": 1, "in_reply_to_id": None}),
+            ("POST", "/repos/owner/repo/pulls/7/comments/1/replies"):
+                (201, {"id": 4, "in_reply_to_id": 1}),
+        })
+        with patch.object(github_api, "urlopen", proxy):
+            result = server.github_pr_reply(comment_id=3, body="Done.", pr_number=7)
+
+        self.assertEqual({"ok": True, "id": 4, "in_reply_to_id": 1}, result)
+        self.assertEqual(
+            [r[1] for r in proxy.requests if r[0] == "POST"],
+            ["/repos/owner/repo/pulls/7/comments/1/replies"])
+
+    def test_looping_reply_chain_posts_nothing(self, *_):
+        proxy = _RecordingProxy({
+            ("GET", "/repos/owner/repo/pulls/comments/3"): (200, {"id": 3, "in_reply_to_id": 2}),
+            ("GET", "/repos/owner/repo/pulls/comments/2"): (200, {"id": 2, "in_reply_to_id": 3}),
+        })
+        with patch.object(github_api, "urlopen", proxy):
+            result = server.github_pr_reply(comment_id=3, body="x", pr_number=7)
+
+        self.assertFalse(result["ok"])
+        self.assertIn("loops", result["error"])
+        self.assertEqual(["GET", "GET"], [r[0] for r in proxy.requests])
+
+    def test_unreadable_parent_posts_nothing(self, *_):
+        proxy = _RecordingProxy({
+            ("GET", "/repos/owner/repo/pulls/comments/3"): (200, {"id": 3, "in_reply_to_id": 2}),
+            ("GET", "/repos/owner/repo/pulls/comments/2"): (404, {"message": "Not Found"}),
+        })
+        with patch.object(github_api, "urlopen", proxy):
+            result = server.github_pr_reply(comment_id=3, body="x", pr_number=7)
+
+        self.assertFalse(result["ok"])
+        self.assertIn("comment 2", result["error"])
+        self.assertNotIn("POST", [r[0] for r in proxy.requests])
 
     def test_unreadable_comment_posts_nothing(self, *_):
         proxy = _RecordingProxy({
@@ -137,11 +180,12 @@ def _node(comment_id, user, created, reply_to=None):
 
 
 def _thread(resolved, nodes):
-    """A GraphQL review thread whose latest comment is its last node."""
+    """A GraphQL review thread as the query reads it: its root (``comments``,
+    first page of one) and its newest ``THREAD_PAGE`` comments (``latest``)."""
     return {
         "isResolved": resolved,
-        "comments": {"totalCount": len(nodes), "nodes": nodes},
-        "latest": {"nodes": nodes[-1:]},
+        "comments": {"totalCount": len(nodes), "nodes": nodes[:1]},
+        "latest": {"nodes": nodes[-review_threads.THREAD_PAGE:]},
     }
 
 
@@ -195,21 +239,41 @@ class TestReviewThreadState(unittest.TestCase):
         self.assertNotIn("thread_answered", by_id[101])
 
     @patch.object(server, "_github_graphql_request")
-    def test_latest_comment_beyond_first_page_decides_state(self, mock_gql, *_):
+    def test_long_thread_returns_root_and_newest_comments(self, mock_gql, *_):
+        page = review_threads.THREAD_PAGE
+        nodes = [_node(100, "reviewer", "2026-01-01T00:00:00Z")]
+        nodes += [_node(100 + i, "agent-account" if i % 2 else "reviewer",
+                        f"2026-02-01T00:{i // 60:02d}:{i % 60:02d}Z", reply_to=100)
+                  for i in range(1, page + 11)]
+        nodes.append(_node(999, "reviewer", "2026-03-01T00:00:00Z", reply_to=100))
+        mock_gql.return_value = _response([_thread(False, nodes)])
+
+        result = server.github_pr_review_comments(pr_number=7)
+
+        ids = [c["id"] for c in result["comments"]]
+        self.assertEqual(999, ids[0], "the newest reply beyond the first 50 is returned")
+        self.assertIn(100, ids, "the root is returned with it")
+        self.assertNotIn(101, ids, "the middle of the thread is not")
+        self.assertEqual(len(set(ids)), len(ids))
+        self.assertEqual(review_threads.MAX_COMMENTS + 1, result["count"])
+        root = next(c for c in result["comments"] if c["id"] == 100)
+        self.assertFalse(root["thread_answered"])
+        self.assertEqual("reviewer", root["thread_last_author"])
+        self.assertEqual(len(nodes), root["thread_comment_count"])
+
+    @patch.object(server, "_github_graphql_request")
+    def test_short_thread_is_not_duplicated(self, mock_gql, *_):
         thread = _thread(False, [
             _node(100, "reviewer", "2026-01-01T00:00:00Z"),
             _node(101, "agent-account", "2026-01-02T00:00:00Z", reply_to=100),
         ])
-        thread["latest"] = {"nodes": [_node(160, "reviewer", "2026-02-01T00:00:00Z",
-                                            reply_to=100)]}
-        thread["comments"]["totalCount"] = 60
+        self.assertEqual(100, thread["latest"]["nodes"][0]["databaseId"])
         mock_gql.return_value = _response([thread])
 
         result = server.github_pr_review_comments(pr_number=7)
 
-        root = next(c for c in result["comments"] if c["id"] == 100)
-        self.assertFalse(root["thread_answered"])
-        self.assertEqual(60, root["thread_comment_count"])
+        self.assertEqual([101, 100], [c["id"] for c in result["comments"]])
+        self.assertTrue(result["comments"][1]["thread_answered"])
 
     @patch.object(server, "_github_graphql_request")
     def test_query_asks_for_reply_target_and_viewer(self, mock_gql, *_):
@@ -218,6 +282,9 @@ class TestReviewThreadState(unittest.TestCase):
         query = mock_gql.call_args[0][0]
         self.assertIn("replyTo { databaseId }", query)
         self.assertIn("viewer { login }", query)
+        self.assertIn("comments(first: 1)", query)
+        self.assertIn("latest: comments(last: $threadPage)", query)
+        self.assertEqual(review_threads.THREAD_PAGE, mock_gql.call_args[0][1]["threadPage"])
 
     @patch.object(server, "_github_graphql_request")
     def test_cut_keeps_root_of_a_fresh_reply_in_an_old_thread(self, mock_gql, *_):
@@ -284,6 +351,23 @@ class TestNewestWithRoots(unittest.TestCase):
 class TestCompanionAgentLogin(unittest.TestCase):
     """Merging companion PR listings keeps the ``agent_login`` of review comments."""
 
+    def test_differing_logins_are_kept_per_repository_only(self):
+        listings = {
+            ("owner", "repo"): {"ok": True, "comments": [{"id": 1}],
+                                "agent_login": "primary-account"},
+            ("other", "dep"): {"ok": True, "comments": [{"id": 2}],
+                               "agent_login": "other-org-account"},
+        }
+        with patch.object(companion_prs, "find_prs",
+                          return_value=[{"repo": "other/dep", "found": True, "number": 9}]):
+            result = companion_prs.combine(
+                "comments", "owner", "repo", 7, "feature/x", [("other", "dep")],
+                lambda o, r, n: listings[(o, r)])
+
+        self.assertNotIn("agent_login", result)
+        self.assertEqual(["primary-account", "other-org-account"],
+                         [p["agent_login"] for p in result["prs"]])
+
     def test_agent_login_survives_companion_merge(self):
         listings = {
             ("owner", "repo"): {"ok": True, "comments": [{"id": 1}],
@@ -298,6 +382,8 @@ class TestCompanionAgentLogin(unittest.TestCase):
                 lambda o, r, n: listings[(o, r)])
 
         self.assertEqual("agent-account", result["agent_login"])
+        self.assertEqual(["agent-account", "agent-account"],
+                         [p["agent_login"] for p in result["prs"]])
         self.assertEqual(2, result["count"])
 
     def test_listing_without_agent_login_adds_no_field(self):
@@ -308,6 +394,7 @@ class TestCompanionAgentLogin(unittest.TestCase):
                 lambda o, r, n: {"ok": True, "reviews": [{"id": n}]})
 
         self.assertNotIn("agent_login", result)
+        self.assertFalse(any("agent_login" in p for p in result["prs"]))
         self.assertEqual(2, result["count"])
 
     def test_agent_login_from_companion_when_primary_failed(self):
