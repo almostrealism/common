@@ -35,6 +35,7 @@ import io.almostrealism.profile.OperationProfileNode;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.scope.ArrayVariable;
+import io.almostrealism.sequence.DefaultIndex;
 import io.almostrealism.uml.Signature;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.CompressedRowTraversalOrdering;
@@ -1181,6 +1182,48 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 		assertTrue(cp(plain).containsIndex(3).orElseThrow());
 		assertFalse(cp(plain).containsIndex(4).orElseThrow());
 		assertFalse(cp(compact).containsIndex(2).orElseThrow());
+	}
+
+	/**
+	 * A composed ordering keeps an element absent when its first ordering gives it a negative
+	 * position only at run time: the position the composition gives it stays negative rather
+	 * than being shifted into a valid one by the second ordering, and the second ordering is
+	 * only ever asked about a position that exists, so a lookup in its place never reads its
+	 * index table out of bounds. Present elements are mapped through both orderings.
+	 */
+	@Test(timeout = 10000)
+	public void composedOrderingKeepsRuntimeAbsentElementsAbsent() {
+		DefaultIndex index = new DefaultIndex("element", 3);
+		List<Expression<Integer>> asked = new ArrayList<>();
+		TraversalOrdering dropFirst = idx -> (Expression<Integer>) idx.subtract(1);
+		TraversalOrdering shift = new DefaultTraversalOrdering(2, OptionalInt.empty());
+		TraversalOrdering recordingShift = position -> {
+			asked.add(position);
+			return shift.indexOf(position);
+		};
+
+		DelegatedTraversalOrdering composed = new DelegatedTraversalOrdering(dropFirst, shift);
+		Expression<Integer> position = composed.indexOf(index);
+		Expression<Boolean> member = composed.containsIndex(index);
+		int[] expectedPosition = { -1, 2, 3 };
+		boolean[] expectedMember = { false, true, true };
+		for (int i = 0; i < expectedPosition.length; i++) {
+			assertEquals("position of element " + i, expectedPosition[i],
+					position.withIndex(index, i).simplify().intValue().getAsInt());
+			assertEquals("membership of element " + i, expectedMember[i],
+					member.withIndex(index, i).simplify().booleanValue().orElseThrow());
+		}
+
+		DelegatedTraversalOrdering recorded = new DelegatedTraversalOrdering(dropFirst, recordingShift);
+		recorded.indexOf(index);
+		recorded.containsIndex(index);
+		assertFalse("the second ordering should be asked about the position", asked.isEmpty());
+		for (Expression<Integer> p : asked) {
+			for (int i = 0; i < 3; i++) {
+				assertTrue("the second ordering was asked about a negative position for element " + i,
+						p.withIndex(index, i).simplify().intValue().getAsInt() >= 0);
+			}
+		}
 	}
 
 	/**

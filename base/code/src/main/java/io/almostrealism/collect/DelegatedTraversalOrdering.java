@@ -18,7 +18,9 @@ package io.almostrealism.collect;
 
 import io.almostrealism.code.ArgumentProvider;
 import io.almostrealism.expression.BooleanConstant;
+import io.almostrealism.expression.Conditional;
 import io.almostrealism.expression.Expression;
+import io.almostrealism.expression.IntegerConstant;
 import io.almostrealism.relation.Delegated;
 
 import java.util.Objects;
@@ -68,15 +70,24 @@ public class DelegatedTraversalOrdering implements TraversalOrdering, Delegated<
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Returns {@code delegate.indexOf(order.indexOf(idx))}. When the first ordering maps the
-	 * index to a known negative position (an absent element), that position is returned and the
-	 * second ordering is not asked to map it, since doing so would read its index table out of
-	 * bounds.</p>
+	 * <p>Returns {@code delegate.indexOf(order.indexOf(idx))} for an index the first ordering
+	 * gives a position, and the first ordering's negative position for an absent element, so
+	 * the element stays absent rather than being mapped by the second ordering (a shift would
+	 * make it a valid position). When the position is known to be negative, it is returned and
+	 * the second ordering is not consulted at all; when it is known to be non-negative, the
+	 * second ordering's position is returned without a test. Otherwise the choice is made when
+	 * the index is known, and the second ordering is asked only about an
+	 * {@link #existingPosition(Expression) existing position}, so a lookup never reads its
+	 * index table out of bounds even where generated code computes both choices.</p>
 	 */
 	@Override
 	public Expression<Integer> indexOf(Expression<Integer> idx) {
 		Expression<Integer> position = order.indexOf(idx);
-		return position.upperBound(null).orElse(0) < 0 ? position : getDelegate().indexOf(position);
+		if (position.upperBound(null).orElse(0) < 0) return position;
+
+		Expression<Integer> mapped = getDelegate().indexOf(existingPosition(idx));
+		if (position.lowerBound(null).orElse(-1) >= 0) return mapped;
+		return (Expression<Integer>) Conditional.of(position.greaterThanOrEqual(0), mapped, position);
 	}
 
 	/**
@@ -85,15 +96,32 @@ public class DelegatedTraversalOrdering implements TraversalOrdering, Delegated<
 	 * <p>A logical index is a member when the first ordering gives it a position and the
 	 * second ordering gives that position a position in turn. When the first position is
 	 * known to be negative, the index is not a member and the second ordering is never
-	 * asked about it. Otherwise both tests are combined with a short-circuiting conjunction,
-	 * so generated code evaluates the second test only for a position that exists.</p>
+	 * asked about it. Otherwise both tests are combined with a conjunction, and the second
+	 * ordering is asked only about an {@link #existingPosition(Expression) existing position},
+	 * so its test is safe to evaluate whether or not the first one holds.</p>
 	 */
 	@Override
 	public Expression<Boolean> containsIndex(Expression<Integer> index) {
 		Expression<Integer> position = order.indexOf(index);
 		if (position.upperBound(null).orElse(0) < 0) return new BooleanConstant(false);
 
-		return order.containsIndex(index).and(getDelegate().containsIndex(position));
+		return order.containsIndex(index).and(getDelegate().containsIndex(existingPosition(index)));
+	}
+
+	/**
+	 * Returns the position the first ordering gives the index when that position exists, and
+	 * zero when it is negative (an absent element). The second ordering is only ever asked to
+	 * map this position: generated code may compute it before testing whether the element is
+	 * present, and a negative position passed to a lookup would read its index table out of
+	 * bounds. Whether the element is present is decided by the first position itself.
+	 *
+	 * @param idx the logical index
+	 * @return the first ordering's position for the index, or zero where it is negative
+	 */
+	public Expression<Integer> existingPosition(Expression<Integer> idx) {
+		Expression<Integer> position = order.indexOf(idx);
+		if (position.lowerBound(null).orElse(-1) >= 0) return position;
+		return (Expression<Integer>) Conditional.of(position.greaterThanOrEqual(0), position, new IntegerConstant(0));
 	}
 
 	/**
