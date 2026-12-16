@@ -20,6 +20,8 @@ if _MANAGER_DIR not in sys.path:
 
 from manager_test_support import server, _grant_all_scopes  # noqa: E402
 import github_api  # noqa: E402
+import companion_prs  # noqa: E402
+import review_threads  # noqa: E402
 
 
 class _ProxyResponse:
@@ -216,6 +218,111 @@ class TestReviewThreadState(unittest.TestCase):
         query = mock_gql.call_args[0][0]
         self.assertIn("replyTo { databaseId }", query)
         self.assertIn("viewer { login }", query)
+
+    @patch.object(server, "_github_graphql_request")
+    def test_cut_keeps_root_of_a_fresh_reply_in_an_old_thread(self, mock_gql, *_):
+        old = _thread(False, [
+            _node(1, "reviewer", "2025-01-01T00:00:00Z"),
+            _node(2, "agent-account", "2025-01-02T00:00:00Z", reply_to=1),
+            _node(3, "reviewer", "2026-12-01T00:00:00Z", reply_to=1),
+        ])
+        busy = [_thread(False, [_node(1000 + i, "reviewer", f"2026-06-{(i % 28) + 1:02d}T{i % 24:02d}:00:00Z")])
+                for i in range(review_threads.MAX_COMMENTS)]
+        mock_gql.return_value = _response(busy + [old])
+
+        result = server.github_pr_review_comments(pr_number=7)
+
+        ids = [c["id"] for c in result["comments"]]
+        self.assertIn(3, ids)
+        self.assertIn(1, ids)
+        self.assertNotIn(2, ids)
+        self.assertEqual(review_threads.MAX_COMMENTS + 1, result["count"])
+        root = next(c for c in result["comments"] if c["id"] == 1)
+        self.assertFalse(root["thread_answered"])
+        self.assertEqual(3, ids[0])
+        self.assertEqual(1, ids[-1])
+
+
+class TestNewestWithRoots(unittest.TestCase):
+    """``newest_with_roots`` selects the newest comments and every root they reach."""
+
+    @staticmethod
+    def _c(cid, created, reply_to=None):
+        return {"id": cid, "created_at": created, "in_reply_to_id": reply_to}
+
+    def test_under_limit_returns_everything_newest_first(self):
+        comments = [self._c(1, "2026-01-01"), self._c(2, "2026-01-03", 1),
+                    self._c(3, "2026-01-02")]
+        self.assertEqual([2, 3, 1],
+                         [c["id"] for c in review_threads.newest_with_roots(comments, 10)])
+
+    def test_empty_input(self):
+        self.assertEqual([], review_threads.newest_with_roots([], 5))
+
+    def test_zero_limit_selects_nothing(self):
+        self.assertEqual([], review_threads.newest_with_roots(
+            [self._c(1, "2026-01-01")], 0))
+
+    def test_root_already_selected_is_not_duplicated(self):
+        comments = [self._c(1, "2026-01-02"), self._c(2, "2026-01-03", 1),
+                    self._c(3, "2026-01-01")]
+        self.assertEqual([2, 1],
+                         [c["id"] for c in review_threads.newest_with_roots(comments, 2)])
+
+    def test_reply_to_a_reply_brings_the_thread_root(self):
+        comments = [self._c(1, "2026-01-01"), self._c(2, "2026-01-02", 1),
+                    self._c(3, "2026-01-05", 2), self._c(4, "2026-01-04")]
+        self.assertEqual([3, 1],
+                         [c["id"] for c in review_threads.newest_with_roots(comments, 1)])
+
+    def test_reply_whose_root_is_absent_is_kept_alone(self):
+        comments = [self._c(5, "2026-01-05", 99), self._c(4, "2026-01-04")]
+        self.assertEqual([5],
+                         [c["id"] for c in review_threads.newest_with_roots(comments, 1)])
+
+
+class TestCompanionAgentLogin(unittest.TestCase):
+    """Merging companion PR listings keeps the ``agent_login`` of review comments."""
+
+    def test_agent_login_survives_companion_merge(self):
+        listings = {
+            ("owner", "repo"): {"ok": True, "comments": [{"id": 1}],
+                                "agent_login": "agent-account"},
+            ("other", "dep"): {"ok": True, "comments": [{"id": 2}],
+                               "agent_login": "agent-account"},
+        }
+        with patch.object(companion_prs, "find_prs",
+                          return_value=[{"repo": "other/dep", "found": True, "number": 9}]):
+            result = companion_prs.combine(
+                "comments", "owner", "repo", 7, "feature/x", [("other", "dep")],
+                lambda o, r, n: listings[(o, r)])
+
+        self.assertEqual("agent-account", result["agent_login"])
+        self.assertEqual(2, result["count"])
+
+    def test_listing_without_agent_login_adds_no_field(self):
+        with patch.object(companion_prs, "find_prs",
+                          return_value=[{"repo": "other/dep", "found": True, "number": 9}]):
+            result = companion_prs.combine(
+                "reviews", "owner", "repo", 7, "feature/x", [("other", "dep")],
+                lambda o, r, n: {"ok": True, "reviews": [{"id": n}]})
+
+        self.assertNotIn("agent_login", result)
+        self.assertEqual(2, result["count"])
+
+    def test_agent_login_from_companion_when_primary_failed(self):
+        listings = {
+            ("owner", "repo"): {"ok": False, "error": "boom"},
+            ("other", "dep"): {"ok": True, "comments": [], "agent_login": "agent-account"},
+        }
+        with patch.object(companion_prs, "find_prs",
+                          return_value=[{"repo": "other/dep", "found": True, "number": 9}]):
+            result = companion_prs.combine(
+                "comments", "owner", "repo", 7, "feature/x", [("other", "dep")],
+                lambda o, r, n: listings[(o, r)])
+
+        self.assertEqual("agent-account", result["agent_login"])
+        self.assertEqual("boom", result["prs"][0]["error"])
 
 
 if __name__ == "__main__":

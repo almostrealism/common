@@ -260,7 +260,8 @@ def github_pr_review_comments(
     ``thread_answered=False`` is one that still needs a response.
 
     Returns:
-        dict with ok, ``comments`` (newest first, at most 50), ``count`` and
+        dict with ok, ``comments`` (the newest 50, plus the root of every
+        thread they reach, newest first), ``count`` and
         ``agent_login``; or ok=False with error details.
     """
     owner, repo_name, pr_number, effective_branch, companions, primary_error, err = (

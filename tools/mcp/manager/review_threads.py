@@ -58,7 +58,8 @@ each thread's latest comment. ``latest`` is read separately so a thread longer
 than the first page of comments still reports who spoke last."""
 
 MAX_COMMENTS = 50
-"""The most comments ``fetch_review_comments`` returns, newest first."""
+"""How many of the newest comments ``fetch_review_comments`` selects; the
+roots of their threads are returned beyond this count."""
 
 
 def _login(node: Optional[dict]) -> Optional[str]:
@@ -128,7 +129,8 @@ def fetch_review_comments(owner: str, repo: str, pr_number: int,
 
     Returns:
         ``{"ok": True, "comments": [...], "count": n, "agent_login": login}``
-        (newest first, at most :data:`MAX_COMMENTS`) or an error dict.
+        (selected by :func:`newest_with_roots` from :data:`MAX_COMMENTS`)
+        or an error dict.
     """
     all_comments = []
     agent_login = None
@@ -163,11 +165,53 @@ def fetch_review_comments(owner: str, repo: str, pr_number: int,
             break
         cursor = page_info.get("endCursor")
 
-    all_comments.sort(key=lambda c: c.get("created_at") or "", reverse=True)
-    # TODO(review): the newest-50 cut can drop an old root, losing thread_answered for a thread with a fresh reviewer reply.
-    top_comments = all_comments[:MAX_COMMENTS]
+    top_comments = newest_with_roots(all_comments, MAX_COMMENTS)
     return {"ok": True, "comments": top_comments, "count": len(top_comments),
             "agent_login": agent_login}
+
+
+def newest_with_roots(comments: list, limit: int) -> list:
+    """The newest ``limit`` comments, plus the root of every thread they reach.
+
+    Thread state (``thread_answered`` and the rest) is carried only by a
+    thread's root comment, and a root is usually the oldest comment of its
+    thread. A plain newest-first cut would keep a fresh reviewer reply while
+    dropping its root, hiding that the thread is waiting for an answer. Every
+    retained reply therefore brings its root along, so the result can exceed
+    ``limit`` by at most the number of threads it covers.
+
+    Args:
+        comments: Comment dicts from :func:`thread_comments`, any order.
+        limit: How many of the newest comments to select.
+
+    Returns:
+        The selected comments and their roots, newest first.
+    """
+    ordered = sorted(comments, key=lambda c: c.get("created_at") or "", reverse=True)
+    selected = ordered[:limit]
+    selected_ids = {c.get("id") for c in selected}
+    by_id = {c.get("id"): c for c in ordered}
+    for comment in list(selected):
+        root = by_id.get(_root_of(comment, by_id))
+        if root is not None and root.get("id") not in selected_ids:
+            selected.append(root)
+            selected_ids.add(root.get("id"))
+    selected.sort(key=lambda c: c.get("created_at") or "", reverse=True)
+    return selected
+
+
+def _root_of(comment: dict, by_id: dict) -> Optional[int]:
+    """The id of the root comment of ``comment``'s thread, following ``in_reply_to_id``
+    through ``by_id`` (comments keyed by id)."""
+    current = comment
+    seen = set()
+    while current.get("in_reply_to_id") is not None and current.get("id") not in seen:
+        seen.add(current.get("id"))
+        parent = by_id.get(current["in_reply_to_id"])
+        if parent is None:
+            return current["in_reply_to_id"]
+        current = parent
+    return current.get("id")
 
 
 def thread_root_id(owner: str, repo: str, comment_id: int) -> tuple:
