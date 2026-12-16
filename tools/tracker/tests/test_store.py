@@ -253,6 +253,34 @@ class TestFirstClosedAt(unittest.TestCase):
                         "UPDATE tasks SET first_closed_at = ? WHERE id = ?", (value, t["id"]))
         self.assertIsNotNone(self.store.get_task(t["id"])["first_closed_at"])
 
+    def test_a_direct_write_cannot_seed_a_closure_on_a_task_never_closed(self):
+        import sqlite3
+        t = self.store.create_task("Task")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.store._conn.execute(
+                "UPDATE tasks SET first_closed_at = updated_at WHERE id = ?", (t["id"],))
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.store._conn.execute(
+                "UPDATE tasks SET first_closed_at = '2026-03-01T00:00:00Z' WHERE id = ?",
+                (t["id"],))
+        self.assertIsNone(self.store.get_task(t["id"])["first_closed_at"])
+
+    def test_a_direct_write_cannot_stamp_a_closed_task_with_another_time(self):
+        import sqlite3
+        t = self.store.create_task("Task")
+        self.store._conn.execute(
+            "UPDATE tasks SET status = 'closed', updated_at = '2026-04-01T00:00:00Z' "
+            "WHERE id = ?", (t["id"],))
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.store._conn.execute(
+                "UPDATE tasks SET first_closed_at = '2000-01-01T00:00:00Z' WHERE id = ?",
+                (t["id"],))
+        self.assertIsNone(self.store.get_task(t["id"])["first_closed_at"])
+        self.store._conn.execute(
+            "UPDATE tasks SET first_closed_at = updated_at WHERE id = ?", (t["id"],))
+        self.assertEqual("2026-04-01T00:00:00Z",
+                         self.store.get_task(t["id"])["first_closed_at"])
+
     def test_migration_backfills_tasks_closed_before_v8(self):
         import migrate
         import sqlite3

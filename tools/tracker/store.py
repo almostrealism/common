@@ -35,7 +35,7 @@ def _is_timestamp(value) -> bool:
 # Task columns, in the order every query returns them. The headline projection
 # omits only the description, for callers scanning large backlogs.
 # first_closed_at is read-only: only TrackerStore._record_first_closures sets it,
-# and bulk import keeps an exported value on a task the import creates.
+# and bulk import keeps an exported value in the INSERT of a task it creates.
 _TASK_HEADLINE_COLUMNS = (
     "id", "title", "status", "priority", "stage", "source", "project_id",
     "release_id", "workstream_id", "created_at", "updated_at", "first_closed_at",
@@ -1044,26 +1044,6 @@ class TrackerStore:
             list(task_ids),
         )
 
-    def _carry_first_closure(self, task_id: str, first_closed_at) -> None:
-        """Keep an exported record's ``first_closed_at`` on task *task_id*,
-        which the import has just created.
-
-        An exported task that was closed and then reopened is open but carries
-        the time of its first closure; without this a migration or a restore
-        into a fresh tracker would lose that evidence. Only a task the import
-        creates takes the value: a task already stored keeps its own record,
-        because a NULL there means this tracker never saw it closed, and an
-        import must not manufacture a closure for it. An absent or empty value
-        changes nothing.
-        """
-        if first_closed_at in (None, ""):
-            return
-        self._conn.execute(
-            "UPDATE tasks SET first_closed_at = ? "
-            "WHERE id = ? AND first_closed_at IS NULL",
-            (first_closed_at, task_id),
-        )
-
     def delete_task(self, task_id: str) -> bool:
         """Delete a task. Returns True if a row was deleted.
 
@@ -1457,18 +1437,19 @@ class TrackerStore:
                 self._conn.execute(
                     "INSERT INTO tasks "
                     "(id, title, description, status, priority, stage, source, "
-                    " project_id, release_id, workstream_id, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " project_id, release_id, workstream_id, created_at, updated_at, "
+                    " first_closed_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (t["id"], t.get("title", ""), t.get("description"),
                      t.get("status", "open"), priority,
                      t.get("stage", "backlog"),
                      _normalized_source(t.get("source", "person")),
                      t.get("project_id"), t.get("release_id"),
                      t.get("workstream_id"),
-                     t.get("created_at") or now, t.get("updated_at") or now),
+                     t.get("created_at") or now, t.get("updated_at") or now,
+                     first_closed_at or None),
                 )
                 created["tasks"] += 1
-                self._carry_first_closure(t["id"], first_closed_at)
             self._record_first_closures([t["id"]])
 
         # Blockers are linked once every task exists, so a task may be blocked

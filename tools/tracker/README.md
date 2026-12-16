@@ -145,7 +145,10 @@ Every task record carries `first_closed_at`: the time it was first closed, or
 write that closes a task (create, update, bulk import, close-out), and it is
 never changed after that. Reopening a task leaves it set, the task endpoints
 have no field that writes it, and a trigger (`tasks_first_closed_immutable`, schema v8
-in `migrate.py`) refuses a direct database write. So an open task with
+in `migrate.py`) refuses a direct database update that changes or clears it,
+or that sets it on a task other than by stamping a closed task with its own
+`updated_at`, so a direct write cannot seed a closure on a task that was never
+closed. So an open task with
 `first_closed_at` set has been reopened, and no caller can erase that evidence
 the way it can edit a description or delete an artifact. Agents that close
 tasks, such as the backlog-triage round, rely on it to leave reopened tasks

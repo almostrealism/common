@@ -274,8 +274,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_one_ready_per_workstream
 #           by a trigger, because a trigger that writes back to tasks would run
 #           ahead of the tasks_fts triggers and corrupt that index. Once set it
 #           cannot be changed or cleared: no task endpoint writes it, bulk
-#           import only keeps an exported value on a task the import creates,
-#           and the trigger below refuses any direct write. Reopening a task
+#           import only keeps an exported value in the INSERT of a task the
+#           import creates, and the trigger below refuses any other update of
+#           it. An update may only stamp a NULL with the closed task's own
+#           updated_at, so a direct write cannot seed a fabricated closure on
+#           a task that was never closed. Reopening a task
 #           leaves it set, so an open task with this column set was reopened,
 #           and no caller can delete that evidence the way it can edit a
 #           description or delete an artifact. A closed task that existed
@@ -290,9 +293,11 @@ UPDATE tasks SET first_closed_at = updated_at WHERE status = 'closed';
 
 CREATE TRIGGER IF NOT EXISTS tasks_first_closed_immutable
 BEFORE UPDATE OF first_closed_at ON tasks
-WHEN old.first_closed_at IS NOT NULL
-    AND new.first_closed_at IS NOT old.first_closed_at BEGIN
-    SELECT RAISE(ABORT, 'first_closed_at cannot be changed once set');
+WHEN new.first_closed_at IS NOT old.first_closed_at
+    AND (old.first_closed_at IS NOT NULL
+         OR new.status IS NOT 'closed'
+         OR new.first_closed_at IS NOT new.updated_at) BEGIN
+    SELECT RAISE(ABORT, 'first_closed_at is set only by closing a task, and never changed');
 END;
 """
 
