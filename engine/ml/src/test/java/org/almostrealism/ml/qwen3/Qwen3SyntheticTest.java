@@ -333,17 +333,8 @@ public class Qwen3SyntheticTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 60000)
 	public void generateStopsAtAnyStopTokenAndChecksCacheLength() {
-		Qwen3Config config = new Qwen3Config(64, 192, 2, 4, 4, 100, 8, true, 10000.0);
 		List<Integer> loaded = new ArrayList<>();
-		Qwen3 model = new Qwen3(config, null, Qwen3Tokenizer.createTestTokenizer()) {
-			@Override
-			protected AutoregressiveModel<Integer> model(OperationProfile profile,
-														 ComputeRequirement... requirements) {
-				return new AutoregressiveModel<>(new PackedCollection(1), loaded::add,
-						() -> new PackedCollection(1), output -> loaded.get(loaded.size() - 1) + 1,
-						new PackedCollection(1));
-			}
-		};
+		Qwen3 model = successorModel(loaded);
 
 		try {
 			assertArrayEquals(new int[] { 11, 12, 13 }, model.generate(new int[] { 9, 10 }, 6, 20, 13));
@@ -359,10 +350,38 @@ public class Qwen3SyntheticTest extends TestSuiteBase {
 				assertTrue("A refused prompt was fed to the model", loaded.isEmpty());
 			}
 
+			try {
+				model.generate(new int[] { 1, 2, 3, 4, 5, 6, 7, 8, 9 }, -1);
+				fail("A negative limit let a prompt of 9 tokens past 8 positions");
+			} catch (IllegalArgumentException expected) {
+				assertTrue("A prompt longer than the caches was fed to the model", loaded.isEmpty());
+			}
+
 			assertArrayEquals(new int[] { 4, 5, 6, 7, 8 }, model.generate(new int[] { 1, 2, 3 }, 5));
 		} finally {
 			model.destroy();
 		}
+	}
+
+	/**
+	 * Creates a {@link Qwen3} with a {@link Qwen3Config#seqLen} of 8 whose compiled model is
+	 * replaced by a stub: every token fed to it is appended to {@code loaded}, and the token it
+	 * samples is always one more than the last token it was fed.
+	 *
+	 * @param loaded receives every token fed to the stub model, in order
+	 * @return a model that needs no weights and compiles nothing
+	 */
+	private static Qwen3 successorModel(List<Integer> loaded) {
+		Qwen3Config config = new Qwen3Config(64, 192, 2, 4, 4, 100, 8, true, 10000.0);
+		return new Qwen3(config, null, Qwen3Tokenizer.createTestTokenizer()) {
+			@Override
+			protected AutoregressiveModel<Integer> model(OperationProfile profile,
+														 ComputeRequirement... requirements) {
+				return new AutoregressiveModel<>(new PackedCollection(1), loaded::add,
+						() -> new PackedCollection(1), output -> loaded.get(loaded.size() - 1) + 1,
+						new PackedCollection(1));
+			}
+		};
 	}
 
 	/**

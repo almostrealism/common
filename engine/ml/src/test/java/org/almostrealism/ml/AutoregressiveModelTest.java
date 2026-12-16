@@ -255,4 +255,22 @@ public class AutoregressiveModelTest extends TestSuiteBase {
 			model.destroy();
 		}
 	}
+
+	/** A negative limit is rejected before any prompt token is fed to the model. */
+	@Test(timeout = 60000)
+	public void generateRejectsNegativeLimit() {
+		RecordingGenerator generator = new RecordingGenerator();
+		AutoregressiveModel<Integer> model = generator.model;
+
+		try {
+			try {
+				model.generate(new Integer[] { 1, 2 }, -1, t -> false);
+				Assert.fail("Generation started with a negative limit");
+			} catch (IllegalArgumentException expected) {
+				Assert.assertTrue(generator.loaded.isEmpty());
+			}
+		} finally {
+			model.destroy();
+		}
+	}
 }

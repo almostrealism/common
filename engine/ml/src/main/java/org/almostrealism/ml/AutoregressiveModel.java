@@ -410,11 +410,16 @@ public class AutoregressiveModel<T> implements Destroyable {
 	 * @param limit  the most tokens to generate
 	 * @param stop   whether a generated token ends the continuation; that token is included
 	 * @return the generated tokens, in order
-	 * @throws IllegalArgumentException if the prompt is empty
+	 * @throws IllegalArgumentException if the prompt is empty or {@code limit} is negative; either
+	 *                                  is refused before anything is fed
 	 */
 	public List<T> generate(T[] prompt, int limit, Predicate<T> stop) {
 		if (prompt.length == 0) {
 			throw new IllegalArgumentException("A prompt needs at least one token");
+		}
+
+		if (limit < 0) {
+			throw new IllegalArgumentException("A limit of " + limit + " tokens is negative");
 		}
 
 		reset();

@@ -375,12 +375,13 @@ public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 	 * @param limit  the most tokens to generate
 	 * @param stop   the tokens that end the continuation; the stop token generated is included
 	 * @return the generated token ids
-	 * @throws IllegalArgumentException if the prompt is empty, or the prompt and {@code limit}
-	 *                                  tokens would not fit in the {@link Qwen3Config#seqLen}
-	 *                                  positions of the caches
+	 * @throws IllegalArgumentException if the prompt is empty, {@code limit} is negative, or the
+	 *                                  prompt and {@code limit} tokens would not fit in the
+	 *                                  {@link Qwen3Config#seqLen} positions of the caches; each
+	 *                                  is refused before anything is fed
 	 */
 	public int[] generate(int[] prompt, int limit, int... stop) {
-		if (prompt.length + limit > config.seqLen) {
+		if (prompt.length + Math.max(limit, 0) > config.seqLen) {
 			throw new IllegalArgumentException("A prompt of " + prompt.length + " tokens and "
 					+ limit + " more do not fit in " + config.seqLen + " positions");
 		}
