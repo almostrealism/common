@@ -918,9 +918,11 @@ following, and nothing else.
    - `EVALUATE_IN_FUNC_LAMBDA`: `.evaluate(` inside the arguments of a `func(` call, in
      every tree (no allowed files: a `func` lambda is never a pipeline boundary).
 
-   `Vector.java` and the other host-value types already exempt in
-   `SetMemLiteralsDetector` (`Pair`, `Ray`, `TransformMatrix`, `RGB`) are exempt from
-   `VECTOR_HOST_ARITHMETIC`/`COMPONENT_HOST_ARITHMETIC` inside their own definitions only.
+   As landed, only `Vector.java` (which defines the deprecated methods) is exempt from
+   `VECTOR_HOST_ARITHMETIC`/`COMPONENT_HOST_ARITHMETIC`, in both `HostMathDetector` and
+   the edit hook. The other host-value types exempt in `SetMemLiteralsDetector` (`Pair`,
+   `Ray`, `TransformMatrix`, `RGB`) are not exempt: their existing host math is carried
+   as baseline entries, and a new host-math line in any of them is rejected.
 3. **A grandfathered baseline beside `setmem-violation-baseline.tsv`**:
    `engine/utils/src/main/resources/org/almostrealism/util/host-math-violation-baseline.tsv`,
    in the same `rule\tpath\tcount\tsource` format, with the same exact-source matching
