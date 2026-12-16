@@ -38,10 +38,12 @@ import org.almostrealism.time.TemporalFeatures;
 
 import java.io.File;
 import java.io.IOException;
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 
 /**
  * Primary container for audio sample data with FFT analysis capabilities.
@@ -408,8 +410,14 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	 * the framework's compiled, device-resident path rather than copying the samples to
 	 * a host {@code double[]} and looping in Java. Output frame {@code i} reads source
 	 * position {@code i*step}; the floor of that position is the left neighbour and
-	 * {@code position-floor} its fraction, each clamped to the last source frame so the
-	 * final frames do not read past the end. {@code frames} is always at least one: a
+	 * {@code position-floor} its fraction, each neighbour clamped to the last source frame
+	 * so the final frames do not read past the end. The position is never formed as a
+	 * single-precision product: with the rates reduced to {@code advance/period} by their
+	 * greatest common divisor, frame {@code n*period + r} sits {@code r*advance/period}
+	 * frames after source frame {@code n*advance}, so the floor is a sum of integers and the
+	 * fraction a ratio of integers within one period. Both are therefore exact, and every
+	 * output frame is the same however the computation is split into kernels or however
+	 * many frames the source has. {@code frames} is always at least one: a
 	 * {@link WaveData} wraps a {@link PackedCollection}, which rejects a zero-size buffer,
 	 * so an empty channel can neither reach this code nor be returned from it.</p>
 	 *
@@ -428,12 +436,23 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 
 		int frames = getFrameCount();
 		int length = resampledFrameCount(frames, this.sampleRate, sampleRate);
-		double step = (double) this.sampleRate / sampleRate;
+		int divisor = BigInteger.valueOf(this.sampleRate).gcd(BigInteger.valueOf(sampleRate)).intValue();
+		int advance = this.sampleRate / divisor;
+		int period = sampleRate / divisor;
+		int periods = (length + period - 1) / period;
+
+		CollectionProducer origins = repeat(period, traverse(1,
+				integers(0, periods).multiply(c(advance)).reshape(periods, 1)));
+		// TODO(review): c(double...) allocates two period-sized tables per call that are never destroyed.
+		CollectionProducer offsets = repeat(periods, c(IntStream.range(0, period)
+				.mapToDouble(r -> (double) ((long) r * advance / period)).toArray()));
+		CollectionProducer fractions = repeat(periods, c(IntStream.range(0, period)
+				.mapToDouble(r -> ((long) r * advance % period) / (double) period).toArray()));
 
 		Producer<PackedCollection> samples = cp(source);
-		CollectionProducer positions = integers(0, length).multiply(c(step));
-		CollectionProducer floors = floor(positions);
-		CollectionProducer fraction = subtract(positions, floors);
+		CollectionProducer floors = subset(shape(length),
+				add(origins.reshape(periods * period), offsets.reshape(periods * period)), 0);
+		CollectionProducer fraction = subset(shape(length), fractions.reshape(periods * period), 0);
 		Producer<PackedCollection> last = c((double) (frames - 1));
 		Producer<PackedCollection> left = min(floors, last);
 		Producer<PackedCollection> right = min(add(floors, c(1.0)), last);
