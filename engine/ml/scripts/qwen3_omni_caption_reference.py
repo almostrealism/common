@@ -60,20 +60,20 @@ class Vocabulary:
             self.ids = json.load(handle)
         with open(os.path.join(directory, "tokenizer_config.json")) as handle:
             added = json.load(handle)["added_tokens_decoder"]
-        self.special = {entry["content"]: int(index) for index, entry in added.items()}
-        self.ids.update(self.special)
+        self.added = {entry["content"]: int(index) for index, entry in added.items()}
+        self.special = {int(index) for index, entry in added.items() if entry.get("special", False)}
+        self.ids.update(self.added)
         self.names = {index: name for name, index in self.ids.items()}
         self.bytes = byte_decoder()
 
     def decode(self, ids):
-        """The text of ids, special tokens left out."""
-        special = set(self.special.values())
-        text = "".join(self.names[i] for i in ids if i not in special)
+        """The text of ids: added tokens flagged ``special`` are left out, the rest kept as text."""
+        text = "".join(self.names[i] for i in ids if i not in self.special)
         return bytes(self.bytes[c] for c in text).decode("utf-8", errors="replace")
 
     def prompt(self, rows):
         """The ids of the chat template's prompt for one clip of ``rows`` encoder rows."""
-        s = self.special
+        s = self.added
         return ([s["<|im_start|>"], self.ids["user"], self.ids["Ċ"], s["<|audio_start|>"]]
                 + [s["<|audio_pad|>"]] * rows
                 + [s["<|audio_end|>"], s["<|im_end|>"], self.ids["Ċ"],
@@ -108,9 +108,9 @@ def main():
     ids = vocabulary.prompt(audio.shape[0])
     decoder = Qwen3MoeReference(args.checkpoint, "thinker.")
     x = decoder.embed(np.array(ids))
-    x[np.array(ids) == vocabulary.special["<|audio_pad|>"]] = audio
+    x[np.array(ids) == vocabulary.added["<|audio_pad|>"]] = audio
 
-    generated, logits = decoder.greedy(x, args.generate, stop=(vocabulary.special["<|im_end|>"],))
+    generated, logits = decoder.greedy(x, args.generate, stop=(vocabulary.added["<|im_end|>"],))
     caption = vocabulary.decode(generated)
     report = {"samples": len(waveform), "rows": audio.shape[0], "prompt": ids, "generated": generated,
               "caption": caption, "positions": []}

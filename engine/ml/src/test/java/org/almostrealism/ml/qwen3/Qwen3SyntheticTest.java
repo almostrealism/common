@@ -357,6 +357,13 @@ public class Qwen3SyntheticTest extends TestSuiteBase {
 				assertTrue("A prompt longer than the caches was fed to the model", loaded.isEmpty());
 			}
 
+			try {
+				model.generate(new int[] { 1, 2, 3 }, Integer.MAX_VALUE);
+				fail("A limit whose sum with the prompt overflows fit in 8 positions");
+			} catch (IllegalArgumentException expected) {
+				assertTrue("A prompt with an overflowing limit was fed to the model", loaded.isEmpty());
+			}
+
 			assertArrayEquals(new int[] { 4, 5, 6, 7, 8 }, model.generate(new int[] { 1, 2, 3 }, 5));
 		} finally {
 			model.destroy();

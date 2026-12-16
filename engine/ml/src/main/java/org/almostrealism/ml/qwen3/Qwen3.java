@@ -381,7 +381,7 @@ public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 	 *                                  is refused before anything is fed
 	 */
 	public int[] generate(int[] prompt, int limit, int... stop) {
-		if (prompt.length + Math.max(limit, 0) > config.seqLen) {
+		if (prompt.length > config.seqLen || Math.max(limit, 0) > config.seqLen - prompt.length) {
 			throw new IllegalArgumentException("A prompt of " + prompt.length + " tokens and "
 					+ limit + " more do not fit in " + config.seqLen + " positions");
 		}
