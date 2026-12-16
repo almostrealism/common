@@ -487,7 +487,11 @@ class ToolReadinessTest(unittest.TestCase):
                  ({"state": "success"}, "no valid total_count"),
                  ({"total_count": 1, "state": "passing"}, "unknown state 'passing'"),
                  ({"total_count": 1, "state": ""}, "unknown state ''"),
-                 ({"total_count": 1}, "unknown state None"))
+                 ({"total_count": 1}, "unknown state None"),
+                 ({"total_count": 1, "state": ["success"]},
+                  "unknown state ['success']"),
+                 ({"total_count": 1, "state": {"state": "success"}},
+                  "unknown state {'state': 'success'}"))
         for status, error in cases:
             mock_gh.reset_mock()
             mock_gh.side_effect = [pull(labels=(READY,)), forbidden, forbidden, status]

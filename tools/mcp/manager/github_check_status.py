@@ -74,7 +74,7 @@ def combined_commit_state(payload) -> tuple:
     if count == 0:
         return "", None
     state = payload.get("state")
-    if state not in COMMIT_STATUS_STATES:
+    if not isinstance(state, str) or state not in COMMIT_STATUS_STATES:
         return "", f"the combined commit status carried an unknown state {state!r}"
     return state, None
 
