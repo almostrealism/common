@@ -273,6 +273,8 @@ def _stage_reasons(labels: Optional[list], subject: str, blockers: list,
         blockers.append(f"the labels of {subject} could not be read, so the "
                         "labeller's stage cannot be confirmed")
         return
+    # TODO(review): a companion repo with no labeller workflow never reads
+    # ready here; confirm every dependent repo runs the labeller.
     if not any(label.startswith(STAGE_LABEL_PREFIX) for label in labels):
         waiting.append(f"the labeller has not reported a stage on {subject} "
                        f"(no '{STAGE_LABEL_PREFIX}...' label)")
