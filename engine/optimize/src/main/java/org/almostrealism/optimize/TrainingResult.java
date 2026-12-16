@@ -95,7 +95,9 @@ public class TrainingResult {
 	}
 
 	/**
-	 * Returns the total number of training steps (batches processed).
+	 * Returns the number of training steps taken in this training run (this call to
+	 * {@link ModelOptimizer#optimize(int)}), one per dataset entry, so one per batch when the
+	 * dataset is batched.
 	 */
 	public int getTotalSteps() {
 		return totalSteps;

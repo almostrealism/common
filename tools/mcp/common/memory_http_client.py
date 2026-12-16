@@ -9,6 +9,7 @@ centralized memory service.
 import json
 import logging
 import os
+import socket
 import time
 from typing import Optional
 from urllib.error import HTTPError, URLError
@@ -42,6 +43,68 @@ _MAX_RETRIES = 2
 
 # Delay between retries (seconds)
 _RETRY_DELAY = 0.5
+
+
+class MemoryServerError(ConnectionError):
+    """An HTTP error status (400 or above) answered by the ar-memory server.
+
+    ar-memory answers its errors with a JSON body such as
+    ``{"ok": false, "error": "content is required"}``. That body describes a
+    failed request, never a result, so it is raised rather than returned.
+    Subclassing :class:`ConnectionError` keeps every caller's existing error
+    path in force.
+
+    Args:
+        status: The HTTP status code.
+        message: The server's ``error`` field, or the start of the raw body
+            when the body carries none.
+    """
+
+    def __init__(self, status: int, message: str):
+        super().__init__(f"ar-memory HTTP {status}: {message}")
+        self.status = status
+        self.message = message
+
+    @classmethod
+    def from_http_error(cls, error: HTTPError) -> "MemoryServerError":
+        """Build the error from an :class:`HTTPError`, reading its body.
+
+        Args:
+            error: The error raised by ``urlopen``.
+
+        Returns:
+            The error carrying the status and the server's message.
+        """
+        try:
+            body = error.read().decode("utf-8", errors="replace")
+        except (OSError, AttributeError):
+            body = ""
+        message = body[:300]
+        try:
+            parsed = json.loads(body)
+            if isinstance(parsed, dict) and parsed.get("error"):
+                message = str(parsed["error"])
+        except json.JSONDecodeError:
+            pass
+        return cls(error.code, message or str(error.reason))
+
+
+class MemoryResponseError(ConnectionError):
+    """A successful ar-memory answer whose body does not have the expected shape.
+
+    A listing endpoint answers its list under a known key. A body without
+    that key (an ``{"ok": false, "error": ...}`` answered with a success
+    status, or any other unexpected shape) is not an HTTP error status, so it
+    is kept distinct from :class:`MemoryServerError`. Subclassing
+    :class:`ConnectionError` keeps every caller's existing error path in force.
+
+    Args:
+        message: What the body lacked, or the body's own ``error`` field.
+    """
+
+    def __init__(self, message: str):
+        super().__init__(f"ar-memory response malformed: {message}")
+        self.message = message
 
 
 class MemoryHTTPClient:
@@ -199,8 +262,8 @@ class MemoryHTTPClient:
         if branch:
             payload["branch"] = branch
 
-        result = self._post("/api/memory/search", payload)
-        return result.get("results", result) if isinstance(result, dict) else result
+        result = self._post("/api/memory/search", payload, idempotent=True)
+        return self._unwrap(result, "results")
 
     def search_by_branch(
         self,
@@ -228,8 +291,8 @@ class MemoryHTTPClient:
             "namespace": "" if not namespace else namespace,
             "limit": limit,
         }
-        result = self._post("/api/memory/branch", payload)
-        return result.get("results", result) if isinstance(result, dict) else result
+        result = self._post("/api/memory/branch", payload, idempotent=True)
+        return self._unwrap(result, "results")
 
     def delete(self, entry_id: str, namespace: str = "default") -> dict:
         """Delete a memory entry by ID.
@@ -240,10 +303,15 @@ class MemoryHTTPClient:
 
         Returns:
             Status of the deletion.
+
+        Raises:
+            MemoryServerError: If no such entry exists; ar-memory answers
+                an unknown id with a 404.
         """
         return self._request(
             "DELETE",
             f"/api/memory/{quote(entry_id, safe='')}?namespace={quote(namespace, safe='')}",
+            idempotent=True,
         )
 
     def list_entries(
@@ -268,7 +336,7 @@ class MemoryHTTPClient:
         if tag:
             params["tag"] = tag
         result = self._get(f"/api/memory/list?{urlencode(params)}")
-        return result.get("entries", result) if isinstance(result, dict) else result
+        return self._unwrap(result, "entries")
 
     def namespace_stats(
         self,
@@ -294,7 +362,7 @@ class MemoryHTTPClient:
         if params:
             path += f"?{urlencode(params)}"
         result = self._get(path)
-        return result.get("namespaces", result) if isinstance(result, dict) else result
+        return self._unwrap(result, "namespaces")
 
     def health(self) -> dict:
         """Health check for the ar-memory server.
@@ -334,13 +402,71 @@ class MemoryHTTPClient:
     # Internal HTTP methods
     # -----------------------------------------------------------------
 
+    @staticmethod
+    def _unwrap(result: dict | list, key: str) -> list:
+        """Extract the list a listing endpoint returns under ``key``.
+
+        Args:
+            result: The parsed response body.
+            key: The field that holds the list.
+
+        Returns:
+            The list itself, or ``result`` when it already is one.
+
+        Raises:
+            MemoryResponseError: If the body is a dict without ``key`` — an
+                error answer (``{"ok": false, "error": ...}``) or an
+                unexpected shape — so it never stands in for the list.
+        """
+        if isinstance(result, list):
+            return result
+        if isinstance(result, dict) and isinstance(result.get(key), list):
+            return result[key]
+        message = result.get("error") if isinstance(result, dict) else None
+        raise MemoryResponseError(str(message or f"response has no '{key}' list"))
+
+    @staticmethod
+    def _never_reached_server(error: BaseException) -> bool:
+        """Whether a transport failure proves the request was never received.
+
+        A refused connection or an unresolvable host fails before any byte
+        of the request is sent, so repeating even a write is harmless. A
+        timeout, a reset, or any other failure may have happened after the
+        server read and committed the request, so it proves nothing.
+
+        Args:
+            error: The exception ``urlopen`` or the response read raised.
+
+        Returns:
+            True only for a refused connection or a name-resolution failure,
+            whether raised bare or wrapped in a :class:`URLError`.
+        """
+        cause = error.reason if isinstance(error, URLError) else error
+        return isinstance(cause, (ConnectionRefusedError, socket.gaierror))
+
     def _get(self, path: str, timeout: int = _REQUEST_TIMEOUT) -> dict | list:
         """GET a JSON resource from the ar-memory server."""
-        return self._request("GET", path, timeout=timeout)
+        return self._request("GET", path, timeout=timeout, idempotent=True)
 
-    def _post(self, path: str, payload: dict, timeout: int = _REQUEST_TIMEOUT) -> dict | list:
-        """POST a JSON payload to the ar-memory server."""
-        return self._request("POST", path, payload=payload, timeout=timeout)
+    def _post(
+        self,
+        path: str,
+        payload: dict,
+        timeout: int = _REQUEST_TIMEOUT,
+        idempotent: bool = False,
+    ) -> dict | list:
+        """POST a JSON payload to the ar-memory server.
+
+        Args:
+            path: URL path.
+            payload: JSON body.
+            timeout: Request timeout in seconds.
+            idempotent: True for a read carried over POST (a search), whose
+                5xx answer may be retried; False for a write, which may
+                already have been committed when the 5xx was answered.
+        """
+        return self._request("POST", path, payload=payload, timeout=timeout,
+                             idempotent=idempotent)
 
     def _request(
         self,
@@ -348,6 +474,7 @@ class MemoryHTTPClient:
         path: str,
         payload: Optional[dict] = None,
         timeout: int = _REQUEST_TIMEOUT,
+        idempotent: bool = False,
     ) -> dict | list:
         """Make an HTTP request with retry logic.
 
@@ -356,12 +483,25 @@ class MemoryHTTPClient:
             path: URL path.
             payload: Optional JSON body.
             timeout: Request timeout in seconds.
+            idempotent: Whether repeating the request is harmless. A 5xx
+                answer, a timeout, or a connection dropped mid-exchange is
+                retried only when it is; a write carries no idempotency key,
+                so retrying it could store it twice. A write is retried only
+                after a failure that proves the server never received it
+                (see :meth:`_never_reached_server`).
 
         Returns:
             Parsed JSON response.
 
         Raises:
-            ConnectionError: If the server is unreachable after retries.
+            MemoryServerError: If the server answers with any status of 400
+                or above. A 4xx answer, and a 5xx answer to a request that
+                is not idempotent, is raised at once; a 5xx answer to an
+                idempotent request is retried and raised when the retries
+                are spent.
+            ConnectionError: If the server is unreachable after retries, or
+                at once when a request that is not idempotent fails in a way
+                that leaves open whether the server received it.
         """
         url = self._base_url.rstrip("/") + path
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload else None
@@ -384,20 +524,15 @@ class MemoryHTTPClient:
                         return {"ok": True}
                     return json.loads(body)
             except HTTPError as e:
-                body = e.read().decode("utf-8", errors="replace")
-                try:
-                    return json.loads(body)
-                except json.JSONDecodeError:
-                    last_error = ConnectionError(
-                        f"ar-memory HTTP {e.code}: {body[:300]}"
-                    )
-                    # Don't retry client errors (4xx)
-                    if 400 <= e.code < 500:
-                        raise last_error from e
+                last_error = MemoryServerError.from_http_error(e)
+                if e.code < 500 or not idempotent:
+                    raise last_error from e
             except (URLError, OSError, TimeoutError) as e:
                 last_error = ConnectionError(
                     f"ar-memory unreachable at {url}: {e}"
                 )
+                if not idempotent and not self._never_reached_server(e):
+                    raise last_error from e
 
             if attempt < _MAX_RETRIES:
                 time.sleep(_RETRY_DELAY)

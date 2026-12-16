@@ -186,6 +186,22 @@ ways, none of which CI depends on:
    wrapper forwards the trigger from its own environment and can itself create
    the workstream. A workstream without it
    leaves its PR unmergeable until someone starts the test run by hand.
+   The controller also starts it when no review is coming for a validate run
+   whose gates passed: `auto-review` publishes `gates_passed`, and
+   `auto-review-submit` passes it as `SETTLE_WITHOUT_REVIEW`, which is `false`
+   when any of the gates `auto-review` does not wait for
+   (`checkstyle-integrity-check`, `vendor-promotion-log`,
+   `agent-volume-isolation`, `docker-build`; the submit job lists them in its
+   `needs` for this alone) failed or was cancelled. `deploy-rehearsal` is not
+   among them: it runs for up to 90 minutes, and waiting for it would hold every
+   review that long. When the
+   controller then refuses the pass because automated jobs are off, or skips it
+   because the same pass already ran on the head commit (only a companion
+   branch moved), it starts the test run of every repository in the pair and
+   `submit-agent-job.sh` marks the head with the `settled-ci` status, which the
+   labeller reads as `ci: full tests`. A failing gate never settles this way,
+   and a test failure while automated jobs are off still dispatches no fix
+   (`ci: needs attention`). See "Pull request pairs" in `tools/ci/README.md`.
    `tools/tests/test_settled_ci_registration.py` pins this.
 2. **The `Start Tests` workflow** (`start-tests.yaml`). Dispatch it on master and
    name the branch. It creates the deployment with the `START_TESTS_TOKEN`
@@ -1254,6 +1270,35 @@ The accelerator jobs upload surefire reports — `surefire-mac-group-*` and
 `surefire-media-cl-group-*` (OpenCL), `surefire-cuda-group-*` and
 `surefire-media-cuda-group-*` (CUDA) — so a failure specific to one backend,
 which a Linux CPU run would not surface, is still parsed and auto-resolved.
+
+**Every test lane collects crash reports.** A forked JVM that dies natively (a
+driver SIGABRT or SIGSEGV, a JIT compiler crash) writes no surefire XML. Each
+lane's Maven test steps therefore run under `set -o pipefail` and tee their
+output to `${{ runner.temp }}/mvn-<module>-test.log`. An `always()` **Extract
+crash reports** step runs `tools/ci/extract-crash-reports.sh` over those logs,
+and an **Upload Crash Reports** step uploads the result only when that extraction
+succeeded (`steps.extract-crash-reports.outcome == 'success'`), so a directory the
+script refused to replace is never published. The CPU lanes
+upload `crash-reports-cpu` and `crash-reports-media` (7 days). The accelerator
+lanes upload `crash-reports-mac-group-*`, `crash-reports-media-mac-group-*`,
+`crash-reports-cl-group-*`, `crash-reports-media-cl-group-*`,
+`crash-reports-cuda-group-*` and `crash-reports-media-cuda-group-*`, kept for
+3 days. A clean run uploads nothing. After a crash the artifact holds the crash
+summary, dumpstreams, `hs_err_pid*.log` and `replay_pid*.log` files, plus a
+`host/` directory with:
+
+- core-dump metadata (settings and the core files present, never a core);
+- kernel log lines naming the GPU driver, a faulting process or the OOM killer;
+- a GPU status snapshot;
+- on macOS, the `java*` DiagnosticReports written during this job (newer than
+  the `crash-job-start` marker the lane touches before its tests).
+
+Every file is size- and count-bounded. The step names the artifact and its files
+in the job summary (`CRASH_REPORT_ARTIFACT`). `auto-resolve` downloads the
+`crash-reports-*` artifacts with `merge-multiple: false` because every
+artifact's summary is named `crash-summary.txt`, and `build-vm-crash-prompt.sh`
+quotes each one. See "Crash Report Artifacts" in `CI_ARCHITECTURE.md`.
+`tools/tests/test_gpu_lane_crash_reports.py` pins the accelerator lanes' wiring.
 
 **Every accelerator lane is part of the `all-checks` merge gate.** The CL and
 CUDA jobs were each informational at first, outside the gate and the

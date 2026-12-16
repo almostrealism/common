@@ -27,6 +27,7 @@ import org.almostrealism.io.JobOutput;
 import org.almostrealism.io.OutputHandler;
 import org.hsqldb.Server;
 
+import java.io.Closeable;
 import java.io.EOFException;
 import java.io.Externalizable;
 import java.io.FileInputStream;
@@ -64,7 +65,7 @@ import java.util.function.Consumer;
  *
  * @author  Michael Murray
  */
-public class OutputServer implements Runnable, Consumer<JobOutput>, ConsoleFeatures {
+public class OutputServer implements Runnable, Consumer<JobOutput>, Closeable, ConsoleFeatures {
 
 	/**
 	 * The types a client may send: a {@link Query} to execute, or a
@@ -384,11 +385,12 @@ public class OutputServer implements Runnable, Consumer<JobOutput>, ConsoleFeatu
 	 *   <li>If the object is a {@link org.almostrealism.io.JobOutput}, stores
 	 *       it in the local database.</li>
 	 * </ul>
-	 * EOF, class-not-found, and I/O errors are logged and the loop continues.
+	 * EOF, class-not-found, and I/O errors are logged and the loop continues
+	 * until {@link #close()} closes the server socket.
 	 */
 	@Override
 	public void run() {
-		while (true) {
+		while (!this.socket.isClosed()) {
 			boolean done = false;
 			
 			try (Socket s = this.socket.accept();
@@ -412,12 +414,36 @@ public class OutputServer implements Runnable, Consumer<JobOutput>, ConsoleFeatu
 			} catch (ClassNotFoundException cnf) {
 				warn("DB Server: Received an unknown class type.", cnf);
 			} catch (IOException ioe) {
-				if (!done) {
+				if (!done && !this.socket.isClosed()) {
 					warn("DB Server: IO Error (" + ioe.getMessage() + ")", ioe);
 				}
 			} catch (Exception e) {
 				warn("DB Server: " + e, e);
 			}
 		}
+	}
+
+	/**
+	 * Stops serving socket requests: closes the server socket, which ends the
+	 * accept loop started by {@link #init(Properties, io.flowtree.Server)} once its
+	 * pending {@code accept} fails. The database connection stays open, so
+	 * in-process storage and queries keep working. Closing a server that was never
+	 * initialised, or closing it twice, has no effect.
+	 *
+	 * @throws IOException if the server socket cannot be closed
+	 */
+	@Override
+	public void close() throws IOException {
+		if (this.socket != null) this.socket.close();
+	}
+
+	/**
+	 * Returns {@code true} once {@link #close()} has closed the server socket.
+	 * A server that was never initialised has no socket and is not closed.
+	 *
+	 * @return {@code true} if the server no longer accepts socket requests
+	 */
+	public boolean isClosed() {
+		return this.socket != null && this.socket.isClosed();
 	}
 }

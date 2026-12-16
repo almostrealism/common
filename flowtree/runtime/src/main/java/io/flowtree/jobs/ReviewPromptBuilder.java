@@ -76,6 +76,7 @@ final class ReviewPromptBuilder {
         StringBuilder sb = new StringBuilder();
         appendHeader(sb);
         appendContext(sb, job);
+        sb.append(pullRequestSection(BranchPullRequests.forJob(job)));
         appendTaskPrompt(sb, job);
         appendNewFiles(sb, job);
         appendNewTypes(sb, job);
@@ -116,6 +117,31 @@ final class ReviewPromptBuilder {
             sb.append("  workstream:    ").append(wsUrl).append('\n');
         }
         sb.append('\n');
+    }
+
+    /**
+     * Returns the section listing the branch's open pull request in every
+     * repository when the branch spans dependent repositories, so the review
+     * reads the threads on the companion pull requests as well as the primary
+     * one. A review that looked only at the primary pull request has let an
+     * open thread on a companion pull request through repeatedly, even after
+     * naming the companion in its own notes.
+     *
+     * @param pullRequests the branch's pull requests
+     * @return the section, or an empty string for a single-repository branch
+     */
+    static String pullRequestSection(BranchPullRequests pullRequests) {
+        if (!pullRequests.spansDependentRepositories()) return "";
+        StringBuilder sb = new StringBuilder();
+        sb.append("PULL REQUESTS ON THIS BRANCH (every repository)\n");
+        sb.append(pullRequests.listing("  ", "(none found)"));
+        sb.append("Read the unresolved review threads on EVERY one of these pull requests, ");
+        sb.append("not only the primary repository's: github_pr_review_comments called ");
+        sb.append("without org/repo returns them all, each labelled by repo. A thread on a ");
+        sb.append("companion pull request in a dependent repository is in scope for this ");
+        sb.append("review exactly as one on the primary pull request -- fix it if it is on ");
+        sb.append("the allowed list below, otherwise defer it as described.\n\n");
+        return sb.toString();
     }
 
     /** Appends the original task prompt, truncated to {@link #MAX_TASK_PROMPT_CHARS}. */
