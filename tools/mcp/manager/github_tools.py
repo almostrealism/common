@@ -1264,13 +1264,15 @@ def github_pr_labels(
     - ``implementation_in_progress``: "ci: implementing", an agent is
       implementing the approved plan.
     - ``ci_in_progress``: nothing blocks it yet, but CI or the labeller's
-      stage is still running.
+      stage is still running, or the labeller has not given it a "ci:"
+      stage yet.
     - ``blocked``: failing, missing or partly unreadable CI, an unresolved
       review thread, a merge conflict, GitHub's ``blocked`` mergeable state,
       "ci: needs attention"/"ci: review limit"/"ci: stalled", or a companion
       PR that is a draft, failing, labelled, conflicted or has open threads.
-    - ``ready_to_merge``: not a draft, CI passed on the head commit and no
-      unresolved review thread on the PR or any companion PR.
+    - ``ready_to_merge``: not a draft, labelled "ci: ready for review", CI
+      passed on the head commit and no unresolved review thread on the PR or
+      any companion PR.
     - ``merged`` / ``closed``: no longer open.
 
     ``merge_blockers`` gives the reasons in words. Strictly read-only: it

@@ -23,7 +23,8 @@ The values of ``merge_readiness``:
 - ``implementation_in_progress`` — ``ci: implementing``: an agent is
   implementing the approved plan and has not pushed its first commit.
 - ``ci_in_progress`` — not a draft, nothing blocks it, but CI on the head is
-  still running, the labeller reports a stage still in progress, or GitHub
+  still running, the labeller reports a stage still in progress (or has not
+  reported a ``ci:`` stage at all yet), or GitHub
   has not yet computed (or the payload does not report) whether the PR
   merges cleanly.
 - ``blocked`` — not a draft, and something a person or agent must act on
@@ -140,7 +141,9 @@ def derive(pr: dict, ci_status: Optional[str], unresolved: Optional[int],
     Args:
         pr: The GitHub PR detail payload (``draft``, ``state``,
             ``merged_at``, ``labels``, ``mergeable`` and ``mergeable_state``
-            are read). A payload missing either mergeability field, such as
+            are read). Labels carrying no ``ci:`` stage at all mean the
+            labeller has not reported on the PR yet, so it is still waiting.
+            A payload missing either mergeability field, such as
             a pull-request listing entry, never reads as ready to merge. Only
             ``state`` ``"closed"`` is closed; any ``state`` other than
             ``"open"`` (missing, ``null``, unrecognised) blocks, as do
@@ -262,11 +265,17 @@ def _stage_reasons(labels: Optional[list], subject: str, blockers: list,
     ``ci:`` label this reader does not know blocks (it fails closed when the
     labeller's vocabulary drifts). Labels that
     could not be read (``None``, or anything but a list of non-empty strings)
-    block, since they may hide an attention label."""
+    block, since they may hide an attention label. The labeller gives every
+    open PR a ``ci:`` stage, so labels with none (an empty list included) mean
+    it has not reported yet: waiting, never ready."""
     if not isinstance(labels, list) \
             or any(not isinstance(label, str) or not label for label in labels):
         blockers.append(f"the labels of {subject} could not be read, so the "
                         "labeller's stage cannot be confirmed")
+        return
+    if not any(label.startswith(STAGE_LABEL_PREFIX) for label in labels):
+        waiting.append(f"the labeller has not reported a stage on {subject} "
+                       f"(no '{STAGE_LABEL_PREFIX}...' label)")
         return
     for label in labels:
         if label in ATTENTION_LABELS:
@@ -372,9 +381,9 @@ def unresolved_thread_count(owner: str, repo: str, number: int) -> Optional[int]
 
     Returns:
         The count, or ``None`` on any error. An incomplete page (a missing
-        ``reviewThreads``, ``nodes`` or ``pageInfo``, a thread without an
-        ``isResolved`` flag, or a next page whose cursor is missing or was
-        already followed) is an error, so a partial answer is never read as
+        ``repository``, ``reviewThreads``, ``nodes`` or ``pageInfo``, a thread
+        without an ``isResolved`` flag, or a next page whose cursor is not a
+        non-empty string or was already followed) is an error, so a partial answer is never read as
         "no unresolved threads" and a cycling cursor cannot loop forever.
     """
     count = 0
@@ -387,7 +396,10 @@ def unresolved_thread_count(owner: str, repo: str, number: int) -> Optional[int]
         if not isinstance(result, dict) or result.get("errors") \
                 or not isinstance(result.get("data"), dict):
             return None
-        pull = (result["data"].get("repository") or {}).get("pullRequest")
+        repository = result["data"].get("repository")
+        if not isinstance(repository, dict):
+            return None
+        pull = repository.get("pullRequest")
         if not isinstance(pull, dict):
             return None
         threads = pull.get("reviewThreads")
@@ -404,7 +416,8 @@ def unresolved_thread_count(owner: str, repo: str, number: int) -> Optional[int]
         count += sum(1 for thread in nodes if not thread["isResolved"])
         if not page["hasNextPage"]:
             return count
-        if not page.get("endCursor") or page["endCursor"] in seen:
+        if not isinstance(page.get("endCursor"), str) or not page["endCursor"] \
+                or page["endCursor"] in seen:
             return None
         cursor = page["endCursor"]
         seen.add(cursor)

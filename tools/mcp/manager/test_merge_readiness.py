@@ -174,7 +174,7 @@ class DeriveTest(unittest.TestCase):
         result = self.readiness(pull(draft=True, mergeable_state="draft"))
         self.assertEqual(result["merge_readiness"],
                          merge_readiness.PLAN_AWAITING_LAUNCH)
-        companion = {"repo": "o/dep", "number": 3, "draft": True, "labels": [],
+        companion = {"repo": "o/dep", "number": 3, "draft": True, "labels": [READY],
                      "mergeable": True, "mergeable_state": "draft",
                      "ci_status": "success", "unresolved": 0}
         result = self.readiness(pull(labels=(READY,)), companions=[companion])
@@ -263,7 +263,7 @@ class DeriveTest(unittest.TestCase):
                 pull(mergeable_state=state)), state)
 
     def test_a_missing_or_malformed_draft_flag_is_never_ready(self):
-        clean = {"repo": "o/dep", "number": 3, "draft": False, "labels": [],
+        clean = {"repo": "o/dep", "number": 3, "draft": False, "labels": [READY],
                  "mergeable": True, "mergeable_state": "clean",
                  "ci_status": "success", "unresolved": 0}
         for draft in (None, "false", 0):
@@ -310,7 +310,7 @@ class DeriveTest(unittest.TestCase):
         self.assertEqual(result["merge_blockers"], [
             "GitHub reports a failing or pending commit status on this PR "
             "(mergeable_state 'unstable')"])
-        companion = {"repo": "o/dep", "number": 3, "draft": False, "labels": [],
+        companion = {"repo": "o/dep", "number": 3, "draft": False, "labels": [READY],
                      "mergeable": True, "mergeable_state": "unstable",
                      "ci_status": "success", "unresolved": 0}
         paired = self.readiness(pull(labels=(READY,)), companions=[companion])
@@ -329,7 +329,7 @@ class DeriveTest(unittest.TestCase):
         self.assertEqual(unknown["merge_readiness"], merge_readiness.CI_IN_PROGRESS)
 
     def test_an_unmergeable_companion_blocks_the_pair(self):
-        companion = {"repo": "o/dep", "number": 3, "draft": False, "labels": [],
+        companion = {"repo": "o/dep", "number": 3, "draft": False, "labels": [READY],
                      "mergeable": False, "mergeable_state": "clean",
                      "ci_status": "success", "unresolved": 0}
         result = self.readiness(pull(), companions=[companion])
@@ -362,19 +362,20 @@ class DeriveTest(unittest.TestCase):
                          merge_readiness.CLOSED)
 
     def test_a_companion_draft_or_thread_blocks_the_pair(self):
-        clean = {"repo": "o/dep", "number": 3, "draft": False, "labels": [],
+        clean = {"repo": "o/dep", "number": 3, "draft": False, "labels": [READY],
                  "mergeable": True, "mergeable_state": "clean",
                  "ci_status": "success", "unresolved": 0}
-        self.assertEqual(self.readiness(pull(), companions=[clean])["merge_readiness"],
+        ready = pull(labels=(READY,))
+        self.assertEqual(self.readiness(ready, companions=[clean])["merge_readiness"],
                          merge_readiness.READY_TO_MERGE)
         for change in ({"draft": True}, {"unresolved": 2},
                        {"ci_status": "failure"}, {"error": "HTTP 403"}):
-            result = self.readiness(pull(), companions=[dict(clean, **change)])
+            result = self.readiness(ready, companions=[dict(clean, **change)])
             self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED,
                              change)
 
     def test_a_companion_stage_or_mergeability_holds_the_pair(self):
-        clean = {"repo": "o/dep", "number": 3, "draft": False, "labels": [],
+        clean = {"repo": "o/dep", "number": 3, "draft": False, "labels": [READY],
                  "mergeable": True, "mergeable_state": "clean",
                  "ci_status": "success", "unresolved": 0}
         cases = (({"labels": ["ci: stalled"]}, merge_readiness.BLOCKED),
@@ -390,10 +391,36 @@ class DeriveTest(unittest.TestCase):
                  ({"mergeable": None, "mergeable_state": "unknown"},
                   merge_readiness.CI_IN_PROGRESS))
         for change, expected in cases:
-            result = self.readiness(pull(), companions=[dict(clean, **change)])
+            result = self.readiness(pull(labels=(READY,)),
+                                    companions=[dict(clean, **change)])
             self.assertEqual(result["merge_readiness"], expected, change)
             self.assertTrue(any("companion PR o/dep#3" in reason
                                 for reason in result["merge_blockers"]), change)
+
+    def test_no_stage_label_is_never_ready(self):
+        """The labeller gives every open PR a ``ci:`` stage, so a green PR whose
+        labels carry none (empty, or only labels of other owners) has not been
+        reported on yet: it waits rather than reading as ready to merge."""
+        reason = ("the labeller has not reported a stage on this PR "
+                  "(no 'ci: ...' label)")
+        for labels in ((), ("enhancement",), ("bug", "cistern")):
+            result = self.readiness(pull(labels=labels))
+            self.assertEqual(result, {
+                "merge_readiness": merge_readiness.CI_IN_PROGRESS,
+                "merge_blockers": [reason]}, labels)
+        blocked = self.readiness(pull(), unresolved=1)
+        self.assertEqual(blocked["merge_readiness"], merge_readiness.BLOCKED)
+        self.assertEqual(blocked["merge_blockers"][-1], reason)
+
+    def test_a_companion_without_a_stage_label_holds_the_pair(self):
+        companion = {"repo": "o/dep", "number": 3, "draft": False, "labels": [],
+                     "mergeable": True, "mergeable_state": "clean",
+                     "ci_status": "success", "unresolved": 0}
+        result = self.readiness(pull(labels=(READY,)), companions=[companion])
+        self.assertEqual(result, {
+            "merge_readiness": merge_readiness.CI_IN_PROGRESS,
+            "merge_blockers": ["the labeller has not reported a stage on "
+                               "companion PR o/dep#3 (no 'ci: ...' label)"]})
 
     def test_unresolved_thread_count_counts_only_unresolved(self):
         with patch.object(server, "_github_graphql_request",
@@ -426,6 +453,26 @@ class DeriveTest(unittest.TestCase):
         missing = {"data": {"repository": {"pullRequest": {}}}}
         with patch.object(server, "_github_graphql_request", return_value=missing):
             self.assertIsNone(merge_readiness.unresolved_thread_count("o", "r", 1))
+
+    def test_a_malformed_repository_is_unreadable_rather_than_raising(self):
+        for repository in (None, [], ["x"], "repo", 7, True):
+            answer = {"data": {"repository": repository}}
+            with patch.object(server, "_github_graphql_request",
+                              return_value=answer):
+                self.assertIsNone(
+                    merge_readiness.unresolved_thread_count("o", "r", 1),
+                    repository)
+
+    def test_a_non_string_cursor_is_unreadable_rather_than_followed(self):
+        for cursor in (["c1"], {"c": 1}, 5, True):
+            answer = {"data": {"repository": {"pullRequest": {"reviewThreads": {
+                "pageInfo": {"hasNextPage": True, "endCursor": cursor},
+                "nodes": [{"isResolved": False}]}}}}}
+            with patch.object(server, "_github_graphql_request",
+                              return_value=answer) as gql:
+                self.assertIsNone(
+                    merge_readiness.unresolved_thread_count("o", "r", 1), cursor)
+            self.assertEqual(gql.call_count, 1, cursor)
 
     def test_review_threads_are_counted_across_pages(self):
         def page(cursor, has_next, *resolved):
