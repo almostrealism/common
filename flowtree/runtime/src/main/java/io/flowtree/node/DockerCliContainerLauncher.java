@@ -156,7 +156,11 @@ public class DockerCliContainerLauncher extends ProcessContainerLauncher {
 	 * started. Docker would otherwise create the missing bind-mount source itself, as
 	 * {@code root}, leaving it unwritable by the image's non-root {@code agent} user and
 	 * losing the transcript. Creating it here — as the host Server's own user, matching
-	 * what the agent start scripts do — keeps it writable by the worker.
+	 * what the agent start scripts do — keeps it writable by the worker wherever the
+	 * daemon maps the bind's ownership to the container user (Colima, Docker Desktop) or
+	 * the host Server's uid equals the image's {@code agent} uid. On a native Linux daemon
+	 * with a different uid the directory stays unwritable to the worker; the transcript
+	 * writer then logs a warning and the job itself still runs and reports normally.
 	 *
 	 * @param request  the container to start.
 	 * @throws IOException  if the directory cannot be created.
