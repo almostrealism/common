@@ -225,6 +225,13 @@ public abstract class WorkerProcessNode extends Node {
 	 * That includes a launch, input delivery or output read that fails because the kill
 	 * removed the worker: a failure under cancellation is reported, not thrown.</p>
 	 *
+	 * <p>Once the worker has been started, any failure before its exit status is known —
+	 * an output read error, an interrupted wait, an unexpected runtime exception — stops
+	 * the worker through {@link ContainerLauncher#kill(String)} before the failure
+	 * propagates. Closing the session's output does not end the worker process, so without
+	 * this the Node would forget a live job and leave its container or account worker
+	 * running. The launcher's own process handle is reaped by the JVM once it exits.</p>
+	 *
 	 * <p>A failure of the job's own output consumer is not a worker failure either: by
 	 * then the worker has finished the job and pushed its work, so retrying it would
 	 * repeat completed work. It is logged rather than thrown, as the native path absorbs
@@ -250,10 +257,16 @@ public abstract class WorkerProcessNode extends Node {
 			ContainerRequest request = buildRequest(j, workerName, launchId);
 
 			ContainerSession session = launcher.launch(request);
-			if (worker.isCancelled()) launcher.kill(workerName);
-
-			ContainerWorkerResult result = consumeOutput(session, worker);
-			int exit = session.awaitExit();
+			ContainerWorkerResult result;
+			int exit;
+			try {
+				if (worker.isCancelled()) launcher.kill(workerName);
+				result = consumeOutput(session, worker);
+				exit = session.awaitExit();
+			} catch (Exception e) {
+				launcher.kill(workerName);
+				throw e;
+			}
 
 			if (result != null) forwardOutput(j, result);
 

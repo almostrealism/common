@@ -580,6 +580,76 @@ public class DockerNodeTest extends TestSuiteBase {
 	}
 
 	/**
+	 * An output read that fails while the container is still running stops the container
+	 * before the failure propagates, so the Node never forgets a live worker.
+	 */
+	@Test(timeout = 10000)
+	public void outputReadFailureKillsTheRunningContainer() {
+		StubContainerSession session = StubContainerSession.blockingExit(0, null)
+				.failingRead(new IOException("Stream closed"));
+		StubContainerLauncher launcher = new StubContainerLauncher(session);
+		DockerNode node = new DockerNode(null, 4, 4, dockerConfig(), launcher);
+		StubContainerJob job = new StubContainerJob("task-read-failure");
+
+		try {
+			node.launch(job);
+			Assert.fail("an output read failure must propagate as a failure");
+		} catch (Exception expected) {
+			Assert.assertEquals("the failure is the read failure", "Stream closed",
+					expected.getMessage());
+		}
+		Assert.assertEquals("the still-running container is killed exactly once",
+				List.of(session.name()), launcher.killed);
+		Assert.assertEquals("the exit is never awaited after the read failed",
+				1, session.reachedExit.getCount());
+		Assert.assertTrue("the future is still completed", job.getCompletableFuture().isDone());
+	}
+
+	/**
+	 * An interrupted wait for the container's exit stops the container before the
+	 * interruption propagates.
+	 */
+	@Test(timeout = 10000)
+	public void interruptedExitWaitKillsTheRunningContainer() throws Exception {
+		StubContainerSession session = StubContainerSession.blockingExit(0, null);
+		StubContainerLauncher launcher = new StubContainerLauncher(session);
+		DockerNode node = new DockerNode(null, 4, 4, dockerConfig(), launcher);
+		StubContainerJob job = new StubContainerJob("task-interrupted");
+		AtomicReference<Exception> thrown = new AtomicReference<>();
+
+		Thread runner = new Thread(() -> {
+			try {
+				node.launch(job);
+			} catch (Exception e) {
+				thrown.set(e);
+			}
+		});
+		runner.start();
+		Assert.assertTrue("the launch reaches the container wait",
+				session.reachedExit.await(5, TimeUnit.SECONDS));
+
+		runner.interrupt();
+		runner.join(5000);
+
+		Assert.assertTrue("the interruption propagates",
+				thrown.get() instanceof InterruptedException);
+		Assert.assertEquals("the container is killed exactly once",
+				List.of(session.name()), launcher.killed);
+		Assert.assertTrue("the future is still completed", job.getCompletableFuture().isDone());
+	}
+
+	/** A container that finishes normally is never killed. */
+	@Test(timeout = 10000)
+	public void completedContainerIsNotKilled() throws Exception {
+		StubContainerLauncher launcher = new StubContainerLauncher(StubContainerSession.completing(0, null));
+		DockerNode node = new DockerNode(null, 4, 4, dockerConfig(), launcher);
+
+		node.launch(new StubContainerJob("task-clean"));
+
+		Assert.assertTrue("a finished container is not killed", launcher.killed.isEmpty());
+	}
+
+	/**
 	 * A failure of the host output sink after the container finished is not a container
 	 * failure: the launch returns normally, so completed work is never retried.
 	 */
