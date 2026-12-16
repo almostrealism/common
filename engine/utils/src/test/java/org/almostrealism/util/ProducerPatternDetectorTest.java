@@ -188,6 +188,22 @@ public class ProducerPatternDetectorTest extends PolicyDetectorTestBase {
 		Assert.assertFalse(detector.hasViolations());
 	}
 
+	/** A boundary method name in an unrelated file that shares a boundary basename is still flagged. */
+	@Test(timeout = 10000)
+	public void ignoresBoundaryNameInUnrelatedSameNamedFile() throws IOException {
+		Path other = writeSourceAt("domain/physics/src/main/java/org/almostrealism/physics/Mesh.java",
+				"public class Mesh {\n" +
+				"\tpublic static Mesh gridSurface(PackedCollection heights) {\n" +
+				"\t\tPackedCollection v = vertices.evaluate();\n" +
+				"\t\treturn null;\n" +
+				"\t}\n" +
+				"}\n");
+		ProducerPatternDetector detector = new ProducerPatternDetector(other.getParent(), ViolationBaseline.empty());
+		detector.scanFile(other);
+		Assert.assertEquals(1, detector.getViolations().size());
+		Assert.assertEquals(3, detector.getViolations().get(0).getLineNumber());
+	}
+
 	/** A grandfathered site passes; the same call on an edited line fails. */
 	@Test(timeout = 10000)
 	public void baselinedSitePassesAndEditedLineFails() throws IOException {

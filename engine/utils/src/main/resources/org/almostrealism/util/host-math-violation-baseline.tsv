@@ -19,12 +19,6 @@ COMPONENT_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/primitive
 COMPONENT_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/primitives/RigidSphere.java	1	this.vertices[k][2] = this.state.x.getZ() + r * costheta;
 COMPONENT_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/primitives/Sphere.java	1	c.getY() + r, c.getZ() - r, c.getZ() + r);
 COMPONENT_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/primitives/Sphere.java	1	return new BoundingSolid(c.getX() - r, c.getX() + r, c.getY() - r,
-COMPONENT_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/space/GeometryStack.java	1	scale.setX(scale.getX() * g.scale.getX());
-COMPONENT_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/space/GeometryStack.java	1	scale.setX(scale.getX() / g.scale.getX());
-COMPONENT_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/space/GeometryStack.java	1	scale.setY(scale.getY() * g.scale.getY());
-COMPONENT_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/space/GeometryStack.java	1	scale.setY(scale.getY() / g.scale.getY());
-COMPONENT_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/space/GeometryStack.java	1	scale.setZ(scale.getZ() * g.scale.getZ());
-COMPONENT_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/space/GeometryStack.java	1	scale.setZ(scale.getZ() / g.scale.getZ());
 COMPONENT_HOST_ARITHMETIC	engine/render/src/main/java/org/almostrealism/raytrace/RenderParameters.java	1	return p -> new Pair(x + p.getX(), height - 1 - p.getY() - y);
 COMPONENT_HOST_ARITHMETIC	engine/render/src/main/java/org/almostrealism/render/SuperSampler.java	1	double q = pos.getY() + ((double) j / (double) ev[i].length);
 COMPONENT_HOST_ARITHMETIC	engine/render/src/main/java/org/almostrealism/render/SuperSampler.java	1	double r = pos.getX() + ((double) i / (double) ev.length);
@@ -92,8 +86,6 @@ PRODUCER_EVALUATE_IN_COMPUTATION	compute/geometry/src/main/java/org/almostrealis
 PRODUCER_EVALUATE_IN_COMPUTATION	compute/geometry/src/main/java/org/almostrealism/geometry/computations/RankedChoiceEvaluable.java	1	PackedCollection rs = p.getRank().get().evaluate(args);
 PRODUCER_EVALUATE_IN_COMPUTATION	compute/geometry/src/main/java/org/almostrealism/geometry/computations/RankedChoiceEvaluable.java	1	return best == null ? null : best.get().evaluate(args);
 PRODUCER_EVALUATE_IN_COMPUTATION	compute/geometry/src/main/java/org/almostrealism/projection/ThinLensCamera.java	1	Ray ray = sray.evaluate(args);
-PRODUCER_EVALUATE_IN_COMPUTATION	compute/time/src/main/java/org/almostrealism/time/TemporalFeatures.java	1	.reshape(shape(numCoeffs)).evaluate();
-PRODUCER_EVALUATE_IN_COMPUTATION	compute/time/src/main/java/org/almostrealism/time/TemporalFeatures.java	1	.reshape(shape(numMelBands, numFreqBins)).evaluate();
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/chemistry/src/main/java/org/almostrealism/chem/SnellAbsorber.java	1	normal = (Vector) this.volume.getNormalAt(v((Vector) queue.get(0)[0])).get().evaluate();
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/color/src/main/java/org/almostrealism/color/BlendingShader.java	1	PackedCollection cc = this.coldColor.get().evaluate(p);
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/color/src/main/java/org/almostrealism/color/BlendingShader.java	1	PackedCollection hc = this.hotColor.get().evaluate(p);
@@ -160,9 +152,11 @@ PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/pr
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/primitives/RectangularLight.java	1	PackedCollection colorResult = getColorAt(vector()).get().evaluate();
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/primitives/RectangularLight.java	1	l[i] = new PointLight(new Vector(p.get().evaluate(), 0), in, color);
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/primitives/SpecularAbsorber.java	1	Vector n = new Vector(this.volume.getNormalAt(v(photon.position)).get().evaluate(), 0);
+PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/primitives/Sphere.java	1	.subtract(c(getSize())).evaluate().toDouble();
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/primitives/Sphere.java	1	Ray ray = new Ray((PackedCollection) fr.get().evaluate(args), 0);
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/primitives/Sphere.java	1	double b = ray.oDotd().evaluate(args).toDouble();
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/primitives/Sphere.java	1	double c = ray.oDoto().evaluate(args).toDouble();
+PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/primitives/Sphere.java	1	double distanceSq = lengthSq(subtract(cp(p), cp(getLocation()))).evaluate().toDouble();
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/primitives/Sphere.java	1	double g = ray.dDotd().evaluate(args).toDouble();
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/primitives/SphericalLight.java	1	PackedCollection colorResult = getColorAt(p).get().evaluate();
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/primitives/SphericalLight.java	1	l[i] = new PointLight(new Vector(p.get().evaluate(), 0), in, color);
@@ -170,25 +164,37 @@ PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/pr
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/primitives/SphericalVolume.java	1	return new Vector(x.get().evaluate(), 0).length() <= this.radius;
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/Animation.java	1	.evaluate(new Object[] { ((RigidBody) s).getState() }));
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/CachedMeshIntersectionKernel.java	1	if (a < 0) return new Vector(ZeroVector.getEvaluable().evaluate(), 0);
+PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/CameraPositioner.java	1	direction = new Vector(subtract(cp(sceneMidpoint), cp(location)).evaluate(), 0);
+PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/CameraPositioner.java	1	location = new Vector(add(cp(sceneMidpoint), offset).evaluate(), 0);
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/DefaultVertexData.java	1	points.setFrom(i * 9, ev.evaluate(triangles[i]), 0, 9);
+PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/GeometryStack.java	1	divide(cp(scale), cp(g.scale)).into(scale).evaluate();
+PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/GeometryStack.java	1	multiply(cp(scale), cp(g.scale)).into(scale).evaluate();
+PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/GeometryStack.java	1	this.location = new Vector(add(cp(location), cp(g.location)).evaluate(), 0);
+PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/GeometryStack.java	1	this.location = new Vector(subtract(cp(location), cp(g.location)).evaluate(), 0);
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/LSystem.java	4	PackedCollection result = (PackedCollection) dp.get().evaluate(); d = new Vector(result.toDouble(0), result.toDouble(1), result.toDouble(2));
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/LSystem.java	1	r = ((Statement) this.rules.get(o)).evaluate(o);
-PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/Mesh.java	1	.evaluate(), 0).dotProduct(trv);
+PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/Mesh.java	1	PackedCollection offset = corners.add(tf.points(shift, shift, shift)).evaluate();
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/Mesh.java	1	Vector tn = new Vector(tnp.get().evaluate(), 0);
-PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/Mesh.java	1	new Vector(((Triangle) this.triangles.get(face)).getNormalAt(Vector.blank()).get().evaluate(), 0).multiply(l));
+PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/Mesh.java	1	double[] perimeters = tf.perimeter(cp(getMeshPointData())).evaluate().toArray();
+PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/Mesh.java	1	return this.extrudeFace(face, new Vector(scale(normal, cp(pack(l))).evaluate(), 0));
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/Mesh.java	1	tf.triangle(tf.c(tf.p(points))).get().into(tdata.traverse(1)).evaluate();
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/MeshData.java	1	PackedCollection hit = closestHit(ray.evaluate(args));
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/MeshData.java	1	closestIntersection(1).into(hitBuffer).evaluate(this, ray);
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/MeshData.java	1	closestIntersection(count).into(destination).evaluate(this, rays);
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/MeshData.java	2	ray.into(rays).evaluate(args);
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/MeshData.java	1	raySix.setFrom(0, ray.evaluate(args), 0, 6);
+PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/StandardLightingRigs.java	1	rl.setLocation(new Vector(vf.add(vf.cp(rl.getLocation()), vf.vector(0.0, 6.0, 0.0)).evaluate(), 0));
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/SurfaceGroup.java	1	PackedCollection normalVal = childNormal.get().evaluate(args);
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/SurfaceGroup.java	1	PackedCollection pointVal = fp.get().evaluate(args);
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/Triangle.java	1	new AdaptEvaluable<>(intersectAt, er, new Provider<>(data.traverse(0))).evaluate(args)));
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/Triangle.java	1	this.data = dataProducer.evaluate(getPointData().traverse(0))
+PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/Vertex.java	1	add(cp(n), cp(norm)).into(n).evaluate();
+PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/Vertex.java	1	scale(cp(n), cp(pack(d))).into(norm).evaluate();
+PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/Vertex.java	1	subtract(cp(n), cp(norm)).into(n).evaluate();
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/distribution/OverlayBRDF.java	1	result.addTo(new Vector(child.getSample(in.toArray(), orient.toArray()).get().evaluate(), 0));
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/distribution/UniformHemisphericalDistribution.java	1	Vector r = UniformSphericalRandom.getInstance().evaluate(new Object[0]);
 PRODUCER_TODOUBLE_IN_COMPUTATION	base/code/src/main/java/io/almostrealism/expression/Atan2.java	1	return new Atan2(y.toDouble(), x.toDouble());
+PRODUCER_TODOUBLE_IN_COMPUTATION	base/code/src/main/java/io/almostrealism/expression/Erf.java	1	Expression<Double> x = input.getType() == Double.class ? (Expression<Double>) input : input.toDouble();
 PRODUCER_TODOUBLE_IN_COMPUTATION	base/code/src/main/java/io/almostrealism/expression/Exponent.java	1	return create(base.toDouble(), exponent.toDouble()).process();
 PRODUCER_TODOUBLE_IN_COMPUTATION	base/code/src/main/java/io/almostrealism/expression/UnaryMathFunction.java	1	return node.apply(input.toDouble());
 PRODUCER_TODOUBLE_IN_COMPUTATION	base/hardware/src/main/java/org/almostrealism/hardware/HardwareFeatures.java	1	double count = counter.toDouble(0) + 1;
@@ -236,8 +242,10 @@ PRODUCER_TODOUBLE_IN_COMPUTATION	domain/heredity/src/main/java/org/almostrealism
 PRODUCER_TODOUBLE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/primitives/Plane.java	1	double d = Math.abs(dotProduct(x, normal).get().evaluate().toDouble(0));
 PRODUCER_TODOUBLE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/primitives/Plane.java	1	double y = Math.abs(dotProduct(x, vector(up[0], up[1], up[2])).get().evaluate().toDouble(0));
 PRODUCER_TODOUBLE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/primitives/Plane.java	1	double z = Math.abs(dotProduct(x, vector(across[0], across[1], across[2])).get().evaluate().toDouble(0));
+PRODUCER_TODOUBLE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/primitives/Sphere.java	1	.subtract(c(getSize())).evaluate().toDouble();
 PRODUCER_TODOUBLE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/primitives/Sphere.java	1	double b = ray.oDotd().evaluate(args).toDouble();
 PRODUCER_TODOUBLE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/primitives/Sphere.java	1	double c = ray.oDoto().evaluate(args).toDouble();
+PRODUCER_TODOUBLE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/primitives/Sphere.java	1	double distanceSq = lengthSq(subtract(cp(p), cp(getLocation()))).evaluate().toDouble();
 PRODUCER_TODOUBLE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/primitives/Sphere.java	1	double g = ray.dDotd().evaluate(args).toDouble();
 PRODUCER_TODOUBLE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/CachedMeshIntersectionKernel.java	1	a = n < 0 ? -1 : (int) cache.toDouble(n * 2 + 1);
 PRODUCER_TODOUBLE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/CachedMeshIntersectionKernel.java	1	double cached = cache.toDouble(n * 2);
@@ -336,7 +344,6 @@ VECTOR_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/primitives/R
 VECTOR_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/primitives/RigidSphere.java	1	v.subtractFrom(this.state.x);
 VECTOR_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/primitives/SpecularAbsorber.java	1	double behind = this.volume.intersect(position, direction.minus());
 VECTOR_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/primitives/SpecularAbsorber.java	1	if (n.dotProduct(back) < 0) n = n.minus();
-VECTOR_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/primitives/Sphere.java	1	if (p.subtract(this.getLocation()).lengthSq() <= s * s + Intersection.e) {
 VECTOR_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/primitives/SphericalVolume.java	1	double b = p.dotProduct(d);
 VECTOR_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/primitives/SphericalVolume.java	1	double c = p.dotProduct(p) - radius * radius;
 VECTOR_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/primitives/SphericalVolume.java	1	double g = d.dotProduct(d);
@@ -352,21 +359,7 @@ VECTOR_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/space/Animat
 VECTOR_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/space/Animation.java	1	g.addTo((Vector) grad.getNormalAt(v(((RigidBody) s).getState().getLocation())).get()
 VECTOR_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/space/Animation.java	1	n.dotProduct(ita.transformAsOffset(ra.crossProduct(n)).crossProduct(ra)) +
 VECTOR_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/space/Animation.java	1	n.dotProduct(itb.transformAsOffset(rb.crossProduct(n)).crossProduct(rb)));
-VECTOR_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/space/CameraPositioner.java	1	Vector cameraPos = moveCamera.multiply(distance);
-VECTOR_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/space/CameraPositioner.java	1	Vector moveCamera = cameraDirection.divide(cameraDirection.length()).multiply(-1);
-VECTOR_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/space/CameraPositioner.java	1	direction = sceneMidpoint.subtract(location);
-VECTOR_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/space/CameraPositioner.java	1	location = sceneMidpoint.add(cameraPos);
 VECTOR_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/space/LSystem.java	1	p = p.add(d.multiply(dl / d.length()));
-VECTOR_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/space/Mesh.java	1	.evaluate(), 0).dotProduct(trv);
-VECTOR_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/space/Mesh.java	1	double d0 = v0.subtract(v1).length();
-VECTOR_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/space/Mesh.java	1	double d1 = v1.subtract(v2).length();
-VECTOR_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/space/Mesh.java	1	double d2 = v2.subtract(v0).length();
-VECTOR_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/space/Mesh.java	2	int a = this.addVector(v1.add(n));
-VECTOR_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/space/Mesh.java	2	int b = this.addVector(v2.add(n));
-VECTOR_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/space/Mesh.java	2	int c = this.addVector(v3.add(n));
-VECTOR_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/space/Vertex.java	1	norm.multiplyBy(d);
-VECTOR_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/space/Vertex.java	1	this.n.addTo(norm);
-VECTOR_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/space/Vertex.java	1	this.n.subtractFrom(norm);
 VECTOR_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/space/distribution/DirectionDistribution.java	1	if (multiplier != 1.0) r.multiplyBy(multiplier);
 VECTOR_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/space/distribution/OverlayBRDF.java	1	if (norm) result.normalize();
 VECTOR_HOST_ARITHMETIC	domain/space/src/main/java/org/almostrealism/space/distribution/OverlayBRDF.java	1	result.addTo(new Vector(child.getSample(in.toArray(), orient.toArray()).get().evaluate(), 0));

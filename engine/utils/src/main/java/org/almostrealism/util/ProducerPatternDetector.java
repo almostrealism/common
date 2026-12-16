@@ -81,7 +81,8 @@ public class ProducerPatternDetector extends PolicyViolationDetector {
 	);
 
 	/**
-	 * Host-build boundaries of the base, compute and domain layers, keyed by file name: the
+	 * Host-build boundaries of the base, compute and domain layers, keyed by repository-relative
+	 * path so that an unrelated file sharing a basename is not exempted: the
 	 * methods whose purpose is to materialize device-computed data on the host as a host
 	 * structure, where {@code .evaluate()} and {@code .toDouble()} are the point of the
 	 * method rather than a break in a computation graph. Each entry must name a method
@@ -95,8 +96,8 @@ public class ProducerPatternDetector extends PolicyViolationDetector {
 	 * </ul>
 	 */
 	private static final Map<String, Set<String>> HOST_BUILD_BOUNDARIES = Map.of(
-			"Mesh.java", Set.of("gridSurface"),
-			"MeshData.java", Set.of("getBoundingVolumeHierarchy")
+			"domain/space/src/main/java/org/almostrealism/space/Mesh.java", Set.of("gridSurface"),
+			"domain/space/src/main/java/org/almostrealism/space/MeshData.java", Set.of("getBoundingVolumeHierarchy")
 	);
 
 	/**
@@ -339,6 +340,24 @@ public class ProducerPatternDetector extends PolicyViolationDetector {
 	}
 
 	/**
+	 * Returns the host-build boundary methods of the file at {@code pathStr}, matching a
+	 * {@link #HOST_BUILD_BOUNDARIES} key only as a whole trailing path, so a file elsewhere
+	 * that merely shares the basename receives no exemption.
+	 *
+	 * @param pathStr  the scanned file's path, with {@code /} separators
+	 * @return the exempt method names, or an empty set
+	 */
+	private static Set<String> hostBuildBoundaryMethods(String pathStr) {
+		for (Map.Entry<String, Set<String>> entry : HOST_BUILD_BOUNDARIES.entrySet()) {
+			String key = entry.getKey();
+			if (pathStr.equals(key) || pathStr.endsWith("/" + key)) {
+				return entry.getValue();
+			}
+		}
+		return Set.of();
+	}
+
+	/**
 	 * Checks for {@code .evaluate()} and {@code .toDouble()} calls in computation source trees.
 	 *
 	 * <p>These calls break the computation graph when used inside model layers.
@@ -383,7 +402,7 @@ public class ProducerPatternDetector extends PolicyViolationDetector {
 		// Per-method exemptions scoped to this file (finer-grained than whole-file).
 		Set<String> fileEvaluateMethods = EVALUATE_ALLOWED_FILE_METHODS.getOrDefault(fileName, Set.of());
 		Set<String> fileToDoubleMethods = TODOUBLE_ALLOWED_FILE_METHODS.getOrDefault(fileName, Set.of());
-		Set<String> boundaryMethods = HOST_BUILD_BOUNDARIES.getOrDefault(fileName, Set.of());
+		Set<String> boundaryMethods = hostBuildBoundaryMethods(pathStr);
 
 		boolean inJavadoc = false;
 
