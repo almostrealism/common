@@ -243,8 +243,7 @@ def _read_listing(path: str, key: str, label: str) -> dict:
             return {"ok": False,
                     "error": f"the {label} listing carried a negative total_count"}
         page_ids = [entry.get("id") for entry in listed]
-        # TODO(review): this predicate repeats _orderable above; call it instead.
-        if not all(isinstance(i, int) and not isinstance(i, bool) for i in page_ids):
+        if not all(_orderable(i) for i in page_ids):
             return {"ok": False,
                     "error": f"page {page} of the {label} listing carried "
                              f"{noun} with no integer id"}
