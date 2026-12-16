@@ -490,25 +490,18 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * Retrieves a {@link WaveDetails} by identifier. When a
 	 * {@link WaveDetailsStore} is configured, it is the primary source.
 	 * Otherwise, checks the in-memory cache and falls back to the
-	 * {@link #detailsLoader} if set.
+	 * {@link #detailsLoader} if set ({@link DetailsCache#resolve}): a record
+	 * cached or removed while the load ran wins over the loaded copy, which
+	 * is then {@linkplain RecordOwnership#abandon abandoned}.
 	 */
 	private WaveDetails resolveDetails(String identifier) {
 		if (store != null) {
 			return activate(store.get(identifier));
 		}
 
-		WaveDetails cached = detailsCache.get(identifier);
-		if (cached != null) return activate(cached);
-
-		if (detailsLoader != null) {
-			WaveDetails loaded = detailsLoader.apply(identifier);
-			if (loaded != null) {
-				detailsCache.put(identifier, loaded);
-				return activate(loaded);
-			}
-		}
-
-		return null;
+		WaveDetails details = detailsCache.resolve(identifier, detailsLoader,
+				loaded -> ownership.abandon(loaded, true));
+		return details == null ? null : activate(details);
 	}
 
 	/**
