@@ -41,6 +41,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import time
 import unittest
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -926,6 +927,38 @@ class AccountWorkerScriptTests(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertFalse(_pid_alive(target))
         self.assertTrue(_pid_alive(other))
+
+    def test_kill_also_stops_the_processes_the_worker_started(self):
+        if shutil.which("pgrep") is None:
+            self.skipTest("pgrep is not installed on this host")
+        target = self.spawn_worker("job-tree")
+        children = []
+        for _ in range(50):
+            found = subprocess.run(["pgrep", "-P", str(target)], capture_output=True, text=True)
+            children = [int(pid) for pid in found.stdout.split()]
+            if children:
+                break
+            time.sleep(0.1)
+        self.assertTrue(children, "the spawned worker never started its child process")
+        self.pids.extend(children)
+        result = self.script("kill", "job-tree")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertFalse(_pid_alive(target))
+        for child in children:
+            self.assertFalse(_pid_alive(child), "kill left the worker's child %d running" % child)
+
+    def test_kill_of_a_name_with_no_running_worker_succeeds(self):
+        result = self.script("kill", "job-never-started")
+        self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_run_refuses_a_name_outside_the_generated_alphabet(self):
+        for name in ("", "a b", "a;b", "$(id)"):
+            with self.subTest(name=name):
+                result = self.script("run", name)
+                self.assertEqual(2, result.returncode)
+                self.assertIn("invalid worker name", result.stderr)
+                self.assertFalse(os.path.exists(os.path.join(self.home, "flowtree-agent")),
+                                 "run created the workspace before validating the name")
 
     def test_kill_refuses_a_name_outside_the_generated_alphabet(self):
         for name in ("", "a b", "a*", "a|b", "$(id)"):

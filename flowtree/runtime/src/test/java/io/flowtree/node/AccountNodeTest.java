@@ -203,6 +203,22 @@ public class AccountNodeTest extends TestSuiteBase {
 				String.join(" ", run).contains("secret"));
 	}
 
+	/**
+	 * With nothing to forward, the run invocation names no {@code --preserve-env} at all,
+	 * rather than an empty list sudo would reject.
+	 */
+	@Test(timeout = 10000)
+	public void runCommandWithoutForwardedEnvironmentPreservesNothing() {
+		ContainerRequest request = new ContainerRequest.Builder("flowtree-job-z-3", null)
+				.encodedJob("payload")
+				.build();
+
+		List<String> run = new AccountProcessLauncher("agent0", SCRIPT).runCommand(request);
+
+		Assert.assertEquals(List.of("/usr/bin/sudo", "-n", "-H", "-u", "agent0", "--",
+				SCRIPT, "run", "flowtree-job-z-3"), run);
+	}
+
 	/** The kill invocation runs the script's kill mode as the same account. */
 	@Test(timeout = 10000)
 	public void killCommandStopsAsTheAccount() {
