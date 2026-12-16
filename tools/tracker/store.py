@@ -22,9 +22,10 @@ def _now() -> str:
 
 # Task columns, in the order every query returns them. The headline projection
 # omits only the description, for callers scanning large backlogs.
+# first_closed_at is read-only: only TrackerStore._record_first_closures sets it.
 _TASK_HEADLINE_COLUMNS = (
     "id", "title", "status", "priority", "stage", "source", "project_id",
-    "release_id", "workstream_id", "created_at", "updated_at",
+    "release_id", "workstream_id", "created_at", "updated_at", "first_closed_at",
 )
 _TASK_FULL_COLUMNS = (
     _TASK_HEADLINE_COLUMNS[:2] + ("description",) + _TASK_HEADLINE_COLUMNS[2:]
@@ -505,6 +506,7 @@ class TrackerStore:
                  project_id or None, release_id or None,
                  workstream_id or None, now, now),
             )
+            self._record_first_closures([task_id])
             if blocked_by:
                 self._set_blockers(task_id, blocked_by)
         return self.get_task(task_id)
@@ -713,6 +715,7 @@ class TrackerStore:
             )
             if cursor.rowcount == 0:
                 return None
+            self._record_first_closures([task_id])
             if not isinstance(blocked_by, _Unset):
                 self._set_blockers(task_id, blocked_by or [])
         return self.get_task(task_id)
@@ -1006,7 +1009,27 @@ class TrackerStore:
                     f"UPDATE tasks SET {change}, updated_at = ? WHERE id IN ({marks})",
                     [_now()] + ids,
                 )
+                self._record_first_closures(ids)
         return ids
+
+    def _record_first_closures(self, task_ids: list) -> None:
+        """Stamp ``first_closed_at`` on each of *task_ids* that is closed and
+        has never been closed before, with its ``updated_at``.
+
+        Every write that can close a task calls this inside its own write
+        transaction, after the write itself, so the closure is recorded
+        atomically with it. A separate statement rather than a trigger, for
+        the reason ``migrate._SCHEMA_V8`` gives. The stamp is never changed
+        afterwards; see that migration's immutability trigger.
+        """
+        if not task_ids:
+            return
+        marks = ", ".join("?" for _ in task_ids)
+        self._conn.execute(
+            "UPDATE tasks SET first_closed_at = updated_at "
+            f"WHERE status = 'closed' AND first_closed_at IS NULL AND id IN ({marks})",
+            list(task_ids),
+        )
 
     def delete_task(self, task_id: str) -> bool:
         """Delete a task. Returns True if a row was deleted.
@@ -1405,6 +1428,8 @@ class TrackerStore:
                      t.get("created_at") or now, t.get("updated_at") or now),
                 )
                 created["tasks"] += 1
+            # TODO(review): an imported open task keeps no first_closed_at from its exported record.
+            self._record_first_closures([t["id"]])
 
         # Blockers are linked once every task exists, so a task may be blocked
         # by one that appears later in the same import. As with update_task, a

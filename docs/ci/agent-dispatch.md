@@ -473,7 +473,7 @@ master: the round diffs the fixed paths between that commit and master and reads
 every later commit that touched them, failing the gate on any revert or rewrite
 of the fixed code); for a task that names a test (a Java class or
 `Class#method`, or a Python test file, pytest node id, unittest id or `test_*`
-function), a completed master "Build and Test" run whose head is that commit or
+function, named in its title, description or any of its artifacts), a completed master "Build and Test" run whose head is that commit or
 descends from it and whose job logs show that test ran and passed — every test
 in it, when the task names a whole class or file, read across every job and
 matrix shard that runs it (a green run that skipped or never selected the test
@@ -486,9 +486,14 @@ to the description. The round re-reads the task and its artifacts just before
 closing, so a person's change since its first read wins: a reopen stops the
 close, and a changed scope (a new requirement, a newly named test) sends the
 round back through the commit and run gates for that scope. The note makes each
-closure reviewable on the task itself, and reopening the task reverses it; a
-task whose description or artifacts carry such a note, but which is open again,
-was reopened by a person and is never closed again by the round. The tracker has
+closure reviewable on the task itself, and reopening the task reverses it. A task
+that was closed before and is open again was reopened by someone and is never
+closed again by the round. The round tells from the task's `first_closed_at`
+field, which the tracker sets on a task's first closure and which no tracker call
+can clear or change (unlike the description, which can be edited, and artifacts,
+which can be deleted); a closing note in the description or artifacts also counts.
+Against a tracker whose task records lack that field, the round closes nothing.
+The tracker has
 no conditional update, so a reopen that lands between that re-read and the close
 is still possible; the window is one tool call. Nothing else is closed: not a
 stale-looking task, not a duplicate. The round never declines a task, never

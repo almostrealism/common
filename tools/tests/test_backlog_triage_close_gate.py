@@ -6,7 +6,9 @@ render the prompt exactly as ``qa-round.yaml`` does and pin each condition of
 that authority: the fixing commit verified in its code and still standing on
 master, a master run in which every named test passed in every job and shard
 that ran it, a dated closing note, the evidence re-checked against the task as
-it reads just before the close, and no re-closing of a task a person reopened.
+it reads just before the close, named tests found in the task's artifacts as
+well as its text, and no re-closing of a reopened task, judged by the tracker's
+undeletable `first_closed_at` record.
 """
 
 import os
@@ -113,6 +115,7 @@ class BacklogTriageCloseGateTests(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
         self.assertNotIn("already begins with a \"Closed by backlog triage:\" line", text)
+        self.assertNotIn("the artifact keeps a record of the closure on the task that the reopen check can still find", text)
         self.assertLess(text.index("Immediately before closing"),
                         text.index("Close the task with one `tracker_update_task` call"))
 
@@ -196,6 +199,63 @@ class BacklogTriageCloseGateTests(unittest.TestCase):
                 self.assertIn(phrase, text)
         self.assertLess(text.index("run gates 1 and 2 again"),
                         text.index("Close the task with one `tracker_update_task` call"))
+
+    def test_backlog_triage_finds_tests_named_in_artifacts(self):
+        """A person often names the failing test in an artifact added after
+        filing, and gate 3's scope-change rule re-runs gate 2 for a newly named
+        test. Gate 2's named-test detection must therefore read the artifacts,
+        or a task whose only named test sits in an artifact would close with no
+        passing master run."""
+        result = self._render_backlog_triage("1")
+        self.assertEqual(0, result.returncode, result.stderr)
+        text = " ".join(_read(self.output).split())
+        gate = text[text.index("2. **For a task that names a test"):
+                    text.index("3. **A closing note on the task")]
+        for phrase in ("A task names a test when its title, its description or any of its artifacts names",
+                       "read the task's artifacts with `tracker_list_artifacts` before deciding whether it names a test",
+                       "a test named only in a `comment` or `reference` artifact is held to this gate",
+                       "never treated as naming no test until you have read them all"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, gate)
+        self.assertNotIn("A task names a test when its title or description names", text)
+        self.assertIn("a newly named test", text)
+
+    def test_backlog_triage_reopen_check_rests_on_an_undeletable_record(self):
+        """The description can be edited and artifacts deleted
+        (`tracker_delete_artifact`), so a reopen guard built only on them can
+        be erased and the task closed again. The guard must read the tracker's
+        `first_closed_at`, which no tracker call can clear, re-read just before
+        closing, and close nothing when the tracker lacks that field."""
+        result = self._render_backlog_triage("1")
+        self.assertEqual(0, result.returncode, result.stderr)
+        text = " ".join(_read(self.output).split())
+        for phrase in ("Do not close a task that has been closed before and is open again",
+                       "records a task's first closure in the `first_closed_at` field",
+                       "no tracker call can clear or change it",
+                       "an open task whose `first_closed_at` is set was closed before, whoever closed it",
+                       "That field is the reopen check",
+                       "The description and the artifacts cannot be the check",
+                       "(`tracker_delete_artifact`)",
+                       "has no `first_closed_at` field at all",
+                       "close nothing this round and say so in your summary"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+        self.assertLess(text.index("Immediately before closing"),
+                        text.index("That field is the reopen check"))
+        self.assertNotIn("Do not close a task that was closed by this round before", text)
+
+    def test_tracker_records_first_closure_permanently(self):
+        """The field the reopen check reads must exist in the tracker schema,
+        be returned on every task record and be protected by a trigger that
+        refuses any change once set."""
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        tracker = os.path.join(root, "tracker")
+        migrate_src = _read(os.path.join(tracker, "migrate.py"))
+        store_src = _read(os.path.join(tracker, "store.py"))
+        self.assertIn("ADD COLUMN first_closed_at", migrate_src)
+        self.assertIn("tasks_first_closed_immutable", migrate_src)
+        self.assertIn('"first_closed_at",', store_src)
+        self.assertIn("def _record_first_closures", store_src)
 
 
 if __name__ == "__main__":

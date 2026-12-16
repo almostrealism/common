@@ -149,11 +149,16 @@ not pass one stays open and goes on the shortlist, whatever your confidence.
    them is.
 
 2. **For a task that names a test, a master run that includes the fix, in
-   which that test passed.** A task names a test when its title or description
-   names a Java test class or a `Class#method`, or a Python test: a test file
+   which that test passed.** A task names a test when its title, its
+   description or any of its artifacts names a Java test class or a
+   `Class#method`, or a Python test: a test file
    (`test_x.py`), a pytest node id (`path/test_x.py::test_name`), a unittest id
    (`module.Class.test_name`, or `test_name (module.Class)` as its log prints
-   it), or a `test_*` function. Python tests are held to this gate exactly as
+   it), or a `test_*` function. So read the task's artifacts with
+   `tracker_list_artifacts` before deciding whether it names a test: a test
+   named only in a `comment` or `reference` artifact is held to this gate
+   exactly as one in the description, and a task is never treated as naming
+   no test until you have read them all. Python tests are held to this gate exactly as
    Java tests are: their suites run in the same master workflow, and a Python
    test that no job of that workflow runs can never pass this gate, so its task
    stays open. For such a task, find a completed
@@ -203,15 +208,24 @@ not pass one stays open and goes on the shortlist, whatever your confidence.
    itself — and reversible: anyone who disagrees reopens the task. Never close
    a task without writing the note in the same call, and never drop or rewrite
    the description that follows it. Right after that call, record the same note
-   as a `comment` artifact with `tracker_add_artifact`. The description can be
-   edited away; the artifact keeps a record of the closure on the task that the
-   reopen check can still find.
+   as a `comment` artifact with `tracker_add_artifact`, so the evidence stays
+   readable on the task if the description is later edited.
 
-Do not close a task that was closed by this round before and is open again: a
-person reopened it, which is a decision about that task, not an oversight. A
-task was closed by this round before when its description contains a
-"Closed by backlog triage:" line anywhere, or any of its artifacts does. List
-it on the shortlist instead.
+Do not close a task that has been closed before and is open again: a person
+reopened it, which is a decision about that task, not an oversight. The
+tracker records a task's first closure in the `first_closed_at` field of its
+record. Every closure sets it, reopening leaves it in place, and no tracker
+call can clear or change it, so an open task whose `first_closed_at` is set
+was closed before, whoever closed it. That field is the reopen check: read it
+on the record `tracker_get_task` returns when you re-read the task just
+before closing. The description and the artifacts cannot be the check,
+because a person can edit the one and delete the other
+(`tracker_delete_artifact`). They still count as evidence when present: a task
+was closed before as well when its description contains a "Closed by backlog
+triage:" line anywhere, or any of its artifacts does. If the task record has no
+`first_closed_at` field at all, the tracker in use predates that record and
+cannot show that the task was never closed, so close nothing this round and
+say so in your summary. List a reopened task on the shortlist instead.
 
 Nothing else is closed by this round. A task that looks stale, abandoned,
 superseded, obsolete, too vague to act on or no longer wanted is **not**
