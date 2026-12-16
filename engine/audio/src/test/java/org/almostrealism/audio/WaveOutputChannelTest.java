@@ -25,6 +25,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Verifies the single-frame capture path of {@link WaveOutput} and the three ways
@@ -255,18 +256,25 @@ public class WaveOutputChannelTest extends TestSuiteBase implements CellFeatures
 		}
 	}
 
-	/** Writing an output whose file supplier yields no file completes without writing. */
+	/**
+	 * Writing an output whose file supplier yields no file completes without writing.
+	 * The supplier is counted so the test observes that write() actually reached the
+	 * destination lookup (rather than returning early for lack of frames) and then
+	 * returned without failing.
+	 */
 	@Test(timeout = 60000)
-	public void missingDestinationWritesNothing() throws IOException {
-		File dir = tempDir();
-		WaveOutput out = new WaveOutput(() -> null, 24, RATE, 16, false);
+	public void missingDestinationWritesNothing() {
+		AtomicInteger lookups = new AtomicInteger();
+		WaveOutput out = new WaveOutput(() -> {
+			lookups.incrementAndGet();
+			return null;
+		}, 24, RATE, 16, false);
 
 		try {
 			pushAll(out, 0, 1.0);
 			out.write().get().run();
 			Assert.assertEquals("frames remain captured", VALUES.length - 1, out.getFrameCount());
-			// TODO(review): dir is never reachable from the null-file supplier, so this check cannot fail.
-			Assert.assertEquals(0, dir.list().length);
+			Assert.assertEquals("the destination is looked up exactly once", 1, lookups.get());
 		} finally {
 			out.destroy();
 		}
