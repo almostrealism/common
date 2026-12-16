@@ -374,10 +374,14 @@ public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 	 *
 	 * @param promptLength the number of tokens of the prompt
 	 * @param limit        the most tokens to generate
-	 * @throws IllegalArgumentException if {@code limit} is negative, or the prompt and
-	 *                                  {@code limit} tokens would not fit in the caches
+	 * @throws IllegalArgumentException if {@code promptLength} or {@code limit} is negative, or the
+	 *                                  prompt and {@code limit} tokens would not fit in the caches
 	 */
 	public void requireFits(int promptLength, int limit) {
+		if (promptLength < 0) {
+			throw new IllegalArgumentException("A prompt of " + promptLength + " tokens is negative");
+		}
+
 		if (limit < 0) {
 			throw new IllegalArgumentException("A limit of " + limit + " tokens is negative");
 		}
