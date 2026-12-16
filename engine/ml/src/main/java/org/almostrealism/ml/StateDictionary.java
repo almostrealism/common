@@ -16,6 +16,7 @@
 
 package org.almostrealism.ml;
 
+import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.Ops;
 import org.almostrealism.collect.PackedCollection;
@@ -475,7 +476,9 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * @param name a name, or dotted path of names, of a group within this dictionary
 	 * @throws IllegalStateException    if this dictionary is a non-owning {@link #group} view
 	 * @throws IllegalArgumentException if the group has no members, or a member lacks a weight
-	 *                                  the first member has or holds it in another shape
+	 *                                  the first member has or holds it in another shape; every
+	 *                                  member is checked before any is laid out, so a refused
+	 *                                  group leaves the dictionary as it was
 	 */
 	public void stackMembers(String name) {
 		if (!owning) {
@@ -485,8 +488,20 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 		StateDictionary group = group(name);
 		List<String> members = group.members();
 		String first = group.firstMember("lay out the members of " + name);
+		List<String> keys = new ArrayList<>(group.group(first).keySet());
+		for (String key : keys) {
+			TraversalPolicy memberShape = group.group(first).require(key).getShape();
+			for (String member : members) {
+				PackedCollection weight = group.group(member).require(key);
+				if (!weight.getShape().equalsIgnoreAxis(memberShape)) {
+					throw new IllegalArgumentException("Cannot lay out " + key + " of " + name + ": member "
+							+ member + " has shape " + weight.getShape());
+				}
+			}
+		}
+
 		Ops o = Ops.o();
-		for (String key : group.group(first).keySet()) {
+		for (String key : keys) {
 			PackedCollection stack = new PackedCollection(
 					group.group(first).require(key).getShape().prependDimension(members.size()));
 			stacks.add(stack);
@@ -496,11 +511,6 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 			List<PackedCollection> rows = new ArrayList<>(members.size());
 			for (int i = 0; i < members.size(); i++) {
 				PackedCollection weight = group.group(members.get(i)).require(key);
-				if (!weight.getShape().equalsIgnoreAxis(stack.getShape().subset(1))) {
-					throw new IllegalArgumentException("Cannot lay out " + key + " of " + name + ": member "
-							+ members.get(i) + " has shape " + weight.getShape());
-				}
-
 				PackedCollection row = stack.range(weight.getShape(), i * size);
 				fill.add(o.a(o.cp(row), o.cp(weight)));
 				rows.add(row);

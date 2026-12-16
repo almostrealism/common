@@ -74,8 +74,11 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	/** The text of one audio placeholder. */
 	private static final String AUDIO_PLACEHOLDER = "<|audio_pad|>";
 
+	/** The chat template's marker that ends a message, and so the answer. */
+	private static final String MESSAGE_END = "<|im_end|>";
+
 	/** The chat template's text after the clip's placeholders, which opens the answer. */
-	private static final String PROMPT_END = "<|audio_end|><|im_end|>\n<|im_start|>assistant\n";
+	private static final String PROMPT_END = "<|audio_end|>" + MESSAGE_END + "\n<|im_start|>assistant\n";
 
 	/** The checkpoint, which this captioner releases. */
 	private final StateDictionary checkpoint;
@@ -95,7 +98,7 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	/** Token id of an audio placeholder. */
 	private final int audioToken;
 
-	/** Token id that ends an answer. */
+	/** Token id that ends an answer: the checkpoint tokenizer's id of {@link #MESSAGE_END}. */
 	private final int endToken;
 
 	/** The encoding of the clip being captioned, {@code [positions, dim]}, or null. */
@@ -182,7 +185,26 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 		this.maxSamples = maxSamples;
 		this.encoderProgram = new PdslLoader().parseResource("/pdsl/qwen3_omni_audio.pdsl");
 		this.audioToken = thinker.get("audio_token_id").getAsInt();
-		this.endToken = Qwen3Tokenizer.EOS_TOKEN;
+		this.endToken = singleToken(tokenizer, MESSAGE_END);
+	}
+
+	/**
+	 * Returns the one id a tokenizer encodes a marker of the chat template to, so the captioner
+	 * stops on the id the checkpoint's own vocabulary assigns rather than on a fixed one.
+	 *
+	 * @param tokenizer the checkpoint's tokenizer
+	 * @param marker    the marker's text, such as {@code <|im_end|>}
+	 * @return the marker's token id
+	 * @throws IllegalArgumentException if the tokenizer does not encode the marker as one token
+	 */
+	static int singleToken(Qwen3Tokenizer tokenizer, String marker) {
+		int[] ids = tokenizer.encode(marker, false, false);
+		if (ids.length != 1) {
+			throw new IllegalArgumentException("The tokenizer encodes " + marker + " as " + ids.length
+					+ " tokens rather than one");
+		}
+
+		return ids[0];
 	}
 
 	/**

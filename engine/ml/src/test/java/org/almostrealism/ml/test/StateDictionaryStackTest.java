@@ -123,6 +123,36 @@ public class StateDictionaryStackTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * A group whose last member holds one weight in another shape is refused before any weight of
+	 * it is laid out: every member's weights, including those of names that could be laid out, are
+	 * still the tensors the dictionary was built with.
+	 */
+	@Test(timeout = 60000)
+	public void refusedLayoutLeavesTheDictionaryUnchanged() {
+		int members = 3;
+		Map<String, PackedCollection> weights = new HashMap<>();
+		for (int e = 0; e < members; e++) {
+			for (String key : new String[] { "a", "b", "c" }) {
+				weights.put("layer.experts." + e + "." + key, PackedCollection.of(e, 1.0));
+			}
+			weights.put("layer.experts." + e + ".w", new PackedCollection(e == members - 1 ? 3 : 2));
+		}
+		Map<String, PackedCollection> original = new HashMap<>(weights);
+
+		try (StateDictionary dictionary = new StateDictionary(weights)) {
+			try {
+				dictionary.stackMembers("layer.experts");
+				Assert.fail("members of different shapes were laid out");
+			} catch (IllegalArgumentException expected) {
+				Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("member " + (members - 1)));
+			}
+
+			Assert.assertEquals(original.keySet(), dictionary.keySet());
+			original.forEach((key, weight) -> Assert.assertSame(key, weight, dictionary.require(key)));
+		}
+	}
+
 	/** Only the dictionary that owns its weights can lay them out. */
 	@Test(timeout = 60000)
 	public void groupViewCannotLayOut() {

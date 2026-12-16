@@ -23,11 +23,14 @@ import org.junit.Assert;
 import org.junit.Assume;
 import org.junit.Test;
 
+import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.stream.Stream;
 
 /**
  * Captions a clip with the published Qwen3-Omni-30B-A3B-Captioner checkpoint through
@@ -154,6 +157,55 @@ public class Qwen3OmniCaptionerTest extends TestSuiteBase {
 				Assert.assertTrue(expected.getMessage(),
 						expected.getMessage().contains(args[0] + " seconds and " + (int) args[1] + " tokens"));
 			}
+		}
+	}
+
+	/**
+	 * The captioner stops on the id the checkpoint's tokenizer gives {@code <|im_end|>}, not on a
+	 * fixed id: a vocabulary that assigns the marker an unusual id yields that id, and one that
+	 * lacks the marker as an added token, so it encodes as several pieces, is refused.
+	 */
+	@Test(timeout = 60000)
+	public void endTokenComesFromTheCheckpointTokenizer() throws IOException {
+		String pieces = "\"<\": 0, \"|\": 1, \"i\": 2, \"m\": 3, \"_\": 4, \"e\": 5, \"n\": 6,"
+				+ " \"d\": 7, \">\": 8";
+		Assert.assertEquals(9, Qwen3OmniCaptioner.singleToken(checkpointTokenizer(pieces,
+				"\"9\": {\"content\": \"<|im_end|>\", \"special\": true}"), "<|im_end|>"));
+
+		Qwen3Tokenizer plain = checkpointTokenizer(pieces, "\"9\": {\"content\": \"<|other|>\", \"special\": true}");
+		Assert.assertEquals(10, plain.encode("<|im_end|>", false, false).length);
+		try {
+			Qwen3OmniCaptioner.singleToken(plain, "<|im_end|>");
+			Assert.fail("A marker that encodes as several tokens was accepted");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("as 10 tokens"));
+		}
+	}
+
+	/**
+	 * Reads a tokenizer from a checkpoint directory holding only its tokenizer files.
+	 *
+	 * @param vocab the entries of {@code vocab.json}, without braces
+	 * @param added the entries of {@code added_tokens_decoder}, without braces
+	 * @return the tokenizer
+	 * @throws IOException if the files cannot be written or read
+	 */
+	private static Qwen3Tokenizer checkpointTokenizer(String vocab, String added) throws IOException {
+		Path directory = Files.createTempDirectory("qwen3-omni-tokenizer");
+		try {
+			Files.writeString(directory.resolve("vocab.json"), "{" + vocab + "}");
+			Files.writeString(directory.resolve("merges.txt"), "#version: 0.2\n");
+			Files.writeString(directory.resolve("tokenizer_config.json"),
+					"{\"added_tokens_decoder\": {" + added + "}}");
+			return Qwen3Tokenizer.fromCheckpoint(directory.toString());
+		} finally {
+			try (Stream<Path> files = Files.list(directory)) {
+				for (Path file : files.toList()) {
+					Files.delete(file);
+				}
+			}
+
+			Files.delete(directory);
 		}
 	}
 
