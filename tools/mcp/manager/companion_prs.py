@@ -76,8 +76,11 @@ def dependent_repos(workstream_id: str, org: str, repo: str) -> tuple:
         workstream resolved but its configuration could not be read (the
         controller failed, the workstream is missing or out of scope, or its
         ``dependentRepos`` is not a list of strings): its dependent
-        repositories are then unknown, not absent. A missing or ``null``
-        ``dependentRepos`` means no dependents.
+        repositories are then unknown, not absent. An entry that is not a
+        GitHub repository URL is an error as well, reported alongside the
+        entries that did parse, since the dependency it names was never
+        inspected. A missing or ``null`` ``dependentRepos`` means no
+        dependents.
     """
     if org or repo:
         return [], [], None
@@ -96,10 +99,12 @@ def dependent_repos(workstream_id: str, org: str, repo: str) -> tuple:
                         "in an unreadable form, so they are unknown")
     repos = []
     unconfirmed = []
+    unparsed = 0
     seen = set()
     for url in configured:
         parsed = github_api._extract_owner_repo(url)
         if not parsed:
+            unparsed += 1
             continue
         key = (parsed[0].lower(), parsed[1].lower())
         if key in seen:
@@ -112,6 +117,11 @@ def dependent_repos(workstream_id: str, org: str, repo: str) -> tuple:
             unconfirmed.append(parsed)
             continue
         repos.append(parsed)
+    if unparsed:
+        return repos, unconfirmed, (
+            f"workstream {effective} lists {unparsed} dependent repository "
+            "entr(ies) that are not GitHub repository URLs, so those "
+            "dependencies are unknown")
     return repos, unconfirmed, None
 
 

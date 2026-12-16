@@ -27,7 +27,8 @@ The values of ``merge_readiness``:
   has not yet computed (or the payload does not report) whether the PR
   merges cleanly.
 - ``blocked`` — not a draft, and something a person or agent must act on
-  stops the merge: failing, stale, missing or only partly readable CI, an
+  stops the merge: a payload that does not say whether the PR is a draft,
+  failing, stale, missing or only partly readable CI, an
   unresolved review thread, a merge conflict, GitHub's ``blocked`` mergeable
   state (an unmet branch-protection requirement) or ``mergeable: false``
   in any other computed state, the labeller's ``ci: needs
@@ -82,6 +83,12 @@ IN_PROGRESS_LABELS = frozenset({
 # yet run since the PR was marked ready for review.
 DRAFT_LABELS = frozenset({"ci: ready to launch", "ci: awaiting approval"})
 
+# The ``mergeable_state`` values GitHub reports. Any other value is not a
+# computed result, so :func:`mergeability_unknown` reads it as unknown.
+MERGEABLE_STATES = frozenset({
+    "behind", "blocked", "clean", "dirty", "draft", "has_hooks", "unknown",
+    "unstable"})
+
 _THREADS_QUERY = """
 query($owner: String!, $repo: String!, $pr: Int!, $cursor: String) {
   repository(owner: $owner, name: $repo) {
@@ -135,13 +142,14 @@ def derive(pr: dict, ci_status: Optional[str], unresolved: Optional[int],
         return _result(IMPLEMENTATION_IN_PROGRESS, [
             "an agent is implementing the approved plan; wait for its commits "
             "and their CI"])
-    if pr.get("draft"):
+    if pr.get("draft") is True:
         return _result(PLAN_AWAITING_LAUNCH, [
             "the pull request is a draft: a plan awaiting the owner's approval, "
             "whatever its CI says; marking it ready for review approves it and "
             "launches the implementation"])
     blockers: list = []
     waiting: list = []
+    _draft_reason(pr.get("draft"), "this PR", blockers)
     _ci_reason(ci_status, "the head commit", blockers, waiting)
     _stage_reasons(labels, "this PR", blockers, waiting)
     _thread_reason(unresolved, "this PR", blockers)
@@ -153,8 +161,7 @@ def derive(pr: dict, ci_status: Optional[str], unresolved: Optional[int],
         if companion.get("error"):
             blockers.append(f"{name} could not be read: {companion['error']}")
             continue
-        if companion.get("draft"):
-            blockers.append(f"{name} is a draft")
+        _draft_reason(companion.get("draft"), name, blockers)
         _ci_reason(companion.get("ci_status"), name, blockers, waiting)
         _stage_reasons(companion.get("labels") or [], name, blockers, waiting)
         _thread_reason(companion.get("unresolved"), name, blockers)
@@ -198,11 +205,13 @@ def mergeability_unknown(pr: dict) -> bool:
     listing entry carries neither) does not fully report mergeability, which
     is unknown too: readiness fails closed rather than trusting a conflict or
     a branch-protection block it never saw. So is a field of the wrong type
-    (a ``mergeable`` that is not a boolean, or a ``mergeable_state`` that is
-    not a string, such as ``null``): it is not a result GitHub computed."""
+    (a ``mergeable`` that is not a boolean) or a ``mergeable_state`` outside
+    :data:`MERGEABLE_STATES` (``null``, a number, an empty or unrecognised
+    string): it is not a result GitHub computed."""
     mergeable = pr.get("mergeable")
     state = pr.get("mergeable_state")
-    if not isinstance(mergeable, bool) or not isinstance(state, str):
+    if not isinstance(mergeable, bool) or not isinstance(state, str) \
+            or state not in MERGEABLE_STATES:
         return True
     return state == "unknown"
 
@@ -262,6 +271,17 @@ def _mergeability_reason(pr: dict, subject: str, blockers: list,
     elif state == "unstable":
         blockers.append(f"GitHub reports a failing or pending commit status on "
                         f"{subject} (mergeable_state 'unstable')")
+
+
+def _draft_reason(draft, subject: str, blockers: list) -> None:
+    """Append why ``subject``'s draft flag keeps the PR from merging: it is a
+    draft, or the payload does not say. Only an explicit boolean ``false`` is
+    a PR ready for review; a missing or malformed flag fails closed."""
+    if draft is True:
+        blockers.append(f"{subject} is a draft")
+    elif not isinstance(draft, bool):
+        blockers.append(f"GitHub did not report whether {subject} is a draft, "
+                        "so it cannot be confirmed ready for review")
 
 
 def _ci_reason(ci_status: Optional[str], subject: str, blockers: list,
@@ -343,7 +363,7 @@ def _companion_facts(owner: str, repo: str, number: int) -> dict:
         return {"error": error or "the PR could not be fetched"}
     sha = (pr.get("head") or {}).get("sha", "")
     facts = {
-        "draft": bool(pr.get("draft")),
+        "draft": pr.get("draft"),
         "labels": label_names(pr),
         "ci_status": head_ci_status(github_check_status.read_head(owner, repo, sha))
         if sha else None,

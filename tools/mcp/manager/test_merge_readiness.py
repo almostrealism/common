@@ -159,6 +159,39 @@ class DeriveTest(unittest.TestCase):
         self.assertEqual(result["merge_blockers"], [
             "GitHub has not reported whether this PR merges cleanly"])
 
+    def test_an_unrecognised_mergeable_state_is_never_ready(self):
+        for state in ("", "weird", "CLEAN", " clean"):
+            result = self.readiness(pull(labels=(READY,), mergeable_state=state))
+            self.assertEqual(result["merge_readiness"],
+                             merge_readiness.CI_IN_PROGRESS, state)
+            self.assertEqual(result["merge_blockers"], [
+                "GitHub has not reported whether this PR merges cleanly"], state)
+        for state in sorted(merge_readiness.MERGEABLE_STATES - {"unknown"}):
+            self.assertFalse(merge_readiness.mergeability_unknown(
+                pull(mergeable_state=state)), state)
+
+    def test_a_missing_or_malformed_draft_flag_is_never_ready(self):
+        clean = {"repo": "o/dep", "number": 3, "draft": False, "labels": [],
+                 "mergeable": True, "mergeable_state": "clean",
+                 "ci_status": "success", "unresolved": 0}
+        for draft in (None, "false", 0):
+            payload = pull(labels=(READY,))
+            if draft is None:
+                del payload["draft"]
+            else:
+                payload["draft"] = draft
+            result = self.readiness(payload)
+            self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED, draft)
+            self.assertEqual(result["merge_blockers"], [
+                "GitHub did not report whether this PR is a draft, so it cannot "
+                "be confirmed ready for review"], draft)
+            companion = dict(clean, draft=draft)
+            paired = self.readiness(pull(labels=(READY,)), companions=[companion])
+            self.assertEqual(paired["merge_readiness"], merge_readiness.BLOCKED, draft)
+            self.assertEqual(paired["merge_blockers"], [
+                "GitHub did not report whether companion PR o/dep#3 is a draft, "
+                "so it cannot be confirmed ready for review"], draft)
+
     def test_a_payload_missing_one_mergeability_field_is_never_ready(self):
         for missing in ("mergeable", "mergeable_state"):
             payload = pull(labels=(READY,))
@@ -444,6 +477,32 @@ class ToolReadinessTest(unittest.TestCase):
         self.assertEqual(result["overall_status"], "success")
         self.assertTrue(result["partial"])
         self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED)
+
+    @patch.object(server, "_github_request")
+    def test_a_malformed_commit_status_fallback_is_no_signal(self, mock_gh, _):
+        forbidden = {"ok": False, "error": "GitHub returned HTTP 403"}
+        cases = (({"total_count": "1", "state": "success"}, "no valid total_count"),
+                 ({"total_count": True, "state": "success"}, "no valid total_count"),
+                 ({"total_count": -1, "state": "success"}, "no valid total_count"),
+                 ({"state": "success"}, "no valid total_count"),
+                 ({"total_count": 1, "state": "passing"}, "unknown state 'passing'"),
+                 ({"total_count": 1, "state": ""}, "unknown state ''"),
+                 ({"total_count": 1}, "unknown state None"))
+        for status, error in cases:
+            mock_gh.reset_mock()
+            mock_gh.side_effect = [pull(labels=(READY,)), forbidden, forbidden, status]
+            result = server.github_pr_check_status(pr_number=42)
+            self.assertIn(error, result["errors"]["commit_status_error"]["error"],
+                          status)
+            self.assertEqual(result["overall_status"], "unknown", status)
+            self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED, status)
+        for status, overall in (({"total_count": 1, "state": "success"}, "success"),
+                                ({"total_count": 0, "state": "pending"}, "unknown")):
+            mock_gh.reset_mock()
+            mock_gh.side_effect = [pull(labels=(READY,)), forbidden, forbidden, status]
+            result = server.github_pr_check_status(pr_number=42)
+            self.assertNotIn("commit_status_error", result["errors"], status)
+            self.assertEqual(result["overall_status"], overall, status)
 
     @patch.object(server, "_github_request")
     def test_a_branch_lookup_reads_the_detail_mergeability(self, mock_gh, _):

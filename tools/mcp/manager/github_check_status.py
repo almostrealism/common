@@ -24,6 +24,9 @@ _PASSING = ("success", "skipped", "neutral")
 _PAGE_SIZE = 100
 _MAX_PAGES = 20
 
+# The values GitHub's combined commit status reports as its ``state``.
+COMMIT_STATUS_STATES = frozenset({"success", "pending", "failure", "error"})
+
 
 def commit_status_signal(state: str):
     """Map a combined commit-status ``state`` onto a ``(status, conclusion)``
@@ -44,6 +47,36 @@ def commit_status_signal(state: str):
     if state in ("failure", "error"):
         return ("completed", "failure")
     return ("in_progress", None)
+
+
+def combined_commit_state(payload) -> tuple:
+    """The signal a combined commit-status answer carries, if it is readable.
+
+    The fallback is trusted only when GitHub's answer is well formed: a
+    ``total_count`` that is a non-negative integer and, when it counts any
+    status, a ``state`` from :data:`COMMIT_STATUS_STATES`. A count of zero is a
+    head with no statuses, which carries no signal and is not an error.
+    Anything else (a string or boolean count, an unknown or empty state, a
+    payload that is not an object) is an error, never a signal.
+
+    Args:
+        payload: the ``GET /commits/{sha}/status`` response.
+
+    Returns:
+        ``(state, error)``: the state to fold into the overall status (empty
+        when there is none) and an error message (``None`` when readable).
+    """
+    if not isinstance(payload, dict):
+        return "", "the combined commit status could not be read"
+    count = payload.get("total_count")
+    if not _orderable(count) or count < 0:
+        return "", "the combined commit status carried no valid total_count"
+    if count == 0:
+        return "", None
+    state = payload.get("state")
+    if state not in COMMIT_STATUS_STATES:
+        return "", f"the combined commit status carried an unknown state {state!r}"
+    return state, None
 
 
 def latest_check_runs(check_runs: list) -> list:
@@ -380,9 +413,12 @@ def read_head(owner: str, repo: str, head_sha: str) -> dict:
         )
         if isinstance(status_result, dict) and status_result.get("ok") is False:
             partial_errors["commit_status_error"] = status_result
-        elif isinstance(status_result, dict) and status_result.get("total_count", 0):
-            commit_status_state = status_result.get("state", "")
-            pipeline_current = True
+        else:
+            commit_status_state, status_error = combined_commit_state(status_result)
+            if status_error:
+                partial_errors["commit_status_error"] = {"ok": False,
+                                                         "error": status_error}
+            pipeline_current = pipeline_current or bool(commit_status_state)
 
     overall = overall_status(
         workflow_runs, check_runs, commit_status_state, pipeline_current,
