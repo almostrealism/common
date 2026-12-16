@@ -132,7 +132,7 @@ under a separate compose project (`REHEARSAL_PROJECT`, default
 host path the script uses (secrets, data, configuration) derives from
 `FLOWTREE_HOST_DIR` (default `/Users/Shared/flowtree`), so a rehearsal on a
 machine that is not the deploy host points it at a scratch directory. CI runs
-the rehearsal as the `deploy-rehearsal` job; see "What the `deploy-rehearsal` job covers" in [`../../.github/CLAUDE.md`](../../.github/CLAUDE.md).
+the rehearsal as the `deploy-rehearsal` job; see "What the `deploy-rehearsal` job covers" in [`docs/ci/deployment.md`](../../docs/ci/deployment.md).
 
 ### The agent worker image
 
@@ -445,7 +445,7 @@ no second HTTP client and no second token path.
 Both endpoints are under the same auth as the other `/api/...` routes CI calls.
 The `build` job's `select-build-runner` job in `.github/workflows/analysis.yaml`
 is the consumer; see "Controller-driven build-runner selection" in
-[`../../.github/CLAUDE.md`](../../.github/CLAUDE.md).
+[`docs/ci/analysis-jobs.md`](../../docs/ci/analysis-jobs.md).
 
 ---
 

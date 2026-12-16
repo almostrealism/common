@@ -26,7 +26,7 @@ on:
     branches:
       - master
   # Starts a TEST run for a branch head. See "Validate runs and test runs"
-  # below and "Validate and Test Runs" in .github/CLAUDE.md. Every deployment
+  # below and "Validate and Test Runs" in docs/ci/test-runs.md. Every deployment
   # in the repository fires this event; only one to the "test" environment
   # starts a test run (see the `changes` and `all-checks` conditions).
   deployment:
@@ -51,7 +51,7 @@ on:
 #   create a GitHub deployment for the branch (environment "test"). The
 #   FlowTree controller does so when a workstream's review loop ends; a
 #   person does so with the "Start Tests" workflow or one REST call (see
-#   .github/CLAUDE.md). CI never waits on the controller.
+#   docs/ci/test-runs.md). CI never waits on the controller.
 #
 # Backend subset. A pull request's test run (a deployment) runs the lanes of
 # one backend: Metal (test-mac, test-media-mac), which covers every module the
@@ -663,7 +663,7 @@ jobs:
   # the fleets busy) and falls back to GitHub-hosted otherwise. It runs only
   # inline shell over one API call, checks out no pull-request code, and never
   # fails build: any problem emits ["ubuntu-latest"]. See "Controller-driven
-  # build-runner selection" in .github/CLAUDE.md.
+  # build-runner selection" in docs/ci/analysis-jobs.md.
   select-build-runner:
     needs: changes
     if: needs.changes.outputs.code_changed == 'true'
@@ -730,7 +730,7 @@ jobs:
     # and falls back to ["ubuntu-latest"] on any problem. build therefore reads
     # an opaque JSON label list here; its JDK and Maven steps are keyed on
     # runner.environment so both runners work. See "Controller-driven
-    # build-runner selection" in .github/CLAUDE.md.
+    # build-runner selection" in docs/ci/analysis-jobs.md.
     runs-on: ${{ fromJSON(needs.select-build-runner.outputs.runs_on) }}
     steps:
       - name: Checkout Code
@@ -776,7 +776,7 @@ jobs:
 
       # Every job that needs the project's artifacts restores them from this
       # job rather than running its own `mvn install` (see "Sharing the build"
-      # in .github/CLAUDE.md). The repository Maven uses may carry artifacts
+      # in docs/ci/analysis-jobs.md). The repository Maven uses may carry artifacts
       # installed by an earlier commit — the restored hosted cache, or a
       # self-hosted runner's persistent per-runner repository — so clear them
       # first; the upload then holds this commit's artifacts and nothing else.
@@ -977,7 +977,7 @@ jobs:
           cache-version: ${{ env.HOSTED_MAVEN_CACHE_VERSION }}
 
       # `build`'s installed artifacts, not a rebuild — see "Sharing the build"
-      # in .github/CLAUDE.md.
+      # in docs/ci/analysis-jobs.md.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -1028,7 +1028,7 @@ jobs:
   # Every step reads git history and sources with bash and python3; none
   # uses Java or the project's artifacts. So it needs `changes`, not `build`,
   # and runs in parallel with `build` (see "Branch checks that need no
-  # build" in .github/CLAUDE.md). The code_changed gate is the one it used
+  # build" in docs/ci/analysis-jobs.md). The code_changed gate is the one it used
   # to inherit by way of `build`.
   test-integrity-check:
     needs: changes
@@ -1791,7 +1791,7 @@ jobs:
           cache-version: ${{ env.HOSTED_MAVEN_CACHE_VERSION }}
 
       # `build`'s installed artifacts, not a rebuild — see "Sharing the build"
-      # in .github/CLAUDE.md.
+      # in docs/ci/analysis-jobs.md.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -1867,7 +1867,7 @@ jobs:
           cache-version: ${{ env.HOSTED_MAVEN_CACHE_VERSION }}
 
       # `build`'s installed artifacts, not a rebuild — see "Sharing the build"
-      # in .github/CLAUDE.md.
+      # in docs/ci/analysis-jobs.md.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -2782,7 +2782,7 @@ jobs:
           cache-version: ${{ env.HOSTED_MAVEN_CACHE_VERSION }}
 
       # `build`'s installed artifacts, not a rebuild — see "Sharing the build"
-      # in .github/CLAUDE.md.
+      # in docs/ci/analysis-jobs.md.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -2900,7 +2900,7 @@ jobs:
           cache-version: ${{ env.HOSTED_MAVEN_CACHE_VERSION }}
 
       # `build`'s installed artifacts, not a rebuild — see "Sharing the build"
-      # in .github/CLAUDE.md.
+      # in docs/ci/analysis-jobs.md.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -3017,7 +3017,7 @@ jobs:
           fallback: home-default
 
       # `build`'s installed artifacts, not a rebuild — see "Sharing the build"
-      # in .github/CLAUDE.md.
+      # in docs/ci/analysis-jobs.md.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -3244,7 +3244,7 @@ jobs:
           cache-version: ${{ env.HOSTED_MAVEN_CACHE_VERSION }}
 
       # `build`'s installed artifacts, not a rebuild — see "Sharing the build"
-      # in .github/CLAUDE.md.
+      # in docs/ci/analysis-jobs.md.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -3447,7 +3447,7 @@ jobs:
         uses: ./.github/actions/select-maven-repo
 
       # `build`'s installed artifacts, not a rebuild — see "Sharing the build"
-      # in .github/CLAUDE.md.
+      # in docs/ci/analysis-jobs.md.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -3648,7 +3648,7 @@ jobs:
         uses: ./.github/actions/select-maven-repo
 
       # `build`'s installed artifacts, not a rebuild — see "Sharing the build"
-      # in .github/CLAUDE.md.
+      # in docs/ci/analysis-jobs.md.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -3830,7 +3830,7 @@ jobs:
         uses: ./.github/actions/select-maven-repo
 
       # `build`'s installed artifacts, not a rebuild — see "Sharing the build"
-      # in .github/CLAUDE.md.
+      # in docs/ci/analysis-jobs.md.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -4030,7 +4030,7 @@ jobs:
         uses: ./.github/actions/select-maven-repo
 
       # `build`'s installed artifacts, not a rebuild — see "Sharing the build"
-      # in .github/CLAUDE.md.
+      # in docs/ci/analysis-jobs.md.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -4264,7 +4264,7 @@ jobs:
         uses: ./.github/actions/select-maven-repo
 
       # `build`'s installed artifacts, not a rebuild — see "Sharing the build"
-      # in .github/CLAUDE.md.
+      # in docs/ci/analysis-jobs.md.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -4489,7 +4489,7 @@ jobs:
         uses: ./.github/actions/select-maven-repo
 
       # `build`'s installed artifacts, not a rebuild — see "Sharing the build"
-      # in .github/CLAUDE.md.
+      # in docs/ci/analysis-jobs.md.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
