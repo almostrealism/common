@@ -363,11 +363,13 @@ def unresolved_thread_count(owner: str, repo: str, number: int) -> Optional[int]
     Returns:
         The count, or ``None`` on any error. An incomplete page (a missing
         ``reviewThreads``, ``nodes`` or ``pageInfo``, a thread without an
-        ``isResolved`` flag, or a next page with no new cursor) is an error,
-        so a partial answer is never read as "no unresolved threads".
+        ``isResolved`` flag, or a next page whose cursor is missing or was
+        already followed) is an error, so a partial answer is never read as
+        "no unresolved threads" and a cycling cursor cannot loop forever.
     """
     count = 0
     cursor = None
+    seen: set = set()
     while True:
         result = server._github_graphql_request(
             _THREADS_QUERY,
@@ -392,9 +394,10 @@ def unresolved_thread_count(owner: str, repo: str, number: int) -> Optional[int]
         count += sum(1 for thread in nodes if not thread["isResolved"])
         if not page["hasNextPage"]:
             return count
-        if not page.get("endCursor") or page["endCursor"] == cursor:
+        if not page.get("endCursor") or page["endCursor"] in seen:
             return None
         cursor = page["endCursor"]
+        seen.add(cursor)
 
 
 def _companion_facts(owner: str, repo: str, number: int) -> dict:

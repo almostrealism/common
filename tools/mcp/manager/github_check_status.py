@@ -196,7 +196,10 @@ def _read_listing(path: str, key: str, label: str) -> dict:
     altogether keeps the total an earlier page reported. A ``total_count``
     below an earlier page's, or below the entries already read, contradicts
     what was collected and is an error too, so a later page cannot shrink the
-    total to declare the listing complete without the entries still missing.
+    total to declare the listing complete without the entries still missing,
+    and a page whose ``total_count`` is smaller than the entries read so far,
+    its own included, contradicts itself and is rejected rather than having
+    its total rewritten to the count read.
 
     Args:
         path: the listing's path, already carrying its query string, if any.
@@ -232,11 +235,12 @@ def _read_listing(path: str, key: str, label: str) -> dict:
         if reported is not None and reported < 0:
             return {"ok": False,
                     "error": f"the {label} listing carried a negative total_count"}
-        if reported is not None and (reported < len(collected)
+        read = len(collected) + len(listed)
+        if reported is not None and (reported < read
                                      or (total is not None and reported < total)):
             return {"ok": False,
                     "error": f"the {label} listing's total_count fell to "
-                             f"{reported} after {len(collected)} {noun} were read"}
+                             f"{reported} after {read} {noun} were read"}
         collected.extend(listed)
         total = reported
         if total is not None and len(collected) >= total:

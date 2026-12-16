@@ -436,6 +436,17 @@ class DeriveTest(unittest.TestCase):
             self.assertIsNone(merge_readiness.unresolved_thread_count("o", "r", 1))
         self.assertEqual(gql.call_count, 2)
 
+    def test_a_cursor_cycling_back_is_unreadable_rather_than_endless(self):
+        def page(cursor):
+            return {"data": {"repository": {"pullRequest": {"reviewThreads": {
+                "pageInfo": {"hasNextPage": True, "endCursor": cursor},
+                "nodes": [{"isResolved": False}]}}}}}
+        with patch.object(server, "_github_graphql_request", side_effect=[
+                page("c1"), page("c2"), page("c1"), page("c2")]) as gql:
+            self.assertIsNone(merge_readiness.unresolved_thread_count("o", "r", 1))
+        self.assertEqual([call.args[1]["cursor"] for call in gql.call_args_list],
+                         [None, "c1", "c2"])
+
 
 class LatestCheckRunsTest(unittest.TestCase):
     """Superseded attempts of a check never decide the overall status."""
@@ -937,6 +948,29 @@ class ToolReadinessTest(unittest.TestCase):
                     {"ok": False, "error": "the check-run listing's total_count "
                                            f"fell to {total} after 100 check runs "
                                            "were read"}, total)
+
+    def test_a_page_listing_more_runs_than_its_total_is_not_complete(self, _):
+        cases = (({"total_count": 0, "check_runs": [{"id": 1}]}, None, 0, 1),
+                 ({"total_count": 1, "check_runs": [{"id": 1}, {"id": 2}]},
+                  None, 1, 2),
+                 ({"check_runs": [{"id": n} for n in range(100)]},
+                  {"total_count": 100, "check_runs": [{"id": 100}]}, 100, 101))
+        for first, second, total, read in cases:
+            pages = [first] if second is None else [first, second]
+            with patch.object(server, "_github_request", side_effect=pages):
+                self.assertEqual(
+                    github_check_status.read_check_runs("o", "r", "abc"),
+                    {"ok": False, "error": "the check-run listing's total_count "
+                                           f"fell to {total} after {read} check "
+                                           "runs were read"}, first)
+
+    def test_a_page_matching_its_total_is_complete(self, _):
+        with patch.object(server, "_github_request",
+                          return_value={"total_count": 2,
+                                        "check_runs": [{"id": 1}, {"id": 2}]}):
+            self.assertEqual(github_check_status.read_check_runs("o", "r", "abc"),
+                             {"check_runs": [{"id": 1}, {"id": 2}],
+                              "total_count": 2})
 
     def test_a_later_page_may_grow_the_total(self, _):
         first = {"total_count": 101, "check_runs": [{"id": n} for n in range(100)]}
