@@ -418,7 +418,7 @@ public class AudioLibrary implements ConsoleFeatures {
 
 	/** Writes a job's record ({@link RecordWrites#writeAnalysed}), {@link RecordOwnership#abandon abandoning} it unless written. */
 	private boolean persistAnalysed(WaveDetails details, long ticket, boolean persistent, boolean created) {
-		return writes.writeAnalysed(details, ticket, id -> store == null ? detailsCache.get(id) : store.get(id),
+		return writes.writeAnalysed(details, ticket, ownership::readStored,
 				ownership::releaseRead, d -> { if (persistent) d.setPersistent(true); store(d); },
 				d -> ownership.abandon(d, created));
 	}
@@ -994,14 +994,15 @@ public class AudioLibrary implements ConsoleFeatures {
 			// Recompute whenever the factory's completeness decision is not satisfied, so a
 			// version-bumped estimator reaches records already on disk (see computeDetails javadoc).
 			if (!factory.isComplete(details)) {
-				details = computeDetails(provider, details, persistent);
+				details = ownership.reanalyse(details, d -> computeDetails(provider, d, persistent));
 				if (!persistAnalysed(details, ticket, persistent, false)) return null;
 				written = true;
 			}
 
 			// A write indexed the record under its lock (store); otherwise index the current record
 			if (!written) publish(id, persistent);
-			if (persistent) details.setPersistent(true);
+			// Flag only the caller's store snapshot: a shared in-memory record was flagged under its lock
+			if (persistent && store != null) details.setPersistent(true);
 			return details;
 		} catch (Exception e) {
 			warn("Failed to create WaveDetails for " + provider.getKey() + " ("
@@ -1105,13 +1106,12 @@ public class AudioLibrary implements ConsoleFeatures {
 	/**
 	 * Runs {@code put}, keeping the completeness index in step: an incomplete record leaves the
 	 * complete set before it is written (so it is recomputed rather than trusted) and a complete
-	 * one joins it after (so a correction that completes a record makes it visible at once).
+	 * one joins it after (so a correction that completes a record makes it visible at once). A failed
+	 * {@code put} leaves the index matching the record still stored ({@link CompleteIdentifierSet#write}).
 	 */
 	private void indexed(WaveDetails details, Runnable put) {
-		boolean complete = isComplete(details);
-		if (!complete) completeIdentifiers.remove(details.getIdentifier());
-		put.run();
-		if (complete) completeIdentifiers.add(details.getIdentifier());
+		String id = details.getIdentifier();
+		completeIdentifiers.write(id, isComplete(details), put, () -> ownership.testStored(id, this::isComplete));
 	}
 
 	/**

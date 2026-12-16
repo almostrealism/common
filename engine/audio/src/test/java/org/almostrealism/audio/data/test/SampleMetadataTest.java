@@ -179,6 +179,25 @@ public class SampleMetadataTest extends TestSuiteBase {
 	}
 
 	/**
+	 * The {@code (computed, override)} constructor of the record's earlier form still exists, so
+	 * clients built against it keep working: a plain override becomes a user correction, and a
+	 * {@code null} override means there is no correction.
+	 */
+	@Test(timeout = 10000)
+	public void plainOverrideConstructorIsKept() {
+		OverridableValue<String> corrected = new OverridableValue<String>("a", "b");
+		Assert.assertEquals("a", corrected.computed());
+		Assert.assertEquals("b", corrected.override());
+		Assert.assertEquals(ValueOption.of("b"), corrected.user());
+		Assert.assertEquals("b", corrected.resolved());
+
+		OverridableValue<String> uncorrected = new OverridableValue<>("a", (String) null);
+		Assert.assertFalse(uncorrected.isUserSet());
+		Assert.assertEquals("a", uncorrected.resolved());
+		Assert.assertEquals(OverridableValue.<String>empty(), new OverridableValue<>((String) null, (String) null));
+	}
+
+	/**
 	 * The user slot is assigned none directly: a correction with no value that hides the computed
 	 * value, survives re-analysis, and is cleared by removing the correction or by setting a value.
 	 */

@@ -49,6 +49,19 @@ import java.util.function.Function;
 public record OverridableValue<T>(T computed, ValueOption<T> user) {
 
 	/**
+	 * Creates a value from a computed value and a plain override, where a {@code null} override means
+	 * there is no correction. A correction stating there is no value is assigned through the canonical
+	 * constructor or {@link #withUser(ValueOption)} instead. This is the record's earlier
+	 * {@code (computed, override)} form, kept so existing source and compiled clients keep working.
+	 *
+	 * @param computed the value written by analysis, or {@code null} when none
+	 * @param override the value a person set, or {@code null} when there is no correction
+	 */
+	public OverridableValue(T computed, T override) {
+		this(computed, ValueOption.ofNullable(override));
+	}
+
+	/**
 	 * Returns a value with neither slot populated.
 	 *
 	 * @param <T> the type of the attribute's value

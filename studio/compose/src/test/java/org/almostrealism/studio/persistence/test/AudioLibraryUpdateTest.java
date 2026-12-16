@@ -493,6 +493,85 @@ public class AudioLibraryUpdateTest extends TestSuiteBase {
 	}
 
 	/**
+	 * In a store-backed library, a job whose re-analysis of the stored record throws (here the tempo
+	 * estimator fails) releases the snapshot it was analysing: no decoded record keeps its frequency
+	 * data or audio, even though the job never reached its write.
+	 *
+	 * @throws Exception if the library fails
+	 */
+	@Test(timeout = 180000)
+	public void jobWhoseAnalysisFailsReleasesItsRecord() throws Exception {
+		String id = identifier();
+		BlockingTempoEstimator tempo = new BlockingTempoEstimator("tempo-a");
+		tempo.fail = true;
+		store.decoded.clear();
+		CompletableFuture<WaveDetails> job = startNonPersistentJob(library, id, tempo);
+		Assert.assertFalse("the job decoded no record", store.decoded.isEmpty());
+
+		tempo.release.countDown();
+		Assert.assertNull("a failed job returned a record", job.handle((d, e) -> d).get(120, TimeUnit.SECONDS));
+		Assert.assertFalse("the analysis did not fail", errors.isEmpty());
+		for (WaveDetails decoded : store.decoded) {
+			Assert.assertNull("the failed analysis kept its frequency data", decoded.getFreqData());
+			Assert.assertNull("the failed analysis kept its audio", decoded.getData());
+		}
+	}
+
+	/**
+	 * A store write that fails while replacing a complete record with an incomplete one leaves the
+	 * stored record unchanged, so its identifier stays in the completeness index rather than
+	 * dropping out of {@link AudioLibrary#getAllIdentifiers()} and {@link AudioLibrary#allDetails()}.
+	 */
+	@Test(timeout = 180000)
+	public void failedWriteKeepsAnUnchangedCompleteRecordIndexed() {
+		String id = identifier();
+		Assert.assertTrue(library.getAllIdentifiers().contains(id));
+
+		store.failNextPut = true;
+		try {
+			library.update(id, details -> details.removeOtherModelFeatures("other-model"));
+			Assert.fail("the store write did not fail");
+		} catch (UncheckedIOException expected) {
+			// the simulated disk failure
+		}
+
+		WaveDetails stored = store.get(id);
+		Assert.assertTrue("the failed write changed the stored record", library.isComplete(stored));
+		stored.releaseAllData();
+		Assert.assertTrue("a failed write dropped an unchanged complete record from the index",
+				library.getAllIdentifiers().contains(id));
+	}
+
+	/**
+	 * Without a store, a persistent flag cleared right after an analysis job's write that asked for
+	 * persistence — here by a record listener during that write, under the record's lock, the earliest
+	 * a concurrent update can run — stays cleared: the job does not set the flag on the shared record
+	 * again after its write, which would leave the record persistent but out of the persistence index.
+	 *
+	 * @throws Exception if the library fails
+	 */
+	@Test(timeout = 180000)
+	public void persistentFlagClearedAfterAJobsWriteStaysClearedWithoutAStore() throws Exception {
+		String id = identifier();
+		memoryLibrary();
+		memory.getWaveDetailsFactory().setTempoEstimator(new BlockingTempoEstimator("tempo-a", 0));
+		memory.update(id, details -> details.setPersistent(false));
+		Assert.assertFalse("the record is still complete", memory.getAllIdentifiers().contains(id));
+
+		AtomicInteger writesHeard = new AtomicInteger();
+		memory.addRecordListener(written -> {
+			if (writesHeard.getAndIncrement() == 0) memory.update(id, details -> details.setPersistent(false));
+		});
+
+		Assert.assertNotNull(memory.getDetailsForFileAwait(sampleFile(), true));
+		Assert.assertEquals("analysis must not fail: " + errors, 0, errors.size());
+		Assert.assertTrue("the job did not write", writesHeard.get() >= 1);
+
+		Assert.assertFalse("the job set a cleared persistent flag again", memory.get(id).isPersistent());
+		Assert.assertFalse(memory.getPersistentIdentifiers().contains(id));
+	}
+
+	/**
 	 * Asking for persistence of a record that needs no analysis (complete, but not in the
 	 * completeness index) writes the flag: it is in the store, and still there after reopening it.
 	 *
@@ -928,6 +1007,9 @@ public class AudioLibraryUpdateTest extends TestSuiteBase {
 		/** Counted down by the test to let the estimate finish. */
 		private final CountDownLatch release;
 
+		/** When set, an estimate throws once released, as a failing analysis would. */
+		private volatile boolean fail;
+
 		/**
 		 * Creates an estimator that blocks until released.
 		 *
@@ -960,6 +1042,8 @@ public class AudioLibraryUpdateTest extends TestSuiteBase {
 			} catch (InterruptedException e) {
 				Thread.currentThread().interrupt();
 			}
+
+			if (fail) throw new IllegalStateException("simulated analysis failure");
 			return null;
 		}
 	}

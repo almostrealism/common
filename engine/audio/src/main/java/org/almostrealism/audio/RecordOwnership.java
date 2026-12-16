@@ -20,6 +20,8 @@ import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.WaveDetailsStore;
 
 import java.util.function.Function;
+import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 
 /**
  * The one place that decides who releases the native tensors of a library record that a
@@ -71,6 +73,53 @@ final class RecordOwnership {
 	 */
 	void releaseRead(WaveDetails read) {
 		if (read != null && store != null) read.releaseAllData();
+	}
+
+	/**
+	 * Reads the record stored for an identifier without loading or activating it: a disposable
+	 * snapshot from the store, which the reader owns, or the in-memory cache's own shared instance.
+	 *
+	 * @param identifier the record's identifier
+	 * @return the stored record, or {@code null} when there is none
+	 */
+	WaveDetails readStored(String identifier) {
+		return store == null ? cached.apply(identifier) : store.get(identifier);
+	}
+
+	/**
+	 * Tests the record stored for an identifier, {@linkplain #releaseRead releasing} it afterwards.
+	 *
+	 * @param identifier the record's identifier
+	 * @param test       the test applied to the stored record
+	 * @return whether a record is stored and passes the test
+	 */
+	boolean testStored(String identifier, Predicate<WaveDetails> test) {
+		WaveDetails stored = readStored(identifier);
+		try {
+			return stored != null && test.test(stored);
+		} finally {
+			releaseRead(stored);
+		}
+	}
+
+	/**
+	 * Runs an analysis job's re-analysis of a record it read from the library. When the analysis
+	 * throws, the record is {@linkplain #abandon abandoned} before the failure propagates, so a store
+	 * snapshot the job alone owns is released while a shared in-memory record is kept.
+	 *
+	 * @param read     the record the job read
+	 * @param analysis re-analyses the record, returning the analysed record
+	 * @return the analysed record
+	 */
+	WaveDetails reanalyse(WaveDetails read, UnaryOperator<WaveDetails> analysis) {
+		boolean analysed = false;
+		try {
+			WaveDetails details = analysis.apply(read);
+			analysed = true;
+			return details;
+		} finally {
+			if (!analysed) abandon(read, false);
+		}
 	}
 
 	/**

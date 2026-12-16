@@ -23,6 +23,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 
 /**
@@ -75,6 +76,34 @@ final class CompleteIdentifierSet extends AbstractSet<String> {
 
 	@Override
 	public boolean remove(Object o) { return o != null && identifiers.remove(o); }
+
+	/**
+	 * Runs {@code put}, a write of one record, keeping this set in step with it: an incomplete
+	 * record leaves the set before it is written (so a concurrent reader never trusts it while it is
+	 * replaced) and a complete one joins it after (so it is visible once written). When {@code put}
+	 * fails the record it was to replace stays in place, so the identifier is kept in the set exactly
+	 * when {@code storedComplete} reports that record complete; a failed write therefore never drops
+	 * an unchanged complete record. The caller holds the record's write lock throughout.
+	 *
+	 * @param identifier     the record's identifier
+	 * @param complete       whether the record being written is complete
+	 * @param put            writes the record
+	 * @param storedComplete reports whether the record stored for the identifier is complete
+	 */
+	void write(String identifier, boolean complete, Runnable put, BooleanSupplier storedComplete) {
+		if (!complete) remove(identifier);
+
+		boolean written = false;
+		try {
+			put.run();
+			written = true;
+		} finally {
+			if (!written && storedComplete.getAsBoolean()) add(identifier);
+			else if (!written) remove(identifier);
+		}
+
+		if (complete) add(identifier);
+	}
 
 	/**
 	 * Seeds this set from a store's persisted state when a library is opened over
