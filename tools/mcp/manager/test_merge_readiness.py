@@ -175,6 +175,70 @@ class DeriveTest(unittest.TestCase):
         self.assertEqual(result["merge_blockers"], [
             "GitHub has not reported whether this PR merges cleanly"])
 
+    def test_an_unreadable_state_is_never_ready(self):
+        for state in (None, "", "OPEN", 1, ["open"], "merged"):
+            result = self.readiness(pull(labels=(READY,), state=state))
+            self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED,
+                             state)
+            self.assertEqual(result["merge_blockers"], [
+                f"GitHub did not report whether this PR is open (state "
+                f"{state!r}), so it cannot be confirmed ready to merge"], state)
+        payload = pull(labels=(READY,))
+        del payload["state"]
+        self.assertEqual(self.readiness(payload)["merge_readiness"],
+                         merge_readiness.BLOCKED)
+
+    def test_only_closed_state_is_closed(self):
+        result = self.readiness(pull(state="closed"))
+        self.assertEqual(result, {"merge_readiness": merge_readiness.CLOSED,
+                                  "merge_blockers": ["the pull request is closed"]})
+
+    def test_unreadable_labels_block_a_green_pr(self):
+        for labels in ("ci: needs attention", {"name": "ci: needs attention"},
+                       ["ci: needs attention"], [{"name": None}], [{}],
+                       [{"name": ""}], None):
+            payload = dict(pull(), labels=labels)
+            result = self.readiness(payload)
+            self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED,
+                             labels)
+            self.assertEqual(result["merge_blockers"], [
+                "the labels of this PR could not be read, so the labeller's "
+                "stage cannot be confirmed"], labels)
+        payload = pull(labels=(READY,))
+        del payload["labels"]
+        self.assertEqual(self.readiness(payload)["merge_readiness"],
+                         merge_readiness.BLOCKED)
+
+    def test_unreadable_labels_still_show_a_draft_plan(self):
+        result = self.readiness(dict(pull(draft=True), labels="oops"))
+        self.assertEqual(result["merge_readiness"],
+                         merge_readiness.PLAN_AWAITING_LAUNCH)
+
+    def test_unreadable_companion_labels_block(self):
+        clean = {"repo": "o/dep", "number": 3, "draft": False,
+                 "mergeable": True, "mergeable_state": "clean",
+                 "ci_status": "success", "unresolved": 0}
+        for labels in (None, "ci: stalled", [None], [""], [{"name": "x"}]):
+            result = self.readiness(pull(labels=(READY,)),
+                                    companions=[dict(clean, labels=labels)])
+            self.assertEqual(result["merge_blockers"], [
+                "the labels of companion PR o/dep#3 could not be read, so the "
+                "labeller's stage cannot be confirmed"], labels)
+        result = self.readiness(pull(labels=(READY,)),
+                                companions=[dict(clean, labels=[READY])])
+        self.assertEqual(result["merge_readiness"], merge_readiness.READY_TO_MERGE)
+
+    def test_label_names_reads_only_well_formed_labels(self):
+        self.assertEqual(merge_readiness.label_names(
+            {"labels": [{"name": "a"}, {"name": "b", "color": "fff"}]}),
+            ["a", "b"])
+        self.assertEqual(merge_readiness.label_names({"labels": []}), [])
+        for labels in (None, "a", {"name": "a"}, [{"name": "a"}, "b"],
+                       [{"name": 1}], [{"name": ""}]):
+            self.assertIsNone(merge_readiness.label_names({"labels": labels}),
+                              labels)
+        self.assertIsNone(merge_readiness.label_names({}))
+
     def test_an_unrecognised_mergeable_state_is_never_ready(self):
         for state in ("", "weird", "CLEAN", " clean"):
             result = self.readiness(pull(labels=(READY,), mergeable_state=state))

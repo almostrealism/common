@@ -27,8 +27,8 @@ The values of ``merge_readiness``:
   has not yet computed (or the payload does not report) whether the PR
   merges cleanly.
 - ``blocked`` — not a draft, and something a person or agent must act on
-  stops the merge: a payload that does not say whether the PR is a draft,
-  failing, stale, missing or only partly readable CI, an
+  stops the merge: a payload that does not say whether the PR is open or a
+  draft, or whose labels cannot be read, failing, stale, missing or only partly readable CI, an
   unresolved review thread, a merge conflict, GitHub's ``blocked`` mergeable
   state (an unmet branch-protection requirement) or ``mergeable: false``
   in any other computed state, the labeller's ``ci: needs
@@ -103,10 +103,30 @@ query($owner: String!, $repo: String!, $pr: Int!, $cursor: String) {
 """
 
 
-def label_names(pr: dict) -> list:
-    """The names of a GitHub PR payload's labels."""
-    return [label.get("name") for label in (pr.get("labels") or [])
-            if isinstance(label, dict)]
+def label_names(pr: dict) -> Optional[list]:
+    """The names of a GitHub PR payload's labels, or ``None`` when they cannot
+    be read.
+
+    GitHub always reports ``labels`` as a list of objects, each with a string
+    ``name``. A payload that does not (``labels`` missing, a string, an
+    object, an entry that is not an object or has no non-empty string name)
+    may be hiding a blocking label such as ``ci: needs attention``, so it is
+    reported as unreadable rather than as no labels: readiness fails closed.
+
+    Args:
+        pr: A GitHub PR detail or listing payload.
+
+    Returns:
+        The label names in order, or ``None``.
+    """
+    labels = pr.get("labels")
+    if not isinstance(labels, list):
+        return None
+    names = [label.get("name") if isinstance(label, dict) else None
+             for label in labels]
+    if any(not isinstance(name, str) or not name for name in names):
+        return None
+    return names
 
 
 def derive(pr: dict, ci_status: Optional[str], unresolved: Optional[int],
@@ -117,7 +137,10 @@ def derive(pr: dict, ci_status: Optional[str], unresolved: Optional[int],
         pr: The GitHub PR detail payload (``draft``, ``state``,
             ``merged_at``, ``labels``, ``mergeable`` and ``mergeable_state``
             are read). A payload missing either mergeability field, such as
-            a pull-request listing entry, never reads as ready to merge.
+            a pull-request listing entry, never reads as ready to merge. Only
+            ``state`` ``"closed"`` is closed; any ``state`` other than
+            ``"open"`` (missing, ``null``, unrecognised) blocks, as do
+            labels :func:`label_names` cannot read.
         ci_status: The head commit's status from :func:`head_ci_status`;
             ``None`` when it was not read, which only happens for a PR that is
             closed or a draft.
@@ -125,7 +148,8 @@ def derive(pr: dict, ci_status: Optional[str], unresolved: Optional[int],
             they could not be read (which blocks: readiness fails closed).
         companions: One dict per open companion PR, each with ``repo``, and
             either ``error`` (``number`` too when the PR was found) or
-            ``number``, ``draft``, ``labels`` (names),
+            ``number``, ``draft``, ``labels`` (names; ``None`` when
+            unreadable, which blocks),
             ``mergeable``, ``mergeable_state``, ``ci_status`` and
             ``unresolved``.
 
@@ -135,10 +159,15 @@ def derive(pr: dict, ci_status: Optional[str], unresolved: Optional[int],
     """
     if pr.get("merged_at"):
         return _result(MERGED, ["the pull request is already merged"])
-    if pr.get("state") and pr.get("state") != "open":
+    state = pr.get("state")
+    if state == "closed":
         return _result(CLOSED, ["the pull request is closed"])
+    if state != "open":
+        return _result(BLOCKED, [
+            "GitHub did not report whether this PR is open (state "
+            f"{state!r}), so it cannot be confirmed ready to merge"])
     labels = label_names(pr)
-    if IMPLEMENTING_LABEL in labels:
+    if labels is not None and IMPLEMENTING_LABEL in labels:
         return _result(IMPLEMENTATION_IN_PROGRESS, [
             "an agent is implementing the approved plan; wait for its commits "
             "and their CI"])
@@ -163,7 +192,7 @@ def derive(pr: dict, ci_status: Optional[str], unresolved: Optional[int],
             continue
         _draft_reason(companion.get("draft"), name, blockers)
         _ci_reason(companion.get("ci_status"), name, blockers, waiting)
-        _stage_reasons(companion.get("labels") or [], name, blockers, waiting)
+        _stage_reasons(companion.get("labels"), name, blockers, waiting)
         _thread_reason(companion.get("unresolved"), name, blockers)
         _mergeability_reason(companion, name, blockers, waiting)
     if blockers:
@@ -221,11 +250,18 @@ def _result(readiness: str, blockers: list) -> dict:
     return {"merge_readiness": readiness, "merge_blockers": blockers}
 
 
-def _stage_reasons(labels: list, subject: str, blockers: list,
+def _stage_reasons(labels: Optional[list], subject: str, blockers: list,
                    waiting: list) -> None:
     """Append why the labeller's stage on ``subject`` keeps the PR from
     merging, if it does: an attention label blocks, a stage still running or
-    a draft label left after the PR was marked ready is waiting."""
+    a draft label left after the PR was marked ready is waiting. Labels that
+    could not be read (``None``, or anything but a list of non-empty strings)
+    block, since they may hide an attention label."""
+    if not isinstance(labels, list) \
+            or any(not isinstance(label, str) or not label for label in labels):
+        blockers.append(f"the labels of {subject} could not be read, so the "
+                        "labeller's stage cannot be confirmed")
+        return
     for label in labels:
         if label in ATTENTION_LABELS:
             blockers.append(f"the labeller reports '{label}' on {subject}")

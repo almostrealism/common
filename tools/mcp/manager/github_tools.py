@@ -1371,7 +1371,8 @@ def github_pr_labels(
         repo: GitHub repository name. Must be passed together with ``org``.
 
     Returns:
-        dict with ok=True, pr_number, repo, draft (bool), state, merged
+        dict with ok=True, pr_number, repo, draft (bool, or None when
+        GitHub did not report it as a boolean), state, merged
         (bool), merged_at (GitHub's timestamp, or None when not merged),
         base_branch, labels (a list of label names), label_details (a list
         of {name, color, description} dicts), head_branch, head_sha,
@@ -1414,13 +1415,14 @@ def github_pr_labels(
             return lookup_err
         effective_pr = pr_data.get("number")
 
-    label_details = []
-    for label in pr_data.get("labels", []) or []:
-        label_details.append({
-            "name": label.get("name"),
-            "color": label.get("color"),
-            "description": label.get("description"),
-        })
+    raw_labels = pr_data.get("labels")
+    label_details = [{
+        "name": label.get("name"),
+        "color": label.get("color"),
+        "description": label.get("description"),
+    } for label in (raw_labels if isinstance(raw_labels, list) else [])
+        if isinstance(label, dict)]
+    raw_draft = pr_data.get("draft")
 
     head = pr_data.get("head", {}) or {}
     base = pr_data.get("base", {}) or {}
@@ -1428,7 +1430,7 @@ def github_pr_labels(
         "ok": True,
         "pr_number": effective_pr,
         "repo": f"{owner}/{repo}",
-        "draft": bool(pr_data.get("draft")),
+        "draft": raw_draft if isinstance(raw_draft, bool) else None,
         "state": pr_data.get("state"),
         "merged": bool(pr_data.get("merged_at")),
         "merged_at": pr_data.get("merged_at"),
