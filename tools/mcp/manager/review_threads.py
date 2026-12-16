@@ -79,8 +79,12 @@ def thread_comments(thread: dict, agent_login: Optional[str]) -> list:
     """Convert one GraphQL review thread into the tool's comment dicts.
 
     Each comment carries ``in_reply_to_id`` (the ``databaseId`` of the comment
-    it replies to, ``None`` for the root). The root comment additionally
-    carries the thread's state:
+    it replies to, ``None`` for the root) and ``thread_root_id`` (the
+    ``databaseId`` of the thread's root, the comment ``github_pr_reply``
+    answers). ``thread_root_id`` is taken from the thread's first comment, not
+    from following ``in_reply_to_id``, so it is known even when the parent a
+    reply names lies in the middle of a long thread that was not read. The
+    root comment additionally carries the thread's state:
 
     - ``thread_comment_count``: comments in the thread, root included.
     - ``thread_last_author``: login of the thread's latest comment.
@@ -105,6 +109,8 @@ def thread_comments(thread: dict, agent_login: Optional[str]) -> list:
             seen.add(c.get("databaseId"))
             nodes.append(c)
     last_author = _login(nodes[-1] if nodes else None)
+    first = (connection.get("nodes") or [None])[0] or {}
+    root_id = None if (first.get("replyTo") or {}).get("databaseId") else first.get("databaseId")
 
     comments = []
     for c in nodes:
@@ -117,6 +123,7 @@ def thread_comments(thread: dict, agent_login: Optional[str]) -> list:
             "user": _login(c),
             "created_at": c.get("createdAt"),
             "in_reply_to_id": reply_to,
+            "thread_root_id": c.get("databaseId") if reply_to is None else root_id,
         }
         if reply_to is None:
             comment["thread_comment_count"] = connection.get("totalCount", len(nodes))
@@ -195,6 +202,11 @@ def newest_with_roots(comments: list, limit: int) -> list:
     retained reply therefore brings its root along, so the result can exceed
     ``limit`` by at most the number of threads it covers.
 
+    Roots are found through each comment's ``thread_root_id``, never by
+    walking ``in_reply_to_id``: in a long thread only the root and the newest
+    comments are read, so the parent a reply names may not be among
+    ``comments`` while its root is.
+
     Args:
         comments: Comment dicts from :func:`thread_comments`, any order.
         limit: How many of the newest comments to select.
@@ -207,26 +219,12 @@ def newest_with_roots(comments: list, limit: int) -> list:
     selected_ids = {c.get("id") for c in selected}
     by_id = {c.get("id"): c for c in ordered}
     for comment in list(selected):
-        root = by_id.get(_root_of(comment, by_id))
+        root = by_id.get(comment.get("thread_root_id"))
         if root is not None and root.get("id") not in selected_ids:
             selected.append(root)
             selected_ids.add(root.get("id"))
     selected.sort(key=lambda c: c.get("created_at") or "", reverse=True)
     return selected
-
-
-def _root_of(comment: dict, by_id: dict) -> Optional[int]:
-    """The id of the root comment of ``comment``'s thread, following ``in_reply_to_id``
-    through ``by_id`` (comments keyed by id)."""
-    current = comment
-    seen = set()
-    while current.get("in_reply_to_id") is not None and current.get("id") not in seen:
-        seen.add(current.get("id"))
-        parent = by_id.get(current["in_reply_to_id"])
-        if parent is None:
-            return current["in_reply_to_id"]
-        current = parent
-    return current.get("id")
 
 
 def thread_root_id(owner: str, repo: str, comment_id: int) -> tuple:

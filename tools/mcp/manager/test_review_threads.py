@@ -262,6 +262,29 @@ class TestReviewThreadState(unittest.TestCase):
         self.assertEqual(len(nodes), root["thread_comment_count"])
 
     @patch.object(server, "_github_graphql_request")
+    def test_long_thread_reply_to_unread_middle_comment_keeps_root(self, mock_gql, *_):
+        page = review_threads.THREAD_PAGE
+        nodes = [_node(100, "reviewer", "2026-01-01T00:00:00Z")]
+        nodes += [_node(100 + i, "agent-account" if i % 2 else "reviewer",
+                        f"2026-02-01T00:{i // 60:02d}:{i % 60:02d}Z", reply_to=100)
+                  for i in range(1, page + 11)]
+        nodes.append(_node(999, "reviewer", "2026-03-01T00:00:00Z", reply_to=101))
+        busy = [_thread(False, [_node(5000 + i, "reviewer", f"2026-02-15T{i % 24:02d}:{i // 24:02d}:00Z")])
+                for i in range(review_threads.MAX_COMMENTS)]
+        mock_gql.return_value = _response(busy + [_thread(False, nodes)])
+
+        result = server.github_pr_review_comments(pr_number=7)
+
+        by_id = {c["id"]: c for c in result["comments"]}
+        self.assertEqual(999, result["comments"][0]["id"])
+        self.assertEqual(101, by_id[999]["in_reply_to_id"])
+        self.assertNotIn(101, by_id, "the parent lies outside the newest page")
+        self.assertEqual(100, by_id[999]["thread_root_id"])
+        self.assertIn(100, by_id, "the root comes back with the reply")
+        self.assertFalse(by_id[100]["thread_answered"])
+        self.assertEqual(100, by_id[100]["thread_root_id"])
+
+    @patch.object(server, "_github_graphql_request")
     def test_short_thread_is_not_duplicated(self, mock_gql, *_):
         thread = _thread(False, [
             _node(100, "reviewer", "2026-01-01T00:00:00Z"),
@@ -314,8 +337,9 @@ class TestNewestWithRoots(unittest.TestCase):
     """``newest_with_roots`` selects the newest comments and every root they reach."""
 
     @staticmethod
-    def _c(cid, created, reply_to=None):
-        return {"id": cid, "created_at": created, "in_reply_to_id": reply_to}
+    def _c(cid, created, reply_to=None, root=None):
+        return {"id": cid, "created_at": created, "in_reply_to_id": reply_to,
+                "thread_root_id": root if root is not None else (reply_to or cid)}
 
     def test_under_limit_returns_everything_newest_first(self):
         comments = [self._c(1, "2026-01-01"), self._c(2, "2026-01-03", 1),
@@ -338,7 +362,13 @@ class TestNewestWithRoots(unittest.TestCase):
 
     def test_reply_to_a_reply_brings_the_thread_root(self):
         comments = [self._c(1, "2026-01-01"), self._c(2, "2026-01-02", 1),
-                    self._c(3, "2026-01-05", 2), self._c(4, "2026-01-04")]
+                    self._c(3, "2026-01-05", 2, root=1), self._c(4, "2026-01-04")]
+        self.assertEqual([3, 1],
+                         [c["id"] for c in review_threads.newest_with_roots(comments, 1)])
+
+    def test_reply_whose_parent_was_not_read_still_brings_the_root(self):
+        comments = [self._c(1, "2026-01-01"), self._c(3, "2026-01-05", 2, root=1),
+                    self._c(4, "2026-01-04")]
         self.assertEqual([3, 1],
                          [c["id"] for c in review_threads.newest_with_roots(comments, 1)])
 

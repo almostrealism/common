@@ -174,7 +174,8 @@ always has the full history.
 
 Review threads are handled in `review_threads.py`. Each comment returned by
 `github_pr_review_comments` carries `in_reply_to_id`: the comment it replies
-to, or `null` on a thread's root. Each root comment also carries its thread's
+to, or `null` on a thread's root, and `thread_root_id`: the id of its thread's
+root, the id to pass to `github_pr_reply`. Each root comment also carries its thread's
 state: `thread_comment_count`, `thread_last_author` and `thread_answered`.
 `thread_answered` is `true` when the latest comment is from the agent account
 (`agent_login`, the account the controller's GitHub token authenticates as)

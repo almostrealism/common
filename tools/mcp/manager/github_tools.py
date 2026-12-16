@@ -251,7 +251,8 @@ def github_pr_review_comments(
             pass ``include_resolved=True`` to see it.
 
     Each comment carries ``in_reply_to_id``: the id of the comment it replies
-    to, or ``None`` for a thread's root comment. Each root comment also
+    to, or ``None`` for a thread's root comment, and ``thread_root_id``: the
+    id of its thread's root, the id to pass to ``github_pr_reply``. Each root comment also
     carries its thread's state: ``thread_comment_count``,
     ``thread_last_author`` and ``thread_answered``. ``thread_answered`` is
     ``True`` when the thread's latest comment is from the agent account (the
