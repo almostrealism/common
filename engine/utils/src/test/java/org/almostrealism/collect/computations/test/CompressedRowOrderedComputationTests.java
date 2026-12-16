@@ -16,6 +16,7 @@
 
 package org.almostrealism.collect.computations.test;
 
+import io.almostrealism.collect.DefaultTraversalOrdering;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.profile.OperationProfileNode;
 import io.almostrealism.profile.OperationSource;
@@ -31,6 +32,7 @@ import org.junit.Test;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.OptionalInt;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -311,6 +313,62 @@ public class CompressedRowOrderedComputationTests extends TestSuiteBase implemen
 	public void matmulEnumeratesRows() {
 		assertTrue(matmul(cp(sparse()), cp(pack(1.0, 2.0, 3.0, 4.0, 5.0)))
 				instanceof SegmentedWeightedSumComputation);
+	}
+
+	/**
+	 * The signature of a sparse product identifies the ordering its kernel binds and reads, which
+	 * for a matrix whose entries are stored through an inherited ordering is the composition of
+	 * the matrix's ordering with the inherited one, not the matrix's ordering alone. The same rows
+	 * over directly stored entries and over entries read back through a shift must therefore end
+	 * in the signatures of their own resolved orderings, differ from each other, and each compute
+	 * the exact product.
+	 */
+	@Test(timeout = 60000)
+	public void matmulSignatureIdentifiesInheritedEntryOrdering() {
+		SignedRows rows = new SignedRows();
+		PackedCollection x = pack(1.0, 2.0, 3.0, 4.0, 5.0);
+		PackedCollection direct = new PackedCollection(shape(4, 5), 0,
+				pack(2.0, -1.0, 3.0, -4.0, 5.0, 6.0, -7.0, 8.0), 0, rows);
+		PackedCollection entries = new PackedCollection(shape(8), 0,
+				pack(0.0, 2.0, -1.0, 3.0, -4.0, 5.0, 6.0, -7.0, 8.0), 0,
+				new DefaultTraversalOrdering(1, OptionalInt.empty()));
+		PackedCollection shifted = new PackedCollection(shape(4, 5), 0, entries, 0, rows);
+
+		String directSignature = ((SegmentedWeightedSumComputation) matmul(cp(direct), cp(x))).signature();
+		String shiftedSignature = ((SegmentedWeightedSumComputation) matmul(cp(shifted), cp(x))).signature();
+		assertTrue("direct signature", directSignature != null);
+		assertTrue("shifted signature", shiftedSignature != null);
+		assertTrue("direct signature " + directSignature,
+				directSignature.endsWith("|order=" + direct.getOrdering().signature()));
+		assertTrue("shifted signature " + shiftedSignature,
+				shiftedSignature.endsWith("|order=" + shifted.getOrdering().signature()));
+		assertFalse("the inherited ordering should distinguish the signatures",
+				directSignature.equals(shiftedSignature));
+
+		double[] expected = { 7.0, 0.0, -1.0, 24.0 };
+		for (ComputeRequirement backend : backends()) {
+			for (PackedCollection matrix : List.of(direct, shifted)) {
+				double[] actual = evaluate(matmul(cp(matrix), cp(x)), backend).toArray(0, expected.length);
+				for (int i = 0; i < expected.length; i++) {
+					assertEquals("element " + i + " on " + backend, expected[i], actual[i]);
+				}
+			}
+		}
+	}
+
+	/**
+	 * The ordering of the test matrix, identified by a fixed signature so that kernels reading it
+	 * may be reused, standing in for any row-enumerating ordering that has a signature.
+	 */
+	private static class SignedRows extends CompressedRowTraversalOrdering {
+		/** Creates the ordering of the {@code (4, 5)} test matrix. */
+		SignedRows() {
+			super(4, 5, PackedCollection.ofSplitIndices(OFFSETS), PackedCollection.ofSplitIndices(COLUMNS));
+		}
+
+		/** {@inheritDoc} Every instance has the same structure, so all share one signature. */
+		@Override
+		public String signature() { return "signedRows"; }
 	}
 
 	/**
