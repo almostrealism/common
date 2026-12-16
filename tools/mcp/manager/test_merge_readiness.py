@@ -692,6 +692,80 @@ class ToolReadinessTest(unittest.TestCase):
         self.assertEqual(github_check_status.overall_status(
             [], [passed, failed], "", True, False), "failure")
 
+    @patch.object(server, "_github_request")
+    def test_a_negative_or_null_check_run_total_is_not_ready(self, mock_gh, _):
+        first = {"total_count": 101, "check_runs": [
+            dict(checks()["check_runs"][0], id=n, name=f"shard {n}")
+            for n in range(100)]}
+        cases = (([dict(checks(), total_count=-1)], "a negative total_count"),
+                 ([first, {"total_count": None, "check_runs": []}],
+                  "no numeric total_count"),
+                 ([{"total_count": None, "check_runs": []}], "no numeric total_count"))
+        for pages, error in cases:
+            mock_gh.reset_mock()
+            mock_gh.side_effect = [pull(labels=(READY,)), runs()] + pages \
+                + [{"total_count": 0}]
+            result = server.github_pr_check_status(pr_number=42)
+            self.assertEqual(result["errors"]["check_runs_error"]["error"],
+                             f"the check-run listing carried {error}", pages)
+            self.assertEqual(result["check_runs"], [], pages)
+            self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED, pages)
+
+    def test_a_later_page_without_a_total_keeps_the_earlier_total(self, _):
+        first = {"total_count": 101, "check_runs": [{"id": n} for n in range(100)]}
+        with patch.object(server, "_github_request",
+                          side_effect=[first, {"check_runs": []}]):
+            self.assertEqual(github_check_status.read_check_runs("o", "r", "abc"),
+                             {"ok": False, "error": "the check-run listing ended "
+                                                    "after 100 of 101 check runs"})
+
+    @patch.object(server, "_github_request")
+    def test_a_check_run_without_a_readable_outcome_is_not_ready(self, mock_gh, _):
+        passing = checks()["check_runs"][0]
+        for malformed in ({"id": 2, "name": "b", "status": "completed"},
+                          {"id": 2, "name": "b", "status": "completed",
+                           "conclusion": ""},
+                          {"id": 2, "name": "b", "conclusion": "success"},
+                          {"id": 2, "name": "b", "status": None}):
+            mock_gh.reset_mock()
+            mock_gh.side_effect = [pull(labels=(READY,)), runs(),
+                                   {"check_runs": [passing, malformed]},
+                                   {"total_count": 0}]
+            result = server.github_pr_check_status(pr_number=42)
+            self.assertEqual(result["errors"]["check_runs_error"]["error"],
+                             "1 check run(s) in the listing carried no readable "
+                             "status or conclusion", malformed)
+            self.assertEqual(result["check_runs"], [], malformed)
+            self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED,
+                             malformed)
+
+    @patch.object(server, "_github_request")
+    def test_a_workflow_run_without_a_readable_outcome_is_not_ready(self, mock_gh, _):
+        passing = runs()["workflow_runs"][0]
+        malformed = dict(passing, id=2)
+        del malformed["conclusion"]
+        forbidden = {"ok": False, "error": "HTTP 403: checks"}
+        mock_gh.side_effect = [pull(labels=(READY,)),
+                               {"workflow_runs": [passing, malformed]},
+                               forbidden, {"total_count": 0}]
+        result = server.github_pr_check_status(pr_number=42)
+        self.assertEqual(result["workflow_runs"], [])
+        self.assertEqual(result["errors"]["workflow_runs_error"]["error"],
+                         "1 workflow run(s) in the listing carried no readable "
+                         "status or conclusion")
+        self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED)
+
+    def test_readable_run(self, _):
+        self.assertTrue(github_check_status.readable_run(
+            {"status": "completed", "conclusion": "failure"}))
+        self.assertTrue(github_check_status.readable_run(
+            {"status": "in_progress", "conclusion": None}))
+        self.assertTrue(github_check_status.readable_run({"status": "queued"}))
+        for run in ({}, {"status": ""}, {"status": 3}, {"status": "completed"},
+                    {"status": "completed", "conclusion": None},
+                    {"status": "completed", "conclusion": 0}):
+            self.assertFalse(github_check_status.readable_run(run), run)
+
     def test_an_empty_check_run_listing_is_complete(self, _):
         with patch.object(server, "_github_request",
                           return_value={"check_runs": [], "total_count": 0}):

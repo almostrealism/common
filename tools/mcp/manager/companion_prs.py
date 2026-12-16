@@ -74,8 +74,10 @@ def dependent_repos(workstream_id: str, org: str, repo: str) -> tuple:
         :func:`_dependent_org_in_scope` could not confirm their org for a
         workspace-scoped caller. ``error`` is ``None``, or a reason when a
         workstream resolved but its configuration could not be read (the
-        controller failed, or the workstream is missing or out of scope): its
-        dependent repositories are then unknown, not absent.
+        controller failed, the workstream is missing or out of scope, or its
+        ``dependentRepos`` is not a list of strings): its dependent
+        repositories are then unknown, not absent. A missing or ``null``
+        ``dependentRepos`` means no dependents.
     """
     if org or repo:
         return [], [], None
@@ -86,11 +88,17 @@ def dependent_repos(workstream_id: str, org: str, repo: str) -> tuple:
     if not isinstance(ws, dict):
         return [], [], (f"workstream {effective} could not be read, so its "
                         "dependent repositories are unknown")
+    configured = ws.get("dependentRepos")
+    if configured is None:
+        configured = []
+    if not isinstance(configured, list) or not all(isinstance(u, str) for u in configured):
+        return [], [], (f"workstream {effective} lists its dependent repositories "
+                        "in an unreadable form, so they are unknown")
     repos = []
     unconfirmed = []
     seen = set()
-    for url in ws.get("dependentRepos") or []:
-        parsed = github_api._extract_owner_repo(url) if isinstance(url, str) else None
+    for url in configured:
+        parsed = github_api._extract_owner_repo(url)
         if not parsed:
             continue
         key = (parsed[0].lower(), parsed[1].lower())

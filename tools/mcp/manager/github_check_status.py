@@ -152,8 +152,10 @@ def _read_listing(path: str, key: str, label: str) -> dict:
     ``total_count`` was reported; a short page that leaves the reported total
     uncollected is an incomplete listing and is returned as an error, as is a
     page that is not an object, whose ``key`` is missing, not a list or holds
-    anything but objects, or whose ``total_count`` is not an integer: an
-    unreadable page is never taken for an empty one.
+    anything but objects, or whose ``total_count`` is present but not a
+    non-negative integer (an explicit ``null`` included): an unreadable page
+    is never taken for an empty one. Only a page that omits ``total_count``
+    altogether keeps the total an earlier page reported.
 
     Args:
         path: the listing's path, already carrying its query string, if any.
@@ -181,11 +183,14 @@ def _read_listing(path: str, key: str, label: str) -> dict:
         if not isinstance(listed, list) or not all(isinstance(r, dict) for r in listed):
             return {"ok": False,
                     "error": f"the {label} listing carried no {key} list"}
-        reported = result.get("total_count", total)
-        if reported is not None and (isinstance(reported, bool)
-                                     or not isinstance(reported, int)):
+        reported = result["total_count"] if "total_count" in result else total
+        if "total_count" in result and (isinstance(reported, bool)
+                                        or not isinstance(reported, int)):
             return {"ok": False,
                     "error": f"the {label} listing carried no numeric total_count"}
+        if reported is not None and reported < 0:
+            return {"ok": False,
+                    "error": f"the {label} listing carried a negative total_count"}
         collected.extend(listed)
         total = reported
         if total is not None and len(collected) >= total:
@@ -199,6 +204,44 @@ def _read_listing(path: str, key: str, label: str) -> dict:
     return {"ok": False,
             "error": f"more than {_MAX_PAGES * _PAGE_SIZE} {noun}; "
                      "the listing was not read in full"}
+
+
+def readable_run(run: dict) -> bool:
+    """Whether a listed check run or workflow run states its outcome.
+
+    A run is readable when its ``status`` is a non-empty string and, once that
+    status is ``completed``, its ``conclusion`` is a non-empty string too. A
+    run that fails this would otherwise be shaped with an empty status or a
+    missing conclusion, which :func:`overall_status` drops, so it could
+    vanish from a ``success`` beside a passing run.
+
+    Args:
+        run: one entry of a check-run or workflow-run listing.
+
+    Returns:
+        ``True`` when the run's status, and conclusion if completed, are given.
+    """
+    status = run.get("status")
+    if not isinstance(status, str) or not status:
+        return False
+    if status != "completed":
+        return True
+    conclusion = run.get("conclusion")
+    return isinstance(conclusion, str) and bool(conclusion)
+
+
+def _require_readable_runs(result: dict, key: str, label: str) -> dict:
+    """Return ``result`` unchanged, or an error dict when any of its ``key``
+    entries fails :func:`readable_run`, so a listing with a run whose outcome
+    cannot be read is treated as unread rather than as a pass."""
+    if result.get("ok") is False:
+        return result
+    unreadable = [run for run in result.get(key, []) if not readable_run(run)]
+    if unreadable:
+        return {"ok": False,
+                "error": f"{len(unreadable)} {label}(s) in the listing carried "
+                         "no readable status or conclusion"}
+    return result
 
 
 def read_check_runs(owner: str, repo: str, head_sha: str) -> dict:
@@ -264,7 +307,8 @@ def read_head(owner: str, repo: str, head_sha: str) -> dict:
     # same repository, and a partial answer is more useful than none.
     partial_errors: dict = {}
 
-    runs_result = read_workflow_runs(owner, repo, head_sha)
+    runs_result = _require_readable_runs(read_workflow_runs(owner, repo, head_sha),
+                                         "workflow_runs", "workflow run")
     if runs_result.get("ok") is False:
         partial_errors["workflow_runs_error"] = runs_result
         runs_result = {}
@@ -287,7 +331,8 @@ def read_head(owner: str, repo: str, head_sha: str) -> dict:
             "html_url": run.get("html_url", ""),
         })
 
-    check_result = read_check_runs(owner, repo, head_sha)
+    check_result = _require_readable_runs(read_check_runs(owner, repo, head_sha),
+                                          "check_runs", "check run")
 
     if isinstance(check_result, dict) and check_result.get("ok") is False:
         # A fine-grained PAT may have Actions:read but not Checks:read on a

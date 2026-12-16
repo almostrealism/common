@@ -368,6 +368,26 @@ class TestCompanionPrCoverage(unittest.TestCase):
             self.assertEqual(([], [], None), companion_prs.dependent_repos("", "", ""))
             find.assert_not_called()
 
+    def test_dependent_repos_reports_a_malformed_dependent_list(self):
+        """A dependentRepos that is not a list of strings leaves the companions
+        unknown, so it is reported as an error, never read as no dependents;
+        a missing or null field still means no dependents."""
+        import companion_prs
+        for malformed in ("https://github.com/example-lib/framework-dep.git",
+                          {"url": "https://github.com/example-lib/framework-dep.git"},
+                          ["https://github.com/example-lib/framework-dep.git", 7]):
+            with patch.object(server, "_find_workstream",
+                              return_value=dict(WORKSTREAM, dependentRepos=malformed)):
+                self.assertEqual(
+                    ([], [], "workstream ws-companion lists its dependent "
+                             "repositories in an unreadable form, so they are unknown"),
+                    companion_prs.dependent_repos("ws-companion", "", ""), malformed)
+        absent = {k: v for k, v in WORKSTREAM.items() if k != "dependentRepos"}
+        for ws in (absent, dict(WORKSTREAM, dependentRepos=None)):
+            with patch.object(server, "_find_workstream", return_value=ws):
+                self.assertEqual(([], [], None),
+                                 companion_prs.dependent_repos("ws-companion", "", ""))
+
     def test_dependent_listed_twice_in_different_case_is_covered_once(self):
         """GitHub matches owner and repository without regard to case, so a
         repository listed twice is read once, under its first spelling."""
