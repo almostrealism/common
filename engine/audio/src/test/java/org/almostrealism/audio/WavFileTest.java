@@ -1211,6 +1211,97 @@ public class WavFileTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Writes a minimal mono PCM WAV file whose format chunk declares the given bit depth, holding
+	 * the given 24-bit container samples exactly as they are to appear in the data chunk.
+	 *
+	 * @param file      the file to write
+	 * @param validBits the bits per sample the format chunk declares
+	 * @param samples   the 24-bit container values, one per frame
+	 * @throws IOException if the file cannot be written
+	 */
+	private static void writeMono24BitContainerWav(File file, int validBits, int[] samples) throws IOException {
+		int dataBytes = 3 * samples.length;
+		byte[] b = new byte[44 + dataBytes];
+		b[0] = 'R'; b[1] = 'I'; b[2] = 'F'; b[3] = 'F';
+		putLe(b, 4, 36 + dataBytes, 4);
+		b[8] = 'W'; b[9] = 'A'; b[10] = 'V'; b[11] = 'E';
+
+		b[12] = 'f'; b[13] = 'm'; b[14] = 't'; b[15] = ' ';
+		putLe(b, 16, 16, 4);
+		putLe(b, 20, 1, 2);
+		putLe(b, 22, 1, 2);
+		putLe(b, 24, SAMPLE_RATE, 4);
+		putLe(b, 28, SAMPLE_RATE * 3, 4);
+		putLe(b, 32, 3, 2);
+		putLe(b, 34, validBits, 2);
+
+		b[36] = 'd'; b[37] = 'a'; b[38] = 't'; b[39] = 'a';
+		putLe(b, 40, dataBytes, 4);
+		for (int i = 0; i < samples.length; i++) {
+			putLe(b, 44 + 3 * i, samples[i], 3);
+		}
+
+		try (FileOutputStream fos = new FileOutputStream(file)) {
+			fos.write(b);
+		}
+	}
+
+	/**
+	 * A PCM WAV sample narrower than its byte container is stored left-justified, with the unused
+	 * low bits zero, so a 20-bit sample occupies the top 20 bits of three bytes. Such a file must
+	 * normalise against the container's range, as the AIFF reader does for its left-justified
+	 * samples, so that half scale reads as 0.5 rather than 8.0.
+	 *
+	 * @throws IOException if the file cannot be written or read
+	 */
+	@Test(timeout = 60000)
+	public void twentyBitSamplesNormaliseLeftJustified() throws IOException {
+		File file = tempWav();
+		int half = 1 << 18;
+		writeMono24BitContainerWav(file, 20, new int[] {
+				half << 4, -half << 4, ((1 << 19) - 1) << 4, -(1 << 19) << 4 });
+
+		try (WavFile wav = WavFile.openWavFile(file)) {
+			double[][] in = new double[1][4];
+			Assert.assertEquals(4, wav.readFrames(in, 4));
+			Assert.assertEquals("half scale", 0.5, in[0][0], 1e-6);
+			Assert.assertEquals("negative half scale", -0.5, in[0][1], 1e-6);
+			Assert.assertEquals("positive full scale", 1.0, in[0][2], 1e-5);
+			Assert.assertEquals("negative full scale", -1.0, in[0][3], 1e-6);
+		}
+	}
+
+	/**
+	 * Writing at a bit depth narrower than its byte container produces standard left-justified
+	 * samples, whose unused low bits are zero, and the file reads back to the values written.
+	 *
+	 * @throws IOException if the file cannot be written or read
+	 */
+	@Test(timeout = 60000)
+	public void twentyBitWriteStoresLeftJustifiedSamples() throws IOException {
+		File file = tempWav();
+		double[][] out = {{0.5, -0.5}};
+
+		try (WavFile wav = WavFile.newWavFile(file, 1, 2, 20, SAMPLE_RATE)) {
+			Assert.assertEquals(2, wav.writeFrames(out));
+		}
+
+		byte[] bytes = Files.readAllBytes(file.toPath());
+		Assert.assertEquals("unused low bits of the first sample", 0, bytes[44] & 0x0F);
+		Assert.assertEquals("unused low bits of the second sample", 0, bytes[47] & 0x0F);
+
+		int first = (bytes[44] & 0xFF) | ((bytes[45] & 0xFF) << 8) | (bytes[46] << 16);
+		Assert.assertEquals("half scale in the top 20 bits", 0.5, first / (double) (1 << 23), 1e-5);
+
+		try (WavFile wav = WavFile.openWavFile(file)) {
+			double[][] in = new double[1][2];
+			Assert.assertEquals(2, wav.readFrames(in, 2));
+			Assert.assertEquals(0.5, in[0][0], 1e-5);
+			Assert.assertEquals(-0.5, in[0][1], 1e-5);
+		}
+	}
+
+	/**
 	 * A data chunk that appears before the format chunk is rejected, because the
 	 * format information is required to interpret the data.
 	 */
