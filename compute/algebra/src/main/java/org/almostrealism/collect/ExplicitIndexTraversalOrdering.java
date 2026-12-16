@@ -67,13 +67,16 @@ public class ExplicitIndexTraversalOrdering extends IndexExpressionTraversalOrde
 	/** The collection of physical positions, one per logical index. */
 	private final PackedCollection indices;
 
+	/** The number of physical positions addressed, read back from the indices when first needed. */
+	private Integer length;
+
 	/**
 	 * Creates a new explicit index traversal ordering with the specified index collection.
 	 *
 	 * @param indices  collection containing the explicit index values defining the traversal order
 	 */
 	public ExplicitIndexTraversalOrdering(PackedCollection indices) {
-		this(indices, indices);
+		this(indices, indices, null);
 	}
 
 	/**
@@ -82,10 +85,14 @@ public class ExplicitIndexTraversalOrdering extends IndexExpressionTraversalOrde
 	 * @param indices  the index collection
 	 * @param lookup   the expression supplying the entries of the index collection, either
 	 *                 the collection itself or the kernel argument it is delivered as
+	 * @param length   the length already read back from the index collection, or null if it
+	 *                 has not been read
 	 */
-	private ExplicitIndexTraversalOrdering(PackedCollection indices, TraversableExpression<?> lookup) {
+	private ExplicitIndexTraversalOrdering(PackedCollection indices, TraversableExpression<?> lookup,
+										   Integer length) {
 		super(lookup);
 		this.indices = indices;
+		this.length = length;
 	}
 
 	/**
@@ -98,11 +105,22 @@ public class ExplicitIndexTraversalOrdering extends IndexExpressionTraversalOrde
 	 * length is 0.
 	 * </p>
 	 *
+	 * <p>Finding the maximum reads the whole index table back to the host, so it is done the
+	 * first time the length is needed, which is when the memory of a collection stored through
+	 * this ordering is sized, and remembered: every view of that collection is bounded by its
+	 * length, and asks for it again. The index table must therefore not change once the
+	 * ordering is in use, which it cannot do without also invalidating the memory sized from
+	 * it.</p>
+	 *
 	 * @return the number of physical positions as an OptionalInt
 	 */
 	@Override
 	public OptionalInt getLength() {
-		return OptionalInt.of(indices.doubleStream().mapToInt(i -> (int) i).max().orElse(-1) + 1);
+		if (length == null) {
+			length = indices.doubleStream().mapToInt(i -> (int) i).max().orElse(-1) + 1;
+		}
+
+		return OptionalInt.of(length);
 	}
 
 	/**
@@ -122,13 +140,13 @@ public class ExplicitIndexTraversalOrdering extends IndexExpressionTraversalOrde
 	 * <p>Returns an ordering that looks each logical index up in the kernel argument the
 	 * provider supplies for the index collection, whether or not this ordering was already
 	 * bound to another kernel's arguments. The bound ordering reports the same
-	 * {@link #getLength() length}.</p>
+	 * {@link #getLength() length}, without reading it back again once this ordering has.</p>
 	 */
 	@Override
 	public TraversalOrdering bind(ArgumentProvider provider) {
 		TraversableExpression<?> lookup = provider.<PackedCollection>argumentForInput()
 				.apply(new CollectionProviderProducer<>(indices)).getTraversableExpression();
-		return lookup == null ? this : new ExplicitIndexTraversalOrdering(indices, lookup);
+		return lookup == null ? this : new ExplicitIndexTraversalOrdering(indices, lookup, length);
 	}
 
 	/** {@inheritDoc} Binding obtains one argument, for the index collection. */

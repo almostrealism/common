@@ -677,7 +677,6 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 
 		MemoryData root = getRootDelegate();
 		long available = root.getDelegatedLength() - (long) (getOffset() - root.getOffset());
-		// TODO(review): plain views of a lookup-ordered root now read the whole index table on the host per view
 		long extent = order.getExtent(count);
 		if (extent > available) {
 			throw new IllegalArgumentException("The ordering of this view addresses " + extent

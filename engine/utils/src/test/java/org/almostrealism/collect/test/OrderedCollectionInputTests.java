@@ -1197,4 +1197,38 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 		TraversalOrdering viewRead = new CollectionProviderProducer<>(view).getOrdering(swap);
 		Assert.assertEquals(view.getMemOrdering(swap), viewRead);
 	}
+
+	/**
+	 * An ordering that looks positions up in a table reads the table back to the host once to find
+	 * its length, rather than every time a view of a collection stored through it is bounded. A
+	 * change to the table after the length was read is therefore not seen, by the ordering or by
+	 * an ordering bound to a kernel's arguments. A plain view of a collection stored through such
+	 * an ordering is still bounded by it and reads through it.
+	 */
+	@Test(timeout = 10000)
+	public void lookupOrderingsReadTheirLengthOnce() {
+		PackedCollection indices = pack(2, 0, 3, 1);
+		ExplicitIndexTraversalOrdering explicit = new ExplicitIndexTraversalOrdering(indices);
+		assertEquals(4, explicit.getLength().getAsInt());
+		indices.setMem(0, 9.0);
+		assertEquals("the length should be read once", 4, explicit.getLength().getAsInt());
+
+		TraversalOrdering bound = explicit.bind(recordingProvider(pack(2, 0, 3, 1), new ArrayList<>()));
+		assertFalse(bound == explicit);
+		assertEquals("a bound ordering should keep the length", 4, bound.getLength().getAsInt());
+
+		PackedCollection lanes = pack(0, 4, 0, 1, 0, 0).reshape(shape(3, 2));
+		assertEquals(4, new SplitIndexTraversalOrdering(lanes).getPosition(0));
+		SplitIndexTraversalOrdering split = new SplitIndexTraversalOrdering(lanes);
+		assertEquals(5, split.getLength().getAsInt());
+		lanes.setMem(1, 7.0);
+		assertEquals("the length should be read once", 5, split.getLength().getAsInt());
+		assertEquals("a bound ordering should keep the length", 5,
+				split.bind(recordingProvider(lanes, new ArrayList<>())).getLength().getAsInt());
+
+		PackedCollection permuted = permutation();
+		PackedCollection tail = new PackedCollection(shape(2), 0, permuted, 2);
+		assertEquals(40.0, tail.toDouble(0), 0.0);
+		assertEquals(20.0, tail.toDouble(1), 0.0);
+	}
 }

@@ -86,6 +86,9 @@ public class SplitIndexTraversalOrdering implements TraversalOrdering {
 	/** The expression supplying the lanes: the collection itself or its kernel argument. */
 	private final TraversableExpression<?> lookup;
 
+	/** The number of physical positions addressed, read back from the lanes when first needed. */
+	private Integer length;
+
 	/**
 	 * Creates an ordering that maps each logical index to the position stored, split, in the
 	 * given lane collection.
@@ -97,7 +100,7 @@ public class SplitIndexTraversalOrdering implements TraversalOrdering {
 	 *         otherwise be misread as split lanes
 	 */
 	public SplitIndexTraversalOrdering(PackedCollection lanes) {
-		this(lanes, lanes);
+		this(lanes, lanes, null);
 
 		TraversalPolicy shape = lanes.getShape();
 		if (shape.length(shape.getDimensions() - 1) != LANES) {
@@ -113,10 +116,13 @@ public class SplitIndexTraversalOrdering implements TraversalOrdering {
 	 * @param lanes  the lane collection
 	 * @param lookup the expression supplying the lanes, either the collection itself or the
 	 *               kernel argument it is delivered as
+	 * @param length the length already read back from the lanes, or null if it has not been read
 	 */
-	private SplitIndexTraversalOrdering(PackedCollection lanes, TraversableExpression<?> lookup) {
+	private SplitIndexTraversalOrdering(PackedCollection lanes, TraversableExpression<?> lookup,
+										Integer length) {
 		this.lanes = lanes;
 		this.lookup = lookup;
+		this.length = length;
 	}
 
 	/**
@@ -166,14 +172,23 @@ public class SplitIndexTraversalOrdering implements TraversalOrdering {
 	 * Returns the number of physical positions addressed: one more than the largest stored
 	 * position, or 0 if every position is negative.
 	 *
+	 * <p>Finding the largest position reads every lane back to the host, so it is done the first
+	 * time the length is needed and remembered, as {@link ExplicitIndexTraversalOrdering} does:
+	 * every view of a collection stored through this ordering is bounded by its length. The lanes
+	 * must therefore not change once the ordering is in use.</p>
+	 *
 	 * @return the number of physical positions
 	 * @throws ArithmeticException if a stored position is {@link Integer#MAX_VALUE}, whose length
 	 *         of {@code 2^31} positions is not representable as an {@code int}
 	 */
 	@Override
 	public OptionalInt getLength() {
-		long max = IntStream.of(getPositions()).max().orElse(-1);
-		return OptionalInt.of(Math.toIntExact(Math.max(max, -1) + 1));
+		if (length == null) {
+			long max = IntStream.of(getPositions()).max().orElse(-1);
+			length = Math.toIntExact(Math.max(max, -1) + 1);
+		}
+
+		return OptionalInt.of(length);
 	}
 
 	/**
@@ -204,13 +219,13 @@ public class SplitIndexTraversalOrdering implements TraversalOrdering {
 	 * {@inheritDoc}
 	 *
 	 * <p>Returns an ordering that reads the lanes from the kernel argument the provider supplies
-	 * for the lane collection.</p>
+	 * for the lane collection, which keeps the {@link #getLength() length} if it was already read.</p>
 	 */
 	@Override
 	public SplitIndexTraversalOrdering bind(ArgumentProvider provider) {
 		TraversableExpression<?> bound = provider.<PackedCollection>argumentForInput()
 				.apply(new CollectionProviderProducer<>(lanes)).getTraversableExpression();
-		return bound == null ? this : new SplitIndexTraversalOrdering(lanes, bound);
+		return bound == null ? this : new SplitIndexTraversalOrdering(lanes, bound, length);
 	}
 
 	/** {@inheritDoc} Binding obtains one argument, for the lane collection. */
