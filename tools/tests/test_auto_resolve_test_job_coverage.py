@@ -12,7 +12,7 @@ unresolved on the branch.
 The fix wires ``test-flowtree`` in by hand, which only prevents a recurrence
 of exactly this bug. This test prevents the *next* one: it derives the set of
 required test-execution jobs from ``analysis.needs`` (every job there other
-than ``build`` — see ``.github/CLAUDE.md``, "What the `analysis` job does":
+than ``build`` — see ``docs/ci/analysis-jobs.md``, "What the `analysis` job does":
 that list is deliberately kept in lockstep with what ``all-checks`` waits on)
 and asserts each one is covered by both failure detection and the surefire
 allowlist. A new test lane added to ``analysis.needs`` without also being
@@ -61,7 +61,7 @@ def _required_test_jobs(workflow):
 
     `analysis.needs` minus `build` is exactly this set: `analysis` waits for
     it "so that the input to analysis is not narrower than the input to
-    all-checks" (see .github/CLAUDE.md), which ties it directly to the merge
+    all-checks" (see docs/ci/analysis-jobs.md), which ties it directly to the merge
     gate rather than to an incidental, hand-maintained list.
     """
     return set(workflow["jobs"]["analysis"]["needs"]) - {"build"}
