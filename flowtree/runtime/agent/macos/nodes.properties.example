@@ -29,20 +29,49 @@
 # identity) come from agent.env and are passed to each container as
 # environment variables.
 #
+# An account Node runs each job on the host, like a native Node, but as
+# another account (nodes.<i>.account), so the jobs of different accounts
+# never share a home directory, workspace or tool configuration. The
+# Server starts the job with
+#   sudo -n -H -u <account> -- ${FLOWTREE_AGENT_HOME}/bin/account-worker.sh run <name>
+# which needs, once, as an administrator (the Server running as `worker`):
+#   1. a sudoers grant, e.g. /etc/sudoers.d/flowtree-accounts via
+#      `sudo visudo -f /etc/sudoers.d/flowtree-accounts`:
+#        worker ALL=(agent0,agent1,agent2) NOPASSWD:SETENV: /Users/worker/flowtree-agent/bin/account-worker.sh
+#      (SETENV lets the Server keep the forwarded credential and controller
+#      address in the worker's environment; nothing else is granted);
+#   2. each account able to reach the script and the JARs:
+#        chmod o+x /Users/worker /Users/worker/flowtree-agent
+#      (bin/ and lib/ are created world-readable by install.sh);
+#   3. java, git and claude installed where each account's PATH finds them.
+# install.sh runs `account-worker.sh check` as every account and refuses
+# to restart the Server until each one passes. An account Node takes the
+# host's labels; give each one an `account` label so a job can target it.
+#
 # There is no default platform label and no platform defaulting at
 # submission: a job with no required labels may run on any Node here.
 # ─────────────────────────────────────────────────────────────────────
 
-nodes.0.kind=native
+nodes.0.kind=account
+nodes.0.account=agent0
+nodes.0.labels.account=agent0
 
-nodes.1.kind=colima
-nodes.1.labels.platform=linux
-nodes.1.image=flowtree/agent:latest
-nodes.1.cpus=4
-nodes.1.memory=4g
+nodes.1.kind=account
+nodes.1.account=agent1
+nodes.1.labels.account=agent1
 
-nodes.2.kind=colima
-nodes.2.labels.platform=linux
-nodes.2.image=flowtree/agent:latest
-nodes.2.cpus=4
-nodes.2.memory=4g
+nodes.2.kind=account
+nodes.2.account=agent2
+nodes.2.labels.account=agent2
+
+nodes.3.kind=colima
+nodes.3.labels.platform=linux
+nodes.3.image=flowtree/agent:latest
+nodes.3.cpus=4
+nodes.3.memory=4g
+
+nodes.4.kind=colima
+nodes.4.labels.platform=linux
+nodes.4.image=flowtree/agent:latest
+nodes.4.cpus=4
+nodes.4.memory=4g

@@ -209,19 +209,17 @@ stage_runtime() {
 # case-insensitively while keys stay lowercase. The parser below follows the
 # same rules.
 
-# Prints one line per container Node in NODES_FILE: "<index> <kind> <context>
-# <image>", where <context> is the docker context the Node drives ("-" for the
-# ambient one) and <image> its worker image ("-" when none is configured). A
-# colima Node with no context drives Colima's own `colima` context, exactly as
-# ColimaNode resolves it. Prints nothing when there is no node list.
-container_nodes() {
+# Prints one line per Node in NODES_FILE: "<index> <kind> <context> <image>
+# <account>", the kind lowercased, and "-" for every value not configured.
+# Prints nothing when there is no node list.
+node_entries() {
     [ -f "${NODES_FILE:-}" ] || return 0
     awk '
         {
             line = $0
             sub(/^[ \t]+/, "", line)
             if (line == "" || line ~ /^[#!]/) next
-            if (!match(line, /^nodes\.[0-9]+\.(kind|image|context)([ \t]*[=:][ \t]*|[ \t]+)/)) next
+            if (!match(line, /^nodes\.[0-9]+\.(kind|image|context|account)([ \t]*[=:][ \t]*|[ \t]+)/)) next
             key = substr(line, 1, RLENGTH)
             value = substr(line, RLENGTH + 1)
             sub(/[ \t]+$/, "", value)
@@ -234,16 +232,45 @@ container_nodes() {
         END {
             for (i in indices) {
                 kind = tolower(field[i SUBSEP "kind"])
-                if (kind != "docker" && kind != "colima") continue
-                context = field[i SUBSEP "context"]
-                if (context == "" && kind == "colima") context = "colima"
-                if (context == "") context = "-"
-                image = field[i SUBSEP "image"]
-                if (image == "") image = "-"
-                print i, kind, context, image
+                if (kind == "") continue
+                out = i " " kind
+                n = split("context image account", names, " ")
+                for (k = 1; k <= n; k++) {
+                    v = field[i SUBSEP names[k]]
+                    out = out " " (v == "" ? "-" : v)
+                }
+                print out
             }
         }
     ' "${NODES_FILE}" | sort -n
+}
+
+# Prints one line per container Node in NODES_FILE: "<index> <kind> <context>
+# <image>", where <context> is the docker context the Node drives ("-" for the
+# ambient one) and <image> its worker image ("-" when none is configured). A
+# colima Node with no context drives Colima's own `colima` context, exactly as
+# ColimaNode resolves it. Prints nothing when there is no node list.
+container_nodes() {
+    local index kind context image account
+    node_entries | while read -r index kind context image account; do
+        case "${kind}" in
+            docker) ;;
+            colima) [ "${context}" = "-" ] && context="colima" ;;
+            *) continue ;;
+        esac
+        echo "${index} ${kind} ${context} ${image}"
+    done
+}
+
+# Prints one line per account Node in NODES_FILE: "<index> <account>", with
+# "-" when the entry names no account.
+account_nodes() {
+    local index kind context image account
+    node_entries | while read -r index kind context image account; do
+        if [ "${kind}" = "account" ]; then
+            echo "${index} ${account}"
+        fi
+    done
 }
 
 # Runs the docker CLI against a context, where "-" is the ambient one.
@@ -303,6 +330,29 @@ build_worker_images() {
             -f "${PROJECT_ROOT}/flowtree/runtime/agent/Dockerfile" \
             -t "${image}" "${PROJECT_ROOT}"
     done < <(container_nodes)
+}
+
+# Fails unless every account Node can run a worker as its account: the
+# sudoers grant is in place for the installed account worker script, and the
+# account can read the JARs and create its workspace (account-worker.sh
+# check). Run after the script and JARs are installed, since the grant names
+# the installed path. A Node whose account cannot run the worker would accept
+# work it can never run, so this is found out at install, not at the first job.
+require_account_access() {
+    local index account script="${AGENT_HOME}/bin/account-worker.sh"
+    while read -r index account; do
+        if [ "${account}" = "-" ]; then
+            echo "ERROR: ${NODES_FILE} configures account Node ${index} without nodes.${index}.account." >&2
+            exit 1
+        fi
+        if ! sudo -n -H -u "${account}" -- "${script}" check; then
+            echo "ERROR: account Node ${index} cannot run its worker as ${account}." >&2
+            echo "  $(id -un) needs a sudoers grant to run ${script} as ${account}" >&2
+            echo "  (see nodes.properties.example), and ${account} must be able to traverse" >&2
+            echo "  ${AGENT_HOME} and read bin/ and lib/ under it." >&2
+            exit 1
+        fi
+    done < <(account_nodes)
 }
 
 # Installs the module's agent.properties with the operator's node list

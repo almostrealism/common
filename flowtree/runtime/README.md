@@ -388,9 +388,11 @@ Servers discover each other through explicit connection (host + port) or through
 | `Server` | Accepts peer connections, manages a `NodeGroup`, routes jobs |
 | `NodeGroup` | Collection of `Node` instances (possibly of mixed kinds); manages one or more `JobFactory` tasks, polling each for work per cycle |
 | `Node` | Base class: runs one job at a time (in-process for a native Node), relays excess work to peers |
-| `NodeKind` | A Node's kind (`native`, `docker` or `colima`); constructs the matching `Node` subtype |
-| `NodeConfig` | Typed per-Node configuration (kind, labels, image, resource limits, docker context) read from `nodes.<i>.*` |
-| `DockerNode` | A `Node` that runs each job in a fresh Docker container for isolation |
+| `NodeKind` | A Node's kind (`native`, `docker`, `colima` or `account`); constructs the matching `Node` subtype |
+| `NodeConfig` | Typed per-Node configuration (kind, labels, image, resource limits, docker context, account) read from `nodes.<i>.*` |
+| `WorkerProcessNode` | A `Node` that runs each job in a separate `CodingAgentJobWorker` process: launch, output, cancellation and silence guard |
+| `DockerNode` | A `WorkerProcessNode` that runs each job in a fresh Docker container for isolation |
+| `AccountNode` | A `WorkerProcessNode` that runs each job on the host as another account, through `sudo` |
 | `ColimaNode` | A `DockerNode` that always targets Colima's `docker` context (`colima` by default) |
 | `FlowTreeController` | Entry point for the controller; integrates Slack and the HTTP API |
 | `ClaudeCodeJob` | Executes a Claude Code prompt, commits results to git |

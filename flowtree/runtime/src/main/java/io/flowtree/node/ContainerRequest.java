@@ -94,7 +94,8 @@ public class ContainerRequest {
 	/**
 	 * Returns the container image the worker runs from.
 	 *
-	 * @return  the container image.
+	 * @return  the container image, or {@code null} for a worker that runs directly on
+	 *          the host.
 	 */
 	public String image() {
 		return image;
@@ -164,8 +165,8 @@ public class ContainerRequest {
 	}
 
 	/**
-	 * A builder for {@link ContainerRequest}. The container name, image and
-	 * encoded job are required; the resource limits, environment, mounts and
+	 * A builder for {@link ContainerRequest}. The worker name and encoded job are
+	 * required, and so is the image for a container; the resource limits, environment, mounts and
 	 * transcript directory are optional.
 	 */
 	public static class Builder {
@@ -199,7 +200,8 @@ public class ContainerRequest {
 
 		/**
 		 * @param name   the unique container name; must not be {@code null}.
-		 * @param image  the container image; must not be {@code null}.
+		 * @param image  the container image, or {@code null} for a worker that runs
+		 *               directly on the host (an {@link AccountNode}'s).
 		 */
 		public Builder(String name, String image) {
 			this.name = name;

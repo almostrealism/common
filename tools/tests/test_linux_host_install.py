@@ -55,6 +55,7 @@ _SCRIPTS = [
     "linux/register-unit.sh",
     "linux/smoke.sh",
     "host/install-lib.sh",
+    "host/account-worker.sh",
 ]
 
 _FAKE_SYSTEMCTL = r"""#!/bin/bash
@@ -725,6 +726,81 @@ class WorkerImageTests(unittest.TestCase):
             self.assertGreater(images, 0, installer)
             self.assertGreater(swap, 0, installer)
             self.assertLess(images, swap, installer)
+
+
+_FAKE_SUDO = r"""#!/bin/bash
+# Records its arguments to ${FAKE_SUDO_LOG} and exits ${FAKE_SUDO_EXIT:-0}.
+echo "$*" >> "${FAKE_SUDO_LOG:?}"
+exit "${FAKE_SUDO_EXIT:-0}"
+"""
+
+
+class AccountNodeAccessTests(unittest.TestCase):
+    """The shared helpers that list account Nodes and check each account can run a worker."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="account_nodes_")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.bin = os.path.join(self.tmp, "bin")
+        _write(os.path.join(self.bin, "sudo"), _FAKE_SUDO, True)
+        self.log = os.path.join(self.tmp, "sudo.log")
+        self.nodes = os.path.join(self.tmp, "nodes.properties")
+
+    def run_helper(self, helper, nodes_text, sudo_exit=0):
+        _write(self.nodes, nodes_text)
+        script = ('. "%s"; AGENT_HOME=/home/worker/flowtree-agent; NODES_FILE="%s"; %s'
+                  % (os.path.join(_AGENT_DIR, "host", "install-lib.sh"), self.nodes, helper))
+        env = {"PATH": self.bin + os.pathsep + "/usr/bin:/bin", "FAKE_SUDO_LOG": self.log,
+               "FAKE_SUDO_EXIT": str(sudo_exit)}
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True,
+                              env=env, timeout=30)
+
+    def sudo_calls(self):
+        return _read(self.log).splitlines() if os.path.exists(self.log) else []
+
+    def test_account_nodes_are_listed_with_their_accounts(self):
+        result = self.run_helper("account_nodes",
+                                 "nodes.0.kind=native\n"
+                                 "nodes.1.kind=Account\nnodes.1.account=agent1\n"
+                                 "nodes.2.kind=colima\nnodes.2.image=flowtree/agent:latest\n"
+                                 "nodes.3.kind=account\nnodes.3.account: agent2\n")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(["1 agent1", "3 agent2"], result.stdout.splitlines())
+
+    def test_account_nodes_are_not_container_nodes(self):
+        result = self.run_helper("container_nodes",
+                                 "nodes.0.kind=account\nnodes.0.account=agent0\n"
+                                 "nodes.1.kind=colima\nnodes.1.image=flowtree/agent:latest\n")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(["1 colima colima flowtree/agent:latest"], result.stdout.splitlines())
+
+    def test_each_account_is_checked_through_the_installed_script(self):
+        result = self.run_helper("require_account_access",
+                                 "nodes.0.kind=account\nnodes.0.account=agent0\n"
+                                 "nodes.1.kind=account\nnodes.1.account=agent1\n")
+        self.assertEqual(0, result.returncode, result.stderr)
+        script = "/home/worker/flowtree-agent/bin/account-worker.sh"
+        self.assertEqual(["-n -H -u agent0 -- %s check" % script,
+                          "-n -H -u agent1 -- %s check" % script], self.sudo_calls())
+
+    def test_an_account_that_cannot_run_the_worker_is_refused(self):
+        result = self.run_helper("require_account_access",
+                                 "nodes.0.kind=account\nnodes.0.account=agent1\n", sudo_exit=1)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("sudoers", result.stderr)
+
+    def test_an_account_node_without_an_account_is_refused(self):
+        result = self.run_helper("require_account_access", "nodes.0.kind=account\n")
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("nodes.0.account", result.stderr)
+        self.assertEqual([], self.sudo_calls())
+
+    def test_macos_installer_checks_accounts_after_installing_the_script(self):
+        text = _read(os.path.join(_AGENT_DIR, "macos/install.sh"))
+        installed = text.find("bin/account-worker.sh\"\n")
+        check = text.find("\nrequire_account_access\n")
+        self.assertGreater(installed, 0)
+        self.assertGreater(check, installed)
 
 
 class AgentToolPathTests(unittest.TestCase):

@@ -16,20 +16,12 @@
 
 package io.flowtree.node;
 
-import org.almostrealism.io.ConsoleFeatures;
-
-import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStreamReader;
-import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
 
 /**
  * The production {@link ContainerLauncher}: it drives the {@code docker} command-line
@@ -37,9 +29,9 @@ import java.util.concurrent.ExecutionException;
  * Docker Engine socket. This keeps the host Server free of a client-library
  * dependency and of raw root-equivalent socket access.
  *
- * <p>{@link #launch(ContainerRequest)} runs {@code docker run --rm -i --init}, feeds
- * the encoded job to the container's standard input on a separate thread, and streams
- * its combined output. The container runs the image's own entrypoint, which for the
+ * <p>{@link #launch(ContainerRequest)} runs {@code docker run --rm -i --init}; the
+ * {@link ProcessContainerLauncher} it extends feeds the encoded job to the container's
+ * standard input on a separate thread and streams its combined output. The container runs the image's own entrypoint, which for the
  * agent image runs one {@code CodingAgentJobWorker} and exits, so the image's startup
  * checks (the writable-mount guard among them) run for every job. {@code --init} puts
  * an init process at PID 1, so the agent's orphaned helper processes are reaped
@@ -63,7 +55,7 @@ import java.util.concurrent.ExecutionException;
  * @see DockerNode
  * @see ColimaNode
  */
-public class DockerCliContainerLauncher implements ContainerLauncher, ConsoleFeatures {
+public class DockerCliContainerLauncher extends ProcessContainerLauncher {
 
 	/** The {@code docker} executable name, resolved from the runtime's PATH. */
 	private static final String DOCKER = "docker";
@@ -93,60 +85,6 @@ public class DockerCliContainerLauncher implements ContainerLauncher, ConsoleFea
 		this.context = context;
 	}
 
-	@Override
-	public ContainerSession launch(ContainerRequest request) throws IOException {
-		prepareTranscriptDirectory(request);
-
-		ProcessBuilder builder = new ProcessBuilder(runCommand(request));
-		builder.environment().putAll(request.env());
-		builder.redirectErrorStream(true);
-		Process process = builder.start();
-
-		CompletableFuture<Void> delivered = feedInput(request, process.getOutputStream(),
-				() -> kill(request.name()));
-		return new ProcessContainerSession(request.name(), process, delivered);
-	}
-
-	/**
-	 * Writes the encoded job to the container's standard input on a thread of its own and
-	 * then closes the stream, so {@link #launch(ContainerRequest)} returns at once and
-	 * the caller's silence guard covers the input phase too. Writing synchronously would
-	 * let a container that never reads its input — or a payload larger than the pipe
-	 * while the runtime is busy writing pull progress nobody is yet reading — block the
-	 * launch before any guard is running.
-	 *
-	 * <p>A failure to deliver the whole payload means the container cannot be running
-	 * the job it was given, so the container is removed through {@code onFailure} and
-	 * the returned future completes exceptionally; the session reports that from
-	 * {@link ContainerSession#awaitExit()} rather than an exit status that could be
-	 * zero.</p>
-	 *
-	 * @param request    the container being started, whose encoded job is written.
-	 * @param stdin      the container process's standard input.
-	 * @param onFailure  run when the payload could not be delivered, to remove the container.
-	 * @return  a future completed once the payload is written and the stream closed.
-	 */
-	CompletableFuture<Void> feedInput(ContainerRequest request, OutputStream stdin,
-			Runnable onFailure) {
-		CompletableFuture<Void> delivered = new CompletableFuture<>();
-		byte[] payload = request.encodedJob().getBytes(StandardCharsets.UTF_8);
-
-		Thread feeder = new Thread(() -> {
-			try (OutputStream out = stdin) {
-				out.write(payload);
-			} catch (IOException e) {
-				warn("Could not feed the encoded job to container " + request.name(), e);
-				onFailure.run();
-				delivered.completeExceptionally(e);
-				return;
-			}
-			delivered.complete(null);
-		}, "DockerCli Input " + request.name());
-		feeder.setDaemon(true);
-		feeder.start();
-		return delivered;
-	}
-
 	/**
 	 * Returns the {@code docker run} invocation for a request: the container name,
 	 * resource limits, the names of the environment variables (whose values travel in
@@ -158,6 +96,7 @@ public class DockerCliContainerLauncher implements ContainerLauncher, ConsoleFea
 	 * @param request  the container to start.
 	 * @return  the full command line, starting with the {@code docker} executable.
 	 */
+	@Override
 	List<String> runCommand(ContainerRequest request) {
 		List<String> command = dockerCommand();
 		command.add("run");
@@ -229,6 +168,18 @@ public class DockerCliContainerLauncher implements ContainerLauncher, ConsoleFea
 	}
 
 	/**
+	 * Creates the request's transcript directory before {@code docker run} binds it.
+	 *
+	 * @param request  the container to start.
+	 * @throws IOException  if the directory cannot be created.
+	 * @see #prepareTranscriptDirectory(ContainerRequest)
+	 */
+	@Override
+	void prepare(ContainerRequest request) throws IOException {
+		prepareTranscriptDirectory(request);
+	}
+
+	/**
 	 * Builds the {@code docker rm -f} command line that removes a container, carrying the
 	 * configured {@code --context} global flag so cancellation targets the same daemon the
 	 * launch did rather than the ambient one. Shares the {@link #dockerCommand()} prefix
@@ -238,78 +189,12 @@ public class DockerCliContainerLauncher implements ContainerLauncher, ConsoleFea
 	 * @param containerName  the container to remove.
 	 * @return  the full command line, starting with the {@code docker} executable.
 	 */
+	@Override
 	List<String> killCommand(String containerName) {
 		List<String> command = dockerCommand();
 		command.add("rm");
 		command.add("-f");
 		command.add(containerName);
 		return command;
-	}
-
-	@Override
-	public void kill(String containerName) {
-		try {
-			Process process = new ProcessBuilder(killCommand(containerName))
-					.redirectErrorStream(true).start();
-			process.waitFor();
-		} catch (IOException e) {
-			warn("Could not remove container " + containerName, e);
-		} catch (InterruptedException e) {
-			Thread.currentThread().interrupt();
-		}
-	}
-
-	/**
-	 * A {@link ContainerSession} backed by the {@code docker run} {@link Process}.
-	 */
-	private static final class ProcessContainerSession implements ContainerSession {
-
-		/** The container name, for cancellation. */
-		private final String name;
-
-		/** The {@code docker run} process. */
-		private final Process process;
-
-		/** The process's combined output, read line by line. */
-		private final BufferedReader output;
-
-		/** Completed once the encoded job has been written to the container's input. */
-		private final CompletableFuture<Void> delivered;
-
-		/**
-		 * @param name       the container name, for cancellation.
-		 * @param process    the running {@code docker run} process.
-		 * @param delivered  completed once the encoded job reached the container's input.
-		 */
-		private ProcessContainerSession(String name, Process process,
-				CompletableFuture<Void> delivered) {
-			this.name = name;
-			this.process = process;
-			this.delivered = delivered;
-			this.output = new BufferedReader(new InputStreamReader(
-					process.getInputStream(), StandardCharsets.UTF_8));
-		}
-
-		@Override
-		public BufferedReader output() {
-			return output;
-		}
-
-		@Override
-		public int awaitExit() throws InterruptedException, IOException {
-			int exit = process.waitFor();
-			try {
-				delivered.get();
-			} catch (ExecutionException e) {
-				throw new IOException("The encoded job was not delivered to container "
-						+ name, e.getCause());
-			}
-			return exit;
-		}
-
-		@Override
-		public String name() {
-			return name;
-		}
 	}
 }

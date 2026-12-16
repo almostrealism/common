@@ -11,6 +11,7 @@ them; what differs between Node kinds is only how a job is launched:
 | `native` | `Node` | In the host Server's own process, on the host (Metal available on macOS) |
 | `docker` | `DockerNode` | In a fresh container per job, on the `docker` daemon of `nodes.<i>.context` (or the ambient one) |
 | `colima` | `ColimaNode` | As `docker`, always on a Colima daemon (`nodes.<i>.context`, default `colima`) |
+| `account` | `AccountNode` | On the host, as another account (`nodes.<i>.account`), through `sudo` and `account-worker.sh` |
 
 A container Node starts the **agent worker image** once per job. The image's
 entrypoint runs a single `CodingAgentJobWorker`: it reads the encoded job from
@@ -106,11 +107,12 @@ values directly.
 
 | Key | Description |
 |-----|-------------|
-| `nodes.<i>.kind` | `native`, `docker` or `colima` |
+| `nodes.<i>.kind` | `native`, `docker`, `colima` or `account` |
 | `nodes.<i>.labels.<name>` | A label of this Node only; container Nodes take `platform` from here |
 | `nodes.<i>.image` | Worker image of a container Node (required for `docker`/`colima`) |
 | `nodes.<i>.cpus` / `nodes.<i>.memory` | `docker run --cpus` / `--memory` |
 | `nodes.<i>.context` | `docker` context a container Node drives |
+| `nodes.<i>.account` | Host account an `account` Node runs its jobs as (required for `account`) |
 
 There is no default platform label and no platform defaulting at submission.
 A job with no required labels may run on any non-relay Node; a job that must

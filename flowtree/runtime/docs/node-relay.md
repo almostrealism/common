@@ -398,11 +398,12 @@ handle.
 | Property | Default | Description |
 |----------|---------|-------------|
 | `nodes.initial` | `1` | Number of child native Nodes in the NodeGroup; ignored when any `nodes.<i>.kind` is set |
-| `nodes.<i>.kind` | -- | Kind of Node `<i>` (`native`, `docker`, `colima`); indices must be contiguous from 0 |
+| `nodes.<i>.kind` | -- | Kind of Node `<i>` (`native`, `docker`, `colima`, `account`); indices must be contiguous from 0 |
 | `nodes.<i>.labels.<key>` | -- | Label key-value pairs for Node `<i>` only |
 | `nodes.<i>.image` | -- | Worker image for a container Node |
 | `nodes.<i>.cpus` / `nodes.<i>.memory` | unbounded | Resource limits passed to `docker run` for a container Node |
 | `nodes.<i>.context` | ambient (`docker`), `colima` (`colima`) | `docker --context` a container Node targets |
+| `nodes.<i>.account` | -- | Host account an `account` Node runs its jobs as |
 | `nodes.jobs.max` | `4` | Maximum job queue depth per Node |
 | `nodes.peers.max` | `10` | Maximum peer connections per Node |
 | `nodes.relay.peers.max` | `10` | Maximum peer connections for the relay Node |
