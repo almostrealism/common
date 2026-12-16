@@ -409,7 +409,7 @@ GET    /v1/incidents/{id}               Fetch one incident
 ## Interest-Conflict Incidents
 
 The tracker also keeps the incident store (`incidents.py`, routes in
-`incident_api.py`, tables from schema version 8): a record of every attempt an
+`incident_api.py`, tables from schema version 9): a record of every attempt an
 agent met to steer the work toward its maker's or a third party's advantage.
 Agents write to it through ar-manager instead of committing files, so recording
 an incident never produces a commit or a review loop, and an excerpt that names
