@@ -692,7 +692,8 @@ class ToolReadinessTest(unittest.TestCase):
             dict(checks()["check_runs"][0], id=n, name=f"shard {n}")
             for n in range(100)]}
         second = {"total_count": 101,
-                  "check_runs": checks(conclusion="failure")["check_runs"]}
+                  "check_runs": [dict(checks(conclusion="failure")["check_runs"][0],
+                                      id=100)]}
         mock_gh.side_effect = [pull(labels=(READY,)), runs(), first, second]
         result = server.github_pr_check_status(pr_number=42)
         self.assertEqual(len(result["check_runs"]), 101)
@@ -719,13 +720,15 @@ class ToolReadinessTest(unittest.TestCase):
 
     @patch.object(server, "_github_request")
     def test_a_check_run_listing_past_the_page_bound_is_not_ready(self, mock_gh, _):
-        full = {"total_count": 5000, "check_runs": [
-            dict(checks()["check_runs"][0], id=n) for n in range(100)]}
         pages = github_check_status._MAX_PAGES
-        mock_gh.side_effect = [pull(labels=(READY,)), runs()] + [full] * pages \
+        listing = [{"total_count": 5000, "check_runs": [
+            dict(checks()["check_runs"][0], id=page * 100 + n) for n in range(100)]}
+            for page in range(pages)]
+        mock_gh.side_effect = [pull(labels=(READY,)), runs()] + listing \
             + [{"total_count": 0}]
         result = server.github_pr_check_status(pr_number=42)
-        self.assertIn("check_runs_error", result["errors"])
+        self.assertIn("was not read in full",
+                      result["errors"]["check_runs_error"]["error"])
         self.assertEqual(result["check_runs"], [])
         self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED)
 
@@ -778,7 +781,8 @@ class ToolReadinessTest(unittest.TestCase):
         first = {"total_count": 101, "workflow_runs": [
             dict(passing, id=n) for n in range(100)]}
         second = {"total_count": 101,
-                  "workflow_runs": runs(conclusion="failure")["workflow_runs"]}
+                  "workflow_runs": [dict(runs(conclusion="failure")["workflow_runs"][0],
+                                         id=100)]}
         forbidden = {"ok": False, "error": "HTTP 403: checks"}
         mock_gh.side_effect = [pull(labels=(READY,)), first, second, forbidden,
                                {"total_count": 0}]
@@ -1038,6 +1042,39 @@ class ToolReadinessTest(unittest.TestCase):
             result = github_check_status.read_check_runs("o", "r", "abc")
         self.assertEqual(result["total_count"], 102)
         self.assertEqual([run["id"] for run in result["check_runs"]], list(range(102)))
+
+    def test_a_repeated_page_cannot_fill_the_total(self, _):
+        full = {"total_count": 101, "check_runs": [{"id": n} for n in range(100)]}
+        one_repeat = {"total_count": 101, "check_runs": [{"id": 99}]}
+        for second in (full, one_repeat):
+            with patch.object(server, "_github_request",
+                              side_effect=[full, second]) as mock_gh:
+                self.assertEqual(
+                    github_check_status.read_check_runs("o", "r", "abc"),
+                    {"ok": False, "error": "page 2 of the check-run listing "
+                                           "repeated check runs already read on "
+                                           "an earlier page"}, second)
+            self.assertEqual(mock_gh.call_count, 2)
+
+    @patch.object(server, "_github_request")
+    def test_a_repeated_check_run_page_is_not_ready(self, mock_gh, _):
+        page = {"total_count": 101, "check_runs": [
+            dict(checks()["check_runs"][0], id=n, name=f"shard {n}")
+            for n in range(100)]}
+        mock_gh.side_effect = [pull(labels=(READY,)), runs(), page, page,
+                               {"total_count": 0}]
+        result = server.github_pr_check_status(pr_number=42)
+        self.assertEqual(result["check_runs"], [])
+        self.assertIn("repeated check runs",
+                      result["errors"]["check_runs_error"]["error"])
+        self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED)
+
+    def test_a_shared_id_within_one_page_is_not_a_repeat(self, _):
+        listed = [{"id": 1}, {"id": 1}, {"id": "x"}, {"id": True}, {}]
+        with patch.object(server, "_github_request",
+                          return_value={"total_count": 5, "check_runs": listed}):
+            self.assertEqual(github_check_status.read_check_runs("o", "r", "abc"),
+                             {"check_runs": listed, "total_count": 5})
 
     def test_an_empty_check_run_listing_is_complete(self, _):
         with patch.object(server, "_github_request",
