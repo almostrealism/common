@@ -48,7 +48,7 @@ name: "PR Status Labels (reusable)"
 # ``ci: awaiting approval`` otherwise (for example a companion draft whose plan
 # is approved on the owning repository's pull request). See ``tools/ci/pr-status-labels.py``'s module docstring
 # and its ``Config`` class for exactly what each input changes, and
-# ``.github/CLAUDE.md``'s "What the `PR Status Labels` workflow does" for the
+# ``docs/ci/pr-workflows.md``'s "What the `PR Status Labels` workflow does" for the
 # label meanings and this repository's own caller.
 #
 # Trust: a plain `actions/checkout` inside a called workflow fetches the

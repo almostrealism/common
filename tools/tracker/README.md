@@ -138,6 +138,30 @@ are open, `ready` and linked change (`_AWAITING_CLOSE_OUT` in `store.py`), so a
 task a person kept in `backlog`, or moved while the branch was in review, is
 left as they left it.
 
+### First closure record
+
+Every task record carries `first_closed_at`: the time it was first closed, or
+`null` if it never has been. The store sets it in the same transaction as any
+write that closes a task (create, update, bulk import, close-out), and it is
+never changed after that. Reopening a task leaves it set, the task endpoints
+have no field that writes it, and a trigger (`tasks_first_closed_immutable`, schema v8
+in `migrate.py`) refuses a direct database update that changes or clears it,
+or that sets it on a task other than by stamping a closed task with its own
+`updated_at`, so a direct write cannot seed a closure on a task that was never
+closed. So an open task with
+`first_closed_at` set has been reopened, and no caller can erase that evidence
+the way it can edit a description or delete an artifact. Agents that close
+tasks, such as the backlog-triage round, rely on it to leave reopened tasks
+alone. The v8 migration backfills closed tasks with their `updated_at`. A task
+that was closed and reopened before v8 left no record and stays `null`.
+Bulk import (`POST /v1/import`) keeps an exported task's `first_closed_at`
+when the import creates that task, so a closed-then-reopened task keeps its
+record through an export and an import into another tracker (a migration or a
+restore). A task that already exists keeps its own record: an import never
+adds one to it, so it cannot make a task this tracker never saw closed look
+reopened, and it never replaces or clears a stored value. The value must be an
+ISO 8601 timestamp.
+
 ### One ready task per workstream
 
 Close-out closes **every** open, `ready` task linked to a workstream when its

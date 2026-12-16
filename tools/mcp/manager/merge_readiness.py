@@ -82,6 +82,10 @@ IN_PROGRESS_LABELS = frozenset({
 # Draft-only labels: on a PR no longer a draft they mean the labeller has not
 # yet run since the PR was marked ready for review.
 DRAFT_LABELS = frozenset({"ci: ready to launch", "ci: awaiting approval"})
+READY_LABEL = "ci: ready for review"
+# Every label the labeller owns starts with this prefix; one not listed above
+# is a stage this reader does not know, so it blocks rather than being ignored.
+STAGE_LABEL_PREFIX = "ci: "
 
 # The ``mergeable_state`` values GitHub reports. Any other value is not a
 # computed result, so :func:`mergeability_unknown` reads it as unknown.
@@ -254,7 +258,9 @@ def _stage_reasons(labels: Optional[list], subject: str, blockers: list,
                    waiting: list) -> None:
     """Append why the labeller's stage on ``subject`` keeps the PR from
     merging, if it does: an attention label blocks, a stage still running or
-    a draft label left after the PR was marked ready is waiting. Labels that
+    a draft label left after the PR was marked ready is waiting, and a
+    ``ci:`` label this reader does not know blocks (it fails closed when the
+    labeller's vocabulary drifts). Labels that
     could not be read (``None``, or anything but a list of non-empty strings)
     block, since they may hide an attention label."""
     if not isinstance(labels, list) \
@@ -271,6 +277,10 @@ def _stage_reasons(labels: Optional[list], subject: str, blockers: list,
             waiting.append(f"the labeller still shows '{label}' from the draft "
                            f"on {subject}; it has not run since the PR was "
                            "marked ready")
+        elif label != READY_LABEL and label.startswith(STAGE_LABEL_PREFIX):
+            blockers.append(f"the labeller reports '{label}' on {subject}, a "
+                            "stage this reader does not know, so it cannot "
+                            "confirm the PR is ready")
 
 
 def _mergeability_reason(pr: dict, subject: str, blockers: list,

@@ -117,6 +117,18 @@ class DeriveTest(unittest.TestCase):
         self.assertIn("the labeller reports 'ci: stalled' on this PR",
                       result["merge_blockers"])
 
+    def test_an_unknown_stage_label_beside_a_green_stage_blocks(self):
+        for labels in ((READY, "ci: queued"), ("ci: queued",)):
+            result = self.readiness(pull(labels=labels))
+            self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED,
+                             labels)
+            self.assertTrue(any("'ci: queued'" in reason
+                                for reason in result["merge_blockers"]), labels)
+
+    def test_a_label_outside_the_labeller_vocabulary_is_ignored(self):
+        result = self.readiness(pull(labels=(READY, "enhancement")))
+        self.assertEqual(result["merge_readiness"], merge_readiness.READY_TO_MERGE)
+
     def test_unknown_mergeability_is_never_ready(self):
         for unknown in ({"mergeable": True, "mergeable_state": "unknown"},
                         {"mergeable": None, "mergeable_state": "clean"},

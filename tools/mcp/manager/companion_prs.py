@@ -259,7 +259,12 @@ def combine(key: str, owner: str, repo: str, pr_number: int, branch: str,
         The merged result. Without companions, a failed primary listing is
         returned as its error dict; with companions it is reported as the
         primary entry's ``error`` in ``prs`` and the companions are still
-        read, so one failed request cannot hide the others' items.
+        read, so one failed request cannot hide the others' items. An
+        ``agent_login`` reported by a listing (review comments) is kept on
+        that repository's entry in ``prs``. Each repository is read through
+        the token configured for its own org, so the logins can differ: the
+        merged result carries ``agent_login`` only when every listing that
+        reported one reported the same login.
     """
     if primary_error:
         primary: dict = primary_error
@@ -288,6 +293,7 @@ def combine(key: str, owner: str, repo: str, pr_number: int, branch: str,
 
     items = []
     prs = []
+    agent_logins = set()
     for entry, result in entries:
         summary = dict(entry)
         if result is None:
@@ -298,10 +304,15 @@ def combine(key: str, owner: str, repo: str, pr_number: int, branch: str,
         else:
             listed = result.get(key) or []
             summary["count"] = len(listed)
+            if result.get("agent_login"):
+                summary["agent_login"] = result["agent_login"]
+                agent_logins.add(result["agent_login"])
             for item in listed:
                 items.append(dict(item, repo=entry["repo"], pr_number=entry.get("number")))
         prs.append(summary)
+    merged = {"agent_login": next(iter(agent_logins))} if len(agent_logins) == 1 else {}
     return {
+        **merged,
         "ok": True,
         key: items,
         "count": len(items),

@@ -220,6 +220,28 @@ def _expanded(template):
         _read(template))
 
 
+def render_backlog_triage(output, interval):
+    """Renders backlog-triage.txt to ``output`` through the qa-round builder
+    the way qa-round.yaml does, with ``interval`` as MIN_INTERVAL_DAYS (None
+    leaves it unset), and returns the completed process. Shared with
+    ``test_backlog_triage_close_gate``."""
+    env = dict(os.environ)
+    env.update({
+        "BRANCH": "qa/backlog-triage-20261203-000000",
+        "BASE_BRANCH": "master",
+        "REPO_URL": "git@github.com:example/common.git",
+        "PROMPT": "tools/ci/prompts/backlog-triage.txt",
+    })
+    env.pop("TEMPLATE_VARS", None)
+    env.pop("LEADS_FILE", None)
+    env.pop("MIN_INTERVAL_DAYS", None)
+    if interval is not None:
+        env["MIN_INTERVAL_DAYS"] = interval
+    return subprocess.run(
+        ["bash", os.path.join(_PROMPT_DIR, _GENERIC_QA_BUILDER), _REPO_ROOT, output],
+        env=env, capture_output=True, text=True, timeout=60)
+
+
 class PromptBuilderTests(unittest.TestCase):
     """Runs each builder for real, in a throwaway directory."""
 
@@ -947,24 +969,9 @@ class PromptBuilderTests(unittest.TestCase):
                 self.assertIn(phrase, text)
 
     def _render_backlog_triage(self, interval):
-        """Renders backlog-triage.txt through the qa-round builder the way
-        qa-round.yaml does, with ``interval`` as MIN_INTERVAL_DAYS (None leaves
-        it unset), and returns the completed process."""
-        env = dict(os.environ)
-        env.update({
-            "BRANCH": "qa/backlog-triage-20261203-000000",
-            "BASE_BRANCH": "master",
-            "REPO_URL": "git@github.com:example/common.git",
-            "PROMPT": "tools/ci/prompts/backlog-triage.txt",
-        })
-        env.pop("TEMPLATE_VARS", None)
-        env.pop("LEADS_FILE", None)
-        env.pop("MIN_INTERVAL_DAYS", None)
-        if interval is not None:
-            env["MIN_INTERVAL_DAYS"] = interval
-        return subprocess.run(
-            ["bash", os.path.join(_PROMPT_DIR, _GENERIC_QA_BUILDER), _REPO_ROOT, self.output],
-            env=env, capture_output=True, text=True, timeout=60)
+        """Renders backlog-triage.txt into this test's output file; see
+        :func:`render_backlog_triage`."""
+        return render_backlog_triage(self.output, interval)
 
     def test_backlog_triage_review_window_is_derived_from_the_interval(self):
         """The merged-PR window is about one and a half times the round's
