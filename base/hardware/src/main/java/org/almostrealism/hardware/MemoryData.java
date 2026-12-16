@@ -652,9 +652,11 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	/**
 	 * Verifies that the first {@code count} elements of this view, read through its
 	 * {@link #getMemOrdering() memory ordering}, lie within the memory of its
-	 * {@link #getRootDelegate() root}. Only a view with an {@link #getDelegateOrdering() ordering
-	 * of its own} is checked, because a view without one spans no more than the viewed data,
-	 * which {@code setDelegate} already bounds.
+	 * {@link #getRootDelegate() root}. Every view that reads through an ordering is checked,
+	 * whether it declares an {@link #getDelegateOrdering() ordering of its own} or only inherits
+	 * one from the data it views: {@code setDelegate} bounds a view by the
+	 * {@link #getViewableLength() viewable length} of an ordered root, which counts the root's
+	 * backing memory rather than where its ordering stores the elements the view reads.
 	 *
 	 * <p>The memory ordering is composed through every view in the chain down to the root, so
 	 * the check counts what each of them does. An ordering of a view of a gather therefore
@@ -668,11 +670,14 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	 * @throws IllegalArgumentException if those elements address positions beyond the root's memory
 	 */
 	default void requireOrderedViewWithinRoot(long count) {
-		TraversalOrdering order = getDelegateOrdering() == null ? null : getMemOrdering();
-		if (order == null || getDelegate() == null) return;
+		if (getDelegate() == null) return;
+
+		TraversalOrdering order = getMemOrdering();
+		if (order == null) return;
 
 		MemoryData root = getRootDelegate();
 		long available = root.getDelegatedLength() - (long) (getOffset() - root.getOffset());
+		// TODO(review): plain views of a lookup-ordered root now read the whole index table on the host per view
 		long extent = order.getExtent(count);
 		if (extent > available) {
 			throw new IllegalArgumentException("The ordering of this view addresses " + extent

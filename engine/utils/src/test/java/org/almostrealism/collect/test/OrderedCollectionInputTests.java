@@ -590,6 +590,32 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 	}
 
 	/**
+	 * A view without an ordering of its own still reads through the ordering it inherits from an
+	 * ordered root, so it is bounded by where that root stores its elements. A root storing 3
+	 * elements at positions 2 to 4 has 5 positions of memory, so a view of 3 elements at offset 1
+	 * would read its last element from position 5, past the memory allocated, while a view of 2
+	 * elements at the same offset fits.
+	 */
+	@Test(timeout = 10000)
+	public void unorderedViewOfGatherIsBoundedByItsMemory() {
+		PackedCollection gather = new PackedCollection(
+				new TraversalPolicy(new DefaultTraversalOrdering(2, OptionalInt.of(3)), 3));
+		assertEquals(5, gather.getDelegatedLength());
+		gather.setMem(2, 1.0);
+		gather.setMem(3, 2.0);
+		gather.setMem(4, 3.0);
+
+		try {
+			new PackedCollection(shape(3), 0, gather, 1);
+			Assert.fail("a view should not read past the elements its ordered root stores");
+		} catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("addresses 6 positions, beyond the 5 elements"));
+		}
+
+		assertReadsThroughMemOrdering(new double[] { 2.0, 3.0 }, new PackedCollection(shape(2), 0, gather, 1));
+	}
+
+	/**
 	 * A view of a view composes its ordering with the ordering of the view it reads, so it may
 	 * reach past that view into the rest of the root, but never past the end of the root.
 	 */
