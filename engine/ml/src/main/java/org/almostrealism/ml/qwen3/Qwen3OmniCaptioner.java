@@ -116,21 +116,25 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 *
 	 * @param directory the checkpoint directory: {@code config.json}, the safetensors shards and
 	 *                  the tokenizer's files
-	 * @param seconds   the longest clip to be described, in seconds: positive, and no more than a
-	 *                  clip of {@link Integer#MAX_VALUE} samples
+	 * @param seconds   the longest clip to be described, in seconds: positive and finite, long
+	 *                  enough for the {@link Qwen3OmniAudioConfig#features features}, and no more
+	 *                  than a clip of {@link Integer#MAX_VALUE} samples
 	 * @param tokens    the most tokens a caption may have, at least one
 	 * @return the captioner
 	 * @throws IOException              if a file of the checkpoint cannot be read
 	 * @throws IllegalArgumentException if {@code seconds} or {@code tokens} is out of range, or the
 	 *                                  prompt for the longest clip and {@code tokens} more exceed
 	 *                                  {@link Integer#MAX_VALUE} positions, or the tokenizer does
-	 *                                  not encode {@code <|im_end|>} as one token; each is refused
-	 *                                  before the decoder is built, and the last before any weight
-	 *                                  is read
+	 *                                  not encode {@code <|audio_pad|>} and {@code <|im_end|>} as
+	 *                                  one token each, or its {@code <|audio_pad|>} id is not the
+	 *                                  configuration's {@code audio_token_id}; each is refused
+	 *                                  before the decoder is built, and the token checks and a
+	 *                                  non-positive or non-finite duration before any weight is
+	 *                                  read
 	 */
 	public static Qwen3OmniCaptioner load(String directory, double seconds, int tokens) throws IOException {
-		if (!(seconds > 0) || tokens <= 0) {
-			throw new IllegalArgumentException("A captioner needs a positive duration and caption length, not "
+		if (!(seconds > 0) || !Double.isFinite(seconds) || tokens <= 0) {
+			throw new IllegalArgumentException("A captioner needs a positive finite duration and caption length, not "
 					+ seconds + " seconds and " + tokens + " tokens");
 		}
 
@@ -138,7 +142,13 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 						Paths.get(directory, "config.json"), StandardCharsets.UTF_8))
 				.getAsJsonObject().getAsJsonObject("thinker_config");
 		Qwen3Tokenizer tokenizer = Qwen3Tokenizer.fromCheckpoint(directory);
-		int audioToken = thinker.get("audio_token_id").getAsInt();
+		int audioToken = singleToken(tokenizer, AUDIO_PLACEHOLDER);
+		int configuredAudioToken = thinker.get("audio_token_id").getAsInt();
+		if (audioToken != configuredAudioToken) {
+			throw new IllegalArgumentException("The tokenizer encodes " + AUDIO_PLACEHOLDER + " as " + audioToken
+					+ " but the configuration's audio_token_id is " + configuredAudioToken);
+		}
+
 		int endToken = singleToken(tokenizer, MESSAGE_END);
 		StateDictionary checkpoint = new StateDictionary(directory);
 		try {
@@ -151,6 +161,7 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 			}
 
 			int maxSamples = (int) samples;
+			audio.features(Input.value(new TraversalPolicy(maxSamples), 0));
 			int rows = audio.positions(audio.frames(maxSamples));
 			int promptLength = tokenizer.encode(promptText(rows), false, false).length;
 			if (tokens > Integer.MAX_VALUE - promptLength) {

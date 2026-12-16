@@ -66,6 +66,17 @@ public class Qwen3OmniCaptionerTest extends TestSuiteBase {
 			1096, 16232
 	};
 
+	/** The chat template's audio placeholder. */
+	private static final String AUDIO_PAD = "<|audio_pad|>";
+
+	/**
+	 * Entries of a {@code vocab.json} holding each character of {@link #AUDIO_PAD} and
+	 * {@code <|im_end|>} with no merges, so a marker that is not an added token encodes one
+	 * token per character.
+	 */
+	private static final String MARKER_PIECES = "\"<\": 0, \"|\": 1, \"a\": 2, \"u\": 3, \"d\": 4,"
+			+ " \"i\": 5, \"o\": 6, \"_\": 7, \"p\": 8, \">\": 9, \"m\": 10, \"e\": 11, \"n\": 12";
+
 	/** The reference's decoding of {@link #CAPTION}. */
 	private static final String CAPTION_TEXT = "The audio clip begins with an abrupt onset of a loud,"
 			+ " low-frequency electronic tone, immediately filling the soundscape without any fade-in"
@@ -138,7 +149,7 @@ public class Qwen3OmniCaptionerTest extends TestSuiteBase {
 	}
 
 	/**
-	 * {@link Qwen3OmniCaptioner#load} refuses a duration that is not positive, or a caption length
+	 * {@link Qwen3OmniCaptioner#load} refuses a duration that is not positive and finite, or a caption length
 	 * below one, before it reads the checkpoint: a directory that does not exist is never opened,
 	 * so no {@link java.io.IOException} is thrown.
 	 */
@@ -148,7 +159,7 @@ public class Qwen3OmniCaptionerTest extends TestSuiteBase {
 				"qwen3-omni-missing-" + System.nanoTime()).toString();
 		Assert.assertFalse(Files.exists(Paths.get(missing)));
 		double[][] refused = { { 0.0, 32 }, { -1.0, 32 }, { Double.NaN, 32 },
-				{ Double.NEGATIVE_INFINITY, 32 }, { 3.0, 0 }, { 3.0, -1 } };
+				{ Double.NEGATIVE_INFINITY, 32 }, { Double.POSITIVE_INFINITY, 32 }, { 3.0, 0 }, { 3.0, -1 } };
 		for (double[] args : refused) {
 			try {
 				Qwen3OmniCaptioner.load(missing, args[0], (int) args[1]).destroy();
@@ -186,21 +197,63 @@ public class Qwen3OmniCaptionerTest extends TestSuiteBase {
 	 * {@link Qwen3OmniCaptioner#load} refuses a checkpoint whose tokenizer does not encode
 	 * {@code <|im_end|>} as one token before it reads any weight or compiles a decoder: the
 	 * directory holds no weights at all, so the refusal can only come from the tokenizer check.
+	 * The audio placeholder is a valid added token matching the configuration, so the end
+	 * marker is the check that fails.
 	 */
 	@Test(timeout = 60000)
 	public void loadRefusesTokenizerWithoutEndMarkerBeforeReadingWeights() throws IOException {
-		Path directory = tokenizerDirectory("\"<\": 0, \"|\": 1, \"i\": 2, \"m\": 3, \"_\": 4, \"e\": 5,"
-				+ " \"n\": 6, \"d\": 7, \">\": 8", "\"9\": {\"content\": \"<|other|>\", \"special\": true}");
+		assertLoadRefused("\"13\": " + added(AUDIO_PAD) + ", \"14\": " + added("<|other|>"), 13,
+				"<|im_end|> as 10 tokens");
+	}
+
+	/**
+	 * {@link Qwen3OmniCaptioner#load} refuses, before it reads any weight, a checkpoint whose
+	 * tokenizer does not encode {@code <|audio_pad|>} as one token, and one whose configured
+	 * {@code audio_token_id} is not the tokenizer's id for it: either way the clip's encoding would
+	 * never replace the prompt's placeholders.
+	 */
+	@Test(timeout = 60000)
+	public void loadRefusesAudioPlaceholderTheTokenizerDisagreesWith() throws IOException {
+		String endAndPad = "\"13\": " + added(AUDIO_PAD) + ", \"14\": " + added("<|im_end|>");
+		assertLoadRefused(endAndPad, 151646,
+				"encodes " + AUDIO_PAD + " as 13 but the configuration's audio_token_id is 151646");
+		assertLoadRefused(endAndPad, 14,
+				"encodes " + AUDIO_PAD + " as 13 but the configuration's audio_token_id is 14");
+		assertLoadRefused("\"13\": " + added("<|im_end|>"), 13, AUDIO_PAD + " as 13 tokens");
+	}
+
+	/**
+	 * Writes a checkpoint directory holding a config and the tokenizer's files but no weights, and
+	 * checks that {@link Qwen3OmniCaptioner#load} refuses it with the given reason.
+	 *
+	 * @param added      the entries of {@code added_tokens_decoder}, without braces, over a vocabulary
+	 *                   of the single characters of the chat template's markers
+	 * @param audioToken the configuration's {@code audio_token_id}
+	 * @param reason     text the refusal's message must contain
+	 * @throws IOException if the directory cannot be written or deleted
+	 */
+	private static void assertLoadRefused(String added, int audioToken, String reason) throws IOException {
+		Path directory = tokenizerDirectory(MARKER_PIECES, added);
 		try {
 			Files.writeString(directory.resolve("config.json"),
-					"{\"thinker_config\": {\"audio_token_id\": 9}}");
+					"{\"thinker_config\": {\"audio_token_id\": " + audioToken + "}}");
 			Qwen3OmniCaptioner.load(directory.toString(), 3.0, 32).destroy();
-			Assert.fail("A captioner was loaded with a tokenizer that lacks the end marker");
+			Assert.fail("A captioner was loaded that should have been refused for: " + reason);
 		} catch (IllegalArgumentException expected) {
-			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("<|im_end|> as 10 tokens"));
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains(reason));
 		} finally {
 			deleteDirectory(directory);
 		}
+	}
+
+	/**
+	 * Returns an {@code added_tokens_decoder} entry for a special token.
+	 *
+	 * @param content the token's text
+	 * @return the entry's value
+	 */
+	private static String added(String content) {
+		return "{\"content\": \"" + content + "\", \"special\": true}";
 	}
 
 	/**
