@@ -123,8 +123,10 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 * @throws IOException              if a file of the checkpoint cannot be read
 	 * @throws IllegalArgumentException if {@code seconds} or {@code tokens} is out of range, or the
 	 *                                  prompt for the longest clip and {@code tokens} more exceed
-	 *                                  {@link Integer#MAX_VALUE} positions; each is refused before
-	 *                                  the decoder is built
+	 *                                  {@link Integer#MAX_VALUE} positions, or the tokenizer does
+	 *                                  not encode {@code <|im_end|>} as one token; each is refused
+	 *                                  before the decoder is built, and the last before any weight
+	 *                                  is read
 	 */
 	public static Qwen3OmniCaptioner load(String directory, double seconds, int tokens) throws IOException {
 		if (!(seconds > 0) || tokens <= 0) {
@@ -136,6 +138,8 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 						Paths.get(directory, "config.json"), StandardCharsets.UTF_8))
 				.getAsJsonObject().getAsJsonObject("thinker_config");
 		Qwen3Tokenizer tokenizer = Qwen3Tokenizer.fromCheckpoint(directory);
+		int audioToken = thinker.get("audio_token_id").getAsInt();
+		int endToken = singleToken(tokenizer, MESSAGE_END);
 		StateDictionary checkpoint = new StateDictionary(directory);
 		try {
 			Qwen3OmniAudioConfig audio = Qwen3OmniAudioConfig.fromCheckpoint(
@@ -159,7 +163,7 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 					thinker.getAsJsonObject("text_config"), seqLen);
 			decoder.stackExperts(checkpoint, "thinker.");
 			checkpoint.moveToKernelMemory("thinker");
-			return new Qwen3OmniCaptioner(checkpoint, thinker, audio, decoder, tokenizer, maxSamples);
+			return new Qwen3OmniCaptioner(checkpoint, audio, decoder, tokenizer, maxSamples, audioToken, endToken);
 		} catch (RuntimeException e) {
 			checkpoint.destroy();
 			throw e;
@@ -167,25 +171,28 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	}
 
 	/**
-	 * Creates a captioner over a loaded checkpoint and compiles its decoder.
+	 * Creates a captioner over a loaded checkpoint and compiles its decoder. The token ids are
+	 * resolved by {@link #load} before anything is compiled, so a checkpoint that lacks them is
+	 * refused without a decoder left to release.
 	 *
 	 * @param checkpoint the checkpoint, released with this captioner
-	 * @param thinker    the {@code thinker_config} of the checkpoint's {@code config.json}
 	 * @param audio      the audio encoder's configuration
 	 * @param decoder    the decoder's configuration, whose experts are laid out in the checkpoint
 	 * @param tokenizer  the checkpoint's tokenizer
 	 * @param maxSamples the most samples of a clip the caches are sized for
+	 * @param audioToken the token id of an audio placeholder
+	 * @param endToken   the token id that ends an answer
 	 */
-	private Qwen3OmniCaptioner(StateDictionary checkpoint, JsonObject thinker, Qwen3OmniAudioConfig audio,
-							   Qwen3MoeConfig decoder, Qwen3Tokenizer tokenizer, int maxSamples) {
+	private Qwen3OmniCaptioner(StateDictionary checkpoint, Qwen3OmniAudioConfig audio, Qwen3MoeConfig decoder,
+							   Qwen3Tokenizer tokenizer, int maxSamples, int audioToken, int endToken) {
 		super(decoder, checkpoint.group("thinker"), tokenizer);
 		this.checkpoint = checkpoint;
 		this.tower = checkpoint.group("thinker.audio_tower");
 		this.audio = audio;
 		this.maxSamples = maxSamples;
 		this.encoderProgram = new PdslLoader().parseResource("/pdsl/qwen3_omni_audio.pdsl");
-		this.audioToken = thinker.get("audio_token_id").getAsInt();
-		this.endToken = singleToken(tokenizer, MESSAGE_END);
+		this.audioToken = audioToken;
+		this.endToken = endToken;
 	}
 
 	/**

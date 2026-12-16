@@ -74,10 +74,12 @@ public class StateDictionaryStackTest extends TestSuiteBase {
 			}
 			Assert.assertEquals(2.0, dictionary.require("layer.norm").toDouble(1), 0.0);
 
-			double[] stack = dictionary.group("layer.experts").stacked("w").evaluate().toArray();
-			Assert.assertEquals(MEMBERS * SIZE, stack.length);
-			for (int i = 0; i < stack.length; i++) {
-				Assert.assertEquals(100.0 * (i / SIZE) + i % SIZE, stack[i], 0.0);
+			try (PackedCollection stacked = dictionary.group("layer.experts").stacked("w").evaluate()) {
+				double[] stack = stacked.toArray();
+				Assert.assertEquals(MEMBERS * SIZE, stack.length);
+				for (int i = 0; i < stack.length; i++) {
+					Assert.assertEquals(100.0 * (i / SIZE) + i % SIZE, stack[i], 0.0);
+				}
 			}
 		}
 	}
@@ -88,14 +90,16 @@ public class StateDictionaryStackTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 60000)
 	public void chosenMemberIsGatheredFromTheLayout() {
-		try (StateDictionary dictionary = dictionary()) {
+		try (StateDictionary dictionary = dictionary();
+			 PackedCollection position = PackedCollection.of(37.0)) {
 			dictionary.stackMembers("layer.experts");
 
-			PackedCollection position = PackedCollection.of(37.0);
 			CollectionProducer stack = dictionary.group("layer.experts").stacked("w");
-			double[] chosen = rows(shape(1, SIZE), reshape(shape(MEMBERS, SIZE), stack), p(position))
-					.evaluate().toArray();
-			Assert.assertArrayEquals(new double[] { 3700, 3701, 3702, 3703, 3704, 3705 }, chosen, 0.0);
+			try (PackedCollection chosen = rows(shape(1, SIZE), reshape(shape(MEMBERS, SIZE), stack),
+					p(position)).evaluate()) {
+				Assert.assertArrayEquals(new double[] { 3700, 3701, 3702, 3703, 3704, 3705 },
+						chosen.toArray(), 0.0);
+			}
 		}
 	}
 
@@ -114,11 +118,13 @@ public class StateDictionaryStackTest extends TestSuiteBase {
 						e * SIZE, new RepeatTraversalOrdering(3)));
 			}
 
-			double[] stack = new StateDictionary(weights).group("layer.experts").stacked("w")
-					.evaluate().toArray();
-			Assert.assertEquals(members * SIZE, stack.length);
-			for (int i = 0; i < stack.length; i++) {
-				Assert.assertEquals(SIZE * (i / SIZE) + i % 3, stack[i], 0.0);
+			try (StateDictionary dictionary = new StateDictionary(weights);
+				 PackedCollection stacked = dictionary.group("layer.experts").stacked("w").evaluate()) {
+				double[] stack = stacked.toArray();
+				Assert.assertEquals(members * SIZE, stack.length);
+				for (int i = 0; i < stack.length; i++) {
+					Assert.assertEquals(SIZE * (i / SIZE) + i % 3, stack[i], 0.0);
+				}
 			}
 		}
 	}

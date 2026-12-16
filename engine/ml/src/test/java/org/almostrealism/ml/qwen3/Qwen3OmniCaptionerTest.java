@@ -183,6 +183,27 @@ public class Qwen3OmniCaptionerTest extends TestSuiteBase {
 	}
 
 	/**
+	 * {@link Qwen3OmniCaptioner#load} refuses a checkpoint whose tokenizer does not encode
+	 * {@code <|im_end|>} as one token before it reads any weight or compiles a decoder: the
+	 * directory holds no weights at all, so the refusal can only come from the tokenizer check.
+	 */
+	@Test(timeout = 60000)
+	public void loadRefusesTokenizerWithoutEndMarkerBeforeReadingWeights() throws IOException {
+		Path directory = tokenizerDirectory("\"<\": 0, \"|\": 1, \"i\": 2, \"m\": 3, \"_\": 4, \"e\": 5,"
+				+ " \"n\": 6, \"d\": 7, \">\": 8", "\"9\": {\"content\": \"<|other|>\", \"special\": true}");
+		try {
+			Files.writeString(directory.resolve("config.json"),
+					"{\"thinker_config\": {\"audio_token_id\": 9}}");
+			Qwen3OmniCaptioner.load(directory.toString(), 3.0, 32).destroy();
+			Assert.fail("A captioner was loaded with a tokenizer that lacks the end marker");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("<|im_end|> as 10 tokens"));
+		} finally {
+			deleteDirectory(directory);
+		}
+	}
+
+	/**
 	 * Reads a tokenizer from a checkpoint directory holding only its tokenizer files.
 	 *
 	 * @param vocab the entries of {@code vocab.json}, without braces
@@ -191,22 +212,45 @@ public class Qwen3OmniCaptionerTest extends TestSuiteBase {
 	 * @throws IOException if the files cannot be written or read
 	 */
 	private static Qwen3Tokenizer checkpointTokenizer(String vocab, String added) throws IOException {
-		Path directory = Files.createTempDirectory("qwen3-omni-tokenizer");
+		Path directory = tokenizerDirectory(vocab, added);
 		try {
-			Files.writeString(directory.resolve("vocab.json"), "{" + vocab + "}");
-			Files.writeString(directory.resolve("merges.txt"), "#version: 0.2\n");
-			Files.writeString(directory.resolve("tokenizer_config.json"),
-					"{\"added_tokens_decoder\": {" + added + "}}");
 			return Qwen3Tokenizer.fromCheckpoint(directory.toString());
 		} finally {
-			try (Stream<Path> files = Files.list(directory)) {
-				for (Path file : files.toList()) {
-					Files.delete(file);
-				}
-			}
-
-			Files.delete(directory);
+			deleteDirectory(directory);
 		}
+	}
+
+	/**
+	 * Writes a temporary checkpoint directory holding only a tokenizer's files.
+	 *
+	 * @param vocab the entries of {@code vocab.json}, without braces
+	 * @param added the entries of {@code added_tokens_decoder}, without braces
+	 * @return the directory, which the caller deletes with {@link #deleteDirectory(Path)}
+	 * @throws IOException if the files cannot be written
+	 */
+	private static Path tokenizerDirectory(String vocab, String added) throws IOException {
+		Path directory = Files.createTempDirectory("qwen3-omni-tokenizer");
+		Files.writeString(directory.resolve("vocab.json"), "{" + vocab + "}");
+		Files.writeString(directory.resolve("merges.txt"), "#version: 0.2\n");
+		Files.writeString(directory.resolve("tokenizer_config.json"),
+				"{\"added_tokens_decoder\": {" + added + "}}");
+		return directory;
+	}
+
+	/**
+	 * Deletes a flat temporary directory and the files in it.
+	 *
+	 * @param directory the directory
+	 * @throws IOException if a file cannot be deleted
+	 */
+	private static void deleteDirectory(Path directory) throws IOException {
+		try (Stream<Path> files = Files.list(directory)) {
+			for (Path file : files.toList()) {
+				Files.delete(file);
+			}
+		}
+
+		Files.delete(directory);
 	}
 
 	/** The captioner's prompt for the clip and its greedy caption agree with the reference. */
