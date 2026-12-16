@@ -404,7 +404,7 @@ Shared utility class (`io.flowtree.jobs.McpToolDiscovery`) that scans Python MCP
 
 Start events are fired by the controller immediately when a job is submitted, providing fast feedback to the Slack channel. Completion events are fired by the agent after Claude Code finishes and git operations complete. The agent POSTs completion events to the controller via the `workstreamUrl`, where `SlackNotifier` formats and posts the result to Slack.
 
-Completion events carry timing information extracted from the final `result` object of Claude Code's `--output-format stream-json` output: `durationMs`, `durationApiMs`, `costUsd`, and `numTurns`. These are populated via `withTimingInfo()` on the agent side (by `ClaudeCodeJob.populateEventDetails()`) and deserialized on the controller side (by `FlowTreeApiEndpoint.handleStatusEvent()`). The `SlackNotifier` writes timing data to `JobStatsStore` for aggregation.
+Completion events carry timing information extracted from the final `result` object of Claude Code's `--output-format stream-json` output: `durationMs`, `durationApiMs`, `costUsd`, and `numTurns`. These are populated via `withTimingInfo()` on the agent side (by `ClaudeCodeJob.populateEventDetails()`) and deserialized on the controller side (by `StatusEventHandler.handle()`). The `SlackNotifier` writes timing data to `JobStatsStore` for aggregation.
 
 ## Serialization
 

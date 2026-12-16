@@ -227,6 +227,8 @@ class WorkspaceMigrationTests(unittest.TestCase):
         try:
             conn = sqlite3.connect(tmp.name)
             migrate.run_migrations(conn)
+            conn.execute("DROP TRIGGER tasks_first_closed_immutable")
+            conn.execute("ALTER TABLE tasks DROP COLUMN first_closed_at")
             conn.execute("DROP INDEX idx_projects_workspace")
             conn.execute("ALTER TABLE projects DROP COLUMN workspace_id")
             conn.execute("UPDATE schema_version SET version = 4")
@@ -237,7 +239,7 @@ class WorkspaceMigrationTests(unittest.TestCase):
 
             store = TrackerStore(tmp.name)
             try:
-                self.assertEqual(6, migrate._get_version(store._conn))
+                self.assertEqual(8, migrate._get_version(store._conn))
                 self.assertIsNone(store.get_project("p1")["workspace_id"])
             finally:
                 store.close()

@@ -16,6 +16,7 @@
 
 package org.almostrealism.audio;
 
+import io.almostrealism.concurrent.Delivery;
 import org.almostrealism.audio.benchmark.PatternRenderingFloorBenchmark;
 import org.almostrealism.audio.line.OutputLine;
 import org.almostrealism.collect.CollectionProducer;
@@ -319,6 +320,42 @@ public class BatchedPatternRendererTest extends TestSuiteBase implements Tempora
 			PackedCollection perc = renderer.requestPercWindow(LAYERS, false).awaitCompletedValue();
 			Assert.assertSame("the sss and percussion dispatches must share one window buffer",
 					window.getRootDelegate(), perc.getRootDelegate());
+		} finally {
+			renderer.destroy();
+		}
+	}
+
+	/**
+	 * Destroying the renderer while the SSS dispatch is still outstanding into a destination
+	 * other than the renderer's window waits for that dispatch before releasing the inputs it
+	 * reads: the destroy returns normally, the bound sources are released, and the destination
+	 * holds the same samples as an evaluation made before the request.
+	 */
+	@Test(timeout = 120000)
+	public void destroyWithOutstandingSssRequestIntoOtherDestination() {
+		BatchedPatternRenderer renderer = new BatchedPatternRenderer(
+				N, SOURCE_LENGTH, TARGET_LENGTH, SAMPLE_RATE, FILTER_ORDER);
+
+		try (PackedCollection destination = new PackedCollection(TARGET_LENGTH)) {
+			renderer.sssDispatch(LAYERS);
+			fillNonZero(renderer.getSssSources());
+			double[] evaluated = renderer.sssDispatch(LAYERS).evaluate().toArray(0, TARGET_LENGTH);
+			PackedCollection[] sources = renderer.getSssSources();
+
+			Delivery<PackedCollection> delivery =
+					Delivery.request(renderer.sssDispatch(LAYERS), destination, null);
+			renderer.destroy();
+
+			for (int l = 0; l < LAYERS; l++) {
+				Assert.assertTrue("sss source " + l + " must be released", sources[l].isDestroyed());
+			}
+
+			PackedCollection written = delivery.awaitCompletedValue();
+			Assert.assertSame("the request must deliver its own destination", destination, written);
+			double[] values = written.toArray(0, TARGET_LENGTH);
+			for (int i = 0; i < TARGET_LENGTH; i++) {
+				assertEquals("destination frame " + i, evaluated[i], values[i]);
+			}
 		} finally {
 			renderer.destroy();
 		}

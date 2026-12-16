@@ -66,7 +66,7 @@ between CUDA jobs rather than dedicating a separate machine to builds. `build`
 produces only jars, so it holds the GPU for nothing and is short; the controller
 prefers an idle CUDA runner for it over the other fleets (see the default fleet
 order in "Controller-driven build-runner selection" in
-[`../../../.github/CLAUDE.md`](../../../.github/CLAUDE.md)) and falls back to a
+[`docs/ci/analysis-jobs.md`](../../../docs/ci/analysis-jobs.md)) and falls back to a
 GitHub-hosted runner when no fleet is free. Sharing the fleet costs `build` at
 most a short queue behind `test-cuda` / `test-media-cuda`, never a dedicated
 machine. The runners are ephemeral and re-register on every job, so this

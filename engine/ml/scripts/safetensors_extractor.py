@@ -99,6 +99,55 @@ def load_safetensors(path):
     tensors are materialized. ``safetensors`` is imported here (not at module
     scope) so the rest of this module is usable without it installed.
     """
+    state = {}
+    with _safe_open()(path, framework="numpy") as handle:
+        for key in handle.keys():
+            state[key] = _upcast(handle.get_tensor(key))
+    return state
+
+
+class ShardedCheckpoint:
+    """A checkpoint whose tensors are split over the ``.safetensors`` shards of one directory.
+
+    Opening it reads only the shards' headers, through ``safetensors.safe_open``, to record which
+    shard holds each tensor; ``tensor`` then reads one tensor from its memory-mapped shard, upcast
+    as ``load_safetensors`` upcasts. Reference scripts use it to read single weights of checkpoints
+    far larger than memory.
+    """
+
+    def __init__(self, directory):
+        safe_open = _safe_open()
+        self._shard_of = {}
+        for name in sorted(os.listdir(directory)):
+            if not name.endswith(".safetensors"):
+                continue
+            path = os.path.join(directory, name)
+            with safe_open(path, framework="numpy") as handle:
+                for key in handle.keys():
+                    if key in self._shard_of:
+                        raise ValueError(f"{key} is defined by more than one shard")
+                    self._shard_of[key] = path
+
+    def keys(self):
+        """The names of every tensor of the checkpoint, sorted."""
+        return sorted(self._shard_of)
+
+    def tensor(self, key):
+        """Read one tensor by its name, upcast to ``float32`` if it is floating."""
+        path = self._shard_of.get(key)
+        if path is None:
+            raise KeyError(key)
+        with _safe_open()(path, framework="numpy") as handle:
+            return _upcast(handle.get_tensor(key))
+
+
+def _safe_open():
+    """Import and return ``safetensors.safe_open``, with ``bfloat16`` support where available.
+
+    Importing ml_dtypes registers a numpy-compatible ``bfloat16`` dtype, which safetensors' numpy
+    backend needs to return bf16 tensors (numpy has no native bf16). Best-effort: if it is absent,
+    fp32/fp16 still load and a bf16 checkpoint surfaces a clear error rather than a cryptic one.
+    """
     try:
         from safetensors import safe_open
     except ImportError as exc:  # pragma: no cover - environment guard
@@ -106,20 +155,11 @@ def load_safetensors(path):
             "safetensors is required to read .safetensors checkpoints. "
             "Install with: pip install safetensors") from exc
 
-    # Importing ml_dtypes registers a numpy-compatible ``bfloat16`` dtype, which
-    # safetensors' numpy backend needs to return bf16 tensors (numpy has no
-    # native bf16). Best-effort: if it is absent, fp32/fp16 still load and a bf16
-    # checkpoint surfaces a clear error rather than a cryptic one.
     try:  # pragma: no cover - exercised indirectly by bf16 test
         import ml_dtypes  # noqa: F401
     except ImportError:
         pass
-
-    state = {}
-    with safe_open(path, framework="numpy") as handle:
-        for key in handle.keys():
-            state[key] = _upcast(handle.get_tensor(key))
-    return state
+    return safe_open
 
 
 def _upcast(array):

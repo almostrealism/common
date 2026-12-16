@@ -56,9 +56,15 @@ import java.util.List;
  * }</pre>
  *
  * <h2>Default Implementation</h2>
- * <p>The default {@link #destroy()} implementation is a no-op, allowing implementations
- * to only override it when actual cleanup is needed. This follows the pattern of
- * optional resource management.</p>
+ * <p>The default {@link #destroy()} implementation releases the object's {@link Owned}
+ * fields and does nothing else, so for a class without owned fields it is a no-op. The
+ * contract is that <strong>every override of {@code destroy()} calls the {@code destroy()} it
+ * overrides</strong> — {@code super.destroy()} when a superclass declares one, or
+ * {@code Destroyable.super.destroy()} (through whichever interface supplies it) when the class
+ * implements the interface directly — so the call chain always reaches this default and the
+ * owned fields of every class in the hierarchy are released. A class whose only cleanup is
+ * releasing what it created declares those fields {@link Owned} and needs no
+ * {@code destroy()} of its own.</p>
  *
  * <h2>Static Helper Method</h2>
  * <p>The {@link #destroy(Object)} static method provides a convenient way to
@@ -74,14 +80,24 @@ import java.util.List;
  * <p><strong>Basic implementation:</strong></p>
  * <pre>{@code
  * public class GPUBuffer implements Destroyable {
- *     private CLBuffer buffer;
+ *     @Owned private PackedCollection staging;   // released by the default destroy()
+ * }
+ * }</pre>
+ *
+ * <p><strong>Implementation with further cleanup:</strong></p>
+ * <pre>{@code
+ * public class KernelRunner implements Destroyable {
+ *     @Owned private PackedCollection workspace;
+ *     private CLKernel kernel;
  *
  *     @Override
  *     public void destroy() {
- *         if (buffer != null) {
- *             buffer.release();
- *             buffer = null;
+ *         if (kernel != null) {
+ *             kernel.release();
+ *             kernel = null;
  *         }
+ *
+ *         Destroyable.super.destroy();
  *     }
  * }
  * }</pre>
@@ -112,18 +128,41 @@ public interface Destroyable extends AutoCloseable {
 	 * idempotent - calling it multiple times should be safe and have no effect
 	 * after the first call.</p>
 	 *
-	 * <p>The default implementation does nothing, allowing implementations to
-	 * only override when cleanup is needed.</p>
+	 * <p>The default implementation destroys the value of every {@link Owned} field of this
+	 * object, in the order {@link Owned} defines, clears those fields, and does nothing else; for
+	 * a class that declares no owned fields it does nothing at all. An override with further
+	 * cleanup must call the {@code destroy()} it overrides ({@code super.destroy()}, or
+	 * {@code Destroyable.super.destroy()} when the class implements this interface directly),
+	 * so that this default always runs. That call is not checked: an override anywhere in the
+	 * hierarchy that does not make it leaves the owned fields of every class unreleased, without
+	 * any error.</p>
+	 *
+	 * <p>Each owned field is read and cleared to {@code null} while holding this object's
+	 * monitor, and the values are destroyed afterwards with the failure aggregation of
+	 * {@link #releaseAll(Iterable)}: every value is attempted, the first failure is rethrown
+	 * once all have run, and later failures are attached to it as suppressed. Because the
+	 * fields are cleared first, destroying the object twice releases nothing further, and a
+	 * {@code null} field is skipped. Fields that are not annotated are never touched, which is
+	 * what keeps borrowed values (see {@link Owned}) alive. The owned fields of a class are
+	 * found by reflection once and cached, so this costs a read and a write per owned field.</p>
 	 *
 	 * <p><strong>Implementation Guidelines:</strong></p>
 	 * <ul>
+	 *   <li>Always call the overridden {@code destroy()}</li>
 	 *   <li>Make this method idempotent (safe to call multiple times)</li>
+	 *   <li>Declare what the object creates and owns with {@link Owned} rather than
+	 *       releasing it by hand, and never release a value a caller supplied</li>
 	 *   <li>Set resource references to null after cleanup</li>
 	 *   <li>Handle cleanup failures gracefully</li>
 	 *   <li>Don't throw checked exceptions (use runtime exceptions if needed)</li>
 	 * </ul>
+	 *
+	 * @throws IllegalStateException if an {@link Owned} field of this class is static, final,
+	 *                               or neither {@link Destroyable} nor {@link Iterable}
 	 */
-	default void destroy() { }
+	default void destroy() {
+		OwnedFields.of(getClass()).release(this);
+	}
 
 	/**
 	 * Closes this resource by delegating to {@link #destroy()}.

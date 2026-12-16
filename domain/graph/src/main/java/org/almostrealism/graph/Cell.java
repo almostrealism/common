@@ -199,6 +199,14 @@ public interface Cell<T> extends Transmitter<T>, Receptor<T>, Cellular {
 	 * <p>This method uses a {@link CaptureReceptor} to intercept the cell's output
 	 * and wrap it in an evaluable form.</p>
 	 *
+	 * <p>Obtaining the evaluable of the resultant builds the cell's operation but does not
+	 * compile it; it is compiled when the evaluable is first evaluated. Compiling it any earlier
+	 * would compile kernels for whoever merely asks for the evaluable, which includes the
+	 * compilation of another kernel that takes the resultant as an argument: that kernel is still
+	 * preparing its arguments, and a computation the two share would have its arguments
+	 * prepared again for the cell's kernels in the middle of it, leaving the outer kernel bound
+	 * to the inner kernels' arguments.</p>
+	 *
 	 * @return a factor representing this cell's transformation
 	 */
 	default Factor<T> toFactor() {
@@ -206,13 +214,19 @@ public interface Cell<T> extends Transmitter<T>, Receptor<T>, Cellular {
 			CaptureReceptor<T> capture = new CaptureReceptor<>();
 			setReceptor(capture);
 
-			Runnable r = push(input).get();
+			Supplier<Runnable> operation = push(input);
 			Evaluable<T> result =
 					Optional.ofNullable(capture.getReceipt())
 					.map(Producer::get).orElse(null);
 
+			Runnable[] compiled = new Runnable[1];
+
 			return args -> {
-				r.run();
+				synchronized (compiled) {
+					if (compiled[0] == null) compiled[0] = operation.get();
+				}
+
+				compiled[0].run();
 				return Optional.ofNullable(result)
 							.orElseGet(capture.getReceipt()::get)
 							.evaluate(args);

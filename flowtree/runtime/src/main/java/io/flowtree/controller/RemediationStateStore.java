@@ -66,12 +66,18 @@ public class RemediationStateStore extends ControllerDatabase {
         + "notified BOOLEAN DEFAULT FALSE NOT NULL, "
         + "updated_at TIMESTAMP, "
         + "last_dispatched_commit VARCHAR(64), "
-        + "last_review_state VARCHAR(16000))";
+        + "last_review_state VARCHAR(16000), "
+        + "last_pass_settled BOOLEAN DEFAULT FALSE NOT NULL, "
+        + "last_dispatch_id VARCHAR(64))";
 
     /** Columns added after the table was first deployed, for databases created without them. */
     private static final String[] ADDED_COLUMNS = {
         "ALTER TABLE pr_remediation ADD COLUMN last_dispatched_commit VARCHAR(64)",
-        "ALTER TABLE pr_remediation ADD COLUMN last_review_state VARCHAR(16000)"
+        "ALTER TABLE pr_remediation ADD COLUMN last_review_state VARCHAR(16000)",
+        "ALTER TABLE pr_remediation_job ADD COLUMN trigger_commit VARCHAR(64)",
+        "ALTER TABLE pr_remediation ADD COLUMN last_pass_settled BOOLEAN DEFAULT FALSE NOT NULL",
+        "ALTER TABLE pr_remediation ADD COLUMN last_dispatch_id VARCHAR(64)",
+        "ALTER TABLE pr_remediation_job ADD COLUMN dispatch_id VARCHAR(64)"
     };
 
     /**
@@ -82,7 +88,9 @@ public class RemediationStateStore extends ControllerDatabase {
     private static final String CREATE_JOBS_TABLE =
         "CREATE TABLE IF NOT EXISTS pr_remediation_job ("
         + "job_id VARCHAR(255) PRIMARY KEY, "
-        + "workstream_id VARCHAR(255) NOT NULL)";
+        + "workstream_id VARCHAR(255) NOT NULL, "
+        + "trigger_commit VARCHAR(64), "
+        + "dispatch_id VARCHAR(64))";
 
     /**
      * Creates a remediation store backed by an HSQLDB file database.
@@ -113,18 +121,40 @@ public class RemediationStateStore extends ControllerDatabase {
      * @param workstreamId the workstream (branch / PR) the job remediates
      */
     public synchronized void registerJob(String jobId, String workstreamId) {
+        registerJob(new RemediationPass(jobId, workstreamId, null));
+    }
+
+    /**
+     * Registers a dispatched automated remediation pass together with the commit
+     * that triggered it (the pull request head the pass was sent for), so the
+     * job's terminal outcome can be reported on that commit, and with the
+     * dispatch identity {@link #evaluateSubmission} admitted it under, so its end
+     * can settle the loop only when it is still the last dispatch
+     * ({@link RemediationState#afterPassSettled}). The same pass is returned by
+     * {@link #registeredPass} until {@link #completeJob} forgets it.
+     *
+     * @param pass the dispatched pass; its trigger commit and dispatch identity
+     *             may be {@code null} when the submitter named none
+     */
+    public synchronized void registerJob(RemediationPass pass) {
         // TODO(review): a registered job that never emits a terminal event leaves its row here forever; consider pruning by age.
+        String jobId = pass.jobId();
+        String workstreamId = pass.workstreamId();
         if (!isOpen() || jobId == null || jobId.isEmpty()
                 || workstreamId == null || workstreamId.isEmpty()) {
             return;
         }
-        String sql = "MERGE INTO pr_remediation_job USING (VALUES(?, ?)) AS vals(jid, wid) "
+        String sql = "MERGE INTO pr_remediation_job USING (VALUES(?, ?, ?, ?)) AS vals(jid, wid, tc, di) "
             + "ON pr_remediation_job.job_id = vals.jid "
-            + "WHEN MATCHED THEN UPDATE SET workstream_id = vals.wid "
-            + "WHEN NOT MATCHED THEN INSERT (job_id, workstream_id) VALUES (vals.jid, vals.wid)";
+            + "WHEN MATCHED THEN UPDATE SET workstream_id = vals.wid, trigger_commit = vals.tc, "
+            + "dispatch_id = vals.di "
+            + "WHEN NOT MATCHED THEN INSERT (job_id, workstream_id, trigger_commit, dispatch_id) "
+            + "VALUES (vals.jid, vals.wid, vals.tc, vals.di)";
         try (PreparedStatement ps = connection().prepareStatement(sql)) {
             ps.setString(1, jobId);
             ps.setString(2, workstreamId);
+            ps.setString(3, pass.triggerCommit());
+            ps.setString(4, pass.dispatchId());
             ps.executeUpdate();
         } catch (SQLException e) {
             warn("Failed to register remediation job " + jobId + ": " + e.getMessage());
@@ -161,10 +191,37 @@ public class RemediationStateStore extends ControllerDatabase {
      */
     public synchronized RemediationState completeJob(String jobId, String workstreamId, String branch,
                                                      String producedCommit, boolean countsAsPass) {
+        return completeJob(jobId, workstreamId, branch, producedCommit, countsAsPass, false);
+    }
+
+    /**
+     * Records a job's terminal event against the per-PR record, as
+     * {@link #completeJob(String, String, String, String, boolean)} does, and
+     * also whether the pass settled the loop: it succeeded without a reviewable
+     * change. A settled pass admitted by the last dispatch marks the record
+     * ({@link RemediationState#afterPassSettled}), so a later repeat of it is
+     * known to repeat a clean review rather than one still running or failed.
+     *
+     * @param jobId          the completed job's id
+     * @param workstreamId   the workstream the event belongs to; unused for an
+     *                       unregistered job, kept for symmetry; may be {@code null}
+     * @param branch         the branch, for the record; may be {@code null}
+     * @param producedCommit the commit SHA the job produced, or {@code null}
+     * @param countsAsPass   {@code false} for a terminal event that is not a
+     *                       completed pass (a cancelled run), which records nothing
+     * @param settled        whether the pass ended without a reviewable change
+     * @return the updated record, or {@code null} when nothing was recorded
+     */
+    public synchronized RemediationState completeJob(String jobId, String workstreamId, String branch,
+                                                     String producedCommit, boolean countsAsPass,
+                                                     boolean settled) {
         if (!isOpen() || jobId == null || jobId.isEmpty()) return null;
-        String registeredWorkstream = registeredWorkstream(jobId);
-        if (registeredWorkstream == null) return null;
-        if (!countsAsPass || producedCommit == null || producedCommit.isEmpty()) {
+        RemediationPass pass = registeredPass(jobId);
+        if (pass == null) return null;
+        String registeredWorkstream = pass.workstreamId();
+        boolean recordsCommit = countsAsPass && producedCommit != null && !producedCommit.isEmpty();
+        boolean recordsSettled = countsAsPass && settled;
+        if (!recordsCommit && !recordsSettled) {
             // Nothing to record; the registration is finished with.
             forgetJob(jobId);
             return null;
@@ -179,7 +236,8 @@ public class RemediationStateStore extends ControllerDatabase {
             return null;
         }
         if (current == null) current = RemediationState.empty(registeredWorkstream);
-        RemediationState next = current.withProducedCommit(producedCommit);
+        RemediationState next = recordsCommit ? current.withProducedCommit(producedCommit) : current;
+        if (recordsSettled) next = next.afterPassSettled(pass);
         if (!write(next, null, branch)) {
             // Fail closed: keep the registration so the unrecorded commit is not lost.
             return null;
@@ -189,20 +247,23 @@ public class RemediationStateStore extends ControllerDatabase {
     }
 
     /**
-     * Returns the workstream a job was registered for, without removing its
-     * registration, so {@link #completeJob} can record the produced commit before
-     * forgetting the job and fail closed (keeping the registration) if it cannot.
+     * Returns the registered remediation pass a job was dispatched as, without
+     * removing its registration, or {@code null} when the job was never
+     * registered (a person's work, a shell job) or the store cannot be read.
+     * Read before {@link #completeJob}, which forgets the registration.
      *
      * @param jobId the job's id
-     * @return the workstream the job was registered for, or {@code null} when
-     *         it was never registered or could not be read
+     * @return the registered pass, or {@code null}
      */
-    private String registeredWorkstream(String jobId) {
+    public synchronized RemediationPass registeredPass(String jobId) {
+        if (!isOpen() || jobId == null || jobId.isEmpty()) return null;
         try (PreparedStatement ps = connection().prepareStatement(
-                "SELECT workstream_id FROM pr_remediation_job WHERE job_id = ?")) {
+                "SELECT workstream_id, trigger_commit, dispatch_id FROM pr_remediation_job WHERE job_id = ?")) {
             ps.setString(1, jobId);
             try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) return rs.getString(1);
+                if (rs.next()) {
+                    return new RemediationPass(jobId, rs.getString(1), rs.getString(2), rs.getString(3));
+                }
             }
         } catch (SQLException e) {
             warn("Failed to read remediation job " + jobId + ": " + e.getMessage());
@@ -259,7 +320,7 @@ public class RemediationStateStore extends ControllerDatabase {
      */
     private RemediationState read(String workstreamId) throws SQLException {
         String sql = "SELECT consecutive_no_progress, last_produced_commit, notified, "
-            + "last_dispatched_commit, last_review_state "
+            + "last_dispatched_commit, last_review_state, last_dispatch_id, last_pass_settled "
             + "FROM pr_remediation WHERE workstream_id = ?";
         try (PreparedStatement ps = connection().prepareStatement(sql)) {
             ps.setString(1, workstreamId);
@@ -267,7 +328,7 @@ public class RemediationStateStore extends ControllerDatabase {
                 if (rs.next()) {
                     return new RemediationState(workstreamId, rs.getInt(1),
                             rs.getString(2), rs.getBoolean(3), rs.getString(4),
-                            ReviewActivity.decode(rs.getString(5)));
+                            ReviewActivity.decode(rs.getString(5)), rs.getString(6), rs.getBoolean(7));
                 }
             }
         }
@@ -286,8 +347,12 @@ public class RemediationStateStore extends ControllerDatabase {
         /** Skip: the cap is reached and the ping was already claimed. */
         BUDGET_SPENT_SILENT,
         /** Skip: the last dispatched pass was of the same kind on the same commit,
-         *  and no review thread has opened since. Not counted. */
+         *  and no review thread has opened since, but it has not settled — it is
+         *  still running, or it failed or committed. Not counted. */
         ALREADY_REVIEWED,
+        /** Skip: as {@link #ALREADY_REVIEWED}, and that pass ended without a
+         *  reviewable change, so the loop has settled on this commit. Not counted. */
+        ALREADY_SETTLED,
         /** Skip: the record could not be read or the counted pass could not be
          *  persisted, so dispatch fails closed. */
         UNAVAILABLE
@@ -315,7 +380,8 @@ public class RemediationStateStore extends ControllerDatabase {
      * no store does, so it dispatches.</p>
      *
      * <p>No review activity is supplied, so the submission is never skipped as a
-     * repeat of the last pass.</p>
+     * repeat of the last pass, and no dispatch identity, so the pass it admits
+     * never settles the loop.</p>
      *
      * @param workstreamId  the workstream (branch / PR) key
      * @param budget        the per-PR cap; non-positive disables it
@@ -324,7 +390,7 @@ public class RemediationStateStore extends ControllerDatabase {
      */
     public synchronized Decision evaluateSubmission(String workstreamId, int budget,
                                                     String triggerCommit) {
-        return evaluateSubmission(workstreamId, budget, triggerCommit, (ReviewActivity) null);
+        return evaluateSubmission(workstreamId, budget, triggerCommit, null, null);
     }
 
     /**
@@ -332,10 +398,38 @@ public class RemediationStateStore extends ControllerDatabase {
      * dispatched, as {@link #evaluateSubmission(String, int, String)} does, and
      * also skips one that would repeat the last dispatched pass.
      *
+     * <p>No dispatch identity is supplied, so the pass it admits never settles
+     * the loop; see {@link #evaluateSubmission(String, int, String, ReviewActivity, String)}.</p>
+     *
+     * @param workstreamId  the workstream (branch / PR) key
+     * @param budget        the per-PR cap; non-positive disables it
+     * @param triggerCommit the commit that triggered the submission, or {@code null}
+     * @param activity      the review activity the pass would run against, or
+     *                      {@code null} when it is unknown
+     * @return the submit-time decision; never {@code null}
+     */
+    public synchronized Decision evaluateSubmission(String workstreamId, int budget,
+                                                    String triggerCommit, ReviewActivity activity) {
+        return evaluateSubmission(workstreamId, budget, triggerCommit, activity, null);
+    }
+
+    /**
+     * Decides, atomically, whether an automated remediation submission should be
+     * dispatched, as {@link #evaluateSubmission(String, int, String, ReviewActivity)}
+     * does, recording the dispatched pass under {@code dispatchId}.
+     *
+     * <p>A dispatched pass is recorded under {@code dispatchId}, which the caller
+     * then registers its job with ({@link RemediationPass#dispatchId()}), so the
+     * identity is fixed here, under the lock, rather than by the order in which
+     * concurrent submissions later register their jobs. Only the pass carrying the
+     * last recorded identity can settle the loop.</p>
+     *
      * <p>A submission that would repeat the last dispatched pass — the same
      * triggering commit, the same kind of pass, and no review thread opened since
      * ({@link RemediationState#isRepeatOf}) — is skipped as
-     * {@link Decision#ALREADY_REVIEWED}, without counting or writing anything.
+     * {@link Decision#ALREADY_SETTLED} when that pass ended without a reviewable
+     * change, and as {@link Decision#ALREADY_REVIEWED} otherwise, without
+     * counting or writing anything.
      * Without known review activity a submission is never skipped this way. The
      * cap takes precedence over the repeat skip: once the budget is exhausted a
      * repeat still surfaces the one-time cap-reached ping rather than being
@@ -347,10 +441,13 @@ public class RemediationStateStore extends ControllerDatabase {
      * @param triggerCommit the commit that triggered the submission, or {@code null}
      * @param activity      the review activity the pass would run against, or
      *                      {@code null} when it is unknown
+     * @param dispatchId    a fresh identity for this submission, recorded as the
+     *                      last dispatch when it dispatches, or {@code null} for a
+     *                      pass that is never to settle the loop
      * @return the submit-time decision; never {@code null}
      */
-    public synchronized Decision evaluateSubmission(String workstreamId, int budget,
-                                                    String triggerCommit, ReviewActivity activity) {
+    public synchronized Decision evaluateSubmission(String workstreamId, int budget, String triggerCommit,
+                                                    ReviewActivity activity, String dispatchId) {
         if (!isOpen() || workstreamId == null || workstreamId.isEmpty()) {
             return Decision.DISPATCH;
         }
@@ -371,9 +468,9 @@ public class RemediationStateStore extends ControllerDatabase {
                     : Decision.BUDGET_SPENT_SILENT;
         }
         if (state.isRepeatOf(triggerCommit, activity)) {
-            return Decision.ALREADY_REVIEWED;
+            return state.isLastPassSettled() ? Decision.ALREADY_SETTLED : Decision.ALREADY_REVIEWED;
         }
-        if (!write(state.afterDispatch(triggerCommit, activity), null, null)) {
+        if (!write(state.afterDispatch(triggerCommit, activity, dispatchId), null, null)) {
             // The counted pass could not be persisted. Fail closed rather than
             // dispatching an uncounted pass: a later submission would read the
             // old count and could dispatch past the cap.
@@ -475,17 +572,20 @@ public class RemediationStateStore extends ControllerDatabase {
      *         failed (a transient DB error, already logged)
      */
     private boolean write(RemediationState state, String repoUrl, String branch) {
-        String sql = "MERGE INTO pr_remediation USING (VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)) "
-            + "AS vals(wid, ru, br, cnp, lpc, nt, ua, ldc, lrs) ON pr_remediation.workstream_id = vals.wid "
+        String sql = "MERGE INTO pr_remediation USING (VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)) "
+            + "AS vals(wid, ru, br, cnp, lpc, nt, ua, ldc, lrs, lps, ldi) "
+            + "ON pr_remediation.workstream_id = vals.wid "
             + "WHEN MATCHED THEN UPDATE SET consecutive_no_progress = vals.cnp, "
             + "last_produced_commit = vals.lpc, notified = vals.nt, updated_at = vals.ua, "
             + "last_dispatched_commit = vals.ldc, last_review_state = vals.lrs, "
+            + "last_pass_settled = vals.lps, last_dispatch_id = vals.ldi, "
             + "repo_url = COALESCE(vals.ru, pr_remediation.repo_url), "
             + "branch = COALESCE(vals.br, pr_remediation.branch) "
             + "WHEN NOT MATCHED THEN INSERT (workstream_id, repo_url, branch, "
             + "consecutive_no_progress, last_produced_commit, notified, updated_at, "
-            + "last_dispatched_commit, last_review_state) "
-            + "VALUES (vals.wid, vals.ru, vals.br, vals.cnp, vals.lpc, vals.nt, vals.ua, vals.ldc, vals.lrs)";
+            + "last_dispatched_commit, last_review_state, last_pass_settled, last_dispatch_id) "
+            + "VALUES (vals.wid, vals.ru, vals.br, vals.cnp, vals.lpc, vals.nt, vals.ua, vals.ldc, vals.lrs, "
+            + "vals.lps, vals.ldi)";
         try (PreparedStatement ps = connection().prepareStatement(sql)) {
             ps.setString(1, state.getWorkstreamId());
             ps.setString(2, repoUrl);
@@ -496,6 +596,8 @@ public class RemediationStateStore extends ControllerDatabase {
             ps.setTimestamp(7, Timestamp.from(Instant.now()));
             ps.setString(8, state.getLastDispatchedCommit());
             ps.setString(9, state.getLastReviewed() == null ? null : state.getLastReviewed().encode());
+            ps.setBoolean(10, state.isLastPassSettled());
+            ps.setString(11, state.getLastDispatchId());
             ps.executeUpdate();
             return true;
         } catch (SQLException e) {

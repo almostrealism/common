@@ -37,11 +37,14 @@ This module exists to:
   membrane and synapse equations, with a per-neuron refractory period during which the neuron is
   held and its input discarded. It follows the order of a Brian2 time step and is the neuron of the
   Shiu et al. (2024) whole-brain model. It is a `Block`: membrane kicks and synaptic input
-  (`[2 * N]`) flow in, spikes (`[N]`) flow out.
+  (`[2 * N]`) flow in, spikes (`[N]`) flow out. `silenceOutput(mask)` keeps the masked neurons'
+  spikes out of what flows out while they still spike and are counted, which is how the model
+  silences a neuron.
 - `org.almostrealism.biology.neuron.PoissonInput`: independent Poisson spike trains to a selected
   set of neurons, each spike a fixed membrane kick. It is a `Block` that adds its kicks to the drive
   flowing through it, and draws from a counter-based generator indexed by the simulation's step
-  counter, so runs are reproducible on every backend.
+  counter, so runs are reproducible on every backend. The rate is shared by a target mask, or read
+  per neuron from a collection so that sets of neurons can be driven at different rates.
 
 Both are Java types because their dynamics need comparisons and persistent state that PDSL cannot
 express yet. As `Block`s they can still be placed in a PDSL layer by naming them, so the network

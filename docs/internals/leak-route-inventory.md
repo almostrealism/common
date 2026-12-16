@@ -62,7 +62,7 @@ All ar-manager GitHub writes are issued by the tool implementations under
 | --- | --- | --- | --- | --- |
 | `github_create_pr` | `github_tools.py` (`github_create_pr`) | `POST …/pulls` | `title`, `body` | G1 |
 | `github_update_pr` | `github_tools.py` (`github_update_pr`) | `PATCH …/pulls/{n}` | `title`, `body` | G1 |
-| `github_pr_reply` | `github_tools.py` (`github_pr_reply`) | `POST …/pulls/{n}/comments/{id}/replies` | `body` | G1 |
+| `github_pr_reply` | `github_tools.py` (`github_pr_reply`) → `review_threads.py` (`reply_in_thread`) | `POST …/pulls/{n}/comments/{root}/replies` | `body` | G1 |
 | `github_request_copilot_review` | `github_tools.py` | `POST …/requested_reviewers` | bot login only (no prose) | G1 (n/a) |
 | `github_set_pr_state` | `github_lifecycle_tools.py` (`github_set_pr_state`) | `PATCH …/pulls/{n}` | `state` only (no prose) | G1 (n/a) |
 | `github_start_test_run` | `github_lifecycle_tools.py` (`github_start_test_run`) | `POST …/deployments` | **branch name as `ref`** | G1 — **gap, see below** |
@@ -98,7 +98,7 @@ performs no filtering.
 | Commit + push | `flowtree/runtime/.../jobs/RepositoryCommitter.java` (`commit`) and `GitCommitHandler.java` (`push`) → `GitPushReconciler` | `origin` (GitHub) | SSH key via `GIT_SSH_COMMAND` | none |
 | File staging (diff, new files, `.flowtree/*.md`) | `RepositoryCommitter.stageFiles` → `FileStager`, `FlowtreeArtifacts.isExcludedFromCommit` | git history | — | `.flowtree/` artifacts excluded by path; file *contents* not scanned for links |
 | Auto-PR title/body | `flowtree/runtime/.../api/AutoPullRequestPublisher.java` (`openPrimaryPullRequest`) | GitHub PR | `resolveGithubToken(org)` | none — `prCtx.description` from job submission |
-| Companion PR + cross-link comment | `AutoPullRequestPublisher.publishCompanion` → `GitHubProxyHandler.commentOnPullRequest` | GitHub PR + comment | per-org PAT | the companion never links or names the primary repository (`CompanionDescription.withoutReferencesTo`); every write passes `GitHubWriteGuard` (session links, private repositories and products) |
+| Companion PR + cross-link comment | `AutoPullRequestPublisher.publishCompanion` → `GitHubProxyHandler.commentOnPullRequest` | GitHub PR + comment | per-org PAT | the companion never links or names the primary repository (`CompanionDescription.withoutReferencesTo`); every write passes `GitHubWriteGuard` (session links, private repositories and products; a repository is private when configured or when GitHub reports it, via `RepositoryVisibility`) |
 | Branch name | job target branch, pushed as the PR head ref | GitHub refs + PR head | SSH key | **none — see gap below** |
 
 `AuthorAttribution` is the only existing content filter on this path and it

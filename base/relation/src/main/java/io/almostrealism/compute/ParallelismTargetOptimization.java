@@ -54,7 +54,7 @@ import java.util.stream.Stream;
  *       parallelism exceeds target and context has sufficient parallelism.</li>
  *   <li><b>Small fused work</b> - Skips isolation if the parent aggregates its children and,
  *       kept in one kernel, they do too little work to pay for a separate kernel
- *       (see {@link #isFusionFavored(ParallelProcessContext, long, long)}).</li>
+ *       (see {@link #isFusionFavored(ParallelProcessContext, Process, long, long)}).</li>
  *   <li><b>Score comparison</b> - Skips isolation if it would result in a worse
  *       score than the current configuration.</li>
  *   <li><b>Score ratio check</b> - Skips isolation if current score is more than
@@ -179,7 +179,7 @@ public class ParallelismTargetOptimization implements ProcessOptimizationStrateg
 			isolate = false;
 		} else if (enableNarrowMax && max > targetCount && context.getCountLong() >= minCount) {
 			isolate = false;
-		} else if (isFusionFavored(context, cn, max)) {
+		} else if (isFusionFavored(context, parent, cn, max)) {
 			isolate = false;
 		} else {
 			isolate = isIsolationScoreFavored(parent, cn, processed, counts);
@@ -223,19 +223,31 @@ public class ParallelismTargetOptimization implements ProcessOptimizationStrateg
 	 * explicit isolation targets} are configured, since those state exactly which processes
 	 * are to be isolated.</p>
 	 *
+	 * <p>The serial work the parent itself contributes is the larger of the aggregation count
+	 * and the parent's own {@link Process#getExpansionWidth() expansion width}. For a plain
+	 * aggregation the two are equal, but an aggregation that unrolls a nested loop when inlined
+	 * (a looped weighted sum, whose aggregation count is only its outer iteration count) emits
+	 * more terms than it aggregates, and those terms are work each thread performs as well.
+	 * That work is multiplied by the {@link ParallelProcessContext#getInheritedExpansionWidth()
+	 * width of the positions enclosing the parent}, which amplify each of those terms. The
+	 * parent's own width is already the serial work term, so it is not multiplied in again.</p>
+	 *
 	 * @param context     the context of the parent, which carries its aggregation count and
 	 *                    expansion width
+	 * @param parent      the parent process, the aggregation the context records
 	 * @param parallelism the parallelism of the parent
 	 * @param max         the largest parallelism among the children
 	 * @return {@code true} if keeping the children fused with the parent is favored
 	 */
-	protected boolean isFusionFavored(ParallelProcessContext context, long parallelism, long max) {
+	protected boolean isFusionFavored(ParallelProcessContext context, Process<?, ?> parent,
+									  long parallelism, long max) {
 		if (Process.isExplicitIsolation() || parallelism <= 0) return false;
 		if (context.getAggregationCount() <= ParallelismSettings.fusionMinAggregationCount) return false;
 		if (max != parallelism * context.getAggregationCount()) return false;
 
 		long distributed = (max + parallelism - 1) / parallelism;
-		long aggregated = context.getAggregationCount() * context.getExpansionWidth();
+		long own = Math.max(context.getAggregationCount(), Process.expansionWidth(parent));
+		long aggregated = own * context.getInheritedExpansionWidth();
 		return ParallelismSettings.isFusionFavored(parallelism, Math.max(distributed, aggregated));
 	}
 

@@ -38,7 +38,9 @@ What decides each state (``derive``), for the pull request's head commit:
       ``ci: auto-review``. The agent either pushes, which starts a new validate
       run, or finds nothing left to change, which starts the test run. When
       the controller refused it because the pull request reached the per-PR
-      remediation cap: ``ci: review limit``.
+      remediation cap: ``ci: review limit``. When the controller dispatched no
+      review but started the test run itself (the ``settled-ci`` status, see
+      "No review coming" below): ``ci: full tests``.
     - no agent, but the run succeeded and the ``review-settled`` marker is
       present: the review loop settled on ignored-only changes (every change
       since the previous validate run is under a ``.ftignore``-marked
@@ -137,6 +139,61 @@ request, so the status is the record on the pull request that the loop
 stopped. A new commit from a person resets the controller's count and carries
 no such status, so the label clears by itself.
 
+What an agent was sent. A submit job that succeeded does not prove a job
+exists: ``submit-agent-job.sh`` exits 0 when the controller skips the
+submission or refuses it because automated jobs are off, and a staged
+``auto-resolve-request`` artifact only says a request was prepared, not that
+Auto-Resolve Submit ever sent it. ``ci: auto-review`` and ``ci: auto-fix``
+therefore also read three commit statuses on the head commit
+(``Config.remediation_statuses``):
+
+- ``remediation-submitted`` — set by ``submit-agent-job.sh`` when a
+  remediation submission reaches the controller: ``success`` when the
+  controller created a job, ``failure`` (with the reason) when it refused it
+  (automated jobs off) or created none, or skipped it for a reason that sends
+  nobody (the pass already ran on this commit, its state could not be read).
+  The cap and dependent-repo skips have their own statuses, and a skip because
+  a newer job is in flight records nothing: an agent is working.
+- ``remediation-outcome`` — set ``failure`` by the controller when the
+  dispatched remediation job ended BLOCKED or FAILED without a commit, with the
+  agent's reason; the same reason is posted as a pull request comment.
+- ``remediation-rejected`` — set ``failure`` by ``submit-staged-request.sh``
+  and Auto-Resolve Submit when a staged request could not be submitted.
+
+The newest of them created since the run in question started decides: a
+failing one reads ``ci: needs attention`` with its description as the reason;
+a successful submission, or none at all when the submit job itself confirmed
+the hand-off, keeps ``ci: auto-review``/``ci: auto-fix``. A staged fix request
+with no record at all is given ``Config.submit_grace_minutes`` for Auto-Resolve
+Submit to run and then reads ``ci: needs attention``. A companion pull request
+(``Config.dependent_status``) reads ``ci: companion`` on either run: its owning
+pull request's agents do its work. A new run on the same commit starts after
+every one of these statuses, and a new commit carries none, so each clears by
+itself. The labeller still holds no controller credentials: everything it reads
+was written to GitHub by a component that does.
+
+No review coming. A review that will never be dispatched must not read as
+``ci: auto-review``. When a validate run's gates passed, ``auto-review-submit``
+asks the controller to start the test run should it dispatch no review: it
+refuses the pass because automated jobs are off, or skips it because the same
+pass already ran on the head commit and no review thread has opened since (the
+pair's companion branch moved, the primary head did not). The controller then
+starts the test run of every repository in the pair and ``submit-agent-job.sh``
+marks the head commit with a successful ``settled-ci`` status
+(``Config.settled_status``), read as ``ci: full tests`` until the test run
+itself appears and decides the state as usual. The status's target URL names
+the validate run that settled, and only that run reads it (``settled_status``,
+``settled_for``): two
+runs of one head commit can overlap, and an earlier run's settlement must not
+hide a review the later run dispatched. A test run that then fails while
+automated jobs are off has its fix refused like any other submission, so it
+reads ``ci: needs attention``, never ``ci: auto-fix``.
+
+An unknown mergeability (``mergeability_unknown``) is never reported as
+``ci: ready for review``: ``gather`` re-reads the pull request a few times while
+GitHub computes it, and if it is still unknown, ``derive`` keeps an earlier
+``ci: needs attention`` verdict or reports ``ci: validating`` until it settles.
+
 Every value that is specific to this repository's own pipeline — the CI
 workflow file name, the FlowTree remediation job and artifact names, the
 commit-status context, whether a separate test-run stage is even expected, and
@@ -170,6 +227,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -234,6 +292,25 @@ DEPENDENT_STATUS = "dependent-repo"
 # built against. Runs that started before it are stale. This repository owns no
 # companions, so its own default is off; an owning repository's caller sets it.
 COMPANION_STATUS = ""
+
+# The commit statuses that say whether a remediation agent is really working.
+# See "What an agent was sent" in the module docstring.
+SUBMITTED_STATUS = "remediation-submitted"
+
+# The commit status submit-agent-job.sh sets when the controller dispatched no
+# review and started the test run instead (see "No review coming").
+SETTLED_STATUS = "settled-ci"
+OUTCOME_STATUS = "remediation-outcome"
+REJECTED_STATUS = "remediation-rejected"
+
+# How long a staged fix request may wait for Auto-Resolve Submit to record its
+# submission before the pull request is reported as needing attention.
+SUBMIT_GRACE_MINUTES = 30
+
+# GitHub computes mergeability lazily; how often, and how far apart, gather
+# re-reads a pull request whose mergeable state is still unknown.
+MERGEABILITY_POLLS = 3
+MERGEABILITY_POLL_SECONDS = 2
 
 # How long a companion may wait on its owning pull request before it is
 # reported stalled: longer than the owner's validate, review and full test
@@ -367,6 +444,36 @@ class Config:
     # was submitted (not merely that the run finished). Empty disables the
     # ci: implementing state, like an empty implement_workflow.
     implement_submitters: tuple = IMPLEMENT_SUBMITTERS
+    # The submit-outcome, job-outcome and not-submitted contexts. They are read
+    # only with cap_status, which the same FlowTree scripts write.
+    submitted_status: str = SUBMITTED_STATUS
+    outcome_status: str = OUTCOME_STATUS
+    rejected_status: str = REJECTED_STATUS
+    # The context marking a head commit whose test run the controller started
+    # because no review was coming. Read with cap_status, like the three above.
+    settled_status: str = SETTLED_STATUS
+    submit_grace_minutes: int = SUBMIT_GRACE_MINUTES
+
+    def remediation_statuses(self):
+        """The commit-status contexts that record what became of a remediation
+        submission (see "What an agent was sent" in the module docstring).
+
+        They ride on ``cap_status``: ``submit-agent-job.sh``, the controller and
+        the staged-request submitters that write them are the same FlowTree
+        machinery that writes the cap, so a repository that reads the cap reads
+        these as well — including one calling the reusable workflow — and a
+        repository with no cap (``cap_status`` empty) reads none of them.
+        An individual context left empty is skipped."""
+        if not self.cap_status:
+            return ()
+        return tuple(context for context in (
+            self.submitted_status, self.outcome_status, self.rejected_status)
+            if context)
+
+    def records_submissions(self):
+        """Whether a successful submission is recorded on the head commit, so
+        that a staged request with no record means nothing was submitted."""
+        return self.submitted_status in self.remediation_statuses()
 
     @classmethod
     def from_env(cls, env=None):
@@ -448,6 +555,87 @@ def gate_passed(check_runs, name):
     return not name or check_conclusion(check_runs, name) == "success"
 
 
+def mergeability_unknown(pr):
+    """Whether GitHub has not yet computed if the pull request merges cleanly.
+
+    GitHub computes mergeability lazily: right after a push, or a change to
+    the base branch, the detail answers ``mergeable: null`` and
+    ``mergeable_state: "unknown"``. A pull request in that state may well be
+    conflicted, so it must never be reported ready for review."""
+    return pr.get("mergeable_state") == "unknown" or (
+        "mergeable" in pr and pr["mergeable"] is None)
+
+
+def unsettled_mergeability(facts, now):
+    """The state of a pull request whose runs passed while GitHub has not yet
+    computed its mergeability: the earlier conflict verdict when the pull
+    request already carries one (``ci: needs attention``), otherwise
+    ``ci: validating`` until the next call reads a settled answer. Never
+    ``ci: ready for review``, which a conflicted pull request would otherwise
+    flap to and back."""
+    since = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    if NEEDS_ATTENTION in facts.get("current_labels", ()):
+        return NEEDS_ATTENTION, since, \
+            "mergeability not yet computed by GitHub; keeping the earlier verdict"
+    return VALIDATING, since, "mergeability not yet computed by GitHub"
+
+
+def remediation_record(facts, since):
+    """The newest remediation-status record (see ``Config.remediation_statuses``)
+    created at or after ``since`` — the start of the run whose remediation is
+    in question — or None. A record from before the run belongs to an earlier
+    run's agent and says nothing about this one's."""
+    start = parse_time(since)
+    records = [status for status in facts.get("remediation", [])
+               if start is None or (parse_time(status.get("created_at")) or start)
+               >= start]
+    return newest(records)
+
+
+def settled_for(facts, run, record):
+    """The time the controller started the test run because no review was
+    coming for ``run`` (the ``settled-ci`` status), or None when the status
+    belongs to another run. The status names the validate run that posted it
+    (``settled_ci_run``); when both that and the run's id are known they must
+    match, since a status on the shared head commit may come from an earlier
+    run of the same commit that overlapped this one. A status naming no run is
+    judged by time: it must be no older than the run's start. Either way a
+    remediation ``record`` of this run newer than the status means a review
+    was dispatched after all, and wins."""
+    settled = facts.get("settled_ci")
+    if not settled:
+        return None
+    settled_run = facts.get("settled_ci_run")
+    if settled_run is not None and run.get("id") is not None:
+        if str(settled_run) != str(run["id"]):
+            return None
+    else:
+        started = run.get("run_started_at") or run.get("created_at")
+        if started and parse_time(settled) < parse_time(started):
+            return None
+    if record and parse_time(record.get("created_at")) \
+            and parse_time(record["created_at"]) > parse_time(settled):
+        return None
+    return settled
+
+
+def stop_reason(record, config=DEFAULTS):
+    """Why no remediation agent is working, read from ``record`` (from
+    ``remediation_record``), or None when the record does not say so — no
+    record at all, or a successful submission."""
+    if record is None or record.get("state") != "failure":
+        return None
+    description = record.get("description") or "no reason recorded"
+    context = record.get("context")
+    if context == config.outcome_status:
+        return "the agent stopped without a commit: " + description
+    if context == config.rejected_status:
+        return "the request was not submitted: " + description
+    if context == config.submitted_status:
+        return "no agent was sent: " + description
+    return None
+
+
 def derive(facts, now, config=DEFAULTS):
     """The state of one pull request: ``(label, since, reason)``.
 
@@ -496,14 +684,31 @@ def derive(facts, now, config=DEFAULTS):
                     return AUTO_FIX, finished, \
                         "merge conflict; a conflict-resolution agent is resolving it"
                 return NEEDS_ATTENTION, finished, "merge conflict with the base"
+            if mergeability_unknown(pr):
+                return unsettled_mergeability(facts, now)
             return READY, finished, "both runs passed"
         if test.get("conclusion") == "cancelled":
             return NEEDS_ATTENTION, finished, "test run cancelled"
-        if facts.get("staged") or submitted(facts.get("test_jobs", []),
-                                            config.test_submitters):
+        sent = submitted(facts.get("test_jobs", []), config.test_submitters)
+        # A companion's fix belongs to its owning pull request whether or not
+        # this run staged a request, so the dependent status alone suffices.
+        if facts.get("staged") or sent or facts.get("dependent"):
+            if facts.get("dependent"):
+                return COMPANION, finished, \
+                    "companion pull request; the owning repository's pull " \
+                    "request owns the fix"
             if facts.get("capped"):
                 return REVIEW_LIMIT, facts["capped"], \
                     "the controller refused the fix: per-PR pass limit reached"
+            record = remediation_record(facts, started)
+            stop = stop_reason(record, config)
+            if stop:
+                return NEEDS_ATTENTION, record.get("created_at"), stop
+            if not sent and record is None and config.records_submissions() \
+                    and finished and now - parse_time(finished) > \
+                    datetime.timedelta(minutes=config.submit_grace_minutes):
+                return NEEDS_ATTENTION, finished, \
+                    "a fix request was staged but no submission was recorded"
             return AUTO_FIX, finished, "agent sent after attempt %s" % (
                 test.get("run_attempt", 1))
         if (test.get("run_attempt", 1) < config.max_attempts and finished and
@@ -525,6 +730,15 @@ def derive(facts, now, config=DEFAULTS):
             if facts.get("capped"):
                 return REVIEW_LIMIT, facts["capped"], \
                     "the controller refused the review: per-PR pass limit reached"
+            started = validate.get("run_started_at") or validate.get("created_at")
+            record = remediation_record(facts, started)
+            settled = settled_for(facts, validate, record)
+            if settled:
+                return FULL_TESTS, settled, \
+                    "no review was dispatched; the controller started the test run"
+            stop = stop_reason(record, config)
+            if stop:
+                return NEEDS_ATTENTION, record.get("created_at"), stop
             return AUTO_REVIEW, finished, "review agent sent"
         if facts.get("settled") and validate.get("conclusion") == "success":
             return AUTO_REVIEW, finished, \
@@ -538,6 +752,8 @@ def derive(facts, now, config=DEFAULTS):
                     return AUTO_FIX, finished, \
                         "merge conflict; a conflict-resolution agent is resolving it"
                 return NEEDS_ATTENTION, finished, "merge conflict with the base"
+            if mergeability_unknown(pr):
+                return unsettled_mergeability(facts, now)
             return READY, finished, "validate run passed"
         return NEEDS_ATTENTION, finished, \
             "validate run finished without sending an agent"
@@ -840,13 +1056,25 @@ def conflict_resolving(statuses, config=DEFAULTS):
     status is only ever read for a head that is still conflicted. Statuses are
     newest first and only the newest of a context counts. A repository with no
     conflict dispatcher leaves ``config.conflict_status`` empty, which this never
-    matches."""
+    matches.
+
+    A conflict-resolution job is a remediation pass, so the controller marks
+    the head commit with ``config.outcome_status`` when it ends BLOCKED or
+    FAILED without a commit. A failing outcome no older than the dispatch means
+    the job is over and nobody is resolving the conflict."""
     if not config.conflict_status:
         return False
-    for status in statuses:
-        if status.get("context") == config.conflict_status:
-            return status.get("state") != "failure"
-    return False
+    conflict = newest_status(statuses, config.conflict_status)
+    if conflict is None or conflict.get("state") == "failure":
+        return False
+    if config.outcome_status in config.remediation_statuses():
+        outcome = newest_status(statuses, config.outcome_status)
+        if outcome is not None and outcome.get("state") == "failure":
+            dispatched = parse_time(conflict.get("created_at"))
+            ended = parse_time(outcome.get("created_at"))
+            if dispatched is None or ended is None or ended >= dispatched:
+                return False
+    return True
 
 
 def newest_status(statuses, context):
@@ -858,11 +1086,59 @@ def newest_status(statuses, context):
     return None
 
 
-def gather(client, pr, config=DEFAULTS):
-    """Everything ``derive`` reads about one pull request."""
-    sha = pr["head"]["sha"]
-    branch = pr["head"]["ref"]
-    detail = client.get("pulls/%d" % pr["number"])
+def status_run_id(status):
+    """The id of the workflow run a status's target URL names, as a string, or
+    None when the status is None or its target names no run."""
+    if not status:
+        return None
+    match = re.search(r"/actions/runs/(\d+)", status.get("target_url") or "")
+    return match.group(1) if match else None
+
+
+def settled_status(statuses, run, config=DEFAULTS):
+    """The ``settled-ci`` status (``config.settled_status``) that belongs to the
+    validate ``run``, or None. Two runs of one head commit can overlap, so the
+    newest status overall may be an earlier run's settlement posted after this
+    run's own: the newest status whose target names ``run`` is taken, and only
+    when none does, the newest status naming no run at all (``settled_for``
+    then judges that one by time). A status naming another run is never
+    taken."""
+    run_id = str(run["id"]) if run and run.get("id") is not None else None
+    unnamed = None
+    for status in statuses:
+        if not config.settled_status or status.get("context") != config.settled_status:
+            continue
+        named = status_run_id(status)
+        if named is None:
+            unnamed = unnamed or status
+        elif named == run_id:
+            return status
+    return unnamed
+
+
+def read_detail(client, number, sleep=time.sleep):
+    """The pull request's detail, re-read up to ``MERGEABILITY_POLLS`` times
+    while GitHub is still computing its mergeability (``mergeability_unknown``).
+    A detail still unknown after the polls is returned as it is; ``derive``
+    then never reports it ready for review."""
+    detail = client.get("pulls/%d" % number)
+    for _ in range(MERGEABILITY_POLLS):
+        if not mergeability_unknown(detail):
+            break
+        sleep(MERGEABILITY_POLL_SECONDS)
+        detail = client.get("pulls/%d" % number)
+    return detail
+
+
+def gather(client, pr, config=DEFAULTS, sleep=time.sleep):
+    """Everything ``derive`` reads about one pull request. ``sleep`` paces the
+    mergeability re-reads (``read_detail``). The head commit is taken from the
+    final detail read, so a push during those re-reads cannot pair the new
+    head's mergeability with the old head's runs and statuses."""
+    detail = read_detail(client, pr["number"], sleep)
+    head = detail.get("head") or pr["head"]
+    sha = head["sha"]
+    branch = head["ref"]
     if config.workflow_file:
         runs = client.get("actions/workflows/%s/runs?head_sha=%s&per_page=50"
                           % (config.workflow_file, sha)).get("workflow_runs", [])
@@ -881,6 +1157,9 @@ def gather(client, pr, config=DEFAULTS):
             "commits/%s/check-runs" % sha, "check_runs"),
         "capped": None,
         "conflict_resolving": False,
+        "remediation": [],
+        "current_labels": [label.get("name") for label in
+                           (pr.get("labels") or detail.get("labels") or [])],
     }
     # One statuses read feeds the cap, conflict-in-flight and pull request pair
     # readings; a pipeline that configures none of them skips it, so a consumer
@@ -891,6 +1170,15 @@ def gather(client, pr, config=DEFAULTS):
         if config.cap_status:
             facts["capped"] = capped_at(statuses, config)
         facts["conflict_resolving"] = conflict_resolving(statuses, config)
+        facts["remediation"] = [
+            status for status in (newest_status(statuses, context)
+                                  for context in config.remediation_statuses())
+            if status]
+        if config.cap_status:
+            settled = settled_status(statuses, facts["validate_run"], config)
+            success = bool(settled) and settled.get("state") == "success"
+            facts["settled_ci"] = settled.get("created_at") if success else None
+            facts["settled_ci_run"] = status_run_id(settled) if success else None
         dependent = newest_status(statuses, config.dependent_status)
         facts["dependent"] = bool(dependent) and dependent.get("state") == "success"
         moved = newest_status(statuses, config.companion_status)

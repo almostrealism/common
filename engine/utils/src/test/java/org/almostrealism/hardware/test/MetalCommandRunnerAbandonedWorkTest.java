@@ -16,6 +16,7 @@
 
 package org.almostrealism.hardware.test;
 
+import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.HardwareException;
@@ -89,9 +90,8 @@ public class MetalCommandRunnerAbandonedWorkTest extends TestSuiteBase {
 		}
 
 		int idle = SubmissionStream.minIdleCommit;
-		int quiet = SubmissionStream.quietCommitMicros;
 		SubmissionStream.minIdleCommit = 0;
-		SubmissionStream.quietCommitMicros = ABANDONED_QUIET_MICROS;
+		Destroyable quiet = SubmissionStream.overrideQuietCommit(ABANDONED_QUIET_MICROS);
 		MetalCommandRunner runner = new MetalCommandRunner(metal.getMtlQueue());
 
 		try {
@@ -115,7 +115,7 @@ public class MetalCommandRunnerAbandonedWorkTest extends TestSuiteBase {
 		} finally {
 			runner.destroy();
 			SubmissionStream.minIdleCommit = idle;
-			SubmissionStream.quietCommitMicros = quiet;
+			quiet.destroy();
 		}
 	}
 
@@ -193,8 +193,7 @@ public class MetalCommandRunnerAbandonedWorkTest extends TestSuiteBase {
 			return;
 		}
 
-		int quiet = SubmissionStream.quietCommitMicros;
-		SubmissionStream.quietCommitMicros = 0;
+		Destroyable quiet = SubmissionStream.overrideQuietCommit(0);
 		MetalCommandRunner runner = new MetalCommandRunner(metal.getMtlQueue());
 
 		try {
@@ -213,7 +212,7 @@ public class MetalCommandRunnerAbandonedWorkTest extends TestSuiteBase {
 					" quietCommits=" + runner.getQuietCommitCount());
 		} finally {
 			runner.destroy();
-			SubmissionStream.quietCommitMicros = quiet;
+			quiet.destroy();
 		}
 	}
 
@@ -229,12 +228,11 @@ public class MetalCommandRunnerAbandonedWorkTest extends TestSuiteBase {
 			return;
 		}
 
-		int quiet = SubmissionStream.quietCommitMicros;
 		boolean bridges = MetalCommandRunner.enableHostSignaledBridges;
 		MetalCommandRunner.enableHostSignaledBridges = true;
 
 		// Long enough that the buffer is still open when it is marked as failing
-		SubmissionStream.quietCommitMicros = (int) TimeUnit.SECONDS.toMicros(60);
+		Destroyable quiet = SubmissionStream.overrideQuietCommit((int) TimeUnit.SECONDS.toMicros(60));
 		MetalCommandFailureTest.FailingRunner runner = new MetalCommandFailureTest.FailingRunner(metal.getMtlQueue());
 
 		try {
@@ -257,7 +255,7 @@ public class MetalCommandRunnerAbandonedWorkTest extends TestSuiteBase {
 				Assert.assertTrue("Expected the recorded failure, got " + e, e.getMessage().contains(MetalCommandFailureTest.ERROR));
 			}
 		} finally {
-			SubmissionStream.quietCommitMicros = quiet;
+			quiet.destroy();
 			MetalCommandRunner.enableHostSignaledBridges = bridges;
 			runner.destroy();
 		}
@@ -314,12 +312,11 @@ public class MetalCommandRunnerAbandonedWorkTest extends TestSuiteBase {
 			return;
 		}
 
-		int quiet = SubmissionStream.quietCommitMicros;
 		boolean bridges = MetalCommandRunner.enableHostSignaledBridges;
 		MetalCommandRunner.enableHostSignaledBridges = true;
 
 		// Long enough that the second buffer stays open until the interrupted wait commits it
-		SubmissionStream.quietCommitMicros = (int) TimeUnit.SECONDS.toMicros(60);
+		Destroyable quiet = SubmissionStream.overrideQuietCommit((int) TimeUnit.SECONDS.toMicros(60));
 		MetalCommandRunner runner = new MetalCommandRunner(metal.getMtlQueue());
 
 		CountDownLatch blocking = new CountDownLatch(1);
@@ -361,7 +358,7 @@ public class MetalCommandRunnerAbandonedWorkTest extends TestSuiteBase {
 		} finally {
 			gate.countDown();
 			runner.destroy();
-			SubmissionStream.quietCommitMicros = quiet;
+			quiet.destroy();
 			MetalCommandRunner.enableHostSignaledBridges = bridges;
 		}
 	}
@@ -396,11 +393,10 @@ public class MetalCommandRunnerAbandonedWorkTest extends TestSuiteBase {
 		}
 
 		int idle = SubmissionStream.minIdleCommit;
-		int quiet = SubmissionStream.quietCommitMicros;
 		SubmissionStream.minIdleCommit = 0;
 
 		// Far longer than any pause between two submissions, so the test does not depend on timing
-		SubmissionStream.quietCommitMicros = (int) TimeUnit.SECONDS.toMicros(60);
+		Destroyable quiet = SubmissionStream.overrideQuietCommit((int) TimeUnit.SECONDS.toMicros(60));
 		MetalCommandRunner runner = new MetalCommandRunner(metal.getMtlQueue());
 
 		try {
@@ -423,7 +419,7 @@ public class MetalCommandRunnerAbandonedWorkTest extends TestSuiteBase {
 		} finally {
 			runner.destroy();
 			SubmissionStream.minIdleCommit = idle;
-			SubmissionStream.quietCommitMicros = quiet;
+			quiet.destroy();
 		}
 	}
 

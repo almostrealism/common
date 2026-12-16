@@ -38,7 +38,8 @@ confirm it still matches reality. Documentation in this project lives in several
 
 - Module `README.md` files (e.g. `base/collect/README.md`, `engine/ml/README.md`).
 - The `docs/` portal — `docs/internals/`, `docs/modules/`, tutorials, `docs/QUICK_REFERENCE.md`.
-- `CLAUDE.md` files (root and module-level) and `.github/CLAUDE.md` (the CI/dependency graph).
+- `CLAUDE.md` files (root and module-level) and `.github/CLAUDE.md` (the CI/dependency graph), with
+  the detailed CI reference under `docs/ci/`.
 - Javadoc on public classes and methods in the changed `.java` files.
 - The `llms.txt` documentation index.
 

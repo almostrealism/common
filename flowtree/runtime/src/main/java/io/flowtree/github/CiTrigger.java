@@ -40,6 +40,16 @@ import org.almostrealism.io.ConsoleFeatures;
  * harmless, which is what lets the caller fire on every qualifying event
  * without tracking what it fired before.</p>
  *
+ * <p>A repository whose branch is tested together with companion branches in
+ * other repositories (a pull request pair) is tested against those
+ * companions' heads as well as its own, so a deployment trigger keys its check
+ * on the pair: the deployment records the companion heads as its task
+ * ({@code deploy:<companions>}), and only a deployment of the same commit with
+ * the same companions counts as started. When only a companion branch moves,
+ * the repository's head is unchanged but its tests run again against the new
+ * companion revision. A workflow run carries no such record, so a workflow
+ * trigger keys on the commit alone; its checks gate nothing.</p>
+ *
  * @param kind   how CI is started
  * @param target the environment name or workflow file name
  */
@@ -74,6 +84,9 @@ public record CiTrigger(Kind kind, String target) implements ConsoleFeatures {
         /** The branch head could not be read or GitHub refused the request. */
         FAILED
     }
+
+    /** The deployment task GitHub records by default, which a companion-keyed task extends. */
+    private static final String DEPLOY_TASK = "deploy";
 
     /**
      * Validates both parts.
@@ -157,21 +170,44 @@ public record CiTrigger(Kind kind, String target) implements ConsoleFeatures {
      * @return what happened
      */
     public Outcome start(GitHubProxyHandler github, String ownerRepo, String branch, String token) {
-        String subject = spec() + " for " + ownerRepo + " " + branch;
+        return start(github, ownerRepo, branch, null, token);
+    }
+
+    /**
+     * Starts CI for the head commit of {@code branch} tested together with the
+     * given companion heads, unless that commit already has it for the same
+     * companions (see the class description). With no companions this is
+     * {@link #start(GitHubProxyHandler, String, String, String)}: any CI already
+     * started for the commit counts.
+     *
+     * @param github     the GitHub operations
+     * @param ownerRepo  the repository's {@code owner/repo}
+     * @param branch     the branch whose head commit to start CI for
+     * @param companions the companion heads the run is tested against, written
+     *                   as {@code owner/repo@sha} entries joined by commas;
+     *                   {@code null} when the repository is tested alone
+     * @param token      a token that can create deployments or dispatch workflows
+     * @return what happened
+     */
+    public Outcome start(GitHubProxyHandler github, String ownerRepo, String branch,
+                         String companions, String token) {
+        String subject = spec() + " for " + ownerRepo + " " + branch
+                + (companions == null ? "" : " with " + companions);
         String sha = github.fetchHeadSha(ownerRepo, branch, token);
         if (sha == null) {
             warn("Settled CI " + subject + " failed: the branch head could not be read");
             return Outcome.FAILED;
         }
+        String task = companions == null ? null : DEPLOY_TASK + ":" + companions;
         boolean started = kind == Kind.DEPLOYMENT
-                ? github.hasDeployment(ownerRepo, sha, target, token)
+                ? github.hasDeployment(ownerRepo, sha, target, task, token)
                 : github.hasWorkflowRun(ownerRepo, target, sha, token);
         if (started) {
             log("Settled CI " + subject + " already started for " + sha);
             return Outcome.ALREADY_STARTED;
         }
         boolean ok = kind == Kind.DEPLOYMENT
-                ? github.createDeployment(ownerRepo, branch, target,
+                ? github.createDeployment(ownerRepo, branch, target, task,
                         "Review loop settled; starting CI", token)
                 : github.dispatchWorkflow(ownerRepo, target, branch, token);
         if (ok) {
