@@ -1056,7 +1056,7 @@ class TrackerStore:
         import must not manufacture a closure for it. An absent or empty value
         changes nothing.
         """
-        if not first_closed_at:
+        if first_closed_at in (None, ""):
             return
         self._conn.execute(
             "UPDATE tasks SET first_closed_at = ? "
@@ -1424,7 +1424,7 @@ class TrackerStore:
                     "error": f"tasks[{idx}].priority must be an integer in [-2, 2]"
                 }
             first_closed_at = t.get("first_closed_at")
-            if first_closed_at and not _is_timestamp(first_closed_at):
+            if first_closed_at not in (None, "") and not _is_timestamp(first_closed_at):
                 return {"error": f"tasks[{idx}].first_closed_at must be an ISO 8601 timestamp"}
             now = _now()
             existing = self.get_task(t["id"])

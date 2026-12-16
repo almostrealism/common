@@ -467,6 +467,16 @@ class TestBulkImport(unittest.TestCase):
         self.assertIn("first_closed_at", result["error"])
         self.assertIsNone(self.store.get_task(task_id))
 
+    def test_import_rejects_a_falsy_first_closure_that_is_not_absent(self):
+        import uuid
+        for value in (0, False, [], {}):
+            with self.subTest(value=value):
+                task_id = str(uuid.uuid4())
+                result = self.store.bulk_import(projects=[], releases=[], tasks=[
+                    {"id": task_id, "title": "T", "first_closed_at": value}])
+                self.assertIn("first_closed_at", result["error"])
+                self.assertIsNone(self.store.get_task(task_id))
+
     def test_import_rejects_a_first_closure_that_is_not_a_timestamp(self):
         import uuid
         for value in ("closed", "2026-13-01T00:00:00Z", "2026-03-01", "T"):
