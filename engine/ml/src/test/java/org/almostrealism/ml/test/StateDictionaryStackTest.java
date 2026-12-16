@@ -16,6 +16,7 @@
 
 package org.almostrealism.ml.test;
 
+import io.almostrealism.collect.RepeatTraversalOrdering;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
@@ -95,6 +96,30 @@ public class StateDictionaryStackTest extends TestSuiteBase {
 			double[] chosen = rows(shape(1, SIZE), reshape(shape(MEMBERS, SIZE), stack), p(position))
 					.evaluate().toArray();
 			Assert.assertArrayEquals(new double[] { 3700, 3701, 3702, 3703, 3704, 3705 }, chosen, 0.0);
+		}
+	}
+
+	/**
+	 * Members that are consecutive rows of one collection, but read their rows through a
+	 * {@link RepeatTraversalOrdering}, are not stacked as a plain view of that collection, which
+	 * would read each row in memory order: the stack holds what each member reads.
+	 */
+	@Test(timeout = 60000)
+	public void orderedMembersKeepTheirOrdering() {
+		int members = 4;
+		try (PackedCollection rows = integers(0, members * SIZE).evaluate()) {
+			Map<String, PackedCollection> weights = new HashMap<>();
+			for (int e = 0; e < members; e++) {
+				weights.put("layer.experts." + e + ".w", new PackedCollection(shape(2, 3), 0, rows,
+						e * SIZE, new RepeatTraversalOrdering(3)));
+			}
+
+			double[] stack = new StateDictionary(weights).group("layer.experts").stacked("w")
+					.evaluate().toArray();
+			Assert.assertEquals(members * SIZE, stack.length);
+			for (int i = 0; i < stack.length; i++) {
+				Assert.assertEquals(SIZE * (i / SIZE) + i % 3, stack[i], 0.0);
+			}
 		}
 	}
 

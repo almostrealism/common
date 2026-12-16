@@ -118,8 +118,10 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 * @param tokens    the most tokens a caption may have, at least one
 	 * @return the captioner
 	 * @throws IOException              if a file of the checkpoint cannot be read
-	 * @throws IllegalArgumentException if {@code seconds} or {@code tokens} is out of range; each
-	 *                                  is refused before the checkpoint's weights are loaded
+	 * @throws IllegalArgumentException if {@code seconds} or {@code tokens} is out of range, or the
+	 *                                  prompt for the longest clip and {@code tokens} more exceed
+	 *                                  {@link Integer#MAX_VALUE} positions; each is refused before
+	 *                                  the decoder is built
 	 */
 	public static Qwen3OmniCaptioner load(String directory, double seconds, int tokens) throws IOException {
 		if (!(seconds > 0) || tokens <= 0) {
@@ -143,7 +145,13 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 
 			int maxSamples = (int) samples;
 			int rows = audio.positions(audio.frames(maxSamples));
-			int seqLen = tokenizer.encode(promptText(rows), false, false).length + tokens;
+			int promptLength = tokenizer.encode(promptText(rows), false, false).length;
+			if (tokens > Integer.MAX_VALUE - promptLength) {
+				throw new IllegalArgumentException("A prompt of " + promptLength + " tokens and a caption of "
+						+ tokens + " exceed " + Integer.MAX_VALUE + " positions");
+			}
+
+			int seqLen = promptLength + tokens;
 			Qwen3MoeConfig decoder = Qwen3MoeConfig.fromCheckpoint(checkpoint.group("thinker"),
 					thinker.getAsJsonObject("text_config"), seqLen);
 			decoder.stackExperts(checkpoint, "thinker.");
@@ -231,20 +239,23 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 *         reached first
 	 * @throws IllegalArgumentException if the features reject the clip as too short, or
 	 *                                  {@link #requireFits refuse} its prompt and {@code limit};
-	 *                                  either is refused before the clip is encoded
+	 *                                  the features are checked first, and either is refused
+	 *                                  before the clip is encoded
 	 */
 	public int[] captionTokens(PackedCollection waveform, int limit) {
 		int samples = waveform.getShape().getTotalSize();
 		int frames = audio.frames(samples);
-		int[] prompt = prompt(audio.positions(frames));
-		requireFits(prompt.length, limit);
+		try (CompiledModel features = features(samples)) {
+			int[] prompt = prompt(audio.positions(frames));
+			requireFits(prompt.length, limit);
 
-		try (CompiledModel features = features(samples); CompiledModel encoder = encoder(frames);
-			 PackedCollection input = features.forward(waveform.reshape(shape(samples)))) {
-			clip = encoder.forward(input);
-			clipRows = audio.positions(frames);
-			clipRow = 0;
-			return generate(prompt, limit, endToken);
+			try (CompiledModel encoder = encoder(frames);
+				 PackedCollection input = features.forward(waveform.reshape(shape(samples)))) {
+				clip = encoder.forward(input);
+				clipRows = audio.positions(frames);
+				clipRow = 0;
+				return generate(prompt, limit, endToken);
+			}
 		} finally {
 			Destroyable.destroy(clip);
 			clip = null;

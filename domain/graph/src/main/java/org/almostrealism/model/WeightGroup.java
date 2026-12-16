@@ -118,8 +118,10 @@ public interface WeightGroup {
 	 * <p>The result is a {@link CollectionProducer}, not a new collection. No member's memory is
 	 * copied: the stack is read in place by whatever computation gathers from it, so the members'
 	 * weights remain the only storage of their values. When the members' tensors are already
-	 * consecutive rows of one collection, as a checkpoint lays them out to serve this, the result
-	 * reads that collection, a single kernel argument. Otherwise it is a concatenation of the
+	 * consecutive rows of one collection, as a checkpoint lays them out to serve this, and each
+	 * reads its row in plain order, with no {@link io.almostrealism.collect.TraversalOrdering}
+	 * of its own or inherited from that collection, the result reads that collection, a single
+	 * kernel argument. Otherwise it is a concatenation of the
 	 * members' tensors along a new leading axis, which makes every member's tensor an argument of
 	 * the kernel that reads it, more than a backend with a small limit on kernel arguments accepts
 	 * for a large group.</p>
@@ -150,7 +152,7 @@ public interface WeightGroup {
 						+ members.get(i) + " has shape " + weight.getShape()
 						+ " where member " + members.get(0) + " has " + memberShape);
 			}
-			laidOut = laidOut && weight.getDelegate() == first.getDelegate()
+			laidOut = laidOut && weight.isRegularLayout() && weight.getDelegate() == first.getDelegate()
 					&& weight.getDelegateOffset() == first.getDelegateOffset() + i * memberSize;
 			rows.add(cf.reshape(rowShape, cf.cp(weight)));
 		}
