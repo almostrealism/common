@@ -134,6 +134,29 @@ public class Qwen3OmniCaptionerTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * {@link Qwen3OmniCaptioner#load} refuses a duration that is not positive, or a caption length
+	 * below one, before it reads the checkpoint: a directory that does not exist is never opened,
+	 * so no {@link java.io.IOException} is thrown.
+	 */
+	@Test(timeout = 60000)
+	public void loadRefusesInvalidDurationAndLength() throws Exception {
+		String missing = Paths.get(System.getProperty("java.io.tmpdir"),
+				"qwen3-omni-missing-" + System.nanoTime()).toString();
+		Assert.assertFalse(Files.exists(Paths.get(missing)));
+		double[][] refused = { { 0.0, 32 }, { -1.0, 32 }, { Double.NaN, 32 },
+				{ Double.NEGATIVE_INFINITY, 32 }, { 3.0, 0 }, { 3.0, -1 } };
+		for (double[] args : refused) {
+			try {
+				Qwen3OmniCaptioner.load(missing, args[0], (int) args[1]).destroy();
+				Assert.fail("A captioner was loaded for " + args[0] + " seconds and " + (int) args[1] + " tokens");
+			} catch (IllegalArgumentException expected) {
+				Assert.assertTrue(expected.getMessage(),
+						expected.getMessage().contains(args[0] + " seconds and " + (int) args[1] + " tokens"));
+			}
+		}
+	}
+
 	/** The captioner's prompt for the clip and its greedy caption agree with the reference. */
 	@Test(timeout = 2400000)
 	@TestDepth(3)

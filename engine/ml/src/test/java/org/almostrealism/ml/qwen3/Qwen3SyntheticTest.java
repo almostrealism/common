@@ -371,6 +371,35 @@ public class Qwen3SyntheticTest extends TestSuiteBase {
 	}
 
 	/**
+	 * {@link Qwen3#requireFits(int, int)} accepts exactly the prompts and limits that fit in the
+	 * 8 positions of the caches, and refuses a negative limit, a prompt longer than the caches and
+	 * a limit whose sum with the prompt would overflow.
+	 */
+	@Test(timeout = 60000)
+	public void requireFitsBoundsPromptAndLimit() {
+		Qwen3 model = successorModel(new ArrayList<>());
+
+		try {
+			model.requireFits(8, 0);
+			model.requireFits(3, 5);
+			model.requireFits(0, 8);
+
+			int[][] refused = { { 3, 6 }, { 9, 0 }, { 0, 9 }, { 3, -1 }, { 0, Integer.MIN_VALUE },
+					{ 3, Integer.MAX_VALUE }, { Integer.MAX_VALUE, 1 } };
+			for (int[] args : refused) {
+				try {
+					model.requireFits(args[0], args[1]);
+					fail("A prompt of " + args[0] + " tokens and a limit of " + args[1] + " fit in 8 positions");
+				} catch (IllegalArgumentException expected) {
+					assertTrue(expected.getMessage(), expected.getMessage().contains(String.valueOf(args[1])));
+				}
+			}
+		} finally {
+			model.destroy();
+		}
+	}
+
+	/**
 	 * Creates a {@link Qwen3} with a {@link Qwen3Config#seqLen} of 8 whose compiled model is
 	 * replaced by a stub: every token fed to it is appended to {@code loaded}, and the token it
 	 * samples is always one more than the last token it was fed.

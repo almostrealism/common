@@ -367,6 +367,28 @@ public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 	}
 
 	/**
+	 * Refuses a continuation that {@link #generate(int[], int, int...)} could not carry out within
+	 * the {@link Qwen3Config#seqLen} positions of the caches. A caller that must do costly work
+	 * before generating, such as encoding a prompt's audio, calls this first so that a continuation
+	 * which cannot fit is refused before that work is done.
+	 *
+	 * @param promptLength the number of tokens of the prompt
+	 * @param limit        the most tokens to generate
+	 * @throws IllegalArgumentException if {@code limit} is negative, or the prompt and
+	 *                                  {@code limit} tokens would not fit in the caches
+	 */
+	public void requireFits(int promptLength, int limit) {
+		if (limit < 0) {
+			throw new IllegalArgumentException("A limit of " + limit + " tokens is negative");
+		}
+
+		if (promptLength > config.seqLen || limit > config.seqLen - promptLength) {
+			throw new IllegalArgumentException("A prompt of " + promptLength + " tokens and "
+					+ limit + " more do not fit in " + config.seqLen + " positions");
+		}
+	}
+
+	/**
 	 * Feeds a prompt of token ids and {@link AutoregressiveModel#generate continues} it until a
 	 * stop token is generated or {@code limit} tokens have been, choosing each at the
 	 * {@link #setTemperature(double) current temperature}.
@@ -381,11 +403,7 @@ public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 	 *                                  is refused before anything is fed
 	 */
 	public int[] generate(int[] prompt, int limit, int... stop) {
-		if (prompt.length > config.seqLen || Math.max(limit, 0) > config.seqLen - prompt.length) {
-			throw new IllegalArgumentException("A prompt of " + prompt.length + " tokens and "
-					+ limit + " more do not fit in " + config.seqLen + " positions");
-		}
-
+		requireFits(prompt.length, limit);
 		return model.generate(Arrays.stream(prompt).boxed().toArray(Integer[]::new), limit,
 						t -> Arrays.stream(stop).anyMatch(s -> s == t))
 				.stream().mapToInt(Integer::intValue).toArray();

@@ -113,12 +113,20 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 *
 	 * @param directory the checkpoint directory: {@code config.json}, the safetensors shards and
 	 *                  the tokenizer's files
-	 * @param seconds   the longest clip to be described, in seconds
-	 * @param tokens    the most tokens a caption may have
+	 * @param seconds   the longest clip to be described, in seconds: positive, and no more than a
+	 *                  clip of {@link Integer#MAX_VALUE} samples
+	 * @param tokens    the most tokens a caption may have, at least one
 	 * @return the captioner
-	 * @throws IOException if a file of the checkpoint cannot be read
+	 * @throws IOException              if a file of the checkpoint cannot be read
+	 * @throws IllegalArgumentException if {@code seconds} or {@code tokens} is out of range; each
+	 *                                  is refused before the checkpoint's weights are loaded
 	 */
 	public static Qwen3OmniCaptioner load(String directory, double seconds, int tokens) throws IOException {
+		if (!(seconds > 0) || tokens <= 0) {
+			throw new IllegalArgumentException("A captioner needs a positive duration and caption length, not "
+					+ seconds + " seconds and " + tokens + " tokens");
+		}
+
 		JsonObject thinker = JsonParser.parseString(Files.readString(
 						Paths.get(directory, "config.json"), StandardCharsets.UTF_8))
 				.getAsJsonObject().getAsJsonObject("thinker_config");
@@ -127,7 +135,13 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 		try {
 			Qwen3OmniAudioConfig audio = Qwen3OmniAudioConfig.fromCheckpoint(
 					checkpoint.group("thinker.audio_tower"), thinker.getAsJsonObject("audio_config"));
-			int maxSamples = (int) Math.ceil(seconds * audio.sampleRate);
+			double samples = Math.ceil(seconds * audio.sampleRate);
+			if (samples > Integer.MAX_VALUE) {
+				throw new IllegalArgumentException("A clip of " + seconds + " seconds has more than "
+						+ Integer.MAX_VALUE + " samples at " + audio.sampleRate + " Hz");
+			}
+
+			int maxSamples = (int) samples;
 			int rows = audio.positions(audio.frames(maxSamples));
 			int seqLen = tokenizer.encode(promptText(rows), false, false).length + tokens;
 			Qwen3MoeConfig decoder = Qwen3MoeConfig.fromCheckpoint(checkpoint.group("thinker"),
@@ -215,19 +229,15 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 * @param limit    the most tokens the caption may have
 	 * @return the caption's token ids, ending with the end of the answer unless the limit was
 	 *         reached first
-	 * @throws IllegalArgumentException if the features reject the clip as too short, or its
-	 *                                  prompt and {@code limit} tokens do not fit in the decoder's
-	 *                                  caches
+	 * @throws IllegalArgumentException if the features reject the clip as too short, or
+	 *                                  {@link #requireFits refuse} its prompt and {@code limit};
+	 *                                  either is refused before the clip is encoded
 	 */
 	public int[] captionTokens(PackedCollection waveform, int limit) {
 		int samples = waveform.getShape().getTotalSize();
 		int frames = audio.frames(samples);
 		int[] prompt = prompt(audio.positions(frames));
-		if (prompt.length + limit > getConfig().seqLen) {
-			throw new IllegalArgumentException("A clip of " + frames + " frames needs a prompt of "
-					+ prompt.length + " tokens, which with " + limit + " more do not fit in "
-					+ getConfig().seqLen + " positions");
-		}
+		requireFits(prompt.length, limit);
 
 		try (CompiledModel features = features(samples); CompiledModel encoder = encoder(frames);
 			 PackedCollection input = features.forward(waveform.reshape(shape(samples)))) {
