@@ -19,6 +19,9 @@ part of this task — it is not a separate job for a later session.
   comment's id as `comment_id`. A reply posted any other way arrives as a new
   top-level comment, leaving the thread reading as unaddressed — that has
   caused the same feedback to be re-raised across many sessions in a row.
+  In `github_pr_review_comments`, a root comment with `thread_answered: false`
+  is a thread whose latest comment is from a reviewer, not from you. That is
+  the set still waiting for an answer.
 
 **Who you are answering decides whether to answer at all.** Your fixes are not
 pushed at the moment you reply. A commenter that re-reads the branch as soon as
