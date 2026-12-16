@@ -5092,6 +5092,10 @@ jobs:
       actions: read
     outputs:
       staged: ${{ steps.upload.outcome == 'success' }}
+      # 'true' when every gate passed (see "Decide whether the gates passed").
+      # auto-review-submit forwards it so that, when the controller dispatches
+      # no review, it starts the test run instead of stranding the PR.
+      gates_passed: ${{ steps.gates.outputs.gates_passed }}
       # 'false' when the latest Copilot review on this PR is an out-of-quota
       # notice; auto-review-submit drops its Copilot-wait delay in that case.
       copilot_available: ${{ steps.copilot.outputs.copilot_available }}
@@ -5274,6 +5278,23 @@ jobs:
           fi
           echo "route=${ROUTE}" >> "$GITHUB_OUTPUT"
           echo "::notice::auto-review prompt: ${ROUTE}"
+
+      # The review routes are the ones no gate reported a finding for, but the
+      # general review also covers a gate that failed without a recorded cause,
+      # which is not a passing run. Only a review route with no such gate lets
+      # the controller start the test run when no review will be dispatched
+      # (automated jobs off, or the pass already ran on this commit).
+      - name: Decide whether the gates passed
+        id: gates
+        if: steps.route.outputs.route == 'general-review' || steps.route.outputs.route == 'docs-review'
+        env:
+          QUALITY_UNATTRIBUTED: ${{ steps.quality.outputs.unattributed }}
+        run: |
+          if [ "$QUALITY_UNATTRIBUTED" = "true" ]; then
+            echo "gates_passed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "gates_passed=true" >> "$GITHUB_OUTPUT"
+          fi
 
       # A gate can fail on infrastructure — a plugin that would not download, a
       # lost runner, a 5xx from a package host — rather than on the commit. One
@@ -5650,7 +5671,9 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   auto-review-submit:
-    needs: [changes, auto-review]
+    # The gates auto-review does not wait for are needed here only so that a
+    # failure of theirs stops SETTLE_WITHOUT_REVIEW; the submission runs anyway.
+    needs: [changes, auto-review, checkstyle-integrity-check, vendor-promotion-log, agent-volume-isolation, docker-build]
     # `!cancelled()` is required, not cosmetic: without a status function the
     # implicit success() covers every job upstream, not just `needs`, and
     # auto-review runs precisely when an upstream job was skipped or failed
@@ -5728,6 +5751,13 @@ jobs:
           # Marked explicitly, not inferred from `automated` (every CI job sets
           # that) — a QA, planning or implementation job is the work reviewed.
           REMEDIATION_PASS: "true"
+          # When the gates passed and the controller dispatches no review —
+          # automated jobs are off, or this pass already ran on the commit (only
+          # a companion branch moved) — no review is coming, so the controller
+          # starts the test run of every repository in the pair and the commit
+          # is marked settled-ci (ci: full tests). From the trusted needs
+          # outputs, never the staged request; a failed gate in needs blocks it.
+          SETTLE_WITHOUT_REVIEW: ${{ needs.auto-review.outputs.gates_passed == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && 'true' || 'false' }}
           # Marked with the remediation-cap status when the controller refuses
           # this pass for the per-PR cap, so the pull request's label shows it,
           # and with the dependent-repo status when the controller skips it
