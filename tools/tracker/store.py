@@ -22,7 +22,8 @@ def _now() -> str:
 
 # Task columns, in the order every query returns them. The headline projection
 # omits only the description, for callers scanning large backlogs.
-# first_closed_at is read-only: only TrackerStore._record_first_closures sets it.
+# first_closed_at is read-only: only TrackerStore._record_first_closures sets it,
+# and bulk import carries an exported value into a row that has none.
 _TASK_HEADLINE_COLUMNS = (
     "id", "title", "status", "priority", "stage", "source", "project_id",
     "release_id", "workstream_id", "created_at", "updated_at", "first_closed_at",
@@ -1031,6 +1032,24 @@ class TrackerStore:
             list(task_ids),
         )
 
+    def _carry_first_closure(self, task_id: str, first_closed_at) -> None:
+        """Keep an imported record's ``first_closed_at`` on task *task_id*.
+
+        An exported task that was closed and then reopened is open but carries
+        the time of its first closure; without this an export and re-import
+        would lose that evidence. The value is written only where the stored
+        one is NULL, so an import can add a closure record but never replace
+        or clear one (the immutability trigger of ``migrate._SCHEMA_V8``
+        would refuse that anyway). An absent or empty value changes nothing.
+        """
+        if not first_closed_at:
+            return
+        self._conn.execute(
+            "UPDATE tasks SET first_closed_at = ? "
+            "WHERE id = ? AND first_closed_at IS NULL",
+            (first_closed_at, task_id),
+        )
+
     def delete_task(self, task_id: str) -> bool:
         """Delete a task. Returns True if a row was deleted.
 
@@ -1297,7 +1316,10 @@ class TrackerStore:
         Existing records (matched by ID) are updated; new records are inserted.
         Tasks carry ``stage``, ``source`` and ``blocked_by`` like any other
         task; an absent field keeps an existing task's value, or takes the
-        column default for a new one.
+        column default for a new one. A task's ``first_closed_at`` is carried
+        over when the stored task has none, so a closed-then-reopened task
+        keeps its closure record through an export and re-import; a stored
+        value is never replaced.
 
         The import is all-or-nothing: it runs as one transaction under the
         store lock, and a record the import rejects (including a task that
@@ -1386,6 +1408,9 @@ class TrackerStore:
                 return {
                     "error": f"tasks[{idx}].priority must be an integer in [-2, 2]"
                 }
+            first_closed_at = t.get("first_closed_at")
+            if first_closed_at is not None and not isinstance(first_closed_at, str):
+                return {"error": f"tasks[{idx}].first_closed_at must be a timestamp string"}
             now = _now()
             existing = self.get_task(t["id"])
             base = existing or {"status": "open", "stage": "backlog", "workstream_id": None}
@@ -1428,7 +1453,7 @@ class TrackerStore:
                      t.get("created_at") or now, t.get("updated_at") or now),
                 )
                 created["tasks"] += 1
-            # TODO(review): an imported open task keeps no first_closed_at from its exported record.
+            self._carry_first_closure(t["id"], t.get("first_closed_at"))
             self._record_first_closures([t["id"]])
 
         # Blockers are linked once every task exists, so a task may be blocked

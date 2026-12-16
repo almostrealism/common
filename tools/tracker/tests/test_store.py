@@ -399,6 +399,64 @@ class TestBulkImport(unittest.TestCase):
         )
         self.assertIn("error", result)
 
+    def test_a_reopened_task_keeps_its_first_closure_through_export_and_import(self):
+        t = self.store.create_task("Task")
+        self.store.update_task(t["id"], status="closed")
+        exported = self.store.update_task(t["id"], status="open")
+        self.assertIsNotNone(exported["first_closed_at"])
+
+        target, target_path = _make_store()
+        try:
+            result = target.bulk_import(projects=[], releases=[], tasks=[exported])
+            self.assertEqual(1, result["created"]["tasks"])
+            imported = target.get_task(t["id"])
+            self.assertEqual("open", imported["status"])
+            self.assertEqual(exported["first_closed_at"], imported["first_closed_at"])
+        finally:
+            target.close()
+            os.unlink(target_path)
+
+    def test_import_adds_a_closure_record_to_an_existing_task_that_has_none(self):
+        t = self.store.create_task("Task")
+        self.store.bulk_import(projects=[], releases=[], tasks=[
+            {"id": t["id"], "first_closed_at": "2026-03-01T00:00:00Z"}])
+        task = self.store.get_task(t["id"])
+        self.assertEqual("open", task["status"])
+        self.assertEqual("2026-03-01T00:00:00Z", task["first_closed_at"])
+
+    def test_import_never_replaces_or_clears_a_stored_closure_record(self):
+        t = self.store.create_task("Task")
+        first = self.store.update_task(t["id"], status="closed")["first_closed_at"]
+        self.store.update_task(t["id"], status="open")
+        for value in ("2000-01-01T00:00:00Z", None, ""):
+            with self.subTest(value=value):
+                result = self.store.bulk_import(projects=[], releases=[], tasks=[
+                    {"id": t["id"], "first_closed_at": value}])
+                self.assertEqual(1, result["updated"]["tasks"])
+                self.assertEqual(first, self.store.get_task(t["id"])["first_closed_at"])
+
+    def test_an_imported_task_without_the_field_was_never_closed(self):
+        import uuid
+        task_id = str(uuid.uuid4())
+        self.store.bulk_import(projects=[], releases=[], tasks=[{"id": task_id, "title": "T"}])
+        self.assertIsNone(self.store.get_task(task_id)["first_closed_at"])
+
+    def test_an_imported_closed_task_without_the_field_is_stamped(self):
+        import uuid
+        task_id = str(uuid.uuid4())
+        self.store.bulk_import(projects=[], releases=[], tasks=[
+            {"id": task_id, "title": "T", "status": "closed",
+             "updated_at": "2026-04-01T00:00:00Z"}])
+        self.assertEqual("2026-04-01T00:00:00Z", self.store.get_task(task_id)["first_closed_at"])
+
+    def test_import_rejects_a_non_string_first_closure(self):
+        import uuid
+        task_id = str(uuid.uuid4())
+        result = self.store.bulk_import(projects=[], releases=[], tasks=[
+            {"id": task_id, "title": "T", "first_closed_at": 12345}])
+        self.assertIn("first_closed_at", result["error"])
+        self.assertIsNone(self.store.get_task(task_id))
+
 
 if __name__ == "__main__":
     unittest.main()
