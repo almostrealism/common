@@ -1336,6 +1336,36 @@ public class WavFileTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Above 53 bits the signed maximum rounds up to a power of two when held as a double, so the
+	 * quantised full-scale value must be capped before it is left-justified: otherwise +1.0 at 55
+	 * bits, or at 57 to 63 bits, is shifted into the container's sign bit and written as negative
+	 * full scale. Every depth around those widths must round-trip both full scales and half scale.
+	 *
+	 * @throws IOException if the file cannot be written or read
+	 */
+	@Test(timeout = 60000)
+	public void wideDepthsKeepFullScalePositive() throws IOException {
+		double[] out = {1.0, -1.0, 0.5, -0.5};
+
+		for (int bits : new int[] {53, 54, 55, 56, 57, 60, 63, 64}) {
+			File file = tempWav();
+			try (WavFile wav = WavFile.newWavFile(file, 1, out.length, bits, SAMPLE_RATE)) {
+				Assert.assertEquals(out.length, wav.writeFrames(new double[][] {out}));
+			}
+
+			try (WavFile wav = WavFile.openWavFile(file)) {
+				double[][] in = new double[1][out.length];
+				Assert.assertEquals(out.length, wav.readFrames(in, out.length));
+
+				for (int i = 0; i < out.length; i++) {
+					Assert.assertEquals(bits + "-bit sample " + i + " (written " + out[i] + ")",
+							out[i], in[0][i], 1e-9);
+				}
+			}
+		}
+	}
+
+	/**
 	 * Eight-bit unsigned samples fill their byte, so they have no padding bits and full scale is
 	 * stored as {@code 0xFF} and read back as 1.0, as before narrower depths were left-justified.
 	 *

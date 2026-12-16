@@ -772,12 +772,19 @@ public class WavFile implements AutoCloseable {
 	 * The value is quantised to {@link #validBits} and placed left-justified in its
 	 * byte container, as the WAVE format stores a sample narrower than its container.
 	 *
+	 * <p>The quantised value is capped at the largest value {@link #validBits} can
+	 * hold before it is shifted. Above 53 bits the scale's maximum rounds up to a
+	 * power of two when held as a double, so full scale would otherwise reach the
+	 * sign bit and be written as negative full scale.</p>
+	 *
 	 * @param value the normalized sample
 	 * @return the integer sample value to write
 	 */
 	private long toSample(double value) {
 		double clamped = Math.max(-1.0, Math.min(1.0, value));
-		return ((long) (floatScale * (floatOffset + clamped))) << getPaddingBits();
+		long maximum = validBits > 8 ? Long.MAX_VALUE >> (64 - validBits) : (1L << validBits) - 1;
+		long quantised = Math.min(maximum, (long) (floatScale * (floatOffset + clamped)));
+		return quantised << getPaddingBits();
 	}
 
 	/**
