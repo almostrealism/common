@@ -265,6 +265,7 @@ public class WaveOutputChannelTest extends TestSuiteBase implements CellFeatures
 			pushAll(out, 0, 1.0);
 			out.write().get().run();
 			Assert.assertEquals("frames remain captured", VALUES.length - 1, out.getFrameCount());
+			// TODO(review): dir is never reachable from the null-file supplier, so this check cannot fail.
 			Assert.assertEquals(0, dir.list().length);
 		} finally {
 			out.destroy();
