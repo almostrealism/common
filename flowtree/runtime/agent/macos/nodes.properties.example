@@ -45,33 +45,39 @@
 #      (bin/ and lib/ are created world-readable by install.sh);
 #   3. java, git and claude installed where each account's PATH finds them.
 # install.sh runs `account-worker.sh check` as every account against the
-# new JARs and refuses to install them until each one passes. An account Node takes the
-# host's labels; give each one an `account` label so a job can target it.
+# new JARs and refuses to install them until each one passes. An account
+# Node takes the host's labels; give each one an `account` label so a job
+# can target it.
+#
+# The active list below needs no administrator setup: one native Node and
+# two Colima Nodes. The account Nodes at the end are commented out; enable
+# them only after the setup above is done for each account, and keep the
+# indices contiguous (renumber the Nodes that follow).
 #
 # There is no default platform label and no platform defaulting at
 # submission: a job with no required labels may run on any Node here.
 # ─────────────────────────────────────────────────────────────────────
 
-nodes.0.kind=account
-nodes.0.account=agent0
-nodes.0.labels.account=agent0
+nodes.0.kind=native
 
-nodes.1.kind=account
-nodes.1.account=agent1
-nodes.1.labels.account=agent1
+nodes.1.kind=colima
+nodes.1.labels.platform=linux
+nodes.1.image=flowtree/agent:latest
+nodes.1.cpus=4
+nodes.1.memory=4g
 
-nodes.2.kind=account
-nodes.2.account=agent2
-nodes.2.labels.account=agent2
+nodes.2.kind=colima
+nodes.2.labels.platform=linux
+nodes.2.image=flowtree/agent:latest
+nodes.2.cpus=4
+nodes.2.memory=4g
 
-nodes.3.kind=colima
-nodes.3.labels.platform=linux
-nodes.3.image=flowtree/agent:latest
-nodes.3.cpus=4
-nodes.3.memory=4g
-
-nodes.4.kind=colima
-nodes.4.labels.platform=linux
-nodes.4.image=flowtree/agent:latest
-nodes.4.cpus=4
-nodes.4.memory=4g
+# Account Nodes (see above for the one-time administrator setup):
+#
+# nodes.3.kind=account
+# nodes.3.account=agent0
+# nodes.3.labels.account=agent0
+#
+# nodes.4.kind=account
+# nodes.4.account=agent1
+# nodes.4.labels.account=agent1

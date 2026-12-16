@@ -848,6 +848,23 @@ class AccountNodeAccessTests(unittest.TestCase):
             self.assertGreater(check, max(assembled, installed), installer)
             self.assertGreater(swap, check, installer)
 
+    def test_commented_out_account_nodes_are_not_listed(self):
+        result = self.run_helper("account_nodes",
+                                 "nodes.0.kind=native\n"
+                                 "# nodes.1.kind=account\n# nodes.1.account=agent0\n")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual([], result.stdout.splitlines())
+
+    def test_shipped_node_lists_need_no_account_setup(self):
+        """The copy-as-is examples must install on a host with no extra accounts or sudoers grant."""
+        for platform in ("macos", "linux"):
+            example = os.path.join(_AGENT_DIR, platform, "nodes.properties.example")
+            result = self.run_helper("account_nodes", _read(example))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual([], result.stdout.splitlines(), platform)
+            entries = self.run_helper("node_entries", _read(example))
+            self.assertEqual("0 native - - -", entries.stdout.splitlines()[0], platform)
+
     def test_each_launcher_points_account_nodes_at_the_installed_script(self):
         export = ('export FLOWTREE_ACCOUNT_WORKER="${FLOWTREE_ACCOUNT_WORKER:-'
                   '${AGENT_HOME}/bin/account-worker.sh}"')
