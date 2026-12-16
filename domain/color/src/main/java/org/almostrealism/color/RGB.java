@@ -248,15 +248,19 @@ public class RGB extends PackedCollection implements Externalizable, Cloneable {
 	 * approximate RGB representation using the CIE color matching functions.
 	 * The conversion applies intensity correction at the spectrum edges.</p>
 	 *
-	 * <p>Wavelength to color mapping:</p>
+	 * <p>Wavelength to color mapping, in half-open bands so that every wavelength in
+	 * the visible range (including fractional ones such as 439.5nm) falls in exactly
+	 * one band:</p>
 	 * <ul>
-	 *   <li>350-439nm: Violet to blue (increasing red, full blue)</li>
-	 *   <li>440-489nm: Blue to cyan (increasing green, full blue)</li>
-	 *   <li>490-509nm: Cyan to green (full green, decreasing blue)</li>
-	 *   <li>510-579nm: Green to yellow (increasing red, full green)</li>
-	 *   <li>580-644nm: Yellow to red (full red, decreasing green)</li>
-	 *   <li>645-780nm: Red (full red only)</li>
+	 *   <li>[350, 440)nm: Violet to blue (decreasing red, full blue)</li>
+	 *   <li>[440, 490)nm: Blue to cyan (increasing green, full blue)</li>
+	 *   <li>[490, 510)nm: Cyan to green (full green, decreasing blue)</li>
+	 *   <li>[510, 580)nm: Green to yellow (increasing red, full green)</li>
+	 *   <li>[580, 645)nm: Yellow to red (full red, decreasing green)</li>
+	 *   <li>[645, 780]nm: Red (full red only)</li>
 	 * </ul>
+	 *
+	 * <p>The intensity is ramped up over [350, 420)nm and down over (700, 780]nm.</p>
 	 *
 	 * @param model the color depth model (e.g., 192 for 192-bit)
 	 * @param nanom the wavelength in nanometers (valid range: 350-780)
@@ -267,30 +271,30 @@ public class RGB extends PackedCollection implements Externalizable, Cloneable {
 		
 		double f, r = 0.0, g = 0.0, b = 0.0;
 
-		if (nanom >= 350 && nanom <= 439) {
+		if (nanom >= 350 && nanom < 440) {
 			r = (440.0 - nanom) / (440.0 - 350.0);
 			b = 1.0;
-		} else if(nanom >= 440 && nanom <= 489) {
-			g = (nanom - 440) / (490 - 440);
+		} else if (nanom >= 440 && nanom < 490) {
+			g = (nanom - 440.0) / (490.0 - 440.0);
 			b = 1.0;
-		} else if(nanom >= 490 && nanom <= 509) {
+		} else if (nanom >= 490 && nanom < 510) {
 			g = 1.0;
 			b = (510.0 - nanom) / (510.0 - 490.0);
-		} else if(nanom >= 510 && nanom <= 579) {
+		} else if (nanom >= 510 && nanom < 580) {
 			r = (nanom - 510.0) / (580.0 - 510.0);
 			g = 1.0;
-		} else if(nanom >= 580 && nanom <= 644) {
+		} else if (nanom >= 580 && nanom < 645) {
 			r = 1.0;
 			g = (645.0 - nanom) / (645.0 - 580.0);
-		} else if(nanom >= 645 && nanom <= 780) {
+		} else if (nanom >= 645 && nanom <= 780) {
 			r = 1.0;
 		}
 
-		if (nanom >= 350 && nanom <= 419) {
+		if (nanom >= 350 && nanom < 420) {
 			f = 0.3 + 0.7 * (nanom - 350.0) / (420.0 - 350.0);
-		} else if(nanom >= 420 && nanom <= 700) {
+		} else if (nanom >= 420 && nanom <= 700) {
 			f = 1.0;
-		} else if(nanom >= 701 && nanom <= 780) {
+		} else if (nanom > 700 && nanom <= 780) {
 			f = 0.3 + 0.7 * (780.0 - nanom) / (780.0 - 700.0);
 		} else {
 			f = 0.0;

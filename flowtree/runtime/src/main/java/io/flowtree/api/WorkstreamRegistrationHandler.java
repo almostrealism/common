@@ -402,6 +402,60 @@ final class WorkstreamRegistrationHandler {
     }
 
     /**
+     * Resolves the workstream a submission targets without registering one:
+     * the {@link #resolveOrRegister resolution ladder} with creation off, and,
+     * when that finds nothing, the workstream that already covers the branch
+     * as a {@link #dependentOwner dependent repository}. Used where nothing may
+     * be created — a submission refused because automated jobs are off — but
+     * the branch's owner must still be known.
+     *
+     * @param body             the raw submission body JSON
+     * @param targetBranch     the branch named by the submission; may be {@code null}
+     * @param repoUrl          the repository named by the submission; may be {@code null}
+     * @param pathWorkstreamId the workstream from the request path; may be {@code null}
+     * @return the resolved workstream, a dependent-repo match, or a failure
+     */
+    Registration resolveExisting(String body, String targetBranch, String repoUrl,
+                                 String pathWorkstreamId) {
+        Registration resolved = resolveOrRegister(body, targetBranch, repoUrl, pathWorkstreamId, false);
+        if (resolved.failure() == null) return resolved;
+        Workstream owner = dependentOwner(targetBranch, repoUrl);
+        return owner == null ? resolved : Registration.dependentRepoMatch(owner);
+    }
+
+    /**
+     * Returns the workstream that covers {@code branch} of {@code repoUrl} as a
+     * dependent repository — one listing the repository among its
+     * {@code dependentRepos} whose own primary repository still has an open
+     * pull request on the branch ({@link #dependentMatchStillCovers}) — or
+     * {@code null} when none does, or when {@code repoUrl} is absent and there
+     * is nothing to compare.
+     *
+     * @param branch  the branch to match
+     * @param repoUrl the repository the branch belongs to; may be {@code null}
+     * @return the covering workstream, or {@code null}
+     */
+    private Workstream dependentOwner(String branch, String repoUrl) {
+        if (repoUrl == null || repoUrl.isEmpty() || branch == null || branch.isEmpty()) return null;
+        List<Workstream> dependentCandidates = notifiers.findAllByBranchAndDependentRepo(branch, repoUrl);
+        for (Workstream candidate : dependentCandidates) {
+            if (dependentMatchStillCovers(candidate, branch)) {
+                log.accept("Branch " + branch + " of " + repoUrl
+                    + " is already covered as a dependent repo of workstream "
+                    + candidate.getWorkstreamId() + " — reusing it");
+                return candidate;
+            }
+        }
+        if (!dependentCandidates.isEmpty()) {
+            log.accept("Branch " + branch + " of " + repoUrl
+                + " matched " + dependentCandidates.size() + " dependent-repo"
+                + " workstream(s), none whose primary repo has an open pull request"
+                + " on the branch — not absorbing its pull request");
+        }
+        return null;
+    }
+
+    /**
      * Builds the registration request for a workstream created during a job
      * submission.
      *
@@ -716,26 +770,8 @@ final class WorkstreamRegistrationHandler {
 
         // Reuse a workstream that already covers this branch as a dependent
         // repo instead of creating a suffixed duplicate (see method javadoc).
-        // Guarded on a non-empty repoUrl: nothing to compare without one.
-        if (repoUrl != null && !repoUrl.isEmpty()) {
-            List<Workstream> dependentCandidates =
-                notifiers.findAllByBranchAndDependentRepo(defaultBranch, repoUrl);
-            for (Workstream candidate : dependentCandidates) {
-                if (dependentMatchStillCovers(candidate, defaultBranch)) {
-                    log.accept("Branch " + defaultBranch + " of " + repoUrl
-                        + " is already covered as a dependent repo of workstream "
-                        + candidate.getWorkstreamId() + " — reusing it");
-                    return Registration.dependentRepoMatch(candidate);
-                }
-            }
-            if (!dependentCandidates.isEmpty()) {
-                log.accept("Branch " + defaultBranch + " of " + repoUrl
-                    + " matched " + dependentCandidates.size() + " dependent-repo"
-                    + " workstream(s), none whose primary repo has an open pull request"
-                    + " on the branch — registering a workstream for " + repoUrl
-                    + " instead of absorbing its pull request");
-            }
-        }
+        Workstream covering = dependentOwner(defaultBranch, repoUrl);
+        if (covering != null) return Registration.dependentRepoMatch(covering);
 
         // Auto-create Slack channel if a name is provided — must be created
         // on the target workspace's notifier so the channel lives in the

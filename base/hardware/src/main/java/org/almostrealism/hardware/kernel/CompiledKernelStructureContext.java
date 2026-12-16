@@ -22,6 +22,7 @@ import io.almostrealism.kernel.KernelSeriesProvider;
 import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.kernel.KernelTraversalProvider;
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Countable;
 import org.almostrealism.hardware.mem.KernelConstantProviderSupplier;
 
@@ -45,6 +46,11 @@ import java.util.function.Supplier;
  * to repeat — for example, replaying an already-compiled computation's argument fold to
  * verify reuse never manufactures a second set of resources.</p>
  *
+ * <p>Both resources are {@link Owned} fields, so {@link #destroy()} (the built-in
+ * {@link Destroyable#destroy()}) releases them, series cache first, and clears them. It is
+ * called by the instruction set manager that owns this context, when the compiled
+ * instructions themselves are released.</p>
+ *
  * @see org.almostrealism.hardware.instructions.ComputableInstructionSetManager#getKernelStructureContext
  * @see org.almostrealism.hardware.instructions.ComputationScopeCompiler
  */
@@ -61,10 +67,12 @@ public class CompiledKernelStructureContext implements KernelStructureContext, D
 	/** Cached kernel iteration bound, computed from the computation on first request. */
 	private OptionalLong kernelMaximum;
 
-	/** Series cache referenced by the compiled code, materialized at compilation. */
+	/** Series cache referenced by the compiled code, created by this context at compilation. */
+	@Owned
 	private KernelSeriesCache seriesCache;
 
-	/** Traversal generator referenced by the compiled code, materialized at compilation. */
+	/** Traversal generator referenced by the compiled code, created by this context at compilation. */
+	@Owned
 	private KernelTraversalOperationGenerator traversalGenerator;
 
 	/** The lanes the compute context of the instructions can assign to each work item. */
@@ -213,23 +221,4 @@ public class CompiledKernelStructureContext implements KernelStructureContext, D
 	 */
 	@Override
 	public int getLaneCount() { return laneCount; }
-
-	/**
-	 * Destroys the kernel structure resources.
-	 *
-	 * <p>Called by the instruction set manager that owns this context, when the
-	 * compiled instructions themselves are released.</p>
-	 */
-	@Override
-	public void destroy() {
-		if (seriesCache != null) {
-			seriesCache.destroy();
-			seriesCache = null;
-		}
-
-		if (traversalGenerator != null) {
-			traversalGenerator.destroy();
-			traversalGenerator = null;
-		}
-	}
 }

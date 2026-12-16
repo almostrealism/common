@@ -47,6 +47,14 @@ _EARLY_PRODUCERS = {
     "auto-resolve-python": ("auto-resolve-python-submit", "auto-resolve-python-request"),
 }
 
+# Gates a submit job needs only for their results: auto-review-submit turns
+# SETTLE_WITHOUT_REVIEW off when one of the validate-run gates auto-review does
+# not wait for failed. They stage nothing, so the job downloads nothing of theirs.
+_RESULT_ONLY_NEEDS = {
+    "auto-review": ["checkstyle-integrity-check",
+                    "agent-volume-isolation", "docker-build"],
+}
+
 
 def _load(path):
     with open(path) as f:
@@ -287,7 +295,8 @@ class CredentialIsolationTests(unittest.TestCase):
         for producer, (submitter, artifact) in _EARLY_PRODUCERS.items():
             with self.subTest(job=submitter):
                 job = jobs[submitter]
-                self.assertEqual(["changes", producer], job["needs"])
+                self.assertEqual(["changes", producer] + _RESULT_ONLY_NEEDS.get(producer, []),
+                                 job["needs"])
                 env = _named_step(job, "Submit agent job").get("env", {})
                 self.assertEqual("${{ needs.changes.outputs.branch }}", env["BRANCH"])
                 self.assertEqual("${{ needs.changes.outputs.base_branch }}", env["BASE_BRANCH"])

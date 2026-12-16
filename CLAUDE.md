@@ -299,7 +299,8 @@ incomplete evidence. Every rule below maps to a real, documented mistake.
 ## Rule 4: READ .github/CLAUDE.md BEFORE TOUCHING CI
 
 `.github/CLAUDE.md` is the authoritative reference for the CI pipeline and module
-dependency graph. **Read it before opening `analysis.yaml`.**
+dependency graph. **Read it before opening `analysis.yaml`**, then the document under
+`docs/ci/` that it names for the jobs or workflows you are changing.
 
 ## Rule 5: VERIFY DEPENDENCY DIRECTION EXPLICITLY
 
@@ -826,5 +827,6 @@ Some jobs are submitted with test-file protection on (`protectTestFiles`): the o
 - **[Quick Reference](docs/QUICK_REFERENCE.md)** — Condensed API cheatsheet
 - **[llms.txt](llms.txt)** — Documentation index
 - **[CI Pipeline Guide](.github/CLAUDE.md)** — Dependency graph, layer-gating logic, rules for modifying CI ← READ THIS BEFORE TOUCHING analysis.yaml
+- **[CI Reference](docs/ci/)** — Per-job and per-workflow detail, indexed by the CI Pipeline Guide
 - **[CI Pipeline](.github/workflows/analysis.yaml)** — Build and test workflow
 - **Module guidelines**: [ML](./engine/ml/claude.md), [Graph](./domain/graph/README.md), [Collect](./base/collect/README.md)

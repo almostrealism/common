@@ -180,6 +180,32 @@ public class KernelStructureArgumentAllowanceTest extends TestSuiteBase implemen
 	}
 
 	/**
+	 * Destroying the structure context releases both of its owned resources, the series cache
+	 * and the traversal generator, and clears them, so the context offers neither afterwards and
+	 * a second destroy releases nothing further.
+	 */
+	@Test(timeout = 30000)
+	public void destroyReleasesSeriesCacheAndTraversalGenerator() {
+		try (PackedCollection input = new PackedCollection(shape(COUNT));
+			 PackedCollection weights = new PackedCollection(shape(COUNT))) {
+			CompiledKernelStructureContext context =
+					new CompiledKernelStructureContext(weightedSum(input, weights), 1);
+
+			context.prepareResources(countingProvider(new int[1]), Integer.MAX_VALUE);
+			Assert.assertNotNull(context.getSeriesProvider());
+			Assert.assertNotNull(context.getTraversalProvider());
+
+			context.destroy();
+			Assert.assertNull(context.getSeriesProvider());
+			Assert.assertNull(context.getTraversalProvider());
+
+			context.destroy();
+			Assert.assertNull(context.getSeriesProvider());
+			Assert.assertNull(context.getTraversalProvider());
+		}
+	}
+
+	/**
 	 * A negative allowance is refused.
 	 */
 	@Test(timeout = 30000)

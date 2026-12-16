@@ -16,10 +16,10 @@
 
 package org.almostrealism.heredity;
 
-import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Factor;
 import io.almostrealism.relation.Factory;
-import io.almostrealism.relation.Provider;
+import io.almostrealism.relation.Producer;
+import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.PackedCollection;
 
 import java.util.HashMap;
@@ -64,32 +64,33 @@ import java.util.Random;
  */
 public class ProbabilisticFactory<V> extends HashMap<Factory<V>, Double> implements Factory<V> {
 	/** Random number generator used to sample from the probability distribution over factories. */
-	private Random random;
+	private final Random random = new Random();
 
 	/**
 	 * Constructs an empty {@link ProbabilisticFactory}.
 	 * <p>Factories and their probabilities must be added using {@link #put(Object, Object)}.
 	 */
-	public ProbabilisticFactory() {
-		random = new Random();
-	}
+	public ProbabilisticFactory() { }
 
 	/**
 	 * Constructs a {@link ProbabilisticFactory} with the specified factories, where
 	 * probabilities are determined by evaluating the {@link Factor}s in the specified
-	 * {@link Gene}. The value 1.0 is used as an argument, making it convenient to use
+	 * {@link Gene}. The constant 1.0 is used as an argument, making it convenient to use
 	 * the {@link ScaleFactor} to specify scalar probability values.
+	 *
+	 * <p>The probabilities are used as given: they are not normalized, so when they sum
+	 * to less than 1.0, {@link #construct()} sometimes returns {@code null}. The gene
+	 * must have a factor for every factory; factors beyond the number of factories are
+	 * ignored.</p>
 	 *
 	 * @param factories the list of factories to choose from
 	 * @param probabilities a gene whose factors provide the selection probabilities
+	 * @throws IndexOutOfBoundsException if the gene has fewer factors than there are factories
 	 */
 	public ProbabilisticFactory(List<? extends Factory<V>> factories, Gene<PackedCollection> probabilities) {
 		for (int i = 0; i < factories.size(); i++) {
-			Evaluable<PackedCollection> ev = probabilities.valueAt(i).getResultant(() -> {
-				PackedCollection s = PackedCollection.of(1.0);
-				return new Provider(s);
-			}).get();
-			put(factories.get(i), ev.evaluate().toDouble(0));
+			Producer<PackedCollection> probability = probabilities.valueAt(i).getResultant(CollectionFeatures.getInstance().c(1.0));
+			put(factories.get(i), probability.evaluate().toDouble(0));
 		}
 	}
 

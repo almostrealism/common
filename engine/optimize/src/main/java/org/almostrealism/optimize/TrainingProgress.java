@@ -30,7 +30,7 @@ public class TrainingProgress {
 	/** Current epoch number (0-indexed). */
 	private final int epoch;
 
-	/** Total training steps completed so far. */
+	/** Training steps (batches, when batched) completed so far in this training run. */
 	private final int step;
 
 	/** Average training loss for this epoch. */
@@ -62,7 +62,9 @@ public class TrainingProgress {
 	}
 
 	/**
-	 * Returns the total training steps completed so far.
+	 * Returns the training steps completed so far in this training run (this call to
+	 * {@link ModelOptimizer#optimize(int)}). A step is one dataset entry, so it is one batch
+	 * when the dataset is batched.
 	 */
 	public int getStep() {
 		return step;

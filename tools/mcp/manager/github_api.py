@@ -201,32 +201,48 @@ def _set_github_org(ws: dict) -> None:
     _current_github_org.set(org)
 
 
+_GITHUB_URL = re.compile(
+    r"^(?:(?:(?:git\+)?(?:https?|ssh)://|git://)(?:[^@/:]+(?::[^@/]*)?@)?"
+    r"(?:www\.)?github\.com(?::\d+)?/"
+    r"|(?:[^@/:]+@)?(?:www\.)?github\.com/"
+    r"|(?:[^@/:]+@)?github\.com:)"
+    r"([^/?#]+)/([^/?#]+?)(?:\.git)?/?$",
+    re.IGNORECASE)
+"""A GitHub repository URL, anchored on its host: HTTPS, ``ssh://``/``git://``
+(optionally ``git+``-prefixed), a bare ``github.com/owner/repo`` with no
+scheme, or the scp-style ``git@github.com:owner/repo`` form.
+
+The path must be exactly ``owner/repo``, optionally followed by ``.git`` and a
+trailing slash. A deeper path (``/pull/42``), a query or a fragment is not a
+repository URL and does not match.
+
+A password (``user:pw@``) or a port is accepted only after a scheme. Without
+one, git reads any colon before the first slash as scp-style ``host:path``, so
+``evil.example:x@github.com/org/repo`` names host ``evil.example`` and must not
+be taken for a GitHub URL."""
+
+
 def _extract_owner_repo(repo_url: str) -> Optional[tuple]:
     """Extract (owner, repo) from a GitHub URL.
 
-    Handles HTTPS URLs (``https://github.com/owner/repo.git``)
-    and SSH URLs (``git@github.com:owner/repo.git``).
+    Handles HTTPS URLs (``https://github.com/owner/repo.git``), ``ssh://``
+    URLs, scheme-less ``github.com/owner/repo`` and scp-style SSH URLs
+    (``git@github.com:owner/repo.git``). The host
+    itself must be ``github.com``: a URL on another host that merely contains
+    ``github.com/`` in its path (a mirror, a proxy) is not a GitHub URL.
+    The path must name the repository and nothing else: a pull request or
+    file URL, or one carrying a query or fragment, parses to ``None``.
 
     Returns:
         Tuple of (owner, repo) or None if parsing fails.
     """
     if not repo_url:
         return None
-    # HTTPS
-    if "github.com/" in repo_url:
-        parts = repo_url.split("github.com/")[-1]
-        parts = parts.rstrip("/").removesuffix(".git")
-        segments = parts.split("/")
-        if len(segments) >= 2:
-            return (segments[0], segments[1])
-    # SSH
-    if "github.com:" in repo_url:
-        parts = repo_url.split("github.com:")[-1]
-        parts = parts.rstrip("/").removesuffix(".git")
-        segments = parts.split("/")
-        if len(segments) >= 2:
-            return (segments[0], segments[1])
-    return None
+    m = _GITHUB_URL.match(repo_url.strip())
+    if not m:
+        return None
+    name = m.group(2).removesuffix(".git")
+    return (m.group(1), name) if name else None
 
 
 def _parse_github_remote(url: str) -> Optional[tuple[str, str]]:

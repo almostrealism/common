@@ -985,6 +985,53 @@ public class GitCommitHandlerDependentMergeTest extends TestSuiteBase {
         Assert.assertEquals("origin must advance to the local HEAD",
                 git(depClone, "rev-parse", "HEAD").trim(), git(depBare, "rev-parse", TARGET).trim());
         git(depBare, "merge-base", "--is-ancestor", "master", TARGET);
+        Assert.assertTrue("the agent's change on top of the sync is its own work in that repository",
+                handler.hasCommittedIn(depClone.toString()));
+    }
+
+    /**
+     * A clean base sync the setup made, published while the agent changed
+     * nothing, is a commit ({@link GitCommitHandler#hasAnyCommit()}) but not
+     * the agent's work in that repository: {@link GitCommitHandler#hasCommittedIn}
+     * stays false, so review threads on the repository's pull request are not
+     * exempted from the completion gate by harness bookkeeping alone.
+     */
+    @Test(timeout = 120000)
+    public void cleanSyncWithNoAgentChangeIsNotTheAgentsWork()
+            throws IOException, InterruptedException {
+        pushDependentBranchWithOwnCommit("dep-only.txt", "dependent change\n");
+        advanceDependentMaster("from-base.txt", "base advanced\n");
+
+        GitRepositorySetup setup = preparedSetup(PullRequestDetector.BranchPullRequestState.OPEN);
+        setup.prepareDependentReposBranches();
+
+        GitCommitHandler handler = new GitCommitHandler(job());
+        handler.handleDependentRepos(setup);
+
+        Assert.assertTrue("the published base sync is still a commit", handler.hasAnyCommit());
+        Assert.assertEquals("the base sync is still published",
+                1, handler.getDependentRepoPushes().size());
+        Assert.assertFalse("a harness-made base sync is not the agent's work in the repository",
+                handler.hasCommittedIn(depClone.toString()));
+    }
+
+    /**
+     * A conflicting base merge the agent resolves is the agent's work in that
+     * repository, so {@link GitCommitHandler#hasCommittedIn} reports it.
+     */
+    @Test(timeout = 120000)
+    public void resolvedConflictIsTheAgentsWork()
+            throws IOException, InterruptedException {
+        GitRepositorySetup setup = prepareConflictingDependent();
+        Files.writeString(depClone.resolve("README.md"), "resolved by the agent\n",
+                StandardCharsets.UTF_8);
+        git(depClone, "add", "README.md");
+
+        GitCommitHandler handler = new GitCommitHandler(job());
+        handler.handleDependentRepos(setup);
+
+        Assert.assertTrue("the agent's conflict resolution is its own work in the repository",
+                handler.hasCommittedIn(depClone.toString()));
     }
 
     // ==================== Fixture helpers ====================

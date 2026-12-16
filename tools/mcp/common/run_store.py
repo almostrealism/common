@@ -143,18 +143,21 @@ class RunStore:
         filtered_lines = len(lines)
         limit = DEFAULT_OUTPUT_LINES if max_lines is None else max_lines
 
-        if tail and len(lines) > tail:
+        if tail:
             # An explicit tail wins: the caller asked for the end specifically.
             shown = lines[-tail:]
+            truncated = filtered_lines > tail
         elif limit > 0:
             shown = _elide(lines, limit)
+            truncated = filtered_lines > limit
         else:
             shown = lines
+            truncated = False
 
         return {
             "run_id": run_id,
             "output": "".join(shown),
-            "truncated": len(shown) != filtered_lines,
+            "truncated": truncated,
             "total_lines": total_lines,
             "filtered_lines": filtered_lines if filter_pattern else None
         }
