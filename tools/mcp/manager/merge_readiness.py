@@ -194,14 +194,17 @@ def mergeability_unknown(pr: dict) -> bool:
     the base branch, the PR detail answers ``mergeable: null`` and
     ``mergeable_state: "unknown"``, and that state may hide a conflict. The
     labeller (``mergeability_unknown`` in ``tools/ci/pr-status-labels.py``)
-    reads it the same way. A payload missing either field (a pull-request
+    reads ``unknown`` and ``null`` the same way. A payload missing either field (a pull-request
     listing entry carries neither) does not fully report mergeability, which
     is unknown too: readiness fails closed rather than trusting a conflict or
-    a branch-protection block it never saw."""
-    if "mergeable" not in pr or "mergeable_state" not in pr:
+    a branch-protection block it never saw. So is a field of the wrong type
+    (a ``mergeable`` that is not a boolean, or a ``mergeable_state`` that is
+    not a string, such as ``null``): it is not a result GitHub computed."""
+    mergeable = pr.get("mergeable")
+    state = pr.get("mergeable_state")
+    if not isinstance(mergeable, bool) or not isinstance(state, str):
         return True
-    return pr.get("mergeable_state") == "unknown" or (
-        "mergeable" in pr and pr["mergeable"] is None)
+    return state == "unknown"
 
 
 def _result(readiness: str, blockers: list) -> dict:

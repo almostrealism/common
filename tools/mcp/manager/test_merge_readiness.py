@@ -126,6 +126,17 @@ class DeriveTest(unittest.TestCase):
                              merge_readiness.CI_IN_PROGRESS, unknown)
             self.assertEqual(len(result["merge_blockers"]), 1, unknown)
 
+    def test_invalid_mergeability_field_types_are_never_ready(self):
+        for invalid in ({"mergeable": True, "mergeable_state": None},
+                        {"mergeable": True, "mergeable_state": 5},
+                        {"mergeable": "true", "mergeable_state": "clean"}):
+            result = self.readiness(dict(pull(labels=(READY,)), **invalid))
+            self.assertEqual(result["merge_readiness"],
+                             merge_readiness.CI_IN_PROGRESS, invalid)
+            self.assertEqual(result["merge_blockers"], [
+                "GitHub has not reported whether this PR merges cleanly"],
+                invalid)
+
     def test_unknown_mergeability_does_not_hide_a_blocker(self):
         result = self.readiness(dict(pull(), mergeable=None), ci="failure")
         self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED)
