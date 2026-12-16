@@ -88,9 +88,12 @@ def latest_check_runs(check_runs: list) -> list:
     and the highest id (ids increase with creation) wins, as in the labeller's
     ``check_conclusion``. The suite is part of the key so that two workflows
     with a job of the same name are never merged, which would let one hide the
-    other's failure. A run without an integer id cannot be ordered, and a run
-    without a suite cannot be told apart from a same-named run of another
-    workflow; each such run is kept as is rather than grouped.
+    other's failure. A run without an integer id cannot be ordered, a run
+    without an integer suite id cannot be told apart from a same-named run of
+    another workflow, and a run without a non-empty string name cannot be told
+    apart from another check of its own suite; each such run is kept as is
+    rather than grouped, so malformed check data can neither hide an older
+    failure behind a newer pass nor raise on an unhashable key.
 
     Args:
         check_runs: shaped check runs, each with ``id``, ``check_suite_id`` and
@@ -101,10 +104,12 @@ def latest_check_runs(check_runs: list) -> list:
     """
     newest: dict = {}
     for position, run in enumerate(check_runs):
-        if not _orderable(run.get("id")) or run.get("check_suite_id") is None:
+        name = run.get("name")
+        if not _orderable(run.get("id")) or not _orderable(run.get("check_suite_id")) \
+                or not isinstance(name, str) or not name:
             key = ("ungrouped", position, None)
         else:
-            key = (run.get("check_suite_id"), run.get("name"))
+            key = (run["check_suite_id"], name)
         current = newest.get(key)
         if current is None or run["id"] > current["id"]:
             newest[key] = run
@@ -112,7 +117,7 @@ def latest_check_runs(check_runs: list) -> list:
 
 
 def _orderable(run_id) -> bool:
-    """Whether a check-run id can be compared with others: an integer, not a bool."""
+    """Whether an id or count from GitHub is usable as one: an integer, not a bool."""
     return isinstance(run_id, int) and not isinstance(run_id, bool)
 
 
@@ -188,7 +193,10 @@ def _read_listing(path: str, key: str, label: str) -> dict:
     anything but objects, or whose ``total_count`` is present but not a
     non-negative integer (an explicit ``null`` included): an unreadable page
     is never taken for an empty one. Only a page that omits ``total_count``
-    altogether keeps the total an earlier page reported.
+    altogether keeps the total an earlier page reported. A ``total_count``
+    below an earlier page's, or below the entries already read, contradicts
+    what was collected and is an error too, so a later page cannot shrink the
+    total to declare the listing complete without the entries still missing.
 
     Args:
         path: the listing's path, already carrying its query string, if any.
@@ -224,6 +232,11 @@ def _read_listing(path: str, key: str, label: str) -> dict:
         if reported is not None and reported < 0:
             return {"ok": False,
                     "error": f"the {label} listing carried a negative total_count"}
+        if reported is not None and (reported < len(collected)
+                                     or (total is not None and reported < total)):
+            return {"ok": False,
+                    "error": f"the {label} listing's total_count fell to "
+                             f"{reported} after {len(collected)} {noun} were read"}
         collected.extend(listed)
         total = reported
         if total is not None and len(collected) >= total:

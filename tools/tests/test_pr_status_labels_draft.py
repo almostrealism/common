@@ -141,6 +141,20 @@ class DraftWantedLabelsTest(unittest.TestCase):
             [labels.AWAITING_APPROVAL], labels.READY, False, draft=False)
         self.assertEqual((add, remove), ([labels.READY], [labels.AWAITING_APPROVAL]))
 
+    def test_an_unreported_draft_flag_is_never_ready_for_review(self):
+        for draft in (None, "false", 0, 1, [], {}):
+            for ready in (False, True):
+                for plan in (False, True):
+                    self.assertEqual(
+                        labels.wanted_labels(labels.READY, False, ready, plan,
+                                             draft=draft),
+                        {labels.NEEDS_ATTENTION}, (draft, ready, plan))
+
+    def test_an_unreported_draft_flag_keeps_other_stages(self):
+        for stage in labels.IN_PROGRESS | {labels.NEEDS_ATTENTION}:
+            self.assertEqual(labels.wanted_labels(stage, False, False, draft=None),
+                             {stage})
+
     def test_a_draft_in_progress_keeps_its_stage(self):
         for stage in labels.IN_PROGRESS:
             self.assertEqual(labels.wanted_labels(stage, False, False, draft=True),
@@ -208,6 +222,17 @@ class DraftMainTest(unittest.TestCase):
                                 [{"filename": "src/Foo.java", "status": "added"}])
         run_main(client)
         self.assertEqual(added(client), [labels.READY])
+
+    def test_a_pull_request_without_a_draft_flag_needs_attention(self):
+        for draft in (None, "false"):
+            detail = pull_request(draft=draft)
+            if draft is None:
+                del detail["draft"]
+            client = passing_client(detail,
+                                    [{"filename": "src/Foo.java", "status": "added"}])
+            stdout = run_main(client)
+            self.assertEqual(added(client), [labels.NEEDS_ATTENTION], draft)
+            self.assertIn("did not report whether the PR is a draft", stdout)
 
 
 if __name__ == "__main__":

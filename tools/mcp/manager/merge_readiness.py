@@ -242,6 +242,9 @@ def _mergeability_reason(pr: dict, subject: str, blockers: list,
     """Append why GitHub's mergeability of ``subject`` keeps the PR from
     merging, if it does. ``dirty`` is a conflict and ``blocked`` an unmet
     branch-protection requirement (a required review or check); both block.
+    So does ``draft`` when the draft flag does not already say so (a flag that
+    is ``True`` is reported by ``_draft_reason``): the two disagree, and
+    GitHub's own state is never overridden by the flag.
     Mergeability not yet computed, or not reported, is waiting. Otherwise an
     explicit ``mergeable: false`` blocks whatever the state says: it is
     GitHub's own verdict that the PR cannot be merged. ``unstable`` blocks as
@@ -262,6 +265,9 @@ def _mergeability_reason(pr: dict, subject: str, blockers: list,
     elif state == "blocked":
         blockers.append(f"GitHub reports {subject} blocked from merging by an "
                         "unmet branch-protection requirement")
+    elif state == "draft" and pr.get("draft") is not True:
+        blockers.append(f"GitHub reports {subject} as a draft (mergeable_state "
+                        "'draft') although its draft flag does not")
     elif mergeability_unknown(pr):
         waiting.append(f"GitHub has not reported whether {subject} merges "
                        "cleanly")

@@ -129,7 +129,9 @@ implementation here (above), and ``ci: awaiting approval`` otherwise: a draft
 whose approval happens elsewhere (a companion of an owning plan pull request), a
 repository with no plan-approval workflow, or a draft that is not plan-only.
 Both name the next human action, and both clear when the draft is marked ready
-for review, after which the normal ``ci: ready for review`` path applies. The
+for review, after which the normal ``ci: ready for review`` path applies. A
+pull request whose detail does not report its draft flag as a boolean cannot be
+confirmed off draft, so its settled stage reads ``ci: needs attention``. The
 rule lives in ``wanted_labels`` beside the plan-only one.
 
 ``ci: implementing`` is the state of an approved plan whose implementation has
@@ -982,13 +984,22 @@ def wanted_labels(label, stalled, ready, plan=False, draft=False):
     — a draft whose approval happens elsewhere (a companion of an owning plan
     pull request, a repository with no plan-approval workflow) or that is not
     plan-only. Once the draft is marked ready for review the flag clears and
-    the normal ``ci: ready for review`` path applies."""
+    the normal ``ci: ready for review`` path applies.
+
+    Only ``draft=False`` confirms a pull request is off draft. Any other value
+    that is not ``True`` (``None`` when GitHub's answer omitted the flag, or a
+    value of the wrong type) cannot confirm it, so the settled
+    ``ci: ready for review`` stage reads ``ci: needs attention`` instead: the
+    labeller fails closed rather than calling an unconfirmed draft ready."""
     wanted = {label}
     if stalled:
         wanted.add(STALLED)
-    if draft and label == READY:
+    if draft is not False and label == READY:
         wanted.discard(READY)
-        wanted.add(READY_TO_LAUNCH if ready else AWAITING_APPROVAL)
+        if draft is True:
+            wanted.add(READY_TO_LAUNCH if ready else AWAITING_APPROVAL)
+        else:
+            wanted.add(NEEDS_ATTENTION)
         return wanted
     if plan and label == READY:
         wanted.discard(READY)
@@ -1340,7 +1351,9 @@ def main(argv=None):
             label, since, reason = derive(facts, now, config)
             ready = ready_to_launch(facts, client.repo, config)
             plan = plan_only(facts.get("files"), config)
-            draft = bool(facts["pr"].get("draft"))
+            draft = facts["pr"].get("draft")
+            if not isinstance(draft, bool) and label == READY:
+                reason = "GitHub did not report whether the PR is a draft"
             # An implementation launched on an approved plan replaces the plan
             # commit's own pipeline state: the branch is being implemented, so
             # it shows ci: implementing until the first commit lands (derive

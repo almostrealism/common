@@ -153,6 +153,22 @@ class DeriveTest(unittest.TestCase):
             "GitHub reports this PR blocked from merging by an unmet "
             "branch-protection requirement"])
 
+    def test_a_draft_mergeable_state_is_never_ready(self):
+        result = self.readiness(pull(labels=(READY,), mergeable_state="draft"))
+        self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED)
+        self.assertEqual(result["merge_blockers"], [
+            "GitHub reports this PR as a draft (mergeable_state 'draft') "
+            "although its draft flag does not"])
+        result = self.readiness(pull(draft=True, mergeable_state="draft"))
+        self.assertEqual(result["merge_readiness"],
+                         merge_readiness.PLAN_AWAITING_LAUNCH)
+        companion = {"repo": "o/dep", "number": 3, "draft": True, "labels": [],
+                     "mergeable": True, "mergeable_state": "draft",
+                     "ci_status": "success", "unresolved": 0}
+        result = self.readiness(pull(labels=(READY,)), companions=[companion])
+        self.assertEqual(result["merge_blockers"],
+                         ["companion PR o/dep#3 is a draft"])
+
     def test_a_listing_payload_without_mergeability_is_never_ready(self):
         result = self.readiness(listed(pull(labels=(READY,))))
         self.assertEqual(result["merge_readiness"], merge_readiness.CI_IN_PROGRESS)
@@ -397,6 +413,20 @@ class LatestCheckRunsTest(unittest.TestCase):
         self.assertEqual(github_check_status.latest_check_runs(runs_), runs_)
         self.assertEqual(github_check_status.overall_status(
             [], runs_, "", True, False), "failure")
+
+    def test_runs_with_malformed_names_or_suites_are_not_grouped(self):
+        malformed = ({"name": ""}, {"name": None}, {"name": 5}, {"name": ["a"]},
+                     {"suite": "7"}, {"suite": True}, {"suite": [7]})
+        for fields in malformed:
+            failed = self.check_run(5, name=fields.get("name", "build"),
+                                    suite=fields.get("suite", 7),
+                                    conclusion="failure")
+            passed = dict(failed, id=9, conclusion="success")
+            runs_ = [failed, passed]
+            self.assertEqual(github_check_status.latest_check_runs(runs_), runs_,
+                             fields)
+            self.assertEqual(github_check_status.overall_status(
+                [], runs_, "", True, False), "failure", fields)
 
 
 @patch.object(server, "_resolve_github_repo",
@@ -828,6 +858,29 @@ class ToolReadinessTest(unittest.TestCase):
                     {"status": "completed", "conclusion": None},
                     {"status": "completed", "conclusion": 0}):
             self.assertFalse(github_check_status.readable_run(run), run)
+
+    def test_a_later_page_cannot_shrink_the_total(self, _):
+        full = [{"id": n} for n in range(100)]
+        cases = (({"total_count": 101, "check_runs": full},
+                  {"total_count": 0, "check_runs": []}, 0),
+                 ({"total_count": 101, "check_runs": full},
+                  {"total_count": 100, "check_runs": []}, 100),
+                 ({"check_runs": full}, {"total_count": 50, "check_runs": []}, 50))
+        for first, second, total in cases:
+            with patch.object(server, "_github_request", side_effect=[first, second]):
+                self.assertEqual(
+                    github_check_status.read_check_runs("o", "r", "abc"),
+                    {"ok": False, "error": "the check-run listing's total_count "
+                                           f"fell to {total} after 100 check runs "
+                                           "were read"}, total)
+
+    def test_a_later_page_may_grow_the_total(self, _):
+        first = {"total_count": 101, "check_runs": [{"id": n} for n in range(100)]}
+        second = {"total_count": 102, "check_runs": [{"id": 100}, {"id": 101}]}
+        with patch.object(server, "_github_request", side_effect=[first, second]):
+            result = github_check_status.read_check_runs("o", "r", "abc")
+        self.assertEqual(result["total_count"], 102)
+        self.assertEqual([run["id"] for run in result["check_runs"]], list(range(102)))
 
     def test_an_empty_check_run_listing_is_complete(self, _):
         with patch.object(server, "_github_request",
