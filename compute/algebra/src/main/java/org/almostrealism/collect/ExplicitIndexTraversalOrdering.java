@@ -127,11 +127,13 @@ public class ExplicitIndexTraversalOrdering extends IndexExpressionTraversalOrde
 	 * {@inheritDoc}
 	 *
 	 * <p>The index collection has one entry per logical index, so only as many indices are
-	 * mapped as it has elements.</p>
+	 * mapped as it stores entries: its {@link PackedCollection#getMemLength() memory length},
+	 * the range within which a lookup reads it and over which the {@link #getLength() length}
+	 * is found. A shape with a rate may count more elements than it stores.</p>
 	 */
 	@Override
 	public OptionalInt getMappedIndexCount() {
-		return OptionalInt.of(indices.getShape().getTotalSize());
+		return OptionalInt.of(indices.getMemLength());
 	}
 
 	/**

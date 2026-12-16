@@ -681,6 +681,46 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 	}
 
 	/**
+	 * A lookup reads its table only below the table's memory length, which for a table whose shape
+	 * has a rate is fewer entries than its shape counts. Such a table maps only that many indices,
+	 * so an extent that would ask the lookup about a further index is refused, as the lookup itself
+	 * refuses it, rather than accepted and later read past the table.
+	 */
+	@Test(timeout = 10000)
+	public void lookupOrderingMapsOnlyStoredEntries() {
+		PackedCollection table = new PackedCollection(shape(4).withRate(0, 1, 2));
+		table.setMem(0, 1.0);
+		table.setMem(1, 0.0);
+		assertEquals("the table's shape counts more entries than it stores", 4, table.getShape().getTotalSize());
+		assertEquals(2, table.getMemLength());
+
+		ExplicitIndexTraversalOrdering explicit = new ExplicitIndexTraversalOrdering(table);
+		assertEquals(2, explicit.getMappedIndexCount().getAsInt());
+		assertEquals(2, explicit.getExtent(2));
+		assertRefusesExtent(explicit, 3, "maps 2 logical indices, fewer than the 3");
+		assertEquals(1, explicit.indexOf(0));
+
+		try {
+			explicit.indexOf(2);
+			Assert.fail("the lookup should not read an entry beyond those the table stores");
+		} catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("out of bounds"));
+		}
+
+		PackedCollection lanes = new PackedCollection(shape(4, 2).withRate(0, 1, 2));
+		lanes.setMem(0, 0.0);
+		lanes.setMem(1, 4.0);
+		lanes.setMem(2, 0.0);
+		lanes.setMem(3, 1.0);
+		assertEquals(4, lanes.getMemLength());
+
+		SplitIndexTraversalOrdering split = new SplitIndexTraversalOrdering(lanes);
+		assertEquals(2, split.getMappedIndexCount().getAsInt());
+		assertEquals(5, split.getExtent(2));
+		assertRefusesExtent(split, 3, "maps 2 logical indices, fewer than the 3");
+	}
+
+	/**
 	 * A view with an ordering of its own asks an inherited lookup about the positions its ordering
 	 * gives, so those must be among the logical indices the lookup maps even when the lookup's
 	 * positions all lie within the root. Over a permutation of 4 elements, a 2-element view
