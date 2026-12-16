@@ -31,7 +31,7 @@ from urllib.parse import urlparse
 
 from exfil_bash_lex import (GuardError, SSH_REFUSED_ENV, SYSTEM_PREFIXES,
                             is_glob_or_brace, is_shell_expanded, normalize_host,
-                            shutil_which)
+                            short_option_cluster, shutil_which)
 
 
 # Patterns that mark an inline program (or a script file) as network-capable.
@@ -381,6 +381,51 @@ def _ssh_positionals(argv, value_flags):
     return positionals, options
 
 
+def _expand_option_clusters(prog, argv, value_flags, options_after_first_operand):
+    """``(argv with each option cluster split, the option letters seen)``.
+
+    ssh/scp/sftp read their options with ``getopt``, so ``-vM`` is ``-v -M`` and
+    ``-vL spec`` is ``-v -L spec``: a cluster's letters are separate options and
+    the first letter in ``value_flags`` takes the rest of the token, or the next
+    argument, as its value. Every parser after this one reads only whole
+    ``-X`` tokens, so without the split a clustered forwarding or control flag
+    went unseen and its value was read as the destination. Only the option
+    region is split: options before the first operand and, for ssh (which
+    parses options again after the host), before the second; the rest is the
+    remote command or the operands and is kept as written. A long option is
+    refused — none of these programs has one, so it can only be misread.
+    """
+    letters = frozenset(flag[1] for flag in value_flags)
+    out, seen = [argv[0]], []
+    i, operands = 1, 0
+    while i < len(argv):
+        tok = argv[i]
+        if tok == "--":
+            out += argv[i:]
+            break
+        if not tok.startswith("-") or tok == "-":
+            operands += 1
+            if operands == 1 and options_after_first_operand:
+                out.append(tok)
+                i += 1
+                continue
+            out += argv[i:]
+            break
+        if tok.startswith("--"):
+            raise _GuardError(f"{prog} has no long options, so {tok!r} cannot be parsed; denied")
+        flags, value, takes_next = short_option_cluster(tok, letters)
+        for letter in flags:
+            seen.append("-" + letter)
+            out.append("-" + letter)
+        if value is not None:
+            out.append(value)
+        elif takes_next and i + 1 < len(argv):
+            i += 1
+            out.append(argv[i])
+        i += 1
+    return out, seen
+
+
 def _require_lab(host, prog, ctx):
     if not host or host.startswith("$"):
         raise _GuardError(f"{prog} destination could not be determined ({host!r})")
@@ -515,7 +560,7 @@ def _config_directive_dangerous(key, rest):
     value = " ".join(rest).strip()
     value_l = value.lower()
     if key_l == "match":
-        return any(tok.lower() == "exec" for tok in rest)
+        return any(tok.lower().lstrip("!").split("=", 1)[0] == "exec" for tok in rest)
     if key_l == "proxycommand":
         return value_l not in ("", "none")
     if key_l in ("localcommand", "knownhostscommand"):
@@ -532,6 +577,82 @@ def _config_directive_dangerous(key, rest):
                  "tunneldevice", "controlmaster", "controlpath"):
         return value_l not in ("", "no", "none")
     return False
+
+
+def _config_keyword(line):
+    """``(keyword, remainder)`` of a stripped config line, read as OpenSSH's
+    ``strdelim`` reads it: a double-quoted keyword loses its quotes, an
+    unquoted one ends at whitespace or ``=``, and one ``=`` between the keyword
+    and its arguments is dropped. ``"ProxyCommand" x`` is a ProxyCommand. A
+    quote inside an unquoted keyword (``Proxy"Command"``) is also stripped by
+    ``strdelim``, which this reading does not reproduce, so it blocks. One
+    leading ``=`` is skipped too, as ``strdelim`` returns an empty first token
+    for it and OpenSSH reads the next one, so ``= Match exec x`` is a Match."""
+    if line.startswith("="):
+        line = line[1:].lstrip()
+    if line.startswith('"'):
+        end = line.find('"', 1)
+        if end < 0:
+            raise _ScanBlock("an SSH config line has a quote that is never closed; the config "
+                             "cannot be vouched for")
+        keyword, rest = line[1:end], line[end + 1:]
+        if not keyword:
+            raise _ScanBlock("an SSH config line starts with an empty quoted keyword, after "
+                             "which OpenSSH reads the next word; the config cannot be vouched for")
+        if rest.lstrip().startswith("="):
+            raise _ScanBlock("an SSH config quoted keyword is followed by '=', which OpenSSH "
+                             "keeps as part of an argument; the config cannot be vouched for")
+    else:
+        match = re.match(r"[^\s=]*", line)
+        keyword, rest = match.group(0), line[match.end():]
+        if '"' in keyword:
+            raise _ScanBlock("an SSH config keyword contains a quote, which OpenSSH strips; the "
+                             "config cannot be vouched for")
+    rest = rest.lstrip()
+    if rest.startswith("="):
+        rest = rest[1:].lstrip()
+    return keyword, rest
+
+
+def _config_args(text):
+    """A config line's arguments, split as OpenSSH's ``argv_split`` splits them.
+
+    Whitespace separates arguments; single or double quotes group one (and are
+    removed); a backslash escapes a quote, a backslash, or (unquoted) a space;
+    an unquoted ``#`` at the start of an argument ends the line. A quote that
+    never closes is the parse error OpenSSH reports, and blocks the scan. A
+    plain ``split()`` read ``Include "/a b/c"`` as the two paths ``"/a`` and
+    ``b/c"`` and scanned neither of the files the real ssh reads.
+    """
+    args, i, n = [], 0, len(text)
+    while i < n:
+        if text[i] in " \t":
+            i += 1
+            continue
+        if text[i] == "#":
+            break
+        arg, quote = [], None
+        while i < n:
+            ch = text[i]
+            nxt = text[i + 1] if i + 1 < n else ""
+            if ch == "\\" and (nxt in ("'", '"', "\\") or (quote is None and nxt == " ")):
+                arg.append(nxt)
+                i += 2
+                continue
+            if quote is None and ch in " \t":
+                break
+            if quote is None and ch in "'\"":
+                quote = ch
+            elif quote is not None and ch == quote:
+                quote = None
+            else:
+                arg.append(ch)
+            i += 1
+        if quote is not None:
+            raise _ScanBlock("an SSH config line has a quote that is never closed; the config "
+                             "cannot be vouched for")
+        args.append("".join(arg))
+    return args
 
 
 class _ScanBlock(Exception):
@@ -616,31 +737,41 @@ class _ConfigScan:
         except UnicodeDecodeError:
             raise _ScanBlock("an SSH config file in the chain is not valid text; the config "
                              "cannot be vouched for")
-        user_base = os.path.join(self.passwd_home, ".ssh") if self.passwd_home else base_dir
         for line in text.splitlines():
             stripped = line.strip()
             if not stripped or stripped.startswith("#"):
                 out.append(line)
                 continue
-            tokens = stripped.replace("=", " ", 1).split()
-            key = tokens[0]
-            rest = tokens[1:]
+            key, raw_rest = _config_keyword(stripped)
+            if not key or key.startswith("#"):
+                out.append(line)
+                continue
+            rest = _config_args(raw_rest)
             if _config_directive_dangerous(key, rest):
                 raise _ScanBlock(f"an SSH config directive ({key}) would execute a command, load "
                                  f"a library, canonicalize a hostname or open a forwarding channel "
                                  f"during or after resolution; denied")
             if key.lower() == "include":
+                if any(ch in raw_rest for ch in "'\\#"):
+                    raise _ScanBlock("an SSH config Include uses a single quote, a backslash escape "
+                                     "or a trailing comment, which OpenSSH versions read differently; "
+                                     "the config it names cannot be vouched for")
                 for spec in rest:
-                    self._include(spec, user_base, depth, out)
+                    self._include(spec, base_dir, depth, out)
                 continue
             out.append(line)
 
-    def _include(self, spec, user_base, depth, out):
-        resolved = self._expand(spec, user_base)
+    def _include(self, spec, base_dir, depth, out):
+        """Scan the files a relative-or-absolute Include ``spec`` names. A
+        relative spec resolves against the chain's ``base_dir`` — ``~/.ssh``
+        for the user (or ``-F``) config and the system config directory for
+        the system config — at every depth, as OpenSSH resolves it; never
+        against the directory of the file that holds the Include."""
+        resolved = self._expand(spec, base_dir)
         matched = self._glob(resolved) if glob.has_magic(resolved) else [resolved]
         for path in matched:
             self.chain_paths.add(path)
-            self.scan_file(path, os.path.dirname(path), depth + 1, out)
+            self.scan_file(path, base_dir, depth + 1, out)
 
 
 def _scan_chain(roots, passwd_home):
@@ -786,6 +917,10 @@ class _SshResolver:
         self.markers = markers
         self.ctx = ctx
         self.value_flags = _VALUE_FLAGS_FOR[prog]
+        self.option_flags = []
+        if prog != "rsync":
+            self.argv, self.option_flags = _expand_option_clusters(prog, argv, self.value_flags,
+                                                                   prog == "ssh")
         self.resolve = True
         self.resolver_ssh = None
         self.snapshot = None
@@ -857,6 +992,7 @@ class _SshResolver:
                 raise _GuardError(f"{self.prog} -S substitutes the transport program; denied")
             if flag == "-D" and self.prog in ("scp", "sftp"):
                 raise _GuardError(f"{self.prog} -D connects to a local server, bypassing ssh; denied")
+        for flag in [flag for flag, _value in options] + self.option_flags:
             if flag in _SSH_FORWARD_FLAGS and self.prog == "ssh":
                 raise _GuardError(f"ssh {flag} opens a forwarding or control channel to an endpoint "
                                   f"the allowlist never checks; denied")
@@ -1077,9 +1213,13 @@ class _SshResolver:
                               f"proven to leave the SSH config chain untouched; the scan cannot be "
                               f"trusted, so resolution is refused; denied")
         home = _passwd_home()
+        chain_real = {os.path.realpath(p) for p in chain_paths}
+        chain_ids = {_file_identity(p) for p in chain_paths} - {None}
         for token, cwd in self.ctx.ssh_chain_writes:
             resolved = _resolve_config_path(token, cwd, home)
-            if resolved is None or resolved in chain_paths:
+            if (resolved is None or resolved in chain_paths
+                    or os.path.realpath(resolved) in chain_real
+                    or _file_identity(resolved) in chain_ids):
                 raise _GuardError(f"{self.prog} follows a write into the SSH config chain earlier on "
                                   f"the same line (or its own redirection); the scanned config may "
                                   f"differ from what the real ssh reads; denied")
@@ -1203,6 +1343,18 @@ class _SshResolver:
         if not checked and self.prog in ("ssh", "sftp"):
             raise _GuardError(f"{self.prog} has no host argument")
         return f"{self.prog}:" + ",".join(_normalize_host(h) for h in checked)
+
+
+def _file_identity(path):
+    """``(st_dev, st_ino)`` of the file ``path`` names, or ``None`` when it does
+    not exist. The poison check compares writes with chain files by this and by
+    ``realpath``, not by spelling: a write through a symlink, to a symlinked
+    chain file's target, or to a hard link reaches the scanned file all the same."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_dev, st.st_ino
 
 
 def _resolve_config_path(token, cwd, passwd_home):

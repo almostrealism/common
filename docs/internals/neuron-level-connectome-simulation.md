@@ -184,7 +184,9 @@ The refractory period in steps is computed the way Brian2 converts a duration to
 to `s + period - 1`. `exemptFromRefractoryPeriod(mask)` removes the period for a chosen set of
 neurons: a spike never holds them, which is how Brian2 models a neuron under a Poisson drive. The
 population owns its state but not the loop; `setup()` returns every neuron to rest with no spikes
-counted. The step is forward-only: a spike is a comparison, so there is no gradient through it (the
+counted. `silenceOutput(mask)` silences a chosen set of neurons the way Shiu et al.'s model does
+(section 5): they are stepped, spike and are counted as before, but the spike vector the block
+pushes on is zero for them, so nothing downstream receives their spikes. The step is forward-only: a spike is a comparison, so there is no gradient through it (the
 same limit the population page states).
 
 With the model's default constants `ConnectomeNetwork` fills these parameters with the values of
@@ -247,7 +249,9 @@ the ring-buffer delay the population page explains in full; here it is expressed
 target: on every step each selected neuron independently receives a fixed kick with probability
 `rate * dt`. Its draws come from a `CounterRandom` indexed by the simulation's step counter, so the
 drive is reproducible on every backend and `setSeed(...)` moves to an independent stream for the
-next trial. See the population page's
+next trial. The rate is either one value shared by a target mask, or a rate per neuron read from a
+collection on every step; `ConnectomeNetwork` uses the second, so that sets of neurons can be driven
+at different rates. See the population page's
 [reproducible random drive](neural-population-simulation.md) section for `CounterRandom` and the
 `2^24` seed/counter bound.
 
@@ -319,6 +323,35 @@ batch. Replicas are the trials of an experiment run at once; with one replica th
 single brain. The worked example runs three replicas under the same schedule and checks that each
 emits the reference's spikes, so the batched product keeps them apart.
 
+**Silencing and opposing stimulation.** The authors' `model.run_exp` expresses an experiment as a
+set of neurons driven at `r_poi` (`neu_exc`), an optional second set driven at `r_poi2`
+(`neu_exc2`), and a set of silenced neurons (`neu_slnc`). `ConnectomeNetwork` expresses the same
+experiment: the set given at construction, `stimulate(rate, neurons...)` for each further set at
+its own rate, and `silence(neurons...)`:
+
+```java
+network = new ConnectomeNetwork(connectome, null, SYNAPSE_WEIGHT, trials, 100.0, 0, sugar);
+network.stimulate(40.0, bitter);
+network.silence(candidate);
+double[] rates = network.meanRates(trials, steps).evaluate().toArray();
+```
+
+Both must be called before the network is first stepped or set up, because the compiled setup
+writes the sets it saw. A neuron is driven at one rate, so a neuron in two sets is rejected. (The
+authors' model would give it two independent inputs; `brian2_reference.py experiment` refuses such
+an experiment too.) Every replica is stimulated and silenced alike.
+
+What silencing means is the model's, read from the `model.py` whose checksum the Brian2 references
+record: its `silence` sets `w` to zero on every synapse whose **presynaptic** index is the silenced
+neuron's. The model repository's own README describes silencing as "to and from" the neuron, but
+its code changes only the outgoing synapses. This is *output* silencing, not clamping. A silenced neuron still integrates its input
+and may still spike, and its spikes appear in the model's spike table and in `meanRates`; none of
+them reaches another neuron. A clamped neuron, held below threshold, would have no spikes of its
+own, although downstream activity would be the same. The platform applies the zero once, to the
+neuron's output (`ExponentialSynapseNeurons.silenceOutput`), which leaves the delay line holding
+only transmitted spikes and the connectome untouched. A readout that should show a silenced neuron
+as inactive must exclude it explicitly rather than read its rate as zero.
+
 **Lifecycle.** Destroy the network first — which releases the runner, the compiled step, the
 recordings, the neurons and the Poisson input — then the connectome and the collections the drive
 read. The connectome belongs to the caller, so the network never destroys it.
@@ -359,6 +392,41 @@ authors' `model.run_exp` run in Brian2 on the same connectome. It passes on Meta
 150 and 200 Hz: MN9 within 5%, a median relative difference of at most 1.3% and a 90th
 percentile of at most 4.3% over every neuron above 10 Hz.
 
+**Silencing and opposing stimulation.** `brian2_reference.py synthetic --silence 2,7 --text` writes the
+committed fixture `synthetic-silenced-brian2`: the synthetic schedule with neurons 2 and 7 silenced
+by the model's rule, 405 spikes. `--text` writes the kicks' compressed rows and the spike events as
+the integer arrays of one JSON file, `events.json`, so the fixture is committed as text; every
+kick is the manifest's `kick_mv`, so the text form leaves the kick values out. Neuron 2 is kicked and inhibitory, and silencing it releases
+neuron 17, which never fires without silencing. Neuron 7 is not kicked and fires through the
+connectome. Both keep spiking while silenced (41 and 11 spikes), so the fixture tells output
+silencing from clamping and from no silencing at all. `ConnectomeNetworkTest.silencedMatchesBrian2Spikes`
+reproduces it exactly, spike for spike, in two replicas.
+
+On FlyWire 630 `brian2_reference.py experiment` runs the authors' `model.run_exp` on the converted
+connectome with `--silence-ids` or `--stimulate2-ids` and `--rate2`, which it passes on as
+`neu_slnc`, `neu_exc2` and `r_poi2`. `ConnectomeNetworkDatasetTest` compares the platform with two
+such references under its existing tolerances (30 trials of 1 s, all as replicas, Metal on a Mac
+Studio):
+
+| Experiment | MN9 (platform / Brian2) | Median | 90th percentile | Top-50 overlap | Wall time |
+|---|---|---|---|---|---|
+| Sugar 100 Hz, the fastest neuron of the 100 Hz sugar run silenced (`sugar100HzFastestSilenced`) | 69.8 / 72.5 Hz (3.8%) | 1.2% | 3.4% | 50 | 5.8 min |
+| Sugar 100 Hz against bitter 40 Hz (`sugar100HzAgainstBitter40Hz`) | 46.4 / 48.6 Hz (4.7%) | 1.9% | 4.8% | 50 | 6.1 min |
+
+The silenced neuron fires at about 115 Hz with or without silencing, and silencing it raises MN9
+from 66.5 Hz to 72.5 Hz in Brian2. The bitter neurons are the 21 the authors drive against sugar in
+their `figures.ipynb`. Bitter input at 40 Hz lowers MN9 by about a third.
+
+The opposing-taste experiment is run at 40 Hz rather than at an equal 100 Hz because the MN9
+tolerance cannot be met at 100 Hz by any simulation. There, MN9 falls to about 5 Hz, about 150
+spikes over 30 trials, and two Brian2 runs of the same experiment give 5.0 and 4.5 Hz, 11% apart.
+Holding a 5 Hz MN9 to 5% would take several hundred trials. Even at 40 Hz the
+margin is not large: three Brian2 runs differ pairwise by 3–8% on MN9, by medians of 1.8–3.3% and
+by 90th percentiles of 4.5–10%, so one Brian2 run of an experiment can sit outside the tolerances
+relative to another. The tolerances were set from sugar experiments, in which MN9 and the active
+population fire faster. A readout of a weakly driven neuron needs more trials, or a criterion that
+scales with its spike count, and not a looser bound.
+
 Each connectome also has a negative control: the experiment's rate (150 Hz), trials and synapse
 weight, given instead to as many positions spread evenly over the connectome, less any that fall on
 the stimulated class. The two controls carry different criteria:
@@ -395,6 +463,87 @@ set and Poisson seed are fixed, so a rerun on the same host repeats its result, 
 spreading rule, the excluded class, the seed or the number of replicas puts the control on different
 input. The three MaleCNS comparisons, not the control, are what catch a platform regression.
 
+### Shuffled-connectome control
+
+The authors' own control is now reproducible. `connectome_shuffle.py` shuffles a neuron-level edge
+list in one of two modes, and both conversion scripts import it, so
+`connectome_csr.py --shuffle <mode> --seed <s>` (compressed rows) and
+`male_cns_cell_types.py --shuffle <mode> --seed <s>` (the cell-type matrix the rate model loads)
+write the same shuffled brain at the two levels. The edges are put in (postsynaptic, presynaptic)
+order before any random draw, so a mode and seed name one shuffle whichever script reads them.
+
+| Mode | What moves | What is preserved |
+|---|---|---|
+| `weights` | the stored signed weights, `sign(pre) * count`, permuted across the edges (Shiu et al.) | the edge set, every neuron's in- and out-degree, the multiset of signed weights |
+| `degree` | edge endpoints: `a -> b, c -> d` become `a -> d, c -> b`, 20 rounds of proposals pairing every edge, refusing a new self connection or duplicate | every neuron's in- and out-degree, its outgoing weights (so its sign), the multiset of signed weights |
+
+Under `weights` an edge carries the sign of the weight it received, so a neuron's outgoing edges may
+differ in sign; the `signs` tensor still records each neuron's transmitter. The spot checks of
+`connectome_csr.py` are made on the connectome before shuffling (they compare it with the source
+table) and are not written, since they describe the real rows rather than the shuffled ones; the
+shuffle is then checked against the invariants of its mode. Mode and seed are
+recorded in `connectome.json` (or `shuffle.json` for a type matrix) and the README, and a shuffle is
+written only to a directory that does not yet exist. `test_connectome_shuffle.py` proves the
+invariants, determinism per seed (and independence of the input order), and that the shuffled type
+matrix equals the type aggregation of the shuffled compressed rows, on the synthetic dataset. On
+FlyWire 630 a weight shuffle converts in about 30 s (4 GB peak) and a degree shuffle in about 2
+minutes (about 9.7 accepted swaps per edge); each directory is about 116 MB.
+
+`ConnectomeShuffleDatasetTest` runs the sugar experiment of `sugar100Hz` (the 21 sugar GRNs at
+100 Hz, the 30 trials of the Brian2 reference as replicas of one pass) on the real connectome and
+its shuffles. Its numbers were fixed before any run:
+
+- **Sample.** 100 weight shuffles, seeds 0–99, and 10 real runs with Poisson seeds 0–9. Every
+  shuffled run uses Poisson seed 0, so it differs from real run 0 only in its wiring.
+- **Activated.** MN9's trial-averaged rate is at least 5% of its rate in the real-connectome Brian2
+  reference at 100 Hz (66.53 Hz, so 3.33 Hz) — the relative scale of the MaleCNS control above.
+- **Pass.** MN9 is activated in all 10 real runs and in at most 5 of the 100 shuffled runs. Were
+  the true shuffled rate the paper's 1%, six or more would occur with probability below 0.1%. A
+  count above 5 is a finding to investigate, never a bound to raise.
+- **Report.** The count of activated shuffled runs with its exact (Clopper-Pearson) 95% interval,
+  and MN9's rates over the shuffles (`activatedShuffles=`, `interval95=`, `mn9ShuffledRates=`). The
+  degree shuffle is reported the same way by `degreeShuffleReport`, with no pass bound, since the
+  paper has no figure for it.
+
+**Partial result (Metal, Mac Studio).** `weightShuffleSample` runs the same experiment on 1 real
+run and 3 shuffles, which fits the 40-minute limit on one agent test run; its bound is at most 1
+activated shuffle, the bound that keeps the same guarantee at 3 shuffles (two or more activations
+of 3 occur with probability 0.03% at a true 1% rate). It passed in 23 minutes, at about 5.8 minutes
+per experiment:
+
+| Run | MN9 rate | Activated |
+|---|---|---|
+| Brian2 reference, real connectome | 66.53 Hz | — |
+| Real, Poisson seed 0 | 66.33 Hz | yes |
+| Weight shuffle, seed 0 | 0.0 Hz | no |
+| Weight shuffle, seed 1 | 0.0 Hz | no |
+| Weight shuffle, seed 2 | 0.0 Hz | no |
+
+That is 0 of 3 shuffled runs activated, 95% interval [0, 0.71] — consistent with the paper's 1 of
+100, but three shuffles cannot distinguish 1% from much larger rates. **The control is not
+established until the full run is recorded here.** The full run needs:
+
+1. Writing the shuffles (about 50 minutes for 100 weight shuffles, about 3.5 hours for 100 degree
+   shuffles, about 12 GB per mode), from `studio/bioscience/scripts` in the environment of
+   `requirements.txt`, with `<mode>` `weights` (then `degree`) and `<s>` each of 0–99:
+
+   ```bash
+   python connectome_csr.py --dataset flywire-630 --source /Users/Shared/models/flywire-783 \
+       --shuffle <mode> --seed <s> --output /Users/Shared/models-derived/flywire/csr-630-shuffles/<mode>-<s>
+   ```
+
+   (`AR_FLYWIRE_630_SHUFFLES` names another parent directory.)
+2. Running the tests, by someone with the machine time rather than an agent session:
+
+   ```bash
+   mvn test -pl studio/bioscience -Dtest='ConnectomeShuffleDatasetTest#weightShuffleControl' \
+       -DargLine="-DAR_LONG_TESTS=enabled"
+   ```
+
+   and then `#degreeShuffleReport`. On the Mac Studio with Metal, the weight control is 110
+   experiments, about 10.6 hours; the degree report is 100 experiments, about 9.7 hours. Each test
+   has a 24-hour timeout.
+
 ---
 
 ## 7. Known limits
@@ -403,6 +552,9 @@ input. The three MaleCNS comparisons, not the control, are what catch a platform
   with zero derivative almost everywhere, and the repository defines no surrogate gradient. There is
   no backpropagation through spiking dynamics; the network is for simulation, not training. (Same
   limit as the population page.)
+- **One mask for every replica.** The stimulated sets, their rates and the silenced neurons are the
+  same in every replica and are fixed once the network has been stepped. Per-replica protocols
+  are not supported.
 - **The neuron and Poisson `Block`s are Java, not PDSL.** Their comparisons and persistent state are
   outside what PDSL can express today, so they are Java `Block`s placed in the PDSL pipe by name.
   Replacing them with PDSL primitives is open work, not done here.
@@ -425,8 +577,9 @@ input. The three MaleCNS comparisons, not the control, are what catch a platform
   settled property of the published model on this connectome, not a platform defect: the MaleCNS
   control is held to selectivity (section 6), and the model is run unchanged rather than adapted
   with a synapse-count threshold or a MaleCNS-specific weight, neither of which the authors set or
-  the data determines. The platform's MaleCNS results are therefore "the published model on
-  MaleCNS", not a biologically calibrated MaleCNS model. The dataset tests
+  the data determines. The calibration sweep below tried both and found neither gives a sparse
+  MaleCNS model that still drives both MN9s. The platform's MaleCNS results are therefore "the
+  published model on MaleCNS", not a biologically calibrated MaleCNS model. The dataset tests
   (`NeuronConnectomeDatasetTest`, `ConnectomeNetworkDatasetTest`) require their curated datasets on
   every host — a missing dataset fails the test, it is never gated into a skip — and are excluded
   from the pipeline profile as long-running.
@@ -440,6 +593,159 @@ input. The three MaleCNS comparisons, not the control, are what catch a platform
   80.3M elements (321 MB in FP32), 94% of them the compressed connectome. See
   [simulation-loop-examples.md](simulation-loop-examples.md#measured-overhead) for the full
   breakdown.
+
+### MaleCNS calibration sweep: min-count and `w_syn`
+
+This is a research study, not a gate: it does not change the MaleCNS comparisons, the MaleCNS
+negative control or the model the platform runs. It asks whether a synapse-count threshold or a
+MaleCNS-specific synapse weight would bring the published model into a sparse regime on MaleCNS
+comparable to the one it has on FlyWire 630. The criteria and sweep points below were fixed
+**before** any MaleCNS run of the sweep; the only data read before fixing them were the FlyWire 630
+Brian2 sugar references, which supply the comparison values.
+
+**Method.** Every run is the authors' `model.run_exp`, unchanged, through `brian2_reference.py
+experiment`, with Poisson input to the 77 MaleCNS sugar GRNs (cell types `LB3a`–`LB3d`, both sides),
+**30 trials** of 1 s each, at **100 Hz and 200 Hz** (the input rates at the ends of the FlyWire
+reference sweep, which has 233–295 neurons above 10 Hz). `brian2_reference.py summarize` computes
+every quantity below from the run's spike table. A connectome with a threshold `k` is a new
+`connectome_csr.py --min-count k` conversion under `models-derived/male-cns/`; the shared
+`male-cns/csr` is never reconverted. MN9 is the two MaleCNS MN9s (body ids 10331 and 16949); a
+criterion on MN9 must hold for **each** of them.
+
+**FlyWire 630 comparison values** (the existing 30-trial Brian2 references, `w_syn` 0.275 mV):
+
+| Input | Neurons above 10 Hz (incl. the 21 driven) | MN9 rate | MN9 onset median / IQR |
+|---|---|---|---|
+| 100 Hz | 233 | 66.5 Hz | 38.6 / 7.7 ms |
+| 150 Hz | 268 | 82.7 Hz | 30.7 / 4.1 ms |
+| 200 Hz | 295 | 92.7 Hz | 27.5 / 3.4 ms |
+
+**Pre-registered criteria.** A sweep point passes only if all three hold at both 100 Hz and 200 Hz.
+The negative control is deliberately not a criterion.
+
+1. **Sugar drives MN9:** each MN9 fires at a mean rate above 10 Hz over the 30 trials.
+2. **Comparable sparsity:** the number of neurons whose mean rate is above 10 Hz (driven neurons
+   included, as in the FlyWire count) lies within a factor of two of FlyWire's at the same input
+   rate: 117–466 at 100 Hz, 148–590 at 200 Hz. The factor of two allows for MaleCNS including the
+   ventral nerve cord and driving 77 rather than 21 neurons.
+3. **Stable onset:** each MN9 fires in at least 27 of the 30 trials, and the interquartile range
+   over trials of its first-spike time is at most twice FlyWire's at the same input rate, and never
+   required below 10 ms: at most 15.3 ms at 100 Hz, at most 10 ms at 200 Hz.
+
+**Pre-registered sweep points.**
+
+| Point | Connectome | `w_syn` |
+|---|---|---|
+| A | `--min-count 1` (the existing conversion; its existing 30-trial references are reused) | 0.275 mV |
+| B | `--min-count 2` | 0.275 mV |
+| C | `--min-count 3` | 0.275 mV |
+| D | `--min-count 5` | 0.275 mV |
+| E | `--min-count 1` | 0.153 mV, 0.275 x 414.4 / 743.6, scaled by synapse density |
+| F | `--min-count 1` | the paper's rule, calibrated as below |
+
+**The paper's rule (point F).** Shiu et al. chose `w_syn` so that 100 Hz sugar GRN input gives
+roughly 80% of maximal MN9 firing. Here "maximal" is the MN9 rate under 200 Hz input at the same
+`w_syn`, the highest rate of the published sweep, and the MaleCNS MN9 rate is the mean of the two
+MN9s. Under this definition the published 0.275 mV gives 66.5 / 92.7 = 0.72 on FlyWire 630. The
+target ratio is 0.80, accepted within 0.72–0.88. The search uses 10-trial runs: starting from the
+ratios of points A and E (if either is already within the band, it is point F), it halves `w_syn`
+until the ratio falls below 0.88, then bisects the bracketing interval geometrically for at most
+three steps, and takes the first `w_syn` whose ratio is within the band (or, failing that, the one
+closest to 0.80). That `w_syn` is then run at 30 trials and judged by the three criteria. Because
+`--synapse-weight` also sets the authors' Poisson kick (`w_syn * f_poi`), a lower `w_syn` keeps the
+kick above the 7 mV from rest to threshold for any `w_syn` above 0.028 mV.
+
+**Results.** All runs are Brian2 `model.run_exp`, 30 trials, under
+`models-derived/male-cns/calibration/` on the node that holds the dataset; `brian2_reference.py
+summarize --watch 10331,16949` printed every number below. MN9 L is body 10331 and MN9 R is body
+16949. "Active" counts neurons above 10 Hz over all trials, driven neurons included (the 77 driven
+neurons are among them in every run). The thresholded conversions keep the neurons and drop edges:
+
+| Connectome | Edges per neuron | Synapses per neuron |
+|---|---|---|
+| FlyWire 630 | 115.3 | 414.4 |
+| MaleCNS `--min-count 1` | 152.8 | 743.6 |
+| MaleCNS `--min-count 2` | 91.4 | 682.1 |
+| MaleCNS `--min-count 3` | 62.9 | 625.2 |
+| MaleCNS `--min-count 5` | 37.3 | 538.6 |
+
+Point A, `--min-count 1`, 0.275 mV (the existing references):
+
+| Input | Active | MN9 L rate, trials, onset median / IQR | MN9 R rate, trials, onset median / IQR |
+|---|---|---|---|
+| 100 Hz | 13,842 | 143.7 Hz, 30/30, 22.0 / 2.0 ms | 30.7 Hz, 30/30, 41.9 / 9.6 ms |
+| 200 Hz | 13,767 | 159.4 Hz, 30/30, 19.2 / 0.8 ms | 40.5 Hz, 30/30, 37.1 / **11.7** ms |
+
+Point B, `--min-count 2`, 0.275 mV:
+
+| Input | Active | MN9 L | MN9 R |
+|---|---|---|---|
+| 100 Hz | 12,253 | 132.9 Hz, 30/30, 22.2 / 1.5 ms | 22.4 Hz, 30/30, 41.5 / 8.3 ms |
+| 200 Hz | 12,183 | 158.0 Hz, 30/30, 19.7 / 2.1 ms | 37.2 Hz, 30/30, 39.6 / **15.2** ms |
+
+Point C, `--min-count 3`, 0.275 mV:
+
+| Input | Active | MN9 L | MN9 R |
+|---|---|---|---|
+| 100 Hz | 11,349 | 145.3 Hz, 30/30, 22.4 / 1.4 ms | 24.4 Hz, 30/30, 47.6 / 7.0 ms |
+| 200 Hz | 11,279 | 161.3 Hz, 30/30, 19.5 / 0.8 ms | 31.8 Hz, 30/30, 42.6 / **12.3** ms |
+
+Point D, `--min-count 5`, 0.275 mV:
+
+| Input | Active | MN9 L | MN9 R |
+|---|---|---|---|
+| 100 Hz | 10,361 | 152.5 Hz, 30/30, 23.1 / 2.8 ms | 22.9 Hz, 30/30, 55.1 / 13.7 ms |
+| 200 Hz | 10,273 | 164.4 Hz, 30/30, 19.7 / 0.8 ms | 24.4 Hz, 30/30, 52.9 / **17.1** ms |
+
+Point E, `--min-count 1`, 0.153 mV:
+
+| Input | Active | MN9 L | MN9 R |
+|---|---|---|---|
+| 100 Hz | 6,391 | 65.8 Hz, 30/30, 43.9 / 5.3 ms | **0 Hz, 0/30** |
+| 200 Hz | 6,478 | 104.1 Hz, 30/30, 30.7 / 1.4 ms | **0 Hz, 0/30** |
+
+Point F, the paper's rule: the mean MN9 ratio, rate under 100 Hz over rate under 200 Hz, is
+87.22 / 99.95 = 0.873 at point A and 32.9 / 52.1 = 0.632 at point E. Point A is within the
+0.72–0.88 band, so under the pre-registered procedure point F **is** point A (0.275 mV), with the
+result above, and no 10-trial search was run.
+
+Verdicts against the pre-registered criteria (every point is judged at both rates):
+
+| Point | 1. Sugar drives MN9 | 2. Active within 117–466 / 148–590 | 3. Stable onset | Result |
+|---|---|---|---|---|
+| A (k 1, 0.275 mV) | pass | **fail** (13,842 / 13,767) | **fail** at 200 Hz (MN9 R IQR 11.7 ms) | fail |
+| B (k 2, 0.275 mV) | pass | **fail** (12,253 / 12,183) | **fail** at 200 Hz (15.2 ms) | fail |
+| C (k 3, 0.275 mV) | pass | **fail** (11,349 / 11,279) | **fail** at 200 Hz (12.3 ms) | fail |
+| D (k 5, 0.275 mV) | pass | **fail** (10,361 / 10,273) | **fail** at 200 Hz (17.1 ms) | fail |
+| E (k 1, 0.153 mV) | **fail** (MN9 R silent) | **fail** (6,391 / 6,478) | **fail** (MN9 R never fires) | fail |
+| F (= A, 0.275 mV) | pass | **fail** | **fail** at 200 Hz | fail |
+
+**Exploratory, not pre-registered.** Because the pre-registered rule landed on 0.275 mV at the edge
+of its band, one further weight was run to see what a ratio nearer 0.80 looks like: 0.205 mV, the
+geometric midpoint of points A and E, at `--min-count 1`. Its ratio is 59.4 / 75.0 = 0.792. It is
+active at 10,317 / 10,346 neurons, MN9 L 114.1 / 134.4 Hz (IQR 1.5 / 1.4 ms), MN9 R 4.8 / 15.7 Hz
+(30/30 trials, IQR 20.8 / 21.4 ms): it fails criterion 1 at 100 Hz, and criteria 2 and 3. Point B
+also happens to sit at 0.796.
+
+**Conclusion.** No sweep point passes; the published model has no point in this sweep at which it is
+sparse on MaleCNS. Criterion 2 fails everywhere by a factor of at least 11 over its upper bound: the
+lowest count, 6,391 at 0.153 mV, is still about 27 times FlyWire's 233. Neither knob reaches the
+FlyWire regime before it breaks the sugar response. Raising the synapse threshold to 5 removes 76%
+of the edges but only 28% of the synapses (538.6 per neuron, still above FlyWire's 414.4), and
+lowers the active count by a quarter (13.8k to 10.3k). Lowering the weight to the density-scaled
+0.153 mV halves the active count but silences MN9 R entirely. The left MN9 is strongly and reliably
+driven at every point, with an onset IQR of at most 5.3 ms. The right MN9 is the weakly driven one,
+and its onset jitter is what fails criterion 3 at 200 Hz. The dense regime itself is not
+intermittent: within each run the per-trial active count stays within about 6% of its median at
+0.275 mV, and within about 15% at 0.153 mV. The paper's calibration rule does not determine a
+MaleCNS weight under this definition: the ratio approaches 1 as MN9 L saturates, it is not monotone
+in the threshold (0.873, 0.796, 0.878, 0.929 for k = 1, 2, 3, 5), and the published weight gives
+0.72 on FlyWire, so the paper's "roughly 80%" probably uses a different maximal rate than the 200 Hz
+one used here. These results support the existing decision in this section and in section 6: run the
+published model unchanged and hold the MaleCNS control to selectivity, since neither a synapse-count
+threshold nor a scaled weight yields a calibrated sparse MaleCNS model. Only Brian2 was run for the
+sweep, because it is the model's own simulator and the `ConnectomeNetworkDatasetTest` comparisons
+already establish that the platform reproduces it on MaleCNS.
 
 ---
 
@@ -455,12 +761,15 @@ input. The three MaleCNS comparisons, not the control, are what catch a platform
 | `compute/algebra/src/main/java/org/almostrealism/collect/CompressedRowTraversalOrdering.java` | The compressed-sparse-row ordering the matrix and the drive carry |
 | `compute/algebra/src/main/java/org/almostrealism/algebra/computations/SegmentedScatterAddComputation.java` | The event-driven (scatter-add) propagation from the active presynaptic neurons |
 | `studio/bioscience/scripts/connectome_csr.py` | Reduces each dataset to the signed CSR safetensors form |
+| `studio/bioscience/scripts/connectome_shuffle.py` | The shuffled-connectome controls (`weights`, `degree`) both conversion scripts use |
 | `studio/bioscience/scripts/brian2_reference.py` | The Brian2 cross-validation oracle |
+| `studio/bioscience/src/test/java/org/almostrealism/bioscience/connectome/test/ConnectomeShuffleDatasetTest.java` | The shuffled-connectome control on FlyWire 630 |
 | `studio/bioscience/src/test/java/org/almostrealism/bioscience/connectome/test/NeuronLevelConnectomeSimulationExamplesTest.java` | The worked example of this page and its assertions |
 | `studio/bioscience/src/test/java/org/almostrealism/bioscience/connectome/test/ConnectomeNetworkTest.java` | The Brian2 spike-for-spike correctness test |
 | `studio/bioscience/src/test/java/org/almostrealism/bioscience/connectome/test/NeuronConnectomeTest.java` | The connectome loader against the committed fixtures |
 | `studio/bioscience/src/test/resources/connectome/synthetic` | The committed synthetic connectome (40 neurons, 111 edges) |
 | `studio/bioscience/src/test/resources/connectome/synthetic-brian2` | Its committed Brian2 reference (schedule and spikes) |
+| `studio/bioscience/src/test/resources/connectome/synthetic-silenced-brian2` | The same schedule with neurons 2 and 7 silenced, as the authors' model silences them |
 
 ## See also
 

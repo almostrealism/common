@@ -103,6 +103,20 @@
 #                       from it — a QA, planning or implementation job is
 #                       automated but is the primary work a review reviews, not a
 #                       pass.
+#   SETTLE_WITHOUT_REVIEW - "true" on a remediation pass whose validate run's
+#                       gates passed (auto-review-submit sets it from the
+#                       auto-review job's gates_passed output). Sent as
+#                       settleWithoutReview. When the controller then dispatches
+#                       no review — it refuses the pass because automated jobs
+#                       are off, or skips it because the same pass already ran on
+#                       this commit with no review thread opened since — no
+#                       review is coming, so it starts the branch's test run
+#                       itself (on every repository of a pull request pair) and
+#                       reports the outcome as `settledCi`. A started run is
+#                       recorded as a successful `settled-ci` status on
+#                       CAP_STATUS_SHA, which the labeller shows as
+#                       `ci: full tests`. Omitted → nothing is sent. Trusted
+#                       callers only: a staged request cannot set it.
 #   REVIEW_ENABLED    - run the review phase after the job (true/false).
 #                       Omitted → the field is not sent and the controller's
 #                       default applies (on). The post-deploy canary sets it
@@ -160,6 +174,30 @@
 #                       is a warning. A commit nobody's pass produced resets the
 #                       controller's count and has no such status, so the label
 #                       clears by itself.
+#                       The same commit is marked with a successful
+#                       `dependent-repo` status when the controller skips the
+#                       job because this branch belongs to a workstream another
+#                       repository owns (`matchedAsDependentRepo`): this pull
+#                       request is the companion of that repository's pull
+#                       request, whose review and tests cover both, and the
+#                       labeller shows `ci: companion` for it rather than
+#                       `ci: auto-review` (no review agent was sent from here).
+#                       The rest of the outcome is recorded on the same commit
+#                       as the `remediation-submitted` status: `success` when
+#                       the controller created a job, `failure` with the reason
+#                       when it refused the submission because automated jobs
+#                       are off or created no job. A submit step that succeeded
+#                       does not by itself prove an agent was sent, so the
+#                       labeller reads this status before it shows
+#                       `ci: auto-review` or `ci: auto-fix`. A skip because a
+#                       newer job is already in flight on the workstream
+#                       records nothing: an agent is working. Any other skip
+#                       that is neither the cap nor a companion (the pass
+#                       already ran on this commit, the remediation state could
+#                       not be read) sent nobody and records a failing
+#                       `remediation-submitted` status with the reason — unless
+#                       the controller started the test run instead (see
+#                       SETTLE_WITHOUT_REVIEW), which records `settled-ci`.
 #   SENSITIVE_FILE_PROTECTION_ENABLED - operator grant, "true"/"false". Sent as
 #                       sensitiveFileProtectionEnabled only when "false", which
 #                       asks the controller to turn off the harness's
@@ -216,19 +254,65 @@ emit_submitted() {
     fi
 }
 
-# Record on the pull request's head commit that the per-PR remediation cap
-# stopped the loop; see CAP_STATUS_SHA above.
-mark_remediation_cap() {
+# Record a skip on the pull request's head commit (CAP_STATUS_SHA) as a commit
+# status: $1 names the status for the log, $2 is its description, and the rest
+# are the `-f state=... -f context=...` fields. A missing head commit or token
+# marks nothing; a failed post is a warning, never a failure.
+mark_head_commit() {
+    local name="$1" description="$2"
+    shift 2
     if [ -z "${CAP_STATUS_SHA:-}" ] || [ -z "${GH_TOKEN:-}" ] || [ -z "${GITHUB_REPOSITORY:-}" ]; then
         return 0
     fi
     if ci_gh_api -X POST "/repos/${GITHUB_REPOSITORY}/statuses/${CAP_STATUS_SHA}" \
-            -f state=failure -f context=remediation-cap \
-            -f description="${1:0:140}" > /dev/null; then
-        echo "::notice::Marked ${CAP_STATUS_SHA} with the remediation-cap status"
+            "$@" -f description="${description:0:140}" > /dev/null; then
+        echo "::notice::Marked ${CAP_STATUS_SHA} with the ${name} status"
     else
-        echo "::warning::Could not set the remediation-cap status on ${CAP_STATUS_SHA}"
+        echo "::warning::Could not set the ${name} status on ${CAP_STATUS_SHA}"
     fi
+}
+
+# Mark this pull request as the companion of the one whose workstream owns the
+# branch (the `dependent-repo` status); $1 is the controller's response body.
+mark_dependent() {
+    local owner
+    owner=$(echo "$1" | jq -r '.workstreamId // empty')
+    mark_head_commit dependent-repo \
+        "Companion: the owning repository's pull request runs the review and tests${owner:+ (workstream ${owner})}" \
+        -f state=success -f context=dependent-repo
+}
+
+# Record that the controller started the branch's test run because no review
+# is coming (see SETTLE_WITHOUT_REVIEW): $1 is the controller's response body,
+# $2 why no review was dispatched. Returns non-zero when no run was started, so
+# the caller records the submission as stopped instead.
+mark_settled_ci() {
+    local outcome
+    outcome=$(echo "$1" | jq -r '.settledCi // empty')
+    case "$outcome" in
+        STARTED|ALREADY_STARTED)
+            echo "::notice::No review was dispatched ($2); the controller started the full test run ($outcome)"
+            # The target names the validate run that settled, so the labeller
+            # can tell this run's settlement from an overlapping run's.
+            local target=()
+            if [ -n "${GITHUB_RUN_ID:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ]; then
+                target=(-f "target_url=${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}")
+            fi
+            mark_head_commit settled-ci "No review dispatched ($2); the full test run was started" \
+                -f state=success -f context=settled-ci ${target[@]+"${target[@]}"}
+            ;;
+        "") return 1 ;;
+        *)
+            echo "::warning::No review was dispatched ($2) and the controller could not start the full test run ($outcome)"
+            return 1
+            ;;
+    esac
+}
+
+# Record how a remediation submission ended as the `remediation-submitted`
+# status on CAP_STATUS_SHA: $1 is the state, $2 the description.
+mark_submission() {
+    mark_head_commit remediation-submitted "$2" -f state="$1" -f context=remediation-submitted
 }
 
 if [ -z "$PROMPT_FILE" ]; then
@@ -392,6 +476,19 @@ if [ -n "${REVIEW_ENABLED:-}" ]; then
         '. + {reviewEnabled: $r}')
 fi
 
+if [ -n "${SETTLE_WITHOUT_REVIEW:-}" ]; then
+    case "$SETTLE_WITHOUT_REVIEW" in
+        true|false) ;;
+        *)
+            echo "ERROR: SETTLE_WITHOUT_REVIEW must be true or false (got: $SETTLE_WITHOUT_REVIEW)" >&2
+            exit 1
+            ;;
+    esac
+    if [ "$SETTLE_WITHOUT_REVIEW" = "true" ]; then
+        PAYLOAD=$(echo "$PAYLOAD" | jq '. + {settleWithoutReview: true}')
+    fi
+fi
+
 if [ -n "${MAX_ENFORCE_CHANGES_RETRIES:-}" ]; then
     case "$MAX_ENFORCE_CHANGES_RETRIES" in
         *[!0-9]*)
@@ -480,10 +577,25 @@ if [ "$SKIPPED" = "true" ]; then
     if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
         echo "Agent job for \`$BRANCH\` was not submitted — the controller skipped it: $REASON" >> "$GITHUB_STEP_SUMMARY"
     fi
-    # RemediationBudgetGuard's cap reason; see CAP_STATUS_SHA above.
+    DEPENDENT=$(echo "$BODY" | jq -r '.matchedAsDependentRepo // empty')
+    # RemediationBudgetGuard's cap reason; see CAP_STATUS_SHA above. A newer
+    # job in flight means an agent is working; every other skip (the pass
+    # already ran on this commit, remediation state unreadable) sent nobody.
     case "$REASON" in
-        *"remediation cap"*) mark_remediation_cap "$REASON" ;;
+        *"remediation cap"*)
+            mark_head_commit remediation-cap "$REASON" -f state=failure -f context=remediation-cap ;;
+        *[Nn]"ewer job exists"*) ;;
+        *)
+            [ "$DEPENDENT" = "true" ] \
+                || mark_settled_ci "$BODY" "the pass already ran on this commit" \
+                || mark_submission failure "The controller skipped the submission: $REASON" ;;
     esac
+    # The branch belongs to a workstream another repository owns: that
+    # repository's pull request runs the review and tests for both, so this one
+    # is its companion, not a pull request a review agent was sent for.
+    if [ "$DEPENDENT" = "true" ]; then
+        mark_dependent "$BODY"
+    fi
     emit_submitted false
     exit 0
 fi
@@ -492,6 +604,13 @@ fi
 AUTOMATED_REJECTED=$(echo "$BODY" | jq -r 'if .automated == true and .ok == false then "true" else "false" end')
 if [ "$AUTOMATED_REJECTED" = "true" ]; then
     echo "::notice::Automated job submission rejected — automated jobs are currently disabled on the controller"
+    # With automated jobs off a companion is still its owner's to test, and a
+    # pass whose gates passed has its test run started by the controller.
+    if [ "$(echo "$BODY" | jq -r '.matchedAsDependentRepo // empty')" = "true" ]; then
+        mark_dependent "$BODY"
+    elif ! mark_settled_ci "$BODY" "automated jobs are off"; then
+        mark_submission failure "Automated jobs are off on the controller; no agent was sent"
+    fi
     emit_submitted false
     exit 0
 fi
@@ -509,6 +628,7 @@ JOB_ID=$(echo "$BODY" | jq -r '.jobId // empty')
 if [ -z "$JOB_ID" ]; then
     ERROR=$(echo "$BODY" | jq -r '.error // "controller returned no jobId"')
     echo "::error::Agent job was not created: $ERROR"
+    mark_submission failure "No agent job was created: $ERROR"
     emit_submitted false
     exit 1
 fi
@@ -516,6 +636,7 @@ echo "job_id=$JOB_ID"
 echo "workstream_id=$(echo "$BODY" | jq -r '.workstreamId // empty')"
 echo "Agent job submitted: $JOB_ID"
 emit_submitted true
+mark_submission success "An agent job was submitted"
 
 if [ "$(echo "$BODY" | jq -r '.workstreamCreated // empty')" = "true" ]; then
     WS_ID=$(echo "$BODY" | jq -r '.workstreamId // "unknown"')

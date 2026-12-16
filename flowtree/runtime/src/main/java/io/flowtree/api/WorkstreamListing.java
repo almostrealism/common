@@ -18,16 +18,13 @@ package io.flowtree.api;
 
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import fi.iki.elonen.NanoHTTPD.IHTTPSession;
 import io.flowtree.JsonFieldExtractor;
+import io.flowtree.controller.JobRecord;
 import io.flowtree.controller.JobStatsStore;
 import io.flowtree.github.GitHubProxyHandler;
 import io.flowtree.git.RepositoryUrl;
@@ -44,10 +41,12 @@ import io.flowtree.workstream.Workstream;
  */
 final class WorkstreamListing {
 
-    /** How long a GitHub PR lookup is cached, per (owner, repo). Short TTL keeps repeat
-     * scans cheap without committing the controller to stale state across an archival
-     * triage session. */
-    private static final long PR_CACHE_TTL_MS = 60_000L;
+    /**
+     * The pull requests of each listed branch, shared across every request this
+     * process serves so that its lifetimes bound how stale an answer can get
+     * rather than one request's duration.
+     */
+    private static final PullRequestStateCache PULL_REQUESTS = new PullRequestStateCache();
 
     /** Not instantiable: this type is a namespace for the renderer below. */
     private WorkstreamListing() { }
@@ -81,14 +80,18 @@ final class WorkstreamListing {
      * <ul>
      *   <li>{@code includeStatus} — adds {@code lastJobId},
      *       {@code lastJobStatus}, {@code lastJobAt},
-     *       {@code lastJobStartedAt} and {@code lastJobFinishedAt}.</li>
+     *       {@code lastJobStartedAt} and {@code lastJobFinishedAt}. An
+     *       in-flight job past the lost or silence threshold reports the
+     *       derived {@code LOST} or {@code UNRESPONSIVE} as its
+     *       {@code lastJobStatus}; see
+     *       {@link StatsQueryHandler#listedStatus}.</li>
      *   <li>{@code includePullRequest} — adds {@code pullRequest}, read from
      *       the most recent job that recorded one.</li>
-     *   <li>{@code includePullRequestState} — adds {@code pullRequestState},
-     *       {@code prCount} derived from a GitHub lookup keyed by
-     *       {@code defaultBranch}. Coalesced across workstreams so a
-     *       multi-row listing that lives on two repositories issues two
-     *       GitHub calls, not N.</li>
+     *   <li>{@code includePullRequestState} — adds {@code prCount} and
+     *       {@code pullRequestState}, derived from the GitHub pull requests
+     *       of {@code defaultBranch} in every state. Both are absent when
+     *       those pull requests are not known; see
+     *       {@link PullRequestStateCache}.</li>
      *   <li>{@code includeLifecycle} — adds {@code lifecycle} and
      *       {@code lifecycleReason}. The classifier uses GitHub PR state
      *       (when available) plus the persisted last-job timestamp.</li>
@@ -96,18 +99,21 @@ final class WorkstreamListing {
      *
      * <p>All default to off, so the cost of the listing is unchanged for a
      * caller that does not ask for them. The PR and lifecycle enrichments
-     * cost one GitHub call per distinct repository in the surviving set; the
-     * results are cached in-memory for {@link #PR_CACHE_TTL_MS} ms.</p>
+     * cost one GitHub call per distinct repository in the surviving set, plus
+     * a bounded number of per-branch calls on a repository whose pull requests
+     * that call does not cover in full; {@link PullRequestStateCache} describes the bound and how long
+     * each result is reused.</p>
      *
      * @param session     the request, whose query parameters carry the filters
      * @param workstreams every registered workstream, keyed by id
-     * @param statsStore  supplies the job history; {@code null} leaves the
-     *                    status and pull-request fields absent
+     * @param stats       supplies the job history and the derived job
+     *                    states; a {@code null} handler or one without a
+     *                    store leaves the status and pull-request fields absent
      * @return a JSON array of the workstreams that pass every filter
      */
     static String toJson(IHTTPSession session, Map<String, Workstream> workstreams,
-            JobStatsStore statsStore) {
-        return toJson(session, workstreams, statsStore, null);
+            StatsQueryHandler stats) {
+        return toJson(session, workstreams, stats, null);
     }
 
     /**
@@ -116,7 +122,8 @@ final class WorkstreamListing {
      * tests can pass {@code null} and skip the enrichment.
      */
     static String toJson(IHTTPSession session, Map<String, Workstream> workstreams,
-            JobStatsStore statsStore, GitHubProxyHandler githubHandler) {
+            StatsQueryHandler stats, GitHubProxyHandler githubHandler) {
+        JobStatsStore statsStore = stats == null ? null : stats.store();
         String workspaceId = RequestParameters.first(session, "workspaceId", null);
         String repoUrl = RequestParameters.first(session, "repoUrl", null);
         String dispatchCapable = RequestParameters.first(session, "dispatchCapable", null);
@@ -167,9 +174,8 @@ final class WorkstreamListing {
             survivors.add(ws);
         }
 
-        // Coalesced by repository; see warmPrCache and PR_CACHE javadoc.
         if ((includePullRequestState || includeLifecycle) && githubHandler != null) {
-            warmPrCache(githubHandler, survivors);
+            PULL_REQUESTS.warm(githubHandler, survivors);
         }
 
         StringBuilder json = new StringBuilder("[");
@@ -178,7 +184,7 @@ final class WorkstreamListing {
             boolean enriched = false;
             StringBuilder extras = new StringBuilder();
             if ((includeStatus || includePullRequest) && statsStore != null) {
-                String statusExtras = statusFields(ws, statsStore, includeStatus, includePullRequest);
+                String statusExtras = statusFields(ws, stats, includeStatus, includePullRequest);
                 if (!statusExtras.isEmpty()) {
                     extras.append(statusExtras);
                     enriched = true;
@@ -232,90 +238,18 @@ final class WorkstreamListing {
     }
 
     /**
-     * Holds one GitHub PR lookup's results. Both the "latest PR" and the
-     * "count of PRs" come from the same listing response, so we cache the
-     * parsed array once and read both values out of it.
-     */
-    static final class PrLookup {
-        /** Full array response grouped by branch; may be empty. */
-        final Map<String, List<JsonNode>> byBranch;
-        /** Wall-clock instant at which this lookup was performed, in milliseconds. */
-        final long resolvedAtMs;
-
-        /**
-         * Creates a new cache entry holding the PRs grouped by branch and
-         * the timestamp at which the lookup ran.
-         *
-         * @param byBranch the PRs grouped by their head branch
-         */
-        PrLookup(Map<String, List<JsonNode>> byBranch) {
-            this.byBranch = byBranch;
-            this.resolvedAtMs = System.currentTimeMillis();
-        }
-
-        /** Returns {@code true} when the entry has not yet exceeded {@link #PR_CACHE_TTL_MS}. */
-        boolean fresh() {
-            return System.currentTimeMillis() - resolvedAtMs <= PR_CACHE_TTL_MS;
-        }
-    }
-
-    /**
-     * Per-{@code (owner, repo)} GitHub PR lookup cache, shared across every
-     * request this process serves rather than scoped to one {@link #toJson}
-     * call. Sharing it is what makes {@link #PR_CACHE_TTL_MS} meaningful: a
-     * request-scoped cache is warmed and discarded within the same call, so a
-     * second listing issued a second later would still pay for a fresh
-     * GitHub round trip. {@link PrLookup#fresh()} is what actually bounds
-     * how stale a shared entry can get.
-     */
-    private static final Map<String, PrLookup> PR_CACHE = new ConcurrentHashMap<>();
-
-    /**
-     * One GitHub call per distinct repository across the surviving workstreams
-     * whose {@link #PR_CACHE} entry is missing or stale. The branches are
-     * split client-side. PRs whose {@code head.repo.full_name} does not match
-     * {@code ownerRepo} are excluded so a fork PR sharing a branch name with a
-     * base-repo branch cannot be mistaken for that branch's own PR.
-     */
-    private static void warmPrCache(GitHubProxyHandler handler, List<Workstream> survivors) {
-        Set<String> repoSet = new LinkedHashSet<>();
-        for (Workstream ws : survivors) {
-            String ownerRepo = GitHubProxyHandler.extractOwnerRepo(ws.getRepoUrl());
-            if (ownerRepo != null) repoSet.add(ownerRepo);
-        }
-        for (String ownerRepo : repoSet) {
-            PrLookup existing = PR_CACHE.get(ownerRepo);
-            if (existing != null && existing.fresh()) continue;
-            JsonNode listing = handler.listPullRequestsByRepo(ownerRepo);
-            Map<String, List<JsonNode>> byBranch = new LinkedHashMap<>();
-            if (listing != null && listing.isArray()) {
-                for (JsonNode pr : listing) {
-                    JsonNode head = pr.path("head");
-                    String headRepo = head.path("repo").path("full_name").asText(null);
-                    if (headRepo != null && !headRepo.equalsIgnoreCase(ownerRepo)) continue;
-                    String branchName = head.path("ref").asText(null);
-                    if (branchName == null || branchName.isEmpty()) continue;
-                    byBranch.computeIfAbsent(branchName, k -> new ArrayList<>()).add(pr);
-                }
-            }
-            PR_CACHE.put(ownerRepo, new PrLookup(byBranch));
-        }
-    }
-
-    /**
      * Builds the {@code pullRequestState} / {@code prCount} / {@code lifecycle} /
      * {@code lifecycleReason} members for a single workstream. The workstream's
-     * PR data is sourced from {@link #PR_CACHE}, populated by
-     * {@link #warmPrCache}. The classifier consults PR state, the persisted last
+     * PR data is sourced from {@link #PULL_REQUESTS}. The classifier consults PR state, the persisted last
      * job time, and the workstream's {@code kind} so a standing workstream
      * never reports {@code merged} regardless of PR state.
      *
-     * <p>{@code branchPrs} is {@code null} only when the repository could not
-     * be resolved to a cache entry at all (unknown repo, or the cache entry
-     * expired between {@link #warmPrCache} and this call); a repository that
-     * resolved but has no PRs for {@code branch} yields an empty list. That
-     * distinction matters to {@link LifecycleClassifier#classify}, which
-     * treats {@code null} as "unknown" and an empty list as "idle".</p>
+     * <p>{@code branchPrs} is {@code null} when the branch's pull requests are
+     * not known (see {@link PullRequestStateCache#pullRequests}) and empty when
+     * the branch is known to have none. {@code prCount} is omitted in the first
+     * case rather than reported as {@code 0}, and
+     * {@link LifecycleClassifier#classify} reads the first as "unknown" and the
+     * second as "idle".</p>
      *
      * @param statsStore supplies the workstream's most recent job timestamp
      *                   for the classifier's idle-window comparison;
@@ -328,16 +262,11 @@ final class WorkstreamListing {
         StringBuilder extras = new StringBuilder();
         String ownerRepo = GitHubProxyHandler.extractOwnerRepo(ws.getRepoUrl());
         String branch = ws.getDefaultBranch();
-        List<JsonNode> branchPrs = null;
-        PrLookup cached = ownerRepo != null ? PR_CACHE.get(ownerRepo) : null;
-        if (cached != null && cached.fresh()) {
-            branchPrs = cached.byBranch.getOrDefault(branch, List.of());
-        }
+        List<JsonNode> branchPrs = PULL_REQUESTS.pullRequests(ownerRepo, branch);
 
-        if (includePullRequestState) {
-            int branchCount = branchPrs == null ? 0 : branchPrs.size();
-            extras.append(",\"prCount\":").append(branchCount);
-            if (branchPrs != null && !branchPrs.isEmpty()) {
+        if (includePullRequestState && branchPrs != null) {
+            extras.append(",\"prCount\":").append(branchPrs.size());
+            if (!branchPrs.isEmpty()) {
                 JsonNode pr = branchPrs.get(0);
                 extras.append(",\"pullRequestState\":").append(prStateJson(pr));
             }
@@ -402,27 +331,34 @@ final class WorkstreamListing {
      * come from the persisted row, not the constructor stamp, so two listings
      * issued seconds apart return byte-identical values for the same workstream.</p>
      *
+     * <p>{@code lastJobStatus} is the derived label from
+     * {@link StatsQueryHandler#listedStatus}, so an in-flight job past its
+     * lost or silence threshold reads {@code LOST} or {@code UNRESPONSIVE}
+     * rather than the stale persisted {@code SUBMITTED} or {@code STARTED}.</p>
+     *
      * @param ws                 the workstream to describe
-     * @param statsStore         the job history to read
+     * @param stats              the job history to read and the thresholds
+     *                           the derived status uses; its store is non-null
      * @param includeStatus      whether to emit the last-job fields
      * @param includePullRequest whether to emit the pull-request field
      * @return the members to splice in, or an empty string when there is
      *         nothing to add
      */
-    private static String statusFields(Workstream ws, JobStatsStore statsStore,
+    private static String statusFields(Workstream ws, StatsQueryHandler stats,
             boolean includeStatus, boolean includePullRequest) {
-        List<JobCompletionEvent> recent =
-                statsStore.getRecentJobs(ws.getWorkstreamId(), PR_SEARCH_DEPTH);
+        List<JobRecord> recent =
+                stats.store().getRecentJobRecords(ws.getWorkstreamId(), PR_SEARCH_DEPTH);
         if (recent.isEmpty()) return "";
 
         StringBuilder json = new StringBuilder();
         if (includeStatus) {
-            JobCompletionEvent latest = recent.get(0);
+            JobCompletionEvent latest = recent.get(0).event();
             if (latest.getJobId() != null) {
                 json.append(",\"lastJobId\":\"").append(latest.getJobId()).append("\"");
             }
-            if (latest.getStatus() != null) {
-                json.append(",\"lastJobStatus\":\"").append(latest.getStatus()).append("\"");
+            String status = stats.listedStatus(recent.get(0), Instant.now());
+            if (status != null) {
+                json.append(",\"lastJobStatus\":\"").append(status).append("\"");
             }
             // getEventTime() returns the persisted row time (or the constructor
             // stamp as a fallback). Use this instead of getTimestamp() to keep
@@ -441,8 +377,8 @@ final class WorkstreamListing {
             }
         }
         if (includePullRequest) {
-            for (JobCompletionEvent event : recent) {
-                String url = event.getPullRequestUrl();
+            for (JobRecord record : recent) {
+                String url = record.event().getPullRequestUrl();
                 if (url == null || url.isEmpty()) continue;
                 json.append(",\"pullRequest\":{\"url\":\"").append(url).append("\"");
                 int number = PullRequest.numberFromUrl(url);

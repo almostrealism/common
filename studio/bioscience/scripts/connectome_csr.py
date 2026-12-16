@@ -7,6 +7,9 @@ Usage (in a virtual environment with studio/bioscience/scripts/requirements.txt)
     python connectome_csr.py --dataset flywire-630 \\
         --source /Users/Shared/models/flywire-783 --output <directory>
     python connectome_csr.py --dataset synthetic --neurons 40 --output <directory>
+    python connectome_csr.py --dataset flywire-630 \\
+        --source /Users/Shared/models/flywire-783 --shuffle weights --seed 0 \\
+        --output <new directory>
 
 Every dataset is reduced to the same form, so one Java loader reads them all:
 neurons ``0 .. N-1`` and, for each edge, a presynaptic neuron, a postsynaptic
@@ -27,6 +30,17 @@ spike vector.
 ``--min-count`` drops edges with fewer synapses. Shiu et al. keep every edge of
 the FlyWire tables, so the default is 1.
 
+``--shuffle {weights,degree} --seed s`` writes a shuffled control instead of
+the connectome itself: the edges that pass ``--min-count`` are shuffled by
+``connectome_shuffle`` (see that module for what each mode preserves). The spot
+checks are made on the connectome before shuffling, which they compare with
+the source table, and are not written: they describe the real rows, not the
+shuffled ones, so a shuffle has no ``spot-checks.json``. The shuffle is then
+checked against the invariants of its mode, and its mode and seed are
+recorded in ``connectome.json`` and the README.
+A shuffle is written only to a directory that does not yet exist, so no
+converted dataset is ever overwritten by one.
+
 The output directory receives:
 
 - ``connectome.safetensors`` with ``row_offsets`` (I32, [N + 1]),
@@ -40,7 +54,8 @@ The output directory receives:
   FlyWire root ids exceed the 2^53 a tensor value can carry exactly;
 - ``connectome.json``, the dataset, filters, sign rule and totals;
 - ``spot-checks.json``, the degrees, synapse totals and strongest partners of
-  selected neurons, recomputed from the source table by body id;
+  selected neurons, recomputed from the source table by body id (not written
+  for a shuffle);
 - ``README.md`` and ``SHA256SUMS``.
 """
 
@@ -51,6 +66,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import connectome_shuffle  # noqa: E402
 import flywire  # noqa: E402
 import male_cns  # noqa: E402
 
@@ -370,7 +386,10 @@ def write_readme(path, dataset, metadata, source_sums, command):
         % metadata["neurons"],
         "- `%s`: %s per neuron, in index order." % (NEURONS_OUTPUT, ", ".join(NEURON_COLUMNS)),
         "- `%s`: dataset, filters, sign rule and totals." % METADATA_OUTPUT,
-        "- `%s`: selected neurons recomputed from the source table by body id." % SPOT_CHECKS_OUTPUT,
+    ]
+    if "shuffle" not in metadata:
+        lines += ["- `%s`: selected neurons recomputed from the source table by body id." % SPOT_CHECKS_OUTPUT]
+    lines += [
         "",
         "## Construction",
         "",
@@ -381,6 +400,16 @@ def write_readme(path, dataset, metadata, source_sums, command):
         "- Sign: %s." % metadata["sign"],
         "",
     ]
+    if "shuffle" in metadata:
+        lines += ["## Shuffled control", "",
+                  "- Mode: `%s`, seed %d." % (metadata["shuffle"]["mode"], metadata["shuffle"]["seed"]),
+                  "- Method: %s." % metadata["shuffle"]["method"],
+                  "- `signs` still holds each neuron's transmitter sign. The spot checks were made on",
+                  "  the connectome before shuffling and are not written, since they describe the real rows.",
+                  ""]
+        if metadata["shuffle"]["mode"] == "weights":
+            lines[-1:-1] = ["- Each entry of `weights` carries the sign of the weight it received, which may",
+                            "  differ from the `signs` entry of its presynaptic neuron."]
     if source_sums:
         lines += ["## Sources", ""]
         lines += ["    %s  %s" % (source_sums[name], name) for name in dataset.sources]
@@ -390,9 +419,33 @@ def write_readme(path, dataset, metadata, source_sums, command):
         out.write("\n".join(lines))
 
 
-def convert(dataset, output, min_count, source_sums, command):
-    """Writes the compressed rows, neuron table, metadata and spot checks."""
+def convert(dataset, output, min_count, source_sums, command, shuffle=None, seed=None):
+    """Writes the compressed rows, neuron table, metadata and spot checks.
+
+    The spot checks are always made against the unshuffled rows; for a
+    shuffle they are not written, since they do not describe the stored rows.
+
+    Args:
+        dataset: the Dataset to write.
+        output: the directory to write.
+        min_count: the fewest synapses an edge keeps.
+        source_sums: the SHA-256 of each source file, by name.
+        command: the command line recorded in the README.
+        shuffle: a ``connectome_shuffle.MODES`` mode to write a shuffled
+            control, or None for the connectome itself.
+        seed: the seed of the shuffle; required with ``shuffle``.
+
+    Returns:
+        The metadata written to ``connectome.json``.
+
+    Raises:
+        SystemExit: if a shuffle's output directory already exists, or a
+            count, spot check or shuffle invariant is out of order.
+    """
     import numpy as np
+
+    if shuffle is not None:
+        connectome_shuffle.require_new_output(output, seed)
 
     keep = dataset.count >= min_count
     pre, post, count = dataset.pre[keep], dataset.post[keep], dataset.count[keep]
@@ -403,6 +456,18 @@ def convert(dataset, output, min_count, source_sums, command):
 
     dataset.description["min_count"] = min_count
     checks = spot_checks(dataset, row_offsets, columns, values)
+
+    record = None
+    if shuffle is not None:
+        original = (pre, post, dataset.signs[pre] * count)
+        shuffled_pre, shuffled_post, shuffled_values, record = connectome_shuffle.shuffle_edges(
+            n, *original, shuffle, seed)
+        try:
+            connectome_shuffle.require_invariants(n, original, (shuffled_pre, shuffled_post, shuffled_values),
+                                                  shuffle)
+        except ValueError as error:
+            raise SystemExit(str(error))
+        row_offsets, columns, values = compressed_rows(n, shuffled_pre, shuffled_post, shuffled_values)
 
     metadata = {
         "dataset": dataset.name,
@@ -419,8 +484,11 @@ def convert(dataset, output, min_count, source_sums, command):
         "max_in_degree": int(np.diff(row_offsets).max()) if n else 0,
         "source_sha256": source_sums,
     }
+    if record is not None:
+        metadata["shuffle"] = record
+        metadata["spot_checks"] = "made on the connectome before shuffling; not written"
 
-    os.makedirs(output, exist_ok=True)
+    os.makedirs(output, exist_ok=record is None)
     male_cns.write_safetensors(os.path.join(output, TENSORS_OUTPUT), [
         ("row_offsets", "I32", row_offsets),
         ("presynaptic", "I32", columns),
@@ -433,11 +501,13 @@ def convert(dataset, output, min_count, source_sums, command):
                           for b, a in zip(dataset.body_ids, dataset.annotations)))
     with open(os.path.join(output, METADATA_OUTPUT), "w") as out:
         json.dump(metadata, out, indent=1)
-    with open(os.path.join(output, SPOT_CHECKS_OUTPUT), "w") as out:
-        json.dump(checks, out, indent=1)
+    outputs = [TENSORS_OUTPUT, NEURONS_OUTPUT, METADATA_OUTPUT, "README.md"]
+    if record is None:
+        with open(os.path.join(output, SPOT_CHECKS_OUTPUT), "w") as out:
+            json.dump(checks, out, indent=1)
+        outputs.insert(3, SPOT_CHECKS_OUTPUT)
     write_readme(os.path.join(output, "README.md"), dataset, metadata, source_sums, command)
 
-    outputs = [TENSORS_OUTPUT, NEURONS_OUTPUT, METADATA_OUTPUT, SPOT_CHECKS_OUTPUT, "README.md"]
     with open(os.path.join(output, "SHA256SUMS"), "w") as out:
         out.write("".join("%s  %s\n" % (male_cns.sha256(os.path.join(output, name)), name)
                           for name in outputs))
@@ -475,7 +545,14 @@ def main(argv=None):
     parser.add_argument("--output", required=True, help="the directory to write")
     parser.add_argument("--min-count", type=int, default=1, help="the fewest synapses an edge keeps")
     parser.add_argument("--neurons", type=int, default=40, help="the size of a synthetic connectome")
+    parser.add_argument("--shuffle", choices=connectome_shuffle.MODES,
+                        help="write a shuffled control of this mode to a new directory")
+    parser.add_argument("--seed", type=int, help="the seed of the shuffle")
     args = parser.parse_args(argv)
+    if (args.shuffle is None) != (args.seed is None):
+        parser.error("--shuffle and --seed are given together")
+    if args.shuffle is not None:
+        connectome_shuffle.require_new_output(args.output, args.seed)
 
     if args.dataset == "synthetic":
         dataset = synthetic(args.neurons)
@@ -488,7 +565,7 @@ def main(argv=None):
 
     source_sums = male_cns.source_checksums(args.source, dataset.sources) if dataset.sources else {}
     command = "python " + " ".join([os.path.basename(__file__)] + (argv or sys.argv[1:]))
-    metadata = convert(dataset, args.output, args.min_count, source_sums, command)
+    metadata = convert(dataset, args.output, args.min_count, source_sums, command, args.shuffle, args.seed)
     print(json.dumps({k: v for k, v in metadata.items() if k != "source_sha256"}))
 
 

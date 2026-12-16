@@ -215,9 +215,22 @@ the cell-type step, it needs data that is not in the repository.
 
 | Step | Backend | perStepMicros | Simulated s per wall s | Sparse product alone |
 |---|---|---|---|---|
-| MaleCNS spiking step, one replica | mtl (FP32) | 8,244 | 0.0121 | 7,812 |
+| MaleCNS spiking step, one replica, rows summed across SIMD lanes | mtl (FP32) | 1,404 | 0.0712 | 1,165 |
+| MaleCNS spiking step, one replica, one thread per row (before) | mtl (FP32) | 8,244 | 0.0121 | 7,812 |
 | MaleCNS spiking step, one replica | native (FP64) | 20,373 | 0.0049 | 11,739 |
 | MaleCNS spiking step, one replica | cl, Apple OpenCL (FP32) | 17,016 | 0.0059 | 9,239 |
+
+The first row is measured after `SegmentedWeightedSumComputation` began distributing the entries of
+each row across the lanes of a SIMD group (see below); the others were measured before. Measured
+back to back on the same node, before and after that change, the sparse product alone took:
+
+| Backend | Sparse product, before (µs) | Sparse product, after (µs) |
+|---|---|---|
+| mtl (FP32) | 7,835 | 1,165 |
+| native (FP64) | 12,860 | 12,126 |
+
+Native and OpenCL kernels have one lane per work item, so their kernel is unchanged; the native
+difference is run-to-run variation. Both Metal runs produce the same `inputSum`.
 
 On native, where kernels run synchronously, the operation profile breaks the step's 18 kernels
 down per step:
@@ -230,9 +243,21 @@ down per step:
 
 On Metal and OpenCL the profile records when each kernel was issued, not how long the device spent
 in it, so only the difference between the two timings is available there. On Metal, everything but
-the product (22 dispatches) costs 0.43 ms, so dispatch is under 5% of the step. The product streams
-its edges at about 39 GB/s. As in the cell-type step, the reduction kernel sets the cost, and it
-reads every edge on every step, although only about 90 neurons spike per step.
+the product (22 dispatches) costs about 0.24 to 0.43 ms. With one thread per row the product
+streamed its edges at about 39 GB/s (at about 12 bytes per edge): each thread walked a row of about
+150 entries alone, and adjacent threads read addresses a whole row apart. The kernel now gives each
+row a SIMD group of 32 lanes. Lane `l` adds entries `l, l + 32, ...` of the row, so at each step
+the lanes read adjacent entries and columns. The row length is read once from the row offsets
+before the loop, and `simd_sum` combines the lanes, of which the first stores the total. That
+streams the edges at about 260 GB/s. The product still reads every edge on every step, although
+only about 90 neurons spike per step.
+
+The lane form is not specific to the connectome. A `RepeatedProducerComputation` whose loop is a
+sum declares its term count and its term (`getSummedTermCount`, `getSummedTerm`). On a backend that
+assigns several lanes to each work item (`ComputeContext.getLaneCount()`, the SIMD width on Metal),
+`CollectionProducerComputationBase.getLaneAccumulation` then builds the lane kernel. That is the
+same builder the looped `WeightedSumComputation` uses for a dense row; a constant term count gives
+a loop of whole steps, and a count read from device memory gives a loop bounded per lane.
 
 The runner optimizes the flattened step (`Process.optimized(op.flatten())`) before compiling it,
 keeping each top-level operation a separate dispatch. That is what

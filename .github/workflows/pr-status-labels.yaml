@@ -78,7 +78,8 @@ jobs:
       checks: read
       contents: read
       issues: write
-      # The remediation-cap commit status (ci: review limit).
+      # The remediation-cap (ci: review limit) and remediation-submitted,
+      # -outcome and -rejected commit statuses.
       statuses: read
       pull-requests: write
     with:
@@ -96,6 +97,10 @@ jobs:
       staged-request: "auto-resolve-request"
       cap-status: "remediation-cap"
       conflict-status: "conflict-resolution"
+      # A companion pull request — this branch belongs to a workstream another
+      # repository owns, so the controller skipped its review — reads
+      # ci: companion rather than ci: auto-review (submit-agent-job.sh marks it).
+      dependent-status: "dependent-repo"
       expect-test-run: true
       plans-dir: "docs/plans"
       plan-exclude-pattern: "MANAGER_LOG.md"

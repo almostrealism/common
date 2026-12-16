@@ -546,7 +546,12 @@
    "grn": 9471,
    "control": 9779
   },
-  "matrix_sha256": "ee13774705f633b3e41debdf43b5fae40f04f8bf749d2de4dadc452bda46fd22"
+  "matrix_sha256": "ee13774705f633b3e41debdf43b5fae40f04f8bf749d2de4dadc452bda46fd22",
+  "matrix_inputs": {
+   "cell-type-weights.safetensors": "ee13774705f633b3e41debdf43b5fae40f04f8bf749d2de4dadc452bda46fd22",
+   "cell-types.txt": "b5bfc0bac4d79946671d71c488831417cda9485b9878840dad182cc400cfade4",
+   "cell-type-annotations.tsv": "926f6d7177bde89482bcaf40a0af81ffdd4282e8e31322bb076794896d0e05cc"
+  }
  },
  "cut": {
   "exact": false,

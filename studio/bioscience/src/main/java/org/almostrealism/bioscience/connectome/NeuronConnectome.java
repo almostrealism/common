@@ -17,6 +17,7 @@
 package org.almostrealism.bioscience.connectome;
 
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.CompressedRowTraversalOrdering;
@@ -49,7 +50,9 @@ import java.util.stream.IntStream;
  *       neuron of each entry), {@code weights} ({@code [E]}, the presynaptic neuron's sign times
  *       the synapse count) and {@code signs} ({@code [N]}, +1 or -1 per neuron);</li>
  *   <li>{@value #NEURONS_FILE}, a header line followed by the body id, type, superclass, class,
- *       predicted transmitter and side of each neuron, tab-separated, in index order.</li>
+ *       predicted transmitter and side of each neuron, tab-separated, in index order. A table
+ *       written before the side was added, with the first five of those columns, still loads,
+ *       every neuron's side empty.</li>
  * </ul>
  *
  * <p>Rows are postsynaptic neurons. {@link #getWeights()} is therefore an {@code [N, N]}
@@ -57,6 +60,15 @@ import java.util.stream.IntStream;
  * only the {@code E} stored entries, so {@code matmul(cp(getWeights()), spikes)} is the summed
  * signed synapse count arriving at every neuron, computed as a sparse product. A model scales it
  * by its weight per synapse.</p>
+ *
+ * <p>A shuffled control written by {@code connectome_csr.py --shuffle} has the same form, with
+ * its mode and seed recorded under {@code shuffle} in {@code connectome.json}. A {@code degree}
+ * shuffle keeps every entry equal to its presynaptic neuron's sign times a synapse count. A
+ * {@code weights} shuffle permutes the signed entries across the edges (the control of Shiu et
+ * al.), so an entry carries the sign of the weight it received and may disagree with
+ * {@link #getSigns()}, which still holds each neuron's transmitter sign. The dynamics read only
+ * the stored entries; code that relies on the entries agreeing with the signs must not be given
+ * a {@code weights} shuffle.</p>
  *
  * <p>This type knows the file layout and nothing about dynamics. It owns the loaded tensors and
  * the index collections of the ordering, and releases them in {@link #destroy()}.</p>
@@ -73,6 +85,13 @@ public class NeuronConnectome implements CollectionFeatures, Destroyable {
 
 	/** The columns of {@link #NEURONS_FILE}, in order. */
 	private static final String[] NEURON_COLUMNS = { "body_id", "type", "superclass", "class", "transmitter", "side" };
+
+	/**
+	 * The columns of a {@link #NEURONS_FILE} written before the side was annotated: every column of
+	 * {@link #NEURON_COLUMNS} but the last. Such a table still loads, with every side empty, as
+	 * {@link #getSide(int)} reports for a dataset that does not annotate it.
+	 */
+	private static final String[] LEGACY_NEURON_COLUMNS = Arrays.copyOf(NEURON_COLUMNS, NEURON_COLUMNS.length - 1);
 
 	/** The loaded tensors. */
 	private final StateDictionary tensors;
@@ -153,22 +172,26 @@ public class NeuronConnectome implements CollectionFeatures, Destroyable {
 	public static NeuronConnectome load(File directory) throws IOException {
 		List<String> rows = Files.readAllLines(new File(directory, NEURONS_FILE).toPath(), StandardCharsets.UTF_8);
 		rows.removeIf(String::isEmpty);
-		if (rows.isEmpty() || !Arrays.equals(rows.get(0).split("\t", -1), NEURON_COLUMNS)) {
+		String[] header = rows.isEmpty() ? new String[0] : rows.get(0).split("\t", -1);
+		if (!Arrays.equals(header, NEURON_COLUMNS) && !Arrays.equals(header, LEGACY_NEURON_COLUMNS)) {
 			throw new IllegalArgumentException(NEURONS_FILE + " must begin with the header "
-					+ String.join("\t", NEURON_COLUMNS));
+					+ String.join("\t", NEURON_COLUMNS) + ", or the legacy header "
+					+ String.join("\t", LEGACY_NEURON_COLUMNS));
 		}
 
 		long[] bodyIds = new long[rows.size() - 1];
 		List<String[]> annotations = new ArrayList<>();
 		for (int i = 1; i < rows.size(); i++) {
 			String[] fields = rows.get(i).split("\t", -1);
-			if (fields.length != NEURON_COLUMNS.length) {
+			if (fields.length != header.length) {
 				throw new IllegalArgumentException("Line " + (i + 1) + " of " + NEURONS_FILE
-						+ " has " + fields.length + " fields, not " + NEURON_COLUMNS.length);
+						+ " has " + fields.length + " fields, not " + header.length);
 			}
 
 			bodyIds[i - 1] = Long.parseLong(fields[0]);
-			annotations.add(Arrays.copyOfRange(fields, 1, fields.length));
+			String[] annotation = Arrays.copyOfRange(fields, 1, NEURON_COLUMNS.length);
+			if (fields.length < NEURON_COLUMNS.length) annotation[annotation.length - 1] = "";
+			annotations.add(annotation);
 		}
 
 		StateDictionary tensors = new StateDictionary(directory.getPath());
@@ -188,7 +211,8 @@ public class NeuronConnectome implements CollectionFeatures, Destroyable {
 
 	/**
 	 * Returns the signed weight matrix, {@code [N, N]}, row = postsynaptic neuron, column =
-	 * presynaptic neuron, each entry the presynaptic sign times the synapse count. Its shape
+	 * presynaptic neuron, each entry the presynaptic sign times the synapse count (except in a
+	 * {@code weights} shuffle, whose entries are permuted across the edges). Its shape
 	 * carries the compressed-sparse-row ordering, so a product with it is a sparse product.
 	 *
 	 * @return the weight matrix, owned by this connectome
@@ -298,9 +322,10 @@ public class NeuronConnectome implements CollectionFeatures, Destroyable {
 
 	/**
 	 * Returns a mask over the neurons, {@code [N]}, holding 1 at each given index and 0 elsewhere,
-	 * as a population's input set expects: the sum of one comparison of the neuron indices with
-	 * each selected index. Each selected index enters the graph as a scalar constant, so the mask
-	 * is suited to the handful of neurons an experiment stimulates or records.
+	 * as a population's input set expects: one sum over a comparison of the neuron indices with
+	 * each selected index. The comparisons are the operands of a single sum rather than a chain of
+	 * nested sums, so the depth of the graph does not grow with the number of indices and a mask of
+	 * many neurons evaluates (optimized) as readily as a mask of a few.
 	 *
 	 * @param indices the distinct neuron indices to select
 	 * @return a producer of the mask
@@ -316,13 +341,12 @@ public class NeuronConnectome implements CollectionFeatures, Destroyable {
 			throw new IllegalArgumentException("A neuron index is given twice");
 		}
 
-		CollectionProducer mask = null;
+		List<Producer<?>> selections = new ArrayList<>();
 		for (int index : indices) {
-			CollectionProducer selected = equals(integers(0, bodyIds.length), c((double) index), c(1.0), c(0.0));
-			mask = mask == null ? selected : mask.add(selected);
+			selections.add(equals(integers(0, bodyIds.length), c((double) index), c(1.0), c(0.0)));
 		}
 
-		return mask;
+		return add(selections);
 	}
 
 	/** Releases the loaded tensors and the index collections of the ordering. */

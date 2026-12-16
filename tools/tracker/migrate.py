@@ -247,6 +247,62 @@ CREATE INDEX IF NOT EXISTS idx_task_artifacts_task ON task_artifacts(task_id);
 """
 
 
+# v7: at most one open, ready task linked to each workstream.
+#
+# Close-out (store._AWAITING_CLOSE_OUT) closes every open, ready task linked to a
+# workstream when that workstream's pull request merges, so a second such task
+# would be closed as done without being built. The store refuses every write
+# that would create one (store.ReadySlotTaken); this partial unique index is the
+# backstop for a race or a code path that bypasses that check. Its WHERE clause
+# is the _AWAITING_CLOSE_OUT condition. Existing violations are reported by
+# ready_slot_violations before the index is created, and fail the migration
+# rather than being fixed automatically: which task keeps the slot is a decision
+# for a person.
+_SCHEMA_V7 = """
+CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_one_ready_per_workstream
+    ON tasks(workstream_id)
+    WHERE status = 'open' AND stage = 'ready' AND workstream_id IS NOT NULL;
+"""
+
+
+class ReadySlotViolations(RuntimeError):
+    """Raised when the v7 migration finds workstreams that already hold more
+    than one open, ready linked task. The schema is left at v6 until a person
+    resolves each one.
+
+    Attributes:
+        violations: ``{workstream_id: [task ids]}`` for every such workstream.
+    """
+
+    def __init__(self, violations: dict) -> None:
+        self.violations = violations
+        lines = [f"  workstream {ws}: tasks {', '.join(ids)}"
+                 for ws, ids in violations.items()]
+        super().__init__(
+            "Cannot add the one-ready-task-per-workstream constraint: these workstreams "
+            "hold more than one open, ready linked task. For each, keep one task in "
+            "'ready' and move the others to 'backlog' or unlink them, then restart "
+            "the tracker.\n" + "\n".join(lines))
+
+
+def ready_slot_violations(conn: sqlite3.Connection) -> dict:
+    """Return ``{workstream_id: [task ids]}`` for every workstream linked to
+    more than one open, ready task, ids in ascending order. Empty when the data
+    satisfies the v7 constraint."""
+    rows = conn.execute(
+        "SELECT workstream_id, id FROM tasks "
+        "WHERE status = 'open' AND stage = 'ready' AND workstream_id IS NOT NULL "
+        "AND workstream_id IN (SELECT workstream_id FROM tasks "
+        "  WHERE status = 'open' AND stage = 'ready' AND workstream_id IS NOT NULL "
+        "  GROUP BY workstream_id HAVING COUNT(*) > 1) "
+        "ORDER BY workstream_id, id"
+    ).fetchall()
+    violations: dict = {}
+    for workstream_id, task_id in rows:
+        violations.setdefault(workstream_id, []).append(task_id)
+    return violations
+
+
 def run_migrations(conn: sqlite3.Connection) -> None:
     """Apply all pending schema migrations to the database connection.
 
@@ -295,6 +351,13 @@ def run_migrations(conn: sqlite3.Connection) -> None:
     if version < 6:
         _apply(conn, _SCHEMA_V6 + "UPDATE schema_version SET version = 6;")
         version = 6
+
+    if version < 7:
+        violations = ready_slot_violations(conn)
+        if violations:
+            raise ReadySlotViolations(violations)
+        _apply(conn, _SCHEMA_V7 + "UPDATE schema_version SET version = 7;")
+        version = 7
 
 
 def _apply(conn: sqlite3.Connection, script: str) -> None:

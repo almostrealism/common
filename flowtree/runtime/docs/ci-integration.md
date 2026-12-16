@@ -161,7 +161,14 @@ the prompt. The `prompt` input is either a built-in template selector
 rendered from the framework checkout) or a path to a template the caller
 supplies in its own checkout, read as *data* by
 `tools/ci/prompts/build-qa-round-prompt.sh` and rendered but never executed.
-`template-vars` is a JSON map of extra `${NAME}` substitutions, and
+`template-vars` is a JSON map of extra `${NAME}` substitutions. The
+interval also reaches the prompt build (as `MIN_INTERVAL_DAYS`), which derives
+a look-back window from it when the round runs — `${LOOKBACK_DAYS}`, 1.5× the
+interval rounded up and always at least one day longer than the interval (so a
+fractional interval such as 1.1 days gives 3 days), and `${LOOKBACK_SINCE}`,
+its UTC start —
+for a template that reviews recent activity (the backlog-triage round's
+merged-PR review-comment step). And
 `test-runner-fragment` chooses the language-specific tooling
 guidance a built-in template includes (default `test-runner-maven.txt`; a
 non-Maven consumer passes `test-runner-generic.txt`).
@@ -244,6 +251,37 @@ The controller starts the test run when the review loop ends. A workstream's
 `settledCiTrigger` names the CI to start when one of its coding jobs finishes
 successfully with nothing to commit (`JobCompletionEvent.isSuccessWithoutChanges()`).
 That is how the loop ends: the review that finds nothing to fix.
+
+The loop also ends when no review is coming for a pass whose gates passed. A
+remediation pass may set `settleWithoutReview` (CI's `auto-review-submit` does,
+from the validate run's `gates_passed`); when the controller then dispatches no
+review — it refuses the submission because automated jobs are off, or
+`RemediationBudgetGuard` skips it as a settled repeat (`Skip.settled()`: the
+same pass already ran on the head commit and ended without a change to review,
+and no review thread has opened since, which is what happens when only a
+companion branch moved) — `SettledCiHandler` starts the
+settled CI exactly as a settled review would, on the primary repository and on
+every dependent repository with an open pull request on the branch. The answer
+carries the outcome as `settledCi`. The primary repository's deployment is
+keyed on the heads of those companion pull requests as well as its own
+(`CiTrigger.start` with companions, recorded as the deployment task
+`deploy:<owner/repo@sha,...>`), so when only a companion moved the primary's
+unchanged head is tested again against the new companion revision, and a repeat
+for the same pair still starts nothing. With automated jobs off the workstream is
+only resolved, never registered, and a branch that resolves as a dependent
+repository is answered `matchedAsDependentRepo` instead, since its owner's
+submission starts the runs of both. The per-PR cap and an unreadable remediation
+record stop the loop for a person and never settle it, and so does a repeat of a
+pass that is still running or that failed: the remediation record remembers
+whether the last dispatched pass ended without a change to review
+(`RemediationState.isLastPassSettled()`), and only that outcome is a clean
+review. Each dispatch is recorded with an identity when the submit gate decides
+it (`RemediationState.getLastDispatchId()`), the dispatched job is registered
+carrying that identity (`RemediationPass.dispatchId()`), and only the pass of
+the last dispatch can settle the loop. When a new review thread sends a second
+pass for the same commit, the first pass finishing does not settle the loop
+while the second is still running, even when the first pass's job was
+registered after the second's.
 
 A commit whose changed paths all fall under a directory marked `.ftignore` ends
 the loop the same way, even though it is a pushed commit. The job that made it

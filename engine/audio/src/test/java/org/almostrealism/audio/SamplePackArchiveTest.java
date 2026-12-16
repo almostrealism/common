@@ -363,11 +363,11 @@ public class SamplePackArchiveTest extends TestSuiteBase {
 		AudioLibrary library = new AudioLibrary(root, 44100);
 		try {
 			Map<String, byte[]> entries = new LinkedHashMap<>();
-			entries.put("Pack/loop.mp3", "not audio we read".getBytes(StandardCharsets.UTF_8));
+			entries.put("Pack/loop.rx2", "not audio we read".getBytes(StandardCharsets.UTF_8));
 			entries.put("Pack/k.wav", wavBytes(0.1, FRAMES));
 
 			Path archive = newArchive("mixed", entries, StandardCharsets.UTF_8);
-			patchCentralHeader(archive, "Pack/loop.mp3", null, null, 10L << 30, null);
+			patchCentralHeader(archive, "Pack/loop.rx2", null, null, 10L << 30, null);
 			Path dest = root.toPath().resolve("incoming");
 
 			PackImportReport report = new SamplePackArchive(archive)
@@ -1350,7 +1350,7 @@ public class SamplePackArchiveTest extends TestSuiteBase {
 	 * @param reason  the reason to look for
 	 * @return true if present
 	 */
-	private static boolean hasReason(List<Entry> entries, Reason reason) {
+	static boolean hasReason(List<Entry> entries, Reason reason) {
 		return entries.stream().anyMatch(e -> e.reason() == reason);
 	}
 

@@ -250,6 +250,24 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 	}
 
 	/**
+	 * Creates the routing stage of a sparse mixture of experts, a {@link TopKRoutingBlock} that owns
+	 * the {@code chosen} and {@code gates} collections the later stages read its decision from. See
+	 * {@link TopKRoutingBlock} for the scoring, selection and gate computation.
+	 *
+	 * @param inputShape   the input shape, whose total size is the router's input width
+	 * @param router       the router weights, {@code [members, width]}
+	 * @param k            how many members each input is routed to
+	 * @param renormalize  whether the gates are normalized over the chosen members only
+	 * @return the routing stage
+	 * @throws IllegalArgumentException if the shapes do not agree, or {@code k} is not between one
+	 *                                  and the number of members
+	 */
+	default TopKRoutingBlock topKRouting(TraversalPolicy inputShape, PackedCollection router, int k,
+										 boolean renormalize) {
+		return new TopKRoutingBlock(inputShape, router, k, renormalize);
+	}
+
+	/**
 	 * Apply each of the given blocks to the same input and concatenate their outputs.
 	 * The output shape is automatically computed as the sum of each block's output size.
 	 *
@@ -456,6 +474,13 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 	 * into the branch's backward cell. The record exists only while
 	 * {@link Layer#ioTracking IO tracking} is enabled; without it, an unreached branch is an error.</p>
 	 *
+	 * <p>With assignment-based recording ({@link DefaultCellularLayer#enableMemoryDataCopy} false) the
+	 * auxiliary record is a computation that may be compiled into the same kernel as the operator,
+	 * so a reached branch hands the operator the branch's output itself rather than the record, which
+	 * the operator could otherwise read while another thread is still writing it. The record is still
+	 * written for the backward pass and for a branch that this pass does not reach. A memory-copy
+	 * record completes before the operator runs, so in that mode the operator reads the record.</p>
+	 *
 	 * @param name         a human-readable label for the composed layer
 	 * @param inputShape   the main input shape
 	 * @param auxShape     the shape of data from the auxiliary branch
@@ -481,7 +506,7 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 				OperationList op = new OperationList(name + " composed layer (Entry)");
 				op.add(into(name + " composed layer (Input Record)", in,
 						p(auxInput), DefaultCellularLayer.enableMemoryDataCopy));
-				op.add(next.push(p(auxInput)));
+				op.add(next.push(DefaultCellularLayer.enableMemoryDataCopy ? p(auxInput) : in));
 				return op;
 			}
 		});
