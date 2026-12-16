@@ -292,6 +292,19 @@ class PromptBuilderQuotingTests(unittest.TestCase):
             f.write(_HOSTILE_OUTPUT)
         self._assert_quoted(self._build("build-vm-crash-prompt.sh", [crash_dir, self.output]))
 
+    def test_vm_crash_prompt_quotes_every_lane_summary(self):
+        """Each crashed lane's artifact lands in its own directory; none is dropped."""
+        crash_dir = os.path.join(self.tmp, "all-crash-reports")
+        for lane in ("crash-reports-cpu", "crash-reports-cl-group-1"):
+            os.makedirs(os.path.join(crash_dir, lane))
+            with open(os.path.join(crash_dir, lane, "crash-summary.txt"), "w",
+                      encoding="utf-8") as f:
+                f.write("Process Exit Code: 134 from " + lane + "\n")
+        prompt = self._build("build-vm-crash-prompt.sh", [crash_dir, self.output])
+        self.assertIn("> Process Exit Code: 134 from crash-reports-cpu", prompt)
+        self.assertIn("> Process Exit Code: 134 from crash-reports-cl-group-1", prompt)
+        self.assertEqual(1, prompt.count(QUOTED_CI_OUTPUT_BEGIN))
+
     def test_qa_round_leads(self):
         caller = os.path.join(self.tmp, "caller")
         os.makedirs(caller)

@@ -303,6 +303,73 @@ public class MeshTest extends TestSuiteBase {
 		Assert.assertEquals(0, m2.downsample(1.0e9, 0.0));
 	}
 
+	/**
+	 * downsample compares each triangle's own perimeter with the threshold: with three triangles
+	 * whose perimeters are 3.4142, 6.8284 and 10.2426, a threshold between consecutive perimeters
+	 * eliminates exactly the triangles below it.
+	 */
+	@Test(timeout = 30000)
+	public void downsamplePerimeterThreshold() {
+		double[] thresholds = {3.40, 3.42, 6.82, 6.84, 10.23, 10.25};
+		int[] expected = {0, 1, 1, 2, 2, 3};
+
+		for (int i = 0; i < thresholds.length; i++) {
+			Assert.assertEquals("threshold " + thresholds[i], expected[i],
+					threeRightTriangles().downsample(thresholds[i], 1.0));
+		}
+	}
+
+	/**
+	 * Builds a mesh of three right triangles in different planes, with legs of length 1, 2
+	 * and 3 and therefore perimeters of {@code k * (2 + sqrt(2))} for {@code k = 1, 2, 3}.
+	 *
+	 * @return the populated mesh
+	 */
+	private Mesh threeRightTriangles() {
+		Mesh m = new Mesh();
+		int a = m.addVector(new Vector(0.0, 0.0, 0.0));
+		int b = m.addVector(new Vector(1.0, 0.0, 0.0));
+		int c = m.addVector(new Vector(0.0, 1.0, 0.0));
+		int d = m.addVector(new Vector(5.0, 5.0, 5.0));
+		int e = m.addVector(new Vector(5.0, 5.0, 7.0));
+		int f = m.addVector(new Vector(5.0, 7.0, 5.0));
+		int g = m.addVector(new Vector(-1.0, 2.0, 0.5));
+		int h = m.addVector(new Vector(2.0, 2.0, 0.5));
+		int k = m.addVector(new Vector(-1.0, 2.0, 3.5));
+		m.addTriangle(a, b, c);
+		m.addTriangle(d, e, f);
+		m.addTriangle(g, h, k);
+		return m;
+	}
+
+	/** Extruding a face by an offset adds the three offset vertices and seven new triangles. */
+	@Test(timeout = 30000)
+	public void extrudeFaceByOffset() {
+		Mesh m = singleTriangle();
+		int last = m.extrudeFace(0, new Vector(0.5, -0.25, 2.0));
+
+		Assert.assertEquals(7, last);
+		Assert.assertEquals(6, m.countNodes());
+		Assert.assertArrayEquals(new int[] {3, 4, 5}, m.getTriangleData()[last]);
+
+		Vertex[] v = m.getVectors();
+		assertEquals(new Vector(0.5, -0.25, 2.0), v[3]);
+		assertEquals(new Vector(1.5, -0.25, 2.0), v[4]);
+		assertEquals(new Vector(0.5, 0.75, 2.0), v[5]);
+	}
+
+	/** Extruding a face by a length offsets its vertices along the face normal by that length. */
+	@Test(timeout = 30000)
+	public void extrudeFaceAlongNormal() {
+		Mesh m = singleTriangle();
+		m.extrudeFace(0, 1.75);
+
+		Vertex[] v = m.getVectors();
+		assertEquals(new Vector(0.0, 0.0, 1.75), v[3]);
+		assertEquals(new Vector(1.0, 0.0, 1.75), v[4]);
+		assertEquals(new Vector(0.0, 1.0, 1.75), v[5]);
+	}
+
 	/** The Vector[]/int[][] constructor populates points and triangles. */
 	@Test(timeout = 30000)
 	public void arrayConstructor() {

@@ -29,8 +29,7 @@ import io.flowtree.workstream.Workstream;
  *
  * <p>The classifier answers "is this workstream done?" from the workstream's
  * persisted metadata ({@code kind}, {@code defaultBranch}, {@code baseBranch}),
- * the GitHub pull-request data fetched by
- * {@link WorkstreamListing#warmPrCache}, and the persisted timestamp of the
+ * the GitHub pull-request data held by {@link PullRequestStateCache}, and the persisted timestamp of the
  * workstream's most recent job. It deliberately does not query
  * {@link io.flowtree.controller.JobStatsStore} itself — the caller reads
  * {@code lastJobAt} and passes it in, so the classifier and
@@ -78,6 +77,19 @@ final class LifecycleClassifier {
     private LifecycleClassifier() { }
 
     /**
+     * Returns whether a workstream {@code kind} names a workstream that
+     * outlives any one pull request ({@code standing} or
+     * {@code orchestrator}), which is therefore never proposed for archival:
+     * neither by {@link #classify} nor by a {@link MergeArchiveOffer}.
+     *
+     * @param kind the workstream kind, may be {@code null}
+     * @return {@code true} for a standing or orchestrator kind
+     */
+    static boolean isLongLivedKind(String kind) {
+        return "standing".equals(kind) || "orchestrator".equals(kind);
+    }
+
+    /**
      * Extracts the {@code "lifecycle"} label from a JSON member fragment built
      * by {@link WorkstreamListing#prAndLifecycleFields}. Used by the listing
      * to apply a server-side filter without re-running the classifier.
@@ -97,10 +109,10 @@ final class LifecycleClassifier {
 
     /**
      * Classifies a workstream using the supplied inputs. {@code branchPrs} is
-     * the list of GitHub pull requests the listing's PR cache resolved for
-     * {@code defaultBranch}; {@code null} when the cache had no entry for the
-     * workstream's repository, as distinct from an empty list, which means
-     * the repository resolved but has no PRs for this branch.
+     * every GitHub pull request of {@code defaultBranch} in every state, as
+     * {@link PullRequestStateCache#pullRequests} returns them; {@code null}
+     * when they are not known, as distinct from an empty list, which means the
+     * branch is known to have no pull request.
      * {@code lastJobAt} is the persisted timestamp of the workstream's most
      * recent job (from {@code job_timing.completed_at}, or
      * {@code started_at} for a still-running job); {@code null} when no job
@@ -116,7 +128,7 @@ final class LifecycleClassifier {
     static Classification classify(Workstream ws, List<JsonNode> branchPrs, int idleDays,
                                     Instant lastJobAt) {
         String kind = ws.getKind();
-        if ("standing".equals(kind) || "orchestrator".equals(kind)) {
+        if (isLongLivedKind(kind)) {
             return new Classification(kind,
                     "kind=" + kind + " — classifier defers to explicit workstream classification");
         }
@@ -168,7 +180,8 @@ final class LifecycleClassifier {
         }
         if (branchPrs == null) {
             return new Classification("unknown",
-                    "repo or branch could not be resolved to a GitHub repository");
+                    "the branch's pull requests are not known: the repository is not on GitHub,"
+                            + " GitHub could not be asked, or the branch is not looked up yet");
         }
         return new Classification("idle",
                 "no job or pull request activity in the last " + idleDays + " days");

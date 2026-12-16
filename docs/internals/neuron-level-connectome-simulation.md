@@ -395,6 +395,87 @@ set and Poisson seed are fixed, so a rerun on the same host repeats its result, 
 spreading rule, the excluded class, the seed or the number of replicas puts the control on different
 input. The three MaleCNS comparisons, not the control, are what catch a platform regression.
 
+### Shuffled-connectome control
+
+The authors' own control is now reproducible. `connectome_shuffle.py` shuffles a neuron-level edge
+list in one of two modes, and both conversion scripts import it, so
+`connectome_csr.py --shuffle <mode> --seed <s>` (compressed rows) and
+`male_cns_cell_types.py --shuffle <mode> --seed <s>` (the cell-type matrix the rate model loads)
+write the same shuffled brain at the two levels. The edges are put in (postsynaptic, presynaptic)
+order before any random draw, so a mode and seed name one shuffle whichever script reads them.
+
+| Mode | What moves | What is preserved |
+|---|---|---|
+| `weights` | the stored signed weights, `sign(pre) * count`, permuted across the edges (Shiu et al.) | the edge set, every neuron's in- and out-degree, the multiset of signed weights |
+| `degree` | edge endpoints: `a -> b, c -> d` become `a -> d, c -> b`, 20 rounds of proposals pairing every edge, refusing a new self connection or duplicate | every neuron's in- and out-degree, its outgoing weights (so its sign), the multiset of signed weights |
+
+Under `weights` an edge carries the sign of the weight it received, so a neuron's outgoing edges may
+differ in sign; the `signs` tensor still records each neuron's transmitter. The spot checks of
+`connectome_csr.py` are made on the connectome before shuffling (they compare it with the source
+table) and are not written, since they describe the real rows rather than the shuffled ones; the
+shuffle is then checked against the invariants of its mode. Mode and seed are
+recorded in `connectome.json` (or `shuffle.json` for a type matrix) and the README, and a shuffle is
+written only to a directory that does not yet exist. `test_connectome_shuffle.py` proves the
+invariants, determinism per seed (and independence of the input order), and that the shuffled type
+matrix equals the type aggregation of the shuffled compressed rows, on the synthetic dataset. On
+FlyWire 630 a weight shuffle converts in about 30 s (4 GB peak) and a degree shuffle in about 2
+minutes (about 9.7 accepted swaps per edge); each directory is about 116 MB.
+
+`ConnectomeShuffleDatasetTest` runs the sugar experiment of `sugar100Hz` (the 21 sugar GRNs at
+100 Hz, the 30 trials of the Brian2 reference as replicas of one pass) on the real connectome and
+its shuffles. Its numbers were fixed before any run:
+
+- **Sample.** 100 weight shuffles, seeds 0–99, and 10 real runs with Poisson seeds 0–9. Every
+  shuffled run uses Poisson seed 0, so it differs from real run 0 only in its wiring.
+- **Activated.** MN9's trial-averaged rate is at least 5% of its rate in the real-connectome Brian2
+  reference at 100 Hz (66.53 Hz, so 3.33 Hz) — the relative scale of the MaleCNS control above.
+- **Pass.** MN9 is activated in all 10 real runs and in at most 5 of the 100 shuffled runs. Were
+  the true shuffled rate the paper's 1%, six or more would occur with probability below 0.1%. A
+  count above 5 is a finding to investigate, never a bound to raise.
+- **Report.** The count of activated shuffled runs with its exact (Clopper-Pearson) 95% interval,
+  and MN9's rates over the shuffles (`activatedShuffles=`, `interval95=`, `mn9ShuffledRates=`). The
+  degree shuffle is reported the same way by `degreeShuffleReport`, with no pass bound, since the
+  paper has no figure for it.
+
+**Partial result (Metal, Mac Studio).** `weightShuffleSample` runs the same experiment on 1 real
+run and 3 shuffles, which fits the 40-minute limit on one agent test run; its bound is at most 1
+activated shuffle, the bound that keeps the same guarantee at 3 shuffles (two or more activations
+of 3 occur with probability 0.03% at a true 1% rate). It passed in 23 minutes, at about 5.8 minutes
+per experiment:
+
+| Run | MN9 rate | Activated |
+|---|---|---|
+| Brian2 reference, real connectome | 66.53 Hz | — |
+| Real, Poisson seed 0 | 66.33 Hz | yes |
+| Weight shuffle, seed 0 | 0.0 Hz | no |
+| Weight shuffle, seed 1 | 0.0 Hz | no |
+| Weight shuffle, seed 2 | 0.0 Hz | no |
+
+That is 0 of 3 shuffled runs activated, 95% interval [0, 0.71] — consistent with the paper's 1 of
+100, but three shuffles cannot distinguish 1% from much larger rates. **The control is not
+established until the full run is recorded here.** The full run needs:
+
+1. Writing the shuffles (about 50 minutes for 100 weight shuffles, about 3.5 hours for 100 degree
+   shuffles, about 12 GB per mode), from `studio/bioscience/scripts` in the environment of
+   `requirements.txt`, with `<mode>` `weights` (then `degree`) and `<s>` each of 0–99:
+
+   ```bash
+   python connectome_csr.py --dataset flywire-630 --source /Users/Shared/models/flywire-783 \
+       --shuffle <mode> --seed <s> --output /Users/Shared/models-derived/flywire/csr-630-shuffles/<mode>-<s>
+   ```
+
+   (`AR_FLYWIRE_630_SHUFFLES` names another parent directory.)
+2. Running the tests, by someone with the machine time rather than an agent session:
+
+   ```bash
+   mvn test -pl studio/bioscience -Dtest='ConnectomeShuffleDatasetTest#weightShuffleControl' \
+       -DargLine="-DAR_LONG_TESTS=enabled"
+   ```
+
+   and then `#degreeShuffleReport`. On the Mac Studio with Metal, the weight control is 110
+   experiments, about 10.6 hours; the degree report is 100 experiments, about 9.7 hours. Each test
+   has a 24-hour timeout.
+
 ---
 
 ## 7. Known limits
@@ -609,7 +690,9 @@ already establish that the platform reproduces it on MaleCNS.
 | `compute/algebra/src/main/java/org/almostrealism/collect/CompressedRowTraversalOrdering.java` | The compressed-sparse-row ordering the matrix and the drive carry |
 | `compute/algebra/src/main/java/org/almostrealism/algebra/computations/SegmentedScatterAddComputation.java` | The event-driven (scatter-add) propagation from the active presynaptic neurons |
 | `studio/bioscience/scripts/connectome_csr.py` | Reduces each dataset to the signed CSR safetensors form |
+| `studio/bioscience/scripts/connectome_shuffle.py` | The shuffled-connectome controls (`weights`, `degree`) both conversion scripts use |
 | `studio/bioscience/scripts/brian2_reference.py` | The Brian2 cross-validation oracle |
+| `studio/bioscience/src/test/java/org/almostrealism/bioscience/connectome/test/ConnectomeShuffleDatasetTest.java` | The shuffled-connectome control on FlyWire 630 |
 | `studio/bioscience/src/test/java/org/almostrealism/bioscience/connectome/test/NeuronLevelConnectomeSimulationExamplesTest.java` | The worked example of this page and its assertions |
 | `studio/bioscience/src/test/java/org/almostrealism/bioscience/connectome/test/ConnectomeNetworkTest.java` | The Brian2 spike-for-spike correctness test |
 | `studio/bioscience/src/test/java/org/almostrealism/bioscience/connectome/test/NeuronConnectomeTest.java` | The connectome loader against the committed fixtures |

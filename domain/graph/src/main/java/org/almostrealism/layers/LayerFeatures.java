@@ -1016,6 +1016,66 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	}
 
 	/**
+	 * Creates a layer factory that adds a tensor to its input, the tensor's shape matching the
+	 * input's trailing axes and repeated across the leading ones: a {@code [13, 1280]} table of
+	 * position embeddings added to every chunk of a {@code [chunks, 13, 1280]} input, for example.
+	 * The tensor is an operand, not a parameter of the layer, so it receives no gradient; the
+	 * input's gradient passes through unchanged.
+	 *
+	 * @param addend       the tensor to add
+	 * @param requirements optional compute requirements
+	 * @return a function that creates the layer for any input whose trailing axes are the
+	 *         tensor's shape
+	 * @throws IllegalArgumentException when the layer is created, if the input's trailing axes
+	 *                                  do not match the tensor's shape
+	 */
+	default Function<TraversalPolicy, CellularLayer> addBroadcast(Producer<PackedCollection> addend,
+																  ComputeRequirement... requirements) {
+		TraversalPolicy addendShape = shape(addend);
+		return inputShape -> {
+			int leading = inputShape.getDimensions() - addendShape.getDimensions();
+			if (leading < 0 || !inputShape.subset(leading).equalsIgnoreAxis(addendShape)) {
+				throw new IllegalArgumentException("Cannot add " + addendShape + " to every "
+						+ "trailing block of " + inputShape);
+			}
+
+			int repetitions = inputShape.getTotalSize() / addendShape.getTotalSize();
+			return layer("addBroadcast", inputShape, inputShape, input -> c(input).reshape(inputShape)
+					.add(c(addend).reshape(shape(addendShape.getTotalSize())).traverse(0)
+							.repeat(repetitions).reshape(inputShape)), requirements);
+		};
+	}
+
+	/**
+	 * Returns the sinusoidal position table of the Transformer and of Whisper-style audio
+	 * encoders: row {@code p} holds {@code sin(p * w_i)} in its first {@code channels / 2} entries
+	 * and {@code cos(p * w_i)} in the rest, for {@code w_i = 10000^(-i / (channels / 2 - 1))}.
+	 * Each cosine is computed as the sine a quarter turn ahead, so the table is one element-wise
+	 * expression over its indices.
+	 *
+	 * @param length   the number of positions
+	 * @param channels the width of each position's embedding, even and at least four
+	 * @return the producer of the {@code [length, channels]} table
+	 * @throws IllegalArgumentException if {@code channels} is odd or smaller than four
+	 */
+	default CollectionProducer sinusoidalPositions(int length, int channels) {
+		if (channels % 2 != 0 || channels < 4) {
+			throw new IllegalArgumentException("A sinusoidal position table needs an even width of "
+					+ "at least four, not " + channels);
+		}
+
+		int half = channels / 2;
+		CollectionProducer index = integers(0, length * channels);
+		CollectionProducer position = floor(index.divide(c((double) channels)));
+		CollectionProducer channel = index.mod((double) channels);
+		CollectionProducer frequency = channel.mod((double) half)
+				.multiply(c(-Math.log(10000.0) / (half - 1))).exp();
+		CollectionProducer quarterTurns = floor(channel.divide(c((double) half)));
+		return sin(position.multiply(frequency).add(quarterTurns.multiply(c(Math.PI / 2))))
+				.reshape(shape(length, channels));
+	}
+
+	/**
 	 * Creates a dense layer, optionally allocating a bias collection.
 	 *
 	 * @param inputShape   the expected input shape
