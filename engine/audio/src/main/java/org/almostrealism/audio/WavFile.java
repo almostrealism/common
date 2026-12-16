@@ -532,7 +532,10 @@ public class WavFile implements AutoCloseable {
 	 * normalised by the container's range {@code 2^(8 * bytesPerSample - 1)}, not by
 	 * {@code 2^(validBits - 1)}; this is the scaling every other PCM reader in the
 	 * library applies. The power of two is computed in floating point because an
-	 * integer shift overflows at 32 and 64 bits and would sign-invert every sample.</p>
+	 * integer shift overflows at 32 and 64 bits and would sign-invert every sample.
+	 * Unsigned samples of 8 bits or fewer are normalised about the midpoint of their
+	 * valid-bit range, scaled up by the zero low bits left-justification leaves, so a
+	 * 4-bit sample of 15 (stored as {@code 0xF0}) reads as full scale.</p>
 	 *
 	 * @param wavFile the file being opened, with its input stream set
 	 * @throws IOException if the header is missing, malformed or unsupported
@@ -654,9 +657,9 @@ public class WavFile implements AutoCloseable {
 			wavFile.floatOffset = 0;
 			wavFile.floatScale = Math.scalb(1.0, containerBits - 1);
 		} else {
-			// Unsigned samples in a single byte, scaled about the midpoint of the byte
+			// Unsigned samples in a single byte, scaled by the valid-bit range shifted to its left-justified position
 			wavFile.floatOffset = -1;
-			wavFile.floatScale = 0.5 * ((1 << containerBits) - 1);
+			wavFile.floatScale = Math.scalb(0.5 * ((1 << wavFile.validBits) - 1), containerBits - wavFile.validBits);
 		}
 
 		wavFile.bufferPointer = 0;
@@ -774,7 +777,6 @@ public class WavFile implements AutoCloseable {
 	 */
 	private long toSample(double value) {
 		double clamped = Math.max(-1.0, Math.min(1.0, value));
-		// TODO(review): unsigned depths below 8 bits no longer round-trip (4-bit +1.0 reads back 0.882); quantise about the left-justified midpoint
 		return ((long) (floatScale * (floatOffset + clamped))) << getPaddingBits();
 	}
 

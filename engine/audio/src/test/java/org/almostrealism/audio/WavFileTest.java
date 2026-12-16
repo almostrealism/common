@@ -1302,6 +1302,68 @@ public class WavFileTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Unsigned samples narrower than a byte are written left-justified, with the unused low bits
+	 * zero, and read back against the valid-bit range: 4-bit full scale is stored as {@code 0xF0}
+	 * and reads back as 1.0 rather than the 0.882 a whole-byte scale would give.
+	 *
+	 * @throws IOException if the file cannot be written or read
+	 */
+	@Test(timeout = 60000)
+	public void fourBitUnsignedRoundTripsLeftJustified() throws IOException {
+		File file = tempWav();
+		double[][] out = {{1.0, -1.0, 0.5, -0.5}};
+
+		try (WavFile wav = WavFile.newWavFile(file, 1, 4, 4, SAMPLE_RATE)) {
+			Assert.assertEquals(4, wav.getPaddingBits());
+			Assert.assertEquals(4, wav.writeFrames(out));
+		}
+
+		byte[] bytes = Files.readAllBytes(file.toPath());
+		Assert.assertEquals("positive full scale", 0xF0, bytes[44] & 0xFF);
+		Assert.assertEquals("negative full scale", 0x00, bytes[45] & 0xFF);
+		for (int i = 44; i < 48; i++) {
+			Assert.assertEquals("unused low bits of sample " + (i - 44), 0, bytes[i] & 0x0F);
+		}
+
+		try (WavFile wav = WavFile.openWavFile(file)) {
+			double[][] in = new double[1][4];
+			Assert.assertEquals(4, wav.readFrames(in, 4));
+			Assert.assertEquals(1.0, in[0][0], 1e-12);
+			Assert.assertEquals(-1.0, in[0][1], 1e-12);
+			Assert.assertEquals(0.5, in[0][2], 1.0 / 7.5);
+			Assert.assertEquals(-0.5, in[0][3], 1.0 / 7.5);
+		}
+	}
+
+	/**
+	 * Eight-bit unsigned samples fill their byte, so they have no padding bits and full scale is
+	 * stored as {@code 0xFF} and read back as 1.0, as before narrower depths were left-justified.
+	 *
+	 * @throws IOException if the file cannot be written or read
+	 */
+	@Test(timeout = 60000)
+	public void eightBitUnsignedHasNoPaddingAndRoundTrips() throws IOException {
+		File file = tempWav();
+		double[][] out = {{1.0, -1.0}};
+
+		try (WavFile wav = WavFile.newWavFile(file, 1, 2, 8, SAMPLE_RATE)) {
+			Assert.assertEquals(0, wav.getPaddingBits());
+			Assert.assertEquals(2, wav.writeFrames(out));
+		}
+
+		byte[] bytes = Files.readAllBytes(file.toPath());
+		Assert.assertEquals(0xFF, bytes[44] & 0xFF);
+		Assert.assertEquals(0x00, bytes[45] & 0xFF);
+
+		try (WavFile wav = WavFile.openWavFile(file)) {
+			double[][] in = new double[1][2];
+			Assert.assertEquals(2, wav.readFrames(in, 2));
+			Assert.assertEquals(1.0, in[0][0], 1e-12);
+			Assert.assertEquals(-1.0, in[0][1], 1e-12);
+		}
+	}
+
+	/**
 	 * A data chunk that appears before the format chunk is rejected, because the
 	 * format information is required to interpret the data.
 	 */
