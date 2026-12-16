@@ -119,6 +119,30 @@ public class SampleCaptionsTest extends TestSuiteBase {
 				"checkpoint", "samples", "captions.json", "--speed", "2");
 	}
 
+	/**
+	 * A negative count is refused, rather than captioning nothing without saying why: by
+	 * {@link SampleCaptions#captionLibrary(File, int)} before the library is listed, and by the
+	 * command line before any checkpoint is loaded.
+	 */
+	@Test(timeout = 60000)
+	public void negativeCountIsRefused() throws IOException {
+		File file = Files.createTempDirectory("sample-captions").resolve("captions.json").toFile();
+		File missingRoot = new File(file.getParentFile(), "no-such-library");
+		SampleCaptions captions = new SampleCaptions(file, null, 1);
+		for (int count : new int[] { -1, Integer.MIN_VALUE }) {
+			try {
+				captions.captionLibrary(missingRoot, count);
+				Assert.fail("captionLibrary accepted a count of " + count);
+			} catch (IllegalArgumentException e) {
+				Assert.assertEquals("Cannot caption " + count + " samples", e.getMessage());
+			}
+		}
+
+		Assert.assertFalse(file.exists());
+		assertMainRejects(IllegalArgumentException.class, "Cannot caption -1 samples",
+				"checkpoint", "samples", "captions.json", "--count", "-1");
+	}
+
 	/** A malformed numeric option value is rejected before any checkpoint is loaded. */
 	@Test(timeout = 60000)
 	public void mainRejectsMalformedCount() throws IOException {

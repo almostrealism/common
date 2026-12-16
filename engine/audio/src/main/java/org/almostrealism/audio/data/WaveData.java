@@ -332,6 +332,28 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	}
 
 	/**
+	 * Returns a copy of the first {@code frames} frames of every channel, in the same layout as
+	 * this audio. Unlike {@link #range(int, int, int)}, which is a view of one channel, the result
+	 * holds its own memory and keeps all of the channels, so the caller owns and releases it.
+	 *
+	 * @param frames the number of frames to keep
+	 * @return a new {@link WaveData} of {@code frames} frames at this audio's sample rate
+	 * @throws IllegalArgumentException if {@code frames} is not positive or exceeds the
+	 *                                  {@link #getFrameCount() frame count}
+	 */
+	public WaveData leading(int frames) {
+		// TODO(review): overlaps conform(channels, frames)/padTo; consider one shared truncate-or-pad path
+		if (frames <= 0 || frames > getFrameCount()) {
+			throw new IllegalArgumentException("Cannot keep " + frames + " of " + getFrameCount() + " frames");
+		}
+
+		CollectionProducer leading = getData().getShape().getDimensions() == 1
+				? cp(getData()).subset(shape(frames), 0)
+				: cp(getData()).subset(shape(getChannelCount(), frames), 0, 0);
+		return new WaveData(leading.evaluate(), sampleRate);
+	}
+
+	/**
 	 * Returns the number of frames {@link #resample(int, int)} produces for a source of
 	 * {@code frames} frames converted from {@code fromRate} to {@code toRate}: the frame
 	 * count scaled by the rate ratio and rounded, never below one. This lets a caller
@@ -442,6 +464,41 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 		try (mixdown) {
 			return mixdown.resample(0, sampleRate);
 		}
+	}
+
+	/**
+	 * Returns at most the first {@code maxFrames} frames of {@link #mono(int) this audio mixed
+	 * down to one channel at the given sample rate}, without converting the rest of it: only the
+	 * source frames those output frames are computed from, plus {@link #ANTI_ALIASING_ORDER}
+	 * frames for the filter and the interpolation, are mixed down and resampled. The frames kept
+	 * are therefore the same as the beginning of {@link #mono(int)}, while the cost of a long
+	 * recording is bounded by {@code maxFrames} rather than by its length.
+	 *
+	 * <p>Mono audio already at the given rate and no longer than {@code maxFrames} is returned
+	 * itself; any other result is a new {@link WaveData} the caller owns.</p>
+	 *
+	 * @param sampleRate the desired sample rate in Hz
+	 * @param maxFrames  the most frames to return
+	 * @return mono audio at {@code sampleRate} of at most {@code maxFrames} frames
+	 * @throws IllegalArgumentException if either sample rate or {@code maxFrames} is not positive
+	 */
+	public WaveData mono(int sampleRate, int maxFrames) {
+		if (sampleRate <= 0 || getSampleRate() <= 0) {
+			throw new IllegalArgumentException("Sample rates must be positive");
+		} else if (maxFrames <= 0) {
+			throw new IllegalArgumentException("Cannot keep " + maxFrames + " frames");
+		}
+
+		long needed = sampleRate == getSampleRate() ? maxFrames
+				: (long) Math.ceil(maxFrames * (double) getSampleRate() / sampleRate) + ANTI_ALIASING_ORDER;
+		WaveData source = needed < getFrameCount() ? leading((int) needed) : this;
+		WaveData converted = source.mono(sampleRate);
+		if (source != this && converted != source) source.destroy();
+		if (converted.getFrameCount() <= maxFrames) return converted;
+
+		WaveData result = converted.leading(maxFrames);
+		if (converted != this) converted.destroy();
+		return result;
 	}
 
 	/**

@@ -141,7 +141,8 @@ public class SampleCaptions implements ConsoleFeatures {
 	/**
 	 * Describes audio: as much of its beginning as the captioner's
 	 * {@link Qwen3OmniCaptioner#getMaxSamples() longest clip}, mixed down to one channel at the
-	 * captioner's sample rate.
+	 * captioner's sample rate. Only that beginning is {@link WaveData#mono(int, int) converted},
+	 * so describing a long recording costs no more than describing its first clip.
 	 *
 	 * @param audio the audio
 	 * @return the caption
@@ -149,12 +150,11 @@ public class SampleCaptions implements ConsoleFeatures {
 	 *                                  features
 	 */
 	public String caption(WaveData audio) {
-		WaveData mono = audio.mono(captioner.getAudioConfig().sampleRate);
+		WaveData clip = audio.mono(captioner.getAudioConfig().sampleRate, captioner.getMaxSamples());
 		try {
-			int frames = Math.min(mono.getFrameCount(), captioner.getMaxSamples());
-			return captioner.caption(mono.range(0, 0, frames).getChannelData(0), tokens);
+			return captioner.caption(clip.getChannelData(0), tokens);
 		} finally {
-			if (mono != audio) mono.destroy();
+			if (clip != audio) clip.destroy();
 		}
 	}
 
@@ -167,9 +167,12 @@ public class SampleCaptions implements ConsoleFeatures {
 	 * @param root  the library's root directory
 	 * @param count the most samples to caption in this call
 	 * @return the number of samples captioned
+	 * @throws IllegalArgumentException if {@code count} is negative
 	 * @throws IOException if the library cannot be listed or the captions cannot be saved
 	 */
 	public int captionLibrary(File root, int count) throws IOException {
+		requireCount(count);
+
 		List<Path> samples;
 		try (Stream<Path> files = Files.walk(root.toPath())) {
 			samples = files.filter(Files::isRegularFile)
@@ -197,6 +200,19 @@ public class SampleCaptions implements ConsoleFeatures {
 		}
 
 		return captioned;
+	}
+
+	/**
+	 * Refuses a negative number of samples to caption, which would otherwise caption nothing
+	 * without saying why.
+	 *
+	 * @param count the most samples to caption
+	 * @throws IllegalArgumentException if {@code count} is negative
+	 */
+	private static void requireCount(int count) {
+		if (count < 0) {
+			throw new IllegalArgumentException("Cannot caption " + count + " samples");
+		}
 	}
 
 	/**
@@ -231,6 +247,7 @@ public class SampleCaptions implements ConsoleFeatures {
 			}
 		}
 
+		requireCount(count);
 		try (Qwen3OmniCaptioner captioner = Qwen3OmniCaptioner.load(args[0], seconds, tokens)) {
 			SampleCaptions captions = new SampleCaptions(new File(args[2]), captioner, tokens);
 			int captioned = captions.captionLibrary(new File(args[1]), count);

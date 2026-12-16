@@ -240,8 +240,8 @@ sample's path, relative to the library's root, to the caption a `Qwen3OmniCaptio
 `ar-ml`) wrote for it. `captionLibrary` captions every audio file of a format `WaveData.load` reads (WAV, AIFF,
 FLAC or MP3; see `AudioFileType`) that the file does not yet describe,
 saving after each one, so a long run can be stopped and resumed. Each sample is mixed down to
-mono at 16 kHz with `WaveData.mono(int)`, which low-passes before lowering the rate, and only
-its first 30 seconds (by default) are described. It runs from the command line:
+mono at 16 kHz with `WaveData.mono(int, int)`, which low-passes before lowering the rate, and only
+its first 30 seconds (by default) are converted and described, however long the file is. It runs from the command line:
 
 ```bash
 java -DAR_HARDWARE_MEMORY_SCALE=10 -cp ... org.almostrealism.studio.ml.SampleCaptions \

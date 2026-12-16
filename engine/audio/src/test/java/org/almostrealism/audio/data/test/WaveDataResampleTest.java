@@ -188,6 +188,115 @@ public class WaveDataResampleTest extends TestSuiteBase {
 	}
 
 	/**
+	 * {@link WaveData#leading(int)} copies the first frames of every channel, in the layout of
+	 * the source, and refuses a length that is not positive or longer than the audio.
+	 */
+	@Test(timeout = 60000)
+	public void leadingCopiesTheFirstFramesOfEveryChannel() {
+		WaveData stereo = new WaveData(PackedCollection.of(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0).reshape(2, 4), 8000);
+		WaveData head = stereo.leading(3);
+		Assert.assertEquals(2, head.getChannelCount());
+		Assert.assertEquals(3, head.getFrameCount());
+		Assert.assertEquals(8000, head.getSampleRate());
+		Assert.assertArrayEquals(new double[] { 1.0, 2.0, 3.0 }, head.getChannelData(0).toArray(0, 3), 0.0);
+		Assert.assertArrayEquals(new double[] { 5.0, 6.0, 7.0 }, head.getChannelData(1).toArray(0, 3), 0.0);
+
+		WaveData mono = mono(PackedCollection.of(0.5, -0.25, 0.375), 8000);
+		WaveData first = mono.leading(1);
+		Assert.assertEquals(1, first.getData().getShape().getDimensions());
+		Assert.assertArrayEquals(new double[] { 0.5 }, first.getChannelData(0).toArray(0, 1), 0.0);
+		Assert.assertArrayEquals(new double[] { 0.5, -0.25, 0.375 },
+				mono.leading(3).getChannelData(0).toArray(0, 3), 0.0);
+
+		assertRefused(() -> mono.leading(0), "Cannot keep 0 of 3 frames");
+		assertRefused(() -> mono.leading(4), "Cannot keep 4 of 3 frames");
+		assertRefused(() -> stereo.leading(-1), "Cannot keep -1 of 4 frames");
+	}
+
+	/**
+	 * {@link WaveData#mono(int, int)} keeps exactly the beginning of {@link WaveData#mono(int)}
+	 * when lowering, raising or keeping the rate of stereo audio, so converting only the frames a
+	 * clip needs changes none of them.
+	 */
+	@Test(timeout = 60000)
+	public void boundedMonoMatchesTheBeginningOfTheFullConversion() {
+		int frames = 44100;
+		CollectionProducer time = integers(0, frames).multiply(c(2 * Math.PI / 44100));
+		PackedCollection samples = concat(0,
+				sin(time.multiply(c(440.0))).reshape(shape(1, frames)),
+				sin(time.multiply(c(9000.0))).reshape(shape(1, frames))).evaluate();
+		WaveData stereo = new WaveData(samples.reshape(2, frames), 44100);
+
+		assertBoundedMatchesFull(stereo, 16000, 4000);
+		assertBoundedMatchesFull(stereo, 48000, 1000);
+		assertBoundedMatchesFull(stereo, 44100, 2500);
+	}
+
+	/**
+	 * {@link WaveData#mono(int, int)} returns the whole conversion when it already fits, returns
+	 * mono audio at the rate itself when it is short enough, copies a long mono clip at the rate
+	 * rather than returning it, and refuses a bound or a rate that is not positive.
+	 */
+	@Test(timeout = 60000)
+	public void boundedMonoBoundaries() {
+		WaveData stereo = new WaveData(PackedCollection.of(1.0, 2.0, 3.0, 3.0, 2.0, -1.0).reshape(2, 3), 32000);
+		WaveData whole = stereo.mono(32000, 10);
+		Assert.assertEquals(3, whole.getFrameCount());
+		Assert.assertArrayEquals(new double[] { 2.0, 2.0, 1.0 }, whole.getChannelData(0).toArray(0, 3), 1e-6);
+
+		WaveData audio = mono(PackedCollection.of(0.5, -0.25, 0.375), 32000);
+		Assert.assertSame(audio, audio.mono(32000, 3));
+
+		WaveData head = audio.mono(32000, 2);
+		Assert.assertNotSame(audio, head);
+		Assert.assertEquals(2, head.getFrameCount());
+		Assert.assertArrayEquals(new double[] { 0.5, -0.25 }, head.getChannelData(0).toArray(0, 2), 0.0);
+		Assert.assertArrayEquals(new double[] { 0.5, -0.25, 0.375 },
+				audio.getChannelData(0).toArray(0, 3), 0.0);
+
+		assertRefused(() -> audio.mono(32000, 0), "Cannot keep 0 frames");
+		assertRefused(() -> audio.mono(32000, Integer.MIN_VALUE), "Cannot keep " + Integer.MIN_VALUE + " frames");
+		assertRefused(() -> audio.mono(0, 10), "Sample rates must be positive");
+	}
+
+	/**
+	 * Asserts that {@link WaveData#mono(int, int)} returns {@code maxFrames} frames equal to the
+	 * first {@code maxFrames} frames of {@link WaveData#mono(int)}.
+	 *
+	 * @param audio      audio longer than the bound, at its rate and the new one
+	 * @param sampleRate the new sample rate
+	 * @param maxFrames  the bound
+	 */
+	private void assertBoundedMatchesFull(WaveData audio, int sampleRate, int maxFrames) {
+		WaveData full = audio.mono(sampleRate);
+		WaveData bounded = audio.mono(sampleRate, maxFrames);
+		Assert.assertTrue(full.getFrameCount() > maxFrames);
+		Assert.assertEquals(sampleRate, bounded.getSampleRate());
+		Assert.assertEquals(1, bounded.getChannelCount());
+		Assert.assertEquals(maxFrames, bounded.getFrameCount());
+		Assert.assertArrayEquals(full.getChannelData(0).toArray(0, maxFrames),
+				bounded.getChannelData(0).toArray(0, maxFrames), 1e-5);
+	}
+
+	/**
+	 * Asserts that an action is refused with an {@link IllegalArgumentException} of the given
+	 * message.
+	 *
+	 * @param action  the action
+	 * @param message the message expected
+	 */
+	private static void assertRefused(Runnable action, String message) {
+		try {
+			action.run();
+		} catch (IllegalArgumentException e) {
+			Assert.assertEquals(message, e.getMessage());
+			return;
+		}
+
+		Assert.fail("Expected the refusal: " + message);
+	}
+
+	/**
 	 * The amplitude of one frequency in the middle half of a signal, as a single DFT bin.
 	 *
 	 * @param signal     the samples

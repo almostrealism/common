@@ -196,6 +196,9 @@ PackedCollection samples = data.getCollection();
 // Mix down to one channel at a model's rate, low-passed first when the rate is lower
 WaveData mono = data.mono(16000);
 
+// The same, converting only as much of the beginning as the first 480000 frames need
+WaveData clip = data.mono(16000, 480000);
+
 // Perform FFT analysis (1024 bins)
 PackedCollection spectrum = data.getFrequencyDomain(position);
 
