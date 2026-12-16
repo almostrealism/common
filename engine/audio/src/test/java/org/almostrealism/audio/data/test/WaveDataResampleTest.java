@@ -87,6 +87,31 @@ public class WaveDataResampleTest extends TestSuiteBase {
 		Assert.assertArrayEquals(expected, resampled(ramp0to3(), 8, 4), 1e-5);
 	}
 
+	/**
+	 * Resampling between rates whose reduced ratio has a period above one reads every frame at
+	 * {@code i * fromRate / toRate}, across many periods, both up and down, including a ratio
+	 * whose reduced advance exceeds its period ({@code 441/160}); repeating the call gives the
+	 * same samples.
+	 */
+	@Test(timeout = 60000)
+	public void multiFramePeriodsReadExactPositions() {
+		Assert.assertArrayEquals(new double[] { 0.0, 1.5, 3.0, 4.5 },
+				resampled(PackedCollection.of(0.0, 1.0, 2.0, 3.0, 4.0, 5.0), 3, 2), 1e-5);
+		Assert.assertArrayEquals(new double[] { 0.0, 2.0 / 3.0, 4.0 / 3.0, 2.0, 8.0 / 3.0, 3.0 },
+				resampled(ramp0to3(), 2, 3), 1e-5);
+
+		int frames = 1000;
+		int length = WaveData.resampledFrameCount(frames, 44100, 16000);
+		Assert.assertEquals(363, length);
+
+		double[] expected = new double[length];
+		for (int i = 0; i < length; i++) expected[i] = i * 441.0 / 160.0;
+
+		double[] first = resampled(integers(0, frames).evaluate(), 44100, 16000);
+		Assert.assertArrayEquals(expected, first, 1e-3);
+		Assert.assertArrayEquals(first, resampled(integers(0, frames).evaluate(), 44100, 16000), 0.0);
+	}
+
 	/** A clip too short to keep a frame at the lower rate still keeps one. */
 	@Test(timeout = 60000)
 	public void aClipTooShortToKeepAFrameKeepsOne() {

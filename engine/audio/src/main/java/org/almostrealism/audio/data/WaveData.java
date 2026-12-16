@@ -43,7 +43,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
 import java.util.function.Supplier;
-import java.util.stream.IntStream;
 
 /**
  * Primary container for audio sample data with FFT analysis capabilities.
@@ -409,7 +408,7 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	 * <p>The interpolation is expressed as a producer computation so it runs through
 	 * the framework's compiled, device-resident path rather than copying the samples to
 	 * a host {@code double[]} and looping in Java. Output frame {@code i} reads source
-	 * position {@code i*step}; the floor of that position is the left neighbour and
+	 * position {@code i * getSampleRate() / sampleRate}; the floor of that position is the left neighbour and
 	 * {@code position-floor} its fraction, each neighbour clamped to the last source frame
 	 * so the final frames do not read past the end. The position is never formed as a
 	 * single-precision product: with the rates reduced to {@code advance/period} by their
@@ -417,7 +416,15 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	 * frames after source frame {@code n*advance}, so the floor is a sum of integers and the
 	 * fraction a ratio of integers within one period. Both are therefore exact, and every
 	 * output frame is the same however the computation is split into kernels or however
-	 * many frames the source has. {@code frames} is always at least one: a
+	 * many frames the source has. The per-period floor and fraction tables are part of the
+	 * same computation, derived from {@code integers(0, period)} with
+	 * {@code advance = whole*period + step}: residue {@code r} lies
+	 * {@code r*whole + (r*step - m)/period} frames after its period's origin with fraction
+	 * {@code m/period}, where {@code m = r*step mod period}. Every intermediate is an integer
+	 * below {@code period*step}, so the floors are exact in single precision whenever that
+	 * product is below 2<sup>24</sup>, which holds for every pair of common audio rates
+	 * (44100 to 48000 reduces to {@code 147/160}), and each fraction is the single rounded
+	 * product of {@code m} and {@code 1/period}. {@code frames} is always at least one: a
 	 * {@link WaveData} wraps a {@link PackedCollection}, which rejects a zero-size buffer,
 	 * so an empty channel can neither reach this code nor be returned from it.</p>
 	 *
@@ -441,13 +448,21 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 		int period = sampleRate / divisor;
 		int periods = (length + period - 1) / period;
 
+		int whole = advance / period;
+		int step = advance % period;
+
+		// TODO(review): tables lose FP32 exactness when period*step >= 2^24 (coprime rates such as 44101 to 16000).
+		CollectionProducer residues = integers(0, period);
+		CollectionProducer spill = residues.multiply(c(step));
+		CollectionProducer remainders = mod(spill, c(period));
+		CollectionProducer offsetTable = residues.multiply(c(whole))
+				.add(floor(spill.subtract(remainders).divide(c(period)).add(c(0.5))));
+		CollectionProducer fractionTable = remainders.multiply(c(1.0 / period));
+
 		CollectionProducer origins = repeat(period, traverse(1,
 				integers(0, periods).multiply(c(advance)).reshape(periods, 1)));
-		// TODO(review): c(double...) allocates two period-sized tables per call that are never destroyed.
-		CollectionProducer offsets = repeat(periods, c(IntStream.range(0, period)
-				.mapToDouble(r -> (double) ((long) r * advance / period)).toArray()));
-		CollectionProducer fractions = repeat(periods, c(IntStream.range(0, period)
-				.mapToDouble(r -> ((long) r * advance % period) / (double) period).toArray()));
+		CollectionProducer offsets = repeat(periods, traverse(0, offsetTable));
+		CollectionProducer fractions = repeat(periods, traverse(0, fractionTable));
 
 		Producer<PackedCollection> samples = cp(source);
 		CollectionProducer floors = subset(shape(length),
