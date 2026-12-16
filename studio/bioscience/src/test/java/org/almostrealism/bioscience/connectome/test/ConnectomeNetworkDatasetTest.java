@@ -16,7 +16,6 @@
 
 package org.almostrealism.bioscience.connectome.test;
 
-import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import io.almostrealism.compute.ComputeRequirement;
 import org.almostrealism.bioscience.connectome.ConnectomeNetwork;
@@ -35,7 +34,7 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.stream.IntStream;
-import java.util.stream.StreamSupport;
+import java.util.stream.LongStream;
 
 /**
  * The sugar-sensing experiment of Shiu et al. (2024) on whole-brain connectomes, compared with the
@@ -54,7 +53,10 @@ import java.util.stream.StreamSupport;
  * {@link #MALE_CNS_CONTROL_FRACTION} of its sugar rate.</p>
  *
  * <p>On FlyWire 630 the references are written by {@code brian2_reference.py sugar}, which drives
- * the 21 sugar gustatory receptor neurons of the paper. On MaleCNS they are written by
+ * the 21 sugar gustatory receptor neurons of the paper. Two more are written by
+ * {@code brian2_reference.py experiment} on the converted FlyWire 630 connectome, for the
+ * paper's two other manipulations: the sugar neurons at 100 Hz with a neuron silenced, and the
+ * sugar neurons at 100 Hz against the 21 bitter gustatory receptor neurons at 40 Hz. On MaleCNS they are written by
  * {@code brian2_reference.py experiment --name male-cns_<rate>Hz}, which runs the same model on
  * the converted connectome and records the neurons it was asked to drive.</p>
  *
@@ -89,6 +91,26 @@ public class ConnectomeNetworkDatasetTest extends NeuronConnectomeChecks {
 	};
 
 	/**
+	 * The FlyWire root ids of the 21 bitter gustatory receptor neurons that the authors drive
+	 * against the sugar neurons (the {@code neu_bitter} of their {@code figures.ipynb}).
+	 */
+	public static final long[] BITTER = {
+			720575940621778381L, 720575940602353632L, 720575940617094208L, 720575940619197093L,
+			720575940626287336L, 720575940618600651L, 720575940627692048L, 720575940630195909L,
+			720575940646212996L, 720575940610483162L, 720575940645743412L, 720575940627578156L,
+			720575940622298631L, 720575940621008895L, 720575940629146711L, 720575940610259370L,
+			720575940610481370L, 720575940619028208L, 720575940614281266L, 720575940613061118L,
+			720575940604027168L
+	};
+
+	/**
+	 * The FlyWire root id of the fastest neuron of the 100 Hz sugar reference, which the silencing
+	 * experiment silences, as the authors silence the most active neurons of a sugar experiment
+	 * one at a time. It is not a sugar neuron: it fires through the connectome.
+	 */
+	public static final long SUGAR_100HZ_FASTEST = 720575940622695448L;
+
+	/**
 	 * The largest fraction of its 150 Hz sugar rate at which each MaleCNS MN9 may fire under the
 	 * control input. It is the same relative scale as the MN9 agreement tolerance of
 	 * {@link #assertRatesAgree}, a factor of 5 to 7 above both Brian2 runs of the published model on
@@ -117,7 +139,18 @@ public class ConnectomeNetworkDatasetTest extends NeuronConnectomeChecks {
 	 * @return the directory
 	 */
 	private File reference(int rate) {
-		return reference(REFERENCE_PROPERTY, DERIVED + "/flywire/brian2-reference", "sugarR_630_" + rate + "Hz");
+		return flywireReference("sugarR_630_" + rate + "Hz");
+	}
+
+	/**
+	 * Returns the directory of a FlyWire 630 Brian2 reference by its experiment name, failing the
+	 * calling test when it is absent.
+	 *
+	 * @param experiment the name of the experiment, the reference's directory
+	 * @return the directory
+	 */
+	private File flywireReference(String experiment) {
+		return reference(REFERENCE_PROPERTY, DERIVED + "/flywire/brian2-reference", experiment);
 	}
 
 	/**
@@ -150,6 +183,41 @@ public class ConnectomeNetworkDatasetTest extends NeuronConnectomeChecks {
 	@TestProperties(longRunning = true, excludeProfiles = TestUtils.PIPELINE)
 	public void sugar100Hz() throws IOException {
 		assertMatchesBrian2(flywire630(), reference(100), MN9);
+	}
+
+	/**
+	 * Sugar input at 100 Hz with the fastest neuron of that experiment silenced agrees with
+	 * Brian2's {@code brian2_reference.py experiment --stimulate-ids <sugar> --silence-ids <that
+	 * neuron> --rate 100}. The silenced neuron keeps firing and is compared like every other.
+	 */
+	@Test(timeout = 2400000)
+	@TestDepth(2)
+	@TestProperties(longRunning = true, excludeProfiles = TestUtils.PIPELINE)
+	public void sugar100HzFastestSilenced() throws IOException {
+		File reference = flywireReference("sugar-silence-53886_630_100Hz");
+		JsonObject manifest = json(reference, "manifest.json").getAsJsonObject();
+		Assert.assertEquals(String.valueOf(SUGAR_100HZ_FASTEST),
+				manifest.getAsJsonArray("silenced").get(0).getAsString());
+		assertMatchesBrian2(flywire630(), reference, MN9);
+	}
+
+	/**
+	 * Sugar input at 100 Hz against bitter input at 40 Hz, a point of the authors' figure on
+	 * opposing tastes, agrees with Brian2's {@code brian2_reference.py experiment
+	 * --stimulate-ids <sugar> --stimulate2-ids <bitter> --rate 100 --rate2 40}. Bitter input at
+	 * this rate lowers MN9 by about a third. At 100 Hz it lowers MN9 to about 5 Hz, where two
+	 * Brian2 runs of 30 trials differ by about 11%, so no simulation could be held to the MN9
+	 * tolerance there (see the internals page).
+	 */
+	@Test(timeout = 2400000)
+	@TestDepth(2)
+	@TestProperties(longRunning = true, excludeProfiles = TestUtils.PIPELINE)
+	public void sugar100HzAgainstBitter40Hz() throws IOException {
+		File reference = flywireReference("sugar-bitter_630_100Hz_40Hz");
+		JsonObject manifest = json(reference, "manifest.json").getAsJsonObject();
+		Assert.assertArrayEquals(LongStream.of(BITTER).sorted().toArray(),
+				LongStream.of(bodyIds(manifest, "stimulated2")).sorted().toArray());
+		assertMatchesBrian2(flywire630(), reference, MN9);
 	}
 
 	/** Sugar input at 150 Hz, the model's default rate, agrees with Brian2. */
@@ -355,7 +423,8 @@ public class ConnectomeNetworkDatasetTest extends NeuronConnectomeChecks {
 	 * Runs the experiment a Brian2 reference describes and compares the mean rate of every neuron
 	 * with the reference's. The manifest gives the Poisson rate, the stimulated neurons (whose body
 	 * ids must be the connectome's at those indices), the number and length of the trials, and the
-	 * synapse weight (the model's when the manifest predates recording it). Every trial runs at
+	 * synapse weight (the model's when the manifest predates recording it), and, when it records
+	 * them, a second stimulated set with its rate and the silenced neurons. Every trial runs at
 	 * once, one replica each.
 	 *
 	 * @param directory the connectome directory
@@ -368,10 +437,10 @@ public class ConnectomeNetworkDatasetTest extends NeuronConnectomeChecks {
 		double rate = manifest.get("rate_hz").getAsDouble();
 		int trials = manifest.get("trials").getAsInt();
 		int steps = (int) Math.round(manifest.get("duration_s").getAsDouble() * 1000 / ConnectomeNetwork.DT);
-		int[] stimulated = StreamSupport.stream(manifest.getAsJsonArray("stimulated_indices").spliterator(), false)
-				.mapToInt(JsonElement::getAsInt).toArray();
-		long[] stimulatedIds = StreamSupport.stream(manifest.getAsJsonArray("stimulated").spliterator(), false)
-				.mapToLong(e -> Long.parseLong(e.getAsString())).toArray();
+		int[] stimulated = indices(manifest, "stimulated_indices");
+		long[] stimulatedIds = bodyIds(manifest, "stimulated");
+		int[] stimulated2 = indices(manifest, "stimulated2_indices");
+		int[] silenced = indices(manifest, "silenced_indices");
 
 		try (NeuronConnectome connectome = NeuronConnectome.load(directory);
 			 StateDictionary brian = new StateDictionary(reference.getPath())) {
@@ -379,12 +448,19 @@ public class ConnectomeNetworkDatasetTest extends NeuronConnectomeChecks {
 			Assert.assertEquals(connectome.getNeuronCount(), expected.length);
 			Assert.assertArrayEquals("stimulated body ids", stimulatedIds,
 					IntStream.of(stimulated).mapToLong(connectome::getBodyId).toArray());
+			Assert.assertArrayEquals("second stimulated body ids", bodyIds(manifest, "stimulated2"),
+					IntStream.of(stimulated2).mapToLong(connectome::getBodyId).toArray());
+			Assert.assertArrayEquals("silenced body ids", bodyIds(manifest, "silenced"),
+					IntStream.of(silenced).mapToLong(connectome::getBodyId).toArray());
 
 			ConnectomeNetwork network = new ConnectomeNetwork(connectome, null, synapseWeight(manifest),
 					trials, rate, 0, stimulated);
+			if (stimulated2.length > 0) network.stimulate(manifest.get("rate2_hz").getAsDouble(), stimulated2);
+			network.silence(silenced);
 			long start = System.currentTimeMillis();
 			double[] actual = network.meanRates(trials, steps).evaluate().toArray();
 			log("experiment=" + manifest.get("experiment").getAsString() + " stimulated=" + stimulated.length
+					+ " stimulated2=" + stimulated2.length + " silenced=" + silenced.length
 					+ " simulatedSeconds=" + trials * steps * ConnectomeNetwork.DT / 1000
 					+ " wallSeconds=" + (System.currentTimeMillis() - start) / 1000.0);
 			network.destroy();
