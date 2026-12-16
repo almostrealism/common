@@ -137,7 +137,8 @@ check_account() {
         echo "ERROR: java is not on PATH for $(id -un)." >&2
         ok=false
     fi
-    jars="$(find "${lib}" -maxdepth 1 -name '*.jar' 2>/dev/null | head -n 1)"
+    # A missing lib/ makes find fail; under pipefail that would end the script here silently.
+    jars="$(find "${lib}" -maxdepth 1 -name '*.jar' 2>/dev/null | head -n 1 || true)"
     if [ -z "${jars}" ] || [ ! -r "${jars}" ]; then
         echo "ERROR: $(id -un) cannot read the JARs under ${lib}." >&2
         ok=false

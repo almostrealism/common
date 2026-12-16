@@ -980,6 +980,14 @@ class AccountWorkerScriptTests(unittest.TestCase):
         self.assertNotIn("cannot read the JARs", result.stderr)
         self.assertTrue(os.path.isdir(os.path.join(self.home, "flowtree-agent", "workspace")))
 
+    def test_check_of_a_missing_lib_directory_reports_it_and_still_checks_the_workspace(self):
+        missing = os.path.join(self.tmp, "no-such-lib")
+        result = self.script("check", missing)
+        self.assertEqual(1, result.returncode)
+        self.assertIn("cannot read the JARs under %s" % missing, result.stderr)
+        self.assertTrue(os.path.isdir(os.path.join(self.home, "flowtree-agent", "workspace")),
+                        "check stopped before checking the workspace")
+
     def test_unknown_mode_prints_usage(self):
         result = self.script("start")
         self.assertEqual(2, result.returncode)
