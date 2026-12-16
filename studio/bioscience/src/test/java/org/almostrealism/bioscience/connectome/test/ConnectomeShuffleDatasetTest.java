@@ -16,7 +16,6 @@
 
 package org.almostrealism.bioscience.connectome.test;
 
-import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import io.almostrealism.compute.ComputeRequirement;
 import org.almostrealism.bioscience.connectome.ConnectomeNetwork;
@@ -33,7 +32,6 @@ import java.io.IOException;
 import java.util.Arrays;
 import java.util.function.DoubleUnaryOperator;
 import java.util.stream.IntStream;
-import java.util.stream.StreamSupport;
 
 /**
  * The shuffled-connectome control of Shiu et al. (2024) on FlyWire 630: the sugar experiment that
@@ -238,10 +236,9 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 					ComputeRequirement.GPU, ComputeRequirement.CPU), name);
 			JsonObject manifest = json(reference, "manifest.json").getAsJsonObject();
 			Assert.assertEquals(RATE, manifest.get("rate_hz").getAsDouble(), 0.0);
-			stimulated = StreamSupport.stream(manifest.getAsJsonArray("stimulated_indices").spliterator(), false)
-					.mapToInt(JsonElement::getAsInt).toArray();
-			stimulatedIds = StreamSupport.stream(manifest.getAsJsonArray("stimulated").spliterator(), false)
-					.mapToLong(e -> Long.parseLong(e.getAsString())).toArray();
+			stimulated = indices(manifest, "stimulated_indices");
+			stimulatedIds = bodyIds(manifest, "stimulated");
+			Assert.assertTrue("stimulated neurons recorded", stimulated.length > 0);
 			trials = manifest.get("trials").getAsInt();
 			steps = (int) Math.round(manifest.get("duration_s").getAsDouble() * 1000 / ConnectomeNetwork.DT);
 			synapseWeight = synapseWeight(manifest);
