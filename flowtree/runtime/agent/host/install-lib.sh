@@ -127,12 +127,15 @@ build_runtime() {
 
 # ── Stage and swap ─────────────────────────────────────────────────
 #
-# A new lib directory is assembled in full and moved into place in one
-# step, so the service never sees a half-copied classpath, and the JARs a
-# running JVM has open are moved aside rather than truncated under it.
-# Creates AGENT_HOME/bin, conf and logs; the caller installs the launcher
-# and properties afterwards.
-stage_runtime() {
+# A new lib directory is assembled in full (assemble_runtime) and moved into
+# place in one step (stage_runtime), so the service never sees a half-copied
+# classpath, and the JARs a running JVM has open are moved aside rather than
+# truncated under it. Between the two, the installer checks what can only be
+# checked against the new JARs (require_account_access), so a failed check
+# leaves the installed runtime exactly as it was.
+#
+# Assembles AGENT_HOME/lib.staging and creates AGENT_HOME/bin, conf and logs.
+assemble_runtime() {
     local runtime_jar="" candidate staging provenance_clean
     # The first runtime JAR in name order that is not a sources, javadoc or
     # tests attachment.
@@ -191,7 +194,12 @@ stage_runtime() {
         echo "installed_by=$(id -un)"
         echo "host=$(hostname)"
     } > "${staging}/BUILD_PROVENANCE"
+}
 
+# Swaps the lib directory assemble_runtime built into place; the caller
+# installs the launcher and properties afterwards.
+stage_runtime() {
+    local staging="${AGENT_HOME}/lib.staging"
     rm -rf "${AGENT_HOME}/lib.previous"
     if [ -d "${AGENT_HOME}/lib" ]; then
         mv "${AGENT_HOME}/lib" "${AGENT_HOME}/lib.previous"
@@ -332,20 +340,38 @@ build_worker_images() {
     done < <(container_nodes)
 }
 
+# Installs the account worker script to AGENT_HOME/bin, where run.sh points
+# FLOWTREE_ACCOUNT_WORKER and the sudoers grant names it. It is installed
+# ahead of the runtime swap because require_account_access must run it from
+# that path; its run/kill interface is the one the running Server already
+# uses. Replaced by rename, so a job starting meanwhile never runs a partial
+# copy.
+install_account_worker() {
+    local worker_script
+    worker_script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/account-worker.sh"
+    mkdir -p "${AGENT_HOME}/bin"
+    cp "${worker_script}" "${AGENT_HOME}/bin/account-worker.sh.new"
+    chmod 755 "${AGENT_HOME}/bin/account-worker.sh.new"
+    mv "${AGENT_HOME}/bin/account-worker.sh.new" "${AGENT_HOME}/bin/account-worker.sh"
+}
+
 # Fails unless every account Node can run a worker as its account: the
 # sudoers grant is in place for the installed account worker script, and the
-# account can read the JARs and create its workspace (account-worker.sh
-# check). Run after the script and JARs are installed, since the grant names
-# the installed path. A Node whose account cannot run the worker would accept
-# work it can never run, so this is found out at install, not at the first job.
+# account can read the JARs in the given lib directory and create its
+# workspace (account-worker.sh check). Run after install_account_worker,
+# since the grant names the installed path, and against the staged lib
+# directory before stage_runtime swaps it in, so a refusal leaves the
+# installed runtime alone. A Node whose account cannot run the worker would
+# accept work it can never run, so this is found out at install, not at the
+# first job.
 require_account_access() {
-    local index account script="${AGENT_HOME}/bin/account-worker.sh"
+    local lib="$1" index account script="${AGENT_HOME}/bin/account-worker.sh"
     while read -r index account; do
         if [ "${account}" = "-" ]; then
             echo "ERROR: ${NODES_FILE} configures account Node ${index} without nodes.${index}.account." >&2
             exit 1
         fi
-        if ! sudo -n -H -u "${account}" -- "${script}" check; then
+        if ! sudo -n -H -u "${account}" -- "${script}" check "${lib}"; then
             echo "ERROR: account Node ${index} cannot run its worker as ${account}." >&2
             echo "  $(id -un) needs a sudoers grant to run ${script} as ${account}" >&2
             echo "  (see nodes.properties.example), and ${account} must be able to traverse" >&2

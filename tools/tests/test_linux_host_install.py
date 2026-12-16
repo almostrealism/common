@@ -120,6 +120,12 @@ done
 exit 0
 """
 
+_FAKE_SUDO = r"""#!/bin/bash
+# Records its arguments to ${FAKE_SUDO_LOG} and exits ${FAKE_SUDO_EXIT:-0}.
+echo "$*" >> "${FAKE_SUDO_LOG:?}"
+exit "${FAKE_SUDO_EXIT:-0}"
+"""
+
 
 def _write(path, text, executable=False):
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -174,8 +180,9 @@ class _InstallFixture(unittest.TestCase):
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             shutil.copy2(os.path.join(_LINUX_DIR, name), dest)
         os.makedirs(os.path.join(agent, "host"), exist_ok=True)
-        shutil.copy2(os.path.join(_AGENT_DIR, "host", "install-lib.sh"),
-                     os.path.join(agent, "host", "install-lib.sh"))
+        for name in ("install-lib.sh", "account-worker.sh"):
+            shutil.copy2(os.path.join(_AGENT_DIR, "host", name),
+                         os.path.join(agent, "host", name))
         module = os.path.join(repo, "flowtree", "runtime")
         _write(os.path.join(module, "conf", "agent.properties"), "server.port=-1\n")
         _write(os.path.join(module, "target", "ar-flowtree-runtime-1.0.jar"), "jar")
@@ -204,6 +211,8 @@ class _InstallFixture(unittest.TestCase):
         _write(os.path.join(self.bin, "mvn"), _FAKE_MVN, True)
         _write(os.path.join(self.bin, "docker"), _FAKE_DOCKER, True)
         _write(os.path.join(self.bin, "java"), "#!/bin/bash\nexit 0\n", True)
+        _write(os.path.join(self.bin, "sudo"), _FAKE_SUDO, True)
+        self.sudo_log = os.path.join(self.tmp, "sudo.log")
 
     def _kill_pids(self):
         for pid in self.pids:
@@ -232,6 +241,7 @@ class _InstallFixture(unittest.TestCase):
             "PATH": self.bin + os.pathsep + "/usr/bin:/bin:/usr/sbin:/sbin",
             "HOME": self.home,
             "FAKE_SYSTEMD_STATE": self.state,
+            "FAKE_SUDO_LOG": self.sudo_log,
             "FLOWTREE_AGENT_HOME": self.agent_home,
             "CONNECT_TIMEOUT_SECONDS": timeout_seconds,
         }
@@ -609,6 +619,44 @@ class PreconditionTests(_InstallFixture):
         self.assertEqual(1, result.returncode)
         self.assertIn("may contain only", result.stderr)
 
+    def test_account_node_that_cannot_run_its_worker_leaves_the_installed_runtime_alone(self):
+        self.render()
+        lib = os.path.join(self.agent_home, "lib")
+        provenance = _read(os.path.join(lib, "BUILD_PROVENANCE"))
+        properties = os.path.join(self.agent_home, "conf", "agent.properties")
+        installed_properties = _read(properties)
+        _write(os.path.join(self.agent_home, "nodes.properties"),
+               "nodes.0.kind=account\nnodes.0.account=agent0\n")
+        result = self.run_install(FAKE_SUDO_EXIT="1")
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn("cannot run its worker as agent0", result.stderr)
+        self.assertEqual(provenance, _read(os.path.join(lib, "BUILD_PROVENANCE")))
+        self.assertFalse(os.path.exists(os.path.join(self.agent_home, "lib.previous")))
+        self.assertEqual(installed_properties, _read(properties))
+        self.assertNotIn("is not registered", result.stderr)
+
+    def test_account_node_is_checked_against_the_staged_jars_then_installed(self):
+        _write(os.path.join(self.agent_home, "nodes.properties"),
+               "nodes.0.kind=account\nnodes.0.account=agent0\n")
+        result = self.run_install()
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn("is not registered", result.stderr)
+        script = os.path.join(self.agent_home, "bin", "account-worker.sh")
+        self.assertEqual(["-n -H -u agent0 -- %s check %s"
+                          % (script, os.path.join(self.agent_home, "lib.staging"))],
+                         _read(self.sudo_log).splitlines())
+        self.assertEqual(_read(os.path.join(_AGENT_DIR, "host", "account-worker.sh")), _read(script))
+        self.assertTrue(os.access(script, os.X_OK))
+        self.assertFalse(os.path.exists(script + ".new"))
+        self.assertIn("nodes.0.kind=account",
+                      _read(os.path.join(self.agent_home, "conf", "agent.properties")))
+        self.assertTrue(os.path.exists(os.path.join(self.agent_home, "lib", "BUILD_PROVENANCE")))
+        self.assertFalse(os.path.exists(os.path.join(self.agent_home, "lib.staging")))
+
+    def test_without_account_nodes_no_account_is_checked(self):
+        self.render()
+        self.assertFalse(os.path.exists(self.sudo_log))
+
 
 class UnitTemplateTests(unittest.TestCase):
     """The template may only use directives register-unit.sh accepts."""
@@ -728,13 +776,6 @@ class WorkerImageTests(unittest.TestCase):
             self.assertLess(images, swap, installer)
 
 
-_FAKE_SUDO = r"""#!/bin/bash
-# Records its arguments to ${FAKE_SUDO_LOG} and exits ${FAKE_SUDO_EXIT:-0}.
-echo "$*" >> "${FAKE_SUDO_LOG:?}"
-exit "${FAKE_SUDO_EXIT:-0}"
-"""
-
-
 class AccountNodeAccessTests(unittest.TestCase):
     """The shared helpers that list account Nodes and check each account can run a worker."""
 
@@ -775,32 +816,124 @@ class AccountNodeAccessTests(unittest.TestCase):
         self.assertEqual(["1 colima colima flowtree/agent:latest"], result.stdout.splitlines())
 
     def test_each_account_is_checked_through_the_installed_script(self):
-        result = self.run_helper("require_account_access",
+        result = self.run_helper("require_account_access /staged/lib",
                                  "nodes.0.kind=account\nnodes.0.account=agent0\n"
                                  "nodes.1.kind=account\nnodes.1.account=agent1\n")
         self.assertEqual(0, result.returncode, result.stderr)
         script = "/home/worker/flowtree-agent/bin/account-worker.sh"
-        self.assertEqual(["-n -H -u agent0 -- %s check" % script,
-                          "-n -H -u agent1 -- %s check" % script], self.sudo_calls())
+        self.assertEqual(["-n -H -u agent0 -- %s check /staged/lib" % script,
+                          "-n -H -u agent1 -- %s check /staged/lib" % script], self.sudo_calls())
 
     def test_an_account_that_cannot_run_the_worker_is_refused(self):
-        result = self.run_helper("require_account_access",
+        result = self.run_helper("require_account_access /staged/lib",
                                  "nodes.0.kind=account\nnodes.0.account=agent1\n", sudo_exit=1)
         self.assertNotEqual(0, result.returncode)
         self.assertIn("sudoers", result.stderr)
 
     def test_an_account_node_without_an_account_is_refused(self):
-        result = self.run_helper("require_account_access", "nodes.0.kind=account\n")
+        result = self.run_helper("require_account_access /staged/lib", "nodes.0.kind=account\n")
         self.assertNotEqual(0, result.returncode)
         self.assertIn("nodes.0.account", result.stderr)
         self.assertEqual([], self.sudo_calls())
 
-    def test_macos_installer_checks_accounts_after_installing_the_script(self):
-        text = _read(os.path.join(_AGENT_DIR, "macos/install.sh"))
-        installed = text.find("bin/account-worker.sh\"\n")
-        check = text.find("\nrequire_account_access\n")
-        self.assertGreater(installed, 0)
-        self.assertGreater(check, installed)
+    def test_each_installer_checks_accounts_after_installing_the_script_and_before_the_swap(self):
+        for installer in ("macos/install.sh", "linux/install.sh"):
+            text = _read(os.path.join(_AGENT_DIR, installer))
+            assembled = text.find("\nassemble_runtime\n")
+            installed = text.find("\ninstall_account_worker\n")
+            check = text.find('\nrequire_account_access "${AGENT_HOME}/lib.staging"\n')
+            swap = text.find("\nstage_runtime\n")
+            self.assertGreater(assembled, 0, installer)
+            self.assertGreater(installed, 0, installer)
+            self.assertGreater(check, max(assembled, installed), installer)
+            self.assertGreater(swap, check, installer)
+
+    def test_each_launcher_points_account_nodes_at_the_installed_script(self):
+        export = ('export FLOWTREE_ACCOUNT_WORKER="${FLOWTREE_ACCOUNT_WORKER:-'
+                  '${AGENT_HOME}/bin/account-worker.sh}"')
+        for launcher in ("macos/run.sh", "linux/run.sh"):
+            self.assertIn(export, _read(os.path.join(_AGENT_DIR, launcher)), launcher)
+
+
+class AccountWorkerScriptTests(unittest.TestCase):
+    """``account-worker.sh`` run directly as the current account, without sudo."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="account_worker_")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.home = os.path.join(self.tmp, "home")
+        os.makedirs(self.home)
+        self.pids = []
+        self.addCleanup(self._kill_pids)
+
+    def _kill_pids(self):
+        for pid in self.pids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+    def script(self, *args):
+        return subprocess.run(["bash", os.path.join(_AGENT_DIR, "host", "account-worker.sh"), *args],
+                              capture_output=True, text=True, timeout=60,
+                              env={"HOME": self.home, "PATH": "/usr/bin:/bin"})
+
+    def spawn_worker(self, name):
+        """Starts a detached process whose command line carries the worker's launch argument.
+
+        Detached, like ``_detached_sleep``: a direct child of the test would
+        linger as a zombie after the kill and still look alive.
+        """
+        out = subprocess.run(["bash", "-c",
+                              'bash -c "sleep 120; :" "-Dflowtree.launch=$1" >/dev/null 2>&1 & echo $!',
+                              "bash", name],
+                             capture_output=True, text=True, timeout=10, check=True)
+        pid = int(out.stdout.strip())
+        self.pids.append(pid)
+        return pid
+
+    def test_kill_of_a_dotted_name_does_not_stop_a_name_the_dot_would_match(self):
+        if shutil.which("pgrep") is None:
+            self.skipTest("pgrep is not installed on this host")
+        other = self.spawn_worker("job-aXb")
+        result = self.script("kill", "job-a.b")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertTrue(_pid_alive(other), "kill job-a.b stopped the worker named job-aXb")
+
+    def test_kill_stops_the_worker_with_exactly_that_name(self):
+        if shutil.which("pgrep") is None:
+            self.skipTest("pgrep is not installed on this host")
+        target = self.spawn_worker("job-a.b")
+        other = self.spawn_worker("job-a.bc")
+        result = self.script("kill", "job-a.b")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertFalse(_pid_alive(target))
+        self.assertTrue(_pid_alive(other))
+
+    def test_kill_refuses_a_name_outside_the_generated_alphabet(self):
+        for name in ("", "a b", "a*", "a|b", "$(id)"):
+            with self.subTest(name=name):
+                result = self.script("kill", name)
+                self.assertEqual(2, result.returncode)
+                self.assertIn("invalid worker name", result.stderr)
+
+    def test_check_reads_the_jars_of_the_lib_directory_it_is_given(self):
+        empty = os.path.join(self.tmp, "empty-lib")
+        os.makedirs(empty)
+        result = self.script("check", empty)
+        self.assertEqual(1, result.returncode)
+        self.assertIn("cannot read the JARs under %s" % empty, result.stderr)
+
+        staged = os.path.join(self.tmp, "staged-lib")
+        _write(os.path.join(staged, "ar-flowtree-runtime-1.0.jar"), "jar")
+        result = self.script("check", staged)
+        self.assertNotIn("cannot read the JARs", result.stderr)
+        self.assertTrue(os.path.isdir(os.path.join(self.home, "flowtree-agent", "workspace")))
+
+    def test_unknown_mode_prints_usage(self):
+        result = self.script("start")
+        self.assertEqual(2, result.returncode)
+        self.assertIn("check [<lib>]", result.stderr)
 
 
 class AgentToolPathTests(unittest.TestCase):

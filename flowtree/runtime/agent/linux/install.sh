@@ -221,6 +221,12 @@ build_worker_images
 
 # ── Stage and swap ─────────────────────────────────────────────────
 
+assemble_runtime
+# Every account Node must be able to run its worker, from the JARs about to
+# be installed, before the swap; see require_account_access in
+# ../host/install-lib.sh.
+install_account_worker
+require_account_access "${AGENT_HOME}/lib.staging"
 stage_runtime
 install_agent_properties
 # The launcher is replaced the same way: Restart=always may start it at any

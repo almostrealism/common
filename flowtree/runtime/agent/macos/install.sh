@@ -183,21 +183,18 @@ build_worker_images
 
 # ── Stage and swap ─────────────────────────────────────────────────
 
+assemble_runtime
+# Every account Node must be able to run its worker, from the JARs about to
+# be installed, before the swap; see require_account_access in
+# ../host/install-lib.sh.
+install_account_worker
+require_account_access "${AGENT_HOME}/lib.staging"
 stage_runtime
 install_agent_properties
 cp "${SCRIPT_DIR}/run.sh" "${AGENT_HOME}/bin/run.sh"
 chmod +x "${AGENT_HOME}/bin/run.sh"
-# Account Nodes start each job as another account through this script; it
-# must sit beside lib/, where the sudoers grant and run.sh expect it.
-cp "${SCRIPT_DIR}/../host/account-worker.sh" "${AGENT_HOME}/bin/account-worker.sh"
-chmod 755 "${AGENT_HOME}/bin/account-worker.sh"
 
 echo "Installed $(ls "${AGENT_HOME}"/lib/*.jar 2>/dev/null | wc -l | tr -d ' ') JARs to ${AGENT_HOME}/lib"
-
-# Every account Node must be able to run its worker before the Server that
-# advertises it restarts; see require_account_access in ../host/install-lib.sh.
-require_account_access
-
 
 # ── Service definition ─────────────────────────────────────────────
 #

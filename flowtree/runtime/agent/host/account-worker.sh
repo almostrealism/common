@@ -25,10 +25,12 @@
 #                started (the coding agent, its tools): TERM, then KILL
 #                whatever is left after a grace period. A name with no
 #                running worker is not an error — the job may have ended.
-#   check        Report whether this account can run a worker: java and
-#                the JARs reachable, the workspace creatable. Exits
-#                non-zero if not. The installer runs it for every account
-#                Node before restarting the Server.
+#   check [<lib>]
+#                Report whether this account can run a worker: java and
+#                the JARs under <lib> (default: the lib/ beside bin/)
+#                readable, the workspace creatable. Exits non-zero if not.
+#                The installer runs it for every account Node against the
+#                staged JARs, before swapping them in.
 #
 # Environment (kept by sudo from the Server's environment):
 #   CLAUDE_CODE_OAUTH_TOKEN / ANTHROPIC_API_KEY, FLOWTREE_ROOT_HOST/PORT,
@@ -49,7 +51,7 @@ KILL_GRACE_SECONDS=10
 export PATH="/opt/homebrew/bin:/opt/homebrew/opt/openjdk@17/bin:/usr/local/bin:${HOME}/.local/bin:${HOME}/.npm-global/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 usage() {
-    echo "Usage: $0 run <name> | kill <name> | check" >&2
+    echo "Usage: $0 run <name> | kill <name> | check [<lib>]" >&2
     exit 2
 }
 
@@ -102,8 +104,12 @@ with_descendants() {
 }
 
 kill_worker() {
-    local name="$1" roots pids remaining
-    roots="$(pgrep -u "$(id -u)" -f -- "-Dflowtree\.launch=${name}( |$)" 2>/dev/null || true)"
+    local name="$1" pattern roots pids remaining
+    # require_name admits '.', the one character in a name that a regular
+    # expression reads as a metacharacter; escaped, the pattern matches only
+    # this worker's own launch argument.
+    pattern="${name//./\\.}"
+    roots="$(pgrep -u "$(id -u)" -f -- "-Dflowtree\.launch=${pattern}( |$)" 2>/dev/null || true)"
     if [ -z "${roots}" ]; then
         return 0
     fi
@@ -126,14 +132,14 @@ kill_worker() {
 }
 
 check_account() {
-    local ok=true jars
+    local lib="${1:-${AGENT_LIB}}" ok=true jars
     if ! command -v java >/dev/null 2>&1; then
         echo "ERROR: java is not on PATH for $(id -un)." >&2
         ok=false
     fi
-    jars="$(find "${AGENT_LIB}" -maxdepth 1 -name '*.jar' 2>/dev/null | head -n 1)"
+    jars="$(find "${lib}" -maxdepth 1 -name '*.jar' 2>/dev/null | head -n 1)"
     if [ -z "${jars}" ] || [ ! -r "${jars}" ]; then
-        echo "ERROR: $(id -un) cannot read the JARs under ${AGENT_LIB}." >&2
+        echo "ERROR: $(id -un) cannot read the JARs under ${lib}." >&2
         ok=false
     fi
     if ! mkdir -p "$(workspace)" 2>/dev/null; then
@@ -159,7 +165,7 @@ case "${1:-}" in
         kill_worker "$2"
         ;;
     check)
-        check_account
+        check_account "${2:-}"
         ;;
     *)
         usage

@@ -44,8 +44,8 @@
 #        chmod o+x /Users/worker /Users/worker/flowtree-agent
 #      (bin/ and lib/ are created world-readable by install.sh);
 #   3. java, git and claude installed where each account's PATH finds them.
-# install.sh runs `account-worker.sh check` as every account and refuses
-# to restart the Server until each one passes. An account Node takes the
+# install.sh runs `account-worker.sh check` as every account against the
+# new JARs and refuses to install them until each one passes. An account Node takes the
 # host's labels; give each one an `account` label so a job can target it.
 #
 # There is no default platform label and no platform defaulting at
