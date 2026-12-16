@@ -317,7 +317,9 @@ not a reviewer.
 6. Run the tests you wrote to confirm they pass.
 7. Reply, threaded to the original comment, to each review comment you acted on
    whose author is safe to answer — the review feedback section above says
-   who that is. Leave the rest unanswered.
+   who that is. Leave the rest unanswered. Reply only with `github_pr_reply`,
+   passing the thread's root comment id. Never answer by creating a new review
+   comment at the same path and line.
 8. Send a summary of what you changed and why. Organize by category.
    For each fix, include the file path and a one-line explanation. List the
    follow-up tasks you filed for out-of-scope issues, with their ids. Say which

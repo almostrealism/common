@@ -21,6 +21,7 @@ import github_api
 import github_check_status
 import companion_prs
 import private_link_incident
+import review_threads
 import server
 from server import mcp
 
@@ -249,8 +250,22 @@ def github_pr_review_comments(
             view even though the original finding is still on record —
             pass ``include_resolved=True`` to see it.
 
+    Each comment carries ``in_reply_to_id``: the id of the comment it replies
+    to, or ``None`` for a thread's root comment, and ``thread_root_id``: the
+    id of its thread's root, the id to pass to ``github_pr_reply``. Each root comment also
+    carries its thread's state: ``thread_comment_count``,
+    ``thread_last_author`` and ``thread_answered``. ``thread_answered`` is
+    ``True`` when the thread's latest comment is from the agent account (the
+    account replies are posted as, reported as ``agent_login``) and ``False``
+    when a reviewer spoke last. An unresolved thread with
+    ``thread_answered=False`` is one that still needs a response.
+
     Returns:
-        List of review comments.
+        dict with ok, ``comments`` (the newest 50, plus the root of every
+        thread they reach, newest first), ``count`` and
+        ``agent_login``; or ok=False with error details. With companion
+        PRs, each ``prs`` entry carries its repository's ``agent_login``,
+        and the top-level field is omitted when they differ.
     """
     owner, repo_name, pr_number, effective_branch, companions, primary_error, err = (
         _resolve_pr_listing(
@@ -259,96 +274,9 @@ def github_pr_review_comments(
         return err
     return companion_prs.combine(
         "comments", owner, repo_name, pr_number, effective_branch, companions,
-        lambda o, r, n: _fetch_review_comments(o, r, n, include_resolved),
+        lambda o, r, n: review_threads.fetch_review_comments(o, r, n, include_resolved),
         primary_error=primary_error)
 
-
-def _fetch_review_comments(owner: str, repo: str, pr_number: int,
-                           include_resolved: bool) -> dict:
-    """Read the review-thread comments of one pull request.
-
-    Args:
-        owner: Repository owner.
-        repo: Repository name.
-        pr_number: The PR number.
-        include_resolved: Include comments of resolved threads, each with an
-            ``is_resolved`` field.
-
-    Returns:
-        ``{"ok": True, "comments": [...], "count": n}`` (newest first, at most
-        50) or an error dict.
-    """
-    # Fetch unresolved review threads via GraphQL (paginated).
-    # The REST /pulls/{pr}/comments endpoint caps at 30 per page and does not
-    # expose thread-level resolution state, so we use the GraphQL API instead.
-    REVIEW_THREADS_QUERY = """
-    query($owner: String!, $repo: String!, $pr: Int!, $cursor: String) {
-      repository(owner: $owner, name: $repo) {
-        pullRequest(number: $pr) {
-          reviewThreads(first: 100, after: $cursor) {
-            pageInfo { hasNextPage endCursor }
-            nodes {
-              isResolved
-              comments(first: 50) {
-                nodes {
-                  databaseId
-                  path
-                  line
-                  originalLine
-                  body
-                  author { login }
-                  createdAt
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-    """
-
-    all_comments = []
-    cursor = None
-    while True:
-        variables = {"owner": owner, "repo": repo, "pr": pr_number, "cursor": cursor}
-        result = server._github_graphql_request(REVIEW_THREADS_QUERY, variables)
-
-        if isinstance(result, dict) and not result.get("ok", True) is False:
-            if "errors" in result:
-                return {"ok": False, "error": result["errors"][0].get("message", "GraphQL error")}
-        if not isinstance(result, dict) or "data" not in result:
-            return result if isinstance(result, dict) else {"ok": False, "error": "Unexpected response from GitHub GraphQL"}
-
-        pr_data = (result.get("data") or {}).get("repository", {}).get("pullRequest") or {}
-        threads_connection = pr_data.get("reviewThreads", {})
-        threads = threads_connection.get("nodes", [])
-
-        for thread in threads:
-            is_resolved = bool(thread.get("isResolved"))
-            if is_resolved and not include_resolved:
-                continue
-            for c in thread.get("comments", {}).get("nodes", []):
-                comment = {
-                    "id": c.get("databaseId"),
-                    "path": c.get("path"),
-                    "line": c.get("line") or c.get("originalLine"),
-                    "body": c.get("body"),
-                    "user": (c.get("author") or {}).get("login"),
-                    "created_at": c.get("createdAt"),
-                    "in_reply_to_id": None,
-                }
-                if include_resolved:
-                    comment["is_resolved"] = is_resolved
-                all_comments.append(comment)
-
-        page_info = threads_connection.get("pageInfo", {})
-        if not page_info.get("hasNextPage"):
-            break
-        cursor = page_info.get("endCursor")
-
-    all_comments.sort(key=lambda c: c.get("created_at") or "", reverse=True)
-    top_comments = all_comments[:50]
-    return {"ok": True, "comments": top_comments, "count": len(top_comments)}
 
 @mcp.tool()
 def github_pr_reviews(
@@ -535,10 +463,17 @@ def github_pr_reply(
     org: str = "",
     repo: str = "",
 ) -> dict:
-    """Reply to a pull request review comment.
+    """Reply to a pull request review comment, inside the reviewer's thread.
+
+    The reply is created with GitHub's reply endpoint, so it is nested under
+    the thread's root comment. When ``comment_id`` is itself a reply, it is
+    resolved to the root of its thread first. Answer a review thread only
+    with this tool, never by creating a new review comment at the same path
+    and line.
 
     Args:
-        comment_id: The ID of the review comment to reply to.
+        comment_id: The ID of any comment in the thread being answered;
+            normally the thread's root comment.
         body: The reply text.
         pr_number: The PR number.
         workstream_id: Workstream to resolve repo from. Defaults to token context.
@@ -549,7 +484,8 @@ def github_pr_reply(
         repo: GitHub repository name. Must be passed together with ``org``.
 
     Returns:
-        The created reply.
+        ``{"ok": True, "id": ..., "in_reply_to_id": root_id}``, or ok=False
+        with error details, including when GitHub did not thread the reply.
     """
     server._require_scope("github")
     if org and repo:
@@ -567,14 +503,7 @@ def github_pr_reply(
 
     server._audit("github_pr_reply", comment_id=comment_id, pr_number=pr_number)
 
-    result = server._github_request(
-        "POST",
-        f"/repos/{owner}/{repo}/pulls/{pr_number}/comments/{comment_id}/replies",
-        {"body": body},
-    )
-    if result.get("id"):
-        return {"ok": True, "id": result["id"]}
-    return result
+    return review_threads.reply_in_thread(owner, repo, pr_number, comment_id, body)
 
 @mcp.tool()
 def github_list_open_prs(

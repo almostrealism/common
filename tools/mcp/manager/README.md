@@ -172,6 +172,23 @@ once a review thread is marked resolved its comment vanishes from the
 back) — but a review body has no resolved state, so `github_pr_reviews`
 always has the full history.
 
+Review threads are handled in `review_threads.py`. Each comment returned by
+`github_pr_review_comments` carries `in_reply_to_id`: the comment it replies
+to, or `null` on a thread's root, and `thread_root_id`: the id of its thread's
+root, the id to pass to `github_pr_reply`. Each root comment also carries its thread's
+state: `thread_comment_count`, `thread_last_author` and `thread_answered`.
+`thread_answered` is `true` when the latest comment is from the agent account
+(`agent_login`, the account the controller's GitHub token authenticates as)
+and `false` when a reviewer spoke last. A thread is read as its root plus its
+newest 50 comments, so a long thread never loses either. Across companion
+repositories, each `prs` entry carries its own `agent_login` (repositories in
+different orgs can use different tokens), and the top-level `agent_login` is
+present only when they agree. `github_pr_reply` always posts through
+GitHub's reply endpoint (`POST /pulls/{n}/comments/{root}/replies`, body only),
+so the answer is nested in the reviewer's thread. It follows a reply's
+`in_reply_to_id` chain to the thread root first, and reports an error if GitHub
+returns a comment outside that thread.
+
 On a workstream with dependent repositories, one branch can have a pull request
 in every repository: the primary one and a companion PR in each dependent
 repository. Called without `org`/`repo`, `github_pr_find`,

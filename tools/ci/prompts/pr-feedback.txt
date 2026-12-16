@@ -15,10 +15,15 @@ part of this task — it is not a separate job for a later session.
   They are separate, and the most important thing on the branch may be in
   either.
 - Fix what is right, in the code, yourself.
-- Reply where a reply is safe, using `github_pr_reply` with the ORIGINAL
-  comment's id as `comment_id`. A reply posted any other way arrives as a new
-  top-level comment, leaving the thread reading as unaddressed — that has
-  caused the same feedback to be re-raised across many sessions in a row.
+- Reply where a reply is safe, using `github_pr_reply` with the thread's ROOT
+  comment id (the comment whose `in_reply_to_id` is null) as `comment_id`. A
+  reply posted any other way arrives as a new top-level comment, leaving the
+  thread reading as unaddressed — that has caused the same feedback to be
+  re-raised across many sessions in a row.
+  In `github_pr_review_comments`, a root comment with `thread_answered: false`
+  is a thread whose latest comment is from a reviewer, not from you. That is
+  the set still waiting for an answer. `thread_answered: null` means your
+  account could not be determined; judge those threads by `thread_last_author`.
 
 **Who you are answering decides whether to answer at all.** Your fixes are not
 pushed at the moment you reply. A commenter that re-reads the branch as soon as
