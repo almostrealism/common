@@ -112,6 +112,52 @@ public class WaveDataResampleTest extends TestSuiteBase {
 		Assert.assertArrayEquals(first, resampled(integers(0, frames).evaluate(), 44100, 16000), 0.0);
 	}
 
+	/**
+	 * Coprime rates whose residue products exceed 2<sup>24</sup> still read exact positions:
+	 * 44101 to 16000 does not reduce, so a whole second covers every residue of the period,
+	 * and the product {@code r*12101} reaches about 1.9e8. A parity source (0, 1, 0, 1, ...)
+	 * makes a left neighbour that is one frame off visible as an error near one, and a ramp
+	 * checks the interpolated position itself, including residue 4198 whose rounded product
+	 * would otherwise select source frame 11571 instead of 11570.
+	 */
+	@Test(timeout = 120000)
+	public void coprimeRatesReadExactPositions() {
+		int from = 44101;
+		int to = 16000;
+		int frames = from;
+		int length = WaveData.resampledFrameCount(frames, from, to);
+		Assert.assertEquals(to, length);
+
+		double[] parity = new double[length];
+		double[] ramp = new double[length];
+		for (int i = 0; i < length; i++) {
+			long numerator = (long) i * from;
+			long left = numerator / to;
+			double fraction = (numerator % to) / (double) to;
+			parity[i] = left % 2 == 0 ? fraction : 1.0 - fraction;
+			ramp[i] = left + fraction;
+		}
+
+		Assert.assertEquals(11570, (4198L * from) / to);
+		double[] parityResult = resampled(mod(integers(0, frames), c(2)).evaluate(), from, to);
+		Assert.assertArrayEquals(parity, parityResult, 1e-4);
+		double[] rampResult = resampled(integers(0, frames).evaluate(), from, to);
+		Assert.assertEquals(ramp[4198], rampResult[4198], 1e-2);
+		Assert.assertArrayEquals(ramp, rampResult, 1e-2);
+	}
+
+	/** A period above {@link WaveData#MAX_RESAMPLE_PERIOD} is rejected rather than resampled inexactly. */
+	@Test(timeout = 60000)
+	public void periodsAboveTheExactBoundAreRejected() {
+		int rate = WaveData.MAX_RESAMPLE_PERIOD + 1;
+		try {
+			mono(PackedCollection.of(0.5, 0.25), 1).resample(0, rate);
+			Assert.fail("a period above the exact bound must be rejected");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains(String.valueOf(rate)));
+		}
+	}
+
 	/** A clip too short to keep a frame at the lower rate still keeps one. */
 	@Test(timeout = 60000)
 	public void aClipTooShortToKeepAFrameKeepsOne() {

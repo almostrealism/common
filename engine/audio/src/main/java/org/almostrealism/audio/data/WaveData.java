@@ -161,6 +161,21 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	/** Order of the windowed-sinc low-pass {@link #mono(int)} applies before lowering the sample rate. */
 	public static final int ANTI_ALIASING_ORDER = 128;
 
+	/**
+	 * The integers below this bound are all exactly representable in single precision
+	 * (2<sup>24</sup>); {@link #resample(int, int)} keeps every intermediate of its position
+	 * tables below it so they are exact on any backend.
+	 */
+	private static final int EXACT_INTEGER_LIMIT = 1 << 24;
+
+	/**
+	 * The largest rate period {@link #resample(int, int)} supports: the target rate divided by
+	 * the greatest common divisor of the two rates. Up to this bound the position tables split
+	 * each residue into at most five digits of a base of at least 16, so the digit products and
+	 * the sum of their remainders all stay below {@link #EXACT_INTEGER_LIMIT}.
+	 */
+	public static final int MAX_RESAMPLE_PERIOD = 1 << 20;
+
 	/** The underlying audio sample data stored as a PackedCollection. */
 	private PackedCollection collection;
 
@@ -414,24 +429,31 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	 * single-precision product: with the rates reduced to {@code advance/period} by their
 	 * greatest common divisor, frame {@code n*period + r} sits {@code r*advance/period}
 	 * frames after source frame {@code n*advance}, so the floor is a sum of integers and the
-	 * fraction a ratio of integers within one period. Both are therefore exact, and every
+	 * fraction a ratio of integers within one period. Both are therefore exact up to the one
+	 * rounding of that ratio, and every
 	 * output frame is the same however the computation is split into kernels or however
 	 * many frames the source has. The per-period floor and fraction tables are part of the
 	 * same computation, derived from {@code integers(0, period)} with
 	 * {@code advance = whole*period + step}: residue {@code r} lies
 	 * {@code r*whole + (r*step - m)/period} frames after its period's origin with fraction
-	 * {@code m/period}, where {@code m = r*step mod period}. Every intermediate is an integer
-	 * below {@code period*step}, so the floors are exact in single precision whenever that
-	 * product is below 2<sup>24</sup>, which holds for every pair of common audio rates
-	 * (44100 to 48000 reduces to {@code 147/160}), and each fraction is the single rounded
-	 * product of {@code m} and {@code 1/period}. {@code frames} is always at least one: a
+	 * {@code m/period}, where {@code m = r*step mod period}. {@code r*step} itself can exceed
+	 * 2<sup>24</sup> for coprime rates (44101 to 16000), so it is never formed: {@code r} is
+	 * split into digits of a base {@code B} with {@code B*period} at most 2<sup>24</sup>, and
+	 * digit {@code d} of weight {@code B^k} contributes {@code d*(B^k*step mod period)}, whose
+	 * remainder and quotient by {@code period} are exact, plus {@code d*floor(B^k*step/period)}
+	 * frames; the digit remainders are summed and reduced once more. Every intermediate is
+	 * therefore an integer below 2<sup>24</sup>, exact in single precision for any rate pair
+	 * whose period is at most {@link #MAX_RESAMPLE_PERIOD}, and each fraction is the single
+	 * rounded product of {@code m} and {@code 1/period}. {@code frames} is always at least one: a
 	 * {@link WaveData} wraps a {@link PackedCollection}, which rejects a zero-size buffer,
 	 * so an empty channel can neither reach this code nor be returned from it.</p>
 	 *
 	 * @param channel    channel index
 	 * @param sampleRate the desired sample rate in Hz
 	 * @return mono audio for the channel at {@code sampleRate}
-	 * @throws IllegalArgumentException if either sample rate is not positive
+	 * @throws IllegalArgumentException if either sample rate is not positive, or if the target
+	 *                                  rate divided by the greatest common divisor of the two
+	 *                                  rates exceeds {@link #MAX_RESAMPLE_PERIOD}
 	 */
 	public WaveData resample(int channel, int sampleRate) {
 		if (this.sampleRate <= 0 || sampleRate <= 0) {
@@ -446,17 +468,38 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 		int divisor = BigInteger.valueOf(this.sampleRate).gcd(BigInteger.valueOf(sampleRate)).intValue();
 		int advance = this.sampleRate / divisor;
 		int period = sampleRate / divisor;
+		if (period > MAX_RESAMPLE_PERIOD) {
+			throw new IllegalArgumentException("Resampling " + this.sampleRate + " to " + sampleRate
+					+ " Hz needs a period of " + period + " frames, above " + MAX_RESAMPLE_PERIOD);
+		}
+
 		int periods = (length + period - 1) / period;
 
 		int whole = advance / period;
 		int step = advance % period;
 
-		// TODO(review): tables lose FP32 exactness when period*step >= 2^24 (coprime rates such as 44101 to 16000).
+		int base = EXACT_INTEGER_LIMIT / period;
 		CollectionProducer residues = integers(0, period);
-		CollectionProducer spill = residues.multiply(c(step));
-		CollectionProducer remainders = mod(spill, c(period));
-		CollectionProducer offsetTable = residues.multiply(c(whole))
-				.add(floor(spill.subtract(remainders).divide(c(period)).add(c(0.5))));
+		CollectionProducer quotients = residues.multiply(c(whole));
+		CollectionProducer remainderSum = null;
+		CollectionProducer remaining = residues;
+		long scale = 1;
+		boolean lastDigit;
+		do {
+			long shifted = scale * step;
+			lastDigit = scale * base >= period;
+			CollectionProducer digit = lastDigit ? remaining : mod(remaining, c(base));
+			CollectionProducer part = digit.multiply(c(shifted % period));
+			CollectionProducer partRemainder = mod(part, c(period));
+			quotients = quotients.add(digit.multiply(c(shifted / period)))
+					.add(exactQuotient(part.subtract(partRemainder), period));
+			remainderSum = remainderSum == null ? partRemainder : remainderSum.add(partRemainder);
+			if (!lastDigit) remaining = exactQuotient(remaining.subtract(digit), base);
+			scale *= base;
+		} while (!lastDigit);
+
+		CollectionProducer remainders = mod(remainderSum, c(period));
+		CollectionProducer offsetTable = quotients.add(exactQuotient(remainderSum.subtract(remainders), period));
 		CollectionProducer fractionTable = remainders.multiply(c(1.0 / period));
 
 		CollectionProducer origins = repeat(period, traverse(1,
@@ -478,6 +521,19 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 				multiply(fraction, subtract(rightValues, leftValues))).evaluate();
 
 		return new WaveData(result, sampleRate);
+	}
+
+	/**
+	 * Divides values known to be exact multiples of {@code divisor}, rounding the quotient to
+	 * the nearest integer so an inexactly rounded division cannot fall just below it and floor
+	 * to the integer beneath.
+	 *
+	 * @param multiples values that are each an integer multiple of {@code divisor}
+	 * @param divisor   the positive divisor
+	 * @return the integer quotients
+	 */
+	private CollectionProducer exactQuotient(CollectionProducer multiples, int divisor) {
+		return floor(multiples.divide(c(divisor)).add(c(0.5)));
 	}
 
 	/**
