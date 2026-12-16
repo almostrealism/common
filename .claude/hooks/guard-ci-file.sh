@@ -3,7 +3,8 @@
 #
 # Fires whenever Claude reads, edits, or writes analysis.yaml (the CI pipeline).
 # Injects the full contents of .github/CLAUDE.md into the transcript so that
-# CI architecture context is always present before any CI modification.
+# CI architecture context is always present before any CI modification. That
+# file is the index of the CI reference; the detail it points to is in docs/ci/.
 #
 # Exit 0  → allow the tool call (after printing injected content)
 # Exit 2  → block the tool call (not used here — we only inject, not block)
@@ -60,6 +61,7 @@ cat <<'INJECTION_FOOTER'
 ║  [ ] Have you grepped ALL pom.xml files (not just the obvious one)?        ║
 ║  [ ] Does analysis.needs include every job that uploads coverage-* ?       ║
 ║  [ ] Have you checked .github/CI_ARCHITECTURE.md for the full job list?   ║
+║  [ ] Have you read the docs/ci/ document for the jobs you are changing?    ║
 ╚══════════════════════════════════════════════════════════════════════════════╝
 INJECTION_FOOTER
 

@@ -72,7 +72,7 @@ This protects against a branch's edits to *scripts*, not to the *workflow file*:
 branch that edits `verify-completion.yaml` (or its copy of `implement-plan.yaml`) controls every job in the run.
 That is the same exposure `analysis.yaml` has for `pull_request` runs, and is
 covered by the same mitigations — see "No job that runs pull request code holds
-controller credentials" in `.github/CLAUDE.md`.
+controller credentials" in `docs/ci/remediation-jobs.md`.
 
 **Phase 1: Detect Plan** (`detect-plan`)
 
@@ -244,7 +244,7 @@ The push triggers a new CI run. If the fix resolves the failure, the pipeline su
 
 A push to a pull request only starts a *validate* run of "Build and Test".
 The long-running test lanes run in a separate *test* run, which a deployment
-of the branch starts. "Validate and Test Runs" in `.github/CLAUDE.md`
+of the branch starts. "Validate and Test Runs" in `docs/ci/test-runs.md`
 describes that design.
 
 The controller starts the test run when the review loop ends. A workstream's
