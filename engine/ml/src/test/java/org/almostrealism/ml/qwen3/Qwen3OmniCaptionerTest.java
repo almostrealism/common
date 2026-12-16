@@ -16,6 +16,8 @@
 
 package org.almostrealism.ml.qwen3;
 
+import org.almostrealism.dsl.PdslLoader;
+import org.almostrealism.dsl.PdslNode;
 import org.almostrealism.util.TestDepth;
 import org.almostrealism.util.TestSuiteBase;
 import org.almostrealism.util.TestUtils;
@@ -220,6 +222,21 @@ public class Qwen3OmniCaptionerTest extends TestSuiteBase {
 		assertLoadRefused(endAndPad, 14,
 				"encodes " + AUDIO_PAD + " as 13 but the configuration's audio_token_id is 14");
 		assertLoadRefused("\"13\": " + added("<|im_end|>"), 13, AUDIO_PAD + " as 13 tokens");
+	}
+
+	/**
+	 * The encoder resource {@link Qwen3OmniCaptioner#load} parses before it reads any weight, so
+	 * that a resource that cannot be parsed never leaves a compiled decoder behind, exists on the
+	 * classpath and defines exactly one model with the name the captioner builds.
+	 */
+	@Test(timeout = 60000)
+	public void encoderResourceDefinesTheEncoderModel() {
+		PdslNode.Program program = new PdslLoader().parseResource(Qwen3OmniCaptioner.ENCODER_RESOURCE);
+		long models = program.getDefinitions().stream()
+				.filter(definition -> definition instanceof PdslNode.ModelDef)
+				.filter(definition -> Qwen3OmniCaptioner.ENCODER_MODEL.equals(definition.getName()))
+				.count();
+		Assert.assertEquals(1, models);
 	}
 
 	/**

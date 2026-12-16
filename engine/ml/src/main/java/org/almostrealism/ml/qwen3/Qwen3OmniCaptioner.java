@@ -68,6 +68,12 @@ import java.util.Map;
  */
 public class Qwen3OmniCaptioner extends Qwen3 {
 
+	/** The classpath resource of the audio encoder's PDSL model. */
+	static final String ENCODER_RESOURCE = "/pdsl/qwen3_omni_audio.pdsl";
+
+	/** The name of the audio encoder's model in {@link #ENCODER_RESOURCE}. */
+	static final String ENCODER_MODEL = "qwen3_omni_audio";
+
 	/** The chat template's text before the clip's placeholders. */
 	private static final String PROMPT_START = "<|im_start|>user\n<|audio_start|>";
 
@@ -150,6 +156,7 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 		}
 
 		int endToken = singleToken(tokenizer, MESSAGE_END);
+		PdslNode.Program encoderProgram = new PdslLoader().parseResource(ENCODER_RESOURCE);
 		StateDictionary checkpoint = new StateDictionary(directory);
 		try {
 			Qwen3OmniAudioConfig audio = Qwen3OmniAudioConfig.fromCheckpoint(
@@ -174,7 +181,8 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 					thinker.getAsJsonObject("text_config"), seqLen);
 			decoder.stackExperts(checkpoint, "thinker.");
 			checkpoint.moveToKernelMemory("thinker");
-			return new Qwen3OmniCaptioner(checkpoint, audio, decoder, tokenizer, maxSamples, audioToken, endToken);
+			return new Qwen3OmniCaptioner(checkpoint, audio, decoder, tokenizer, encoderProgram,
+					maxSamples, audioToken, endToken);
 		} catch (RuntimeException e) {
 			checkpoint.destroy();
 			throw e;
@@ -182,26 +190,29 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	}
 
 	/**
-	 * Creates a captioner over a loaded checkpoint and compiles its decoder. The token ids are
-	 * resolved by {@link #load} before anything is compiled, so a checkpoint that lacks them is
-	 * refused without a decoder left to release.
+	 * Creates a captioner over a loaded checkpoint and compiles its decoder. The token ids and the
+	 * encoder's program are resolved by {@link #load} before anything is compiled, so a checkpoint
+	 * that lacks them, or an encoder resource that cannot be parsed, is refused without a decoder
+	 * left to release.
 	 *
-	 * @param checkpoint the checkpoint, released with this captioner
-	 * @param audio      the audio encoder's configuration
-	 * @param decoder    the decoder's configuration, whose experts are laid out in the checkpoint
-	 * @param tokenizer  the checkpoint's tokenizer
-	 * @param maxSamples the most samples of a clip the caches are sized for
-	 * @param audioToken the token id of an audio placeholder
-	 * @param endToken   the token id that ends an answer
+	 * @param checkpoint     the checkpoint, released with this captioner
+	 * @param audio          the audio encoder's configuration
+	 * @param decoder        the decoder's configuration, whose experts are laid out in the checkpoint
+	 * @param tokenizer      the checkpoint's tokenizer
+	 * @param encoderProgram the parsed audio encoder model
+	 * @param maxSamples     the most samples of a clip the caches are sized for
+	 * @param audioToken     the token id of an audio placeholder
+	 * @param endToken       the token id that ends an answer
 	 */
 	private Qwen3OmniCaptioner(StateDictionary checkpoint, Qwen3OmniAudioConfig audio, Qwen3MoeConfig decoder,
-							   Qwen3Tokenizer tokenizer, int maxSamples, int audioToken, int endToken) {
+							   Qwen3Tokenizer tokenizer, PdslNode.Program encoderProgram,
+							   int maxSamples, int audioToken, int endToken) {
 		super(decoder, checkpoint.group("thinker"), tokenizer);
 		this.checkpoint = checkpoint;
 		this.tower = checkpoint.group("thinker.audio_tower");
 		this.audio = audio;
 		this.maxSamples = maxSamples;
-		this.encoderProgram = new PdslLoader().parseResource("/pdsl/qwen3_omni_audio.pdsl");
+		this.encoderProgram = encoderProgram;
 		this.audioToken = audioToken;
 		this.endToken = endToken;
 	}
@@ -342,7 +353,7 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 		Map<String, Object> args = new HashMap<>();
 		args.put("settings", audio.toPdslSettings(frames));
 		args.put("key_mask", audio.keyMask(frames));
-		return new PdslLoader().buildModel(encoderProgram, "qwen3_omni_audio",
+		return new PdslLoader().buildModel(encoderProgram, ENCODER_MODEL,
 				audio.inputShape(frames), tower, args).compile(false);
 	}
 
