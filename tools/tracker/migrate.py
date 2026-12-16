@@ -273,7 +273,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_one_ready_per_workstream
 #           closed task, an update, a bulk import and close-out. It is not set
 #           by a trigger, because a trigger that writes back to tasks would run
 #           ahead of the tasks_fts triggers and corrupt that index. Once set it
-#           cannot be changed or cleared: the API has no field that writes it,
+#           cannot be changed or cleared: no task endpoint writes it, bulk
+#           import only keeps an exported value on a task the import creates,
 #           and the trigger below refuses any direct write. Reopening a task
 #           leaves it set, so an open task with this column set was reopened,
 #           and no caller can delete that evidence the way it can edit a

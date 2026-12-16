@@ -416,13 +416,23 @@ class TestBulkImport(unittest.TestCase):
             target.close()
             os.unlink(target_path)
 
-    def test_import_adds_a_closure_record_to_an_existing_task_that_has_none(self):
+    def test_import_never_adds_a_closure_record_to_an_existing_task(self):
         t = self.store.create_task("Task")
-        self.store.bulk_import(projects=[], releases=[], tasks=[
+        result = self.store.bulk_import(projects=[], releases=[], tasks=[
             {"id": t["id"], "first_closed_at": "2026-03-01T00:00:00Z"}])
+        self.assertEqual(1, result["updated"]["tasks"])
         task = self.store.get_task(t["id"])
         self.assertEqual("open", task["status"])
-        self.assertEqual("2026-03-01T00:00:00Z", task["first_closed_at"])
+        self.assertIsNone(task["first_closed_at"])
+
+    def test_import_closing_an_existing_task_stamps_it_now_not_with_the_supplied_time(self):
+        t = self.store.create_task("Task")
+        self.store.bulk_import(projects=[], releases=[], tasks=[
+            {"id": t["id"], "status": "closed", "first_closed_at": "2000-01-01T00:00:00Z"}])
+        task = self.store.get_task(t["id"])
+        self.assertEqual("closed", task["status"])
+        self.assertEqual(task["updated_at"], task["first_closed_at"])
+        self.assertNotEqual("2000-01-01T00:00:00Z", task["first_closed_at"])
 
     def test_import_never_replaces_or_clears_a_stored_closure_record(self):
         t = self.store.create_task("Task")
@@ -456,6 +466,25 @@ class TestBulkImport(unittest.TestCase):
             {"id": task_id, "title": "T", "first_closed_at": 12345}])
         self.assertIn("first_closed_at", result["error"])
         self.assertIsNone(self.store.get_task(task_id))
+
+    def test_import_rejects_a_first_closure_that_is_not_a_timestamp(self):
+        import uuid
+        for value in ("closed", "2026-13-01T00:00:00Z", "2026-03-01", "T"):
+            with self.subTest(value=value):
+                task_id = str(uuid.uuid4())
+                result = self.store.bulk_import(projects=[], releases=[], tasks=[
+                    {"id": task_id, "title": "T", "first_closed_at": value}])
+                self.assertIn("first_closed_at", result["error"])
+                self.assertIsNone(self.store.get_task(task_id))
+
+    def test_import_accepts_an_offset_timestamp_for_a_new_task(self):
+        import uuid
+        task_id = str(uuid.uuid4())
+        result = self.store.bulk_import(projects=[], releases=[], tasks=[
+            {"id": task_id, "title": "T", "first_closed_at": "2026-03-01T00:00:00+00:00"}])
+        self.assertEqual(1, result["created"]["tasks"])
+        self.assertEqual("2026-03-01T00:00:00+00:00",
+                         self.store.get_task(task_id)["first_closed_at"])
 
 
 if __name__ == "__main__":

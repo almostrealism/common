@@ -916,13 +916,15 @@ public class GitHubProxyHandler implements ConsoleFeatures {
      * @param ownerRepo   the {@code owner/repo} path component
      * @param sha         the commit SHA
      * @param environment the deployment environment name
+     * @param task        the deployment task to match; {@code null} matches any task
      * @param token       the GitHub API bearer token
      * @return {@code true} when GitHub lists at least one such deployment;
      *         {@code false} when it lists none or the listing could not be read
      */
-    public boolean hasDeployment(String ownerRepo, String sha, String environment, String token) {
+    public boolean hasDeployment(String ownerRepo, String sha, String environment, String task, String token) {
         JsonNode root = apiGet(apiRoot + "/repos/" + ownerRepo + "/deployments?sha=" + encodeQuery(sha)
-                + "&environment=" + encodeQuery(environment) + "&per_page=1", token);
+                + "&environment=" + encodeQuery(environment)
+                + (task == null ? "" : "&task=" + encodeQuery(task)) + "&per_page=1", token);
         return root != null && root.isArray() && root.size() > 0;
     }
 
@@ -943,14 +945,16 @@ public class GitHubProxyHandler implements ConsoleFeatures {
      * @param ownerRepo   the {@code owner/repo} path component
      * @param ref         the branch (or SHA) to deploy
      * @param environment the deployment environment name
+     * @param task        the deployment task; {@code null} for GitHub's default ({@code deploy})
      * @param description a short description recorded on the deployment
      * @param token       the GitHub API bearer token
      * @return {@code true} when GitHub created the deployment
      */
-    public boolean createDeployment(String ownerRepo, String ref, String environment,
+    public boolean createDeployment(String ownerRepo, String ref, String environment, String task,
                                     String description, String token) {
         String payload = "{\"ref\":\"" + JsonFieldExtractor.escapeJson(ref)
                 + "\",\"environment\":\"" + JsonFieldExtractor.escapeJson(environment)
+                + (task == null ? "" : "\",\"task\":\"" + JsonFieldExtractor.escapeJson(task))
                 + "\",\"description\":\"" + JsonFieldExtractor.escapeJson(description)
                 + "\",\"auto_merge\":false,\"required_contexts\":[]"
                 + ",\"transient_environment\":true,\"production_environment\":false}";

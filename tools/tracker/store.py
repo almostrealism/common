@@ -20,10 +20,22 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _is_timestamp(value) -> bool:
+    """Return whether *value* is a string holding an ISO 8601 date and time,
+    such as one :func:`_now` produces."""
+    if not isinstance(value, str) or "T" not in value:
+        return False
+    try:
+        datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith("Z") else value)
+    except ValueError:
+        return False
+    return True
+
+
 # Task columns, in the order every query returns them. The headline projection
 # omits only the description, for callers scanning large backlogs.
 # first_closed_at is read-only: only TrackerStore._record_first_closures sets it,
-# and bulk import carries an exported value into a row that has none.
+# and bulk import keeps an exported value on a task the import creates.
 _TASK_HEADLINE_COLUMNS = (
     "id", "title", "status", "priority", "stage", "source", "project_id",
     "release_id", "workstream_id", "created_at", "updated_at", "first_closed_at",
@@ -1033,14 +1045,16 @@ class TrackerStore:
         )
 
     def _carry_first_closure(self, task_id: str, first_closed_at) -> None:
-        """Keep an imported record's ``first_closed_at`` on task *task_id*.
+        """Keep an exported record's ``first_closed_at`` on task *task_id*,
+        which the import has just created.
 
         An exported task that was closed and then reopened is open but carries
-        the time of its first closure; without this an export and re-import
-        would lose that evidence. The value is written only where the stored
-        one is NULL, so an import can add a closure record but never replace
-        or clear one (the immutability trigger of ``migrate._SCHEMA_V8``
-        would refuse that anyway). An absent or empty value changes nothing.
+        the time of its first closure; without this a migration or a restore
+        into a fresh tracker would lose that evidence. Only a task the import
+        creates takes the value: a task already stored keeps its own record,
+        because a NULL there means this tracker never saw it closed, and an
+        import must not manufacture a closure for it. An absent or empty value
+        changes nothing.
         """
         if not first_closed_at:
             return
@@ -1316,10 +1330,11 @@ class TrackerStore:
         Existing records (matched by ID) are updated; new records are inserted.
         Tasks carry ``stage``, ``source`` and ``blocked_by`` like any other
         task; an absent field keeps an existing task's value, or takes the
-        column default for a new one. A task's ``first_closed_at`` is carried
-        over when the stored task has none, so a closed-then-reopened task
-        keeps its closure record through an export and re-import; a stored
-        value is never replaced.
+        column default for a new one. A task the import creates keeps the
+        ``first_closed_at`` of its exported record, so a closed-then-reopened
+        task keeps its closure record through an export and an import into
+        another tracker; a task already stored keeps its own record, which an
+        import never adds, replaces or clears.
 
         The import is all-or-nothing: it runs as one transaction under the
         store lock, and a record the import rejects (including a task that
@@ -1409,8 +1424,8 @@ class TrackerStore:
                     "error": f"tasks[{idx}].priority must be an integer in [-2, 2]"
                 }
             first_closed_at = t.get("first_closed_at")
-            if first_closed_at is not None and not isinstance(first_closed_at, str):
-                return {"error": f"tasks[{idx}].first_closed_at must be a timestamp string"}
+            if first_closed_at and not _is_timestamp(first_closed_at):
+                return {"error": f"tasks[{idx}].first_closed_at must be an ISO 8601 timestamp"}
             now = _now()
             existing = self.get_task(t["id"])
             base = existing or {"status": "open", "stage": "backlog", "workstream_id": None}
@@ -1453,7 +1468,7 @@ class TrackerStore:
                      t.get("created_at") or now, t.get("updated_at") or now),
                 )
                 created["tasks"] += 1
-            self._carry_first_closure(t["id"], t.get("first_closed_at"))
+                self._carry_first_closure(t["id"], first_closed_at)
             self._record_first_closures([t["id"]])
 
         # Blockers are linked once every task exists, so a task may be blocked
