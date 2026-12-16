@@ -1,0 +1,141 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package io.flowtree.jobs;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * One of CI's agent-prompt builder scripts in {@code tools/ci/prompts} (for
+ * example {@code build-review-prompt.sh}), run by the controller to produce
+ * the same prompt CI would submit.
+ *
+ * <p>The templates and the shell that assembles them are the single source of
+ * truth for every CI prompt. A controller-side job that should carry the same
+ * prompt runs the same builder rather than holding a copy of its text, so the
+ * two can never drift apart. The controller image bundles the directory at
+ * {@code /app/tools/ci/prompts} (see {@code flowtree/runtime/controller/Dockerfile});
+ * {@link #defaultDirectory()} finds it there, or in the repository checkout a
+ * controller run from source works in.</p>
+ *
+ * @author Michael Murray
+ */
+public final class CiPromptScript {
+
+    /** Environment variable naming the prompt directory explicitly. */
+    public static final String DIRECTORY_ENV = "FLOWTREE_CI_PROMPTS_DIR";
+
+    /** The prompt directory relative to the repository root and to the application directory. */
+    public static final String RELATIVE_DIRECTORY = "tools/ci/prompts";
+
+    /** How long a builder may run before it is abandoned. */
+    private static final long TIMEOUT_SECONDS = 30;
+
+    /** The builder script. */
+    private final Path script;
+
+    /**
+     * Creates the builder named {@code scriptName} in {@code directory}.
+     *
+     * @param directory  the prompt directory
+     * @param scriptName the builder's file name, such as {@code build-review-prompt.sh}
+     */
+    public CiPromptScript(Path directory, String scriptName) {
+        this.script = directory.resolve(scriptName);
+    }
+
+    /**
+     * Returns the builder script's path.
+     *
+     * @return the path, which may not exist
+     */
+    public Path getScript() {
+        return script;
+    }
+
+    /**
+     * Runs the builder and returns the prompt it writes. The builder's first
+     * argument is the output file; {@code environment} supplies the variables
+     * the builder requires (a review needs {@code BRANCH}, {@code BASE_BRANCH}
+     * and {@code COMMIT_SHA}).
+     *
+     * @param environment the variables to set for the builder
+     * @return the rendered prompt
+     * @throws IOException when the script is missing, fails, or times out
+     */
+    public String render(Map<String, String> environment) throws IOException {
+        if (!Files.isRegularFile(script)) {
+            throw new IOException("Prompt builder not found: " + script);
+        }
+        Path output = Files.createTempFile("ci-prompt-", ".txt");
+        Path transcript = Files.createTempFile("ci-prompt-log-", ".txt");
+        try {
+            ProcessBuilder builder = new ProcessBuilder("bash", script.toString(), output.toString());
+            builder.environment().putAll(environment);
+            builder.redirectErrorStream(true);
+            builder.redirectOutput(transcript.toFile());
+            Process process = builder.start();
+            if (!process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                throw new IOException("Prompt builder timed out: " + script.getFileName());
+            }
+            if (process.exitValue() != 0) {
+                throw new IOException("Prompt builder " + script.getFileName() + " exited with "
+                        + process.exitValue() + ": "
+                        + new String(Files.readAllBytes(transcript), StandardCharsets.UTF_8).trim());
+            }
+            return Files.readString(output, StandardCharsets.UTF_8);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Interrupted while running " + script.getFileName(), e);
+        } finally {
+            Files.deleteIfExists(output);
+            Files.deleteIfExists(transcript);
+        }
+    }
+
+    /**
+     * Returns the prompt directory: {@link #DIRECTORY_ENV} when it is set;
+     * otherwise {@link #RELATIVE_DIRECTORY} under the application directory
+     * ({@code FLOWTREE_APP_DIR}, default {@code /app}) when the image bundles it;
+     * otherwise the nearest {@link #RELATIVE_DIRECTORY} at or above the working
+     * directory, for a controller run from a repository checkout. When none
+     * exists, the application-directory location is returned, so the error a
+     * render reports names where the image should have put it.
+     *
+     * @return the prompt directory
+     */
+    public static Path defaultDirectory() {
+        String explicit = System.getenv(DIRECTORY_ENV);
+        if (explicit != null && !explicit.isEmpty()) return Paths.get(explicit);
+
+        String appDir = System.getenv("FLOWTREE_APP_DIR");
+        Path bundled = Paths.get(appDir == null ? "/app" : appDir).resolve(RELATIVE_DIRECTORY);
+        if (Files.isDirectory(bundled)) return bundled;
+
+        for (Path dir = Paths.get("").toAbsolutePath(); dir != null; dir = dir.getParent()) {
+            Path candidate = dir.resolve(RELATIVE_DIRECTORY);
+            if (Files.isDirectory(candidate)) return candidate;
+        }
+        return bundled;
+    }
+}

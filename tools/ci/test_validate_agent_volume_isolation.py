@@ -194,3 +194,40 @@ def test_anonymous_volumes_are_not_shared():
     violations = v.find_violations(_compose(ANON))
     assert violations
     assert any("/agent-transcripts" in m for m in violations)
+
+
+# --- Cross-agent sharing is found whichever agent holds the writable mount. ---
+
+def _writer_reader(writer, reader):
+    return {"services": {
+        writer: {"volumes": ["/data:/agent-transcripts"]},
+        reader: {"volumes": ["/data:/data:ro"]},
+    }}
+
+
+def test_writable_mount_on_later_sorted_agent_is_flagged():
+    violations = v.find_violations(_writer_reader("agent-2", "agent-1"))
+    assert len(violations) == 1
+    assert "agent-2 (writable '/data'" in violations[0]
+
+
+def test_writable_mount_on_earlier_sorted_agent_is_flagged():
+    violations = v.find_violations(_writer_reader("agent-1", "agent-2"))
+    assert len(violations) == 1
+    assert "agent-1 (writable '/data'" in violations[0]
+
+
+def test_two_writers_of_one_source_are_reported_once():
+    compose = {"services": {
+        "agent-1": {"volumes": ["/data:/agent-transcripts"]},
+        "agent-2": {"volumes": ["/data:/agent-transcripts"]},
+    }}
+    assert len(v.find_violations(compose)) == 1
+
+
+def test_root_overlaps_every_absolute_path():
+    assert v.paths_overlap("/", "/data")
+    assert v.paths_overlap("/data/sub", "/")
+    assert v.paths_overlap("/data", "/data/sub")
+    assert not v.paths_overlap("/data", "/database")
+    assert not v.paths_overlap("/data", "data")

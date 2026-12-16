@@ -280,6 +280,19 @@ public final class NotifierRegistry {
     }
 
     /**
+     * Returns the job IDs of the running or pending jobs on the given
+     * workstream, searching across every notifier; see
+     * {@link SlackNotifier#getInFlightJobIds(String)}.
+     *
+     * @param workstreamId the workstream identifier
+     * @return a (possibly empty) list of running or pending job IDs
+     */
+    public List<String> getInFlightJobIds(String workstreamId) {
+        SlackNotifier owner = notifierFor(workstreamId);
+        return owner != null ? owner.getInFlightJobIds(workstreamId) : new ArrayList<>();
+    }
+
+    /**
      * Returns the workstream ID that owns the given job, searching all
      * notifiers. Returns {@code null} if no workstream claims this job.
      */

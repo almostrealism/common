@@ -226,6 +226,51 @@ class ModelInputsTest(unittest.TestCase):
             brian2_reference.stimulated_indices(body_ids, annotations)
 
 
+class SilencingTest(unittest.TestCase):
+    """Silencing as the authors' model does it, and the optional neuron sets of an experiment."""
+
+    def test_silenced_weights_zero_outgoing_synapses_only(self):
+        pre = np.array([0, 1, 2, 1, 0], dtype=np.int64)
+        signed = np.array([5, -3, 7, 2, -4], dtype=np.int64)
+        # Neuron 1 is silenced: the edges out of it go to zero, the edges into it (from 0 and 2) stay.
+        self.assertEqual([5, 0, 7, 0, -4], brian2_reference.silenced_weights(pre, signed, [1]).tolist())
+        self.assertEqual(signed.tolist(), brian2_reference.silenced_weights(pre, signed, []).tolist())
+
+    def test_optional_indices(self):
+        body_ids = np.array([10, 20, 30])
+        annotations = [("A", "", "", "", "L"), ("B", "", "", "", "R"), ("A", "", "", "", "R")]
+        self.assertEqual([], brian2_reference.optional_indices(body_ids, annotations))
+        self.assertEqual([1, 2], brian2_reference.optional_indices(body_ids, annotations, ids=[20], types=["A"],
+                                                                   sides=["R"]))
+        with self.assertRaises(SystemExit):
+            brian2_reference.optional_indices(body_ids, annotations, ids=[99])
+        # Sides alone name no neuron: they are rejected rather than silently dropped.
+        with self.assertRaises(SystemExit):
+            brian2_reference.optional_indices(body_ids, annotations, sides=["R"])
+
+    def test_second_rate(self):
+        # Zero is a valid rate for the second set; only an absent rate is rejected.
+        brian2_reference.require_second_rate([1], 0.0)
+        brian2_reference.require_second_rate([1], 100.0)
+        brian2_reference.require_second_rate([], None)
+        with self.assertRaises(SystemExit):
+            brian2_reference.require_second_rate([1], None)
+
+    def test_second_rate_range(self):
+        # The platform's range is [0, one kick per step]; the bounds are accepted.
+        brian2_reference.require_second_rate([1], 10000.0)
+        for rate in (-1.0, 10001.0, float("nan"), float("inf")):
+            with self.assertRaises(SystemExit):
+                brian2_reference.require_second_rate([1], rate)
+        # Without a second set the rate is not read.
+        brian2_reference.require_second_rate([], 10001.0)
+
+    def test_parse_options(self):
+        self.assertEqual([], brian2_reference.parse_ints(None))
+        self.assertEqual([3, 12], brian2_reference.parse_ints("3,12"))
+        self.assertEqual(["LB3a", "LB3b"], brian2_reference.parse_names("LB3a,LB3b"))
+
+
 class RunSummaryTest(unittest.TestCase):
     """The calibration quantities of a Poisson-input run."""
 
