@@ -1069,12 +1069,47 @@ class ToolReadinessTest(unittest.TestCase):
                       result["errors"]["check_runs_error"]["error"])
         self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED)
 
-    def test_a_shared_id_within_one_page_is_not_a_repeat(self, _):
-        listed = [{"id": 1}, {"id": 1}, {"id": "x"}, {"id": True}, {}]
+    def test_a_shared_id_within_one_page_cannot_fill_the_total(self, _):
+        padded = {"total_count": 101, "check_runs": [{"id": 1}] * 100}
+        for first in (padded, {"total_count": 2, "check_runs": [{"id": 1}, {"id": 1}]}):
+            with patch.object(server, "_github_request",
+                              side_effect=[first]) as mock_gh:
+                self.assertEqual(
+                    github_check_status.read_check_runs("o", "r", "abc"),
+                    {"ok": False, "error": "page 1 of the check-run listing "
+                                           "repeated check runs within the page"})
+            self.assertEqual(mock_gh.call_count, 1)
+
+    def test_a_run_without_an_integer_id_cannot_fill_the_total(self, _):
+        for bad in ({}, {"id": None}, {"id": "7"}, {"id": True}, {"id": 1.0}):
+            page = {"total_count": 2, "check_runs": [{"id": 1}, bad]}
+            with patch.object(server, "_github_request", side_effect=[page]):
+                self.assertEqual(
+                    github_check_status.read_check_runs("o", "r", "abc"),
+                    {"ok": False, "error": "page 1 of the check-run listing "
+                                           "carried check runs with no integer id"},
+                    bad)
+
+    def test_repeated_pages_without_ids_cannot_fill_the_total(self, _):
+        no_ids = {"total_count": 200, "workflow_runs": [{} for _ in range(100)]}
         with patch.object(server, "_github_request",
-                          return_value={"total_count": 5, "check_runs": listed}):
-            self.assertEqual(github_check_status.read_check_runs("o", "r", "abc"),
-                             {"check_runs": listed, "total_count": 5})
+                          side_effect=[no_ids, no_ids]) as mock_gh:
+            result = github_check_status.read_workflow_runs("o", "r", "abc")
+        self.assertEqual(result, {"ok": False,
+                                  "error": "page 1 of the workflow-run listing "
+                                           "carried workflow runs with no integer id"})
+        self.assertEqual(mock_gh.call_count, 1)
+
+    @patch.object(server, "_github_request")
+    def test_a_padded_check_run_page_is_not_ready(self, mock_gh, _):
+        shard = dict(checks()["check_runs"][0], id=7)
+        mock_gh.side_effect = [pull(labels=(READY,)), runs(),
+                               {"total_count": 101, "check_runs": [shard] * 100},
+                               {"total_count": 0}]
+        result = server.github_pr_check_status(pr_number=42)
+        self.assertEqual(result["check_runs"], [])
+        self.assertIn("within the page", result["errors"]["check_runs_error"]["error"])
+        self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED)
 
     def test_an_empty_check_run_listing_is_complete(self, _):
         with patch.object(server, "_github_request",

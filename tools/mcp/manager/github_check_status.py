@@ -200,11 +200,12 @@ def _read_listing(path: str, key: str, label: str) -> dict:
     and a page whose ``total_count`` is smaller than the entries read so far,
     its own included, contradicts itself and is rejected rather than having
     its total rewritten to the count read. Entries are counted, not runs, so
-    a later page that lists a run ``id`` an earlier page already listed (a
-    repeated page, or one GitHub shifted while it was read) is an error as
-    well: otherwise a repeat could fill the reported total while the page
+    every entry must carry an integer ``id`` no other entry of the listing
+    carries: an entry with no usable ``id``, two entries of one page sharing
+    one, or a later page that lists an ``id`` an earlier page already listed
+    (a repeated page, or one GitHub shifted while it was read) is an error.
+    Otherwise repeated entries could fill the reported total while the page
     actually holding the remaining runs, perhaps a failure, is never read.
-    Two entries of one page sharing an ``id`` are not compared.
 
     Args:
         path: the listing's path, already carrying its query string, if any.
@@ -241,14 +242,21 @@ def _read_listing(path: str, key: str, label: str) -> dict:
         if reported is not None and reported < 0:
             return {"ok": False,
                     "error": f"the {label} listing carried a negative total_count"}
-        page_ids = {entry["id"] for entry in listed
-                    if isinstance(entry.get("id"), int)
-                    and not isinstance(entry.get("id"), bool)}
-        if page_ids & seen_ids:
+        page_ids = [entry.get("id") for entry in listed]
+        # TODO(review): this predicate repeats _orderable above; call it instead.
+        if not all(isinstance(i, int) and not isinstance(i, bool) for i in page_ids):
+            return {"ok": False,
+                    "error": f"page {page} of the {label} listing carried "
+                             f"{noun} with no integer id"}
+        if len(set(page_ids)) < len(page_ids):
+            return {"ok": False,
+                    "error": f"page {page} of the {label} listing repeated "
+                             f"{noun} within the page"}
+        if seen_ids.intersection(page_ids):
             return {"ok": False,
                     "error": f"page {page} of the {label} listing repeated "
                              f"{noun} already read on an earlier page"}
-        seen_ids |= page_ids
+        seen_ids.update(page_ids)
         read = len(collected) + len(listed)
         if reported is not None and (reported < read
                                      or (total is not None and reported < total)):
