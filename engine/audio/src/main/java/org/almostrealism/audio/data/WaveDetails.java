@@ -1374,29 +1374,21 @@ public class WaveDetails implements CodeFeatures, Node {
 	public boolean isTempoOverrideNone() { return tempo.value().isOverrideNone(); }
 
 	/**
-	 * Carries the person-owned fields of {@code stored} onto this record, so a record
-	 * that was read earlier and has since been changed by analysis can be written back
-	 * without discarding a correction made in the meantime. This is the one place the
-	 * set of person-owned fields is declared: the {@link #getRank() rank} and the
-	 * user corrections (values and nones) of the instrument, key and tempo. Computed
-	 * slots stay as they are on this record.
+	 * Carries the person-owned fields of {@code stored} onto this record, so a record read earlier
+	 * and since changed by analysis can be written back without discarding a correction made in the
+	 * meantime. This is the one place the person-owned fields are declared: the {@link #getRank() rank},
+	 * the {@link #isPersistent() persistent} flag (a writer that itself asks for persistence sets it after
+	 * this merge) and the corrections (values and nones) of the instrument, key and tempo. Computed slots
+	 * stay as they are on this record.
 	 *
-	 * <p>The key and tempo estimator versions travel with their corrections. Removing
-	 * a correction clears its attribute's version so the next pass re-estimates it; an
-	 * analysis that started before the correction changed may hold an older version. Every
-	 * change to a correction advances that attribute's
-	 * {@linkplain #getKeyCorrectionRevision() correction revision}, so when the revision of the
-	 * key (or tempo) differs between the two records — even if the correction was set and
-	 * removed again, ending in the same user-set state — the stored record's correction,
-	 * estimator version <em>and</em> revision are kept ({@link EstimatedValue#copyCorrectionFrom}), as they are
-	 * (but for a version this copy freshly estimated) when the stored record has another {@link #getHistory() history}.</p>
+	 * <p>Each estimator version travels with its correction, whose removal clears it so the next pass
+	 * re-estimates. Every change to a correction advances its {@linkplain #getKeyCorrectionRevision()
+	 * revision}; when the revisions differ (even if the correction was set and removed again) the stored
+	 * correction, version and revision are kept. When the stored record has another {@link #getHistory()
+	 * history} its revision and version are kept, but for a version this copy freshly estimated while the
+	 * stored correction has not changed since its history began ({@link EstimatedValue#copyCorrectionFrom}).</p>
 	 *
-	 * <p>The {@link #isPersistent() persistent} flag is taken from the stored record too, so a record
-	 * marked (or unmarked) persistent while the analysis ran keeps that state. A writer that itself asks
-	 * for persistence sets the flag after this merge.</p>
-	 *
-	 * @param stored the record currently held by the store; ignored when {@code null}
-	 *               or this same instance
+	 * @param stored the record currently held by the store; ignored when {@code null} or this same instance
 	 */
 	public void copyUserFieldsFrom(WaveDetails stored) {
 		if (stored == null || stored == this) return;
@@ -1415,8 +1407,16 @@ public class WaveDetails implements CodeFeatures, Node {
 	/** Returns the persisted marker shared by the copies of one record history; {@code 0} until replaced. */
 	public long getHistory() { return history; }
 
-	/** Sets the {@link #getHistory() history marker}, restoring a stored record's or starting a new one. */
+	/** Restores the {@link #getHistory() history marker} of a stored record. */
 	public void setHistory(long history) { this.history = history; }
+
+	/** Starts a new history with the given marker, restarting every correction revision at {@code 0}. */
+	public void startHistory(long history) {
+		this.history = history;
+		instrument.restart();
+		key.restart();
+		tempo.restart();
+	}
 
 	/**
 	 * Returns how many times the key correction has changed (set, set to none, or removed).

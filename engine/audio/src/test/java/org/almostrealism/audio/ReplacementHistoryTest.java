@@ -1,0 +1,174 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.almostrealism.audio;
+
+import org.almostrealism.audio.data.ValueOption;
+import org.almostrealism.audio.data.WaveDetails;
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
+import org.junit.Test;
+
+import java.util.function.BiPredicate;
+import java.util.function.Function;
+import java.util.function.ToIntFunction;
+
+/**
+ * Proves that an analysis job's write keeps the estimates it made only while they are still
+ * current when the record it read was {@linkplain RecordWrites#replace replaced} meanwhile: a
+ * correction set and removed in the replacement's history asks for a re-estimation that the job's
+ * earlier estimate must not mask, while an unchanged replacement keeps the job's fresh estimate.
+ * Each case runs for the key and for the tempo.
+ */
+public class ReplacementHistoryTest extends TestSuiteBase {
+	/** The record identifier used throughout. */
+	private static final String ID = "record";
+
+	/** The estimator version the job writes. */
+	private static final String VERSION = "estimator-a";
+
+	/**
+	 * One estimated attribute of a record, reached through the record's accessors.
+	 *
+	 * @param name     names the attribute in failure messages
+	 * @param estimate writes an estimate with {@link #VERSION} given the revision read before estimating
+	 * @param correct  sets a correction ({@code true}: none) or removes it ({@code false})
+	 * @param version  reads the estimator version
+	 * @param revision reads the correction revision
+	 */
+	private record Attribute(String name, BiPredicate<WaveDetails, Integer> estimate,
+							 BiPredicate<WaveDetails, Boolean> correct,
+							 Function<WaveDetails, String> version, ToIntFunction<WaveDetails> revision) { }
+
+	/** The key. */
+	private static final Attribute KEY = new Attribute("key",
+			(d, r) -> d.setEstimatedKey(null, VERSION, r),
+			(d, set) -> d.setKeyCorrection(set ? ValueOption.none() : null),
+			WaveDetails::getKeyEstimatorVersion, WaveDetails::getKeyCorrectionRevision);
+
+	/** The tempo. */
+	private static final Attribute TEMPO = new Attribute("tempo",
+			(d, r) -> d.setEstimatedTempo(null, VERSION, r),
+			(d, set) -> d.setTempoCorrection(set ? ValueOption.none() : null),
+			WaveDetails::getTempoEstimatorVersion, WaveDetails::getTempoCorrectionRevision);
+
+	/** The coordinator under test. */
+	private final RecordWrites writes = new RecordWrites();
+
+	/**
+	 * The key a job estimated before a replacement was included and had a correction set and removed
+	 * is estimated again: the replacement's cleared version is kept.
+	 */
+	@Test(timeout = 60000)
+	public void keyInvalidatedInAReplacementAfterTheEstimateIsReEstimated() {
+		assertInvalidationAfterTheEstimateIsKept(KEY);
+	}
+
+	/** {@link #keyInvalidatedInAReplacementAfterTheEstimateIsReEstimated} for the tempo. */
+	@Test(timeout = 60000)
+	public void tempoInvalidatedInAReplacementAfterTheEstimateIsReEstimated() {
+		assertInvalidationAfterTheEstimateIsKept(TEMPO);
+	}
+
+	/** A key a job estimated is kept when the replacement's correction did not change. */
+	@Test(timeout = 60000)
+	public void keyEstimateIsKeptOverAnUnchangedReplacement() {
+		assertFreshEstimateIsKept(KEY);
+	}
+
+	/** {@link #keyEstimateIsKeptOverAnUnchangedReplacement} for the tempo. */
+	@Test(timeout = 60000)
+	public void tempoEstimateIsKeptOverAnUnchangedReplacement() {
+		assertFreshEstimateIsKept(TEMPO);
+	}
+
+	/**
+	 * A job estimates the attribute on its copy; a replacement (whose own history had a correction
+	 * set and removed) is then included, and its correction is set and removed again before the job
+	 * writes. The job's write must keep the replacement's cleared version.
+	 *
+	 * @param attribute the attribute under test
+	 */
+	private void assertInvalidationAfterTheEstimateIsKept(Attribute attribute) {
+		long ticket = writes.begin();
+		WaveDetails job = estimatedCopy(attribute);
+
+		WaveDetails replacement = replacementWithPastCorrection(attribute);
+		writes.replace(replacement, d -> { });
+		Assert.assertTrue(attribute.correct().test(replacement, true));
+		Assert.assertTrue(attribute.correct().test(replacement, false));
+		Assert.assertEquals("", attribute.version().apply(replacement));
+
+		Assert.assertTrue(writes.writeAnalysed(job, ticket, id -> replacement, d -> { }, d -> { }));
+		writes.end(ticket);
+
+		Assert.assertEquals("the job's " + attribute.name() + " estimate masked the replacement's removed correction",
+				"", attribute.version().apply(job));
+		Assert.assertEquals(attribute.revision().applyAsInt(replacement), attribute.revision().applyAsInt(job));
+	}
+
+	/**
+	 * A job estimates the attribute on its copy; a replacement whose correction does not change after
+	 * it is included arrives before the job writes. The job's fresh estimate is current and is kept.
+	 *
+	 * @param attribute the attribute under test
+	 */
+	private void assertFreshEstimateIsKept(Attribute attribute) {
+		long ticket = writes.begin();
+		WaveDetails job = estimatedCopy(attribute);
+
+		WaveDetails replacement = replacementWithPastCorrection(attribute);
+		writes.replace(replacement, d -> { });
+		Assert.assertEquals("a new history restarts the revision", 0, attribute.revision().applyAsInt(replacement));
+
+		Assert.assertTrue(writes.writeAnalysed(job, ticket, id -> replacement, d -> { }, d -> { }));
+		writes.end(ticket);
+
+		Assert.assertEquals("the job's fresh " + attribute.name() + " estimate was dropped",
+				VERSION, attribute.version().apply(job));
+	}
+
+	/**
+	 * Returns a job's copy of the original record on which the attribute was freshly estimated.
+	 *
+	 * @param attribute the attribute to estimate
+	 * @return the job's copy
+	 */
+	private static WaveDetails estimatedCopy(Attribute attribute) {
+		WaveDetails job = new WaveDetails(ID);
+		Assert.assertTrue(attribute.estimate().test(job, attribute.revision().applyAsInt(job)));
+		Assert.assertEquals(VERSION, attribute.version().apply(job));
+		return job;
+	}
+
+	/**
+	 * Returns a separately built record for the same identifier whose correction was set and removed
+	 * twice in the history it was built in, so its revision is not {@code 0} before it is included.
+	 *
+	 * @param attribute the attribute whose correction changed
+	 * @return the replacement
+	 */
+	private static WaveDetails replacementWithPastCorrection(Attribute attribute) {
+		WaveDetails replacement = new WaveDetails(ID);
+		for (int i = 0; i < 2; i++) {
+			Assert.assertTrue(attribute.correct().test(replacement, true));
+			Assert.assertTrue(attribute.correct().test(replacement, false));
+		}
+
+		Assert.assertEquals(4, attribute.revision().applyAsInt(replacement));
+		return replacement;
+	}
+}

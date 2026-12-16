@@ -155,11 +155,11 @@ public class AudioLibrary implements ConsoleFeatures {
 	private final Map<String, String> identifiers;
 
 	/**
-	 * Frequency-biased cache of {@link WaveDetails} keyed by content identifier.
-	 * Only a bounded number of entries are held in memory; evicted entries can
-	 * be reloaded from protobuf via the {@link #detailsLoader}.
+	 * Frequency-biased cache of {@link WaveDetails} keyed by content identifier, safe to reach from
+	 * operations on different records at once. Only a bounded number of entries are held in memory;
+	 * evicted entries can be reloaded from protobuf via the {@link #detailsLoader}.
 	 */
-	private final FrequencyCache<String, WaveDetails> detailsCache;
+	private final DetailsCache detailsCache;
 
 	/** The authoritative record of which items are complete for the current model. */
 	private final CompleteIdentifierSet completeIdentifiers;
@@ -248,7 +248,7 @@ public class AudioLibrary implements ConsoleFeatures {
 		this.sampleRate = sampleRate;
 		this.store = store;
 		this.identifiers = new HashMap<>();
-		this.detailsCache = new FrequencyCache<>(DEFAULT_DETAIL_CACHE_CAPACITY, 0.4);
+		this.detailsCache = new DetailsCache(DEFAULT_DETAIL_CACHE_CAPACITY, 0.4);
 		this.completeIdentifiers = new CompleteIdentifierSet();
 		this.ownership = new RecordOwnership(store, detailsCache::get);
 		this.factory = new WaveDetailsFactory(sampleRate);
@@ -1198,7 +1198,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * are reloaded and explicitly cleared.</p>
 	 */
 	public void resetSimilarities() {
-		detailsCache.forEach((key, d) -> d.getSimilarities().clear());
+		detailsCache.forEach(d -> d.getSimilarities().clear());
 	}
 
 	/**

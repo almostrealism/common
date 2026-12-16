@@ -284,10 +284,12 @@ public final class RecordWrites implements ConsoleFeatures {
 	/**
 	 * Writes a record that replaces the stored record of its identifier wholesale (an included record),
 	 * rather than one changed from a copy of it: gives it a new {@linkplain WaveDetails#getHistory() history
-	 * marker} under the lock, then {@linkplain #write writes} it. Its correction revisions count changes to a
-	 * different record, so an analysis job holding a copy of the replaced record must not compare its own
-	 * revisions with them; the differing marker makes {@link WaveDetails#copyUserFieldsFrom(WaveDetails)}
-	 * keep this record's revisions, and its estimator versions except those the job freshly estimated.
+	 * marker} and restarts its correction revisions at {@code 0} ({@link WaveDetails#startHistory}) under the
+	 * lock, then {@linkplain #write writes} it. Its correction revisions count changes to a different record, so
+	 * an analysis job holding a copy of the replaced record must not compare its own revisions with them; the
+	 * differing marker makes {@link WaveDetails#copyUserFieldsFrom(WaveDetails)} keep this record's revisions,
+	 * and its estimator versions except those the job freshly estimated while this record's correction has not
+	 * changed (its revision is still {@code 0}).
 	 *
 	 * @param details the replacing record
 	 * @param write   writes the record
@@ -300,7 +302,7 @@ public final class RecordWrites implements ConsoleFeatures {
 				next = ThreadLocalRandom.current().nextLong();
 			} while (next == 0 || next == previous);
 
-			d.setHistory(next);
+			d.startHistory(next);
 			write.accept(d);
 		});
 	}

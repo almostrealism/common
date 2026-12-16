@@ -93,16 +93,37 @@ final class CompleteIdentifierSet extends AbstractSet<String> {
 	void write(String identifier, boolean complete, Runnable put, BooleanSupplier storedComplete) {
 		if (!complete) remove(identifier);
 
-		boolean written = false;
 		try {
 			put.run();
-			written = true;
-		} finally {
-			if (!written && storedComplete.getAsBoolean()) add(identifier);
-			else if (!written) remove(identifier);
+		} catch (Throwable failure) {
+			restoreAfterFailedWrite(identifier, storedComplete, failure);
+			throw failure;
 		}
 
 		if (complete) add(identifier);
+	}
+
+	/**
+	 * Keeps the identifier of a record whose write failed exactly when the record left in place is
+	 * complete. When asking whether it is complete fails too, the identifier stays removed (a record
+	 * not known to be complete is never trusted) and that failure is added to the write's failure as
+	 * a suppressed exception, so the write's own failure is the one the caller sees.
+	 *
+	 * @param identifier     the record's identifier
+	 * @param storedComplete reports whether the record stored for the identifier is complete
+	 * @param failure        the write's failure
+	 */
+	private void restoreAfterFailedWrite(String identifier, BooleanSupplier storedComplete, Throwable failure) {
+		boolean keep;
+		try {
+			keep = storedComplete.getAsBoolean();
+		} catch (Throwable readFailure) {
+			failure.addSuppressed(readFailure);
+			keep = false;
+		}
+
+		if (keep) add(identifier);
+		else remove(identifier);
 	}
 
 	/**
