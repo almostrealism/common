@@ -335,6 +335,7 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	 * Returns a copy of the first {@code frames} frames of every channel, in the same layout as
 	 * this audio. Unlike {@link #range(int, int, int)}, which is a view of one channel, the result
 	 * holds its own memory and keeps all of the channels, so the caller owns and releases it.
+	 * It is the truncating case of {@link #withFrameCount(int)}.
 	 *
 	 * @param frames the number of frames to keep
 	 * @return a new {@link WaveData} of {@code frames} frames at this audio's sample rate
@@ -342,15 +343,32 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	 *                                  {@link #getFrameCount() frame count}
 	 */
 	public WaveData leading(int frames) {
-		// TODO(review): overlaps conform(channels, frames)/padTo; consider one shared truncate-or-pad path
 		if (frames <= 0 || frames > getFrameCount()) {
 			throw new IllegalArgumentException("Cannot keep " + frames + " of " + getFrameCount() + " frames");
 		}
 
-		CollectionProducer leading = getData().getShape().getDimensions() == 1
-				? cp(getData()).subset(shape(frames), 0)
-				: cp(getData()).subset(shape(getChannelCount(), frames), 0, 0);
-		return new WaveData(leading.evaluate(), sampleRate);
+		return withFrameCount(frames);
+	}
+
+	/**
+	 * Returns a copy of this audio with exactly {@code frames} frames per channel: each channel
+	 * is truncated or zero-padded by {@link #conform(int, int)}, and the result keeps this
+	 * audio's sample rate, channel count and rank (mono stays {@code [frames]}). This is the one
+	 * length-fitting path that {@link #leading(int)} and {@link #padTo(int)} share; the result
+	 * holds its own memory, which the caller owns and releases.
+	 *
+	 * @param frames the number of frames the result has
+	 * @return a new {@link WaveData} of {@code frames} frames
+	 * @throws IllegalArgumentException if {@code frames} is not positive
+	 */
+	public WaveData withFrameCount(int frames) {
+		if (frames <= 0) {
+			throw new IllegalArgumentException("Cannot fit audio to " + frames + " frames");
+		}
+
+		PackedCollection fitted = conform(getChannelCount(), frames);
+		if (getData().getShape().getDimensions() == 1) fitted = fitted.reshape(frames);
+		return new WaveData(fitted, sampleRate);
 	}
 
 	/**
@@ -539,20 +557,15 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	 * window} can be analysed with what it has rather than starving the provider.
 	 *
 	 * <p>The padded data preserves this audio's rank: mono stays shape {@code [frames]} and
-	 * multi-channel stays {@code [channels, frames]}. Padding reuses {@link #conform(int, int)}
-	 * (which keeps every channel and zero-fills the tail, since {@code frames} exceeds the
-	 * current count), so the two share one zero-padding implementation.</p>
+	 * multi-channel stays {@code [channels, frames]}. Padding is the extending case of
+	 * {@link #withFrameCount(int)}, so truncation and padding share one implementation.</p>
 	 *
 	 * @param frames the minimum frame count the result must have
 	 * @return this audio when already at least {@code frames} long, otherwise a padded copy
 	 */
 	public WaveData padTo(int frames) {
 		if (frames <= getFrameCount()) return this;
-
-		int channels = getChannelCount();
-		PackedCollection padded = conform(channels, frames);
-		if (channels == 1) padded = padded.reshape(frames);
-		return new WaveData(padded, sampleRate);
+		return withFrameCount(frames);
 	}
 
 	/**

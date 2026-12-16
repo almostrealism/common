@@ -214,6 +214,43 @@ public class WaveDataResampleTest extends TestSuiteBase {
 	}
 
 	/**
+	 * {@link WaveData#withFrameCount(int)} truncates or zero-pads every channel to exactly the
+	 * requested length, keeps the rank, channel count and sample rate, returns a new copy even
+	 * when the length is unchanged, and refuses a length that is not positive.
+	 */
+	@Test(timeout = 60000)
+	public void withFrameCountTruncatesOrPadsEveryChannel() {
+		WaveData stereo = new WaveData(PackedCollection.of(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0).reshape(2, 4), 8000);
+		WaveData longer = stereo.withFrameCount(6);
+		Assert.assertEquals(2, longer.getChannelCount());
+		Assert.assertEquals(6, longer.getFrameCount());
+		Assert.assertEquals(8000, longer.getSampleRate());
+		Assert.assertArrayEquals(new double[] { 1.0, 2.0, 3.0, 4.0, 0.0, 0.0 },
+				longer.getChannelData(0).toArray(0, 6), 0.0);
+		Assert.assertArrayEquals(new double[] { 5.0, 6.0, 7.0, 8.0, 0.0, 0.0 },
+				longer.getChannelData(1).toArray(0, 6), 0.0);
+
+		WaveData shorter = stereo.withFrameCount(2);
+		Assert.assertEquals(2, shorter.getFrameCount());
+		Assert.assertArrayEquals(new double[] { 5.0, 6.0 }, shorter.getChannelData(1).toArray(0, 2), 0.0);
+
+		WaveData mono = mono(PackedCollection.of(0.5, -0.25, 0.375), 8000);
+		WaveData same = mono.withFrameCount(3);
+		Assert.assertNotSame(mono, same);
+		Assert.assertNotSame(mono.getData(), same.getData());
+		Assert.assertEquals(1, same.getData().getShape().getDimensions());
+		Assert.assertArrayEquals(new double[] { 0.5, -0.25, 0.375 }, same.getChannelData(0).toArray(0, 3), 0.0);
+
+		WaveData padded = mono.withFrameCount(5);
+		Assert.assertEquals(1, padded.getData().getShape().getDimensions());
+		Assert.assertArrayEquals(new double[] { 0.5, -0.25, 0.375, 0.0, 0.0 },
+				padded.getChannelData(0).toArray(0, 5), 0.0);
+
+		assertRefused(() -> mono.withFrameCount(0), "Cannot fit audio to 0 frames");
+		assertRefused(() -> stereo.withFrameCount(-2), "Cannot fit audio to -2 frames");
+	}
+
+	/**
 	 * {@link WaveData#mono(int, int)} keeps exactly the beginning of {@link WaveData#mono(int)}
 	 * when lowering, raising or keeping the rate of stereo audio, so converting only the frames a
 	 * clip needs changes none of them.
