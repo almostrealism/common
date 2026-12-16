@@ -7,6 +7,7 @@ import io.almostrealism.compute.ProcessCollection;
 import io.almostrealism.concurrent.Delivery;
 import io.almostrealism.concurrent.Submittable;
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.FixedEvaluable;
 import io.almostrealism.streams.Semaphore;
@@ -412,6 +413,7 @@ public class MemoryDataCopy implements ParallelProcess<Process<?, Runnable>, Run
 		/** Whether neither operand requires the dependency to complete before it is resolved. */
 		private final boolean ordered;
 		/** The buffer this runner owns and evaluates a computed source into, once allocated. */
+		@Owned
 		private MemoryData sourceDestination;
 		/** The computed source, evaluating into {@link #sourceDestination}, once allocated. */
 		private StreamingEvaluable<? extends MemoryData> sourceInto;
@@ -592,10 +594,9 @@ public class MemoryDataCopy implements ParallelProcess<Process<?, Runnable>, Run
 		@Override
 		public synchronized void destroy() {
 			if (previousCopy != null) previousCopy.waitForUninterruptibly();
-			if (sourceDestination != null) sourceDestination.destroy();
-			sourceDestination = null;
 			sourceInto = null;
 			previousCopy = null;
+			Destroyable.super.destroy();
 		}
 	}
 

@@ -467,8 +467,8 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
     }
 
     /**
-     * Points {@code GET /api/tracker/claimable} and {@code POST /api/tracker/claim}
-     * at the tracker service.
+     * Points {@code GET /api/tracker/claimable}, {@code POST /api/tracker/claim}
+     * and the GitHub webhook's merge archive offers at the tracker service.
      *
      * @param url       the tracker base URL (e.g., "http://ar-tracker:8030")
      * @param authToken the tracker bearer token, or {@code null} when it has none
@@ -476,6 +476,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
     public void setTrackerService(String url, String authToken) {
         this.tracker = new TrackerService(url, authToken);
         this.trackerQueryHandler = new TrackerQueryHandler(tracker, notifiers);
+        githubWebhook.setTracker(tracker);
     }
 
     /**
@@ -912,7 +913,10 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      * <em>not</em> queued: that workstream's primary checkout is a different (downstream)
      * repository, so auto-review / auto-resolve would act on the wrong repo. The response carries
      * {@code skipped: true}, {@code matchedAsDependentRepo: true} and the owning workstream's id.
-     * The branch's work is coordinated on that workstream and the companion-PR mechanism.</p>
+     * A remediation pass that sets {@code settleWithoutReview} and is refused (automated jobs off)
+     * or skipped as a repeat has the branch's test run started instead, reported as
+     * {@code settledCi} — see {@link SettledCiHandler}. The branch's work is coordinated on that
+     * workstream and the companion-PR mechanism.</p>
      *
      * @param body             the request body, or {@code null} when it could not be read
      * @param pathWorkstreamId the workstream identifier from the URL path (fallback)
@@ -968,10 +972,8 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         boolean automated = JsonFieldExtractor.extractBoolean(body, "automated");
         if (automated && !automatedJobs.isAccepting()) {
             log("Rejected automated job submission (automated jobs are currently disabled)");
-            String json = "{\"ok\":false,\"error\":\"Automated job submissions are currently disabled\","
-                + "\"automated\":true}";
-            return newFixedLengthResponse(Response.Status.OK,
-                    "application/json", json);
+            return newFixedLengthResponse(Response.Status.OK, "application/json",
+                    settledCiHandler.automatedRejection(body, pathWorkstreamId, workstreamRegistrationHandler()));
         }
 
         // Workstream resolution: explicit ID wins, then branch/repo, then path
@@ -1062,11 +1064,13 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         // so a pass recorded but never queued would make a retry look like a repeat.
         boolean remediationPass = JsonFieldExtractor.getBoolean(body, "remediationPass", false);
         String triggerCommit = JsonFieldExtractor.extractString(body, "triggerCommit");
-        String remediationSkip = remediationGuard.skipReason(workstreamId, remediationPass, triggerCommit,
-                JsonFieldExtractor.extractString(body, "description"));
+        RemediationBudgetGuard.Admission admission = remediationGuard.admit(workstreamId, remediationPass,
+                triggerCommit, JsonFieldExtractor.extractString(body, "description"));
+        RemediationBudgetGuard.Skip remediationSkip = admission.skip();
         if (remediationSkip != null) {
             return newFixedLengthResponse(Response.Status.OK, "application/json", "{\"ok\":true,"
-                + "\"skipped\":true,\"reason\":\"" + JsonFieldExtractor.escapeJson(remediationSkip) + "\"}");
+                + "\"skipped\":true,\"reason\":\"" + JsonFieldExtractor.escapeJson(remediationSkip.reason()) + "\""
+                + settledCiHandler.onReviewWithheld(body, workstream, remediationSkip) + "}");
         }
 
         String repoUrl = bodyRepoUrl;
@@ -1260,7 +1264,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
                 factory.getDisplaySummary(),
                 JsonFieldExtractor.extractString(body, "submittedBy"),
                 requiredLabels, Instant.now());
-        remediationGuard.dispatched(factory.getTaskId(), workstreamId, remediationPass, triggerCommit);
+        remediationGuard.dispatched(factory.getTaskId(), workstreamId, admission);
         // Persist for restart recovery; cleared at the terminal choke point.
         if (pendingJobRecovery != null) {
             pendingJobRecovery.persist(factory.getTaskId(), factory.toWire());

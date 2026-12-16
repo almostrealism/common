@@ -759,9 +759,9 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 		int keyAxis = scoresShape.getDimensions() - 1;
 		int batch = scoresShape.length(0);
 		CollectionProducer queryIndex = broadcast(scoresShape, queryAxis,
-				integers(0, scoresShape.length(queryAxis)).repeat(batch));
+				integers(0, scoresShape.length(queryAxis)).repeat(0, batch));
 		CollectionProducer keyIndex = broadcast(scoresShape, keyAxis,
-				integers(0, scoresShape.length(keyAxis)).repeat(batch));
+				integers(0, scoresShape.length(keyAxis)).repeat(0, batch));
 		return greaterThan(keyIndex, queryIndex, c(-MASKED_LOGIT_PENALTY), c(0.0));
 	}
 }

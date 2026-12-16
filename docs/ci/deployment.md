@@ -1,0 +1,260 @@
+# Image Builds and Deployment
+
+The `docker-build` and `deploy-rehearsal` jobs and the `Deploy Controller Stack`
+workflow. Part of the CI reference indexed by
+[`.github/CLAUDE.md`](../../.github/CLAUDE.md).
+
+## What the `docker-build` job covers
+
+Builds the controller-stack images (`ar-manager`, `ar-memory`, `ar-tracker`) so
+a packaging break surfaces on the PR instead of at deploy time. Build only —
+nothing is pushed or started. Path-gated on `images_changed` **and nothing
+else** (see the flag-contract exception above), depends only on `changes` (no
+Maven build). Uploads no coverage, so it does **not** appear in
+`analysis`'s `needs`; it **is** part of `all-checks` (skipped → treated as
+passing), like `agent-volume-isolation`.
+
+The `images_changed` flag covers everything that goes *into* an image: the
+Dockerfiles, `.dockerignore`, the controller compose file, `tools/mcp/`,
+`tools/tracker/`, and — because ar-manager bakes the documentation corpus into
+its image — `docs/` and `CLAUDE.md`. A docs-only change genuinely produces a
+different image, so it is not treated as a docs-only skip here.
+
+The job asserts more than "the build exits 0": it counts the markdown/HTML
+files inside the built ar-manager image and fails if the corpus is missing or
+truncated, and fails if any `.java` file survived the pruning stage.
+
+**It does not build `flowtree-controller` or the agent image, and it starts
+nothing.** `deploy-rehearsal` (below) is what proves the stack deploys; this
+job remains as a fast, path-gated check of the corpus and the build context.
+Before the rehearsal existed the gap cost several failed deploys, among them: a root `.dockerignore` rule added for ar-manager excluded
+`**/target/`, which both of those images COPY from, and nothing caught it until
+the deploy ran. `tools/tests/test_dockerignore_consistency.py` now covers that
+specific class of break statically — it cross-references every Dockerfile's
+COPY sources against the ignore rules with no daemon required. A break that
+static analysis cannot see (a bad base image, a missing file) still surfaces
+only at deploy. This
+matters because `_get_docs()` in `server.py` degrades **silently** when the
+corpus is absent — a broken image would start cleanly and simply answer without
+documentation grounding, which no startup check would catch.
+
+## What the `deploy-rehearsal` job covers
+
+It performs the deploy on every change, short of replacing the running stack:
+`./flowtree/runtime/rebuild.sh --rehearse --agents`, the same script the
+deploy runs. That is the deploy's own Maven build, every image the deploy
+builds (controller stack and agent worker image, `--no-cache --pull`), and the deploy's
+own preflight, which starts `ar-memory`, `ar-tracker`, `flowtree-controller`
+and `ar-manager` from the new images in an isolated project and requires every
+healthcheck to pass and ar-manager's documentation corpus to be present. It
+then exits: nothing is swapped or pruned. The images are built under the
+compose project `flowtree-rehearsal`, so a rehearsal run by hand on the deploy
+host never retags the live stack's images, and every host path the stack uses
+derives from `FLOWTREE_HOST_DIR`, which the job points at a scratch directory.
+
+There is deliberately no second description of the deploy: whatever the deploy
+builds or starts, the rehearsal builds or starts, because it is the deploy.
+And it carries **no path gate** — a path list is a guess at what the images
+depend on, and that guess (plus building without starting) is how
+`ModuleNotFoundError: memory_text` and an agent image that did not build both
+reached the deploy with a green pipeline. It runs in validate runs (`All
+Checks`) and in master's push run (`Test Checks`), on `ubuntu-24.04-arm`
+because the deploy host builds `linux/arm64` images. It is skipped only in a
+`deployment`-started test run. Uploads no coverage, so it is **not** in
+`analysis.needs`; it **is** in `all-checks`.
+`tools/tests/test_deploy_rehearsal.py` and `test-rebuild.sh` pin it.
+
+**What it cannot prove.** It runs against an empty workstream list and empty
+data, so a failure that needs the deploy host's real configuration, data or
+secrets, or the host itself (a full disk, a drain that times out because jobs
+are running, the post-deploy canary waiting on the live fleet), is still found
+only by the deploy. Those failures never reach a running stack that was
+healthy: the deploy's preflight and rollback still apply.
+
+## What the `Deploy Controller Stack` workflow does
+
+Lives in its own file (`.github/workflows/deploy.yaml`) and is triggered
+**only by `workflow_dispatch`** — a deploy happens only when someone starts it
+by hand. It used to also run automatically, via a `workflow_run` trigger, on
+every **successful master** run of "Build and Test"; that trigger was removed
+after 2026-10-19, when one such automatic deploy rebuilt and restarted the
+controller stack while agent jobs were in flight and dropped their ar-manager
+connections. A deploy restarts the platform, so it must be a deliberate,
+supervised action, not a side effect of a merge to master.
+
+**It is a separate workflow (never a job in `analysis.yaml`) for the same
+reason `auto-resolve-submit.yaml` is:** a job declaring `environment:` inside a
+`pull_request` run attaches a deployment status to the PR head, and a pending
+deployment later cancelled shows as a spurious "had a problem deploying" red X.
+Never move a deploy job into `analysis.yaml`, and never give a
+`pull_request`-reachable job an `environment:`.
+
+It runs on `[self-hosted, macos, ar-deploy]` — a **native** macOS runner on the
+host that owns the stack, with Docker available to the runner user. The label is
+deliberately distinct from `ar-ci` (same reasoning as `ar-ci-cl`): a deploy must
+not queue behind the macOS test lane, and the test lane must not pick up
+deploys.
+
+Restarting `ar-manager` drops the MCP connection of every in-flight coding-agent
+job, so the workflow drains first: it closes job intake via
+`POST /api/config/accept-automated-jobs {"accept": false}`, waits with
+`tools/ci/drain-agent-jobs.sh` until the controller's `GET /api/jobs/in-flight`
+reports a `total` of zero (`STARTED` plus `SUBMITTED` jobs across every
+workstream; `tools/tests/test_drain_agent_jobs.py` pins the route), and
+**fails rather than forcing** when the wait expires (`skip_drain: true` on a
+manual run overrides this deliberately). Intake is reopened in an `always()`
+step so a failed deploy cannot leave the controller permanently quiesced.
+
+`concurrency` does **not** cancel in progress: interrupting a half-finished
+container rebuild is worse than queueing behind it.
+
+**It deploys only a rehearsed commit.** Its first step after checkout,
+`tools/ci/require_rehearsed_commit.py`, looks up the `Build and Test` push runs
+of the master commit it checked out and fails unless the latest attempt of one
+of them has a successful `Deploy rehearsal` job. It runs before intake is
+closed, has no override, and needs `actions: read`. A commit that has not
+passed the rehearsal — still running, failed, or never run — is not deployed.
+
+**A deploy never takes the stack down on a guess.** `rebuild.sh` builds every
+image — controller stack and agent worker image — before it stops any container, so a
+failed build changes nothing. It then starts the new controller-stack images
+(`ar-memory`, `ar-tracker`, `flowtree-controller`, `ar-manager`) in an isolated
+compose project, `<project>-preflight`, with no published ports, throwaway
+state and an empty workstream list (so no Slack connection, no agent
+connections, no live data), and requires every healthcheck to pass; on
+failure it exits with the running stack untouched. Only then does it replace
+the live containers, with `up --wait`. A replacement that does not become
+healthy is rolled back: the images that were running are re-tagged and
+started again, and the step fails. `fleet-db` and `fleet-grafana` are never
+preflighted — a second Postgres on the live data directory would corrupt it.
+The preflight cannot prove the new images work against the live
+configuration and data; the rollback covers that. `test-rebuild.sh` (run by
+`python-tests` through `tools/tests/test_rebuild_sh.py`) pins the ordering,
+the preflight and the rollback.
+
+**The agent deploy is part of the deploy.** Agents run as one FlowTree host
+Server per machine, installed on the host, whose container Nodes start one
+container per job from the agent worker image; no agent runs as a container
+holding a Server. With `redeploy_agents` (the default) the `deploy` job invokes
+`rebuild.sh --agents`, which builds the worker image (proving it builds) and
+retires any `flowtree-agent-N` Server container an older deploy left behind,
+and then asserts that none remains (`docker ps -aq --filter
+'name=^/?flowtree-agent-'` must print nothing). `rebuild.sh --agents` starts no
+agent and reads no agent credentials. A running agent changes only when
+`deploy-macos-agent` (below) reinstalls the host Server, which bundles the
+flowtree JARs — so a change under `flowtree/agents` (the tool policy a
+coding-agent session runs under, for instance) reaches agents through that job.
+Answer `false` to the `redeploy_agents` input when dispatching to deploy the
+controller stack alone.
+
+Each drain is followed by `drain-agent-jobs.sh --confirm`, one strict reading
+of `/api/jobs/in-flight` that fails on any in-flight job and on an answer it
+cannot read (which the wait loop counts as zero), and also on an unreachable
+controller, since losing it proves nothing about the host Servers' jobs. In
+`deploy` the guard runs whenever the drain ran: a controller that was already
+unreachable is one the stack deploy may be there to repair. In
+`deploy-macos-agent` the guard is gated on `skip_drain` alone, and closing
+intake is itself required: when the `POST` fails, whether because the controller
+is unreachable or because it answered an error, the quiesce step fails the job
+before `install.sh` unless `skip_drain` is set. Reinstalling the host Server
+kills its running jobs, and with intake left open a job could start after a
+zero-count confirmation and still be killed by the restart.
+`tools/tests/test_drain_agent_jobs.py` pins the guard, both gates and the
+fail-closed quiesce.
+
+**Each deploy prunes what it superseded.** Because every build is
+`--no-cache --pull`, a deploy leaves the previous images untagged and writes a
+fresh set of BuildKit cache records; on the Docker Desktop host these share one
+fixed-size VM disk with the agents' writable layers, and unpruned they filled
+it until agents failed with "No space left on device". After the restart
+succeeds, `rebuild.sh` removes dangling images and trims the build cache to
+`BUILD_CACHE_MAX_USED_SPACE` (default `20gb`). `docker image prune` alone frees
+almost nothing — the superseded layers stay referenced by the build cache —
+so never drop the `builder prune`. The prune lives in `rebuild.sh`, not in this
+workflow, so hand-run rebuilds get it too.
+
+The stack includes `fleet-db` and `fleet-grafana` (runner-fleet monitoring,
+`tools/fleet/README.md`). `rebuild.sh` generates their password files beside
+the shared secret and binds their ports to the host's tailnet address, which it
+detects (`FLEET_BIND_ADDR` overrides) and persists to the compose project's
+gitignored `.env` (`flowtree/runtime/controller/.env`); the compose file
+refuses to interpolate without an address, so a deploy runner that cannot
+determine one fails there rather than publishing a database on every
+interface. The `.env` matters beyond the rebuild: compose interpolates the
+whole file on every invocation, so the workflow's post-deploy
+`docker compose exec` check (and any `docker compose logs` run by hand) only
+works because the address is on disk, not merely exported inside
+`rebuild.sh`. A full rebuild recreates
+`fleet-db` too — the data directory persists, and the collectors on every
+host reconnect on their own — so nothing in the deploy needs to drain for it.
+
+**Operator settings survive a deploy only in a file outside the checkout.**
+The compose `.env` is gitignored, and a deploy's `actions/checkout` clean step
+(`git clean -ffdx`) deletes it, then `rebuild.sh` regenerates it — so any
+operator setting (`AR_CONSULTANT_BACKEND` and the rest of the consultant family,
+image pins, port overrides) kept only there resets to its compose default on
+every deploy. That is the `AR_CONSULTANT_BACKEND` reset this file once caused.
+The durable home is the **operator settings file**, located through
+`FLOWTREE_CONTROLLER_ENV` (the repository variable; default
+`/Users/Shared/flowtree/secrets/controller.env`, beside the deploy secrets).
+`rebuild.sh` reads it
+and carries every line into the compose `.env`; one file holds every setting
+rather than a repository variable per setting. For a value `rebuild.sh` computes
+(`FLEET_BIND_ADDR`) an operator value wins: an exported variable, then the file,
+then detection. After the stack is up the workflow's `Report effective operator
+settings` step prints the running services' non-secret settings (the backend
+name, for one) to the job summary — names and non-secret values only,
+credential-named settings redacted — so a reset is visible on the deploy that
+causes it. To switch the consultant to OpenRouter durably, put
+`AR_CONSULTANT_BACKEND=openrouter` in that file, not in the compose `.env`.
+`test-rebuild.sh` (through `tools/tests/test_rebuild_sh.py`) covers the carry
+and the precedence, and `tools/tests/test_deploy_operator_settings.py` pins the
+workflow wiring.
+
+The `deploy` job passes no agent env file: `rebuild.sh --agents` needs no agent
+credentials, and `FLOWTREE_AGENT_ENV` is read by `rebuild.sh` only for
+`--with-llm`. The host Server's own env file (`agent.env` beside its install,
+or `FLOWTREE_MACOS_AGENT_ENV`) belongs to `deploy-macos-agent`.
+
+**The host Server is the second job, on a third runner.** The machine runs one
+FlowTree host Server — a JVM under launchd — with a native Node (Metal, for
+jobs that require `platform=macos`) plus Colima Nodes that start one worker
+container per job. `deploy-macos-agent` is the whole agent deploy for the
+host: `flowtree/runtime/agent/macos/install.sh` rebuilds the JARs and the
+worker image (into the Colima context its node list names, in the agent
+account's Colima) and restarts the Server, so that account needs its own
+Colima (a LaunchDaemon with `UserName` set to it) and `docker` on its tool
+PATH. It `needs: deploy` (two drains
+racing would let one job reopen intake while the other is still rebuilding),
+is gated on the same `DEPLOY_AGENTS` decision, and shares the `production`
+environment (one approval covers both jobs). It asks for
+`[self-hosted, macos, ar-deploy-agent]` — **not** `ar-deploy` — because the
+agent runs as the `worker` account and the job writes that account's install
+directory and restarts that account's process; only the owner can do either.
+A runner registered as the Docker owner would install into the Docker owner's
+home, so the job checks `id -un` against the expected account (`worker` by
+default, overridable with the repository variable
+`FLOWTREE_MACOS_AGENT_ACCOUNT`) and fails before `install.sh` runs if they do
+not match. Never add `ar-deploy-agent` to the `ar-deploy` runner; register a
+separate runner as `worker` (see `tools/ci/macos/README.md`, "Deploying the
+native macOS agent").
+
+The agent is a **LaunchDaemon in the system domain** (`UserName: worker`),
+registered once by an administrator, and the job needs no launchd privilege:
+`install.sh` swaps the JARs, signals the running JVM, and `KeepAlive` starts it
+again on the new classpath. It is not a LaunchAgent in worker's own domain
+because that domain is absent after a reboot (nobody logs in as `worker`) and,
+on a host where `worker` is only reached through `su`, refuses every
+bootstrap with `Bootstrap failed: 5: Input/output error` — from worker, from
+root, and from root via `launchctl asuser`. The first version of the job
+bootstrapped a LaunchAgent from inside the CI job and failed on exactly that.
+`install.sh` re-renders the daemon plist on every run and fails, printing the
+`sudo register-daemon.sh` command (run from a checkout the administrator owns; it
+validates that the worker-written plist runs the service as worker and nothing
+else, and waits for a replaced service to stop
+before loading the new definition), when the daemon is not registered or the registered copy
+differs from the rendered one. The job also fails unless the new agent process
+— identified by process identity, pid plus start time, so it is a different
+process from the one signalled even if it received the same pid number — holds a connection to
+the controller port; there is no controller endpoint listing connected agents,
+so that check is made from the agent's side with `lsof`.
