@@ -20,6 +20,7 @@ import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.dsl.PdslLoader;
+import org.almostrealism.dsl.PdslParseException;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
@@ -203,10 +204,10 @@ public class UNetResamplingAssetTest extends TestSuiteBase implements DiffusionF
 	@Test(timeout = 300000)
 	public void resamplingRejectsMapWhoseChannelsAreNotDim() {
 		TraversalPolicy threeChannels = shape(2, 3, 4, 6);
-		assertRejected("upsample(1, 4) of a 3-channel map", () -> upsample(1, 4).apply(threeChannels));
-		assertRejected("upsample(2, 4) of a 3-channel map", () -> upsample(2, 4).apply(threeChannels));
-		assertRejected("downsample(1, 4) of a 3-channel map", () -> downsample(1, 4).apply(threeChannels));
-		assertRejected("downsample(2, 4) of a 3-channel map", () -> downsample(2, 4).apply(threeChannels));
+		assertRejected("upsample(1, 4) of a 3-channel map", 1, 3, () -> upsample(1, 4).apply(threeChannels));
+		assertRejected("upsample(2, 4) of a 3-channel map", 2, 3, () -> upsample(2, 4).apply(threeChannels));
+		assertRejected("downsample(1, 4) of a 3-channel map", 4, 12, () -> downsample(1, 4).apply(threeChannels));
+		assertRejected("downsample(2, 4) of a 3-channel map", 8, 12, () -> downsample(2, 4).apply(threeChannels));
 	}
 
 	/**
@@ -397,17 +398,27 @@ public class UNetResamplingAssetTest extends TestSuiteBase implements DiffusionF
 	}
 
 	/**
-	 * Asserts that building a block fails, logging the reason it gives.
+	 * Asserts that building a block fails because the asset's {@code conv2d} finds a channel count
+	 * other than the one its weight takes, and not for any other reason: the failure must be a
+	 * {@link PdslParseException} whose message names both channel counts.
 	 *
-	 * @param label identifies the build in messages
-	 * @param build builds the block
+	 * @param label    identifies the build in messages
+	 * @param expected the input channels the convolution weight takes
+	 * @param actual   the channels of the map the convolution receives
+	 * @param build    builds the block
 	 */
-	private void assertRejected(String label, Supplier<Block> build) {
+	private void assertRejected(String label, int expected, int actual, Supplier<Block> build) {
 		Block block;
 		try {
 			block = build.get();
-		} catch (RuntimeException expected) {
-			log(label + " rejected: " + expected.getMessage());
+		} catch (PdslParseException rejection) {
+			String message = rejection.getMessage();
+			log(label + " rejected: " + message);
+			Assert.assertNotNull(label + " rejection message", message);
+			Assert.assertTrue(label + " rejection names the expected channels: " + message,
+					message.contains("conv2d() weight expects " + expected + " input channels"));
+			Assert.assertTrue(label + " rejection names the actual channels: " + message,
+					message.endsWith(" has " + actual));
 			return;
 		}
 
