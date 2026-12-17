@@ -303,7 +303,10 @@ public interface DiffusionFeatures extends LayerFeatures {
 	 * feature map, binding the dimensions of the map and a new convolution weight and bias. They are
 	 * initialized as {@link #convolution2d(TraversalPolicy, int, int, int, boolean, ComputeRequirement...)}
 	 * initializes an untrained convolution: normal samples scaled by
-	 * {@code 1 / (convChannels * kernel * kernel)}.
+	 * {@code 1 / (convChannels * kernel * kernel)}. The asset validates the map against the weight
+	 * only while the layer is built, so when it rejects the map (for example because its channels
+	 * do not match {@code convChannels}) the weight and bias are destroyed before the exception
+	 * propagates; they would otherwise hold native memory that nothing references.
 	 *
 	 * @param layer        the layer of the asset to build
 	 * @param inputShape   the shape of the feature map
@@ -330,6 +333,12 @@ public interface DiffusionFeatures extends LayerFeatures {
 		args.put("conv_bias", bias);
 
 		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(UNET_RESAMPLING_ASSET), layer, inputShape, args);
+		try {
+			return loader.buildLayer(loader.parseResource(UNET_RESAMPLING_ASSET), layer, inputShape, args);
+		} catch (RuntimeException e) {
+			weight.destroy();
+			bias.destroy();
+			throw e;
+		}
 	}
 }
