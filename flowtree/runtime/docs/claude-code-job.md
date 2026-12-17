@@ -663,7 +663,9 @@ Project-level MCP servers are defined in the repository's `.mcp.json` file and o
 
 **Discovery:** `discoverProjectMcpServers()` reads `.mcp.json` from the working directory, parses each server's command and args, extracts the Python source file path (first arg), and cross-references with `.claude/settings.json`'s `enabledMcpjsonServers` array. The `ar-manager` server is always skipped (handled separately by the HTTP entry). Servers that are already centralized or pushed are also skipped.
 
-**Output in --mcp-config:** Emitted as stdio entries with `command: "python3"` and `args: ["<path>"]`.
+**Servers from a dependent repository:** a source path may refer to environment variables as `${NAME}` or `${NAME:-default}`, and discovery expands them against the worker's environment overlaid with the job's dependent checkout variables (`AR_DEPENDENT_REPO_<NAME>`, see [Environment Variables](#environment-variables)). A repository built on this framework can therefore declare a server shipped in the framework's checkout beside it, for example `${AR_DEPENDENT_REPO_ALMOSTREALISM_COMMON:-../common}/tools/mcp/test-runner/server.py`, which is the job's checkout in a session and `../common` outside one. A source that refers to a variable that is neither set nor given a default leaves its server out with a warning; a source with no reference is used as written. See [configuration.md](configuration.md#servers-that-ship-in-a-dependent-repository).
+
+**Output in --mcp-config:** Emitted as stdio entries with `command: "python3"` and `args: ["<path>"]`, where `<path>` is the expanded source.
 
 **Tool name discovery for --allowedTools:** For each project server, `McpToolDiscovery.discoverToolNames()` scans the Python source file to extract tool names. See [MCP Tool Discovery](#mcp-tool-discovery).
 
@@ -696,7 +698,9 @@ This package-private method performs project-level MCP server discovery by readi
 
 3. **Filter exclusions**: The `ar-manager` server is always excluded (it has its own HTTP entry). Servers that appear in the centralized config or pushed tools config are also excluded (they are handled by their respective higher-priority paths).
 
-4. **Return**: The remaining servers are returned as a `Map<String, String>` from server name to Python file path.
+4. **Expand variables**: Each remaining source is passed through `expandVariables(String)`, which replaces `${NAME}` and `${NAME:-default}` with values from the worker's environment overlaid with the job's dependent checkout variables. A source whose reference names a variable that is neither set nor given a default is dropped with a warning.
+
+5. **Return**: The remaining servers are returned as a `Map<String, String>` from server name to Python file path: relative to the working directory as written, or absolute when an expanded variable made it so.
 
 ### Priority and Deduplication
 
@@ -1124,6 +1128,7 @@ The `ProcessBuilder` sets these environment variables on the Claude Code process
 | `AR_CONTROLLER_URL` | `extractControllerBaseUrl(wsUrl)` | The scheme+authority portion of `AR_WORKSTREAM_URL`. Read by ar-secrets to reach `/api/secrets/*`. |
 | `AR_WORKSTREAM_ID` | `extractWorkstreamId(wsUrl)` | The workstream identifier embedded in `AR_WORKSTREAM_URL`. Sent as the `workstream_id` query parameter on secret API calls. |
 | `AR_MANAGER_TOKEN` | `arManagerToken` | The `armt_tmp_*` bearer token issued at job dispatch. Reused by ar-secrets as the bearer on its controller calls. |
+| `AR_DEPENDENT_REPO_<NAME>` | `McpConfigBuilder.dependentCheckoutVariables()` | One per dependent repository the job prepared: the path of its checkout beside the working directory. `<NAME>` is the checkout's directory name (`WorkspaceResolver.extractRepoName`) in upper case with every other character replaced by `_`, e.g. `AR_DEPENDENT_REPO_ALMOSTREALISM_COMMON`. A `.mcp.json` server source refers to it to name a server that ships in the dependent repository. Set only when the job has dependent repositories. |
 
 ### Process Configuration
 

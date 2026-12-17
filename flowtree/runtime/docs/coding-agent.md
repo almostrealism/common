@@ -340,7 +340,7 @@ Claude Code sessions started by `ClaudeCodeJob` automatically have access to the
 
 - **ar-manager** — A centralized HTTP MCP server providing Slack messaging (`send_message`), GitHub PR operations (`github_pr_*`, `github_read_file`, `github_request_copilot_review`), memory access (`memory_recall`, `memory_store`), workstream context (`workstream_context`, `workstream_get_status`, `workstream_submit_task`), and read-only tracker queries. Replaces the legacy `ar-messages` and `ar-github` pushed tools that were consolidated into ar-manager.
 - **ar-secrets** — A small in-container stdio MCP server that renders workspace secrets into files on the agent's local filesystem (`secret_list_names`, `secret_render_file`).
-- **Project servers** — Any servers defined in `.mcp.json` (filtered by `.claude/settings.json`) are included automatically.
+- **Project servers** — Any servers defined in `.mcp.json` (filtered by `.claude/settings.json`) are included automatically. A server may ship in one of the job's dependent repositories: its source names that checkout through the `AR_DEPENDENT_REPO_<NAME>` variable the job sets (see [Servers That Ship in a Dependent Repository](configuration.md#servers-that-ship-in-a-dependent-repository)).
 
 The ar-manager tool list is appended to `--allowedTools` automatically whenever the job has both an ar-manager URL and an `armt_tmp_*` bearer token. ar-manager reads the workstream URL forwarded from the controller to route `send_message` events to the correct workstream.
 

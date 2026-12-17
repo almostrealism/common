@@ -83,7 +83,10 @@ class AgentRunRequestFactory {
      *
      * <p>Called before every launch rather than once, because a job's working
      * directory and pushed-tools configuration can both change between
-     * phases.</p>
+     * phases. The dependent repositories' checkouts are passed too, so a
+     * server the working directory's {@code .mcp.json} declares in one of
+     * those checkouts is found there (see
+     * {@link McpConfigBuilder#setDependentCheckouts}).</p>
      */
     void configureMcpBuilder() {
         mcpConfigBuilder.setArManagerUrl(job.getArManagerUrl());
@@ -95,6 +98,7 @@ class AgentRunRequestFactory {
                 ? Path.of(job.getWorkingDirectory())
                 : Path.of(System.getProperty("user.dir"));
         mcpConfigBuilder.setWorkingDirectory(workDir);
+        mcpConfigBuilder.setDependentCheckouts(job.getDependentRepoPaths());
     }
 
     /**
