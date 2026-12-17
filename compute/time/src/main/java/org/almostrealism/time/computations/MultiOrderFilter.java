@@ -21,13 +21,13 @@ import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
 import io.almostrealism.compute.ProcessContext;
 import io.almostrealism.expression.Expression;
-import io.almostrealism.expression.InstanceReference;
 import io.almostrealism.kernel.KernelStructureContext;
+import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.scope.Repeated;
 import io.almostrealism.scope.Scope;
-import io.almostrealism.scope.Variable;
+import io.almostrealism.sequence.DefaultIndex;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.CollectionProducerComputationBase;
@@ -317,6 +317,15 @@ public class MultiOrderFilter extends CollectionProducerComputationBase {
 				&& coeffShape.lengthLong(0) == shape.getTotalSizeLong();
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The tap loop counts a {@link DefaultIndex} whose limit is the tap count, so every
+	 * expression built from the tap knows it lies in {@code [0, filterOrder]}. That is what lets
+	 * the per-sample coefficient position {@code (k * taps + i) / taps} simplify to {@code k},
+	 * and a tap-indexed read drop its modulus, instead of every tap of every output sample
+	 * paying for the division.</p>
+	 */
 	@Override
 	public Scope<PackedCollection> getScope(KernelStructureContext context) {
 		Scope<PackedCollection> scope = super.getScope(context);
@@ -334,13 +343,10 @@ public class MultiOrderFilter extends CollectionProducerComputationBase {
 		Expression pos = channels > 1 ?
 				scope.declareInteger("pos", kernel(context).imod(e(rowSize))) : null;
 
-		Repeated loop = new Repeated<>();
+		DefaultIndex i = new DefaultIndex("i", filterOrder + 1);
+		Repeated loop = new Repeated<>(getFunctionName() + "_taps",
+				new OperationMetadata(getFunctionName() + "_taps", "MultiOrderFilter (Taps)"), i);
 		{
-			InstanceReference i = Variable.integer("i").ref();
-			loop.setIndex(i.getReferent());
-			loop.setCondition(i.lessThanOrEqual(e(filterOrder)));
-			loop.setInterval(e(1));
-
 			Scope<?> body = new Scope<>();
 			{
 				Expression index = body.declareInteger("index", kernel(context).add(i.subtract(e(filterOrder / 2))));
