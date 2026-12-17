@@ -573,15 +573,9 @@ public final class BatchedPatternLayerRenderer implements PatternFeatures, Destr
 				}
 			}
 
-			// Zero the bound source buffers so padded (and previously-used) rows contribute
-			// nothing, then copy each real note's source into its row. The clear spans the
-			// full [bucketN, sourceLength] buffer deliberately: bucketN and sourceLength are
-			// fixed for a cached renderer, so this clear compiles once and is reused every
-			// tick. It is batched across all layers into one compile-once assignment
-			// (renderer.clearSssSources) so the per-layer zeroing shares a single Metal
-			// command-buffer commit instead of forcing one synchronous host wait per layer.
-			PackedCollection[] boundSources = renderer.getSssSources();
-			renderer.clearSssSources();
+			// Zero the rows earlier dispatches wrote and the rows this one writes, so padded
+			// rows and unwritten tails read as silence; see BatchedSourceRows.prepare.
+			PackedCollection[] boundSources = renderer.prepareSssSources(count);
 
 			// A note's scalar set is stored in this store's column order, so the whole set
 			// transfers in one pass rather than one walk per envelope structure. That holds
@@ -678,12 +672,8 @@ public final class BatchedPatternLayerRenderer implements PatternFeatures, Destr
 				}
 			}
 
-			// Zero the bound source buffers (full fixed shape, compiles once) so padded and
-			// previously-used rows contribute nothing, then copy each real note's source.
-			// Batched across layers into one compile-once assignment (renderer.clearPercSources)
-			// so the zeroing shares a single command-buffer commit instead of one host wait per layer.
-			PackedCollection[] boundSources = renderer.getPercSources();
-			renderer.clearPercSources();
+			// Zero the rows earlier dispatches wrote and the rows this one writes, as for SSS.
+			PackedCollection[] boundSources = renderer.preparePercSources(count);
 			for (int row = 0; row < count; row++) {
 				BatchedNoteInputs in = notes.get(row).getBatchedInputs();
 				int noteStart = notes.get(row).getOffset();
