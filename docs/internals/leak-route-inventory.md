@@ -22,6 +22,20 @@ quoted into public places — tracker, memory, messages), **G8** (published
 images and packages), **G9** (Slack posts), **G10** (GitHub-side enforcement),
 **G11** (harness attribution settings).
 
+> **Status: this inventory predates the guard.** It records the routes as they
+> stood before the guard task landed, and its "today" and "Filtering today"
+> statements for G1–G3 are no longer current. Since then the ar-manager
+> `github_*` write tools refuse matching text through
+> `tools/mcp/manager/private_link_detector.py`; every controller GitHub write,
+> including the auto-PR title and body, passes `GitHubWriteGuard`
+> (`flowtree/runtime`), which scans with `io.flowtree.PrivateLinkDetector`;
+> `CommitMessageBuilder` and `FileStager` apply the same detector to the commit
+> message (links and session ids only; attribution there is `AuthorAttribution`'s
+> job) and to staged file contents. Both detectors read one pattern list,
+> `flowtree/base/src/main/resources/io/flowtree/private-link-patterns.json`, and
+> that list includes the attribution-credit and vendor e-mail patterns as well
+> as links and session ids. Check those classes before relying on a row below.
+
 ## The one detector today
 
 A single matcher exists: `.claude/hooks/lib/private_url_check.py`, run by the
