@@ -37,6 +37,9 @@ public class PdslNodeTreeTest extends TestSuiteBase {
 	/** The bundled SwiGLU feed-forward asset. */
 	private static final String FEED_FORWARD_ASSET = "/pdsl/feed_forward.pdsl";
 
+	/** The test fixture whose first layer is a single {@code mixture} statement. */
+	private static final String MIXTURE_FIXTURE = "/pdsl/test_mixture_primitives.pdsl";
+
 	/**
 	 * A parsed program held as a {@code Tree<PdslNode>} streams its whole subtree in source
 	 * pre-order through {@link Tree#children()}, starting at the program itself; {@link Tree#countNodes()}
@@ -67,6 +70,35 @@ public class PdslNodeTreeTest extends TestSuiteBase {
 
 		Assert.assertTrue("program, definition, statement and expression nest at least four deep",
 				tree.treeDepth() >= 4);
+	}
+
+	/**
+	 * A {@code mixture} statement is not a leaf: its children are its group, its router and its
+	 * body statements, in source order, so the whole mixture appears in the subtree stream of its
+	 * layer.
+	 */
+	@Test(timeout = 60000)
+	public void mixtureStatementListsGroupRouterAndBody() {
+		PdslLoader loader = new PdslLoader();
+		PdslNode.Program program = loader.parse(loader.readResource(MIXTURE_FIXTURE));
+		PdslNode.LayerDef layer = (PdslNode.LayerDef) program.getDefinitions().get(0);
+		Assert.assertEquals("gated_experts", layer.getName());
+		PdslNode.MixtureStatement mixture = (PdslNode.MixtureStatement) layer.getBody().get(0);
+
+		List<PdslNode> children = mixture.getChildren();
+		Assert.assertEquals("group, router and the two body statements", 4, children.size());
+		Assert.assertSame("the group comes first", mixture.getGroup(), children.get(0));
+		Assert.assertSame("the router follows the group", mixture.getRouter(), children.get(1));
+		Assert.assertEquals("the body follows the router", mixture.getBody(), children.subList(2, 4));
+		Assert.assertEquals("the router is the top_k_router call", "top_k_router",
+				((PdslNode.FunctionCall) children.get(1)).getName());
+
+		List<PdslNode> layerNodes = layer.children().collect(Collectors.toList());
+		for (PdslNode child : children) {
+			Assert.assertTrue("every mixture child is in the layer's subtree", layerNodes.contains(child));
+		}
+		Assert.assertTrue("the router's arguments are reachable through the tree",
+				mixture.countNodes() > children.size() + 1);
 	}
 
 	/**

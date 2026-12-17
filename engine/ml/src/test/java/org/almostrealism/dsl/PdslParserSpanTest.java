@@ -187,6 +187,21 @@ public class PdslParserSpanTest extends TestSuiteBase {
 								((PdslNode.BinaryOp) chain).getRight().getColumn()));
 	}
 
+	/**
+	 * A {@code mixture} statement is spanned like every other non-leaf statement: its span is not
+	 * empty and covers its group, its router and its body, recursively.
+	 */
+	@Test(timeout = 60000)
+	public void mixtureStatementSpansItsChildren() {
+		PdslLoader loader = new PdslLoader();
+		PdslNode.Program program = loader.parse(loader.readResource("/pdsl/test_mixture_primitives.pdsl"));
+		PdslNode.LayerDef layer = (PdslNode.LayerDef) program.getDefinitions().get(0);
+		PdslNode.Statement mixture = layer.getBody().get(0);
+		Assert.assertTrue("the first statement is a mixture", mixture instanceof PdslNode.MixtureStatement);
+		Assert.assertFalse("a mixture is not a leaf", mixture.getChildren().isEmpty());
+		assertSpansCoverChildren(mixture);
+	}
+
 	/** Asserts every child of {@code node} lies within its span, recursively, with no empty non-leaf. */
 	private static void assertSpansCoverChildren(PdslNode node) {
 		for (PdslNode child : node.getChildren()) {

@@ -893,6 +893,15 @@ public abstract class PdslNode implements Tree<PdslNode> {
 
 		/** Returns the body describing one member. */
 		public List<Statement> getBody() { return body; }
+
+		/**
+		 * Returns the group expression, the router expression and then the body statements, in
+		 * source order.
+		 */
+		@Override
+		public List<PdslNode> getChildren() {
+			return childNodes(only(group), only(router), body);
+		}
 	}
 
 	/** For-loop: {@code for i in start..end { body }}. */

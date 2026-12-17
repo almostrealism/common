@@ -280,11 +280,6 @@ involved.
   alignment would add only the supertype (and a `neighbors` override, as `PdslNode` has). It was
   left for a later round because one round makes one alignment. Note that a trace's `built` stage
   is a list of root records — a forest, not one tree. Filed as a tracker task (Common project).
-- **`PdslNode.MixtureStatement` reports no children.** Every other non-leaf parse node lists its
-  sub-statements and sub-expressions, but a `mixture` statement inherits the empty default, so its
-  group, router and body are missing from the parse tree that `Tree` operations and the trace's
-  parse stage walk. Adding them changes the trace payload, so it is a defect fix rather than part of
-  a behaviour-preserving alignment. Filed as a tracker task (Common project).
 
 ---
 
