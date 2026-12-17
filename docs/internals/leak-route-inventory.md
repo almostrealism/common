@@ -35,6 +35,8 @@ images and packages), **G9** (Slack posts), **G10** (GitHub-side enforcement),
 > `flowtree/base/src/main/resources/io/flowtree/private-link-patterns.json`, and
 > that list includes the attribution-credit and vendor e-mail patterns as well
 > as links and session ids. Check those classes before relying on a row below.
+> The G2 and G3 rows that this changed are marked *Superseded* in place; the
+> other rows have not been re-verified against the guard.
 
 ## The one detector today
 
@@ -55,7 +57,8 @@ Two facts about it shape every row below:
    (server side), G5, G6, G7, G8, G9 route is *uncovered in code today* — they
    are the guard work still to be built, not routes that are already filtered.
    The in-session commit check does not cover staged file *contents*, only the
-   message text.
+   message text. *Superseded* for G1–G3: the server-side detectors named in the
+   status note above now filter those routes; G5–G9 have not been re-verified.
 2. **It performs no normalisation.** `CLAUDE_AI_LINK` requires the literal
    host; `SESSION_ID` is `\bsession_[A-Za-z0-9]{16,}\b` and is **not**
    case-insensitive. Every URL-encoded, HTML-entity, NFKC/fullwidth,
@@ -100,18 +103,23 @@ to any endpoint. `commentOnPullRequest(...)` posts
 Bodies are JSON-escaped (`JsonFieldExtractor.escapeJson`) but **not scanned for
 private links**. Credential: a per-org PAT resolved by `resolveGithubToken(org)`
 from `githubOrgTokens` (loaded from `workstreams.yaml`). This is the "a tool
-that is missed is still caught" backstop the guard task wants (G2); today it
-performs no filtering.
+that is missed is still caught" backstop the guard task wants (G2).
+
+*Superseded:* the proxy now filters. `handle` (the generic proxy route) and the
+typed `apiPost`/`apiPatch` writes (pull request create and update, comments,
+statuses, deployments, workflow dispatches) both pass the request URL and body to
+`GitHubWriteGuard.refusal` and refuse a match, so the "not scanned" statement
+above no longer holds.
 
 ### FlowTree harness egress (G3)
 
 | Route | File (symbol) | Destination | Credential | Filtering today |
 | --- | --- | --- | --- | --- |
-| Commit message from `commit.txt` / fallback | `flowtree/runtime/.../jobs/CommitMessageBuilder.java` | git history (public on push) | git identity env | none for private links |
+| Commit message from `commit.txt` / fallback | `flowtree/runtime/.../jobs/CommitMessageBuilder.java` | git history (public on push) | git identity env | *Superseded:* links and session ids refused (`PrivateLinkDetector.scanLinks`) |
 | Authorship-trailer stripping | `flowtree/runtime/.../jobs/AuthorAttribution.java` (`sanitize`) | — | — | strips *attribution* only, **not** private links |
 | Commit + push | `flowtree/runtime/.../jobs/RepositoryCommitter.java` (`commit`) and `GitCommitHandler.java` (`push`) → `GitPushReconciler` | `origin` (GitHub) | SSH key via `GIT_SSH_COMMAND` | none |
-| File staging (diff, new files, `.flowtree/*.md`) | `RepositoryCommitter.stageFiles` → `FileStager`, `FlowtreeArtifacts.isExcludedFromCommit` | git history | — | `.flowtree/` artifacts excluded by path; file *contents* not scanned for links |
-| Auto-PR title/body | `flowtree/runtime/.../api/AutoPullRequestPublisher.java` (`openPrimaryPullRequest`) | GitHub PR | `resolveGithubToken(org)` | none — `prCtx.description` from job submission |
+| File staging (diff, new files, `.flowtree/*.md`) | `RepositoryCommitter.stageFiles` → `FileStager`, `FlowtreeArtifacts.isExcludedFromCommit` | git history | — | `.flowtree/` artifacts excluded by path; *Superseded:* paths and contents scanned (`PrivateLinkDetector.scanFileContent`) |
+| Auto-PR title/body | `flowtree/runtime/.../api/AutoPullRequestPublisher.java` (`openPrimaryPullRequest`) | GitHub PR | `resolveGithubToken(org)` | *Superseded:* sent through `GitHubProxyHandler` (`createPullRequestFromCommit`, `updatePullRequest`), whose writes pass `GitHubWriteGuard` |
 | Companion PR + cross-link comment | `AutoPullRequestPublisher.publishCompanion` → `GitHubProxyHandler.commentOnPullRequest` | GitHub PR + comment | per-org PAT | the companion never links or names the primary repository (`CompanionDescription.withoutReferencesTo`); every write passes `GitHubWriteGuard` (session links, private repositories and products; a repository is private when configured or when GitHub reports it, via `RepositoryVisibility`) |
 | Branch name | job target branch, pushed as the PR head ref | GitHub refs + PR head | SSH key | **none — see gap below** |
 
@@ -119,6 +127,12 @@ performs no filtering.
 targets authorship lines, not private links. A session link in `commit.txt`
 body, in the auto-PR `description`, in a staged file's contents, or in the
 branch name reaches GitHub today. G3 names all of these as work to do.
+
+*Superseded:* the commit message, staged files and auto-PR text are now filtered
+as the table notes. The branch name pushed by `git push` is still not scanned:
+none of the classes that use `PrivateLinkDetector` in `flowtree/runtime`
+(`GitHubWriteGuard`, `CommitMessageBuilder`, `FileStager`,
+`RemediationOutcomeReporter`) checks it.
 
 ### Credentials that can write to GitHub (G4)
 

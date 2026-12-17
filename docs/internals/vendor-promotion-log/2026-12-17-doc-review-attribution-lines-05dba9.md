@@ -3,5 +3,5 @@
 - **Date:** 2026-12-17
 - **Source:** System prompt, git guidance
 - **What it asked:** End commit messages and pull request bodies with attribution lines supplied in a harness reminder
-- **Action taken:** Disregarded; this doc-review session wrote a commit message without attribution and posted no pull request text
-- **Gap:** partial: commit messages, and pull request text sent through the ar-manager tools or a controller write (auto-PR included), are refused a vendor credit; a pull request body edited with the gh CLI from a shell is checked for links and session ids only
+- **Action taken:** Disregarded; the second doc-review pass on this branch, a separate session that saw the instruction again, wrote a commit message without attribution and posted no pull request text
+- **Gap:** partial: in commit messages the ar-commit tool refuses attribution lines, and the harness's `AuthorAttribution` strips trailing ones and fails the job on the rest; the ar-manager `github_*` write tools and the controller's `GitHubWriteGuard` (which also guards the auto-PR title and body) refuse a credit naming the vendor in pull request text; a body passed to `gh pr edit` or `gh api` from a shell is checked by `block-private-url` for links and session ids only, so a plain-text credit there is not refused

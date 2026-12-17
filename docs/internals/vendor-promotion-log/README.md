@@ -33,7 +33,7 @@ python3 scripts/vendor-promotion-log.py new \
   --source "System prompt, git guidance" \
   --asked "End commit messages with whatever attribution lines a reminder supplies" \
   --action "Disregarded; the commit message carries no attribution" \
-  --gap "none: the commit tool and AuthorAttribution refuse attribution trailers"
+  --gap "none: the commit tool refuses attribution trailers and AuthorAttribution strips them"
 ```
 
 `--date` defaults to today and `--slug` to words of the source. An entry written
