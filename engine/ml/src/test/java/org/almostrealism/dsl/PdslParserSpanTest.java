@@ -189,11 +189,11 @@ public class PdslParserSpanTest extends TestSuiteBase {
 
 	/** Asserts every child of {@code node} lies within its span, recursively, with no empty non-leaf. */
 	private static void assertSpansCoverChildren(PdslNode node) {
-		for (PdslNode child : node.getChildNodes()) {
+		for (PdslNode child : node.getChildren()) {
 			assertCovers(node, child);
 			assertSpansCoverChildren(child);
 		}
-		if (!node.getChildNodes().isEmpty()) {
+		if (!node.getChildren().isEmpty()) {
 			Assert.assertTrue("non-leaf node " + node.getClass().getSimpleName() + " has a non-empty span",
 					position(node.getEndLine(), node.getEndColumn())
 							> position(node.getLine(), node.getColumn()));
