@@ -200,6 +200,52 @@ class DeployWorkflowWiringTest(unittest.TestCase):
                         names.index("Build, install and restart the native agent"))
 
 
+class ControllerUrlWiringTest(unittest.TestCase):
+    """Each deploy job reaches the controller from the machine it runs on.
+
+    The ``ar-deploy-agent`` runner may be a different machine from the
+    controller's, where ``localhost`` is not the controller, so its jobs read
+    ``FLOWTREE_AGENT_CONTROLLER_URL`` first. The ``ar-deploy`` runner sits
+    beside the controller and must never be pointed elsewhere by that variable.
+    """
+
+    _AGENT = ("${{ vars.FLOWTREE_AGENT_CONTROLLER_URL"
+              " || vars.FLOWTREE_LOCAL_CONTROLLER_URL || 'http://localhost:7780' }}")
+    _LOCAL = "${{ vars.FLOWTREE_LOCAL_CONTROLLER_URL || 'http://localhost:7780' }}"
+
+    @staticmethod
+    def _controller_urls(job):
+        """Every CONTROLLER_URL the job sets, at job level and in its steps."""
+        urls = []
+        for env in [job.get("env") or {}] + [s.get("env") or {} for s in job.get("steps", [])]:
+            if "CONTROLLER_URL" in env:
+                urls.append(env["CONTROLLER_URL"])
+        return urls
+
+    def _jobs_on(self, label):
+        jobs = DeployWorkflowWiringTest._jobs()
+        return {name: job for name, job in jobs.items()
+                if label in (job.get("runs-on") or [])}
+
+    def test_agent_host_jobs_prefer_the_agent_controller_url(self):
+        jobs = self._jobs_on("ar-deploy-agent")
+        self.assertEqual(sorted(jobs), ["deploy-macos-agent", "verify-agent-canary"])
+        for name, job in jobs.items():
+            urls = self._controller_urls(job)
+            self.assertTrue(urls, "job %r sets no CONTROLLER_URL" % name)
+            for url in urls:
+                self.assertEqual(url, self._AGENT, "job %r" % name)
+
+    def test_the_controller_stack_deploy_uses_only_the_local_url(self):
+        jobs = self._jobs_on("ar-deploy")
+        self.assertEqual(sorted(jobs), ["deploy"])
+        urls = self._controller_urls(jobs["deploy"])
+        self.assertGreaterEqual(len(urls), 1)
+        for url in urls:
+            self.assertEqual(url, self._LOCAL)
+            self.assertNotIn("FLOWTREE_AGENT_CONTROLLER_URL", url)
+
+
 class HostAgentQuiesceTest(unittest.TestCase):
     """Runs deploy-macos-agent's quiesce script against a fake ``curl``.
 

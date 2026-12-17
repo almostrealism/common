@@ -289,11 +289,11 @@ jobs:
   # LaunchDaemon — with the Nodes its node list names: native or account
   # Nodes (Metal, for jobs that require `platform=macos`; an account Node
   # runs each job as another account of the host) and Colima Nodes that
-  # start one worker container per job. This job is the whole agent deploy for the host: macos/install.sh
-  # rebuilds the JARs and the worker image (built into the Colima context
-  # the node list names, in the agent account's Colima) and restarts the
-  # host Server, so no one restarts an agent by hand after a deploy or
-  # reboot.
+  # start one worker container per job. This job is the whole agent deploy
+  # for the host: macos/install.sh rebuilds the JARs and the worker image
+  # (built into the Colima context the node list names, in the agent
+  # account's Colima) and restarts the host Server, so no one restarts an
+  # agent by hand after a deploy or reboot.
   #
   # It follows `deploy` rather than running beside it. Both jobs drain the
   # controller before replacing an agent, and two drains racing each other
