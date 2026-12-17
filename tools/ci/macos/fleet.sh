@@ -59,7 +59,11 @@ set -euo pipefail
 #                      ~<user>/ci-runner-NAME, default runner directory
 #                      ~<user>/actions-runner-NAME. A named one needs its
 #                      own RUNNER_NAME in that env file; a numbered one uses
-#                      .env and derives its name.
+#                      .env and derives its name. A role instance,
+#                      deploy-agent-<server>, needs no env file: install
+#                      writes it, asking for the GitHub token (or reading
+#                      GITHUB_PAT from the environment), and skips the
+#                      monitor (see tools/ci/runner-role.sh).
 #   --env FILE         the env file to install (default: .env, or NAME.env
 #                      with --instance, beside this script)
 #   --store-from U@H   where install.sh copies the monitor's store credential
@@ -100,6 +104,7 @@ MONITOR_RENDER="${CHECKOUT}/tools/fleet/launchd/render.sh"
 MONITOR_COLLECTOR_TEMPLATE="${CHECKOUT}/tools/fleet/launchd/com.almostrealism.fleet-collector.plist"
 MONITOR_POLLER_TEMPLATE="${CHECKOUT}/tools/fleet/launchd/com.almostrealism.fleet-poller.plist"
 TEMPLATE="${SCRIPT_DIR}/com.almostrealism.ci-runner.plist"
+ROLE_LIB="${CHECKOUT}/tools/ci/runner-role.sh"
 PLISTBUDDY="/usr/libexec/PlistBuddy"
 DAEMONS_DIR="/Library/LaunchDaemons"
 LABEL_BASE="com.almostrealism.ci-runner"
@@ -649,6 +654,33 @@ cmd_install() {
     admin_user="$(id -un)"
 
     echo "Preflight"
+
+    # A role instance (see runner-role.sh) writes its own env file. The library
+    # is sourced as you, so it is screened like every other file run from here.
+    local role_bad
+    role_bad="$(untrusted_ancestor "${admin_user}" "${ROLE_LIB}")"
+    if [ -n "${role_bad}" ]; then
+        echo "ERROR: ${role_bad}, on the path to ${ROLE_LIB}, is a symlink, is writable by others," >&2
+        echo "  or is owned by neither you (${admin_user}) nor root; it would run as you." >&2
+        exit 1
+    fi
+    # shellcheck source=../runner-role.sh
+    . "${ROLE_LIB}"
+    # The monitor belongs to the host's CI runners, not to a role runner beside
+    # them; it is installed for a role only when asked for with --store-from.
+    if runner_role_server "${INSTANCE}" >/dev/null && [ -z "${STORE_FROM}" ]; then
+        MONITOR=false
+    fi
+    if [ ! -f "${ENV_FILE}" ] && [ -z "${ENV_FILE_ARG}" ] && runner_role_server "${INSTANCE}" >/dev/null; then
+        local role_env_bad
+        role_env_bad="$(untrusted_ancestor "${admin_user}" "${ENV_FILE}")"
+        if [ -n "${role_env_bad}" ]; then
+            echo "ERROR: ${role_env_bad}, on the path to ${ENV_FILE}, is a symlink, is writable by others," >&2
+            echo "  or is owned by neither you (${admin_user}) nor root; it is not safe to create the env file there." >&2
+            exit 1
+        fi
+        runner_role_write_env "${ENV_FILE}" "${INSTANCE}" macos "$(runner_role_repository "${CHECKOUT}")" || exit 1
+    fi
 
     # The env file is the operator's one piece of configuration.
     if [ ! -f "${ENV_FILE}" ]; then

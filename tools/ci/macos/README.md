@@ -492,8 +492,8 @@ is "swap the JARs, `kill` the JVM, wait for the new one to connect".
 ### Setting up the `worker` runner
 
 Step 1 is done **as `worker`** — a `sudo su - worker` shell is fine, nothing
-here bootstraps into worker's own launchd domain. Steps 2 and 3 are done by
-an administrator.
+here bootstraps into worker's own launchd domain. Step 2 is done by an
+administrator.
 
 ```bash
 # as worker
@@ -506,25 +506,26 @@ $EDITOR ~/flowtree-agent/agent.env    # CLAUDE_CODE_OAUTH_TOKEN, FLOWTREE_ROOT_H
 ```
 
 ```bash
-# 2. As the administrator: the runner env file, in your checkout. The labels
-#    are what route the job here.
-cat > /path/to/common/tools/ci/macos/deploy-agent.env <<'ENV'
-GITHUB_PAT=ghp_your_token_here
-GITHUB_OWNER=almostrealism
-GITHUB_REPO=common
-RUNNER_NAME=mac-studio-deploy-agent
-RUNNER_LABELS=self-hosted,macos,ar-deploy-agent
-ENV
+# 2. As the administrator, from your checkout: install the runner as a
+#    LaunchDaemon running as worker. <server> names this agent host.
+tools/bin/fleet macos install --instance deploy-agent-<server>
 ```
 
-```bash
-# 3. Install it as a LaunchDaemon running as worker.
-tools/bin/fleet macos install --instance deploy-agent --no-monitor
-```
+`deploy-agent-<server>` is a runner role (`tools/ci/runner-role.sh`), so there
+is no env file to write: the install asks for a GitHub token (or reads
+`GITHUB_PAT` from the environment), checks GitHub accepts it for the
+repository's runners, and writes `tools/ci/macos/deploy-agent-<server>.env`
+(mode 600, ignored by git) with the runner name `deploy-agent-<server>` and
+the labels `self-hosted,macos,ar-deploy-agent,ar-deploy-agent-<server>`. The
+repository is the one the checkout was cloned from. Re-running the install
+reuses that file; delete it to be asked for a new token. A role runner skips
+the fleet metrics monitor unless `--store-from` is given. The same command
+with `linux` in place of `macos` sets up the deploy-agent runner of a Linux
+host (see `tools/ci/linux/README.md`).
 
 The preflight prints the labels and the runner directory
-(`/Users/worker/actions-runner-deploy-agent` by default) before it changes
-anything; `install` finishes only once GitHub lists the runner online.
+(`/Users/worker/actions-runner-deploy-agent-<server>` by default) before it
+changes anything; `install` finishes only once GitHub lists the runner online.
 
 This runner and the `ar-deploy` one can run on the same host at once: each
 instance keeps all of its state under its own `RUNNER_DIR`, and the two carry
@@ -572,16 +573,17 @@ controller stack and the `ar-deploy` runner. Three things change:
   it from the agent host as `worker` first:
   `curl -fsS http://<controller-host>:7780/api/health`.
 - **One runner carries the label.** GitHub gives a job to any online runner
-  with matching labels, so two `ar-deploy-agent` runners would install the
-  host Server on whichever machine answered first. To move the agent host,
+  with matching labels, so two macOS `ar-deploy-agent` runners would install
+  the host Server on whichever machine answered first. (Each role runner also
+  carries `ar-deploy-agent-<server>`, for a job that must reach one machine.) To move the agent host,
   unregister the old machine's `ar-deploy-agent` runner (and boot out its
   `com.almostrealism.flowtree-agent` daemon, so it stops taking jobs) before
   registering the new one.
 - **The runner's environment.** A runner started by launchd gets no login
-  shell, so the tools `install.sh` needs must be on the runner's own PATH:
-  put `JAVA_HOME=/opt/homebrew/opt/openjdk@17` and a PATH starting with
-  `/opt/homebrew/bin` in the runner directory's `.env` file, and check
-  `sudo -iu worker colima status` succeeds before the first deploy.
+  shell. `fleet macos install` gives it `RUNNER_PATH`, whose default already
+  holds Homebrew and its `openjdk@17`, and checks the tools resolve there; the
+  one thing left to check by hand is that `sudo -iu worker colima status`
+  succeeds before the first deploy.
 
 Every agent account an `account` Node names (see
 `flowtree/runtime/agent/macos/nodes.properties.example`) needs its own GitHub
@@ -686,7 +688,7 @@ one registration); retire it first:
 ```bash
 sudo launchctl bootout system/com.almostrealism.deploy-agent-runner
 sudo rm /Library/LaunchDaemons/com.almostrealism.deploy-agent-runner.plist
-tools/bin/fleet macos install --instance deploy-agent --no-monitor
+tools/bin/fleet macos install --instance deploy-agent-<server>
 ```
 
 ### Where the agent lives, and how to check on it

@@ -1,0 +1,621 @@
+#!/bin/bash
+set -euo pipefail
+
+# ─── Install, start, stop, and inspect a Linux host runner ───────────
+#
+# Runs a GitHub Actions runner directly on a Linux host, as a service account,
+# under systemd: the Linux counterpart of tools/ci/macos/fleet.sh, for runners
+# that must act on the host itself (the deploy-agent runner that installs the
+# FlowTree host Server) rather than inside the container fleets of rocm and
+# cuda. Normally reached through the fleet entry point:
+#
+#   tools/bin/fleet linux install   [--instance NAME] [--user worker] [--env FILE]
+#   tools/bin/fleet linux up        [--instance NAME] [--user worker] [--env FILE]
+#   tools/bin/fleet linux start     [--instance NAME]
+#   tools/bin/fleet linux stop      [--instance NAME] [--if-idle]
+#   tools/bin/fleet linux down      [--instance NAME] [--if-idle]
+#   tools/bin/fleet linux restart   [--instance NAME]
+#   tools/bin/fleet linux status    [--instance NAME]
+#   tools/bin/fleet linux logs      [--instance NAME] [-f]
+#   tools/bin/fleet linux uninstall [--instance NAME]
+#
+# up is install and down is stop; a host runs one runner per instance.
+#
+# Run it as an administrator (an account with sudo), from a checkout that
+# account owns. Not as root.
+#
+# install does the whole setup, and re-running it is how a runner is updated
+# (after a git pull, or an edit to the env file):
+#
+#   1. For a role instance (deploy-agent-<server>, see tools/ci/runner-role.sh)
+#      with no env file yet, writes one, asking for the GitHub token.
+#   2. Checks everything before changing anything: the env file, the runner
+#      account, the tools the runner needs on the PATH the service will have,
+#      and that no other account can change what the service runs.
+#   3. Stages runner.sh, cpu-watcher.sh (from tools/ci/macos, shared by both
+#      host fleets) and the env file (mode 600) into the runner account's
+#      home, at ~<user>/ci-runner[-NAME], and renders ci-runner.service there.
+#   4. Registers it as the system unit almostrealism-ci-runner[-NAME] through
+#      flowtree/runtime/agent/linux/register-unit.sh, which replaces an
+#      existing registration, and waits until GitHub lists the runner online.
+#
+# Options:
+#   --instance NAME    a second runner on the same host: unit
+#                      almostrealism-ci-runner-NAME, env file NAME.env beside
+#                      this script, stage directory ~<user>/ci-runner-NAME,
+#                      default runner directory ~<user>/actions-runner-NAME.
+#                      A role instance, deploy-agent-<server>, needs no env
+#                      file: install writes it.
+#   --user NAME        the account the runner, and every job, runs as
+#                      (default: worker, or AR_CI_USER). install only; the
+#                      other commands read it from the registered unit.
+#   --env FILE         the env file to install (default: .env, or NAME.env
+#                      with --instance, beside this script)
+#   --if-idle          stop: do nothing if the runner is in the middle of a job
+#   -f                 logs: follow
+#
+# stop disables the unit and stops it, which lets runner.sh deregister the
+# runner from GitHub; it stays stopped across reboots until start. uninstall
+# also removes the unit, and leaves the stage and runner directories in place.
+
+# PATH is anchored to the system directories before anything runs, for the
+# reason tools/ci/macos/fleet.sh gives: this script runs sudo, systemctl and
+# the rest by name, as the administrator.
+PATH="/usr/bin:/bin:/usr/sbin:/sbin:${PATH}"
+export PATH
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CHECKOUT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
+REGISTER_SCRIPT="${CHECKOUT}/flowtree/runtime/agent/linux/register-unit.sh"
+RUNNER_SCRIPT="${CHECKOUT}/tools/ci/macos/runner.sh"
+WATCHER_SCRIPT="${CHECKOUT}/tools/ci/macos/cpu-watcher.sh"
+ROLE_LIB="${CHECKOUT}/tools/ci/runner-role.sh"
+TEMPLATE="${SCRIPT_DIR}/ci-runner.service"
+UNIT_DIR="/etc/systemd/system"
+UNIT_BASE="almostrealism-ci-runner"
+ONLINE_TIMEOUT_SECONDS=180
+# The programs runner.sh and the jobs need on the service's PATH.
+REQUIRED_TOOLS=(java mvn curl jq git)
+
+usage() { sed -n '4,/^$/p' "${SCRIPT_DIR}/$(basename "${BASH_SOURCE[0]}")" | sed 's/^# \{0,1\}//'; }
+
+COMMAND="${1:-}"
+case "${COMMAND}" in
+    ""|-h|--help|help) usage; exit 0 ;;
+esac
+shift
+
+RUNNER_USER="${AR_CI_USER:-worker}"
+INSTANCE=""
+ENV_FILE=""
+IF_IDLE=false
+FOLLOW=false
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --user|--instance|--env)
+            if [ "$#" -lt 2 ]; then
+                echo "ERROR: $1 needs a value." >&2
+                exit 2
+            fi
+            case "$1" in
+                --user) RUNNER_USER="$2" ;;
+                --instance) INSTANCE="$2" ;;
+                --env) ENV_FILE="$2" ;;
+            esac
+            shift
+            ;;
+        --if-idle) IF_IDLE=true ;;
+        -f|--follow) FOLLOW=true ;;
+        -h|--help) usage; exit 0 ;;
+        *)
+            echo "ERROR: unknown argument '$1'." >&2
+            echo "  See: $0 --help" >&2
+            exit 2
+            ;;
+    esac
+    shift
+done
+
+# Both reach file paths and a unit name.
+case "${RUNNER_USER}" in
+    ""|root|*[!a-z0-9_.-]*|[!a-z_]*)
+        echo "ERROR: --user '${RUNNER_USER}' must be a valid account name, and must not be root." >&2
+        exit 1
+        ;;
+esac
+case "${INSTANCE}" in
+    *[!a-z0-9-]*|-*)
+        echo "ERROR: --instance '${INSTANCE}' may use only lower-case letters, digits and '-'." >&2
+        exit 1
+        ;;
+esac
+
+SUFFIX="${INSTANCE:+-${INSTANCE}}"
+UNIT_NAME="${UNIT_BASE}${SUFFIX}"
+INSTALLED_UNIT="${UNIT_DIR}/${UNIT_NAME}.service"
+ENV_FILE_ARG="${ENV_FILE}"
+if [ -n "${ENV_FILE}" ]; then
+    case "${ENV_FILE}" in
+        /*) ;;
+        *) ENV_FILE="${PWD}/${ENV_FILE}" ;;
+    esac
+elif [ -n "${INSTANCE}" ]; then
+    ENV_FILE="${SCRIPT_DIR}/${INSTANCE}.env"
+else
+    ENV_FILE="${SCRIPT_DIR}/.env"
+fi
+
+if [ "$(uname -s)" != "Linux" ]; then
+    echo "ERROR: this is the Linux host runner; on macOS use: tools/bin/fleet macos ${COMMAND}" >&2
+    exit 1
+fi
+if [ "$(id -u)" -eq 0 ]; then
+    echo "ERROR: run this as an administrator, not as root; it calls sudo where it needs to." >&2
+    exit 1
+fi
+for cmd in systemctl journalctl sudo getent stat; do
+    if ! command -v "${cmd}" >/dev/null 2>&1; then
+        echo "ERROR: ${cmd} is not available; this host runner needs systemd." >&2
+        exit 1
+    fi
+done
+
+# Every path from here on is absolute; `sudo -u <runner>` keeps the working
+# directory, which the runner account may not be able to enter.
+cd /
+
+# ---------- Helpers ----------
+
+# Echoes PATH when an account other than root or OWNER could change it: it is
+# a symlink, is group- or world-writable, is owned by a third account, or
+# carries an ACL (any ACL is refused rather than interpreted, as
+# register-unit.sh does). Nothing when only root and OWNER can. A path that
+# cannot be examined is reported, never passed. PRIV is "sudo" to stat a path
+# under a home the administrator cannot enter.
+untrusted_path() {
+    local owner="$1" path="$2" priv="${3:-}" owner_uid uid mode acl
+    owner_uid="$(id -u "${owner}")"
+    if ${priv} test -L "${path}"; then
+        echo "${path}"
+        return 0
+    fi
+    uid="$(${priv} stat -c '%u' "${path}" 2>/dev/null)" || { echo "${path}"; return 0; }
+    mode="$(${priv} stat -c '%a' "${path}" 2>/dev/null)" || { echo "${path}"; return 0; }
+    # The mode string is all that is read from ls, and it holds no file name.
+    # shellcheck disable=SC2012
+    acl="$(${priv} ls -ld "${path}" 2>/dev/null | cut -c11)"
+    if { [ "${uid}" != 0 ] && [ "${uid}" != "${owner_uid}" ]; } \
+            || [ $(( 8#${mode} & 8#022 )) -ne 0 ] || [ "${acl}" = "+" ]; then
+        echo "${path}"
+    fi
+}
+
+# Echoes the first component of the absolute PATH, from / down, that
+# untrusted_path flags for OWNER, and nothing when none is. A component that
+# does not exist yet ends the walk: only whoever could write the last existing
+# directory, already checked, can create it.
+untrusted_ancestor() {
+    local owner="$1" path="$2" priv="${3:-}" prefix="" component
+    local -a parts
+    if [ -n "$(untrusted_path "${owner}" / "${priv}")" ]; then
+        echo /
+        return 0
+    fi
+    IFS='/' read -r -a parts <<< "${path#/}"
+    for component in ${parts[@]+"${parts[@]}"}; do
+        [ -n "${component}" ] || continue
+        prefix="${prefix}/${component}"
+        ${priv} test -e "${prefix}" -o -L "${prefix}" || return 0
+        if [ -n "$(untrusted_path "${owner}" "${prefix}" "${priv}")" ]; then
+            echo "${prefix}"
+            return 0
+        fi
+    done
+}
+
+# Echoes PATH when the credential file there could be read or changed by an
+# account other than root or OWNER.
+exposed_secret() {
+    local owner="$1" path="$2" mode
+    if [ -n "$(untrusted_ancestor "${owner}" "${path}")" ]; then
+        echo "${path}"
+        return 0
+    fi
+    mode="$(stat -c '%a' "${path}" 2>/dev/null)" || { echo "${path}"; return 0; }
+    [ $(( 8#${mode} & 8#044 )) -eq 0 ] || echo "${path}"
+}
+
+# Reads the env file into ENV_* variables, sourcing it in a clean shell whose
+# HOME is the runner account's, as runner.sh will under systemd.
+# ENV_PATH_OVERRIDE is the PATH the file assigns, if any.
+read_env() {
+    local values
+    values="$(env -i HOME="${RUNNER_HOME}" PATH=/usr/bin:/bin /bin/bash -c '
+        set -a
+        . "$1" >/dev/null
+        for v in GITHUB_PAT GITHUB_OWNER GITHUB_REPO RUNNER_SCOPE RUNNER_NAME RUNNER_DIR RUNNER_WORKDIR RUNNER_LABELS RUNNER_PATH EXPECTED_JDK_MAJOR; do
+            eval "x=\${$v-}"
+            printf "ENV_%s=%q\n" "$v" "$x"
+        done
+        [ "${PATH}" = /usr/bin:/bin ] && x="" || x="${PATH}"
+        printf "ENV_PATH_OVERRIDE=%q\n" "$x"' _ "$1")" || {
+        echo "ERROR: could not read $1." >&2
+        exit 1
+    }
+    eval "${values}"
+}
+
+# Sets API_BASE from the env file's scope, as runner.sh does.
+resolve_api_base() {
+    case "${ENV_RUNNER_SCOPE:-repo}" in
+        repo) API_BASE="https://api.github.com/repos/${ENV_GITHUB_OWNER}/${ENV_GITHUB_REPO}" ;;
+        org)  API_BASE="https://api.github.com/orgs/${ENV_GITHUB_OWNER}" ;;
+        *)    API_BASE="" ;;
+    esac
+}
+
+# GitHub's view of the runner: "online ...", "offline ...", or nothing. The
+# token reaches curl through a config file on stdin, never the command line.
+github_status() {
+    [ -n "${API_BASE:-}" ] && command -v jq >/dev/null 2>&1 && command -v curl >/dev/null 2>&1 || return 0
+    local name
+    name="$(jq -rn --arg n "${ENV_RUNNER_NAME}" '$n | @uri')"
+    printf 'header = "Authorization: token %s"\n' "${ENV_GITHUB_PAT}" \
+        | curl -fsS --config - -H "Accept: application/vnd.github+json" \
+        "${API_BASE}/actions/runners?per_page=100&name=${name}" 2>/dev/null \
+        | jq -r --arg n "${ENV_RUNNER_NAME}" \
+            '.runners[]? | select(.name == $n) | "\(.status) \(.busy) [\([.labels[].name] | join(","))]"' \
+        | head -1 || true
+}
+
+# The value of KEY= in the installed unit.
+unit_value() {
+    sed -n "s/^$1=//p" "${INSTALLED_UNIT}" | head -1
+}
+
+# Everything the other commands need is in the registered unit.
+load_installed() {
+    if [ ! -f "${INSTALLED_UNIT}" ]; then
+        echo "ERROR: ${UNIT_NAME} is not installed (no ${INSTALLED_UNIT})." >&2
+        echo "  Install it with: tools/bin/fleet linux install${INSTANCE:+ --instance ${INSTANCE}}" >&2
+        exit 1
+    fi
+    RUNNER_USER="$(unit_value User)"
+    STAGE_DIR="$(unit_value WorkingDirectory)"
+    RUNNER_DIR="$(unit_value ExecStart | awk '{print $4}')"
+    RUNNER_HOME="$(getent passwd "${RUNNER_USER}" | cut -d: -f6)"
+}
+
+# True while the runner is in the middle of a job: Runner.Worker exists only then.
+runner_busy() {
+    ps -eo user:32=,args= | awk -v u="${RUNNER_USER}" -v p="${RUNNER_DIR}/bin/Runner.Worker" \
+        '$1 == u && index($0, p) {found = 1} END {exit !found}'
+}
+
+# The directory of the first installed JDK of MAJOR under /usr/lib/jvm (the
+# Debian and Ubuntu packages, and Temurin's), or nothing.
+jdk_bin_dir() {
+    local dir
+    for dir in /usr/lib/jvm/java-"$1"-openjdk-*/bin /usr/lib/jvm/temurin-"$1"-jdk-*/bin; do
+        if [ -x "${dir}/java" ]; then
+            echo "${dir}"
+            return 0
+        fi
+    done
+}
+
+# Waits for GitHub to list the runner online, so a successful install means a
+# runner that can take jobs, not merely a process systemd started. A runner
+# that never comes up is stopped and disabled, so a failed install leaves
+# nothing retrying in the background.
+wait_online() {
+    echo "Waiting for ${ENV_RUNNER_NAME} to come online in GitHub..."
+    local waited=0 status
+    while [ "${waited}" -lt "${ONLINE_TIMEOUT_SECONDS}" ]; do
+        status="$(github_status)"
+        case "${status}" in
+            online*)
+                echo "  ✓ ${ENV_RUNNER_NAME}: ${status}"
+                return 0
+                ;;
+        esac
+        sleep 5
+        waited=$((waited + 5))
+    done
+    echo "ERROR: ${ENV_RUNNER_NAME} is not online in GitHub after ${ONLINE_TIMEOUT_SECONDS}s. Last lines of its log:" >&2
+    sudo journalctl -u "${UNIT_NAME}.service" -n 30 --no-pager >&2 || true
+    echo "Stopping the half-installed ${UNIT_NAME} so systemd stops retrying it..." >&2
+    sudo systemctl disable --now "${UNIT_NAME}.service" || true
+    exit 1
+}
+
+# ---------- install ----------
+
+cmd_install() {
+    local errors=0 admin_user bad
+    admin_user="$(id -un)"
+
+    echo "Preflight"
+
+    if ! id "${RUNNER_USER}" >/dev/null 2>&1; then
+        echo "ERROR: there is no account named '${RUNNER_USER}' on this host." >&2
+        echo "  Create it (sudo useradd --create-home ${RUNNER_USER}), or pass --user." >&2
+        exit 1
+    fi
+    RUNNER_HOME="$(getent passwd "${RUNNER_USER}" | cut -d: -f6)"
+    RUNNER_GROUP="$(id -gn "${RUNNER_USER}")"
+    if [ -z "${RUNNER_HOME}" ] || ! sudo test -d "${RUNNER_HOME}"; then
+        echo "ERROR: ${RUNNER_USER} has no home directory." >&2
+        exit 1
+    fi
+
+    # The role library and the env file are both sourced as you, so whoever
+    # could change either could run commands as you.
+    bad="$(untrusted_ancestor "${admin_user}" "${ROLE_LIB}")"
+    if [ -n "${bad}" ]; then
+        echo "ERROR: ${bad}, on the path to ${ROLE_LIB}, can be changed by an account other than you (${admin_user}) and root." >&2
+        exit 1
+    fi
+    # shellcheck source=../runner-role.sh
+    . "${ROLE_LIB}"
+    if [ ! -f "${ENV_FILE}" ] && [ -z "${ENV_FILE_ARG}" ] && runner_role_server "${INSTANCE}" >/dev/null; then
+        bad="$(untrusted_ancestor "${admin_user}" "${ENV_FILE}")"
+        if [ -n "${bad}" ]; then
+            echo "ERROR: ${bad}, on the path to ${ENV_FILE}, can be changed by an account other than you (${admin_user}) and root;" >&2
+            echo "  it is not safe to create the env file there." >&2
+            exit 1
+        fi
+        runner_role_write_env "${ENV_FILE}" "${INSTANCE}" linux "$(runner_role_repository "${CHECKOUT}")" || exit 1
+    fi
+    if [ ! -f "${ENV_FILE}" ]; then
+        echo "ERROR: ${ENV_FILE} not found. Start from ${SCRIPT_DIR}/.env.example, or install a role" >&2
+        echo "  instance (--instance deploy-agent-<server>), which writes its own." >&2
+        exit 1
+    fi
+    bad="$(untrusted_ancestor "${admin_user}" "${ENV_FILE}")"
+    if [ -n "${bad}" ]; then
+        echo "ERROR: ${bad}, on the path to ${ENV_FILE}, can be changed by an account other than you (${admin_user}) and root." >&2
+        echo "  The env file is sourced with your privileges." >&2
+        exit 1
+    fi
+    if [ -n "$(exposed_secret "${admin_user}" "${ENV_FILE}")" ]; then
+        echo "ERROR: ${ENV_FILE} can be read by an account other than you (${admin_user}) and root; it holds GITHUB_PAT." >&2
+        echo "  Fix: chmod 600 ${ENV_FILE} (and remove any ACL: setfacl -b ${ENV_FILE})." >&2
+        exit 1
+    fi
+
+    read_env "${ENV_FILE}"
+    resolve_api_base
+    if [ -n "${ENV_PATH_OVERRIDE}" ]; then
+        echo "ERROR: ${ENV_FILE} sets PATH; set RUNNER_PATH instead, which install screens." >&2
+        exit 1
+    fi
+    if [ -z "${ENV_RUNNER_NAME}" ] && [ -n "${INSTANCE}" ]; then
+        echo "ERROR: instance '${INSTANCE}' needs its own RUNNER_NAME in ${ENV_FILE}; the default name" >&2
+        echo "  belongs to the default runner, whose GitHub registration it would replace." >&2
+        exit 1
+    fi
+    STAGE_DIR="${RUNNER_HOME}/ci-runner${SUFFIX}"
+    RUNNER_DIR="${ENV_RUNNER_DIR:-${RUNNER_HOME}/actions-runner${SUFFIX}}"
+    ENV_RUNNER_NAME="${ENV_RUNNER_NAME:-$(hostname)-linux}"
+    EXPECTED_JDK_MAJOR="${ENV_EXPECTED_JDK_MAJOR:-17}"
+    local jdk_dir
+    jdk_dir="$(jdk_bin_dir "${EXPECTED_JDK_MAJOR}")"
+    RUNNER_PATH="${ENV_RUNNER_PATH:-${RUNNER_HOME}/.local/bin${jdk_dir:+:${jdk_dir}}:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin}"
+
+    echo "  Unit:         ${UNIT_NAME}, runs as ${RUNNER_USER}"
+    echo "  Config:       ${ENV_FILE}"
+    echo "  Runner name:  ${ENV_RUNNER_NAME}"
+    echo "  Labels:       ${ENV_RUNNER_LABELS:-self-hosted,linux,ar-ci,ar-build}"
+    echo "  Runner dir:   ${RUNNER_DIR}"
+    echo "  Stage dir:    ${STAGE_DIR}"
+    echo "  PATH:         ${RUNNER_PATH}"
+
+    local var value
+    for var in GITHUB_PAT GITHUB_OWNER; do
+        eval "value=\${ENV_${var}}"
+        if [ -z "${value}" ] || [ "${value}" = "ghp_your_token_here" ]; then
+            echo "  ✗ ${var} is not set in ${ENV_FILE}" >&2
+            errors=$((errors + 1))
+        fi
+    done
+    if [ -z "${API_BASE}" ]; then
+        echo "  ✗ RUNNER_SCOPE must be 'repo' or 'org' (got '${ENV_RUNNER_SCOPE}')" >&2
+        errors=$((errors + 1))
+    fi
+
+    # These values are written into the unit, where systemd would split a
+    # space and expand a %; a plain path keeps what is checked what runs.
+    for value in "${RUNNER_HOME}" "${RUNNER_DIR}" "${STAGE_DIR}" "${RUNNER_PATH}"; do
+        case "${value}" in
+            /*[!A-Za-z0-9/._:+-]*|[!/]*)
+                echo "  ✗ '${value}' must be an absolute path of letters, digits and / . _ : + -" >&2
+                errors=$((errors + 1))
+                ;;
+        esac
+    done
+
+    sudo -v
+
+    # The tools, looked up the way the service will look them up: as the
+    # runner account, with the service's PATH.
+    local missing
+    missing="$(sudo -u "${RUNNER_USER}" env -i HOME="${RUNNER_HOME}" PATH="${RUNNER_PATH}" \
+        EXPECTED_JDK_MAJOR="${EXPECTED_JDK_MAJOR}" /bin/bash -c '
+        for c in "$@"; do command -v "$c" >/dev/null 2>&1 || printf "%s " "$c"; done
+        major=$(java -version 2>&1 | sed -n "1s/.*\"\([0-9][0-9]*\).*/\1/p")
+        [ -n "$major" ] && [ "$major" = "$EXPECTED_JDK_MAJOR" ] \
+            || printf "jdk%s exactly (java -version said: %s) " "$EXPECTED_JDK_MAJOR" "$(java -version 2>&1 | head -1)"' \
+        _ "${REQUIRED_TOOLS[@]}" 2>/dev/null || true)"
+    if [ -n "${missing}" ]; then
+        echo "  ✗ not on ${RUNNER_USER}'s service PATH: ${missing}" >&2
+        echo "      Install with: sudo apt-get install openjdk-${EXPECTED_JDK_MAJOR}-jdk-headless maven jq curl git" >&2
+        echo "      or set RUNNER_PATH in ${ENV_FILE} to where they are." >&2
+        errors=$((errors + 1))
+    else
+        echo "  ✓ ${REQUIRED_TOOLS[*]} found for ${RUNNER_USER} (JDK ${EXPECTED_JDK_MAJOR})"
+    fi
+
+    # A directory on the service's PATH that another account can write would
+    # let it put its own java or mvn ahead of the real one.
+    local dir
+    local -a dirs
+    IFS=':' read -r -a dirs <<< "${RUNNER_PATH}"
+    for dir in ${dirs[@]+"${dirs[@]}"}; do
+        bad="$(untrusted_ancestor "${RUNNER_USER}" "${dir}" sudo)"
+        if [ -n "${bad}" ]; then
+            echo "  ✗ ${bad}, on RUNNER_PATH, can be written by an account other than root and ${RUNNER_USER}" >&2
+            errors=$((errors + 1))
+        fi
+    done
+
+    # register-unit.sh accepts a unit only when nobody but root and its owner
+    # can change it or any directory above it; the stage and runner
+    # directories are held to the same standard, since the service runs what
+    # they hold.
+    for dir in "${STAGE_DIR}" "${RUNNER_DIR}"; do
+        bad="$(untrusted_ancestor "${RUNNER_USER}" "${dir}" sudo)"
+        if [ -n "${bad}" ]; then
+            echo "  ✗ ${bad}, on the path to ${dir}, can be changed by an account other than root and ${RUNNER_USER}" >&2
+            echo "      (a symlink, a group or world write bit, another owner, or an ACL)." >&2
+            errors=$((errors + 1))
+        fi
+    done
+    if sudo test -d "${RUNNER_DIR}"; then
+        local foreign
+        foreign="$(sudo find "${RUNNER_DIR}" ! -user "${RUNNER_USER}" -print -quit 2>/dev/null || true)"
+        if [ -n "${foreign}" ]; then
+            echo "  ✗ ${RUNNER_DIR} holds files not owned by ${RUNNER_USER} (first: ${foreign})" >&2
+            echo "      Fix: sudo chown -R ${RUNNER_USER} ${RUNNER_DIR}" >&2
+            errors=$((errors + 1))
+        fi
+    fi
+
+    # Root runs register-unit.sh, and the runner runs the staged scripts with
+    # the token beside them, so none may be changeable by a third account.
+    local source
+    for source in "${REGISTER_SCRIPT}" "${RUNNER_SCRIPT}" "${WATCHER_SCRIPT}" "${TEMPLATE}"; do
+        if [ ! -f "${source}" ]; then
+            echo "  ✗ ${source} is missing; is this a complete checkout?" >&2
+            errors=$((errors + 1))
+            continue
+        fi
+        bad="$(untrusted_ancestor "${admin_user}" "${source}")"
+        if [ -n "${bad}" ]; then
+            echo "  ✗ ${bad}, on the path to ${source}, can be changed by an account other than you (${admin_user}) and root." >&2
+            errors=$((errors + 1))
+        fi
+    done
+
+    if [ "${errors}" -gt 0 ]; then
+        echo "" >&2
+        echo "Nothing was changed. Fix the ${errors} problem(s) above and run this again." >&2
+        exit 1
+    fi
+
+    echo ""
+    echo "Installing ${UNIT_NAME}"
+
+    # Everything under STAGE_DIR is written as the runner, never through sudo,
+    # so a link the runner planted there can only redirect a write to a place
+    # the runner could already write.
+    sudo -u "${RUNNER_USER}" /bin/sh -c 'umask 022 && mkdir -p "$1/bin" && chmod 755 "$1" "$1/bin"' _ "${STAGE_DIR}"
+    stage_file "${STAGE_DIR}/bin/runner.sh" 755 < "${RUNNER_SCRIPT}"
+    stage_file "${STAGE_DIR}/bin/cpu-watcher.sh" 755 < "${WATCHER_SCRIPT}"
+    stage_file "${STAGE_DIR}/runner.env" 600 < "${ENV_FILE}"
+    sed -e "s|@UNIT_NAME@|${UNIT_NAME}|g" \
+        -e "s|@RUNNER_USER@|${RUNNER_USER}|g" \
+        -e "s|@RUNNER_GROUP@|${RUNNER_GROUP}|g" \
+        -e "s|@RUNNER_HOME@|${RUNNER_HOME}|g" \
+        -e "s|@RUNNER_PATH@|${RUNNER_PATH}|g" \
+        -e "s|@RUNNER_DIR@|${RUNNER_DIR}|g" \
+        -e "s|@STAGE_DIR@|${STAGE_DIR}|g" \
+        "${TEMPLATE}" | stage_file "${STAGE_DIR}/${UNIT_NAME}.service" 644
+
+    sudo "${REGISTER_SCRIPT}" "${UNIT_NAME}" "${STAGE_DIR}/${UNIT_NAME}.service"
+    wait_online
+
+    echo ""
+    echo "Done. Check on it with: tools/bin/fleet linux status${INSTANCE:+ --instance ${INSTANCE}}"
+}
+
+# Writes stdin to DEST with MODE, as the runner account.
+stage_file() {
+    sudo -u "${RUNNER_USER}" /bin/sh -c 'umask 077 && cat > "$1" && chmod "$2" "$1"' _ "$1" "$2"
+}
+
+# ---------- start / stop / uninstall ----------
+
+cmd_start() {
+    load_installed
+    sudo systemctl enable --now "${UNIT_NAME}.service"
+    echo "Started ${UNIT_NAME}."
+}
+
+cmd_stop() {
+    load_installed
+    if runner_busy; then
+        if [ "${IF_IDLE}" = true ]; then
+            echo "Not stopping: ${UNIT_NAME} is running a job."
+            return 1
+        fi
+        echo "NOTE: ${UNIT_NAME} is running a job; it will be cancelled. Runners are"
+        echo "  ephemeral, so stopping once it finishes costs nothing:"
+        echo "    tools/bin/fleet linux stop${INSTANCE:+ --instance ${INSTANCE}} --if-idle"
+    fi
+    # systemd sends runner.sh SIGTERM; its trap stops the runner agent and
+    # deregisters it from GitHub before it exits.
+    echo "Stopping ${UNIT_NAME} (deregistering from GitHub)..."
+    sudo systemctl disable --now "${UNIT_NAME}.service"
+    echo "Stopped. It stays stopped across reboots until: tools/bin/fleet linux start${INSTANCE:+ --instance ${INSTANCE}}"
+}
+
+cmd_uninstall() {
+    cmd_stop
+    sudo rm -f "${INSTALLED_UNIT}"
+    sudo systemctl daemon-reload
+    echo "Removed ${INSTALLED_UNIT}. Left in place: ${STAGE_DIR} and ${RUNNER_DIR}."
+}
+
+# ---------- status / logs ----------
+
+cmd_status() {
+    load_installed
+    echo "Runner ${UNIT_NAME} (runs as ${RUNNER_USER})"
+    echo "  systemd:  $(systemctl show -p ActiveState --value "${UNIT_NAME}.service"), $(systemctl is-enabled "${UNIT_NAME}.service" 2>/dev/null || true)"
+    if runner_busy; then
+        echo "  activity: running a job"
+    fi
+    if [ -r "${ENV_FILE}" ] && [ -z "$(exposed_secret "$(id -un)" "${ENV_FILE}")" ]; then
+        read_env "${ENV_FILE}"
+        resolve_api_base
+        ENV_RUNNER_NAME="${ENV_RUNNER_NAME:-$(hostname)-linux}"
+        local status
+        status="$(github_status)"
+        echo "  GitHub:   ${ENV_RUNNER_NAME}: ${status:-not registered}"
+    else
+        echo "  GitHub:   not checked; ${ENV_FILE} is missing, unreadable, or readable by another account"
+    fi
+    echo "  log:      tools/bin/fleet linux logs${INSTANCE:+ --instance ${INSTANCE}}"
+}
+
+cmd_logs() {
+    load_installed
+    if [ "${FOLLOW}" = true ]; then
+        exec sudo journalctl -u "${UNIT_NAME}.service" -n 50 -f
+    fi
+    sudo journalctl -u "${UNIT_NAME}.service" -n 50 --no-pager
+}
+
+# ---------- Dispatch ----------
+
+case "${COMMAND}" in
+    install|up) cmd_install ;;
+    uninstall)  cmd_uninstall ;;
+    start)      cmd_start ;;
+    stop|down)  cmd_stop ;;
+    restart)    load_installed; sudo systemctl restart "${UNIT_NAME}.service"; echo "Restarted ${UNIT_NAME}." ;;
+    status)     cmd_status ;;
+    logs)       cmd_logs ;;
+    *) echo "Unknown command: ${COMMAND}" >&2; echo >&2; usage >&2; exit 2 ;;
+esac

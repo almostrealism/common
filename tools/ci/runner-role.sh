@@ -1,0 +1,111 @@
+# shellcheck shell=bash
+#
+# ─── Runner roles shared by the host-runner fleets ────────────────────
+#
+# Sourced by tools/ci/macos/fleet.sh and tools/ci/linux/fleet.sh. A runner
+# instance whose name names a role needs no env file written by hand: its
+# install derives the registration from the name and asks for the one
+# secret, the GitHub token.
+#
+#   deploy-agent-<server>   the runner that installs the FlowTree host Server
+#   deploy-agent            on a host; <server> defaults to the short host name
+#
+# Its labels are self-hosted,<os>,ar-deploy-agent,ar-deploy-agent-<server>:
+# the generic one for the workflow jobs that target "the" agent host of an
+# OS, the per-server one for jobs that must reach one machine.
+#
+# Functions only; nothing runs at source time.
+
+# The server a deploy-agent instance installs, or nothing (status 1) when the
+# instance names no role.
+runner_role_server() {
+    case "$1" in
+        deploy-agent) hostname -s | tr '[:upper:]' '[:lower:]' ;;
+        deploy-agent-?*) printf '%s\n' "${1#deploy-agent-}" ;;
+        *) return 1 ;;
+    esac
+}
+
+# The OWNER/REPO the checkout at CHECKOUT was cloned from, read from its origin
+# remote (an https or ssh GitHub URL), or almostrealism/common when it has none.
+runner_role_repository() {
+    local url slug
+    url="$(git -C "$1" remote get-url origin 2>/dev/null || true)"
+    slug="${url#*github.com[:/]}"
+    if [ "${slug}" != "${url}" ]; then
+        slug="${slug%.git}"
+        case "${slug}" in
+            */*/*|/*|*/) ;;
+            ?*/?*) printf '%s\n' "${slug}"; return 0 ;;
+        esac
+    fi
+    printf 'almostrealism/common\n'
+}
+
+# Prints the env file for INSTANCE on a host whose runner label is OS_LABEL
+# (macos, linux), registered against REPOSITORY (OWNER/REPO) with the token
+# PAT. Values are written with %q so that sourcing the file reproduces them
+# exactly, whatever characters the token holds.
+runner_role_env() {
+    local instance="$1" os_label="$2" repository="$3" pat="$4" server
+    server="$(runner_role_server "${instance}")" || return 1
+    printf '# Written by fleet install for the %s runner role. Re-running the\n' "${instance}"
+    printf '# install reuses this file; delete it to be asked for a new token.\n'
+    printf 'GITHUB_PAT=%q\n' "${pat}"
+    printf 'GITHUB_OWNER=%q\n' "${repository%%/*}"
+    printf 'GITHUB_REPO=%q\n' "${repository#*/}"
+    printf 'RUNNER_NAME=%q\n' "deploy-agent-${server}"
+    printf 'RUNNER_LABELS=%q\n' "self-hosted,${os_label},ar-deploy-agent,ar-deploy-agent-${server}"
+}
+
+# Sets ROLE_PAT to a GitHub token that may manage the self-hosted runners of
+# REPOSITORY: GITHUB_PAT from the environment when set (an unattended
+# install), otherwise one typed at the terminal without echo. The token is
+# checked against the runner API before it is accepted, so a wrong or
+# under-scoped one fails here rather than in a registration loop inside the
+# service. It goes to curl through a config file on stdin, never on the
+# command line, where `ps` would show it to every account on the host.
+runner_role_read_pat() {
+    local repository="$1" status
+    if [ -n "${GITHUB_PAT:-}" ]; then
+        ROLE_PAT="${GITHUB_PAT}"
+    else
+        if ! { : < /dev/tty; } 2>/dev/null; then
+            echo "ERROR: no terminal to ask for a GitHub token on; export GITHUB_PAT and run this again." >&2
+            return 1
+        fi
+        printf 'GitHub token that can manage the runners of %s (input hidden): ' "${repository}" > /dev/tty
+        IFS= read -rs ROLE_PAT < /dev/tty
+        printf '\n' > /dev/tty
+    fi
+    if [ -z "${ROLE_PAT}" ]; then
+        echo "ERROR: no token given." >&2
+        return 1
+    fi
+    status="$(printf 'header = "Authorization: token %s"\n' "${ROLE_PAT}" \
+        | curl -sS -o /dev/null -w '%{http_code}' --config - \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${repository}/actions/runners?per_page=1" 2>/dev/null || true)"
+    if [ "${status}" != "200" ]; then
+        echo "ERROR: GitHub refused the token for ${repository}'s runners (HTTP ${status:-no response})." >&2
+        echo "  It needs the repo scope (classic), or Administration read/write on ${repository} (fine-grained)." >&2
+        return 1
+    fi
+}
+
+# Writes FILE, which must not exist, as the env file of role INSTANCE (see
+# runner_role_env), asking for the token first. The caller has screened the
+# path to FILE. The file is created owner-only, and noclobber makes the
+# shell refuse a file or link that appeared at that path in the meantime
+# instead of writing through it.
+runner_role_write_env() {
+    local file="$1" instance="$2" os_label="$3" repository="$4"
+    runner_role_read_pat "${repository}" || return 1
+    if ! ( umask 077 && set -o noclobber \
+            && runner_role_env "${instance}" "${os_label}" "${repository}" "${ROLE_PAT}" > "${file}" ); then
+        echo "ERROR: could not create ${file}." >&2
+        return 1
+    fi
+    ROLE_PAT=""
+    echo "  Wrote ${file} (mode 600) for the ${instance} role."
+}

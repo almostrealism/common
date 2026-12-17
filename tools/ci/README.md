@@ -13,6 +13,7 @@ to build prompts, parse test results, and submit agent jobs to the FlowTree cont
 | `macos/` | macOS GPU runners (`ar-ci`): `tools/bin/fleet macos up [N]` installs them as LaunchDaemons |
 | `rocm/` | AMD/ROCm OpenCL runner fleet (`ar-ci-cl`), Docker Compose |
 | `cuda/` | NVIDIA CUDA runner fleet (`ar-ci-cuda`), Docker Compose on the host's NVIDIA runtime: `tools/bin/fleet cuda up [N]` |
+| `linux/` | A runner on the Linux host itself, under systemd, for work that acts on the host (the `ar-deploy-agent` runner): `tools/bin/fleet linux install --instance deploy-agent-<server>` |
 | `monitor/` | Host monitoring tools for CI infrastructure |
 | `prompts/` | Prompt builders and templates for agent jobs |
 

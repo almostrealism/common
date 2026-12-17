@@ -1,0 +1,40 @@
+# systemd service for a self-hosted GitHub Actions runner on a Linux host.
+#
+# A template: `tools/bin/fleet linux install` fills the @...@ placeholders,
+# writes the result into the runner account's stage directory as that
+# account, and registers it with flowtree/runtime/agent/linux/register-unit.sh
+# (see README.md). The Linux counterpart of
+# tools/ci/macos/com.almostrealism.ci-runner.plist.
+#
+# A system unit that runs as the runner account rather than a
+# `systemctl --user` unit: the runner account is a service account nobody
+# logs in as, so it has no user manager, while the system manager is there
+# from boot. It is also the account every job step runs as.
+#
+# Only the directives register-unit.sh accepts may appear here. That is why
+# runner.sh, not systemd, reads the env file, and why the output goes to the
+# journal (`fleet linux logs`) rather than to a file systemd would open as
+# root. runner.sh and the env file are the staged copies under STAGE_DIR, so
+# the service does not depend on any checkout, and re-running the install is
+# how it is updated.
+
+[Unit]
+Description=GitHub Actions runner @UNIT_NAME@ (@RUNNER_USER@)
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=@RUNNER_USER@
+Group=@RUNNER_GROUP@
+Environment=HOME=@RUNNER_HOME@
+Environment=PATH=@RUNNER_PATH@
+WorkingDirectory=@STAGE_DIR@
+ExecStart=/bin/bash @STAGE_DIR@/bin/runner.sh @STAGE_DIR@/runner.env @RUNNER_DIR@
+Restart=always
+RestartSec=30
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

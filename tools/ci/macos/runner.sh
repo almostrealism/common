@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# ─── macOS Self-Hosted GitHub Actions Runner ─────────────────────────
+# ─── Self-Hosted GitHub Actions Runner (macOS and Linux hosts) ───────
 #
 # Single script that installs (if needed) and runs a GitHub Actions
 # runner in ephemeral mode. If the runner dies or its registration is
@@ -9,7 +9,7 @@ set -euo pipefail
 # re-registers automatically.
 #
 # Prerequisites:
-#   - macOS (Intel or Apple Silicon)
+#   - macOS (Intel or Apple Silicon), or Linux (x86_64 or aarch64)
 #   - JDK EXPECTED_JDK_MAJOR (default 17, exact major) installed and on PATH
 #   - Maven installed and on PATH
 #   - curl, jq available
@@ -24,6 +24,18 @@ set -euo pipefail
 #   ./runner.sh ~/.runner-2.env ~/r2     # custom env + custom runner dir
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+# The same wrapper runs the host runners of the Linux fleet (tools/ci/linux),
+# which stages this file; only the runner download and the default name differ.
+case "$(uname -s)" in
+    Darwin) RUNNER_OS="osx";   HOST_LABEL="macos" ;;
+    Linux)  RUNNER_OS="linux"; HOST_LABEL="linux" ;;
+    *)
+        echo "ERROR: unsupported operating system: $(uname -s)"
+        exit 1
+        ;;
+esac
+
 # ---------- Load configuration ----------
 
 ENV_FILE="${1:-${SCRIPT_DIR}/.env}"
@@ -131,7 +143,7 @@ fi
 # ---------- Runner configuration ----------
 
 RUNNER_LABELS_SOURCE="${RUNNER_LABELS:+${ENV_FILE}}"
-RUNNER_NAME="${RUNNER_NAME:-$(hostname)-macos}"
+RUNNER_NAME="${RUNNER_NAME:-$(hostname)-${HOST_LABEL}}"
 RUNNER_GROUP="${RUNNER_GROUP:-Default}"
 
 # Labels decide which jobs this runner may pick up. GitHub schedules a job on a
@@ -233,14 +245,14 @@ if [ ! -f "${RUNNER_DIR}/config.sh" ]; then
     echo "Runner not found at ${RUNNER_DIR}. Installing..."
 
     ARCH="$(uname -m)"
-    if [ "${ARCH}" = "arm64" ] && ! /usr/bin/pgrep -q oahd; then
+    if [ "${RUNNER_OS}" = "osx" ] && [ "${ARCH}" = "arm64" ] && ! /usr/bin/pgrep -q oahd; then
         echo "Installing Rosetta 2..."
         softwareupdate --install-rosetta --agree-to-license
     fi
 
     case "${ARCH}" in
-        x86_64)  RUNNER_ARCH="x64" ;;
-        arm64)   RUNNER_ARCH="arm64" ;;
+        x86_64)        RUNNER_ARCH="x64" ;;
+        arm64|aarch64) RUNNER_ARCH="arm64" ;;
         *)
             echo "ERROR: Unsupported architecture: ${ARCH}"
             exit 1
@@ -256,7 +268,7 @@ if [ ! -f "${RUNNER_DIR}/config.sh" ]; then
     fi
 
     mkdir -p "${RUNNER_DIR}"
-    RUNNER_TAR="actions-runner-osx-${RUNNER_ARCH}-${RUNNER_VERSION}.tar.gz"
+    RUNNER_TAR="actions-runner-${RUNNER_OS}-${RUNNER_ARCH}-${RUNNER_VERSION}.tar.gz"
     RUNNER_URL="https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/${RUNNER_TAR}"
 
     echo "Downloading runner ${RUNNER_VERSION} (${RUNNER_ARCH})..."
@@ -436,7 +448,7 @@ trap cleanup SIGTERM SIGINT
 
 # ---------- Runner loop ----------
 
-echo "Starting macOS runner loop for ${SCOPE_LABEL}"
+echo "Starting ${HOST_LABEL} runner loop for ${SCOPE_LABEL}"
 echo ""
 
 while ${RUNNING}; do

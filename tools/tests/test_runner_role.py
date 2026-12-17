@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+# Copyright 2026 Michael Murray
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#    http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""Tests for ``tools/ci/runner-role.sh``, which lets ``fleet <platform>
+install --instance deploy-agent-<server>`` write the runner's env file itself.
+
+The functions are sourced into bash and called directly. GitHub is never
+contacted: the token check runs against a stand-in ``curl`` on PATH.
+"""
+
+import os
+import stat
+import subprocess
+import tempfile
+import unittest
+
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+_LIB = os.path.join(_REPO_ROOT, "tools", "ci", "runner-role.sh")
+
+
+def _bash(script, env=None, stdin=None, cwd=None):
+    """Runs SCRIPT in bash with the role library sourced."""
+    full_env = {"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", "/")}
+    full_env.update(env or {})
+    return subprocess.run(
+        ["bash", "-c", f'set -euo pipefail; . "{_LIB}"; {script}'],
+        capture_output=True, text=True, timeout=30, env=full_env, stdin=stdin, cwd=cwd)
+
+
+class RoleServerTests(unittest.TestCase):
+
+    def test_a_deploy_agent_instance_names_its_server(self):
+        result = _bash("runner_role_server deploy-agent-spark")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("spark", result.stdout.strip())
+
+    def test_a_bare_deploy_agent_instance_names_this_host(self):
+        result = _bash("runner_role_server deploy-agent")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertTrue(result.stdout.strip())
+        self.assertEqual(result.stdout.strip().lower(), result.stdout.strip())
+
+    def test_other_instances_are_not_roles(self):
+        for instance in ("", "2", "deploy", "deploy-agent-", "ci"):
+            with self.subTest(instance=instance):
+                result = _bash(f'runner_role_server "{instance}"')
+                self.assertEqual(1, result.returncode)
+                self.assertEqual("", result.stdout)
+
+
+class RoleEnvTests(unittest.TestCase):
+
+    def test_the_env_file_registers_a_named_runner_with_both_agent_labels(self):
+        result = _bash('runner_role_env deploy-agent-halo linux owner/repo tok '
+                       '> "$T"; . "$T"; '
+                       'printf "%s|%s|%s|%s|%s\\n" "$GITHUB_PAT" "$GITHUB_OWNER" "$GITHUB_REPO" '
+                       '"$RUNNER_NAME" "$RUNNER_LABELS"',
+                       env={"T": os.path.join(tempfile.mkdtemp(), "role.env")})
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(
+            "tok|owner|repo|deploy-agent-halo|self-hosted,linux,ar-deploy-agent,ar-deploy-agent-halo",
+            result.stdout.strip())
+
+    def test_sourcing_the_file_reproduces_a_token_with_shell_characters(self):
+        """The token is written quoted, so sourcing cannot run any part of it."""
+        token = "ghp_a'b\"c$(touch pwned) d`e`;f"
+        with tempfile.TemporaryDirectory() as tmp:
+            result = _bash('runner_role_env deploy-agent-x macos o/r "$TOKEN" > role.env; '
+                           '. ./role.env; printf "%s" "$GITHUB_PAT"',
+                           env={"TOKEN": token}, cwd=tmp)
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual(token, result.stdout)
+            self.assertFalse(os.path.exists(os.path.join(tmp, "pwned")))
+
+    def test_a_non_role_instance_writes_nothing(self):
+        result = _bash("runner_role_env deploy macos o/r tok")
+        self.assertEqual(1, result.returncode)
+        self.assertEqual("", result.stdout)
+
+
+class RoleRepositoryTests(unittest.TestCase):
+
+    def _repository(self, url):
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["git", "init", "-q", tmp], check=True, timeout=30)
+            if url:
+                subprocess.run(["git", "-C", tmp, "remote", "add", "origin", url],
+                               check=True, timeout=30)
+            result = _bash(f'runner_role_repository "{tmp}"')
+        self.assertEqual(0, result.returncode, result.stderr)
+        return result.stdout.strip()
+
+    def test_an_ssh_origin(self):
+        self.assertEqual("someone/thing", self._repository("git@github.com:someone/thing.git"))
+
+    def test_an_https_origin(self):
+        self.assertEqual("someone/thing", self._repository("https://github.com/someone/thing.git"))
+
+    def test_no_origin_falls_back_to_the_project_repository(self):
+        self.assertEqual("almostrealism/common", self._repository(""))
+
+    def test_a_non_github_origin_falls_back_to_the_project_repository(self):
+        self.assertEqual("almostrealism/common", self._repository("https://example.com/a/b.git"))
+
+
+class RoleWriteEnvTests(unittest.TestCase):
+    """runner_role_write_env with a stand-in curl that answers with STATUS."""
+
+    def _write(self, status, target_exists=False, token="ghp_token"):
+        tmp = tempfile.mkdtemp()
+        bin_dir = os.path.join(tmp, "bin")
+        os.mkdir(bin_dir)
+        curl = os.path.join(bin_dir, "curl")
+        with open(curl, "w") as f:
+            f.write(f"#!/bin/sh\ncat > \"{tmp}/curl-config\"\nprintf '%s' '{status}'\n")
+        os.chmod(curl, 0o755)
+        target = os.path.join(tmp, "deploy-agent-x.env")
+        if target_exists:
+            with open(target, "w") as f:
+                f.write("KEEP=1\n")
+        result = _bash(f'runner_role_write_env "{target}" deploy-agent-x linux o/r',
+                       env={"PATH": f"{bin_dir}:{os.environ['PATH']}", "GITHUB_PAT": token},
+                       stdin=subprocess.DEVNULL)
+        return result, target, tmp
+
+    def test_an_accepted_token_is_written_owner_only(self):
+        result, target, tmp = self._write("200")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(0o600, stat.S_IMODE(os.stat(target).st_mode))
+        with open(target) as f:
+            self.assertIn("RUNNER_NAME=deploy-agent-x", f.read())
+        # The token reached curl through its config on stdin, not its arguments.
+        with open(os.path.join(tmp, "curl-config")) as f:
+            self.assertIn("ghp_token", f.read())
+
+    def test_a_refused_token_writes_nothing(self):
+        result, target, _ = self._write("401")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("HTTP 401", result.stderr)
+        self.assertFalse(os.path.exists(target))
+
+    def test_an_existing_file_is_never_overwritten(self):
+        result, target, _ = self._write("200", target_exists=True)
+        self.assertEqual(1, result.returncode)
+        with open(target) as f:
+            self.assertEqual("KEEP=1\n", f.read())
+
+
+if __name__ == "__main__":
+    unittest.main()

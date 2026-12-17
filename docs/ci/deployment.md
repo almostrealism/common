@@ -236,8 +236,11 @@ home, so the job checks `id -un` against the expected account (`worker` by
 default, overridable with the repository variable
 `FLOWTREE_MACOS_AGENT_ACCOUNT`) and fails before `install.sh` runs if they do
 not match. Never add `ar-deploy-agent` to the `ar-deploy` runner; register a
-separate runner as `worker` (see `tools/ci/macos/README.md`, "Deploying the
-native macOS agent").
+separate runner as `worker` with one command, `tools/bin/fleet macos install
+--instance deploy-agent-<server>` (`linux` in place of `macos` on a Linux
+agent host), which asks for the GitHub token and writes the runner's
+registration itself (see `tools/ci/macos/README.md`, "Deploying the native
+macOS agent").
 
 The agent host may be a different machine from the controller's: the host
 Server is installed wherever the single `ar-deploy-agent` runner runs. Both
