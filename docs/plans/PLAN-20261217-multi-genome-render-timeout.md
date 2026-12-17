@@ -182,8 +182,6 @@ Out of scope:
   cache growth and release (`evictBefore`, `clear`) across genomes.
 - `base/hardware` semaphore and completion classes, only if the parked frame points there.
 
-<!-- TODO(review): the test returns early, reported as a pass, when findWorkingGenomeSeed finds no seed; Step 1 should also require the "=== Multi-Genome Pattern Render ===" log line, not only the absence of <skipped>. -->
-
 **Step 1: CI evidence on master.** List the `analysis.yaml` runs on master for the three
 GPU media lanes, in two windows. The first runs from 2026-11-05 up to the "bounded FIR
 taps" commit (PR #1378, merged 2026-12-17) and shows the history. The second runs from
@@ -193,7 +191,14 @@ reproducing anything. For each run, first confirm that the test **executed** rat
 skipped. The surefire artifacts are `surefire-media-mac-group-*`,
 `surefire-media-cl-group-*` and `surefire-media-cuda-group-*`. The test sits in one
 group per lane. A `<skipped>` element or a missing testcase means it did not run there.
-For each run that executed it, record its wall time and pass, fail or timeout status. Use
+A testcase that surefire reports as passed is not enough either. When
+`findWorkingGenomeSeed` returns a negative seed, `multiGenomePatternRender` logs
+"No working genome found - skipping test" and returns. Surefire reports that as a pass
+with a short wall time, and no genome is rendered. A run counts as executed only if its
+log has the `=== Multi-Genome Pattern Render ===` line and, for a pass, 100
+`Genome g (seed=...): ... time=<ms>` lines followed by `=== All 100 genomes evaluated ===`.
+A "pass" without them is an early return. Record it as such, and never count it toward
+"passed with a wide margin". For each run that executed the test, record its wall time and pass, fail or timeout status. Use
 the run artifacts and job logs through the ar-manager `github_*` tools. The test logs a per-genome `time=` line, so a passing
 log also gives the time series and the margin to 600 s. Store the table as a branch
 memory. If no run has timed out and every run finishes with a wide margin (for example
@@ -208,6 +213,8 @@ The driver stays unset so the default hybrid routing is used. That matches the C
 which passes `AR_HARDWARE_DRIVER=*`. `AR_PATTERN_BATCHED` also stays unset, so the
 batched path that CI runs is the one measured.
 For each run:
+- confirm from the log that the run rendered all 100 genomes (the step 1 log-line check),
+  so that an early return is not counted as a passing run;
 - extract the per-genome `time=` series and the heap-after-GC series. Classify the run
   using fact 3;
 - if a genome runs past about 3x the median genome time, take an `ar-jmx`
@@ -330,6 +337,17 @@ fails if the diagnosed defect returns:
    and needs owner approval because it edits an existing test. If step 2 shows that they
    are a material share of a borderline run, that approval, not a production change, may
    be the honest margin. The owner should decide it together with open question 3.
+6. **The early return is a silent pass.** `multiGenomePatternRender`, like
+   `multiGenomeFullRunner` and several tests in `AudioSceneRealTimeCorrectnessTest` and
+   `AudioSceneBufferConsolidationTest`, returns with only a log line when
+   `findWorkingGenomeSeed` finds no seed. CI reports that as a pass. This is the
+   failure-to-skip shape described in `docs/internals/test-skip-gating-prevention.md`, and
+   it can hide a regression that makes every seed render silent. Newer tests such as
+   `AudioScenePdslCutoverTest` and `RenderAheadLifecycleTest` assert `seed >= 0` instead.
+   Changing the older tests to assert would edit existing tests. It makes them stricter,
+   not weaker, but it is outside this plan's scope and is the owner's decision. Until
+   then, step 1 and step 2 must check the log lines described in step 1, so that a run
+   which returned early is never counted as a pass.
 
 ## Estimated complexity
 
