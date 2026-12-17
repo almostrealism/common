@@ -13,8 +13,11 @@ timeout: AudioSceneMultiGenomeTest#multiGenomePatternRender (600s)"*. Release: C
 ## Motivation
 
 `AudioSceneMultiGenomeTest#multiGenomePatternRender` (`studio/compose`) sometimes fails
-on the GPU media lanes (`test-media-mac`, `test-media-cl`, `test-media-cuda`) with
-`TestTimedOutException` after 600 000 ms. At the timeout the test thread is parked in
+with `TestTimedOutException` after 600 000 ms. The tracker task calls it a GPU-media-lane
+flake (`test-media-mac`, `test-media-cl` and `test-media-cuda` all run the test) without
+naming the lane PR #747 failed on, and every timeout recorded with a stack (see "Prior
+work") is from `test-media-cuda`. Step 1 establishes which lanes
+actually time out. At the timeout the test thread is parked in
 `LockSupport.park`. The failure first appeared on an unrelated branch (PR #747), and that
 branch was shown not to cause it. So this is a pre-existing flake on master. It turns
 unrelated pull requests red and wears down trust in the media lanes, which are the only
@@ -140,7 +143,9 @@ In scope:
    returns.
 5. **Correct the tracker task's description** if the diagnosis confirms that the
    render-ahead/`renderLock` hypothesis does not apply (facts 1 and 2), so later readers
-   are not misled.
+   are not misled. Planning already appended a "Correction from planning" paragraph to
+   the task saying so; what remains is to replace its hypothesis with the confirmed
+   diagnosis and to name the batched-dispatch prior work, which that paragraph omits.
 
 Out of scope:
 
@@ -338,8 +343,8 @@ fails if the diagnosed defect returns:
    are a material share of a borderline run, that approval, not a production change, may
    be the honest margin. The owner should decide it together with open question 3.
 6. **The early return is a silent pass.** `multiGenomePatternRender`, like
-   `multiGenomeFullRunner` and several tests in `AudioSceneRealTimeCorrectnessTest` and
-   `AudioSceneBufferConsolidationTest`, returns with only a log line when
+   `multiGenomeFullRunner`, `AudioSceneBaselineTest` and several tests in
+   `AudioSceneRealTimeCorrectnessTest` and `AudioSceneBufferConsolidationTest`, returns with only a log line when
    `findWorkingGenomeSeed` finds no seed. CI reports that as a pass. This is the
    failure-to-skip shape described in `docs/internals/test-skip-gating-prevention.md`, and
    it can hide a regression that makes every seed render silent. Newer tests such as
