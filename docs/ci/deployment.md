@@ -239,6 +239,14 @@ not match. Never add `ar-deploy-agent` to the `ar-deploy` runner; register a
 separate runner as `worker` (see `tools/ci/macos/README.md`, "Deploying the
 native macOS agent").
 
+The agent host may be a different machine from the controller's: the host
+Server is installed wherever the single `ar-deploy-agent` runner runs. Both
+agent jobs then reach the controller through the repository variable
+`FLOWTREE_AGENT_CONTROLLER_URL`, read before `FLOWTREE_LOCAL_CONTROLLER_URL`,
+because `localhost` on the agent host is not the controller (see
+`tools/ci/macos/README.md`, "An agent host that is not the controller's
+machine").
+
 The agent is a **LaunchDaemon in the system domain** (`UserName: worker`),
 registered once by an administrator, and the job needs no launchd privilege:
 `install.sh` swaps the JARs, signals the running JVM, and `KeepAlive` starts it

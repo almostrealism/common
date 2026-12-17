@@ -286,9 +286,10 @@ jobs:
 
   # ── Native macOS agent ────────────────────────────────────────────
   # The machine runs ONE FlowTree host Server — a JVM under launchd, as a
-  # LaunchDaemon — with a native Node (Metal, for jobs that require
-  # `platform=macos`) plus Colima Nodes that start one worker container per
-  # job. This job is the whole agent deploy for the host: macos/install.sh
+  # LaunchDaemon — with the Nodes its node list names: native or account
+  # Nodes (Metal, for jobs that require `platform=macos`; an account Node
+  # runs each job as another account of the host) and Colima Nodes that
+  # start one worker container per job. This job is the whole agent deploy for the host: macos/install.sh
   # rebuilds the JARs and the worker image (built into the Colima context
   # the node list names, in the agent account's Colima) and restarts the
   # host Server, so no one restarts an agent by hand after a deploy or
@@ -309,6 +310,11 @@ jobs:
   # runs as is the account the agent is installed for, so the job checks
   # that account against EXPECTED_AGENT_ACCOUNT before install.sh runs and
   # fails rather than installing for the wrong account.
+  #
+  # The label also picks the machine: the host Server is installed wherever
+  # the one `ar-deploy-agent` runner runs, which may be a different machine
+  # from the controller's. Exactly one runner may carry the label; moving the
+  # agent host means unregistering the old runner before registering the new.
   deploy-macos-agent:
     needs: deploy
     if: >-
@@ -326,7 +332,10 @@ jobs:
     outputs:
       deployed-sha: ${{ steps.provenance.outputs.sha }}
     env:
-      CONTROLLER_URL: ${{ vars.FLOWTREE_LOCAL_CONTROLLER_URL || 'http://localhost:7780' }}
+      # The controller as seen from the host Server's machine, which need not
+      # be the controller's: FLOWTREE_AGENT_CONTROLLER_URL names it when the
+      # agent host is another machine, where localhost is not the controller.
+      CONTROLLER_URL: ${{ vars.FLOWTREE_AGENT_CONTROLLER_URL || vars.FLOWTREE_LOCAL_CONTROLLER_URL || 'http://localhost:7780' }}
       # Where the host Server is installed, as seen by the runner's account.
       # The env file the service loads lives beside it (agent.env) unless
       # FLOWTREE_MACOS_AGENT_ENV points elsewhere. Both are locations
@@ -443,7 +452,9 @@ jobs:
     permissions:
       contents: read
     env:
-      CONTROLLER_URL: ${{ vars.FLOWTREE_LOCAL_CONTROLLER_URL || 'http://localhost:7780' }}
+      # Runs on the agent host's runner, so it reaches the controller the same
+      # way deploy-macos-agent does.
+      CONTROLLER_URL: ${{ vars.FLOWTREE_AGENT_CONTROLLER_URL || vars.FLOWTREE_LOCAL_CONTROLLER_URL || 'http://localhost:7780' }}
       CANARY_BRANCH: ${{ vars.FLOWTREE_CANARY_BRANCH || 'agent-canary' }}
       CANARY_BASE_BRANCH: master
       # The marker the canary job commits. It lives outside tools/ci/ (and every

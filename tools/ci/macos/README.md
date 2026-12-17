@@ -557,6 +557,37 @@ start each job's container there, so `worker` needs its own Colima and the
 both Colima daemons on a deploy host (the controller stack's and the agent
 account's), including the reboot ordering between Colima and the host Server.
 
+### An agent host that is not the controller's machine
+
+The host Server is installed wherever the `ar-deploy-agent` runner runs, so
+the agent host can be a different machine from the one running the
+controller stack and the `ar-deploy` runner. Three things change:
+
+- **The controller URL.** `deploy-macos-agent` and `verify-agent-canary`
+  close and reopen job intake, drain, and submit the canary through the
+  controller's HTTP API. They read the repository variable
+  `FLOWTREE_AGENT_CONTROLLER_URL` (for example
+  `http://<controller-host>:7780`) before `FLOWTREE_LOCAL_CONTROLLER_URL`,
+  which the `deploy` job keeps using on the controller's own machine. Check
+  it from the agent host as `worker` first:
+  `curl -fsS http://<controller-host>:7780/api/health`.
+- **One runner carries the label.** GitHub gives a job to any online runner
+  with matching labels, so two `ar-deploy-agent` runners would install the
+  host Server on whichever machine answered first. To move the agent host,
+  unregister the old machine's `ar-deploy-agent` runner (and boot out its
+  `com.almostrealism.flowtree-agent` daemon, so it stops taking jobs) before
+  registering the new one.
+- **The runner's environment.** A runner started by launchd gets no login
+  shell, so the tools `install.sh` needs must be on the runner's own PATH:
+  put `JAVA_HOME=/opt/homebrew/opt/openjdk@17` and a PATH starting with
+  `/opt/homebrew/bin` in the runner directory's `.env` file, and check
+  `sudo -iu worker colima status` succeeds before the first deploy.
+
+Every agent account an `account` Node names (see
+`flowtree/runtime/agent/macos/nodes.properties.example`) needs its own GitHub
+SSH key and its own `claude`; `install.sh` checks that each account can run a
+worker, but not that it can reach GitHub.
+
 ### Registering the agent daemon (once, as an administrator)
 
 The first deploy — or `install.sh` run by hand — stages the JARs, `run.sh`
