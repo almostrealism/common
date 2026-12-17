@@ -270,6 +270,36 @@ public class McpConfigBuilderDependentCheckoutTest extends TestSuiteBase {
     }
 
     /**
+     * Two different checkouts whose directory names normalize to the same
+     * variable leave that variable unexported, so a declaration referring to
+     * it falls back to its default rather than reaching whichever checkout
+     * was listed last; a distinct checkout keeps its variable, and the same
+     * checkout listed twice is not a collision.
+     */
+    @Test(timeout = 30000)
+    public void ambiguousCheckoutVariableIsNotExported() throws IOException {
+        writeConsumerMcpJson();
+        writeRunnerServer("framework");
+        Path dashed = writeRunnerServer("example-framework");
+        Path dotted = writeRunnerServer("example.framework");
+        Path other = writeRunnerServer("example-other");
+
+        McpConfigBuilder builder = builder();
+        builder.setDependentCheckouts(List.of(dashed.toString(), other.toString(),
+                dotted.toString(), other.toString()));
+
+        assertEquals(Map.of("AR_DEPENDENT_REPO_EXAMPLE_OTHER", other.toString()),
+                builder.dependentCheckoutVariables());
+        assertEquals("../framework/" + RUNNER_SOURCE, launchedSource(builder, "ar-test-runner"));
+        assertNull(builder.expandVariables("${" + FRAMEWORK_VARIABLE + "}/x.py"));
+
+        Map<String, String> env = new LinkedHashMap<>();
+        builder.applyAgentEnvironment(env, null);
+        assertFalse(env.containsKey(FRAMEWORK_VARIABLE));
+        assertEquals(other.toString(), env.get("AR_DEPENDENT_REPO_EXAMPLE_OTHER"));
+    }
+
+    /**
      * Returns a builder for the consumer's working directory.
      *
      * @return the builder

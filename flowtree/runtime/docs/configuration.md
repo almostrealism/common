@@ -570,7 +570,7 @@ A server's source path may refer to environment variables in the two forms `.mcp
 
 | Variable | Value |
 |---|---|
-| `AR_DEPENDENT_REPO_<NAME>` | The path of the job's checkout of a dependent repository. `<NAME>` is the checkout's directory name in upper case, with every character other than a letter or digit replaced by `_`: `git@github.com:almostrealism/common.git` is carried by `AR_DEPENDENT_REPO_ALMOSTREALISM_COMMON`. |
+| `AR_DEPENDENT_REPO_<NAME>` | The path of the job's checkout of a dependent repository. `<NAME>` is the checkout's directory name in upper case, with every character other than a letter or digit replaced by `_`: `git@github.com:almostrealism/common.git` is carried by `AR_DEPENDENT_REPO_ALMOSTREALISM_COMMON`. When two different checkouts would share a name (e.g. `owner-repo.name` and `owner-repo-name`), that variable is not set and a warning names both checkouts. |
 
 A repository built on this framework declares the framework's test runner with the developer layout as the default:
 

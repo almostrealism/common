@@ -1128,7 +1128,7 @@ The `ProcessBuilder` sets these environment variables on the Claude Code process
 | `AR_CONTROLLER_URL` | `extractControllerBaseUrl(wsUrl)` | The scheme+authority portion of `AR_WORKSTREAM_URL`. Read by ar-secrets to reach `/api/secrets/*`. |
 | `AR_WORKSTREAM_ID` | `extractWorkstreamId(wsUrl)` | The workstream identifier embedded in `AR_WORKSTREAM_URL`. Sent as the `workstream_id` query parameter on secret API calls. |
 | `AR_MANAGER_TOKEN` | `arManagerToken` | The `armt_tmp_*` bearer token issued at job dispatch. Reused by ar-secrets as the bearer on its controller calls. |
-| `AR_DEPENDENT_REPO_<NAME>` | `McpConfigBuilder.dependentCheckoutVariables()` | One per dependent repository the job prepared: the path of its checkout beside the working directory. `<NAME>` is the checkout's directory name (`WorkspaceResolver.extractRepoName`) in upper case with every other character replaced by `_`, e.g. `AR_DEPENDENT_REPO_ALMOSTREALISM_COMMON`. A `.mcp.json` server source refers to it to name a server that ships in the dependent repository. Set only when the job has dependent repositories. |
+| `AR_DEPENDENT_REPO_<NAME>` | `McpConfigBuilder.dependentCheckoutVariables()` | One per dependent repository the job prepared: the path of its checkout beside the working directory. `<NAME>` is the checkout's directory name (`WorkspaceResolver.extractRepoName`) in upper case with every other character replaced by `_`, e.g. `AR_DEPENDENT_REPO_ALMOSTREALISM_COMMON`. A `.mcp.json` server source refers to it to name a server that ships in the dependent repository. Set only when the job has dependent repositories, and not set for a name two different checkouts would share (a warning names them). |
 
 ### Process Configuration
 

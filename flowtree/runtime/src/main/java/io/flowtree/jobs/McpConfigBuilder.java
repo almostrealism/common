@@ -360,10 +360,10 @@ public class McpConfigBuilder implements ConsoleFeatures {
     private Path workingDirectory;
 
     /**
-     * The path of the checkout of each of the job's dependent repositories
-     * (see {@link #setDependentCheckouts(List)}).
+     * The variable that carries each of the job's dependent checkouts, mapped
+     * to the checkout's path (see {@link #setDependentCheckouts(List)}).
      */
-    private List<String> dependentCheckouts = List.of();
+    private Map<String, String> dependentCheckoutVariables = Map.of();
 
     /** Python executable used to launch stdio MCP servers (default: {@code "python3"}). */
     private String pythonCommand = "python3";
@@ -438,11 +438,37 @@ public class McpConfigBuilder implements ConsoleFeatures {
      * which is the job's checkout in a FlowTree session and {@code ../repo}
      * in a developer's own clone.</p>
      *
+     * <p>Two different checkouts whose directory names differ only in case
+     * or in characters other than letters and digits (for example
+     * {@code owner-repo.name} and {@code owner-repo-name}) would be carried
+     * by the same variable, so that variable cannot say which checkout it
+     * means. It is not exported at all, and a warning names every checkout
+     * that claimed it: a declaration that refers to it then falls back to
+     * its default, or is left out, instead of reaching whichever checkout
+     * happened to be listed last.</p>
+     *
      * @param checkouts the path of each dependent repository's checkout;
      *                  {@code null} or empty for none
      */
     public void setDependentCheckouts(List<String> checkouts) {
-        this.dependentCheckouts = checkouts == null ? List.of() : List.copyOf(checkouts);
+        Map<String, Set<String>> claims = new LinkedHashMap<>();
+        for (String checkout : checkouts == null ? List.<String>of() : checkouts) {
+            String directory = Path.of(checkout).getFileName().toString();
+            String variable = DEPENDENT_REPO_VARIABLE_PREFIX
+                    + directory.toUpperCase(Locale.ROOT).replaceAll("[^A-Z0-9]", "_");
+            claims.computeIfAbsent(variable, name -> new LinkedHashSet<>()).add(checkout);
+        }
+
+        Map<String, String> variables = new LinkedHashMap<>();
+        for (Map.Entry<String, Set<String>> claim : claims.entrySet()) {
+            if (claim.getValue().size() == 1) {
+                variables.put(claim.getKey(), claim.getValue().iterator().next());
+            } else {
+                warn("Not exporting " + claim.getKey() + ": it would name each of the dependent checkouts "
+                        + claim.getValue());
+            }
+        }
+        this.dependentCheckoutVariables = Collections.unmodifiableMap(variables);
     }
 
     /**
@@ -460,19 +486,15 @@ public class McpConfigBuilder implements ConsoleFeatures {
      * directory name in upper case, with every character other than a letter
      * or digit replaced by an underscore: the checkout of
      * {@code git@github.com:owner/repo-name.git}, in {@code owner-repo-name},
-     * is carried by {@code AR_DEPENDENT_REPO_OWNER_REPO_NAME}.</p>
+     * is carried by {@code AR_DEPENDENT_REPO_OWNER_REPO_NAME}. A variable
+     * that two different checkouts would share is omitted (see
+     * {@link #setDependentCheckouts(List)}).</p>
      *
-     * @return the variables, empty when the job has no dependent repositories
+     * @return the variables, unmodifiable; empty when the job has no
+     *         dependent repositories
      */
     public Map<String, String> dependentCheckoutVariables() {
-        Map<String, String> variables = new LinkedHashMap<>();
-        for (String checkout : dependentCheckouts) {
-            String directory = Path.of(checkout).getFileName().toString();
-            // TODO(review): checkouts whose names differ only in '-', '.' or '_' share a variable; the last silently wins
-            variables.put(DEPENDENT_REPO_VARIABLE_PREFIX
-                    + directory.toUpperCase(Locale.ROOT).replaceAll("[^A-Z0-9]", "_"), checkout);
-        }
-        return variables;
+        return dependentCheckoutVariables;
     }
 
     /**
