@@ -24,7 +24,6 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.layers.LayerFeatures;
 import org.almostrealism.model.Block;
-import org.almostrealism.model.SequentialBlock;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -52,7 +51,9 @@ import java.util.function.Function;
  * <h2>U-Net Architecture Support</h2>
  * <p>The {@link #upsample} and {@link #downsample} methods support building U-Net
  * architectures commonly used in diffusion models. These handle spatial resolution
- * changes while maintaining channel information.</p>
+ * changes while maintaining channel information. Their structure is defined by the
+ * {@code unet_resampling.pdsl} asset ({@link #UNET_RESAMPLING_ASSET}); the methods create
+ * the convolution weights and build the asset's layers.</p>
  *
  * <h2>Usage Example</h2>
  * <pre>{@code
@@ -88,6 +89,15 @@ public interface DiffusionFeatures extends LayerFeatures {
 	 * PackedCollection, PackedCollection)} in {@link LayerFeatures}.
 	 */
 	String SILU_MLP_ASSET = "/pdsl/silu_mlp.pdsl";
+
+	/**
+	 * Classpath location of the asset describing the U-Net resampling stages. Its
+	 * {@code unet_upsample} and {@code unet_downsample} layers are the single definition of the
+	 * structure that {@link #upsample(int, int)} and {@link #downsample(int, int)} build: a
+	 * rearrangement of the feature map (nearest-neighbour 2x upsampling, or a pixel unshuffle that
+	 * folds each 2x2 block of pixels into the channels) followed by a convolution.
+	 */
+	String UNET_RESAMPLING_ASSET = "/pdsl/unet_resampling.pdsl";
 
 	/**
 	 * Builds the two-layer SiLU MLP {@code dense -> silu -> dense} as a {@link Block} from the
@@ -229,35 +239,23 @@ public interface DiffusionFeatures extends LayerFeatures {
 	/**
 	 * Creates a 2x spatial upsampling function for image tensors.
 	 *
-	 * <p>This method doubles the spatial dimensions (height and width) using nearest-neighbor
-	 * interpolation, then applies a 3x3 convolution to refine the upsampled features.
-	 * This is the standard upsampling approach used in U-Net decoders.</p>
+	 * <p>The block doubles the spatial dimensions (height and width) using nearest-neighbor
+	 * interpolation, then applies a 3x3 convolution with zero padding 1 to refine the upsampled
+	 * features. This is the standard upsampling approach used in U-Net decoders.</p>
 	 *
-	 * <p>Shape transformation: (batch, channels, h, w) -> (batch, dimOut, h*2, w*2)</p>
+	 * <p>The structure is the {@code unet_upsample} layer of {@link #UNET_RESAMPLING_ASSET}. This
+	 * method only creates the convolution's randomly initialized weight
+	 * {@code [dimOut, dim, 3, 3]} and bias {@code [dimOut]} and builds that layer for the input
+	 * shape, which must therefore have {@code dim} channels.</p>
+	 *
+	 * <p>Shape transformation: (batch, dim, h, w) -> (batch, dimOut, h*2, w*2)</p>
 	 *
 	 * @param dim Number of input channels
 	 * @param dimOut Number of output channels
 	 * @return Function that creates upsampling block for a given input shape
 	 */
 	default Function<TraversalPolicy, Block> upsample(int dim, int dimOut) {
-		return shape -> {
-			int batchSize = shape.length(0);
-			int inputChannels = shape.length(1);
-			int h = shape.length(2);
-			int w = shape.length(3);
-
-			SequentialBlock upsample = new SequentialBlock(shape(batchSize, inputChannels, h, w));
-			upsample.add(layer("repeat2d",
-					shape(batchSize, inputChannels, h, w).traverse(2),
-					shape(batchSize, inputChannels, h * 2, w * 2).traverse(2),
-					(in) ->
-							c(in)
-									.repeat(4, 2)
-									.repeat(3, 2)
-									.reshape(batchSize, inputChannels, h * 2, w * 2).traverse(2)));
-			upsample.add(convolution2d(dim, dimOut, 3, 1));
-			return upsample;
-		};
+		return shape -> resamplingStage("unet_upsample", shape, dim, dimOut, 3);
 	}
 
 	/**
@@ -278,38 +276,60 @@ public interface DiffusionFeatures extends LayerFeatures {
 	 * followed by a 1x1 convolution to project back to the desired channel count.
 	 * This approach preserves more information than strided convolution or pooling.</p>
 	 *
-	 * <p>Shape transformation: (batch, channels, h, w) -> (batch, dimOut, h/2, w/2)</p>
+	 * <p>Shape transformation: (batch, dim, h, w) -> (batch, dimOut, h/2, w/2)</p>
 	 *
 	 * <p>Implementation:</p>
 	 * <ol>
-	 *   <li>Pixel unshuffle: (batch, c, h, w) -> (batch, c*4, h/2, w/2)</li>
+	 *   <li>Pixel unshuffle: (batch, c, h, w) -> (batch, c*4, h/2, w/2), input channel {@code c}
+	 *       at {@code (2i + p, 2j + q)} becoming channel {@code 4c + 2p + q} at {@code (i, j)}</li>
 	 *   <li>1x1 convolution: (batch, c*4, h/2, w/2) -> (batch, dimOut, h/2, w/2)</li>
 	 * </ol>
+	 *
+	 * <p>The structure is the {@code unet_downsample} layer of {@link #UNET_RESAMPLING_ASSET}.
+	 * This method only creates the convolution's randomly initialized weight
+	 * {@code [dimOut, dim * 4, 1, 1]} and bias {@code [dimOut]} and builds that layer for the
+	 * input shape, which must therefore have {@code dim} channels and an even height and width.</p>
 	 *
 	 * @param dim Number of input channels
 	 * @param dimOut Number of output channels
 	 * @return Function that creates downsampling block for a given input shape
 	 */
 	default Function<TraversalPolicy, Block> downsample(int dim, int dimOut) {
-		return shape -> {
-			int batchSize = shape.length(0);
-			int inputChannels = shape.length(1);
-			int h = shape.length(2);
-			int w = shape.length(3);
+		return shape -> resamplingStage("unet_downsample", shape, dim * 4, dimOut, 1);
+	}
 
-			SequentialBlock downsample = new SequentialBlock(shape(batchSize, inputChannels, h, w));
-			downsample.add(layer("enumerate",
-					shape(batchSize, inputChannels, h, w),
-					shape(batchSize, inputChannels * 4, h / 2, w / 2),
-					in -> c(in).traverse(2)
-							.enumerate(3, 2)
-							.enumerate(3, 2)
-							.reshape(batchSize, inputChannels, (h * w) / 4, 4)
-							.traverse(2)
-							.enumerate(3, 1)
-							.reshape(batchSize, inputChannels * 4, h / 2, w / 2)));
-			downsample.add(convolution2d(dim * 4, dimOut, 1, 0));
-			return downsample;
-		};
+	/**
+	 * Builds a layer of {@link #UNET_RESAMPLING_ASSET} for a {@code [batch, channels, height, width]}
+	 * feature map, binding the dimensions of the map and a new convolution weight and bias. They are
+	 * initialized as {@link #convolution2d(TraversalPolicy, int, int, int, boolean, ComputeRequirement...)}
+	 * initializes an untrained convolution: normal samples scaled by
+	 * {@code 1 / (convChannels * kernel * kernel)}.
+	 *
+	 * @param layer        the layer of the asset to build
+	 * @param inputShape   the shape of the feature map
+	 * @param convChannels the input channels of the convolution, which the asset requires to be the
+	 *                     channels of the map its rearrangement produces
+	 * @param outChannels  the output channels of the convolution
+	 * @param kernel       the height and width of the square convolution kernel
+	 * @return the resampling block
+	 */
+	private Block resamplingStage(String layer, TraversalPolicy inputShape,
+								  int convChannels, int outChannels, int kernel) {
+		PackedCollection weight = new PackedCollection(shape(outChannels, convChannels, kernel, kernel));
+		PackedCollection bias = new PackedCollection(shape(outChannels));
+		double scale = 1.0 / (convChannels * kernel * kernel);
+		randnInit(weight, scale).get().run();
+		randnInit(bias, scale).get().run();
+
+		Map<String, Object> args = new HashMap<>();
+		args.put("batch", inputShape.length(0));
+		args.put("channels", inputShape.length(1));
+		args.put("height", inputShape.length(2));
+		args.put("width", inputShape.length(3));
+		args.put("conv_weight", weight);
+		args.put("conv_bias", bias);
+
+		PdslLoader loader = new PdslLoader();
+		return loader.buildLayer(loader.parseResource(UNET_RESAMPLING_ASSET), layer, inputShape, args);
 	}
 }

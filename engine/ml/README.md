@@ -360,6 +360,22 @@ Block block = transformerBlock(
 );
 ```
 
+### DiffusionFeatures
+
+`DiffusionFeatures` (extends `LayerFeatures`) supplies building blocks of diffusion models: the
+timestep-embedding MLP and the resampling stages of a U-Net. Their structure lives in PDSL assets,
+and the Java methods only create weights and build the asset layers:
+
+- `timestepEmbeddings` / `siluMlp` — the `dense -> silu -> dense` projection head, the `silu_mlp`
+  layer of `/pdsl/silu_mlp.pdsl`.
+- `upsample(dim, dimOut)` / `downsample(dim, dimOut)` — the U-Net resampling stages, the
+  `unet_upsample` and `unet_downsample` layers of `/pdsl/unet_resampling.pdsl`. Upsampling is
+  nearest-neighbour 2x (two `repeat_each` stages over reshaped views) followed by a 3x3 convolution
+  with padding 1. Downsampling is a pixel unshuffle (`reshape`, `permute`, `reshape`: input channel
+  `c` at `(2i + p, 2j + q)` becomes channel `4c + 2p + q` at `(i, j)`) followed by a 1x1
+  convolution. The methods create the convolution's randomly initialized `[dimOut, in, k, k]`
+  weight and `[dimOut]` bias. The asset's `conv2d` rejects a map whose channel count is not `dim`.
+
 ### AutoregressiveModel
 
 ```java
