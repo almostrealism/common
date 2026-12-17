@@ -127,6 +127,13 @@ public interface ShapeFeatures {
 	 * This method is used to determine the shape of expressions used in
 	 * computational graphs and operations.
 	 *
+	 * <pre>{@code
+	 * // Create an expression with known shape
+	 * TraversableExpression expr = new PackedCollectionSubset(shape(2, 3), someProducer, 0, 0);
+	 * TraversalPolicy extractedShape = shape(expr);
+	 * // Result: shape with dimensions [2, 3]
+	 * }</pre>
+	 *
 	 * @param t the {@link TraversableExpression} to extract shape from
 	 * @return the {@link TraversalPolicy} representing the expression's shape, or shape(1) if no shape available
 	 */
@@ -179,6 +186,18 @@ public interface ShapeFeatures {
 	 * This utility method adds dimensions to a shape until it reaches the target
 	 * number of dimensions, useful for making shapes compatible for operations.
 	 *
+	 * <pre>{@code
+	 * // Pad a 1D shape to 3D
+	 * TraversalPolicy original = shape(5); // [5]
+	 * TraversalPolicy padded = padDimensions(original, 3);
+	 * // Result: shape [1, 1, 5] (padded at the beginning)
+	 *
+	 * // Pad a 2D shape to 4D
+	 * TraversalPolicy matrix = shape(3, 4); // [3, 4]
+	 * TraversalPolicy tensor = padDimensions(matrix, 4);
+	 * // Result: shape [1, 1, 3, 4]
+	 * }</pre>
+	 *
 	 * @param shape the original shape to pad
 	 * @param target the desired number of dimensions
 	 * @return a new {@link TraversalPolicy} with the target number of dimensions
@@ -191,6 +210,17 @@ public interface ShapeFeatures {
 	 * Pads a {@link TraversalPolicy} shape with additional dimensions, but only if it has at least min dimensions.
 	 * This overload provides more control by specifying a minimum number of dimensions
 	 * that must be present before padding occurs.
+	 *
+	 * <pre>{@code
+	 * // Only pad if shape has at least 2 dimensions
+	 * TraversalPolicy small = shape(5); // [5] - only 1 dimension
+	 * TraversalPolicy unchanged = padDimensions(small, 2, 4);
+	 * // Result: [5] (unchanged because it has less than 2 dimensions)
+	 *
+	 * TraversalPolicy matrix = shape(3, 4); // [3, 4] - 2 dimensions
+	 * TraversalPolicy expanded = padDimensions(matrix, 2, 4);
+	 * // Result: [1, 1, 3, 4] (padded because it has >= 2 dimensions)
+	 * }</pre>
 	 *
 	 * @param shape the original shape to pad
 	 * @param min the minimum number of dimensions required before padding
@@ -205,6 +235,22 @@ public interface ShapeFeatures {
 	 * Pads a {@link TraversalPolicy} shape with additional dimensions, with control over padding direction.
 	 * This is the most flexible padding method, allowing you to specify whether
 	 * padding dimensions should be added at the beginning (false) or end (true) of the shape.
+	 *
+	 * <pre>{@code
+	 * // Pad at the beginning (default behavior)
+	 * TraversalPolicy original = shape(3, 4); // [3, 4]
+	 * TraversalPolicy frontPadded = padDimensions(original, 1, 4, false);
+	 * // Result: [1, 1, 3, 4] (padded at front)
+	 *
+	 * // Pad at the end
+	 * TraversalPolicy backPadded = padDimensions(original, 1, 4, true);
+	 * // Result: [3, 4, 1, 1] (padded at back)
+	 *
+	 * // Practical use: making tensor shapes compatible
+	 * TraversalPolicy vector = shape(100); // [100]
+	 * TraversalPolicy batchVector = padDimensions(vector, 1, 2, false);
+	 * // Result: [1, 100] (adds batch dimension at front)
+	 * }</pre>
 	 *
 	 * @param shape the original shape to pad
 	 * @param min the minimum number of dimensions required before padding
