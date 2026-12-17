@@ -25,6 +25,46 @@ The task asks for two things. First, decide whether the 600 s is a **hang** (a w
 is never signalled) or a **borderline slowdown** (a render that is correct but too slow
 for the budget). Second, fix the cause in production code.
 
+## Prior work on the same failure
+
+This task is not the first to look at this timeout. Two other tracker tasks reported it,
+and a completed plan and several master commits have since worked on the render path it
+runs. The approach below must start from this, not from the PR #747 failure alone.
+
+- **"Master-blocking: AudioSceneMultiGenomeTest#multiGenomePatternRender times out on
+  CUDA media (batched percussion dispatch)"** (closed 2026-12-15). It recorded the stack
+  at the 600 s mark on `test-media-cuda` (master run of 2026-12-10). The JUnit thread was
+  waiting in `LatchSemaphore.waitFor` under `CudaSemaphore.waitFor` and
+  `AcceleratedComputationEvaluable.evaluate`, called from
+  `PatternFeatures.accumulateBatchedOutput` in
+  `BatchedPatternLayerRenderer.dispatchWindowPercussion`, under
+  `PatternLayerManager.sumInternal` and `AudioSceneMultiGenomeTest.multiGenomePatternRender`.
+  The note said the kernel was still running, not wedged. That is the
+  `java.util.concurrent` park this task describes, and it locates the wait in the
+  **batched** dispatch (see fact 2 below).
+- **"AudioSceneMultiGenomeTest#multiGenomePatternRender intermittently times out at 600 s
+  on the CUDA media lane"** (declined 2026-12-11), an earlier duplicate report.
+- **[PLAN-20261211-batched-fir-dispatch.md](PLAN-20261211-batched-fir-dispatch.md)**
+  (`status: completed`, merged as PR #1293). Its diagnosis was that the batched SSS
+  dispatch re-evaluated its upstream chain once per FIR tap, and that across 100 genomes
+  this melodic cost, not percussion, dominates the render time. It materialized the FIR
+  inputs once per tick. After that change it recorded `multiGenomePatternRender` passing
+  on an Apple host (default GPU backend) with all 100 genomes in **94.7 s** against the
+  600 s limit. That is one host and one run. It is not CI evidence for the CUDA or CL
+  lanes.
+- **Later master commits on the same path**, all on this branch's base:
+  "Chain pattern-render additions instead of waiting for each one" (2026-12-11);
+  "Release compiled pattern renderers when each genome's evaluation ends" and "Bring
+  per-genome device memory and time back below 0.77" (2026-12-06); and "Cut batched
+  pattern render cost: bounded FIR taps, row-tracked clears" (2026-12-17, PR #1378). The
+  last one names this test's CUDA media timeout as one of its two motivations. It adds
+  `BatchedSourceRows` so that each dispatch zeroes only the source rows it wrote, and it
+  bounds the `MultiOrderFilter` tap index.
+
+So "master no longer fails" (open question 1) is the most likely outcome of step 1, not
+an edge case. The commit from 2026-12-17 landed the same day this plan was written, so
+master's CI history with it in place is still short or empty.
+
 ## What the code shows
 
 These facts come from reading the code as it is on master. They narrow the hypotheses
@@ -43,9 +83,13 @@ the task lists.
 2. **`renderLock` cannot produce this stack.** `PatternLayerManager.renderLock` is a plain
    Java monitor (`synchronized`). A thread waiting on a monitor is `BLOCKED`. It is not
    parked in `LockSupport.park`. A parked thread is waiting in `java.util.concurrent`: a
-   latch, a semaphore, a `Future`, or a lock. On this path the likely candidate is waiting
-   for device completion during note-audio evaluation (`PatternFeatures.render`, then the
-   compiled note kernels). That has to be confirmed. It must not be assumed.
+   latch, a semaphore, a `Future`, or a lock. `PatternFeatures.render` dispatches on
+   `PatternLayerManager.enableBatched` (`AR_PATTERN_BATCHED`, on by default) to
+   `BatchedPatternLayerRenderer.render`. The legacy per-note path, `renderPerNote`, is
+   used only when the flag is off and for notes the batched path falls back on. The one
+   recorded stack (see "Prior work") shows device completion inside the batched dispatch
+   (`LatchSemaphore.waitFor` under `PatternFeatures.accumulateBatchedOutput`). Each new
+   failure's stack must still be read; one recorded stack does not settle the mechanism.
 3. **A thread dump at the timeout does not tell a hang from a slowdown.** A loop that is
    GPU-bound spends most of its time waiting for device completion. A `TestTimedOutException`
    taken at any moment of a slow run therefore usually shows the same parked frame. What
@@ -54,27 +98,38 @@ the task lists.
    - flat times followed by one genome that never finishes means a hang;
    - times that rise steadily across genomes means a slowdown that grows with genome count;
    - flat times whose total is close to 600 s means a steady cost that is merely borderline.
-4. **The failure predates two fixes on this exact path.** PR #747 failed around 2026-10-25.
-   After that, master received two changes. One moved redundant per-repetition work out of
-   `PatternLayerManager.sumInternal`. The other answers next-note lookups from a per-render
-   onset snapshot (`PatternLayerManager.nextNotePositions`), which removed a CPU-bound cost
-   from every `sum` call. The budget is about 35 ms per buffer (600 s / 17 000 calls,
-   including scene setup). Both fixes cut exactly that per-buffer cost, so the flake may
-   already be gone or rarer on current master. The first step measures this. It does not
-   assume it.
+4. **The PR #747 failure predates many fixes on this exact path.** PR #747 failed around
+   2026-10-25. After that, master received "Reduce redundant per-repetition work in
+   PatternLayerManager.sum" (2026-10-26), which moved per-repetition work out of
+   `PatternLayerManager.sumInternal`, and "Answer next-note lookups from a per-render onset
+   snapshot" (2026-11-05, `PatternLayerManager.nextNotePositions`), which removed a
+   CPU-bound cost from every `sum` call. The batched-dispatch fixes listed under "Prior
+   work" followed in December. The budget is about 35 ms per buffer (600 s / 17 000 calls,
+   including scene setup and the test's own pauses, see fact 6). All of these fixes cut
+   that per-buffer cost, so the flake may already be gone or rarer on current master. The
+   first step measures this. It does not assume it.
 5. **The test builds a new render operation on every buffer.** It calls `patterns.sum(...)`
    inside the buffer loop, so every buffer builds a new `OperationList` (with
    `updateDestination` and a generation guard). That is the test's own structure and it is
    not a production defect. It does put orchestration cost on every buffer, and that cost
    counts against the budget.
+6. **The test spends part of its budget on purpose.** Before the genome loop it sleeps
+   `INITIAL_PAUSE_MS` (5 s). Inside the loop it calls `System.gc()` after every genome and
+   sleeps `JMX_PAUSE_MS` (3 s) at genomes 20, 40, 60 and 80. It also first runs
+   `findWorkingGenomeSeed` (up to `MAX_GENOME_ATTEMPTS` = 20 seeds) and builds the scene
+   twice. The sleeps are fixed at 17 s. The 100 full GCs depend on the heap size and
+   should be measured in step 2 rather than estimated. The 0.77 task review
+   (`docs/plans/0.77/TASK_REVIEW.md`) already lists a proposal to gate these pauses and
+   GCs on monitoring, waiting on owner approval because it edits test timing.
 
 ## Scope
 
 In scope:
 
 1. **Establish the current failure rate and timing** of `multiGenomePatternRender` on
-   master's GPU media lanes since the two fixes in fact 4. Use the surefire reports or logs
-   of recent `analysis.yaml` runs, and record the test's wall time per lane.
+   master's GPU media lanes since the fixes listed under "Prior work" and in fact 4. Use the
+   surefire reports or logs of recent `analysis.yaml` runs, and record the test's wall time
+   per lane.
 2. **Reproduce and classify** on a macOS/Metal host with the curated sample library. Run
    the single method several times and collect the per-genome time series. Take an `ar-jmx`
    thread dump during a slow or stalled genome. Capture an `OperationProfile` of a profiled
@@ -111,26 +166,47 @@ Out of scope:
 - `studio/music/src/main/java/org/almostrealism/music/pattern/PatternSystemManager.java`:
   `sum`, `init`, the generation guard, and genome refresh.
 - `studio/music/src/main/java/org/almostrealism/music/pattern/PatternLayerManager.java`:
-  `sum`, `sumInternal`, `NoteAudioCache` epoch, clearing and eviction, `nextNotePositions`.
+  `sum`, `sumInternal`, the cache epoch (`currentCacheEpoch`), note-cache clearing and
+  eviction, `nextNotePositions`, `enableBatched`.
 - `studio/music/src/main/java/org/almostrealism/music/pattern/PatternFeatures.java`:
-  `render` and `renderPerNote`, where note audio is evaluated and copied into the cache.
-- `studio/music/.../NoteAudioCache`: cache growth and release across genomes.
+  `render` (the batched/per-note switch), `renderPerNote`, and
+  `accumulateBatchedOutput`, where the recorded stack waits.
+- `studio/music/src/main/java/org/almostrealism/music/pattern/BatchedPatternLayerRenderer.java`:
+  the default render path (`render`, `dispatchWindowPercussion`) and its per-epoch
+  gather cache.
+- `engine/audio/src/main/java/org/almostrealism/audio/BatchedPatternRenderer.java` and
+  `engine/audio/src/main/java/org/almostrealism/audio/BatchedSourceRows.java`: the
+  batched SSS and percussion kernels and their source buffers. Note that a change here
+  lands in `engine/audio`, not `studio/`.
+- `studio/music/src/main/java/org/almostrealism/music/pattern/NoteAudioCache.java`:
+  cache growth and release (`evictBefore`, `clear`) across genomes.
 - `base/hardware` semaphore and completion classes, only if the parked frame points there.
 
-**Step 1: CI evidence on master.** List the `analysis.yaml` runs on master since
-2026-11-05 for the three GPU media lanes. For each run that included the test, record
-its wall time and pass, fail or timeout status. Use the run artifacts and job logs through
-the ar-manager `github_*` tools. The test logs a per-genome `time=` line, so a passing
+<!-- TODO(review): the test returns early, reported as a pass, when findWorkingGenomeSeed finds no seed; Step 1 should also require the "=== Multi-Genome Pattern Render ===" log line, not only the absence of <skipped>. -->
+
+**Step 1: CI evidence on master.** List the `analysis.yaml` runs on master for the three
+GPU media lanes, in two windows. The first runs from 2026-11-05 up to the "bounded FIR
+taps" commit (PR #1378, merged 2026-12-17) and shows the history. The second runs from
+that merge onward and is the one that decides whether the flake is still present. If the
+second window has too few runs, wait for more, or ask the owner for a test run, before
+reproducing anything. For each run, first confirm that the test **executed** rather than
+skipped. The surefire artifacts are `surefire-media-mac-group-*`,
+`surefire-media-cl-group-*` and `surefire-media-cuda-group-*`. The test sits in one
+group per lane. A `<skipped>` element or a missing testcase means it did not run there.
+For each run that executed it, record its wall time and pass, fail or timeout status. Use
+the run artifacts and job logs through the ar-manager `github_*` tools. The test logs a per-genome `time=` line, so a passing
 log also gives the time series and the margin to 600 s. Store the table as a branch
 memory. If no run has timed out and every run finishes with a wide margin (for example
-under 50 % of the budget), report that the flake is resolved by the two fixes. Name them,
+under 50 % of the budget), report that the flake is resolved by the fixes. Name them,
 attach the evidence, and move to step 4 only to add a guard against regression. Do not
 invent a fix.
 
 **Step 2: reproduce and classify on Metal.** On a macOS node with the curated library,
 run `AudioSceneMultiGenomeTest#multiGenomePatternRender` through `ar-test-runner`
 (`test_methods`, `depth: 2`, `jmx_monitoring: true`, explicit timeout) at least three times.
-The driver stays unset so the default hybrid routing is used, as on the CI lane.
+The driver stays unset so the default hybrid routing is used. That matches the CI lane,
+which passes `AR_HARDWARE_DRIVER=*`. `AR_PATTERN_BATCHED` also stays unset, so the
+batched path that CI runs is the one measured.
 For each run:
 - extract the per-genome `time=` series and the heap-after-GC series. Classify the run
   using fact 3;
@@ -191,7 +267,8 @@ fails if the diagnosed defect returns:
 - The new regression test fails on master without the fix, or on a reproduction of the
   defect, and passes with it.
 - The existing tests on the changed path still pass: `PatternLayerManagerTest`,
-  `PatternSystemManagerTest`, `PatternRenderTest`, `NoteAudioCacheTest`, and in
+  `PatternSystemManagerTest`, `PatternRenderTest`, `NoteAudioCacheTest`,
+  `BatchedRealtimeTickTest` (and, if `engine/audio` changes, `BatchedSourceRowsTest`), and in
   `studio/compose` `AudioSceneMultiGenomeTest#multiGenomeFullRunner` and
   `AudioSceneRealTimeCorrectnessTest`.
 - No existing test is weakened: no change to timeout, dimensions, depth, assertions or
@@ -200,8 +277,19 @@ fails if the diagnosed defect returns:
 
 ## Dependencies
 
-<!-- TODO(review): confirm test-media-mac executes (not skips) this test before pinning platform: macos; see Open question 2. -->
-
+- **`test-media-mac` runs this test.** A CI survey from 2026-10-18 saw the test skipped
+  on `test-media-mac`. That no longer holds by configuration. Since "Fail, never pass,
+  when a test's required resource is missing" (2026-10-18), the `test-media-mac` job
+  declares `AR_RINGS_LIBRARY=/Users/Shared/Music/Samples` and verifies the library before
+  any test runs. `requireSampleLibrary()` goes through
+  `TestFeatures.requireResourceDirectory`, which fails rather than skips on a host that
+  declares the property or has a GPU. The lane runs `studio/compose` with
+  `AR_TEST_PROFILE=pipeline`, and the class carries no `@TestProperties` exclusion. So on
+  current master the test executes on one of the lane's two groups, as on the CL and CUDA
+  lanes (see `docs/ci/hardware-lanes.md`, "Every GPU media lane declares and verifies the
+  curated library"). Step 1 still checks this against the surefire artifacts. The
+  `platform: macos` label therefore points at a lane that runs the test. Whether
+  that lane times out is a separate question (open question 2).
 - **Hardware.** Reproduction and the profile need a GPU backend and the curated sample
   library. The test fails without the library, and CPU lanes do not run this path the way
   the GPU lanes do. Among FlowTree nodes, Metal hosts (macOS) are the ones that carry
@@ -214,14 +302,21 @@ fails if the diagnosed defect returns:
 
 ## Open questions
 
-1. **What if master no longer fails?** If step 1 shows no timeout since the two fixes and
+1. **What if master no longer fails?** If step 1 shows no timeout since the fixes and
    a wide margin, the defect was fixed by changes already merged. Should the task close
    with that evidence plus a regression guard, or does the owner still want the remaining
-   per-buffer orchestration cost reduced?
-2. **Lane coverage.** If the timeouts are concentrated on `test-media-cl` or
-   `test-media-cuda`, a macOS node can classify the shared cost only by analogy. Should
-   the implementation also run on a CL or CUDA host, if one carries the library? That
-   would change the required label.
+   per-buffer orchestration cost reduced? Given "Prior work", this is the expected
+   outcome. A cheaper order may be to run step 1 alone first, with no GPU host and no
+   label. Then schedule steps 2 to 4 only if the second CI window still shows a timeout.
+   Which regression guard would fit "already fixed" is also open. The fixes were
+   performance fixes, not a missed signal, and step 4's growth-type guard tests a defect
+   nobody has found.
+2. **Lane coverage.** Every recorded timeout with a stack is from `test-media-cuda`, and
+   the completed batched-FIR plan measured 94.7 s on an Apple host. A macOS node may
+   therefore pass comfortably and still fail to reproduce a CUDA-only timeout. In that
+   case it can classify the shared cost only by analogy. Should the implementation also
+   run on a CL or CUDA host, if one carries the library? That would change the required
+   label in `task-20261217-230418-workstream.yaml`.
 3. **Per-buffer operation building in the test.** The test rebuilds the
    `PatternSystemManager.sum` operation on every buffer. If that orchestration turns out
    to be what makes the test borderline, building it once per genome would be the natural
@@ -230,6 +325,11 @@ fails if the diagnosed defect returns:
 4. **Sibling timing margins.** `GenerateAudioFileTest` has been reported at 781 s against
    a 900 s timeout. If the same cost is behind it, should it be covered here or filed as
    its own task?
+5. **The test's own pauses (fact 6).** The 17 s of sleeps and the 100 forced GCs are
+   test-side cost. Gating them on monitoring is already proposed in the 0.77 task review
+   and needs owner approval because it edits an existing test. If step 2 shows that they
+   are a material share of a borderline run, that approval, not a production change, may
+   be the honest margin. The owner should decide it together with open question 3.
 
 ## Estimated complexity
 
