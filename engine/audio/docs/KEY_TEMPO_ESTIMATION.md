@@ -78,7 +78,7 @@ between them is small and genuine.
 
 `TempoEstimator` estimates the tempo from the periodicity of the sample's onset-strength envelope.
 
-1. **Onset strength.** `TemporalFeatures.onsetStrength` (`TempoEstimator.FFT_SIZE` /
+1. **Onset strength.** `SpectrogramFeatures.onsetStrength` (`TempoEstimator.FFT_SIZE` /
    `TempoEstimator.HOP_SIZE`, `TempoEstimator.MEL_BANDS` bands) gives the log-mel spectral-flux
    envelope, which responds to percussive and tonal note onsets alike. The envelope's mean is
    subtracted and the result rectified, so the envelope's DC level does not bias the periodicity.
