@@ -365,6 +365,13 @@ public class McpConfigBuilder implements ConsoleFeatures {
      */
     private Map<String, String> dependentCheckoutVariables = Map.of();
 
+    /**
+     * The variables the job adds to the agent session's environment beyond
+     * what it inherits from this process (see
+     * {@link #setSessionEnvironment(Map)}).
+     */
+    private Map<String, String> sessionEnvironment = Map.of();
+
     /** Python executable used to launch stdio MCP servers (default: {@code "python3"}). */
     private String pythonCommand = "python3";
 
@@ -495,6 +502,22 @@ public class McpConfigBuilder implements ConsoleFeatures {
      */
     public Map<String, String> dependentCheckoutVariables() {
         return dependentCheckoutVariables;
+    }
+
+    /**
+     * Sets the variables the job adds to the agent session's environment on
+     * top of what the session inherits from this process, such as a
+     * workstream's configured agent environment. A {@code .mcp.json} server
+     * source is expanded against them (see {@link #expandVariables(String)}),
+     * so a source that names one of them resolves to the value the agent CLI
+     * will see when it starts that server.
+     *
+     * @param environment the job's session variables; {@code null} or empty
+     *                    for none
+     */
+    public void setSessionEnvironment(Map<String, String> environment) {
+        this.sessionEnvironment = environment == null
+                ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(environment));
     }
 
     /**
@@ -949,8 +972,10 @@ public class McpConfigBuilder implements ConsoleFeatures {
      * Expands the environment variable references in a {@code .mcp.json}
      * value against the variables the agent session sees: this process's
      * environment, which the session inherits, overlaid with the job's
+     * {@link #setSessionEnvironment(Map) session variables} and then with its
      * {@link #dependentCheckoutVariables() dependent checkout variables},
-     * which {@link #applyAgentEnvironment(Map, String)} sets the same way.
+     * the same order in which the session's environment is assembled before
+     * {@link #applyAgentEnvironment(Map, String)} sets the latter.
      *
      * <p>{@code ${NAME}} is replaced by the value of {@code NAME}, and
      * {@code ${NAME:-default}} by that value or, when {@code NAME} is unset
@@ -963,6 +988,7 @@ public class McpConfigBuilder implements ConsoleFeatures {
      */
     String expandVariables(String value) {
         Map<String, String> environment = new LinkedHashMap<>(System.getenv());
+        environment.putAll(sessionEnvironment);
         environment.putAll(dependentCheckoutVariables());
         Matcher reference = VARIABLE_REFERENCE.matcher(value);
         StringBuilder expanded = new StringBuilder();

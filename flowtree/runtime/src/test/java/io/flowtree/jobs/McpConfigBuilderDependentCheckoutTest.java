@@ -300,6 +300,59 @@ public class McpConfigBuilderDependentCheckoutTest extends TestSuiteBase {
     }
 
     /**
+     * A source is expanded against the job's session variables as well as
+     * the inherited environment, with a dependent checkout variable taking
+     * precedence over a session variable of the same name, the same order in
+     * which the run request's environment is assembled. Clearing the session
+     * variables makes a reference to one of them unresolvable again.
+     */
+    @Test(timeout = 30000)
+    public void expansionSeesSessionVariables() {
+        McpConfigBuilder builder = new McpConfigBuilder();
+        String checkout = "/checkouts/" + FRAMEWORK_CHECKOUT;
+        builder.setDependentCheckouts(List.of(checkout));
+        Map<String, String> session = new LinkedHashMap<>();
+        session.put("AR_EXAMPLE_SERVER_ROOT", "/opt/servers");
+        session.put(FRAMEWORK_VARIABLE, "/elsewhere");
+        builder.setSessionEnvironment(session);
+        session.put("AR_EXAMPLE_SERVER_ROOT", "/mutated");
+
+        assertEquals("/opt/servers/x.py", builder.expandVariables("${AR_EXAMPLE_SERVER_ROOT}/x.py"));
+        assertEquals(checkout + "/x.py", builder.expandVariables("${" + FRAMEWORK_VARIABLE + "}/x.py"));
+
+        builder.setSessionEnvironment(null);
+        assertNull(builder.expandVariables("${AR_EXAMPLE_SERVER_ROOT}/x.py"));
+    }
+
+    /**
+     * A server whose source names a variable the workstream sets through the
+     * job's agent environment is launched and its tools are allowed: the job
+     * expands the declaration against the same variables the launched session
+     * receives, rather than leaving the server out as unresolvable.
+     */
+    @Test(timeout = 30000)
+    public void jobResolvesDeclarationThroughItsAgentEnvironment() throws IOException {
+        Files.writeString(consumer.resolve(".mcp.json"), "{\"mcpServers\":{\"ar-test-runner\":{"
+                + "\"command\":\"python3\",\"args\":[\"${AR_EXAMPLE_SERVER_ROOT}/" + RUNNER_SOURCE
+                + "\"]}}}", StandardCharsets.UTF_8);
+        Path root = writeRunnerServer("server-root");
+        CodingAgentJob job = new CodingAgentJob("agent-env-source-test", "p");
+        job.setWorkingDirectory(consumer.toString());
+        job.setAgentEnv(Map.of("AR_EXAMPLE_SERVER_ROOT", root.toString()));
+        McpConfigBuilder builder = new McpConfigBuilder();
+        job.setMcpConfigBuilder(builder);
+
+        job.configureMcpBuilder();
+        String config = builder.buildMcpConfig();
+        assertEquals(root.resolve(RUNNER_SOURCE).toString(),
+                MAPPER.readTree(config).get("mcpServers").get("ar-test-runner").get("args").get(0).asText());
+        assertTrue(job.buildComposedAllowedTools().contains("mcp__ar-test-runner__start_test_run"));
+
+        AgentRunRequest request = job.buildRunRequest("Read", config, Path.of("out.json"), 0);
+        assertEquals(root.toString(), request.getEnvironment().get("AR_EXAMPLE_SERVER_ROOT"));
+    }
+
+    /**
      * Returns a builder for the consumer's working directory.
      *
      * @return the builder
