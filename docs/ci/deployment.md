@@ -43,7 +43,7 @@ documentation grounding, which no startup check would catch.
 It performs the deploy on every change, short of replacing the running stack:
 `./flowtree/runtime/rebuild.sh --rehearse --agents`, the same script the
 deploy runs. That is the deploy's own Maven build, every image the deploy
-builds (controller stack and agent pool, `--no-cache --pull`), and the deploy's
+builds (controller stack and agent worker image, `--no-cache --pull`), and the deploy's
 own preflight, which starts `ar-memory`, `ar-tracker`, `flowtree-controller`
 and `ar-manager` from the new images in an isolated project and requires every
 healthcheck to pass and ar-manager's documentation corpus to be present. It
@@ -116,7 +116,7 @@ closed, has no override, and needs `actions: read`. A commit that has not
 passed the rehearsal — still running, failed, or never run — is not deployed.
 
 **A deploy never takes the stack down on a guess.** `rebuild.sh` builds every
-image — controller stack and agent pool — before it stops any container, so a
+image — controller stack and agent worker image — before it stops any container, so a
 failed build changes nothing. It then starts the new controller-stack images
 (`ar-memory`, `ar-tracker`, `flowtree-controller`, `ar-manager`) in an isolated
 compose project, `<project>-preflight`, with no published ports, throwaway
@@ -132,15 +132,35 @@ configuration and data; the rollback covers that. `test-rebuild.sh` (run by
 `python-tests` through `tools/tests/test_rebuild_sh.py`) pins the ordering,
 the preflight and the rollback.
 
-**The agent pool is part of the deploy.** `flowtree-agent-1` and
-`flowtree-agent-2` run their own image, which bundles the flowtree JARs — a
-change under `flowtree/agents` (the tool policy a coding-agent session runs
-under, for instance) reaches a running agent only when that image is rebuilt.
-The workflow therefore invokes `rebuild.sh --agents`, and then asserts the
-containers were actually recreated by comparing their Docker ids across the
-rebuild; a rebuild that "succeeded" while the old containers kept running fails
-the job. Answer `false` to the `redeploy_agents` input when dispatching to
-deploy the controller stack alone.
+**The agent deploy is part of the deploy.** Agents run as one FlowTree host
+Server per machine, installed on the host, whose container Nodes start one
+container per job from the agent worker image; no agent runs as a container
+holding a Server. With `redeploy_agents` (the default) the `deploy` job invokes
+`rebuild.sh --agents`, which builds the worker image (proving it builds) and
+retires any `flowtree-agent-N` Server container an older deploy left behind,
+and then asserts that none remains (`docker ps -aq --filter
+'name=^/?flowtree-agent-'` must print nothing). `rebuild.sh --agents` starts no
+agent and reads no agent credentials. A running agent changes only when
+`deploy-macos-agent` (below) reinstalls the host Server, which bundles the
+flowtree JARs — so a change under `flowtree/agents` (the tool policy a
+coding-agent session runs under, for instance) reaches agents through that job.
+Answer `false` to the `redeploy_agents` input when dispatching to deploy the
+controller stack alone.
+
+Each drain is followed by `drain-agent-jobs.sh --confirm`, one strict reading
+of `/api/jobs/in-flight` that fails on any in-flight job and on an answer it
+cannot read (which the wait loop counts as zero), and also on an unreachable
+controller, since losing it proves nothing about the host Servers' jobs. In
+`deploy` the guard runs whenever the drain ran: a controller that was already
+unreachable is one the stack deploy may be there to repair. In
+`deploy-macos-agent` the guard is gated on `skip_drain` alone, and closing
+intake is itself required: when the `POST` fails, whether because the controller
+is unreachable or because it answered an error, the quiesce step fails the job
+before `install.sh` unless `skip_drain` is set. Reinstalling the host Server
+kills its running jobs, and with intake left open a job could start after a
+zero-count confirmation and still be killed by the restart.
+`tools/tests/test_drain_agent_jobs.py` pins the guard, both gates and the
+fail-closed quiesce.
 
 **Each deploy prunes what it superseded.** Because every build is
 `--no-cache --pull`, a deploy leaves the previous images untagged and writes a
@@ -176,8 +196,8 @@ image pins, port overrides) kept only there resets to its compose default on
 every deploy. That is the `AR_CONSULTANT_BACKEND` reset this file once caused.
 The durable home is the **operator settings file**, located through
 `FLOWTREE_CONTROLLER_ENV` (the repository variable; default
-`/Users/Shared/flowtree/secrets/controller.env`, beside the deploy secrets,
-exactly as `FLOWTREE_AGENT_ENV` locates the agent env). `rebuild.sh` reads it
+`/Users/Shared/flowtree/secrets/controller.env`, beside the deploy secrets).
+`rebuild.sh` reads it
 and carries every line into the compose `.env`; one file holds every setting
 rather than a repository variable per setting. For a value `rebuild.sh` computes
 (`FLEET_BIND_ADDR`) an operator value wins: an exported variable, then the file,
@@ -191,17 +211,20 @@ causes it. To switch the consultant to OpenRouter durably, put
 and the precedence, and `tools/tests/test_deploy_operator_settings.py` pins the
 workflow wiring.
 
-The agent `.env` is gitignored, so it is never present in the runner's checkout.
-`rebuild.sh` reads `FLOWTREE_AGENT_ENV` to find the host's copy; the workflow
-falls back to `/Users/Shared/flowtree/secrets/agent.env`, and the repository
-variable `FLOWTREE_AGENT_ENV` overrides that. Without it the script fails with
-the missing key rather than blocking on a prompt that has no terminal to answer
-it.
+The `deploy` job passes no agent env file: `rebuild.sh --agents` needs no agent
+credentials, and `FLOWTREE_AGENT_ENV` is read by `rebuild.sh` only for
+`--with-llm`. The host Server's own env file (`agent.env` beside its install,
+or `FLOWTREE_MACOS_AGENT_ENV`) belongs to `deploy-macos-agent`.
 
-**The native macOS agent is the second job, on a third runner.** The Docker
-pool has no GPU, so `deploy-macos-agent` keeps a native agent — a JVM under
-launchd on a Mac, with Metal — on the same JARs, via
-`flowtree/runtime/agent/macos/install.sh`. It `needs: deploy` (two drains
+**The host Server is the second job, on a third runner.** The machine runs one
+FlowTree host Server — a JVM under launchd — with a native Node (Metal, for
+jobs that require `platform=macos`) plus Colima Nodes that start one worker
+container per job. `deploy-macos-agent` is the whole agent deploy for the
+host: `flowtree/runtime/agent/macos/install.sh` rebuilds the JARs and the
+worker image (into the Colima context its node list names, in the agent
+account's Colima) and restarts the Server, so that account needs its own
+Colima (a LaunchDaemon with `UserName` set to it) and `docker` on its tool
+PATH. It `needs: deploy` (two drains
 racing would let one job reopen intake while the other is still rebuilding),
 is gated on the same `DEPLOY_AGENTS` decision, and shares the `production`
 environment (one approval covers both jobs). It asks for
@@ -215,6 +238,14 @@ default, overridable with the repository variable
 not match. Never add `ar-deploy-agent` to the `ar-deploy` runner; register a
 separate runner as `worker` (see `tools/ci/macos/README.md`, "Deploying the
 native macOS agent").
+
+The agent host may be a different machine from the controller's: the host
+Server is installed wherever the single `ar-deploy-agent` runner runs. Both
+agent jobs then reach the controller through the repository variable
+`FLOWTREE_AGENT_CONTROLLER_URL`, read before `FLOWTREE_LOCAL_CONTROLLER_URL`,
+because `localhost` on the agent host is not the controller (see
+`tools/ci/macos/README.md`, "An agent host that is not the controller's
+machine").
 
 The agent is a **LaunchDaemon in the system domain** (`UserName: worker`),
 registered once by an administrator, and the job needs no launchd privilege:

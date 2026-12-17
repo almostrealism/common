@@ -51,4 +51,28 @@ public class JobOutputDecodingTest extends TestSuiteBase {
 		assert result.get().getPassword().equals("password");
 		assert result.get().getTime() == 1234567L;
 	}
+
+	/**
+	 * The output is the remainder of the encoded string after the leading fields, so an
+	 * output that starts with {@code '/'} or that contains the {@link JobOutput#ENTRY_SEPARATOR}
+	 * and line breaks survives the round-trip unchanged.
+	 */
+	@Test(timeout = 10000)
+	public void decodeOutputStartingWithSlash() {
+		JobOutput output = new JobOutput();
+		output.setTaskId("test-task");
+		output.setUser("user");
+		output.setPassword("password");
+		output.setTime(1234567);
+		output.setOutput("/results/output.txt::more\nlines");
+
+		JobOutput result = JobOutput.decode(output.encode());
+
+		assert result != null;
+		assert result.getTaskId().equals("test-task");
+		assert result.getUser().equals("user");
+		assert result.getPassword().equals("password");
+		assert result.getTime() == 1234567L;
+		assert result.getOutput().equals("/results/output.txt::more\nlines");
+	}
 }
