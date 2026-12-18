@@ -220,7 +220,8 @@ offset by one from what the adjoint wants. Add a sampling phase to recordings:
 
 The trajectory is therefore a `SimulationRunner` recording, owned and released by the runner,
 written on the device and never read by the host. Memory is `T × n` values without
-checkpointing. For the 11,751-type matrix at `T = 200` that is 2.35 M values (9.4 MB in FP32).
+checkpointing, plus the `n`-value final-state recording of 4.3. For the 11,751-type matrix at
+`T = 200` the trajectory is 2.35 M values (9.4 MB in FP32), and the final state adds 11,751.
 The drive recording of 4.5 adds `T × n_in` values, which is at most the same again when the drive
 is per unit, and the owned drive-sequence buffer of 4.5 adds another `T × n_in`.
 
@@ -229,7 +230,8 @@ is per unit, and the owned drive-sequence buffer of 4.5 adds another `T × n_in`
 The key decision is that **the backward sweep is itself a dynamical system**, with state
 `λ = a_{t+1}`, and a `SimulationRunner` steps it. A new class in `compute/time`,
 `TemporalAdjoint implements Temporal, Setup, Destroyable` (name open, Q-B), is built from a
-`DifferentiableTemporal`, the trajectory and drive recordings, the readout `h`, the loss-gradient
+`DifferentiableTemporal`, the trajectory, drive and final-state recordings, the readout `h`, the
+loss-gradient
 buffer `G` (in `TrajectoryModel` an owned buffer the model fills on each backward, never the
 caller's collection; see 4.5), and a list of `(target producer, accumulator collection)` pairs.
 It also takes
@@ -262,11 +264,26 @@ synchronization, per the step contract:
 **Readout injection** is a *boundary input* of the adjoint runner at the readout interval `k`:
 `a(cp(λ), cp(λ).add(h.delta(cp(state), OUT, row of G)))`. It is element-local in `λ`. Before
 adjoint step `m` the state collection holds `r_{T−m}`: before step 0 it holds the forward
-run's final state `r_T`, and afterwards it holds whatever step `m−1` restored. The input is
+run's final state `r_T`, written there by the final-state restore below, and afterwards it holds
+whatever step `m−1` restored. The input is
 due before adjoint steps `m = 0, k, 2k, ...`, which are exactly the times `T − m` that are
 positive multiples of `k` (given `T % k == 0`). So the injection lands at every readout sample,
 including `a_T`, and correctly never at `t = 0`. The sample row is `(T − m)/k − 1`, from the
 device counter.
+
+**Final-state restore.** The injection at `m = 0` must read `r_T`, but nothing about the
+adjoint's own state guarantees it: the sweep ends with the state collection at `r_0` (below),
+and the system is borrowed (4.5), so any other runner over it may have moved it since the
+forward. Relying on "the forward ran last" would make a second backward after one forward wrong,
+which `CompiledModel` permits (its `backward` reads only buffers its forward wrote). The forward
+therefore also records the final state, as an after-step recording of `cp(getState())` at
+interval `T` with capacity 1 (its one sample, after step `T`, is `r_T`), and the adjoint runner
+gets a boundary input at interval `T`, registered *before* the readout injection, that writes
+that row into the state collection. It is due only before adjoint step 0, and `run` dispatches
+due inputs in registration order, so the injection at `m = 0` reads `r_T` whatever happened to
+the system in between. It costs `n` values. Under checkpointing (4.7) the first replay already
+leaves `r_T` in the state before the inputs run, so the restore writes the same value again;
+it is kept so that both paths share one adjoint.
 
 **Readout contract.** The injection evaluates `h` and its delta at whatever the collections `h`
 reads hold *during the adjoint sweep*, and the sweep restores only `getState()` and
@@ -368,8 +385,10 @@ composes:
   input at interval 1 writing row `t` of the owned drive-sequence buffer (filled by each
   `submitForward`, below) into `getDrive()`, a before-step
   recording of the state at interval 1 (the trajectory), a before-step recording of `getDrive()`
-  at interval 1 (the drive recording, which the adjoint restores from), and an after-step
-  recording of the readout `h` at interval `k` (the model output);
+  at interval 1 (the drive recording, which the adjoint restores from), an after-step
+  recording of the state at interval `T` with capacity 1 (the final state `r_T`, which the
+  adjoint's final-state restore of 4.3 reads), and an after-step recording of the readout `h` at
+  interval `k` (the model output);
 - an **adjoint** `SimulationRunner` over a `TemporalAdjoint` (4.3), both built on the first
   `submitBackward` from the update slots as they stand then (4.4);
 - one `ParameterUpdate` per parameter (`Learning`), and the compiled update list (4.4).
@@ -485,9 +504,9 @@ when it allocated one) but never the `Temporal` it steps.
 | The readout producer `h` and any collection it reads | **The caller** (borrowed) | The caller |
 | The drive, initial-state and `G` collections passed to a submission | **The caller** (read only by the copy that submission runs; 4.5) | The caller, once that pass has completed |
 | The owned drive-sequence, initial-state and loss-gradient buffers, their three `CollectionContainer`s, the drive-gradient and initial-state-gradient collections, and the two device step counters (supplied to the runners, so neither runner releases them) | `TrajectoryModel` | `TrajectoryModel.destroy()` |
-| The forward runner, its boundary inputs and its three recordings (trajectory, drive, readout) | `TrajectoryModel` | `forward.destroy()`, called by `TrajectoryModel.destroy()` |
-| The `TemporalAdjoint`, its runner, its readout-injection input and the compiled update list, when the first backward built them (4.4) | `TrajectoryModel` | `TrajectoryModel.destroy()`, skipped for whatever was never built |
-| `λ`, `λNext` and the accumulators | `TemporalAdjoint` | `TemporalAdjoint.destroy()`. It borrows the trajectory and drive recordings, the loss-gradient buffer and the drive-gradient buffer, and releases none of them |
+| The forward runner, its boundary inputs and its four recordings (trajectory, drive, final state, readout) | `TrajectoryModel` | `forward.destroy()`, called by `TrajectoryModel.destroy()` |
+| The `TemporalAdjoint`, its runner, its final-state-restore and readout-injection inputs and the compiled update list, when the first backward built them (4.4) | `TrajectoryModel` | `TrajectoryModel.destroy()`, skipped for whatever was never built |
+| `λ`, `λNext` and the accumulators | `TemporalAdjoint` | `TemporalAdjoint.destroy()`. It borrows the trajectory, drive and final-state recordings, the loss-gradient buffer and the drive-gradient buffer, and releases none of them |
 
 Consequences the implementation must state in its javadoc:
 
@@ -884,8 +903,10 @@ time constant (`cp(τ)`, or `cp(ρ)` under the log-parameterization of section 7
 never a `TrajectoryModel` parameter) and the row-scale producer `s` (over a borrowed collection
 the test perturbs), which is not a
 `TrajectoryModel` parameter and so is checked only here (4.4, section 8). A test asserts that the
-restore reads the correct trajectory row at every adjoint step `m` (`t = T−1−m`) and that the
-injection lands at exactly the readout times. Besides the identity readout of section 8, one
+restore reads the correct trajectory row at every adjoint step `m` (`t = T−1−m`), that the
+injection lands at exactly the readout times, and that the injection at `m = 0` reads the
+recorded `r_T` even when the test overwrites the state collection before the adjoint run (the
+final-state restore of 4.3). Besides the identity readout of section 8, one
 case uses a non-linear readout of the state alone (a fixed projection followed by `tanh`), so
 that `h.delta` is not the identity and the readout contract of 4.3 is exercised. The structural
 assertion of section 8 holds. A `Temporal` other than `RatePopulation` (a linear system
@@ -929,8 +950,13 @@ sample's readout equals that sample run on a fresh model, even though the preced
 left the state at `r_0`. Two consecutive backward passes are given two *distinct* `G`
 collections (not one collection overwritten), and the second pass's gradients equal those of
 the second `G` on a fresh model, which shows the once-compiled injection reads the owned
-loss-gradient buffer rather than the first call's collection (4.5). A `G` of the wrong shape is
-rejected. The state-completeness contract of 4.1 is tested with a system whose `Setup` and
+loss-gradient buffer rather than the first call's collection (4.5). This test issues the two
+backward passes after **one** forward, as `CompiledModel` permits, and uses the non-linear
+readout of step 3, so it also checks the final-state restore of 4.3: the first sweep leaves the
+state at `r_0`, and with an identity readout `h.delta` does not depend on the state, so a missing
+restore would pass unnoticed. A second case runs a separate `SimulationRunner` over the borrowed
+system between the forward and the backward, and the gradients are unchanged. A `G` of the wrong
+shape is rejected. The state-completeness contract of 4.1 is tested with a system whose `Setup` and
 `Lifecycle` hooks overwrite its state: readouts and gradients equal those of the same system
 without the hooks. The ownership table of 4.5 is tested: after `TrajectoryModel.destroy()` the
 system's state, drive and parameter collections and the caller's drive, initial-state and `G`
@@ -955,20 +981,21 @@ interval that is not a multiple of the readout interval, 4.7) the checkpointed g
 the uncheckpointed gradients to
 the FP tolerance of section 8 (exactly, if the replay is bitwise deterministic on that backend;
 the test reports which), on native and on the Metal lane. Peak state-recording memory is
-`(T/C + C)·n`, asserted from the recording capacities. The drive recording, `T·n_in`, is not
-part of that bound. The degenerate intervals `C = 1` and `C = T` (at `T = 10, k = 5`) also equal
-the uncheckpointed gradients. The constructor rejects `C = 0` and `C < 0` with
-`IllegalArgumentException` (not `ArithmeticException`), and then `T % C != 0`. The replay's drive
-input and the listener's `offset` write are the only operations built over `offset`; the
-forward's drive input is the 4.5 gather and does not read it (4.7). That is a property of how the
-operations are built, checked in review, because a partial sweep cannot be provoked from a
-`DifferentiableTemporal` whose tick is only the compiled assign-and-copy of 4.1. The step 5
-test of a system with state-overwriting `Setup`/`Lifecycle` hooks (4.1) passes with
-checkpointing on, since each replay runs `reset()` and setup before its restore. The host
-synchronizations of 4.7 are measured, not asserted: on the 250-type fixture of the section 8
-scale check, at `T = 200` with `C = 10` and `C = 20`, the test reports the checkpointed and
-uncheckpointed backward wall times on each backend, and the internals page states the ratio
-next to the `2F + A` device-work estimate, so the cost of the `2T/C` waits is visible.
+`(T/C + C + 1)·n` (checkpoints, segment and the one-row final state of 4.3), asserted from the
+recording capacities. The drive recording, `T·n_in`, is not part of that bound. The degenerate
+intervals `C = 1` and `C = T` (at `T = 10, k = 5`) also equal the uncheckpointed gradients.
+The constructor rejects `C = 0` and `C < 0` with `IllegalArgumentException` (not
+`ArithmeticException`), and then `T % C != 0`. The replay's drive input and the listener's
+`offset` write are the only operations built over `offset`; the forward's drive input is the
+4.5 gather and does not read it (4.7). That is a property of how the operations are built,
+checked in review, because a partial sweep cannot be provoked from a `DifferentiableTemporal`
+whose tick is only the compiled assign-and-copy of 4.1. The step 5 test of a system with
+state-overwriting `Setup`/`Lifecycle` hooks (4.1) passes with checkpointing on, since each
+replay runs `reset()` and setup before its restore. The host synchronizations of 4.7 are
+measured, not asserted: on the 250-type fixture of the section 8 scale check, at `T = 200`
+with `C = 10` and `C = 20`, the test reports the checkpointed and uncheckpointed backward wall
+times on each backend, and the internals page states the ratio next to the `2F + A`
+device-work estimate, so the cost of the `2T/C` waits is visible.
 
 Steps 1–6 replace the single S7 task `27b10238`; the connectome plan's S7 does not ask for
 checkpointing, so step 7 is not part of that replacement. After approval, `27b10238` is
@@ -1131,3 +1158,12 @@ None of this filing is done before approval (Q-A).
   to `compute/time` beyond this plan, and it would have to follow the asynchronous-submission
   contract (`docs/internals/asynchronous-submission.md`): ordering stays with the receiver, and
   its meaning must not depend on the backend.
+- **Q-S. Repeated backward after one forward.** An earlier draft of 4.3 assumed the state
+  collection still held `r_T` when a backward began, which holds only when that backward
+  directly follows its forward; the first sweep leaves `r_0` there. 4.3 now records `r_T` and
+  restores it before the first injection (`n` values), so a second backward after one forward,
+  which `CompiledModel` permits, gives the same gradients. The alternative is to keep no final
+  state and have `submitBackward` reject (with `IllegalStateException`) a call not preceded by
+  its own `submitForward`, which saves the `n` values but gives `TrajectoryModel` a usage rule
+  `CompiledModel` does not have, and still breaks if another runner moves the borrowed system in
+  between. Is the restore acceptable?
