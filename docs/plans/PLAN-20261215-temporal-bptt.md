@@ -377,9 +377,12 @@ Its contract is the one `ModelOptimizer` needs:
 | `getDriveGradient()` / `getInitialStateGradient()` | Members of `TrajectoryModel` only, **not** of `TrainableModel` (4.6; names open with Q-B). They return `∂L/∂u` as `(T, n_in)` and `∂L/∂r_0` as the state's shape. Both are owned collections allocated by the constructor, so they exist before the first backward. The adjoint is built to write the drive gradient into the first, and the backward submission copies `λ` into the second after `adjoint.run(T)`. As with `CompiledModel`'s input gradient, the contents may be read only after that backward's completion has fired and before the next `submitBackward` is issued. `ModelOptimizer` never reads them; they are for a test or a caller holding the model directly (Q-I) |
 
 Both submissions are host submissions (`Submittable.of`), because each contains a
-`SimulationRunner.run` that ends in its own wait. That costs one host synchronization per pass,
-which is negligible against `T` steps. Inside each run the steps are chained without host waits,
-as today.
+`SimulationRunner.run` that ends in its own wait. Without checkpointing that costs one host
+synchronization per pass, which is negligible against `T` steps. Inside each run the steps are
+chained without host waits, as today, because the runner's boundary inputs and recordings are
+compiled operations (`Submittable.of` returns a compiled operation unchanged). Checkpointing
+(4.7) changes this for the backward pass: its replay is driven by a boundary *listener*, which
+is host code, and adds about `2T/C` host synchronizations per backward.
 
 *The runners' `dt`.* Every `SimulationRunner` constructor requires a `dt`, and
 `DifferentiableTemporal` (4.1) exposes none, so the model takes it from the caller rather than
@@ -599,7 +602,17 @@ horizon needs it (Q-H). The design is settled now so that the earlier steps do n
 - **State after the sweep.** The last adjoint step `m = T − 1` restores segment row
   `C − 1 − ((T − 1) mod C) = 0`, which is `r_0`, so the end state of 4.3 (state `r_0`, drive
   `u_0`) holds with checkpointing on as well.
-- Cost: one forward, one full replay and one adjoint, about `2F + A` instead of `F + A`.
+- Cost: one forward, one full replay and one adjoint, about `2F + A` of device work instead of
+  `F + A`. **Plus host synchronizations.** `SimulationRunner.run` submits a due listener as a
+  host submission (`Submittable.of` of the listener), which waits for all adjoint work submitted
+  before it, and the listener's `replay.run(C)` ends in its own `waitFor()`. Each of the `T/C`
+  segments therefore costs two host waits, about `2T/C` per backward (about `2√T` at
+  `C ≈ √T`, so 28 at `T = 200`), against one without checkpointing. On a backend that batches
+  dispatches (Metal accumulates steps into one command buffer) each wait also ends a batch, so
+  the adjoint is batched per segment rather than per pass. This is accepted, not hidden: step 7
+  measures it (section 9). Removing it would need the replay to be issued as a compiled
+  submission chained into the adjoint run instead of a host listener, which `SimulationRunner`
+  cannot do today because `run` always ends in a wait; that is Q-R.
 - Correctness rests on the replay being deterministic. `RatePopulation`'s step has no atomics
   and no random numbers, but the acceptance test (section 9, step 7) compares checkpointed and
   uncheckpointed gradients on both backends rather than assuming it.
@@ -924,7 +937,8 @@ the restore/injection timing, and the measured ratio), linked from the three rel
 *Acceptance:* a test that runs and records the 200-step forward-plus-backward time, saved
 profile included. The page states measured numbers only, labelled with the machine and backend.
 
-**Step 7: Checkpointing** (`domain/graph`, `compute/time`; only when a horizon needs it, Q-H).
+**Step 7: Checkpointing** (`domain/graph`, `compute/time`, plus the step 6 `studio/bioscience`
+test for the timing below; only when a horizon needs it, Q-H).
 Section 4.7.
 *Acceptance:* at `T = 100, C = 10, k = 5` and at `T = 120, C = 10, k = 4` (a checkpoint
 interval that is not a multiple of the readout interval, 4.7) the checkpointed gradients equal
@@ -940,7 +954,11 @@ forward's drive input is the 4.5 gather and does not read it (4.7). That is a pr
 operations are built, checked in review, because a partial sweep cannot be provoked from a
 `DifferentiableTemporal` whose tick is only the compiled assign-and-copy of 4.1. The step 5
 test of a system with state-overwriting `Setup`/`Lifecycle` hooks (4.1) passes with
-checkpointing on, since each replay runs `reset()` and setup before its restore.
+checkpointing on, since each replay runs `reset()` and setup before its restore. The host
+synchronizations of 4.7 are measured, not asserted: on the 250-type fixture of the section 8
+scale check, at `T = 200` with `C = 10` and `C = 20`, the test reports the checkpointed and
+uncheckpointed backward wall times on each backend, and the internals page states the ratio
+next to the `2F + A` device-work estimate, so the cost of the `2T/C` waits is visible.
 
 Steps 1–6 replace the single S7 task `27b10238`; the connectome plan's S7 does not ask for
 checkpointing, so step 7 is not part of that replacement. After approval, `27b10238` is
@@ -987,7 +1005,9 @@ None of this filing is done before approval (Q-A).
    checks the value, and its structural assertion checks the size.
 6. **Host submissions per pass.** Forward and backward each end with a host wait. This is
    negligible per sample, but it serializes samples. Batched replicas would be the remedy, and
-   they are out of scope.
+   they are out of scope. With checkpointing (step 7) the backward adds about `2T/C` host waits
+   and splits the adjoint's dispatch batches at every segment (4.7); step 7 measures that cost,
+   and Q-R asks whether it is acceptable.
 
 ---
 
@@ -1089,3 +1109,12 @@ None of this filing is done before approval (Q-A).
   The alternative is a `double getTimeStep()` on `DifferentiableTemporal`, which makes the two
   agree by construction but requires every differentiable system to name one timestep. Which
   does the owner prefer?
+- **Q-R. Host waits under checkpointing.** 4.7 drives each segment's replay from a boundary
+  listener, so a checkpointed backward costs about `2T/C` host synchronizations (about `2√T`
+  at `C ≈ √T`) and the adjoint's dispatch batches end at every segment. Is that acceptable for
+  the horizons Q-H has in mind, with step 7 measuring it? The alternative is to let a
+  `SimulationRunner` run be issued as a submission that returns its last completion instead of
+  waiting, so the replay could be chained into the adjoint as a boundary input. That is a change
+  to `compute/time` beyond this plan, and it would have to follow the asynchronous-submission
+  contract (`docs/internals/asynchronous-submission.md`): ordering stays with the receiver, and
+  its meaning must not depend on the backend.
