@@ -329,15 +329,23 @@ public final class BatchedPatternLayerRenderer implements PatternFeatures, Destr
 	 *
 	 * @param required the most raw frames any note of the dispatch reads
 	 * @return the source length of the renderer shape
-	 * @throws IllegalArgumentException if {@code required} is negative
+	 * @throws IllegalArgumentException if {@code required} is negative, or so large that
+	 *                                  rounding it up exceeds the {@code int} range
 	 */
 	public static int sourceBucketFor(int required) {
+		// TODO(review): confirm on CUDA/CL CI that per-genome compiles of the extra shapes do not offset the copy savings
 		if (required < 0) {
 			throw new IllegalArgumentException("Source length must not be negative");
 		}
 
 		if (required > SOURCE_BUCKET) {
-			return ((required + SOURCE_BUCKET - 1) / SOURCE_BUCKET) * SOURCE_BUCKET;
+			long rounded = ((required + (long) SOURCE_BUCKET - 1) / SOURCE_BUCKET) * SOURCE_BUCKET;
+			if (rounded > Integer.MAX_VALUE) {
+				throw new IllegalArgumentException("Source length " + required
+						+ " cannot be rounded to a multiple of " + SOURCE_BUCKET);
+			}
+
+			return (int) rounded;
 		}
 
 		int length = MIN_SOURCE_LENGTH;

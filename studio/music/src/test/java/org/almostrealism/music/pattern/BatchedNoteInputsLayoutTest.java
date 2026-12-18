@@ -83,6 +83,31 @@ public class BatchedNoteInputsLayoutTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A source length near the {@code int} limit is rounded without overflowing: the largest
+	 * multiple of the bucket that fits is returned as is, and a length whose rounding would
+	 * exceed the {@code int} range is rejected rather than wrapped to a negative shape.
+	 */
+	@Test(timeout = 10000)
+	public void sourceLengthRoundingDoesNotOverflow() {
+		int bucket = BatchedPatternLayerRenderer.SOURCE_BUCKET;
+		int largest = (Integer.MAX_VALUE / bucket) * bucket;
+
+		Assert.assertEquals(largest, BatchedPatternLayerRenderer.sourceBucketFor(largest));
+		Assert.assertEquals(largest, BatchedPatternLayerRenderer.sourceBucketFor(largest - bucket + 1));
+
+		int[] unrepresentable = {largest + 1, Integer.MAX_VALUE};
+		for (int required : unrepresentable) {
+			try {
+				int length = BatchedPatternLayerRenderer.sourceBucketFor(required);
+				Assert.fail("rounding " + required + " must be rejected, not return " + length);
+			} catch (IllegalArgumentException expected) {
+				Assert.assertTrue(expected.getMessage(),
+						expected.getMessage().contains(String.valueOf(required)));
+			}
+		}
+	}
+
+	/**
 	 * A note count larger than the largest bucket cannot be sized by a single
 	 * dispatch, so it is rejected rather than silently given an undersized bucket.
 	 */

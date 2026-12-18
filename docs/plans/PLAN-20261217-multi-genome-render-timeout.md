@@ -8,7 +8,7 @@ tracker: [fcaf8950-1018-4bb0-ac8d-19115c0f2bb2]
 # Diagnose and fix the intermittent multi-genome pattern render timeout
 
 Plans tracker task **fcaf8950-1018-4bb0-ac8d-19115c0f2bb2**: *"Flaky GPU-media-lane
-timeout: AudioSceneMultiGenomeTest#multiGenomePatternRender (600s)"*. Release: Common 0.79.
+timeout: AudioSceneMultiGenomeTest#multiGenomePatternRender (600s)"*. Release: the one under development (see the root `pom.xml` version).
 
 ## Motivation
 
