@@ -179,6 +179,42 @@ class SharedRunnerTests(unittest.TestCase):
         self.assertIn('actions-runner-${RUNNER_OS}-${RUNNER_ARCH}-${RUNNER_VERSION}.tar.gz', text)
         self.assertIn("arm64|aarch64", text)
 
+    def test_the_default_labels_follow_the_operating_system(self):
+        """A Linux host without RUNNER_LABELS must not advertise macos."""
+        with open(_RUNNER) as f:
+            text = f.read()
+        self.assertIn('RUNNER_LABELS="${RUNNER_LABELS:-self-hosted,${HOST_LABEL},ar-ci,ar-build}"', text)
+        self.assertNotIn("self-hosted,macos,ar-ci,ar-build}", text)
+
+    def test_the_token_never_reaches_a_curl_command_line(self):
+        """``ps`` shows every argument to the jobs the runner executes."""
+        with open(_RUNNER) as f:
+            text = f.read()
+        self.assertIsNone(re.search(r'-H\s+"Authorization: token \$\{GITHUB_PAT\}"', text))
+        self.assertRegex(text, r'printf \'header = "Authorization: token %s"\\n\' "\$\{GITHUB_PAT\}"')
+        self.assertIn("--config -", text)
+
+
+class LinuxInstallPreflightTests(unittest.TestCase):
+    """Preflight checks of ``cmd_install``, read from the script's source."""
+
+    def setUp(self):
+        with open(_LINUX_FLEET) as f:
+            self.src = f.read()
+
+    def test_a_repo_scope_without_github_repo_is_refused(self):
+        self.assertIn('[ "${ENV_RUNNER_SCOPE:-repo}" = "repo" ] && [ -z "${ENV_GITHUB_REPO}" ]', self.src)
+        self.assertIn("GITHUB_REPO is required when RUNNER_SCOPE=repo", self.src)
+
+    def test_the_work_directory_is_screened_with_the_runner_directories(self):
+        self.assertIn('for dir in "${STAGE_DIR}" "${RUNNER_DIR}" "${ENV_RUNNER_WORKDIR:-${RUNNER_DIR}/_work}"; do',
+                      self.src)
+
+    def test_a_failed_preflight_reports_the_env_file_it_wrote(self):
+        """The role's env file is kept for the re-run, so "nothing was changed" would be false."""
+        self.assertIn("wrote_env=true", self.src)
+        self.assertIn('if [ "${wrote_env}" = true ]; then', self.src)
+
 
 if __name__ == "__main__":
     unittest.main()

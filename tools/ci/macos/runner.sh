@@ -153,13 +153,16 @@ RUNNER_GROUP="${RUNNER_GROUP:-Default}"
 # it should ignore, not merely add its own. See "Dedicating a Runner to One Job"
 # in the README.
 #
-# ar-build lets the controller send the bounded `build` job to this macOS CI
+# The OS label follows the host (macos or linux), so a Linux host runner never
+# advertises macos and picks up a job meant for the Mac fleet.
+#
+# ar-build lets the controller send the bounded `build` job to this CI
 # runner when it is idle, so it stays busy between Metal test jobs. (A deploy
 # runner overrides RUNNER_LABELS to self-hosted,macos,ar-deploy and so carries
 # neither ar-ci nor ar-build — builds never land on it.) Runners are ephemeral
 # and re-register on every job, so this committed default is the only durable
 # place for the labels.
-RUNNER_LABELS="${RUNNER_LABELS:-self-hosted,macos,ar-ci,ar-build}"
+RUNNER_LABELS="${RUNNER_LABELS:-self-hosted,${HOST_LABEL},ar-ci,ar-build}"
 RUNNER_WORKDIR="${RUNNER_WORKDIR:-${RUNNER_DIR}/_work}"
 
 # ---------- Resolved configuration ----------
@@ -300,13 +303,15 @@ export MAVEN_ARGS="${MAVEN_ARGS:--Daether.connector.http.retryHandler.count=10 -
 # runners/remove-token) for the configured scope. Echoes the token on stdout on
 # success; on failure logs the HTTP status and the API error message to stderr
 # and returns non-zero. This surfaces permission/scope problems instead of
-# failing silently with an empty token.
+# failing silently with an empty token. GITHUB_PAT reaches curl through a
+# config file on stdin, never its arguments, which `ps` shows to every process
+# on the host, the jobs this runner executes included.
 request_runner_token() {
     local endpoint="$1"
     local response http_status body token message
 
-    response=$(curl -sS -w $'\n%{http_code}' -X POST \
-        -H "Authorization: token ${GITHUB_PAT}" \
+    response=$(printf 'header = "Authorization: token %s"\n' "${GITHUB_PAT}" \
+        | curl -sS -w $'\n%{http_code}' --config - -X POST \
         -H "Accept: application/vnd.github+json" \
         "${API_BASE}/actions/${endpoint}" || true)
 

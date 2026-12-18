@@ -230,6 +230,8 @@ exposed_secret() {
 # ENV_PATH_OVERRIDE is the PATH the file assigns, if any.
 read_env() {
     local values
+    # The script is single-quoted on purpose: the clean child shell expands it.
+    # shellcheck disable=SC2016
     values="$(env -i HOME="${RUNNER_HOME}" PATH=/usr/bin:/bin /bin/bash -c '
         set -a
         . "$1" >/dev/null
@@ -332,7 +334,7 @@ wait_online() {
 # ---------- install ----------
 
 cmd_install() {
-    local errors=0 admin_user bad
+    local errors=0 admin_user bad wrote_env=false
     admin_user="$(id -un)"
 
     echo "Preflight"
@@ -366,6 +368,7 @@ cmd_install() {
             exit 1
         fi
         runner_role_write_env "${ENV_FILE}" "${INSTANCE}" linux "$(runner_role_repository "${CHECKOUT}")" || exit 1
+        wrote_env=true
     fi
     if [ ! -f "${ENV_FILE}" ]; then
         echo "ERROR: ${ENV_FILE} not found. Start from ${SCRIPT_DIR}/.env.example, or install a role" >&2
@@ -422,6 +425,9 @@ cmd_install() {
     if [ -z "${API_BASE}" ]; then
         echo "  ✗ RUNNER_SCOPE must be 'repo' or 'org' (got '${ENV_RUNNER_SCOPE}')" >&2
         errors=$((errors + 1))
+    elif [ "${ENV_RUNNER_SCOPE:-repo}" = "repo" ] && [ -z "${ENV_GITHUB_REPO}" ]; then
+        echo "  ✗ GITHUB_REPO is required when RUNNER_SCOPE=repo" >&2
+        errors=$((errors + 1))
     fi
 
     # These values are written into the unit, where systemd would split a
@@ -472,8 +478,9 @@ cmd_install() {
     # register-unit.sh accepts a unit only when nobody but root and its owner
     # can change it or any directory above it; the stage and runner
     # directories are held to the same standard, since the service runs what
-    # they hold.
-    for dir in "${STAGE_DIR}" "${RUNNER_DIR}"; do
+    # they hold, and so is the work directory every job checks out and runs in.
+    # TODO(review): RUNNER_WORKDIR is not required to be absolute; a relative one is screened as if rooted at /.
+    for dir in "${STAGE_DIR}" "${RUNNER_DIR}" "${ENV_RUNNER_WORKDIR:-${RUNNER_DIR}/_work}"; do
         bad="$(untrusted_ancestor "${RUNNER_USER}" "${dir}" sudo)"
         if [ -n "${bad}" ]; then
             echo "  ✗ ${bad}, on the path to ${dir}, can be changed by an account other than root and ${RUNNER_USER}" >&2
@@ -509,7 +516,12 @@ cmd_install() {
 
     if [ "${errors}" -gt 0 ]; then
         echo "" >&2
-        echo "Nothing was changed. Fix the ${errors} problem(s) above and run this again." >&2
+        if [ "${wrote_env}" = true ]; then
+            echo "Only ${ENV_FILE} (mode 600) was written, so the next run need not ask for the" >&2
+            echo "  token again; delete it to discard the token. Fix the ${errors} problem(s) above and run this again." >&2
+        else
+            echo "Nothing was changed. Fix the ${errors} problem(s) above and run this again." >&2
+        fi
         exit 1
     fi
 

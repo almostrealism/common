@@ -113,6 +113,18 @@ class RoleRepositoryTests(unittest.TestCase):
     def test_a_non_github_origin_falls_back_to_the_project_repository(self):
         self.assertEqual("almostrealism/common", self._repository("https://example.com/a/b.git"))
 
+    def test_an_ssh_url_origin(self):
+        self.assertEqual("someone/thing", self._repository("ssh://git@github.com/someone/thing.git"))
+
+    def test_a_host_that_only_ends_in_github_falls_back(self):
+        """The host must be exactly github.com, not a name that contains it."""
+        for url in ("https://evilgithub.com/acme/common.git",
+                    "git@evilgithub.com:acme/common.git",
+                    "https://github.com.evil.example/acme/common.git",
+                    "https://example.com/github.com/acme/common.git"):
+            with self.subTest(url=url):
+                self.assertEqual("almostrealism/common", self._repository(url))
+
 
 class RoleWriteEnvTests(unittest.TestCase):
     """runner_role_write_env with a stand-in curl that answers with STATUS."""
@@ -123,7 +135,8 @@ class RoleWriteEnvTests(unittest.TestCase):
         os.mkdir(bin_dir)
         curl = os.path.join(bin_dir, "curl")
         with open(curl, "w") as f:
-            f.write(f"#!/bin/sh\ncat > \"{tmp}/curl-config\"\nprintf '%s' '{status}'\n")
+            f.write(f"#!/bin/sh\necho \"$@\" > \"{tmp}/curl-args\"\n"
+                    f"cat > \"{tmp}/curl-config\"\nprintf '%s' '{status}'\n")
         os.chmod(curl, 0o755)
         target = os.path.join(tmp, "deploy-agent-x.env")
         if target_exists:
@@ -135,7 +148,7 @@ class RoleWriteEnvTests(unittest.TestCase):
         return result, target, tmp
 
     def test_an_accepted_token_is_written_owner_only(self):
-        result, target, tmp = self._write("200")
+        result, target, tmp = self._write("201")
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(0o600, stat.S_IMODE(os.stat(target).st_mode))
         with open(target) as f:
@@ -143,6 +156,22 @@ class RoleWriteEnvTests(unittest.TestCase):
         # The token reached curl through its config on stdin, not its arguments.
         with open(os.path.join(tmp, "curl-config")) as f:
             self.assertIn("ghp_token", f.read())
+        with open(os.path.join(tmp, "curl-args")) as f:
+            self.assertNotIn("ghp_token", f.read())
+
+    def test_the_token_is_checked_by_requesting_a_registration_token(self):
+        """Read access to the runner list is not enough to register a runner."""
+        _, _, tmp = self._write("201")
+        with open(os.path.join(tmp, "curl-args")) as f:
+            args = f.read()
+        self.assertIn("-X POST", args)
+        self.assertIn("/repos/o/r/actions/runners/registration-token", args)
+
+    def test_a_token_that_can_only_list_runners_writes_nothing(self):
+        result, target, _ = self._write("200")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("HTTP 200", result.stderr)
+        self.assertFalse(os.path.exists(target))
 
     def test_a_refused_token_writes_nothing(self):
         result, target, _ = self._write("401")
@@ -151,7 +180,7 @@ class RoleWriteEnvTests(unittest.TestCase):
         self.assertFalse(os.path.exists(target))
 
     def test_an_existing_file_is_never_overwritten(self):
-        result, target, _ = self._write("200", target_exists=True)
+        result, target, _ = self._write("201", target_exists=True)
         self.assertEqual(1, result.returncode)
         with open(target) as f:
             self.assertEqual("KEEP=1\n", f.read())

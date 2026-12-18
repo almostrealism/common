@@ -28,17 +28,21 @@ runner_role_server() {
 
 # The OWNER/REPO the checkout at CHECKOUT was cloned from, read from its origin
 # remote (an https or ssh GitHub URL), or almostrealism/common when it has none.
+# Only a URL whose host is exactly github.com counts; any other host falls back.
 runner_role_repository() {
     local url slug
     url="$(git -C "$1" remote get-url origin 2>/dev/null || true)"
-    slug="${url#*github.com[:/]}"
-    if [ "${slug}" != "${url}" ]; then
-        slug="${slug%.git}"
-        case "${slug}" in
-            */*/*|/*|*/) ;;
-            ?*/?*) printf '%s\n' "${slug}"; return 0 ;;
-        esac
-    fi
+    case "${url}" in
+        https://github.com/*) slug="${url#https://github.com/}" ;;
+        git@github.com:*) slug="${url#git@github.com:}" ;;
+        ssh://git@github.com/*) slug="${url#ssh://git@github.com/}" ;;
+        *) slug="" ;;
+    esac
+    slug="${slug%.git}"
+    case "${slug}" in
+        */*/*|/*|*/|*[!A-Za-z0-9._/-]*) ;;
+        ?*/?*) printf '%s\n' "${slug}"; return 0 ;;
+    esac
     printf 'almostrealism/common\n'
 }
 
@@ -61,10 +65,11 @@ runner_role_env() {
 # Sets ROLE_PAT to a GitHub token that may manage the self-hosted runners of
 # REPOSITORY: GITHUB_PAT from the environment when set (an unattended
 # install), otherwise one typed at the terminal without echo. The token is
-# checked against the runner API before it is accepted, so a wrong or
-# under-scoped one fails here rather than in a registration loop inside the
-# service. It goes to curl through a config file on stdin, never on the
-# command line, where `ps` would show it to every account on the host.
+# checked by requesting a registration token, the same POST runner.sh makes,
+# so a wrong token, or one that can read runners but not register them, fails
+# here rather than in a registration loop inside the service. The minted
+# token is short-lived and discarded. It goes to curl through a config file on
+# stdin, never on the command line, where `ps` would show it to every account.
 runner_role_read_pat() {
     local repository="$1" status
     if [ -n "${GITHUB_PAT:-}" ]; then
@@ -83,10 +88,10 @@ runner_role_read_pat() {
         return 1
     fi
     status="$(printf 'header = "Authorization: token %s"\n' "${ROLE_PAT}" \
-        | curl -sS -o /dev/null -w '%{http_code}' --config - \
+        | curl -sS -o /dev/null -w '%{http_code}' --config - -X POST \
             -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/${repository}/actions/runners?per_page=1" 2>/dev/null || true)"
-    if [ "${status}" != "200" ]; then
+            "https://api.github.com/repos/${repository}/actions/runners/registration-token" 2>/dev/null || true)"
+    if [ "${status}" != "201" ]; then
         echo "ERROR: GitHub refused the token for ${repository}'s runners (HTTP ${status:-no response})." >&2
         echo "  It needs the repo scope (classic), or Administration read/write on ${repository} (fine-grained)." >&2
         return 1
