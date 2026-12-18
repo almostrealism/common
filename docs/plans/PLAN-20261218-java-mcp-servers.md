@@ -304,9 +304,11 @@ The framework is the named module `org.almostrealism.mcp`:
 module org.almostrealism.mcp {
     requires com.fasterxml.jackson.core;      // not transitive
     requires jdk.httpserver;                  // not transitive
+    requires java.net.http;                   // UpstreamClient (see Caller.bearer below)
 
     exports org.almostrealism.mcp.api;        // annotations, ToolArguments, ToolHandler,
-                                              // Caller, ToolFailure, StringValue, results
+                                              // Caller, ForwardingCredential, UpstreamClient,
+                                              // ToolFailure, StringValue, results
     exports org.almostrealism.mcp.launch;     // McpServerDefinition (SPI), Launcher.main
 
     uses org.almostrealism.mcp.launch.McpServerDefinition;
@@ -314,6 +316,7 @@ module org.almostrealism.mcp {
     // .binding, .auth.internal, .dispatch, .verify
 }
 ```
+<!-- TODO(review): say whether UpstreamClient's exported signatures expose java.net.http types; if they do, the module needs `requires transitive java.net.http`. -->
 
 Consequences:
 
@@ -341,8 +344,16 @@ public record Caller(
         Set<Scope> scopes,
         String label,                       // "tmp:{ws}/{job}" or the static token's label
         Set<String> workspaceScopes,        // empty = unscoped
-        Verification verification) { }     // VERIFIED (HTTP, HMAC checked) or ASSERTED (stdio, see below)
+        Verification verification,         // VERIFIED (HTTP, HMAC checked) or ASSERTED (stdio, see below)
+        Optional<ForwardingCredential> bearer) { }  // stdio only; empty for every HTTP caller
 ```
+
+`ForwardingCredential` is an exported final class with no public constructor and no
+accessor, `toString` or `equals` that reveals its value. The only exported method that
+accepts it is the framework's upstream client, `UpstreamClient` (a thin exported wrapper over
+`java.net.http.HttpClient`, so the module also `requires java.net.http`), which writes it into
+an `Authorization` header that tool code never sees. `ApiSurfaceTest` pins both types, so a
+value accessor cannot be added without a reviewed change.
 
 Authentication is **not pluggable server code**. The framework implements the project's two
 schemes itself (the `armt_tmp_` HMAC tokens and the static token file), configured per server
@@ -354,10 +365,19 @@ For **stdio servers**, there are no headers. ar-secrets today takes the job toke
 environment variable `AR_MANAGER_TOKEN`. The stdio transport reads it once at start, decodes
 it (the agent host does not hold the shared secret, so it cannot be verified there), and
 supplies it as a `Caller` with `verification = ASSERTED`. The controller still verifies the
-token when the tool forwards it. The tool receives the forwarding credential as an opaque
-`Caller.bearer()` handle that only the framework's upstream HTTP client accepts. This is an
-exported type with no accessor for its value.
-<!-- TODO(review): the Caller record above declares no bearer component; reconcile it with Caller.bearer() and say whether HTTP callers get a forwarding handle too. -->
+token when the tool forwards it. The tool receives the forwarding credential as the opaque
+`Caller.bearer()` handle described above, which only `UpstreamClient` accepts.
+
+**HTTP callers get no forwarding handle**: `bearer()` is empty whenever `verification` is
+`VERIFIED`. ar-manager does not forward the caller's token to the controller today, and the
+Java port keeps it that way. It authenticates upstream with credentials it holds itself:
+where a controller endpoint needs a workstream-scoped `armt_tmp_` token, it mints a short-lived
+one with the shared secret (as `server._mint_temp_token` does today, in
+`workspace_secret_list_names` and `workspace_secret_render_file`), now through
+`TemporaryTokens`. Forwarding a verified caller's bearer would let tool code replay a client
+credential against a service the caller never addressed, so the framework offers no way to do
+it. A server's own upstream credentials (the shared secret, the tracker token) are launch
+configuration, never request data.
 
 **Scope checks** are declarative (`@McpTool(scopes = ...)`) and enforced by the dispatcher
 before the handler runs. That replaces the 120-odd `_require_scope` calls, which could be
@@ -405,6 +425,17 @@ the **effective state of the JVM** rather than scanning code:
    `-XX:+DisableAttachMechanism`, so a subprocess spawned by a tool cannot attach back to the
    server JVM. The flag's presence in the arguments is verified.
 
+   *Reviewer note — gap in item 4 as written.* `ProcessHandle.Info.arguments()` reports the
+   process's own argv. Options injected through `JAVA_TOOL_OPTIONS` (read by the JVM itself)
+   or `JDK_JAVA_OPTIONS` (expanded inside the `java` launcher), and the legacy
+   `_JAVA_OPTIONS`, do not appear there, so an `-agentpath:` native JVMTI agent supplied that
+   way passes the check. Item 3 does not cover it: a native agent needs no Java module. The
+   start check should also refuse to start when any of those three variables is set in the
+   server's environment (`System.getenv` is in `java.base`), and `tools/bin/ar-mcp` should
+   unset them before `exec`. `StartupVerificationTest` would then add one case per variable.
+   Stage 0 should confirm, on the JDKs the agent hosts actually run, that none of these
+   variables' options become visible through `arguments()`.
+
 This is a fixed list of JDK capabilities, the same for every server, with no exemption. A
 server that would need one of them (ar-jmx attaching to *other* JVMs) gets it the way the
 Python server does: by running `jcmd` and `jstat` as subprocesses against the target JVM.
@@ -414,10 +445,21 @@ Python server does: by running `jcmd` and `jstat` as subprocesses against the ta
 - **JNI on JDK 17.** `System.loadLibrary` is in `java.base`, so a tool module that ships a
   native library could read process memory. On **JDK 24 and later** the launcher adds
   `--illegal-native-access=deny` with no `--enable-native-access` grant, which closes this,
-  and the start check verifies the option. The repository's JDK 25 plan
-  (`PLAN-20261121-java-25-upgrade.md`) is therefore a dependency for closing this residual.
-  Until it lands, it is reduced (a tool author would have to write and ship C), not
-  eliminated.
+  and the start check verifies the option. Closing this residual therefore depends on the
+  *runtime* JDK, not on the bytecode level. The plan that moves the runtime is
+  `PLAN-20261123-jdk-25-native-access.md` (status `in-progress`; it moves CI runners and
+  agents to JDK 25 while the bytecode stays at 17). `PLAN-20261121-java-25-upgrade.md` is the
+  wider survey it narrows. Until the runtime move lands, the residual is reduced (a tool
+  author would have to write and ship C), not eliminated. Three details follow from that:
+  - `--illegal-native-access` does not exist on JDK 17 or 21, and an unrecognised option
+    aborts JVM start, so the launcher must pass it only when the runtime is 24 or later.
+  - The stdio servers run on whatever JDK the agent host has. Hosts are mixed today (the
+    jdk-25 plan records Oracle JDK 21 on one agent host; others run 17), so the residual
+    closes per host, not all at once.
+  - That plan adds `--enable-native-access=ALL-UNNAMED` to every JVM the repository
+    launches. The MCP launcher must not inherit it: the framework and server modules are
+    named, so `ALL-UNNAMED` would not grant them access anyway, but the start check should
+    refuse any `--enable-native-access` naming an MCP module.
 - **`/proc/self/mem`.** Any code with file I/O on Linux can read its own process memory.
   Zeroing the request buffer ([§2.2](#22-binding-unknown-fields-are-rejected-never-stripped))
   narrows the window, but heap garbage is not erased promptly. The Python branch had the same
@@ -460,7 +502,7 @@ compile, at start or at run time as stated.
 | 13 | Arbitrary HTTP headers reach tool code | Headers are read only by the framework's internal authenticator, which produces a `Caller`. No exported type carries headers, and server modules contain no authentication code (§2.3). | **Eliminated** |
 | 14 | Call handler replaced after seal | No runtime registration API. The dispatch table is immutable, built from generated code inside a non-exported package. | **Eliminated** |
 | 15 | Forged `_sealed = True` | There is no seal state to forge. The guarantees are compile-time (processor) and JVM-enforced (module system), not flags. | **Eliminated** |
-| 16 | A new server on plain FastMCP starts and serves | **Reduced, not eliminated.** A Java `main` can do anything, including writing a JSON-RPC loop by hand. Three controls make that path visible and non-deployable: (a) the `maven-enforcer-plugin` `bannedDependencies` rule refuses `io.modelcontextprotocol:*` outside test scope in every module; (b) agent registration consumes only processor-generated manifests and the framework launcher command ([§3.4](#34-registering-a-new-server-with-the-agent-configuration)), so a hand-rolled server has no path into an agent's config except a hand-edited `.mcp.json`; (c) `McpRegistrationTest` fails the build if any `.mcp.json` server or pushed tool is not launched through `ar-mcp`. Unlike Python's one-line `FastMCP(...)`, the unsanctioned path also means writing the protocol yourself. | **Reduced** |
+| 16 | A new server on plain FastMCP starts and serves | **Reduced, not eliminated.** A Java `main` can do anything, including writing a JSON-RPC loop by hand. Three controls make that path visible and non-deployable: (a) a `maven-enforcer-plugin` `bannedDependencies` rule refuses the official SDK's group (`io.modelcontextprotocol.sdk:*`, per §1.5; Stage 0 confirms the coordinates, and a pattern of `io.modelcontextprotocol:*` would not match that group) outside test scope in every module. No pom in the repository uses the enforcer plugin today, so this is a new root-pom plugin for the owner to add; (b) agent registration consumes only processor-generated manifests and the framework launcher command ([§3.4](#34-registering-a-new-server-with-the-agent-configuration)), so a hand-rolled server has no path into an agent's config except a hand-edited `.mcp.json`; (c) `McpRegistrationTest` fails the build if any `.mcp.json` server or pushed tool is not launched through `ar-mcp`. Unlike Python's one-line `FastMCP(...)`, the unsanctioned path also means writing the protocol yourself. | **Reduced** |
 | 17 | ar-secrets runs on plain FastMCP, unenforced | ar-secrets is ported onto the framework like every other server. The launcher is the only entry point, and there is no server-level opt-out. Its port has a staging constraint ([Stage 6](#stage-6--ar-secrets-and-java-pushed-tools)). | **Eliminated** once Stage 6 lands |
 
 **New routes that Java introduces, and their answers:**
@@ -491,7 +533,7 @@ above the engine layer. It cannot go under `tools/mcp`, because `tools/` is itse
 | Directory | Artifact | JPMS module | Depends on | Why it is separate |
 |---|---|---|---|---|
 | `mcp/processor` | `ar-mcp-processor` | (processor path only) | JDK only | An annotation processor must be its own artifact on `annotationProcessorPaths`, and must not be a runtime dependency. |
-| `mcp/framework` | `ar-mcp-framework` | `org.almostrealism.mcp` | `jackson-core`, `jdk.httpserver` | The encapsulation guarantee requires it to be a distinct named module from all tool code. |
+| `mcp/framework` | `ar-mcp-framework` | `org.almostrealism.mcp` | `jackson-core`, `jdk.httpserver`, `java.net.http` (only `jackson-databind` is in the root pom's `dependencyManagement` today, so the module's pom pins `jackson-core` to the same Jackson version) | The encapsulation guarantee requires it to be a distinct named module from all tool code. |
 | `mcp/testing` | `ar-mcp-testing` | `org.almostrealism.mcp.testing` | `ar-mcp-framework`, `junit`; test scope: the official MCP Java SDK client | The harness and contract runner are used by every server's tests; keeping them out of the framework keeps JUnit and the SDK out of production. (It could become a `test-jar` of the framework if the owner prefers fewer modules.) |
 | `mcp/manager` | `ar-mcp-manager` | `org.almostrealism.mcp.manager` | `ar-mcp-framework`, `jackson-databind` (own upstream DTOs, `opens` its DTO packages to databind only) | Central, container-deployed, different dependency set and release cadence. |
 | `mcp/devtools` | `ar-mcp-devtools` | `org.almostrealism.mcp.devtools` | `ar-mcp-framework` | The eight local stdio servers share run storage, polling, Maven project resolution and the launcher; one module with one `McpServerDefinition` per server keeps them together without eight modules. |
@@ -502,7 +544,7 @@ above the engine layer. It cannot go under `tools/mcp`, because `tools/` is itse
 ar-mcp-processor  (annotation processor path of every server module; no runtime edge)
 
 ar-mcp-manager ─────┐
-ar-mcp-devtools ────┼──► ar-mcp-framework ──► jackson-core, jdk.httpserver
+ar-mcp-devtools ────┼──► ar-mcp-framework ──► jackson-core, jdk.httpserver, java.net.http
 ar-mcp-testing ─────┘            ▲
                                  │
 flowtree/runtime ────────────────┘   (TemporaryTokens only; see §5.3)
@@ -522,6 +564,17 @@ and token minting (`SecretsRequestHandler`). The pushed-tools configuration cros
 inside an existing string field of `CodingAgentJobCodec`; [Stage 6](#stage-6--ar-secrets-and-java-pushed-tools)
 keeps that field's shape. If the owner considers even an additive entry kind inside it a
 wire-format change, that is [Q10](#8-open-questions-for-the-owner).
+
+An owner clarification recorded on 2026-12-13 bears on this: the freeze covers the FlowTree
+framework itself (controller, node and job-distribution machinery), not the job
+implementations that plug into it. `McpConfigBuilder`, `McpToolDiscovery` and the
+coding-agent job's tool provisioning look like job-implementation code under that reading;
+`CodingAgentJobCodec` and `ManagedToolsDownloader`'s fetch path are the parts Q10 still needs
+a ruling on.
+
+**Repository documentation the new modules touch.** Creating `mcp/` also means adding it to
+the module map in the root `CLAUDE.md` and to the dependency graph in `.github/CLAUDE.md`,
+which states the CI layer gating. Those edits go with the owner's module creation in Stage 1.
 
 **JPMS in this repository.** These are the first `module-info.java` files. Surefire runs a
 named module's tests on the module path by default; `ar-mcp-testing` drives servers in a
@@ -595,9 +648,14 @@ class extending the harness base.
 - **`McpClientDriver`** is a minimal typed client: `initialize`, `listTools`,
   `call(name, json)`, raw-frame send for malformed-input tests, and protocol-version
   selection.
-- **`McpServerTestBase`** (JUnit 4, extends `TestSuiteBase` conventions, every `@Test` with a
-  timeout) starts the harness once per class and asserts the server's `tools/list` equals the
-  committed manifest.
+- **`McpServerTestBase`** (JUnit 4, every `@Test` with a timeout) starts the harness once per
+  class and asserts the server's `tools/list` equals the committed manifest.
+  *Reviewer note:* the draft said this base "extends `TestSuiteBase` conventions", but
+  `TestSuiteBase` lives in `ar-utils` (`engine/utils`), and §3.1 says `mcp/` depends on no
+  `ar-*` module. It therefore cannot extend `TestSuiteBase`, which also carries `@TestDepth`
+  and the CI test-profile filtering. The precedent is `base/io` (`HostFingerprintTest` is plain
+  JUnit for the same reason). Whether that is acceptable for `mcp/`, or `ar-mcp-testing`
+  takes a test-scope edge to `ar-utils`, is [Q14](#8-open-questions-for-the-owner).
 - **`FakeUpstream`** is a JDK `HttpServer` on `127.0.0.1:0` that serves scripted responses
   and records every outbound request (method, path, query, body, headers), so tests assert
   what a tool *sent* as well as what it returned.
@@ -1058,8 +1116,10 @@ Total: 74 tools; about 13 weeks.
   removed.
 - **Tests:** `McpRegistrationTest` (no Python servers remain registered); `McpToolDiscoveryTest`
   (manifest-only); the remaining Python tests for the retained `tools/mcp/common` modules.
-- **Acceptance:** `grep -r "from mcp" tools docs` is empty; no `.mcp.json` or pushed tool
-  starts Python.
+- **Acceptance:** `grep -rn --include='*.py' -E '^\s*(from|import) mcp\b' tools docs` is
+  empty (restricted to Python sources: an unrestricted grep also matches Markdown, including
+  this plan); no `.mcp.json` or pushed tool starts Python; `McpToolDiscoveryTest` and
+  `McpToolDiscoveryGenericTypesTest` no longer embed Python `from mcp` fixtures.
 - **Effort:** 1 week.
 
 **Effort summary:**
@@ -1086,8 +1146,10 @@ with Stage 7 once Stage 3 has merged, giving a critical path of about 20-24 week
 
 1. **Unknown arguments: reject (recommended, §2.2) or strip and report** (the #1386
    behaviour)?
-2. **Java baseline.** Build on JDK 17 now and close the JNI residual when the JDK 25 upgrade
-   lands (recommended), or make the JDK 25 upgrade a prerequisite?
+2. **Java baseline.** Build on JDK 17 now and close the JNI residual when the JDK 25 runtime
+   move (`PLAN-20261123-jdk-25-native-access.md`, in progress) reaches the hosts that run MCP
+   servers (recommended), or make that move a prerequisite? The bytecode level can stay at
+   17 either way; only the runtime matters for `--illegal-native-access`.
 3. **Process separation.** Should ar-manager (multi-tenant, public-facing) run tool code in
    a child JVM that receives only bound records, eliminating the `/proc/self/mem` residual
    (§2.5) at the cost of a second JVM and a serialization hop? Should every server?
@@ -1108,7 +1170,8 @@ with Stage 7 once Stage 3 has merged, giving a critical path of about 20-24 week
    HTTP server (for example `mlx_lm.server`), or drop the backend?
 10. **FlowTree freeze boundary.** Stage 6 changes the content (not the field) of the
     pushed-tools configuration string carried by `CodingAgentJobCodec`, and how
-    `ManagedToolsDownloader` fetches it. Is that inside the freeze?
+    `ManagedToolsDownloader` fetches it. Is that inside the freeze? (The 2026-12-13
+    clarification, quoted in §3.1, places job implementations outside it.)
 11. **PR #1386.** Accept the cut-down recommendation (§6), or merge ar-manager's process
     isolation as interim protection?
 12. **New modules.** Approve the five modules and the `mcp/` aggregator (§3.1), or fold
@@ -1117,3 +1180,11 @@ with Stage 7 once Stage 3 has merged, giving a critical path of about 20-24 week
     to fix tool-surface warts (for example the 18 `github_*` tools that each take `org`/`repo`
     overrides) as part of it? Any change to names also touches prompts in
     `InstructionPromptBuilder`, `DeduplicationRule` and `ReviewRule`.
+14. **Test base for `mcp/`.** The root `CLAUDE.md` requires test classes to extend
+    `TestSuiteBase`, which is in `ar-utils`. Accept plain JUnit 4 tests in `mcp/` (as
+    `base/io` already does), or give `ar-mcp-testing` a test-scope dependency on `ar-utils`,
+    pulling the engine stack into the MCP modules' test classpath? (§3.5)
+15. **Environment-injected JVM options.** Should the start check refuse to start when
+    `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS` is set (reviewer
+    recommendation, §2.5 item 4)? Some hosts may set one of them for unrelated reasons
+    (proxy or memory settings), and those hosts would need it unset for MCP servers.
