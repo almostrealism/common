@@ -633,8 +633,8 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 	 * <p>Every member is indexed as it is stored, so the group claims its
 	 * members (see {@link #claimedPaths()}) as soon as this returns, without
 	 * waiting for the library to be refreshed. A member written by a save that
-	 * is then rolled back stays recorded in the index, but the index never
-	 * resolves to a file that is gone.</p>
+	 * is then rolled back is deleted and forgotten by the index again, so a
+	 * failed save leaves no entry behind for a file it removed.</p>
 	 *
 	 * @param group        the staged group to save
 	 * @param wavSource    resolves the source WAV file for an audio layer
@@ -760,8 +760,11 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 
 	/**
 	 * Undoes the WAVs and index entries added during a failed
-	 * {@link #includeGroup}. Index entries are removed first so a partially
-	 * written store does not reference a since-deleted WAV.
+	 * {@link #includeGroup}. Details-store entries are removed first so a
+	 * partially written store does not reference a since-deleted WAV, and each
+	 * WAV this save wrote is forgotten by the file index once it is deleted.
+	 * A member that was already in the library before the save stays indexed,
+	 * because its file stays.
 	 */
 	private void rollback(List<File> wavsWritten, List<String> idsAdded) {
 		for (String id : idsAdded) {
@@ -774,6 +777,7 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 		for (File wav : wavsWritten) {
 			try {
 				Files.deleteIfExists(wav.toPath());
+				library.forgetFile(wav);
 			} catch (Exception e) {
 				warn("Rollback: could not delete " + wav + " (" + e.getMessage() + ")");
 			}

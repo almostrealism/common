@@ -288,6 +288,50 @@ public class AudioLayerGroupLibraryTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * A rolled-back save also undoes the file-index entries it made: each member
+	 * it wrote is indexed as it is stored, and once rollback deletes that file the
+	 * index must forget it, so repeated failed saves under different names do not
+	 * accumulate paths to files that are gone.
+	 */
+	@Test(timeout = 180000)
+	public void rollbackForgetsTheFilesItIndexed() throws Exception {
+		File good = stagingWav("good", 261.0);
+		String goodId = identifier(good);
+
+		Map<String, File> sources = new HashMap<>();
+		sources.put("good", good);
+		sources.put("bad", new File(stagingDir.toFile(), "missing.wav"));
+
+		Audio.AudioLayerGroup group = Audio.AudioLayerGroup.newBuilder()
+				.setKey("rollback-index-group")
+				.addLayers(audioLayer("good", goodId))
+				.addLayers(audioLayer("bad", "deadbeef"))
+				.build();
+
+		Ctx ctx = open();
+		try {
+			Assert.assertEquals("The library starts empty", 0, ctx.library.indexFiles());
+
+			for (String name : List.of("first-try.wav", "second-try.wav")) {
+				File target = new File(libraryRoot.toFile(), name);
+				Optional<String> key = ctx.coordinator.includeGroup(group,
+						byLayerId(sources), layer -> target);
+				Assert.assertTrue("Save must fail when a member WAV is missing", key.isEmpty());
+				Assert.assertFalse("The written member must be deleted by rollback", target.exists());
+			}
+
+			Assert.assertEquals("Rolled-back saves must leave nothing in the file index",
+					0, ctx.library.getIndexedFileCount());
+			Assert.assertTrue("No path may stay recorded for the rolled-back content",
+					ctx.library.getContentGroups().duplicateGroups().isEmpty());
+			Assert.assertNull("The rolled-back content must not resolve",
+					ctx.library.indexedFileFor(goodId));
+		} finally {
+			ctx.close();
+		}
+	}
+
 	// ── Assertions ────────────────────────────────────────────────────────
 
 	/** Asserts a member is retrievable and searchable by identifier in the semantic index. */
