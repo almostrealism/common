@@ -168,6 +168,23 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	}
 
 	/**
+	 * Forgets everything this type has cached about a file, under both the path
+	 * it was given as and its absolute path. The caches are keyed by the path
+	 * string a provider was created with, and callers reach the same file through
+	 * either form ({@code new FileWaveDataProvider(file)} uses
+	 * {@link File#getPath()}, analysis by path usually the absolute one), so
+	 * forgetting only one form can leave the other reporting the old content.
+	 *
+	 * @param file the file to forget; a null file is ignored
+	 * @see #forget(String)
+	 */
+	public static void forgetFile(File file) {
+		if (file == null) return;
+		forget(file.getPath());
+		forget(file.getAbsolutePath());
+	}
+
+	/**
 	 * Returns whether this file can be read, honoring the
 	 * {@link WaveDataProvider#isReadable()} contract that a readable provider
 	 * reports a positive sample rate. A file already recorded as corrupt after a

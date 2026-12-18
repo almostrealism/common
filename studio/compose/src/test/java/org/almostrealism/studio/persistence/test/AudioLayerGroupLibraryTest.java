@@ -16,6 +16,7 @@
 
 package org.almostrealism.studio.persistence.test;
 
+import org.apache.commons.codec.digest.DigestUtils;
 import org.almostrealism.audio.AudioLibrary;
 import org.almostrealism.audio.WavFile;
 import org.almostrealism.audio.api.Audio;
@@ -327,6 +328,67 @@ public class AudioLayerGroupLibraryTest extends TestSuiteBase {
 					ctx.library.getContentGroups().duplicateGroups().isEmpty());
 			Assert.assertNull("The rolled-back content must not resolve",
 					ctx.library.indexedFileFor(goodId));
+		} finally {
+			ctx.close();
+		}
+	}
+
+	/**
+	 * A path a rolled-back save wrote, indexed and analysed, then deleted, can be
+	 * written again by a later save with different audio. The content identity
+	 * cached for that path must not outlive the file it described: the later
+	 * save has to index and analyse the new bytes under their own identifier,
+	 * so the group's {@code audio_ref} resolves to the file that holds them.
+	 */
+	@Test(timeout = 180000)
+	public void reusedTargetPathIsIdentifiedByItsNewContent() throws Exception {
+		File first = stagingWav("first", 261.0);
+		String firstId = identifier(first);
+		File second = stagingWav("second", 392.0);
+		String secondId = identifier(second);
+		Assert.assertNotEquals("The two takes must differ", firstId, secondId);
+
+		File target = new File(libraryRoot.toFile(), "take.wav");
+
+		Map<String, File> failing = new HashMap<>();
+		failing.put("take", first);
+		failing.put("bad", new File(stagingDir.toFile(), "missing.wav"));
+
+		Audio.AudioLayerGroup failed = Audio.AudioLayerGroup.newBuilder()
+				.setKey("failed-take")
+				.addLayers(audioLayer("take", firstId))
+				.addLayers(audioLayer("bad", "deadbeef"))
+				.build();
+
+		Audio.AudioLayerGroup kept = Audio.AudioLayerGroup.newBuilder()
+				.setKey("kept-take")
+				.addLayers(audioLayer("take", secondId))
+				.build();
+
+		Ctx ctx = open();
+		try {
+			Assert.assertEquals("The library starts empty", 0, ctx.library.indexFiles());
+
+			Assert.assertTrue("The first save must fail when a member WAV is missing",
+					ctx.coordinator.includeGroup(failed, byLayerId(failing), layer -> target).isEmpty());
+			Assert.assertFalse("Rollback must delete the written member", target.exists());
+
+			Optional<String> key = ctx.coordinator.includeGroup(kept,
+					byLayerId(Map.of("take", second)), layer -> target);
+			Assert.assertTrue("The second save should succeed", key.isPresent());
+			Assert.assertEquals("The second save must write its own audio to the reused path",
+					secondId, DigestUtils.md5Hex(
+							Files.readAllBytes(target.toPath())));
+
+			assertSlimLayers(ctx.groupStore.get(key.get()), Map.of("take", secondId));
+			File resolved = ctx.library.indexedFileFor(secondId);
+			Assert.assertNotNull("The new content must be indexed under its own identifier", resolved);
+			Assert.assertEquals("The new content must resolve to the reused path",
+					target.getCanonicalFile(), resolved.getCanonicalFile());
+			Assert.assertNull("The rolled-back content must not resolve to the reused path",
+					ctx.library.indexedFileFor(firstId));
+			Assert.assertNotNull("The new content must be analysed under its own identifier",
+					ctx.library.get(secondId));
 		} finally {
 			ctx.close();
 		}

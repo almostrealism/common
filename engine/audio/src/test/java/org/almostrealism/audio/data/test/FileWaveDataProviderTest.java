@@ -298,6 +298,44 @@ public class FileWaveDataProviderTest extends TestSuiteBase {
 	}
 
 	/**
+	 * {@link FileWaveDataProvider#forgetFile(File)} forgets a file under both the
+	 * path it was given as and its absolute path, so a file rewritten in place is
+	 * hashed again whichever form a later provider is created with. The file is
+	 * reached through a relative path so the two forms differ. A null file is
+	 * ignored.
+	 *
+	 * @throws IOException if the fixture cannot be written
+	 */
+	@Test(timeout = 60000)
+	public void forgetFileClearsBothPathForms() throws IOException {
+		File file = File.createTempFile("ar-filewaveprovider-forgetfile", ".wav",
+				new File(System.getProperty("user.dir")));
+		file.deleteOnExit();
+		File relative = new File(file.getName());
+		Assert.assertNotEquals("the fixture must have two path forms",
+				relative.getPath(), relative.getAbsolutePath());
+
+		Files.copy(writeWav(1, 50).toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+		String oldId = new FileWaveDataProvider(relative).getIdentifier();
+		Assert.assertEquals(oldId, new FileWaveDataProvider(relative.getAbsolutePath()).getIdentifier());
+
+		Files.copy(writeWav(2, 80).toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+		String newId;
+		try (InputStream in = Files.newInputStream(file.toPath())) {
+			newId = DigestUtils.md5Hex(in);
+		}
+		Assert.assertNotEquals(oldId, newId);
+
+		FileWaveDataProvider.forgetFile(null);
+		FileWaveDataProvider.forgetFile(relative);
+
+		Assert.assertEquals("the given path form is hashed again",
+				newId, new FileWaveDataProvider(relative).getIdentifier());
+		Assert.assertEquals("the absolute path form is hashed again",
+				newId, new FileWaveDataProvider(relative.getAbsolutePath()).getIdentifier());
+	}
+
+	/**
 	 * Reports a zero sample rate for an otherwise readable file, standing in for a
 	 * WAV whose header declares a non-positive rate. The reader does not reject
 	 * such a header, so this pins that {@link FileWaveDataProvider#isReadable()}

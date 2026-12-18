@@ -736,6 +736,12 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 			} else {
 				copyWav(source, target);
 				wavsWritten.add(target);
+
+				/* The path may have held other bytes earlier in this JVM (a
+				   rolled-back save, or a file the user since deleted), and the
+				   identity cached for it would then name that content, so the
+				   indexing and analysis below would record the wrong one. */
+				FileWaveDataProvider.forgetFile(target);
 			}
 		}
 
