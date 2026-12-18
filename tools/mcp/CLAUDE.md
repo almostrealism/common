@@ -32,15 +32,25 @@ exist. The mechanism is structural, not a test:
   exits non-zero when a handler declares `*args`/`**kwargs`, a positional-only,
   unannotated or `Context` parameter; when its parameters and its schema
   properties or required set differ; when its body names a raw-request channel
-  (`get_context`, `request_context`, `request_ctx`, `Context`, ...); when it
+  (`get_context`, `request_context`, `request_ctx`, `Context`, ...) or a
+  reflective route to one (`sys.modules`, `importlib`, frames, `gc`,
+  `getattr` with a computed name); when repository code it calls reads the
+  SDK's `request_ctx` directly (callees use `mcp.get_context()`); when it
   reads a name that is neither a parameter nor a defined global (an undeclared
   argument read); or when any tool was registered around `SchemaBoundMCP`.
-- **Stripping at the boundary.** `SchemaBoundMCP.call_tool` keeps exactly the
-  schema's properties before anything else runs. The dropped names (never their
-  values) come back to the caller as `ignored_arguments`.
+- **Stripping at the boundary.** `SchemaBoundMCP.call_tool` deletes every
+  property the schema does not declare from the request's own argument mapping
+  before anything else runs, so no frame or live request object still holds
+  it. The dropped names (never their values) come back to the caller as
+  `ignored_arguments`. A `retired_arguments` callable receives `True` for each
+  retired name supplied non-empty, never the value.
 - **No side channels.** While a handler runs, the request context reachable
   through `mcp.get_context()` has no session, no `_meta` and a request object
-  that exposes only HTTP headers (which authentication reads).
+  that exposes only the `Authorization` header (which authentication reads).
+  Once sealed, the tool call/list handlers are pinned and cannot be replaced.
+- **Launch gate.** `common/sitecustomize.py` makes any process started with
+  `tools/mcp/common` on `PYTHONPATH` refuse to serve a FastMCP server that is
+  not a sealed `SchemaBoundMCP`.
 
 `ar-secrets` is the one exception: it is provisioned to agent hosts as a single
 downloaded `server.py`, so it cannot import the shared module yet.

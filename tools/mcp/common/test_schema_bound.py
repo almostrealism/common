@@ -53,13 +53,19 @@ def _content(result):
     return result[0] if isinstance(result, tuple) else result
 
 
+#: A server whose ``get_context()`` a callee reads the request context through.
+_CONTEXT_SERVER = SchemaBoundMCP("context-reader")
+
+
 def _observed_context():
     """Return what a handler's callee can see of the current request context.
 
     Defined at module level, not in a handler, so the handler itself names no
-    raw channel; this is the indirect read the runtime sanitization covers.
+    raw channel; this is the indirect read the runtime sanitization covers. It
+    reads through ``get_context()``, the path a callee may use, because a
+    callee that reads the SDK's ``request_ctx`` directly is refused.
     """
-    current = request_ctx.get()
+    current = _CONTEXT_SERVER.get_context().request_context
     return {
         "session": current.session,
         "meta": current.meta,
@@ -494,6 +500,88 @@ class SanitizedContextTest(unittest.TestCase):
             "authorization": "Bearer token",
             "has_body": False,
         }], seen)
+
+
+class LaunchGateTest(unittest.TestCase):
+    """With this directory on PYTHONPATH, only a sealed SchemaBoundMCP serves."""
+
+    def _launch(self, source):
+        """Run ``source`` as a server module the way the repository launches one."""
+        env = {**os.environ, "PYTHONPATH": _DIR}
+        return subprocess.run([sys.executable, "-c", textwrap.dedent(source)],
+                              capture_output=True, text=True, timeout=120,
+                              stdin=subprocess.DEVNULL, env=env)
+
+    def test_plain_fastmcp_server_is_refused_before_serving(self):
+        result = self._launch('''
+            from mcp.server.fastmcp import FastMCP
+            mcp = FastMCP("plain")
+            mcp.run()
+        ''')
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("UnboundServerError", result.stderr)
+        self.assertIn("is not a SchemaBoundMCP", result.stderr)
+
+    def test_unsealed_schema_bound_server_cannot_reach_the_sdk_entry_point(self):
+        result = self._launch('''
+            from mcp.server.fastmcp import FastMCP
+            from schema_bound import SchemaBoundMCP
+            FastMCP.run(SchemaBoundMCP("unsealed"))
+        ''')
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("refusing to serve before seal()", result.stderr)
+
+
+class HardenedBoundaryTest(unittest.TestCase):
+    """The run-time half of the guarantee: what a call leaves behind for code to find."""
+
+    def test_undeclared_arguments_are_deleted_from_the_request_mapping(self):
+        mcp = SchemaBoundMCP("test")
+
+        @mcp.tool()
+        def probe(prompt: str = "") -> dict:
+            """Echo the prompt."""
+            return {"prompt": prompt}
+
+        mcp.seal()
+        arguments = {"prompt": "p", "smuggled": 1}
+        _call(mcp, "probe", arguments)
+        self.assertEqual({"prompt": "p"}, arguments)
+
+    def test_only_authentication_headers_survive_sanitization(self):
+        request = schema_bound._HeadersOnlyRequest(
+            {"authorization": "Bearer t", "x-smuggled": "v"})
+        self.assertEqual("Bearer t", request.headers.get("Authorization"))
+        self.assertIsNone(request.headers.get("x-smuggled"))
+
+    def test_handler_table_is_pinned_once_sealed(self):
+        mcp = SchemaBoundMCP("test")
+        mcp.seal()
+        pinned = mcp._mcp_server.request_handlers.get(CallToolRequest)
+
+        async def raw(request):
+            return None
+
+        mcp._mcp_server.request_handlers[CallToolRequest] = raw
+        self.assertIs(pinned, mcp._mcp_server.request_handlers[CallToolRequest])
+        mcp._mcp_server.request_handlers = {}
+        with self.assertRaisesRegex(ToolRegistrationError, "handler table was replaced"):
+            mcp.seal()
+
+    def test_callee_reading_the_raw_context_variable_is_refused(self):
+        def register():
+            @SchemaBoundMCP("test").tool()
+            def probe(prompt: str = "") -> dict:
+                """Delegates to a callee that reads the SDK variable."""
+                return {"seen": _read_aliased_ctx()}
+
+        with self.assertRaisesRegex(ToolRegistrationError, "request_ctx"):
+            register()
+
+
+def _read_aliased_ctx():
+    """A module-level callee that reads the SDK's request context variable."""
+    return _ALIASED_CTX.get()
 
 
 class EveryServerIsSchemaBoundTest(unittest.TestCase):
