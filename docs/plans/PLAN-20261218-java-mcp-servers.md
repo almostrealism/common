@@ -304,7 +304,7 @@ The framework is the named module `org.almostrealism.mcp`:
 module org.almostrealism.mcp {
     requires com.fasterxml.jackson.core;      // not transitive
     requires jdk.httpserver;                  // not transitive
-    requires java.net.http;                   // UpstreamClient (see Caller.bearer below)
+    requires java.net.http;                   // not transitive: UpstreamClient's implementation only
 
     exports org.almostrealism.mcp.api;        // annotations, ToolArguments, ToolHandler,
                                               // Caller, ForwardingCredential, UpstreamClient,
@@ -316,7 +316,6 @@ module org.almostrealism.mcp {
     // .binding, .auth.internal, .dispatch, .verify
 }
 ```
-<!-- TODO(review): say whether UpstreamClient's exported signatures expose java.net.http types; if they do, the module needs `requires transitive java.net.http`. -->
 
 Consequences:
 
@@ -354,6 +353,30 @@ accepts it is the framework's upstream client, `UpstreamClient` (a thin exported
 `java.net.http.HttpClient`, so the module also `requires java.net.http`), which writes it into
 an `Authorization` header that tool code never sees. `ApiSurfaceTest` pins both types, so a
 value accessor cannot be added without a reviewed change.
+
+**`UpstreamClient`'s exported signatures use only `java.base` and framework types**, never
+`java.net.http` types, which is why `requires java.net.http` above is not `transitive`:
+
+- A request is a framework record, `UpstreamRequest(String upstream, HttpMethod method,
+  String path, Map<String, List<String>> query, Optional<byte[]> body, String contentType)`
+  (`HttpMethod` an exported enum). `upstream` names a base URL from the server's launch
+  configuration (for ar-secrets, the controller URL), and `path` is resolved against it, so
+  a tool cannot direct a credential at a host the launcher did not configure.
+- The client exposes `UpstreamResponse send(UpstreamRequest request, Optional<ForwardingCredential> credential)`.
+  `UpstreamResponse` is a record of status, content type and body bytes, with no request or
+  response headers.
+- There is no header parameter and no `HttpRequest.Builder` anywhere in the API. Exposing
+  `HttpRequest.Builder` would force `requires transitive java.net.http` and would let tool code
+  set its own `Authorization` header, which defeats the opaque credential. Redirects are not
+  followed (`HttpClient.Redirect.NEVER`), so the credential cannot be carried to another host.
+- `ApiSurfaceTest` asserts that no exported signature names a `java.net.http` type. A server
+  module that wants a general HTTP client for credentials it holds itself (ar-manager's
+  typed upstream clients, §1.4) declares its own `requires java.net.http`; that client cannot
+  obtain a `ForwardingCredential`'s value, so the guarantee does not depend on it.
+
+Whether `UpstreamClient` is also the only HTTP client ar-manager uses for its own
+launch-configured credentials, or whether server modules may build `java.net.http` clients
+directly, is open: see [Q16](#8-open-questions-for-the-owner).
 
 Authentication is **not pluggable server code**. The framework implements the project's two
 schemes itself (the `armt_tmp_` HMAC tokens and the static token file), configured per server
@@ -965,6 +988,7 @@ class.
   - `TemporaryTokens`;
   - the static token file;
   - `Caller` construction;
+  - `ForwardingCredential` and `UpstreamClient` (§2.3);
   - declarative scope enforcement;
   - `SecretsRequestHandler` delegating to `TemporaryTokens`.
 - **Tests:**
@@ -973,6 +997,9 @@ class.
     scopes; 401 responses);
   - `TemporaryTokenGoldenVectorTest` (and its Python twin over the same vector file);
   - `ScopeEnforcementTest`;
+  - `UpstreamClientTest` (against `FakeUpstream`-style JDK `HttpServer` fakes: the credential
+    reaches the configured upstream as `Authorization`, an unconfigured upstream name is
+    refused, a redirect is not followed);
   - `RateLimitTest`;
   - `SdkInteroperabilityTest` (official SDK client over HTTP and stdio);
   - the existing `SecretsEndpointTest`, unchanged and passing.
@@ -1188,3 +1215,9 @@ with Stage 7 once Stage 3 has merged, giving a critical path of about 20-24 week
     `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS` is set (reviewer
     recommendation, §2.5 item 4)? Some hosts may set one of them for unrelated reasons
     (proxy or memory settings), and those hosts would need it unset for MCP servers.
+16. **Outbound HTTP from server modules.** `UpstreamClient` (§2.3) is the only way to use a
+    `ForwardingCredential`. Should it also be the only outbound HTTP client server modules may
+    use, so every upstream is named in launch configuration and recorded in one place, or may
+    a server such as ar-manager build its own `java.net.http` clients for credentials it holds
+    itself? The first is stricter but makes `UpstreamClient` carry ar-manager's needs as well
+    (GraphQL through the GitHub proxy, long-polling `await_message`, inference streaming).
