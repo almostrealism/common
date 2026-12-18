@@ -1549,6 +1549,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 *   <li>Its identifier does not match any current file in the library tree</li>
 	 *   <li>The optional {@code preserve} predicate does not protect it</li>
 	 * </ul>
+	 * <p>Each removal is a {@link RecordWrites#remove}, so an analysis already running for it does not put it back.</p>
 	 *
 	 * @param preserve optional predicate that returns {@code true} for identifiers
 	 *                 that should be kept regardless of file association; may be null
@@ -1569,11 +1570,12 @@ public class AudioLibrary implements ConsoleFeatures {
 				.filter(id -> preserve == null || !preserve.test(id))
 				.toList();
 
-		// Remove everything else
-		toRemove.forEach(id -> {
-			completeIdentifiers.remove(id);
-			detailsCache.evict(id);
-		});
+		// Remove everything else under each record's lock, leaving a tombstone so an analysis
+		// already running for it cannot put it back (RecordWrites#remove)
+		toRemove.forEach(id -> writes.remove(id, removed -> {
+			completeIdentifiers.remove(removed);
+			detailsCache.evict(removed);
+		}));
 	}
 
 	/**

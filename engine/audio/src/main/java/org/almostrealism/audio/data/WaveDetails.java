@@ -1388,10 +1388,11 @@ public class WaveDetails implements CodeFeatures, Node {
 	 * history} its revision and version are kept, but for a version this copy freshly estimated while the
 	 * stored correction has not changed since its history began ({@link EstimatedValue#copyCorrectionFrom}).</p>
 	 *
-	 * @param stored the record currently held by the store; ignored when {@code null} or this same instance
+	 * @param stored the record currently held by the store; ignored when {@code null}. When it is this same
+	 *               instance (no store) nothing is carried, but each attribute's fresh estimate still ends
 	 */
 	public void copyUserFieldsFrom(WaveDetails stored) {
-		if (stored == null || stored == this) return;
+		if (stored == null) return;
 
 		long storedHistory = stored.history;
 		boolean sameHistory = history == storedHistory;

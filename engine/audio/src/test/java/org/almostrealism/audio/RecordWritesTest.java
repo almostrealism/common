@@ -256,6 +256,65 @@ public class RecordWritesTest extends TestSuiteBase {
 		Assert.assertTrue("a written record was discarded", discarded.isEmpty());
 	}
 
+	/**
+	 * A listener that writes the same record while hearing a write (on the notifying thread, so the
+	 * record's reentrant lock lets it in) does not make a later listener hear the newer write first:
+	 * the nested write is reported once every listener has heard the write that prompted it. A write
+	 * to a record under another lock made from a listener is reported at once.
+	 */
+	@Test(timeout = 60000)
+	public void listenerWriteIsReportedAfterTheWriteItHeard() {
+		records.put(ID, new WaveDetails(ID));
+		String other = otherStripeIdentifier();
+		records.put(other, new WaveDetails(other));
+
+		List<String> heard = new ArrayList<>();
+		writes.addListener(details -> {
+			if (ID.equals(details.getIdentifier()) && details.getRank() == 1.0) {
+				rankCopy(ID, 2.0);
+				rankCopy(other, 3.0);
+				heard.add("first listener done");
+			}
+		});
+		writes.addListener(details -> heard.add(details.getIdentifier() + "=" + details.getRank()));
+
+		rankCopy(ID, 1.0);
+
+		Assert.assertEquals(List.of(other + "=3.0", "first listener done", ID + "=1.0", ID + "=2.0"), heard);
+		Assert.assertEquals(2.0, records.get(ID).getRank(), 0.0);
+	}
+
+	/**
+	 * Returns an identifier whose record is guarded by a different lock stripe than {@link #ID}'s.
+	 *
+	 * @return the identifier
+	 */
+	private static String otherStripeIdentifier() {
+		for (int i = 0; ; i++) {
+			String candidate = "other-" + i;
+			if (Math.floorMod(candidate.hashCode(), RecordWrites.STRIPES)
+					!= Math.floorMod(ID.hashCode(), RecordWrites.STRIPES)) return candidate;
+		}
+	}
+
+	/**
+	 * Sets a record's rank through an update that reads a fresh copy of the stored record, so each
+	 * write hands listeners its own instance and a later write cannot change what an earlier one reported.
+	 *
+	 * @param identifier the record's identifier
+	 * @param rank       the rank
+	 */
+	private void rankCopy(String identifier, double rank) {
+		writes.update(identifier, id -> {
+			WaveDetails copy = new WaveDetails(id);
+			copy.setRank(records.get(id).getRank());
+			return copy;
+		}, details -> {
+			details.setRank(rank);
+			return true;
+		}, this::put);
+	}
+
 	/** Sets the record's rank through an update. */
 	private void rank(double rank) {
 		writes.update(ID, records::get, details -> {

@@ -167,12 +167,12 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 		Assert.assertEquals("minor", computed.getScale().getName());
 		Assert.assertEquals(List.of(2, 1, 2, 2, 1, 2, 2), computed.getScale().getIntervalsList());
 
-		Audio.MusicalKey user = encoded.getKey().getKey();
+		Audio.MusicalKey user = encoded.getKey().getUser();
 		Assert.assertEquals(Audio.PitchSystem.WESTERN_CHROMATIC, user.getSystem());
 		Assert.assertEquals(B, user.getTonic());
 		Assert.assertEquals("major", user.getScale().getName());
 		Assert.assertFalse("a user key carries no confidence", user.hasConfidence());
-		Assert.assertFalse(encoded.getInstrument().getLabel().hasClassifierIdentifier());
+		Assert.assertFalse(encoded.getInstrument().getUser().hasClassifierIdentifier());
 		Assert.assertTrue(encoded.hasOrigin());
 
 		assertPopulated(AudioLibraryPersistence.decode(encoded));
@@ -219,7 +219,7 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 		Assert.assertTrue(encoded.getTempo().hasComputed());
 		Assert.assertFalse(encoded.getTempo().hasUser());
 		Assert.assertFalse(encoded.getKey().hasComputed());
-		Assert.assertTrue(encoded.getKey().hasKey());
+		Assert.assertTrue(encoded.getKey().hasUser());
 		Assert.assertFalse(encoded.hasInstrument());
 
 		WaveDetails decoded = AudioLibraryPersistence.decode(encoded);
@@ -272,7 +272,7 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 				MusicalKey key = MusicalKey.userSet(WesternChromaticSystem.INSTANCE, tonicClass, shape);
 				details.setKeyOverride(key);
 
-				Audio.MusicalKey encoded = AudioLibraryPersistence.encode(details, null).getKey().getKey();
+				Audio.MusicalKey encoded = AudioLibraryPersistence.encode(details, null).getKey().getUser();
 				Assert.assertEquals(Audio.PitchSystem.WESTERN_CHROMATIC, encoded.getSystem());
 				Assert.assertEquals(tonicClass, encoded.getTonic());
 				Assert.assertEquals(shape.name(), encoded.getScale().getName());
@@ -464,7 +464,7 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 
 	/**
 	 * A none correction is written as the user slot itself: the {@code none} choice of the instrument
-	 * and key {@code user} oneof, and a user {@code TempoValue} whose measure is {@code none}. Nothing
+	 * and key {@code correction} oneof, and a user {@code TempoValue} whose measure is {@code none}. Nothing
 	 * is written in the retired field beside the slot.
 	 */
 	@Test(timeout = 10000)
@@ -476,8 +476,8 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 		details.setInstrumentOverrideNone();
 
 		Audio.WaveDetailData data = AudioLibraryPersistence.encode(details, null);
-		Assert.assertEquals(Audio.KeyEstimate.UserCase.NONE, data.getKey().getUserCase());
-		Assert.assertEquals(Audio.InstrumentEstimate.UserCase.NONE, data.getInstrument().getUserCase());
+		Assert.assertEquals(Audio.KeyEstimate.CorrectionCase.NONE, data.getKey().getCorrectionCase());
+		Assert.assertEquals(Audio.InstrumentEstimate.CorrectionCase.NONE, data.getInstrument().getCorrectionCase());
 		Assert.assertTrue(data.getTempo().hasUser());
 		Assert.assertEquals(Audio.TempoValue.MeasureCase.NONE, data.getTempo().getUser().getMeasureCase());
 		Assert.assertEquals(0, data.getKey().getUnknownFields().asMap().size());
@@ -486,8 +486,8 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 		details.setTempoOverride(USER_TEMPO);
 		details.setInstrumentOverride(USER_INSTRUMENT);
 		data = AudioLibraryPersistence.encode(details, null);
-		Assert.assertEquals(Audio.KeyEstimate.UserCase.KEY, data.getKey().getUserCase());
-		Assert.assertEquals(Audio.InstrumentEstimate.UserCase.LABEL, data.getInstrument().getUserCase());
+		Assert.assertEquals(Audio.KeyEstimate.CorrectionCase.USER, data.getKey().getCorrectionCase());
+		Assert.assertEquals(Audio.InstrumentEstimate.CorrectionCase.USER, data.getInstrument().getCorrectionCase());
 		Assert.assertEquals(Audio.TempoValue.MeasureCase.BPM, data.getTempo().getUser().getMeasureCase());
 	}
 
@@ -549,7 +549,7 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 		Assert.assertTrue(decoded.isInstrumentOverrideNone());
 
 		Audio.WaveDetailData migrated = AudioLibraryPersistence.encode(decoded, null);
-		Assert.assertEquals(Audio.KeyEstimate.UserCase.NONE, migrated.getKey().getUserCase());
+		Assert.assertEquals(Audio.KeyEstimate.CorrectionCase.NONE, migrated.getKey().getCorrectionCase());
 		Assert.assertFalse("the retired field was written again", migrated.getKey().getUnknownFields()
 				.hasField(AudioLibraryPersistence.LEGACY_USER_NONE_FIELD));
 		Assert.assertTrue(AudioLibraryPersistence.decode(migrated).isTempoOverrideNone());

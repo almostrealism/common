@@ -166,6 +166,9 @@ public final class EstimatedValue<T> {
 	 * changed in the replacement's history, possibly after this copy's estimate, and a removal there
 	 * asked for a re-estimation that the fresh estimate must not mask.</p>
 	 *
+	 * <p>{@code stored} may be this same attribute (a library with no store shares one record with its
+	 * jobs); nothing is carried then, and the merge only ends this attribute's fresh estimate.</p>
+	 *
 	 * @param stored      the stored record's attribute
 	 * @param sameHistory whether this copy and {@code stored} come from the same record history
 	 *                    (the record was not replaced in between); revisions are only comparable then

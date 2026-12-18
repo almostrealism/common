@@ -179,22 +179,24 @@ public class SampleMetadataTest extends TestSuiteBase {
 	}
 
 	/**
-	 * The {@code (computed, override)} constructor of the record's earlier form still exists, so
-	 * clients built against it keep working: a plain override becomes a user correction, and a
-	 * {@code null} override means there is no correction.
+	 * The record has one constructor, the canonical {@code (computed, user)} one, so a call with an
+	 * explicit type argument and {@code null} arguments is not ambiguous: a {@code null} user slot
+	 * means there is no correction, and a plain override is assigned as {@link ValueOption#of(Object)}.
 	 */
 	@Test(timeout = 10000)
-	public void plainOverrideConstructorIsKept() {
-		OverridableValue<String> corrected = new OverridableValue<String>("a", "b");
+	public void canonicalConstructorIsTheOnlyConstructor() {
+		Assert.assertEquals(1, OverridableValue.class.getConstructors().length);
+
+		OverridableValue<String> corrected = new OverridableValue<String>("a", ValueOption.of("b"));
 		Assert.assertEquals("a", corrected.computed());
 		Assert.assertEquals("b", corrected.override());
-		Assert.assertEquals(ValueOption.of("b"), corrected.user());
 		Assert.assertEquals("b", corrected.resolved());
 
-		OverridableValue<String> uncorrected = new OverridableValue<>("a", (String) null);
+		OverridableValue<String> uncorrected = new OverridableValue<String>("a", null);
 		Assert.assertFalse(uncorrected.isUserSet());
 		Assert.assertEquals("a", uncorrected.resolved());
-		Assert.assertEquals(OverridableValue.<String>empty(), new OverridableValue<>((String) null, (String) null));
+		Assert.assertEquals(OverridableValue.<String>empty(), new OverridableValue<String>(null, null));
+		Assert.assertTrue(new OverridableValue<String>(null, null).isEmpty());
 	}
 
 	/**

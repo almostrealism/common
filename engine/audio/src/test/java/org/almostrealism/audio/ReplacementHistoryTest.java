@@ -96,6 +96,48 @@ public class ReplacementHistoryTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A key estimate written back to the very record it was made on (a library with no store) is no
+	 * longer fresh, so a later job holding that record does not keep it over a replacement's cleared
+	 * version.
+	 */
+	@Test(timeout = 60000)
+	public void keyEstimateWrittenToTheSameInstanceIsNoLongerFresh() {
+		assertSameInstanceWriteEndsFreshness(KEY);
+	}
+
+	/** {@link #keyEstimateWrittenToTheSameInstanceIsNoLongerFresh} for the tempo. */
+	@Test(timeout = 60000)
+	public void tempoEstimateWrittenToTheSameInstanceIsNoLongerFresh() {
+		assertSameInstanceWriteEndsFreshness(TEMPO);
+	}
+
+	/**
+	 * A first job estimates the attribute on the shared record and writes it back to itself. A second
+	 * job then holds the same record, makes no estimate of its own, and writes it over a replacement
+	 * that was never estimated. The replacement's cleared version must be kept, because the first
+	 * job's estimate was already merged by its own write.
+	 *
+	 * @param attribute the attribute under test
+	 */
+	private void assertSameInstanceWriteEndsFreshness(Attribute attribute) {
+		long first = writes.begin();
+		WaveDetails shared = estimatedCopy(attribute);
+		Assert.assertTrue(writes.writeAnalysed(shared, first, id -> shared, d -> { }, d -> { }));
+		writes.end(first);
+		Assert.assertEquals("the first job's estimate was not written", VERSION, attribute.version().apply(shared));
+
+		long second = writes.begin();
+		WaveDetails replacement = new WaveDetails(ID);
+		writes.replace(replacement, d -> { });
+		Assert.assertTrue(writes.writeAnalysed(shared, second, id -> replacement, d -> { }, d -> { }));
+		writes.end(second);
+
+		Assert.assertEquals("an estimate already merged by its own write masked the replacement's cleared "
+				+ attribute.name() + " version", "", attribute.version().apply(shared));
+		Assert.assertEquals(0, attribute.revision().applyAsInt(shared));
+	}
+
+	/**
 	 * A job estimates the attribute on its copy; a replacement (whose own history had a correction
 	 * set and removed) is then included, and its correction is set and removed again before the job
 	 * writes. The job's write must keep the replacement's cleared version.

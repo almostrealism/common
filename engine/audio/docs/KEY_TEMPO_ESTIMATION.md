@@ -243,7 +243,8 @@ version so the next pass estimates it again.
 In the protobuf schema the user slot carries the none choice itself. `TempoValue` codifies none
 (`oneof measure { bpm, none }`), because some sounds have no tempo. A key and a classification have
 no "none" of their own, so `KeyEstimate` and `InstrumentEstimate` hold the correction in a
-`oneof user` whose choices are the value (still field 2, so earlier records read unchanged) or
+`oneof correction` whose choices are the value, still named `user` and still field 2 (so earlier
+records read unchanged and the generated `hasUser()`/`getUser()`/`setUser()` accessors are kept), or
 `NoValue none`. An earlier draft kept a separate `user_none` flag (field 3) beside the slot; that
 field is reserved, and a record that still carries it is read as a correction to none and written
 back in the new shape (`AudioLibraryPersistence.correction`).

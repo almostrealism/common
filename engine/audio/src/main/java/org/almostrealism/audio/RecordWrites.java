@@ -19,6 +19,9 @@ package org.almostrealism.audio;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.io.ConsoleFeatures;
 
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.NavigableSet;
@@ -54,8 +57,9 @@ import java.util.function.Predicate;
  *
  * <p>Listeners are told about every write while its lock is still held, so the writes to one
  * record are always reported in the order they were made and a listener never receives an
- * older record after a newer one. Listeners must therefore return quickly and must not wait
- * on another thread that writes records.</p>
+ * older record after a newer one; a write a listener itself makes to that record is reported once
+ * every listener has heard the write that prompted it. Listeners must therefore return quickly and
+ * must not wait on another thread that writes records.</p>
  *
  * <p>Locks are striped by identifier, so unrelated records rarely contend and the number of
  * lock objects is fixed.</p>
@@ -67,13 +71,19 @@ import java.util.function.Predicate;
  */
 public final class RecordWrites implements ConsoleFeatures {
 	/** Number of lock stripes. */
-	private static final int STRIPES = 64;
+	static final int STRIPES = 64;
 
 	/** The lock stripes. */
 	private final Object[] locks = new Object[STRIPES];
 
 	/** Listeners told about each written record. */
 	private final List<Consumer<WaveDetails>> listeners = new CopyOnWriteArrayList<>();
+
+	/**
+	 * Per thread, the writes waiting to be reported under each lock this thread is reporting a write
+	 * under, so a write a listener makes is reported after the one it is hearing ({@link #written}).
+	 */
+	private final ThreadLocal<Map<Object, Deque<WaveDetails>>> reporting = ThreadLocal.withInitial(HashMap::new);
 
 	/** Orders analysis tickets and removals: each call to {@link #begin()} or {@link #remove} takes the next value. */
 	private final AtomicLong clock = new AtomicLong();
@@ -354,9 +364,44 @@ public final class RecordWrites implements ConsoleFeatures {
 	 * Tells every listener that a record was written; a listener that throws is reported and
 	 * does not stop the others. Called with the record's lock held.
 	 *
+	 * <p>A listener may itself write a record on the notifying thread, and the lock it then takes is
+	 * reentrant. When that write is guarded by a lock this thread is already reporting a write under
+	 * (always so for the same record), it is queued and reported only once every listener has heard
+	 * the write being reported, so no listener hears the newer write before the older one. The lock
+	 * stays held until the queue is drained, so no other thread's write to those records can come
+	 * between. A write under another lock is reported at once: it is a different record, whose own
+	 * writes it is ordered with by its own lock.</p>
+	 *
 	 * @param details the written record
 	 */
 	private void written(WaveDetails details) {
+		Object lock = lockFor(details.getIdentifier());
+		Map<Object, Deque<WaveDetails>> queues = reporting.get();
+		Deque<WaveDetails> queue = queues.get(lock);
+		if (queue != null) {
+			queue.add(details);
+			return;
+		}
+
+		queue = new ArrayDeque<>();
+		queue.add(details);
+		queues.put(lock, queue);
+		try {
+			for (WaveDetails next = queue.poll(); next != null; next = queue.poll()) {
+				notifyListeners(next);
+			}
+		} finally {
+			queues.remove(lock);
+		}
+	}
+
+	/**
+	 * Hands one written record to every listener; a listener that throws is reported and does not
+	 * stop the others.
+	 *
+	 * @param details the written record
+	 */
+	private void notifyListeners(WaveDetails details) {
 		for (Consumer<WaveDetails> listener : listeners) {
 			try {
 				listener.accept(details);

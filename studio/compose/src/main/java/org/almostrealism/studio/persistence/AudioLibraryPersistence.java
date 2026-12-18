@@ -936,13 +936,13 @@ public class AudioLibraryPersistence {
 			Audio.InstrumentEstimate instrument = data.getInstrument();
 			if (instrument.hasComputed()) details.setComputedInstrument(decodeInstrument(instrument.getComputed()));
 			details.setInstrumentCorrection(correction(
-					instrument.hasLabel() ? decodeInstrument(instrument.getLabel()) : null,
+					instrument.hasUser() ? decodeInstrument(instrument.getUser()) : null,
 					instrument.hasNone(), instrument));
 		}
 		if (data.hasKey()) {
 			Audio.KeyEstimate key = data.getKey();
 			if (key.hasComputed()) details.setComputedKey(decodeKey(key.getComputed()));
-			details.setKeyCorrection(correction(key.hasKey() ? decodeKey(key.getKey()) : null, key.hasNone(), key));
+			details.setKeyCorrection(correction(key.hasUser() ? decodeKey(key.getUser()) : null, key.hasNone(), key));
 		}
 		if (data.hasTempo()) {
 			Audio.TempoEstimate tempo = data.getTempo();
@@ -969,12 +969,12 @@ public class AudioLibraryPersistence {
 	 *
 	 * @param value the computed and user slots; at least one is populated
 	 * @return the encoded estimate, carrying only the populated slots; a none
-	 *         correction is the {@code none} choice of the {@code user} oneof
+	 *         correction is the {@code none} choice of the {@code correction} oneof
 	 */
 	private static Audio.InstrumentEstimate encodeInstrument(OverridableValue<InstrumentClassification> value) {
 		Audio.InstrumentEstimate.Builder out = Audio.InstrumentEstimate.newBuilder();
 		if (value.computed() != null) out.setComputed(encodeInstrument(value.computed()));
-		if (value.override() != null) out.setLabel(encodeInstrument(value.override()));
+		if (value.override() != null) out.setUser(encodeInstrument(value.override()));
 		if (value.isOverrideNone()) out.setNone(NO_VALUE);
 		return out.build();
 	}
@@ -1012,12 +1012,12 @@ public class AudioLibraryPersistence {
 	 *
 	 * @param value the computed and user slots; at least one is populated
 	 * @return the encoded estimate, carrying only the populated slots; a none
-	 *         correction is the {@code none} choice of the {@code user} oneof
+	 *         correction is the {@code none} choice of the {@code correction} oneof
 	 */
 	private static Audio.KeyEstimate encodeKey(OverridableValue<MusicalKey> value) {
 		Audio.KeyEstimate.Builder out = Audio.KeyEstimate.newBuilder();
 		if (value.computed() != null) out.setComputed(encodeKey(value.computed()));
-		if (value.override() != null) out.setKey(encodeKey(value.override()));
+		if (value.override() != null) out.setUser(encodeKey(value.override()));
 		if (value.isOverrideNone()) out.setNone(NO_VALUE);
 		return out.build();
 	}

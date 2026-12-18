@@ -792,6 +792,36 @@ public class AudioLibraryUpdateTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A record {@linkplain AudioLibrary#cleanup cleaned up} while its analysis job runs is not put back
+	 * by that job's write: the cleanup removes it under the record's lock and leaves a removal tombstone,
+	 * as {@link AudioLibrary#remove} does. The job blocks estimating the tempo of a record that is not
+	 * persistent; a person then states the tempo, which completes the record (so it is in the complete
+	 * set the cleanup reads), and the record's file leaves the library, so the cleanup selects it.
+	 *
+	 * @throws Exception if the library fails
+	 */
+	@Test(timeout = 180000)
+	public void cleanupDuringAnalysisIsNotUndone() throws Exception {
+		String id = identifier();
+		Path file = Path.of(sampleFile());
+		BlockingTempoEstimator tempo = new BlockingTempoEstimator("tempo-a");
+		CompletableFuture<WaveDetails> job = startNonPersistentJob(library, id, tempo);
+
+		library.update(id, details -> details.setTempoOverride(USER_TEMPO)).releaseAllData();
+		Assert.assertTrue("the corrected record is not complete", library.getAllIdentifiers().contains(id));
+		Assert.assertFalse(library.getPersistentIdentifiers().contains(id));
+
+		Files.move(file, tempDir.resolve(file.getFileName()));
+		library.cleanup(null);
+		Assert.assertFalse("the cleanup did not select the record", library.getAllIdentifiers().contains(id));
+
+		tempo.release.countDown();
+		Assert.assertNull("a job cleaned up during analysis returned a record",
+				job.handle((d, e) -> d).get(120, TimeUnit.SECONDS));
+		Assert.assertFalse("the job put a cleaned-up record back", library.getAllIdentifiers().contains(id));
+	}
+
+	/**
 	 * A correction that makes an incomplete record complete (a key a person states, where the key
 	 * estimate was owed) puts it back in the complete set with the same write.
 	 */

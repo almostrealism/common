@@ -112,10 +112,11 @@ message InstrumentEstimate {
   optional InstrumentClassification computed = 1;
   // The person's correction, assigned directly: a label, or none (the person
   // stated the sample has no instrument/type). Unset when there is no
-  // correction. `label` keeps the field number of the earlier `user` field, so
-  // records written before the oneof read unchanged.
-  oneof user {
-    InstrumentClassification label = 2;
+  // correction. `user` keeps the name and field number of the earlier optional
+  // field, so records written before the oneof read unchanged and the generated
+  // hasUser()/getUser()/setUser() accessors are kept.
+  oneof correction {
+    InstrumentClassification user = 2;
     NoValue none = 4;
   }
   // Field 3 was a separate "user stated none" flag beside `user`; never reuse it.
@@ -147,11 +148,12 @@ message KeyEstimate {
   // The person's correction, assigned directly: a key, or none (the person
   // stated the sample has no key). Unset when there is no correction. A
   // MusicalKey is an identity (system, tonic, scale) that "no key" does not
-  // have, so none is a choice of the slot rather than a kind of key. `key`
-  // keeps the field number of the earlier `user` field, so records written
-  // before the oneof read unchanged.
-  oneof user {
-    MusicalKey key = 2;
+  // have, so none is a choice of the slot rather than a kind of key. `user`
+  // keeps the name and field number of the earlier optional field, so records
+  // written before the oneof read unchanged and the generated
+  // hasUser()/getUser()/setUser() accessors are kept.
+  oneof correction {
+    MusicalKey user = 2;
     NoValue none = 4;
   }
   // Field 3 was a separate "user stated none" flag beside `user`; never reuse it.
