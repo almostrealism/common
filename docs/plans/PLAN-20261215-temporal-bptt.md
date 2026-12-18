@@ -371,7 +371,7 @@ Its contract is the one `ModelOptimizer` needs:
 | Member | Behaviour |
 |---|---|
 | `getOutputShape()` / `getOutput()` | The readout recording buffer, `(T/k, width)` |
-| constructor | Takes the system, `T`, the readout `h` (a function of the state alone; see the readout contract in 4.3) and its interval `k`. Checks, in this order and each with an `IllegalArgumentException` naming the values: `T > 0`, `k > 0`, then `T % k == 0` (section 3). The positivity checks come first because `T % 0` throws `ArithmeticException` and a negative `k` can pass the modulus test, failing later and less clearly in `SimulationRunner`'s interval check. With step 7, an optional checkpoint interval `C` is validated next, the same way (4.7). Builds the forward runner and its recordings; does not build the adjoint (4.4) |
+| constructor | Takes the system, the step duration `dt`, `T`, the readout `h` (a function of the state alone; see the readout contract in 4.3) and its interval `k`. `dt` is what every runner the model builds is constructed with (see "The runners' `dt`" below); it is checked `dt > 0` first. Then checks, in this order and each with an `IllegalArgumentException` naming the values: `T > 0`, `k > 0`, then `T % k == 0` (section 3). The positivity checks come first because `T % 0` throws `ArithmeticException` and a negative `k` can pass the modulus test, failing later and less clearly in `SimulationRunner`'s interval check. With step 7, an optional checkpoint interval `C` is validated next, the same way (4.7). Builds the forward runner and its recordings; does not build the adjoint (4.4) |
 | `submitForward(dependsOn, drive, initialState?)` | Takes the drive sequence `(T, n_in)` (primary input) and the optional initial state (argument 0). Then, as one host submission: copy them into the model's owned drive-sequence and initial-state buffers, `forward.reset()`, then `forward.run(T)`. The initial state is written by a boundary input of the forward runner at interval `T`, so it is due only before step 0 of that run (see the ordering note below). That input is registered unconditionally and copies from the owned initial-state buffer, which the submission fills with the caller's state or with zeros when none is given, so every sample starts from the stated state and never from what the previous pass left behind |
 | `submitBackward(dependsOn, G)` | On the first call, builds the `TemporalAdjoint`, the adjoint runner and the update list from the current slots (4.4), with the readout injection compiled against the model's owned loss-gradient buffer `(T/k, width)`. Then, as one host submission: copy *this call's* `G` into that owned buffer (see "How a pass binds the caller's collections" below; `G` of a shape other than `(T/k, width)` is rejected with `IllegalArgumentException` when the call is made), `adjoint.reset()`, `adjoint.run(T)`, then the compiled parameter updates |
 | `getDriveGradient()` / `getInitialStateGradient()` | Members of `TrajectoryModel` only, **not** of `TrainableModel` (4.6; names open with Q-B). They return `∂L/∂u` as `(T, n_in)` and `∂L/∂r_0` as the state's shape. Both are owned collections allocated by the constructor, so they exist before the first backward. The adjoint is built to write the drive gradient into the first, and the backward submission copies `λ` into the second after `adjoint.run(T)`. As with `CompiledModel`'s input gradient, the contents may be read only after that backward's completion has fired and before the next `submitBackward` is issued. `ModelOptimizer` never reads them; they are for a test or a caller holding the model directly (Q-I) |
@@ -380,6 +380,22 @@ Both submissions are host submissions (`Submittable.of`), because each contains 
 `SimulationRunner.run` that ends in its own wait. That costs one host synchronization per pass,
 which is negligible against `T` steps. Inside each run the steps are chained without host waits,
 as today.
+
+*The runners' `dt`.* Every `SimulationRunner` constructor requires a `dt`, and
+`DifferentiableTemporal` (4.1) exposes none, so the model takes it from the caller rather than
+inventing one. In `SimulationRunner` today `dt` changes no step: it is stored and read only by
+`getTimeStep()` and by `time()`, which forms `step · dt` for a system that reads simulated time.
+The step's own timestep is the system's business (`RatePopulation` compiles its `dt` into
+`exp(−dt/τ)`, section 7), and `nextState()` may not read a runner's `time()`, because the
+step counter is not part of the restored state (the state-completeness contract of 4.1). The
+caller therefore passes the same `dt` the system was built with, so that a recording or
+listener that reads `time()` on the forward runner sees forward time; the model does not check
+that the two agree, because the interface does not expose the system's value. The forward
+runner and the replay runner (4.7) are built with it. The adjoint runner is built with it too,
+only because the constructor needs a value: its counter is the adjoint index `m`, so its
+`time()` is `m · dt`, not forward time, and nothing in the adjoint reads it. The alternative,
+adding `double getTimeStep()` to `DifferentiableTemporal`, would make the agreement exact but
+asks every implementation for a value a system with no fixed timestep does not have; it is Q-Q.
 
 *Why the initial state is a boundary input, not a write before the run.* `SimulationRunner.reset()`
 calls `Lifecycle.reset()` on the system when it is a `Lifecycle`, and the system's `setup()` (when
@@ -495,8 +511,16 @@ Replacing those constructors' parameter type instead would be source-compatible 
 binary-compatible: a downstream client compiled against `ModelOptimizer(CompiledModel)` links
 against that exact descriptor and would fail with `NoSuchMethodError` until recompiled. Keeping
 both overloads is unambiguous, because a `CompiledModel` argument selects the more specific
-`CompiledModel` overload. The `Model` constructors still compile a `Model` into a
-`CompiledModel`. No behaviour of any existing caller changes. `TrajectoryModel` implements the
+`CompiledModel` overload. That same rule governs the delegation itself. Today
+`ModelOptimizer(CompiledModel, Supplier)` holds the body and `ModelOptimizer(CompiledModel)`
+calls `this(model, null)`. Once the body moves to `ModelOptimizer(TrainableModel, Supplier)`,
+an uncast `this(model, dataset)` inside `ModelOptimizer(CompiledModel, Supplier)` selects that
+constructor again, which `javac` rejects as a recursive constructor invocation. The compatibility
+constructor therefore delegates with an explicit cast, `this((TrainableModel) model, dataset)`.
+`ModelOptimizer(CompiledModel)` may keep its `this(model, null)`, which resolves to the
+`CompiledModel` two-argument overload and from there to the `TrainableModel` one. The `Model`
+constructors still compile a `Model` into a `CompiledModel` and delegate as today. No behaviour
+of any existing caller changes. `TrajectoryModel` implements the
 same interface.
 
 `TrainableModel` declares those four members and nothing else, so it carries no input gradient.
@@ -640,6 +664,21 @@ r' = d ⊙ r + (1 − d) ⊙ f(g ⊙ s ⊙ (W r) + b + input),     d = exp(−dt
   `compute/CLAUDE.md`'s "the formula is the program". `dt` stays a constructor constant.
   Whether `τ` is trained, and how its positivity is kept, is Q-D. The convexity argument for
   bounded rates needs `0 ≤ d ≤ 1`, which holds for any `τ > 0`.
+- **No raw `τ` is trainable.** A `getParameters()` entry is something a trainer may update with
+  any `ParameterUpdate`: `setParameterUpdate(update)` installs the caller's update on every
+  slot (4.4), and nothing obliges that update (an `AdamOptimizer`, say) to keep a value
+  positive. An unchecked precondition on a collection the platform itself offers for training
+  would let an ordinary optimizer step drive `τ` to zero or below, with no error raised (see
+  "Constructors" below for what follows). So the plan does not expose `τ` itself as a
+  parameter. Which of two shapes step 2 builds depends on Q-D, which must be answered first:
+  - *Log-parameterization (the proposal).* The trained collection is `ρ`, `τ = exp(ρ)` is
+    formed in the graph, and `τ` is positive for every finite `ρ`, so no update can break the
+    precondition. The parameter key names `ρ` (below).
+  - *Any other answer.* `τ` stays a device-read collection, out of `getParameters()`, so no
+    `TrajectoryModel` slot can update it. Its gradient is still available: like the row scale,
+    it is checked against `TemporalAdjoint` directly with `cp(τ)` as an explicit target (4.4).
+    A floor applied by the update rule is not enough on its own, because the floor would live
+    in one particular `ParameterUpdate` and the slot accepts any.
 - **Broadcast and its gradient.** A one-value `g` or `τ` is used for every unit, so the gradient
   with respect to it is the *sum* over units of the per-unit gradients, and it has the
   collection's shape `(1)`, not `(n)`. The broadcast is written in the graph as an explicit
@@ -669,10 +708,11 @@ r' = d ⊙ r + (1 − d) ⊙ f(g ⊙ s ⊙ (W r) + b + input),     d = exp(−dt
   exactly `n`, and any other total size throws an `IllegalArgumentException` naming the
   parameter, its size and `n`, before anything is allocated. Without that check a wrong-sized
   collection would be silently broadcast or would fail only when the step compiles. The check
-  reads shapes only. It does not check that `τ` is positive, because that would be a host read of
-  a borrowed collection whose values may change after construction (and, if `τ` is trained, every
-  step); keeping `τ` positive is part of Q-D. What a non-positive `τ` does is therefore a
-  documented precondition on the borrowed collection, not a checked one: `τ < 0` gives `d > 1`,
+  reads shapes only. It does not check that `τ` is positive, because that would be a host read
+  of a borrowed collection whose values the caller may change after construction. Since a raw
+  `τ` is never a trainable parameter (above), only the caller writes it. What a non-positive
+  `τ` does is therefore a documented precondition on the borrowed collection, not a checked
+  one: `τ < 0` gives `d > 1`,
   which breaks the convexity bound so the rates can grow without limit, and `τ = 0` makes
   `−dt/τ` infinite, so its gradient is not finite. The javadoc states that every element of
   `τ` must stay positive while a compiled step reads it. `g` has no sign constraint, as the
@@ -681,14 +721,14 @@ r' = d ⊙ r + (1 − d) ⊙ f(g ⊙ s ⊙ (W r) + b + input),     d = exp(−dt
   exactly what `compute/CLAUDE.md` forbids.
 - **`DifferentiableTemporal`:** `getState()` is `rates`, `getDrive()` is `input`, and
   `nextState()` is the expression above, which `tick()` now assigns. `getParameters()` returns,
-  in this order, `"weights"` → `W`, `"gain"` → `g`, `"bias"` → `b` and `"timeConstant"` → `τ`
-  (names open with Q-B). The row-scale producer is not a parameter. The map holds the
-  collections whatever their size, so `"gain"` and `"timeConstant"` map to one-value collections
-  for a population built with the scalar constructor, and the gradients a trainer receives for
-  them have shape `(1)` (the summed gradient described under "Broadcast and its gradient"). If
-  Q-D chooses the log-parameterization, the trained collection is `ρ` and not `τ`. Its key then
-  names `ρ` (for example `"logTimeConstant"`), because a key is what a `ParameterUpdate`
-  receives, and a key naming `τ` over a collection holding `log τ` would mislead every trainer.
+  in this order, `"weights"` → `W`, `"gain"` → `g` and `"bias"` → `b`, followed, only under
+  the log-parameterization, by `"logTimeConstant"` → `ρ` (names open with Q-B). Neither `τ`
+  (see "No raw `τ` is trainable") nor the row-scale producer is a parameter. The key names `ρ`
+  rather than `τ` because a key is what a `ParameterUpdate` receives, and a key naming `τ` over a
+  collection holding `log τ` would mislead every trainer. The map holds the collections whatever
+  their size, so `"gain"` (and `"logTimeConstant"`) map to one-value collections for a
+  population built with the scalar constructor, and the gradients a trainer receives for them
+  have shape `(1)` (the summed gradient described under "Broadcast and its gradient").
 - **Getters.** `getGain()` and `getDecay()` today are public and return `double`s. In this
   repository only `RatePopulationTest` calls them (`CellTypeRateChecks`, `CellTypeRateModelTest`
   and `CellTypeSugarCircuitTest` construct populations but do not call either getter). The
@@ -731,14 +771,16 @@ horizon `T ∈ {1, 10, 100}`:
   `gradient(output, target)`, evaluated test-side after the forward and passed to
   `submitBackward`. The harness therefore checks the same `G` a training run would inject.
 - **Analytic:** one `TrajectoryModel` forward plus backward, with every parameter enabled: `W`
-  (8 sampled entries), `g`, `b`, `τ`, plus the drive gradient `∂L/∂u` (sampled rows, including
+  (8 sampled entries), `g`, `b` and, under the log-parameterization, `ρ` (section 7), plus the
+  drive gradient `∂L/∂u` (sampled rows, including
   `u_0`) and `∂L/∂r_0`, read from `getDriveGradient()` and `getInitialStateGradient()` after
   the backward's completion (4.5). Each parameter slot holds
   a test-side `ParameterUpdate` whose `apply(name, weights, gradient)` copies `gradient` into a
   per-name test collection and leaves `weights` unchanged. The parameters are then the same for
   the analytic and numeric sides, and the raw accumulated gradient is what is compared. The
-  row scale `s` is not a `TrajectoryModel` parameter (4.4); its gradient is checked in step 3's
-  `TemporalAdjoint` test, with `s` a borrowed collection wrapped in a producer so that the
+  row scale `s` is not a `TrajectoryModel` parameter (4.4), and neither is a raw `τ` (section
+  7); their gradients are checked in step 3's `TemporalAdjoint` test, `τ`'s as an explicit
+  `cp(τ)` target and `s`'s with `s` as a borrowed collection wrapped in a producer so that the
   numeric side can perturb its elements.
 - **Numeric:** `(L(θ + εe_i) − L(θ − εe_i)) / 2ε`, each `L` a forward pass. The perturbation
   and the scalar loss read are test-side, at the top of the call stack, where `.evaluate()` and
@@ -766,7 +808,8 @@ request (or an owner run with `AR_HARDWARE_DRIVER=mtl`), never "verified locally
 ### Scale check
 
 On the 250-type sugar-circuit fixture (`CellTypeSugarCircuitTest`'s data, `studio/bioscience`),
-a 200-step forward plus backward with `g`, `b` and `τ` trainable is timed. The ratio
+a 200-step forward plus backward with `g`, `b` (and `ρ`, under the log-parameterization of
+section 7) trainable is timed. The ratio
 adjoint/forward is recorded on the internals page and compared with the connectome plan's
 projection (2–3× the 11.4 ms forward step at 11,751 types). An `ar-profile-analyzer` profile of
 one adjoint step is saved with it, so a reduced delta that falls back to `jacobianContraction`
@@ -802,8 +845,8 @@ owned `g`/`b`/`τ` but not borrowed ones. The collection constructor rejects, wi
 nor `n` (tested with 0, 2 and `n + 1` values at `n = 8`) and a `b` whose size is not `n` (tested
 with 1 and `n + 1` values), one test per parameter. It also rejects a null `g`, `b` or `τ`, and
 a non-positive `dt` or `rMax`, as the scalar constructor does. A one-value `g` and `τ` reproduce
-the scalar population, and `getParameters()` returns the four keys of section 7 in that order
-on every call. `CellTypeSugarCircuitTest` and
+the scalar population, and `getParameters()` returns the keys of section 7 in that order on
+every call, with no key for a raw `τ`. `CellTypeSugarCircuitTest` and
 `CellTypeRateModelTest` pass unchanged in their assertions. On the 250-type fixture the
 scalar-constructor rates agree with the pre-change rates to 1e-6 relative (recorded from
 `master` in the same job). `RatePopulation implements DifferentiableTemporal`, and `tick()`
@@ -814,7 +857,9 @@ Section 4.3, with explicit targets and accumulators, readout injection and drive
 *Acceptance:* driven by a `SimulationRunner` in a test (not through any model), on an `n = 8`
 `RatePopulation` with a hand-supplied `G`, the accumulators, `λ` and the drive gradient match
 central finite differences of `Σ G·readout` at `T ∈ {1, 10}`, native. The targets include the
-row-scale producer `s` (over a borrowed collection the test perturbs), which is not a
+time constant (`cp(τ)`, or `cp(ρ)` under the log-parameterization of section 7; a raw `τ` is
+never a `TrajectoryModel` parameter) and the row-scale producer `s` (over a borrowed collection
+the test perturbs), which is not a
 `TrajectoryModel` parameter and so is checked only here (4.4, section 8). A test asserts that the
 restore reads the correct trajectory row at every adjoint step `m` (`t = T−1−m`) and that the
 injection lands at exactly the readout times. Besides the identity readout of section 8, one
@@ -848,8 +893,9 @@ set to `ParameterUpdate.disabled()` after `setParameterUpdate(update)` enabled e
 parameter mapping of 4.4 is tested: a new model trains nothing; `setParameterUpdate(name, update)` enables exactly that parameter; an unknown name and
 a setter called after the first backward both throw. A parameter enabled by name after the model
 is constructed but before the first backward does get an accumulator and a nonzero gradient,
-which guards the construction order of 4.4. The constructor rejects `T = 0`, `T < 0`, `k = 0`
-and `k < 0` with `IllegalArgumentException` (not `ArithmeticException`), and then `T % k != 0`.
+which guards the construction order of 4.4. The constructor rejects `dt = 0` and `dt < 0`,
+then `T = 0`, `T < 0`, `k = 0` and `k < 0`, with `IllegalArgumentException` (not
+`ArithmeticException`), and then `T % k != 0`.
 Per-pass binding (4.5) is tested as the submissions actually behave: `Submittable.of` returns
 only after the pass has run, so "before the backward completes" cannot be observed and is not
 claimed. Instead, after sample 1's `submitForward` returns, the test overwrites the drive and
@@ -963,10 +1009,14 @@ None of this filing is done before approval (Q-A).
   the log-parameterization, applied only when `τ` is trainable, through a separate constructor.
   That constructor is not specified in section 7, which lists only the scalar constructor and the
   collection constructor taking `τ` directly. If the owner chooses it, section 7 needs a third
-  constructor (or a flag on the second), and the `getParameters()` key renamed to name `ρ`
-  (section 7). Without it, `τ > 0` stays an unchecked precondition. A trained `τ` that an update
-  drives to zero or below makes the step unbounded or the gradient not finite, with no error
-  raised.
+  constructor (or a flag on the second) taking `ρ`, and `getParameters()` gains the
+  `"logTimeConstant"` key. Whatever the answer, section 7 never exposes a raw `τ` through
+  `getParameters()`: `setParameterUpdate(update)` would hand it to any update, and a step that
+  drives it to zero or below makes the dynamics unbounded or the gradient not finite with no
+  error raised. Under any answer other than the log-parameterization, `τ` is therefore not
+  trainable through `TrajectoryModel` at all, and only its gradient is tested (against
+  `TemporalAdjoint`). This has to be answered before step 2 starts, because it decides
+  `RatePopulation`'s constructors and parameter keys.
 - **Q-E. Recording phase.** Is `recordBeforeStep` acceptable as a second method, or should
   `record` take a phase argument?
 - **Q-F. One state collection.** Is restricting `DifferentiableTemporal` to a single state
@@ -1033,3 +1083,9 @@ None of this filing is done before approval (Q-A).
   the model to take ownership and destroy the system with itself, which is simpler for a
   one-model-per-population caller, but it prevents reusing one population across models (for
   example a training model and a separate evaluation runner). Is borrowing acceptable?
+- **Q-Q. Where the runners' `dt` comes from.** `SimulationRunner` needs a `dt`, which today only
+  feeds `getTimeStep()` and `time()`. 4.5 proposes that the `TrajectoryModel` constructor take it
+  from the caller, unchecked against the system's own timestep, which the interface cannot see.
+  The alternative is a `double getTimeStep()` on `DifferentiableTemporal`, which makes the two
+  agree by construction but requires every differentiable system to name one timestep. Which
+  does the owner prefer?
