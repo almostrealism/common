@@ -333,7 +333,7 @@ public final class BatchedPatternLayerRenderer implements PatternFeatures, Destr
 	 *                                  rounding it up exceeds the {@code int} range
 	 */
 	public static int sourceBucketFor(int required) {
-		// TODO(review): confirm on CUDA/CL CI that per-genome compiles of the extra shapes do not offset the copy savings
+		// Tracker follow-up: "Confirm finer batched renderer shapes do not raise per-genome compile time on CUDA/CL"
 		if (required < 0) {
 			throw new IllegalArgumentException("Source length must not be negative");
 		}
