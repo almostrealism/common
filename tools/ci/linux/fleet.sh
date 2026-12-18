@@ -173,31 +173,40 @@ cd /
 # cannot be examined is reported, never passed. PRIV is "sudo" to stat a path
 # under a home the administrator cannot enter.
 untrusted_path() {
-    local owner="$1" path="$2" priv="${3:-}" owner_uid uid mode acl
-    owner_uid="$(id -u "${owner}")"
+    local path="$2" priv="${3:-}"
     if ${priv} test -L "${path}"; then
         echo "${path}"
         return 0
     fi
-    uid="$(${priv} stat -c '%u' "${path}" 2>/dev/null)" || { echo "${path}"; return 0; }
-    mode="$(${priv} stat -c '%a' "${path}" 2>/dev/null)" || { echo "${path}"; return 0; }
+    untrusted_target "$@"
+}
+
+# untrusted_path without its refusal of a symlink: a link is judged by what it
+# points to. Only whoever can write the directory holding a link can replace
+# it, so this suits a walk that checks that directory, and the link's target,
+# separately (untrusted_program).
+untrusted_target() {
+    local owner="$1" path="$2" priv="${3:-}" owner_uid uid mode acl
+    owner_uid="$(id -u "${owner}")"
+    uid="$(${priv} stat -L -c '%u' "${path}" 2>/dev/null)" || { echo "${path}"; return 0; }
+    mode="$(${priv} stat -L -c '%a' "${path}" 2>/dev/null)" || { echo "${path}"; return 0; }
     # The mode string is all that is read from ls, and it holds no file name.
     # shellcheck disable=SC2012
-    acl="$(${priv} ls -ld "${path}" 2>/dev/null | cut -c11)"
+    acl="$(${priv} ls -ldL "${path}" 2>/dev/null | cut -c11)"
     if { [ "${uid}" != 0 ] && [ "${uid}" != "${owner_uid}" ]; } \
             || [ $(( 8#${mode} & 8#022 )) -ne 0 ] || [ "${acl}" = "+" ]; then
         echo "${path}"
     fi
 }
 
-# Echoes the first component of the absolute PATH, from / down, that
-# untrusted_path flags for OWNER, and nothing when none is. A component that
-# does not exist yet ends the walk: only whoever could write the last existing
-# directory, already checked, can create it.
+# Echoes the first component of the absolute PATH, from / down, that CHECK
+# (default untrusted_path) flags for OWNER, and nothing when none is. A
+# component that does not exist yet ends the walk: only whoever could write
+# the last existing directory, already checked, can create it.
 untrusted_ancestor() {
-    local owner="$1" path="$2" priv="${3:-}" prefix="" component
+    local owner="$1" path="$2" priv="${3:-}" check="${4:-untrusted_path}" prefix="" component
     local -a parts
-    if [ -n "$(untrusted_path "${owner}" / "${priv}")" ]; then
+    if [ -n "$("${check}" "${owner}" / "${priv}")" ]; then
         echo /
         return 0
     fi
@@ -206,11 +215,52 @@ untrusted_ancestor() {
         [ -n "${component}" ] || continue
         prefix="${prefix}/${component}"
         ${priv} test -e "${prefix}" -o -L "${prefix}" || return 0
-        if [ -n "$(untrusted_path "${owner}" "${prefix}" "${priv}")" ]; then
+        if [ -n "$("${check}" "${owner}" "${prefix}" "${priv}")" ]; then
             echo "${prefix}"
             return 0
         fi
     done
+}
+
+# Echoes the first place on the way to the program at the absolute PATH where
+# an account other than root or OWNER could change what runs: along PATH
+# itself, along every symlink it passes through, and along what it finally
+# resolves to. A trusted directory can still hold a writable program, or a
+# link to one elsewhere, so screening the search path alone is not enough. A
+# program whose links cannot be followed (a loop, a dangling link) is
+# reported, never passed. Nothing when the program is safe. PRIV is as for
+# untrusted_path. The Linux counterpart of the macOS fleet's untrusted_program.
+untrusted_program() {
+    local owner="$1" path="$2" priv="${3:-}" hops hop bad
+    # The script is single-quoted on purpose: the child shell expands it.
+    # shellcheck disable=SC2016
+    hops="$(${priv} /bin/sh -c '
+        p=$1 n=0
+        while :; do
+            d=$(cd -P "$(dirname "$p")" 2>/dev/null && pwd -P) || exit 1
+            c="${d%/}/$(basename "$p")"
+            echo "$c"
+            [ "$c" = "$p" ] || echo "$p"
+            p=$c
+            [ -L "$p" ] || break
+            n=$((n + 1))
+            [ "$n" -le 40 ] || exit 1
+            t=$(readlink "$p") || exit 1
+            case "$t" in
+                /*) p=$t ;;
+                *) p="${d%/}/$t" ;;
+            esac
+        done
+        [ -e "$p" ] || exit 1' _ "${path}")" || { echo "${path}"; return 0; }
+    while IFS= read -r hop; do
+        bad="$(untrusted_ancestor "${owner}" "${hop}" "${priv}" untrusted_target)"
+        if [ -n "${bad}" ]; then
+            echo "${bad}"
+            return 0
+        fi
+    done <<EOF
+${hops}
+EOF
 }
 
 # Echoes PATH when the credential file there could be read or changed by an
@@ -432,10 +482,27 @@ cmd_install() {
 
     # These values are written into the unit, where systemd would split a
     # space and expand a %; a plain path keeps what is checked what runs.
-    for value in "${RUNNER_HOME}" "${RUNNER_DIR}" "${STAGE_DIR}" "${RUNNER_PATH}"; do
+    # WORK_DIR is held to the same form so the screen below walks the path
+    # runner.sh will create, not a relative one resolved from elsewhere.
+    WORK_DIR="${ENV_RUNNER_WORKDIR:-${RUNNER_DIR}/_work}"
+    for value in "${RUNNER_HOME}" "${RUNNER_DIR}" "${STAGE_DIR}" "${WORK_DIR}" "${RUNNER_PATH}"; do
         case "${value}" in
             /*[!A-Za-z0-9/._:+-]*|[!/]*)
                 echo "  ✗ '${value}' must be an absolute path of letters, digits and / . _ : + -" >&2
+                errors=$((errors + 1))
+                ;;
+        esac
+    done
+    # systemd runs the service from STAGE_DIR, where an empty or relative
+    # RUNNER_PATH entry would name a directory nobody screened.
+    local entry
+    local -a entries
+    IFS=':' read -r -a entries <<< "${RUNNER_PATH}:"
+    for entry in ${entries[@]+"${entries[@]}"}; do
+        case "${entry}" in
+            /*) ;;
+            *)
+                echo "  ✗ RUNNER_PATH entry '${entry}' must be a non-empty absolute directory" >&2
                 errors=$((errors + 1))
                 ;;
         esac
@@ -462,29 +529,58 @@ cmd_install() {
         echo "  ✓ ${REQUIRED_TOOLS[*]} found for ${RUNNER_USER} (JDK ${EXPECTED_JDK_MAJOR})"
     fi
 
-    # A directory on the service's PATH that another account can write would
-    # let it put its own java or mvn ahead of the real one.
-    local dir
+    # A PATH directory another account can write lets it shadow java or mvn.
+    # An entry may be a link (Ubuntu's /bin): it is judged by its target, and
+    # the directory it resolves to is walked too.
+    local dir real
     local -a dirs
     IFS=':' read -r -a dirs <<< "${RUNNER_PATH}"
     for dir in ${dirs[@]+"${dirs[@]}"}; do
-        bad="$(untrusted_ancestor "${RUNNER_USER}" "${dir}" sudo)"
+        bad="$(untrusted_ancestor "${RUNNER_USER}" "${dir}" sudo untrusted_target)"
+        if [ -z "${bad}" ]; then
+            real="$(sudo /bin/sh -c 'cd -P "$1" 2>/dev/null && pwd -P' _ "${dir}" || true)"
+            [ -z "${real}" ] || bad="$(untrusted_ancestor "${RUNNER_USER}" "${real}" sudo)"
+        fi
         if [ -n "${bad}" ]; then
             echo "  ✗ ${bad}, on RUNNER_PATH, can be written by an account other than root and ${RUNNER_USER}" >&2
             errors=$((errors + 1))
         fi
     done
 
+    # A trusted directory can still hold a program another account can
+    # rewrite, or a link to one elsewhere, so each tool the service will run
+    # is screened too: the file and every link on the way to it.
+    local programs program
+    programs="$(sudo -u "${RUNNER_USER}" env -i HOME="${RUNNER_HOME}" PATH="${RUNNER_PATH}" /bin/bash -c '
+        for c in "$@"; do command -v "$c" 2>/dev/null || true; done' _ "${REQUIRED_TOOLS[@]}" || true)"
+    while IFS= read -r program; do
+        case "${program}" in
+            /*) ;;
+            *) continue ;;
+        esac
+        bad="$(untrusted_program "${RUNNER_USER}" "${program}" sudo)"
+        if [ -n "${bad}" ]; then
+            echo "  ✗ ${bad}, on the way to ${program}, can be changed by an account other than root and" >&2
+            echo "      ${RUNNER_USER}, or its links cannot be followed; the service would run it as ${RUNNER_USER}." >&2
+            errors=$((errors + 1))
+        fi
+    done <<EOF
+${programs}
+EOF
+
     # register-unit.sh accepts a unit only when nobody but root and its owner
     # can change it or any directory above it; the stage and runner
     # directories are held to the same standard, since the service runs what
     # they hold, and so is the work directory every job checks out and runs in.
-    # TODO(review): RUNNER_WORKDIR is not required to be absolute; a relative one is screened as if rooted at /.
-    for dir in "${STAGE_DIR}" "${RUNNER_DIR}" "${ENV_RUNNER_WORKDIR:-${RUNNER_DIR}/_work}"; do
+    # Each is made with mkdir -p, which fails on an existing non-directory.
+    for dir in "${STAGE_DIR}" "${RUNNER_DIR}" "${WORK_DIR}"; do
         bad="$(untrusted_ancestor "${RUNNER_USER}" "${dir}" sudo)"
         if [ -n "${bad}" ]; then
             echo "  ✗ ${bad}, on the path to ${dir}, can be changed by an account other than root and ${RUNNER_USER}" >&2
             echo "      (a symlink, a group or world write bit, another owner, or an ACL)." >&2
+            errors=$((errors + 1))
+        elif sudo test -e "${dir}" && ! sudo test -d "${dir}"; then
+            echo "  ✗ ${dir} exists but is not a directory; remove or relocate it" >&2
             errors=$((errors + 1))
         fi
     done
@@ -551,9 +647,19 @@ cmd_install() {
     echo "Done. Check on it with: tools/bin/fleet linux status${INSTANCE:+ --instance ${INSTANCE}}"
 }
 
-# Writes stdin to DEST with MODE, as the runner account.
+# Writes stdin to DEST with MODE, as the runner account. The content goes to
+# a temporary file beside DEST that is then renamed over it, so a runner.sh
+# the running service is still reading keeps its old, complete copy until
+# register-unit.sh stops the service.
 stage_file() {
-    sudo -u "${RUNNER_USER}" /bin/sh -c 'umask 077 && cat > "$1" && chmod "$2" "$1"' _ "$1" "$2"
+    sudo -u "${RUNNER_USER}" /bin/sh -c '
+        umask 077
+        tmp="$1.staging.$$"
+        if cat > "${tmp}" && chmod "$2" "${tmp}" && mv -f "${tmp}" "$1"; then
+            exit 0
+        fi
+        rm -f "${tmp}"
+        exit 1' _ "$1" "$2"
 }
 
 # ---------- start / stop / uninstall ----------

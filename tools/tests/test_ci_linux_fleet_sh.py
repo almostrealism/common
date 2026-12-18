@@ -26,6 +26,7 @@ import platform
 import re
 import shutil
 import subprocess
+import tempfile
 import unittest
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -207,13 +208,194 @@ class LinuxInstallPreflightTests(unittest.TestCase):
         self.assertIn("GITHUB_REPO is required when RUNNER_SCOPE=repo", self.src)
 
     def test_the_work_directory_is_screened_with_the_runner_directories(self):
-        self.assertIn('for dir in "${STAGE_DIR}" "${RUNNER_DIR}" "${ENV_RUNNER_WORKDIR:-${RUNNER_DIR}/_work}"; do',
+        self.assertIn('WORK_DIR="${ENV_RUNNER_WORKDIR:-${RUNNER_DIR}/_work}"', self.src)
+        self.assertIn('for dir in "${STAGE_DIR}" "${RUNNER_DIR}" "${WORK_DIR}"; do', self.src)
+
+    def test_the_work_directory_must_be_absolute(self):
+        """A relative RUNNER_WORKDIR would be walked from / rather than from where runner.sh runs."""
+        self.assertIn('for value in "${RUNNER_HOME}" "${RUNNER_DIR}" "${STAGE_DIR}" "${WORK_DIR}" "${RUNNER_PATH}"; do',
                       self.src)
+
+    def test_an_existing_non_directory_is_refused(self):
+        self.assertIn('elif sudo test -e "${dir}" && ! sudo test -d "${dir}"; then', self.src)
+
+    def test_every_required_program_is_screened(self):
+        self.assertIn('bad="$(untrusted_program "${RUNNER_USER}" "${program}" sudo)"', self.src)
 
     def test_a_failed_preflight_reports_the_env_file_it_wrote(self):
         """The role's env file is kept for the re-run, so "nothing was changed" would be false."""
         self.assertIn("wrote_env=true", self.src)
         self.assertIn('if [ "${wrote_env}" = true ]; then', self.src)
+
+
+def _functions(*names):
+    """The definitions of the named shell functions in the Linux fleet script."""
+    with open(_LINUX_FLEET) as f:
+        src = f.read()
+    parts = []
+    for name in names:
+        match = re.search(r"^%s\(\) \{\n.*?^\}\n" % re.escape(name), src, re.M | re.S)
+        if match is None:
+            raise AssertionError("no function %s in %s" % (name, _LINUX_FLEET))
+        parts.append(match.group(0))
+    return "".join(parts)
+
+
+def _bash(script, *args):
+    return subprocess.run(["bash", "-c", "set -euo pipefail\n" + script, "_", *args],
+                          capture_output=True, text=True, timeout=30)
+
+
+def _run_path_entries(value):
+    """The RUNNER_PATH entries the install's preflight refuses, one per line."""
+    with open(_LINUX_FLEET) as f:
+        src = f.read()
+    match = re.search(r"    local entry\n.*?\n    done\n", src, re.S)
+    if match is None:
+        raise AssertionError("no RUNNER_PATH entry check in %s" % _LINUX_FLEET)
+    body = "f() {\n errors=0\n" + match.group(0) + " echo \"errors=${errors}\"\n}\nf\n"
+    return _bash('RUNNER_PATH="$1"\n' + body, value)
+
+
+class RunnerPathEntryTests(unittest.TestCase):
+    """systemd resolves a relative or empty PATH entry from the stage directory."""
+
+    def test_absolute_entries_pass(self):
+        result = _run_path_entries("/usr/local/bin:/usr/bin:/bin")
+        self.assertEqual("errors=0\n", result.stdout, result.stderr)
+
+    def test_a_relative_entry_is_refused(self):
+        result = _run_path_entries("tools:/usr/bin")
+        self.assertEqual("errors=1\n", result.stdout)
+        self.assertIn("RUNNER_PATH entry 'tools'", result.stderr)
+
+    def test_an_empty_entry_is_refused_wherever_it_is(self):
+        for value in ("/usr/bin::/bin", ":/usr/bin", "/usr/bin:"):
+            with self.subTest(value=value):
+                result = _run_path_entries(value)
+                self.assertEqual("errors=1\n", result.stdout)
+                self.assertIn("RUNNER_PATH entry ''", result.stderr)
+
+
+class TrustHelperTests(unittest.TestCase):
+    """untrusted_path, untrusted_target and untrusted_program on a scratch tree."""
+
+    _HELPERS = None
+
+    def setUp(self):
+        if platform.system() != "Linux":
+            self.skipTest("the helpers use GNU stat, and the Linux fleet runs only on Linux")
+        if TrustHelperTests._HELPERS is None:
+            TrustHelperTests._HELPERS = _functions(
+                "untrusted_path", "untrusted_target", "untrusted_ancestor", "untrusted_program")
+        self.dir = os.path.realpath(tempfile.mkdtemp())
+        os.chmod(self.dir, 0o755)
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.user = subprocess.run(["id", "-un"], capture_output=True, text=True, check=True).stdout.strip()
+
+    def _call(self, function, path):
+        result = _bash(self._HELPERS + '%s "$1" "$2"\n' % function, self.user, path)
+        self.assertEqual(0, result.returncode, result.stderr)
+        return result.stdout.strip()
+
+    def _program(self, name, mode=0o755):
+        path = os.path.join(self.dir, name)
+        with open(path, "w") as f:
+            f.write("#!/bin/sh\n")
+        os.chmod(path, mode)
+        return path
+
+    def test_a_file_only_its_owner_can_write_passes(self):
+        path = self._program("tool")
+        self.assertEqual("", self._call("untrusted_path", path))
+        self.assertEqual("", self._call("untrusted_target", path))
+
+    def test_a_group_writable_file_is_reported(self):
+        path = self._program("tool", 0o775)
+        self.assertEqual(path, self._call("untrusted_path", path))
+        self.assertEqual(path, self._call("untrusted_target", path))
+
+    def test_a_symlink_is_refused_by_path_and_judged_by_its_target(self):
+        target = self._program("real")
+        link = os.path.join(self.dir, "link")
+        os.symlink(target, link)
+        self.assertEqual(link, self._call("untrusted_path", link))
+        self.assertEqual("", self._call("untrusted_target", link))
+        os.chmod(target, 0o777)
+        self.assertEqual(link, self._call("untrusted_target", link))
+
+    def test_a_safe_program_adds_nothing_to_its_directory_walk(self):
+        path = self._program("tool")
+        self.assertEqual(self._call("untrusted_ancestor", self.dir), self._call("untrusted_program", path))
+
+    def test_a_link_to_a_writable_program_is_reported(self):
+        """The search path can be trusted while what it links to is not."""
+        writable = os.path.join(self.dir, "shared")
+        os.mkdir(writable)
+        os.chmod(writable, 0o777)
+        target = os.path.join(writable, "real")
+        with open(target, "w") as f:
+            f.write("#!/bin/sh\n")
+        os.chmod(target, 0o755)
+        link = os.path.join(self.dir, "tool")
+        os.symlink(target, link)
+        bad = self._call("untrusted_program", link)
+        self.assertNotEqual("", bad)
+        self.assertTrue(writable.startswith(bad), bad)
+
+    def test_a_program_whose_links_cannot_be_followed_is_reported(self):
+        dangling = os.path.join(self.dir, "dangling")
+        os.symlink(os.path.join(self.dir, "missing"), dangling)
+        self.assertEqual(dangling, self._call("untrusted_program", dangling))
+
+    def test_the_default_system_path_passes_the_runner_path_screen(self):
+        """On Ubuntu /bin and /sbin are links to usr/bin and usr/sbin, which the screen must accept."""
+        with open(_LINUX_FLEET) as f:
+            src = f.read()
+        match = re.search(r"    local dir real\n.*?\n    done\n", src, re.S)
+        self.assertIsNotNone(match, "no RUNNER_PATH directory screen in %s" % _LINUX_FLEET)
+        script = (self._HELPERS + 'sudo() { "$@"; }\nf() {\n RUNNER_USER="$1"; RUNNER_PATH="$2"; errors=0\n'
+                  + match.group(0) + ' echo "errors=${errors}"\n}\nf "$1" "$2"\n')
+        result = _bash(script, self.user, "/usr/bin:/bin:/usr/sbin:/sbin")
+        self.assertEqual("errors=0\n", result.stdout, result.stderr)
+        loop = os.path.join(self.dir, "loop")
+        os.symlink(loop, loop)
+        self.assertEqual(loop, self._call("untrusted_program", loop))
+
+
+class StageFileTests(unittest.TestCase):
+    """stage_file replaces a staged file by rename, never by rewriting it in place."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.dest = os.path.join(self.dir, "runner.sh")
+        # sudo -u ACCOUNT is the identity here; the test runs as one account.
+        self.script = 'sudo() { shift 2; "$@"; }\n' + _functions("stage_file") + 'stage_file "$1" "$2"\n'
+
+    def _stage(self, content, mode="755"):
+        return subprocess.run(["bash", "-c", self.script, "_", self.dest, mode], input=content,
+                              capture_output=True, text=True, timeout=30)
+
+    def test_a_reader_of_the_old_file_keeps_its_complete_copy(self):
+        self.assertEqual(0, self._stage("old contents\n").returncode)
+        with open(self.dest) as reader:
+            result = self._stage("new\n", "600")
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual("old contents\n", reader.read())
+        with open(self.dest) as f:
+            self.assertEqual("new\n", f.read())
+        self.assertEqual(0o600, os.stat(self.dest).st_mode & 0o777)
+        self.assertEqual(["runner.sh"], os.listdir(self.dir))
+
+    def test_a_failed_write_leaves_the_old_file_in_place(self):
+        self.assertEqual(0, self._stage("old\n").returncode)
+        os.chmod(self.dir, 0o555)
+        self.addCleanup(os.chmod, self.dir, 0o755)
+        self.assertNotEqual(0, self._stage("new\n").returncode)
+        with open(self.dest) as f:
+            self.assertEqual("old\n", f.read())
+        self.assertEqual(["runner.sh"], os.listdir(self.dir))
 
 
 if __name__ == "__main__":
