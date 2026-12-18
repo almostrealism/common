@@ -692,7 +692,6 @@ class SchemaBoundMCP(FastMCP):
 
     # -- registration -------------------------------------------------------
 
-    # TODO(review): two bypass tests still pass retired_arguments= here and now fail with TypeError; owner must decide.
     def tool(self, name=None, title=None, description=None, annotations=None,
              icons=None, meta=None, structured_output=None):
         """Decorator form of :meth:`add_tool`.

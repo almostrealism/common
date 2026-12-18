@@ -242,13 +242,17 @@ class ValueLeakBypassTest(unittest.TestCase):
             seen.append(smuggled)
             return None
 
-        @mcp.tool(retired_arguments=retired)
+        with self.assertRaises(TypeError, msg="a retired-argument callable was accepted"):
+            mcp.tool(retired_arguments=retired)
+
+        @mcp.tool()
         def probe(x: str) -> str:
-            """A tool with a retired argument."""
+            """A tool whose former ``smuggled`` parameter was removed."""
             return x
 
         self.assertNotIn("smuggled", json.dumps(mcp._bound["probe"].schema))
-        asyncio.run(_call_in_memory(mcp, "probe", ARGUMENTS))
+        result = asyncio.run(_call_in_memory(mcp, "probe", ARGUMENTS))
+        self.assertNotIn(CANARY, result, "the value of a non-schema argument reached code")
         self.assertEqual([], seen, "the value of a non-schema argument reached code")
 
     def test_bypass_retired_arguments_callable_sees_raw_session(self):
@@ -259,13 +263,17 @@ class ValueLeakBypassTest(unittest.TestCase):
             seen.append(rc.get().session)
             return None
 
-        @mcp.tool(retired_arguments=retired)
+        with self.assertRaises(TypeError, msg="a retired-argument callable was accepted"):
+            mcp.tool(retired_arguments=retired)
+
+        @mcp.tool()
         def probe(x: str) -> str:
-            """A tool with a retired argument."""
+            """A tool whose former ``smuggled`` parameter was removed."""
             return x
 
-        asyncio.run(_call_in_memory(mcp, "probe", ARGUMENTS))
-        self.assertEqual([None], seen, "retired_arguments ran with the raw session reachable")
+        result = asyncio.run(_call_in_memory(mcp, "probe", ARGUMENTS))
+        self.assertNotIn(CANARY, result, "the value of a non-schema argument reached code")
+        self.assertEqual([], seen, "code outside the schema ran with the raw session reachable")
 
     def test_bypass_arbitrary_http_header_reaches_handler(self):
         from starlette.testclient import TestClient
