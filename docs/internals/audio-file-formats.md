@@ -79,9 +79,10 @@ after it (past any zero padding) as the first frame, and otherwise searches for
 the first frame (a valid header followed by a consistent header, the end of the
 data or a tag), then follows frame headers. The stream ends only at the end of
 the file, at zero padding that runs to the end, or at a trailing tag — ID3v1
-(optionally preceded by an extended `TAG+` or a Lyrics3 block), APE, or an ID3v2
+(optionally preceded by an extended `TAG+` or a Lyrics3 block), an APE tag whose
+declared size ends the file (or ends where ID3v1 starts), or a complete ID3v2
 tag appended after the last frame — and a final frame cut short by truncation is
-dropped. An ID3v2 tag in the middle of the stream (concatenated files) is
+dropped. A tag whose declared size runs past the end of the file is damage. An ID3v2 tag in the middle of the stream (concatenated files) is
 skipped by its declared size, along with zero padding after it, and the walk
 resumes at the next frame consistent with the first, so the audio after it is
 kept. Any other inconsistent position, such as a damaged sync word or junk after

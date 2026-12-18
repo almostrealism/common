@@ -31,6 +31,8 @@ import java.nio.file.Path;
 import java.util.Arrays;
 
 import static org.almostrealism.audio.format.test.AudioFormatFixtures.STEREO_MP3;
+import static org.almostrealism.audio.format.test.AudioFormatFixtures.ape;
+import static org.almostrealism.audio.format.test.AudioFormatFixtures.apeHeader;
 import static org.almostrealism.audio.format.test.AudioFormatFixtures.assertFails;
 import static org.almostrealism.audio.format.test.AudioFormatFixtures.channel;
 import static org.almostrealism.audio.format.test.AudioFormatFixtures.file;
@@ -240,6 +242,58 @@ public class Mp3StreamContinuityTest extends TestSuiteBase {
 		}
 
 		assertDamaged(write(dir, "lyrics-without-id3v1.mp3", join(mp3, lyrics)));
+	}
+
+	/**
+	 * An APE tag ends the stream only when it is the end of the file (alone or
+	 * before an ID3v1 tag); an APE tag followed by more frames, or one whose
+	 * declared size runs past the end of the file, is damage rather than a reason
+	 * to drop the frames after it.
+	 *
+	 * @throws IOException if a fixture cannot be written or read
+	 */
+	@Test(timeout = 60000)
+	public void apeTagEndsTheStreamOnlyAtTheEnd() throws IOException {
+		Path dir = Files.createTempDirectory("ape-mp3");
+		byte[] mp3 = Files.readAllBytes(file(STEREO_MP3).toPath());
+		long single = AudioFileType.readHeader(file(STEREO_MP3)).getFrameCount();
+
+		byte[][] tails = { ape(40), join(ape(40), id3v1()), apeHeader(0, false) };
+		for (int i = 0; i < tails.length; i++) {
+			File f = write(dir, "ape-" + i + ".mp3", join(mp3, tails[i]));
+			Assert.assertEquals(f.getName(), single, AudioFileType.readHeader(f).getFrameCount());
+			Assert.assertEquals(f.getName(), single, WaveData.load(f).getFrameCount());
+		}
+
+		byte[] overlong = ape(40);
+		overlong[12] = 100;
+
+		assertDamaged(write(dir, "ape-between-runs.mp3", join(join(mp3, ape(40)), mp3)));
+		assertDamaged(write(dir, "ape-overlong.mp3", join(mp3, overlong)));
+		assertDamaged(write(dir, "ape-footer-with-items.mp3", join(mp3, apeHeader(40, false))));
+	}
+
+	/**
+	 * An ID3v2 tag after the audio whose declared size runs past the end of the
+	 * file is a truncated tag, which is reported as damage rather than accepted as
+	 * a trailer with the malformed tail silently discarded.
+	 *
+	 * @throws IOException if a fixture cannot be written
+	 */
+	@Test(timeout = 60000)
+	public void truncatedId3v2TagIsDamage() throws IOException {
+		Path dir = Files.createTempDirectory("truncated-id3-mp3");
+		byte[] mp3 = Files.readAllBytes(file(STEREO_MP3).toPath());
+
+		byte[] tag = id3v2(200);
+		byte[] truncated = Arrays.copyOf(tag, tag.length - 1);
+
+		byte[] overlong = id3v2(200);
+		overlong[7] = 64;
+		overlong[9] = 0;
+
+		assertDamaged(write(dir, "truncated-tail.mp3", join(mp3, truncated)));
+		assertDamaged(write(dir, "overlong-between.mp3", join(join(mp3, overlong), mp3)));
 	}
 
 	/**

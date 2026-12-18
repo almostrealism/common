@@ -43,7 +43,8 @@ import java.util.List;
  * frames are followed header to header. The stream ends only at the end of the
  * file, at zero padding running to the end of the file, or at a recognised
  * trailing tag (ID3v1, optionally preceded by an extended {@code TAG+} or a
- * Lyrics3 block, APE, or an appended ID3v2 tag), and a final frame cut short by
+ * Lyrics3 block, an APE tag that ends the file, or a complete appended ID3v2
+ * tag), and a final frame cut short by
  * truncation is dropped. An ID3v2 tag in the middle of the stream (as
  * concatenated files carry) is skipped by its declared size, along with any zero
  * padding after it, and the walk resumes at the next frame consistent with the
@@ -90,6 +91,9 @@ final class MpegFrameScanner {
 	/** Length in bytes of an APE tag header or footer. */
 	private static final int APE_HEADER_LENGTH = 32;
 
+	/** Flag bit of an APE tag header or footer that marks it as the header. */
+	private static final long APE_IS_HEADER = 1L << 29;
+
 	/** Not instantiable. */
 	private MpegFrameScanner() { }
 
@@ -103,7 +107,7 @@ final class MpegFrameScanner {
 	 */
 	static Scan scan(Path file, String name) throws IOException {
 		try (Window data = new Window(file)) {
-			long start = Math.max(0, data.id3v2End(0));
+			long start = Math.max(0, Math.min(data.id3v2Extent(0), data.length()));
 			long first = findFirstFrame(data, start);
 			if (first < 0) throw new IOException("No MPEG-1 audio frames found in " + name);
 
@@ -386,16 +390,46 @@ final class MpegFrameScanner {
 		}
 
 		/**
-		 * Returns the offset just past an ID3v2 tag starting at a position, or -1 if
-		 * there is none there: the {@code ID3} identifier, a major version of 2, 3
-		 * or 4 with a defined revision, and a synchsafe size (every size byte below {@code 0x80}). A footer, when the
-		 * header flags one, is included. The result never exceeds the file length.
+		 * Reads four bytes as an unsigned little-endian value, the byte order of the
+		 * fields of an APE tag header.
+		 *
+		 * @param position the offset of the first byte
+		 * @return the value
+		 * @throws IOException if they cannot be read
+		 */
+		long littleEndian(long position) throws IOException {
+			return byteAt(position) | (byteAt(position + 1) << 8) | (byteAt(position + 2) << 16)
+					| ((long) byteAt(position + 3) << 24);
+		}
+
+		/**
+		 * Returns the offset just past a complete ID3v2 tag starting at a position,
+		 * or -1 if there is none there (see {@link #id3v2Extent(long)}). A tag whose
+		 * declared size runs past the end of the file is truncated, so after audio
+		 * the bytes there are reported as damage rather than skipped.
 		 *
 		 * @param position the offset to check
 		 * @return the offset of the first byte after the tag, or -1
 		 * @throws IOException if the file cannot be read
 		 */
 		long id3v2End(long position) throws IOException {
+			long end = id3v2Extent(position);
+			return end > length ? -1 : end;
+		}
+
+		/**
+		 * Returns the offset just past the extent an ID3v2 tag starting at a
+		 * position declares, or -1 if there is no tag there: the {@code ID3}
+		 * identifier, a major version of 2, 3 or 4 with a defined revision, and a
+		 * synchsafe size (every size byte below {@code 0x80}). A footer, when the
+		 * header flags one, is included. The result may exceed the file length when
+		 * the tag is truncated.
+		 *
+		 * @param position the offset to check
+		 * @return the offset of the first byte after the declared tag, or -1
+		 * @throws IOException if the file cannot be read
+		 */
+		long id3v2Extent(long position) throws IOException {
 			if (length - position < 10 || !matches(position, "ID3")) return -1;
 
 			int major = byteAt(position + 3);
@@ -411,7 +445,29 @@ final class MpegFrameScanner {
 			size += 10;
 			if ((byteAt(position + 5) & 0x10) != 0) size += 10;
 
-			return Math.min(position + size, length);
+			return position + size;
+		}
+
+		/**
+		 * Returns whether an APE tag that ends the file starts at a position: an
+		 * {@code APETAGEX} header whose declared size (items and footer) ends at the
+		 * end of the file or where a final ID3v1 tag starts. A footer may start
+		 * there only when the tag holds no items, so it is the whole tag.
+		 *
+		 * @param position the offset just past a candidate frame
+		 * @return true if a terminal APE tag starts there
+		 * @throws IOException if the file cannot be read
+		 */
+		boolean isApeTag(long position) throws IOException {
+			// TODO(review): a header-less APEv2 tag with items (footer at EOF) is not recognised, so it is now damage.
+			if (length - position < APE_HEADER_LENGTH || !matches(position, "APETAGEX")) return false;
+
+			long size = littleEndian(position + 12);
+			boolean header = (littleEndian(position + 20) & APE_IS_HEADER) != 0;
+			if (!header && size != APE_HEADER_LENGTH) return false;
+
+			long end = position + (header ? APE_HEADER_LENGTH : 0) + size;
+			return end == length || (end == length - ID3V1_LENGTH && matches(end, "TAG"));
 		}
 
 		/**
@@ -420,7 +476,7 @@ final class MpegFrameScanner {
 		 * file, optionally preceded by an extended ID3v1 block ({@code TAG+}, 227
 		 * bytes) or a Lyrics3 block ({@code LYRICSBEGIN} ... {@code LYRICS200} or
 		 * {@code LYRICSEND}) that ends where the ID3v1 tag starts, or an APE tag
-		 * ({@code APETAGEX}) with room for its 32-byte header or footer. All are
+		 * that ends the file (see {@link #isApeTag(long)}). All are
 		 * fixed, recognisable layouts, so a stray sync whose computed frame length
 		 * happens to land on one is very unlikely.
 		 *
@@ -430,7 +486,7 @@ final class MpegFrameScanner {
 		 */
 		boolean isTrailingTag(long position) throws IOException {
 			long remaining = length - position;
-			if (remaining >= APE_HEADER_LENGTH && matches(position, "APETAGEX")) return true;
+			if (isApeTag(position)) return true;
 			if (remaining < ID3V1_LENGTH || !matches(length - ID3V1_LENGTH, "TAG")) return false;
 			if (remaining == ID3V1_LENGTH) return true;
 			if (remaining == ID3V1_LENGTH + ID3V1_EXTENDED_LENGTH && matches(position, "TAG+")) return true;

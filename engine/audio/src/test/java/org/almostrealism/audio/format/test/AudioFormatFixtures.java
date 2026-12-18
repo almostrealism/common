@@ -23,6 +23,9 @@ import java.io.File;
 import java.io.IOException;
 import java.net.URISyntaxException;
 import java.net.URL;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -137,6 +140,35 @@ public final class AudioFormatFixtures {
 		byte[] payload = new byte[size];
 		for (int i = 0; i < size; i += 13) payload[i] = (byte) 0xFF;
 		return join(header, payload);
+	}
+
+	/**
+	 * Returns an APEv2 tag: a 32-byte header, an item area of a given size and a
+	 * 32-byte footer. The header and footer both declare the tag size as the item
+	 * area plus the footer, as the format specifies.
+	 *
+	 * @param items the size of the item area in bytes
+	 * @return the tag's bytes
+	 */
+	public static byte[] ape(int items) {
+		return join(join(apeHeader(items, true), new byte[items]), apeHeader(items, false));
+	}
+
+	/**
+	 * Returns an APEv2 tag header or footer.
+	 *
+	 * @param items  the size of the tag's item area in bytes
+	 * @param header true for the header, false for the footer
+	 * @return the 32 bytes
+	 */
+	public static byte[] apeHeader(int items, boolean header) {
+		ByteBuffer buffer = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN);
+		buffer.put("APETAGEX".getBytes(StandardCharsets.US_ASCII));
+		buffer.putInt(2000);
+		buffer.putInt(items + 32);
+		buffer.putInt(0);
+		buffer.putInt(header ? 0xA0000000 : 0x80000000);
+		return buffer.array();
 	}
 
 	/**
