@@ -202,6 +202,12 @@ Notes on the grammar:
 
 ### AST node types
 
+`PdslNode` implements `Tree<PdslNode>` (`base/relation`): `getChildren()` returns a node's
+sub-statements and sub-expressions in source order, so the tree operations every `Tree` has —
+`children()` (the whole subtree in source pre-order), `countNodes()`, `treeDepth()` — walk a parsed
+`Program` without per-node-type code. See the graphs family of
+[the concept map](concept-map.md).
+
 Every `PdslNode` subclass and the source construct that produces it:
 
 | Node | Kind | Produced by |

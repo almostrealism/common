@@ -146,10 +146,8 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 		List<Runnable> releases = new ArrayList<>();
 		releases.add(this::awaitWindowWritten);
 		releases.add(() -> Destroyable.destroy(sssDispatch));
-		if (sssSources != null)
-			for (PackedCollection source : sssSources) releases.add(() -> Destroyable.destroy(source));
-		if (percSources != null)
-			for (PackedCollection source : percSources) releases.add(() -> Destroyable.destroy(source));
+		releases.add(() -> Destroyable.destroy(sssSources));
+		releases.add(() -> Destroyable.destroy(percSources));
 		releases.add(() -> Destroyable.destroy(sssScalars));
 		releases.add(() -> Destroyable.destroy(percScalars));
 		releases.add(() -> Destroyable.destroy(window));
@@ -157,10 +155,8 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 		releases.add(() -> Destroyable.destroy(sssPaddedAudio));
 		releases.add(() -> Destroyable.destroy(sssPaddedCutoff));
 		releases.add(() -> Destroyable.destroy(sssOutput));
-		releases.add(() -> Destroyable.destroy(sssSourcesClear));
 		releases.add(() -> Destroyable.destroy(percDispatchDry));
 		releases.add(() -> Destroyable.destroy(percDispatchWet));
-		releases.add(() -> Destroyable.destroy(percSourcesClear));
 
 		try {
 			Destroyable.releaseAll(releases);
@@ -175,10 +171,8 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 			sssPaddedAudio = null;
 			sssPaddedCutoff = null;
 			sssOutput = null;
-			sssSourcesClear = null;
 			percDispatchDry = null;
 			percDispatchWet = null;
-			percSourcesClear = null;
 		}
 	}
 
@@ -294,7 +288,7 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	private PackedCollection sssOutput;
 
 	/** Bound per-layer source buffers read by {@link #sssDispatch}, each {@code [n, sourceLength]}. */
-	private PackedCollection[] sssSources;
+	private BatchedSourceRows sssSources;
 
 	/** Bound per-layer pitch-ratio buffers, each {@code [n]}. */
 	private PackedCollection[] sssRatios;
@@ -459,12 +453,11 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 			sssLayers = layers;
 			sssScalars = new PackedCollection(getSssScalarColumns(), n);
 
-			sssSources = new PackedCollection[layers];
+			sssSources = new BatchedSourceRows("sssSourcesClear", layers, n, sourceLength);
 			sssRatios = new PackedCollection[layers];
 			sssSourceOffsets = new PackedCollection[layers];
 			sssLayerEnv = new PackedCollection[layers][8];
 			for (int l = 0; l < layers; l++) {
-				sssSources[l] = new PackedCollection(n, sourceLength);
 				sssRatios[l] = sssScalars.traverse(1).get(sssRatioColumn(l));
 				sssSourceOffsets[l] = sssScalars.traverse(1).get(sssSourceOffsetColumn(l));
 				for (int p = 0; p < 8; p++) {
@@ -486,7 +479,7 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 			PackedCollection output = new PackedCollection(targetLength);
 			sssOutput = output;
 
-			CollectionProducer merged2D = mergedSss(sssSources, sssRatios,
+			CollectionProducer merged2D = mergedSss(sssSources.getLayers(), sssRatios,
 					envelopeCurves.layerEnvelopeCurves(sssLayerEnv, sssSamplingOffsets),
 					sssSamplingOffsets, sssSourceOffsets);
 			CollectionProducer voiced2D = filterVolumePadded(cp(sssPaddedAudio), cp(sssPaddedCutoff),
@@ -526,31 +519,32 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	public PackedCollection getSssPaddedCutoff() { return sssPaddedCutoff; }
 
 	/** Returns the bound per-layer source buffers for the SSS dispatch. */
-	public PackedCollection[] getSssSources() { return sssSources; }
-
-	/** Compile-once batched zero of all {@link #sssSources}, reused across ticks; built on first {@link #clearSssSources()}. */
-	private Runnable sssSourcesClear;
+	public PackedCollection[] getSssSources() { return sssSources == null ? null : sssSources.getLayers(); }
 
 	/**
-	 * Zeroes all {@link #getSssSources() SSS source buffers} in one batched, compile-once pass so
-	 * that padded and previously-used rows contribute nothing. This replaces per-buffer
-	 * {@link PackedCollection#clear()} calls — each a synchronous host wait that forced its own Metal
-	 * command-buffer commit — with a single assignment-based {@link OperationList} whose members batch
-	 * into one command buffer and commit once. The buffers are fixed for a cached renderer, so the
-	 * assignment compiles once and is re-run every tick.
+	 * Readies the bound SSS source buffers for a dispatch that writes its notes into rows
+	 * {@code [0, notes)}, zeroing only the rows that may still hold earlier data and the rows
+	 * about to be written (see {@link BatchedSourceRows#prepare(int)}). A dispatch writes its
+	 * sources into the buffers this returns, and into no other rows.
+	 *
+	 * @param notes the number of leading rows the dispatch writes
+	 * @return the per-layer SSS source buffers, each {@code [n, sourceLength]}
+	 * @throws IllegalStateException if {@link #sssDispatch} has not been built
 	 */
-	public void clearSssSources() {
-		if (sssSources == null) return;
-
-		if (sssSourcesClear == null) {
-			OperationList clear = new OperationList("sssSourcesClear");
-			for (PackedCollection source : sssSources) {
-				clear.add(a(traverseEach(cp(source)), c(0.0)));
-			}
-			sssSourcesClear = clear.get();
+	public PackedCollection[] prepareSssSources(int notes) {
+		if (sssSources == null) {
+			throw new IllegalStateException("SSS source buffers are built with the SSS dispatch");
 		}
 
-		sssSourcesClear.run();
+		return sssSources.prepare(notes);
+	}
+
+	/**
+	 * Zeroes all {@link #getSssSources() SSS source buffers} in one batched, compile-once pass
+	 * (see {@link BatchedSourceRows#clear()}).
+	 */
+	public void clearSssSources() {
+		if (sssSources != null) sssSources.clear();
 	}
 
 	/** Returns the bound per-layer pitch-ratio buffers for the SSS dispatch. */
@@ -593,7 +587,7 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	private Evaluable<PackedCollection> percDispatchWet;
 
 	/** Bound per-layer source buffers read by the percussion dispatch, each {@code [n, sourceLength]}. */
-	private PackedCollection[] percSources;
+	private BatchedSourceRows percSources;
 
 	/** Bound per-layer pitch-ratio buffers for the percussion dispatch, each {@code [n]}. */
 	private PackedCollection[] percRatios;
@@ -689,11 +683,10 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 			percLayers = layers;
 			percScalars = new PackedCollection(getPercScalarColumns(), n);
 
-			percSources = new PackedCollection[layers];
+			percSources = new BatchedSourceRows("percSourcesClear", layers, n, sourceLength);
 			percRatios = new PackedCollection[layers];
 			percSourceOffsets = new PackedCollection[layers];
 			for (int l = 0; l < layers; l++) {
-				percSources[l] = new PackedCollection(n, sourceLength);
 				percRatios[l] = percScalars.traverse(1).get(percRatioColumn(l));
 				percSourceOffsets[l] = percScalars.traverse(1).get(percSourceOffsetColumn(l));
 			}
@@ -722,20 +715,36 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 		ensurePercBuffers(layers);
 		if (wet) {
 			if (percDispatchWet == null) {
-				percDispatchWet = buildBatchedPercussionChainPlaced(percSources, percRatios,
+				percDispatchWet = buildBatchedPercussionChainPlaced(percSources.getLayers(), percRatios,
 						percVolumeAdsr, percDestOffsets, percSamplingOffsets, percSourceOffsets, targetLength).get();
 			}
 			return percDispatchWet;
 		}
 		if (percDispatchDry == null) {
-			percDispatchDry = buildBatchedPercussionChainPlaced(percSources, percRatios,
+			percDispatchDry = buildBatchedPercussionChainPlaced(percSources.getLayers(), percRatios,
 					null, percDestOffsets, percSamplingOffsets, percSourceOffsets, targetLength).get();
 		}
 		return percDispatchDry;
 	}
 
 	/** Returns the bound per-layer source buffers for the percussion dispatch. */
-	public PackedCollection[] getPercSources() { return percSources; }
+	public PackedCollection[] getPercSources() { return percSources == null ? null : percSources.getLayers(); }
+
+	/**
+	 * Readies the bound percussion source buffers for a dispatch that writes its notes into rows
+	 * {@code [0, notes)}, as {@link #prepareSssSources(int)} does for the SSS dispatch.
+	 *
+	 * @param notes the number of leading rows the dispatch writes
+	 * @return the per-layer percussion source buffers, each {@code [n, sourceLength]}
+	 * @throws IllegalStateException if {@link #percDispatch} has not been built
+	 */
+	public PackedCollection[] preparePercSources(int notes) {
+		if (percSources == null) {
+			throw new IllegalStateException("Percussion source buffers are built with the percussion dispatch");
+		}
+
+		return percSources.prepare(notes);
+	}
 
 	/**
 	 * Returns the bound per-layer source-row start frames for the percussion dispatch, on the
@@ -745,27 +754,12 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	 */
 	public PackedCollection[] getPercSourceOffsets() { return percSourceOffsets; }
 
-	/** Compile-once batched zero of all {@link #percSources}, reused across ticks; built on first {@link #clearPercSources()}. */
-	private Runnable percSourcesClear;
-
 	/**
 	 * Zeroes all {@link #getPercSources() percussion source buffers} in one batched, compile-once
-	 * pass so that padded and previously-used rows contribute nothing. As with
-	 * {@link #clearSssSources()}, this replaces per-buffer {@link PackedCollection#clear()} calls with
-	 * a single assignment-based {@link OperationList} that batches into one command-buffer commit.
+	 * pass (see {@link BatchedSourceRows#clear()}).
 	 */
 	public void clearPercSources() {
-		if (percSources == null) return;
-
-		if (percSourcesClear == null) {
-			OperationList clear = new OperationList("percSourcesClear");
-			for (PackedCollection source : percSources) {
-				clear.add(a(traverseEach(cp(source)), c(0.0)));
-			}
-			percSourcesClear = clear.get();
-		}
-
-		percSourcesClear.run();
+		if (percSources != null) percSources.clear();
 	}
 
 	/** Returns the bound per-layer pitch-ratio buffers for the percussion dispatch. */
