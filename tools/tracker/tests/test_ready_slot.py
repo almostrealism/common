@@ -69,6 +69,13 @@ class RefusedOperationTests(_ReadySlotTestBase):
         self._assert_refusal_names_holder(str(ctx.exception))
         self.assertEqual(1, self.store.counts()["tasks"])
 
+    def test_a_falsy_non_empty_workstream_id_is_checked_like_any_other(self):
+        first = self._task("stage A elsewhere", workstream_id=0)
+        with self.assertRaises(ReadySlotTaken) as ctx:
+            self._task("stage B elsewhere", workstream_id=0)
+        self.assertEqual(first["id"], ctx.exception.holder_id)
+        self.assertEqual(2, self.store.counts()["tasks"])
+
     def test_linking_a_ready_task_is_refused(self):
         other = self._task("stage B")
         with self.assertRaises(ReadySlotTaken):

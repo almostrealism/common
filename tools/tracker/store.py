@@ -147,7 +147,7 @@ class ReadySlotTaken(ValueError):
 def _holds_ready_slot(status: object, stage: object, workstream_id: object) -> bool:
     """Return True when a task with these fields fills its workstream's ready
     slot, i.e. matches ``_AWAITING_CLOSE_OUT``."""
-    return status == "open" and stage == "ready" and bool(workstream_id)
+    return status == "open" and stage == "ready" and workstream_id is not None
 
 
 # Source prefix of a task an agent derived from a goal document

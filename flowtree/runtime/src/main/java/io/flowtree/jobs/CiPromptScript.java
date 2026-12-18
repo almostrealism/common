@@ -21,8 +21,13 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.stream.Collectors;
 
 /**
  * One of CI's agent-prompt builder scripts in {@code tools/ci/prompts} (for
@@ -136,21 +141,35 @@ public final class CiPromptScript {
 
     /**
      * Kills {@code process} and every process it started, if any is still
-     * running, and waits briefly for it to exit, so that it cannot recreate
-     * a temporary file after the caller deletes it. A pending interrupt of the
-     * calling thread does not cut the wait short and is preserved.
+     * running, and waits briefly for each of them to exit, so that none can
+     * recreate a temporary file after the caller deletes it. Forcible
+     * destruction is asynchronous, so the descendants are awaited as well as
+     * the builder; all of them share one {@link #TERMINATION_WAIT_SECONDS}
+     * deadline. A pending interrupt of the calling thread does not cut the
+     * wait short and is preserved.
      *
      * @param process the builder process
      */
     private static void terminate(Process process) {
         if (!process.isAlive()) return;
-        process.descendants().forEach(ProcessHandle::destroyForcibly);
-        process.destroyForcibly();
+        List<ProcessHandle> tree = new ArrayList<>(process.descendants().collect(Collectors.toList()));
+        tree.add(process.toHandle());
+        tree.forEach(ProcessHandle::destroyForcibly);
+
         boolean interrupted = Thread.interrupted();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(TERMINATION_WAIT_SECONDS);
         try {
-            process.waitFor(TERMINATION_WAIT_SECONDS, TimeUnit.SECONDS);
-        } catch (InterruptedException e) {
-            interrupted = true;
+            for (ProcessHandle handle : tree) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) break;
+                try {
+                    handle.onExit().get(remaining, TimeUnit.NANOSECONDS);
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                } catch (ExecutionException | TimeoutException e) {
+                    break;
+                }
+            }
         } finally {
             if (interrupted) Thread.currentThread().interrupt();
         }

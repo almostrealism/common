@@ -110,6 +110,54 @@ public class CiPromptScriptTest extends TestSuiteBase {
     }
 
     /**
+     * A background child the builder started is killed and has exited by the
+     * time an interrupted render returns, not merely signalled, so it cannot
+     * recreate the output file after the temporary files are deleted.
+     */
+    @Test(timeout = 30000)
+    public void interruptWaitsForTheBuildersChildrenToExit() throws Exception {
+        Path pidFile = directory.resolve("child.pid");
+        Files.writeString(directory.resolve("forking-builder.sh"),
+                "( while true; do echo partial > \"$1\"; sleep 0.05; done ) &\n"
+                        + "echo $! > \"$PID_FILE\"\n"
+                        + "wait\n",
+                StandardCharsets.UTF_8);
+        Path temporary = Files.createDirectory(directory.resolve("tmp"));
+        CiPromptScript script = new CiPromptScript(directory, "forking-builder.sh", temporary);
+
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        Thread renderer = new Thread(() -> {
+            try {
+                script.render(Map.of("PID_FILE", pidFile.toString()));
+            } catch (Throwable t) {
+                failure.set(t);
+            }
+        });
+        renderer.start();
+        long childPid = -1;
+        while (childPid < 0) {
+            Thread.sleep(50);
+            if (Files.isRegularFile(pidFile)) {
+                String text = Files.readString(pidFile, StandardCharsets.UTF_8).trim();
+                if (!text.isEmpty()) childPid = Long.parseLong(text);
+            }
+        }
+        builderPid = childPid;
+        renderer.interrupt();
+        renderer.join(10_000L);
+        assertFalse("render returns once interrupted", renderer.isAlive());
+        assertTrue("render reports the interrupt: " + failure.get(), failure.get() instanceof IOException);
+
+        Optional<ProcessHandle> child = ProcessHandle.of(childPid);
+        assertFalse("the builder's child has exited when render returns",
+                child.isPresent() && child.get().isAlive());
+
+        Thread.sleep(300);
+        Set<Path> left = filesIn(temporary);
+        assertTrue("no temporary file is left behind: " + left, left.isEmpty());
+    }
+
+    /**
      * A builder that succeeds has its prompt returned, and its output and
      * transcript files are created in the temporary directory the script was
      * given and removed from it afterwards.
