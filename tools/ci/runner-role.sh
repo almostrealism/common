@@ -16,8 +16,31 @@
 #
 # Functions only; nothing runs at source time. The sourcing fleet provides
 # untrusted_program OWNER PATH, which echoes where an account other than root
-# or OWNER could change the program at PATH and nothing when none can; the
-# token check uses it to screen curl before the token is read.
+# or OWNER could change the program at PATH and nothing when none can;
+# runner_role_program uses it to screen git and curl before either runs.
+
+# Echoes the absolute path of the program NAME found on PATH once
+# untrusted_program finds no account other than root and you that could
+# change it. Otherwise says why on stderr and returns 1, so the program never
+# runs. NEED, which completes "it is needed ...", says what it is for.
+runner_role_program() {
+    local name="$1" need="$2" path bad
+    path="$(command -v "${name}" 2>/dev/null || true)"
+    case "${path}" in
+        /*) ;;
+        *)
+            echo "ERROR: ${name} is not on PATH; it is needed ${need}." >&2
+            return 1
+            ;;
+    esac
+    bad="$(untrusted_program "$(id -un)" "${path}")"
+    if [ -n "${bad}" ]; then
+        echo "ERROR: ${bad}, on the way to ${path}, can be changed by an account other than you and root;" >&2
+        echo "  it is needed ${need}, so it is not run." >&2
+        return 1
+    fi
+    printf '%s\n' "${path}"
+}
 
 # The server a deploy-agent instance installs, or nothing (status 1) when the
 # instance names no role.
@@ -32,9 +55,11 @@ runner_role_server() {
 # The OWNER/REPO the checkout at CHECKOUT was cloned from, read from its origin
 # remote (an https or ssh GitHub URL), or almostrealism/common when it has none.
 # Only a URL whose host is exactly github.com counts; any other host falls back.
+# Fails (status 1, nothing printed) when git is missing or not trusted.
 runner_role_repository() {
-    local url slug
-    url="$(git -C "$1" remote get-url origin 2>/dev/null || true)"
+    local git url slug
+    git="$(runner_role_program git "to read the checkout's origin")" || return 1
+    url="$("${git}" -C "$1" remote get-url origin 2>/dev/null || true)"
     case "${url}" in
         https://github.com/*) slug="${url#https://github.com/}" ;;
         git@github.com:*) slug="${url#git@github.com:}" ;;
@@ -73,23 +98,11 @@ runner_role_env() {
 # here rather than in a registration loop inside the service. The minted
 # token is short-lived and discarded. It goes to curl through a config file on
 # stdin, never on the command line, where `ps` would show it to every account.
-# That curl is screened with untrusted_program before the token is read, so a
+# That curl is screened by runner_role_program before the token is read, so a
 # curl that another account could replace never receives it.
 runner_role_read_pat() {
-    local repository="$1" status curl bad
-    curl="$(command -v curl 2>/dev/null || true)"
-    case "${curl}" in
-        /*) bad="$(untrusted_program "$(id -un)" "${curl}")" ;;
-        *)
-            echo "ERROR: curl is not on PATH; it is needed to check the GitHub token." >&2
-            return 1
-            ;;
-    esac
-    if [ -n "${bad}" ]; then
-        echo "ERROR: ${bad}, on the way to ${curl}, can be changed by an account other than you and root;" >&2
-        echo "  it would receive the GitHub token." >&2
-        return 1
-    fi
+    local repository="$1" status curl
+    curl="$(runner_role_program curl "to check the GitHub token")" || return 1
     if [ -n "${GITHUB_PAT:-}" ]; then
         ROLE_PAT="${GITHUB_PAT}"
     else

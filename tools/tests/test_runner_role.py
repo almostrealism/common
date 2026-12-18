@@ -92,15 +92,27 @@ class RoleEnvTests(unittest.TestCase):
 
 class RoleRepositoryTests(unittest.TestCase):
 
-    def _repository(self, url):
+    def _call(self, url, screen=""):
+        """Calls runner_role_repository with untrusted_program stubbed to echo SCREEN."""
         with tempfile.TemporaryDirectory() as tmp:
             subprocess.run(["git", "init", "-q", tmp], check=True, timeout=30)
             if url:
                 subprocess.run(["git", "-C", tmp, "remote", "add", "origin", url],
                                check=True, timeout=30)
-            result = _bash(f'runner_role_repository "{tmp}"')
+            return _bash(f'untrusted_program() {{ printf "%s" "{screen}"; }}; '
+                         f'runner_role_repository "{tmp}"')
+
+    def _repository(self, url):
+        result = self._call(url)
         self.assertEqual(0, result.returncode, result.stderr)
         return result.stdout.strip()
+
+    def test_a_git_another_account_could_replace_is_never_run(self):
+        """An untrusted git fails the lookup rather than falling back to a default repository."""
+        result = self._call("git@github.com:someone/thing.git", screen="/opt/shared")
+        self.assertEqual(1, result.returncode)
+        self.assertEqual("", result.stdout)
+        self.assertIn("/opt/shared", result.stderr)
 
     def test_an_ssh_origin(self):
         self.assertEqual("someone/thing", self._repository("git@github.com:someone/thing.git"))

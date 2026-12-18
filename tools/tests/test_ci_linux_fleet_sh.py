@@ -460,6 +460,90 @@ class WritableTreeTests(unittest.TestCase):
         self.assertTrue(found.rstrip().endswith(self.run_sh), found)
         self.assertEqual("+", found[10])
 
+    def test_an_acl_is_named_before_the_group_bits_its_mask_sets(self):
+        """An ACL entry turns the group bits into its mask, so the file also looks group-writable.
+
+        A stand-in ``ls`` reports an ACL on every file, as a host with ACLs would.
+        """
+        os.chmod(self.run_sh, 0o775)
+        bin_dir = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, bin_dir, True)
+        with open(os.path.join(bin_dir, "ls"), "w") as f:
+            f.write('#!/bin/sh\nshift\nfor f in "$@"; do printf -- "-rwxrwxr-x+ 1 u g 0 Jan  1 00:00 %s\\n" "$f"; done\n')
+        os.chmod(os.path.join(bin_dir, "ls"), 0o755)
+        result = _bash(_functions("writable_in_tree") + 'PATH="$3:$PATH"\nwritable_in_tree "$1" "$2"\n',
+                       self.dir, self.work, bin_dir)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("+", result.stdout[10], result.stdout)
+
+
+def _work_dir_overlap(runner_dir, work_dir):
+    """Runs the install's check that the work tree does not hold the runner directory."""
+    with open(_LINUX_FLEET) as f:
+        src = f.read()
+    match = re.search(r"    local work_real\n.*?\n    esac\n", src, re.S)
+    if match is None:
+        raise AssertionError("no work directory overlap check in %s" % _LINUX_FLEET)
+    body = "f() {\n errors=0\n" + match.group(0) + " echo \"errors=${errors}\"\n}\nf\n"
+    return _bash('RUNNER_DIR="$1"\nWORK_DIR="$2"\n' + body, runner_dir, work_dir)
+
+
+class WorkDirOverlapTests(unittest.TestCase):
+    """The runner tree scan prunes the work tree, so the work tree must not hold the runner."""
+
+    def test_the_default_work_tree_inside_the_runner_passes(self):
+        result = _work_dir_overlap("/home/r/actions-runner", "/home/r/actions-runner/_work")
+        self.assertEqual("errors=0\n", result.stdout, result.stderr)
+
+    def test_a_separate_work_tree_passes(self):
+        result = _work_dir_overlap("/home/r/actions-runner", "/home/r/actions-runner-work")
+        self.assertEqual("errors=0\n", result.stdout, result.stderr)
+
+    def test_the_runner_directory_itself_is_refused(self):
+        for work in ("/home/r/actions-runner", "/home/r/actions-runner/", "/home/r/./actions-runner"):
+            with self.subTest(work=work):
+                result = _work_dir_overlap("/home/r/actions-runner", work)
+                self.assertEqual("errors=1\n", result.stdout)
+                self.assertIn("must not be /home/r/actions-runner", result.stderr)
+
+    def test_a_directory_above_the_runner_is_refused(self):
+        for work in ("/home/r", "/"):
+            with self.subTest(work=work):
+                result = _work_dir_overlap("/home/r/actions-runner", work)
+                self.assertEqual("errors=1\n", result.stdout)
+
+
+class GithubStatusTests(unittest.TestCase):
+    """github_status with stand-in jq and curl, and untrusted_program stubbed to echo SCREEN."""
+
+    def _status(self, screen):
+        tmp = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        with open(os.path.join(tmp, "curl"), "w") as f:
+            f.write('#!/bin/sh\ncat > "%s/curl-config"\necho "{}"\n' % tmp)
+        with open(os.path.join(tmp, "jq"), "w") as f:
+            f.write("#!/bin/sh\ncat >/dev/null 2>&1 || true\necho online\n")
+        for name in ("curl", "jq"):
+            os.chmod(os.path.join(tmp, name), 0o755)
+        script = (f'untrusted_program() {{ printf "%s" "{screen}"; }}\n'
+                  + _functions("github_status")
+                  + 'PATH="$1:$PATH" API_BASE=https://api.github.com/repos/o/r ENV_RUNNER_NAME=r '
+                    'ENV_GITHUB_PAT=ghp_secret github_status\n')
+        return _bash(script, tmp), tmp
+
+    def test_a_trusted_curl_gets_the_token_on_stdin(self):
+        result, tmp = self._status("")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("online", result.stdout.strip())
+        with open(os.path.join(tmp, "curl-config")) as f:
+            self.assertIn("ghp_secret", f.read())
+
+    def test_a_curl_another_account_could_replace_never_sees_the_token(self):
+        result, tmp = self._status("/opt/shared")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("/opt/shared", result.stderr)
+        self.assertFalse(os.path.exists(os.path.join(tmp, "curl-config")))
+
 
 class StageFileTests(unittest.TestCase):
     """stage_file replaces a staged file by rename, never by rewriting it in place."""

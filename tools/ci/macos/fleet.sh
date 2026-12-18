@@ -679,7 +679,9 @@ cmd_install() {
             echo "  or is owned by neither you (${admin_user}) nor root; it is not safe to create the env file there." >&2
             exit 1
         fi
-        runner_role_write_env "${ENV_FILE}" "${INSTANCE}" macos "$(runner_role_repository "${CHECKOUT}")" || exit 1
+        local role_repository
+        role_repository="$(runner_role_repository "${CHECKOUT}")" || exit 1
+        runner_role_write_env "${ENV_FILE}" "${INSTANCE}" macos "${role_repository}" || exit 1
     fi
 
     # The env file is the operator's one piece of configuration.
