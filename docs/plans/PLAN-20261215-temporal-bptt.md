@@ -440,9 +440,11 @@ next pass other inputs as soon as the call returns. `TrajectoryModel` keeps the 
   sample `i`.
 - `G` is handled the same way. The adjoint, and with it the readout injection, is compiled once
   (on the first backward), so the injection must not read the `G` collection of whichever call
-  happened to build it: `ModelOptimizer` may pass a different collection for every sample. The
-  injection reads the model's owned loss-gradient buffer instead, and each backward submission
-  first copies its own `G` into that buffer. The caller's `G` must not change until that copy
+  happened to build it. `ModelOptimizer` itself passes one collection, its `gradient` field
+  (allocated once in the output's shape and overwritten for each sample), but the
+  `TrainableModel` contract cannot rely on that: another caller may pass a different collection
+  for every sample, as step 5's test does. The injection reads the model's owned loss-gradient
+  buffer instead, and each backward submission first copies its own `G` into that buffer. The caller's `G` must not change until that copy
   has run, which is `CompiledModel`'s rule too (its contents must not change until the
   backward's completion fires). `ModelOptimizer` respects it because it writes the next loss
   gradient only after the next forward, which is ordered after this backward.
