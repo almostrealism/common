@@ -493,5 +493,71 @@ class FleetJdkPreflightTest(unittest.TestCase):
         self.assertNotIn("-ge 17", text)
 
 
+_RUNNER = os.path.join(_REPO_ROOT, "tools", "ci", "macos", "runner.sh")
+
+
+def _runner_java_home_block():
+    """The JAVA_HOME block of runner.sh, from its comment to its export."""
+    with open(_RUNNER) as f:
+        text = f.read()
+    match = re.search(r"^# Maven runs on the JDK JAVA_HOME.*?^export JAVA_HOME$", text,
+                      re.MULTILINE | re.DOTALL)
+    if match is None:
+        raise AssertionError("runner.sh no longer has its JAVA_HOME block")
+    return match.group(0)
+
+
+class RunnerJavaHomeTest(unittest.TestCase):
+    """runner.sh must hand every job a JAVA_HOME naming the JDK it checked.
+    Homebrew's mvn ignores the java on PATH and, with JAVA_HOME unset, runs on
+    Homebrew's newest openjdk, whose forked javac then fails a build with no
+    message but `Compilation failure`. These run the block against stand-in
+    JDK homes, so no real JDK is needed."""
+
+    def _jdk(self, root, name, major):
+        """A stand-in JDK home whose java reports MAJOR and its own home."""
+        home = os.path.join(root, name)
+        os.makedirs(os.path.join(home, "bin"))
+        java = os.path.join(home, "bin", "java")
+        with open(java, "w") as f:
+            f.write("#!/bin/sh\n"
+                    "[ \"$1\" = -XshowSettings:properties ] && echo '    java.home = %s' >&2\n"
+                    "echo 'openjdk version \"%s.0.1\" 2026-01-01' >&2\n" % (home, major))
+        os.chmod(java, 0o755)
+        return home
+
+    def _run(self, on_path, java_home=None):
+        env = {"PATH": os.path.join(on_path, "bin") + ":/usr/bin:/bin",
+               "EXPECTED_JDK_MAJOR": "17"}
+        if java_home is not None:
+            env["JAVA_HOME"] = java_home
+        script = _runner_java_home_block() + '\nprintf "%s" "$JAVA_HOME"\n'
+        return subprocess.run(["/bin/bash", "-c", script], env=env,
+                              capture_output=True, text=True, timeout=30)
+
+    def test_unset_java_home_becomes_the_jdk_on_path(self):
+        with tempfile.TemporaryDirectory() as root:
+            jdk17 = self._jdk(root, "jdk17", "17")
+            result = self._run(jdk17)
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+            self.assertEqual(jdk17, result.stdout)
+
+    def test_a_java_home_of_the_expected_major_is_kept(self):
+        with tempfile.TemporaryDirectory() as root:
+            on_path = self._jdk(root, "path17", "17")
+            chosen = self._jdk(root, "chosen17", "17")
+            result = self._run(on_path, java_home=chosen)
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+            self.assertEqual(chosen, result.stdout)
+
+    def test_a_java_home_of_another_major_is_refused(self):
+        with tempfile.TemporaryDirectory() as root:
+            on_path = self._jdk(root, "path17", "17")
+            newer = self._jdk(root, "jdk27", "27")
+            result = self._run(on_path, java_home=newer)
+            self.assertEqual(1, result.returncode)
+            self.assertIn("is not a JDK 17", result.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

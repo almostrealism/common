@@ -219,6 +219,14 @@ mismatch. `runner.sh` enforces the same at startup: it reads `EXPECTED_JDK_MAJOR
 (default `17`, overridable in the env file) and refuses to register unless the
 host's `java` is exactly that major version.
 
+It then exports `JAVA_HOME` as that same JDK, and every job inherits it.
+PATH alone is not enough: Maven runs on the JDK `JAVA_HOME` names, and
+Homebrew's `mvn` wrapper, finding it unset, picks Homebrew's newest `openjdk`
+instead of the `java` on PATH. A build on the wrong JDK fails in the forked
+`javac` with nothing but `Compilation failure` in the log. An env file may
+still set `JAVA_HOME`, but `runner.sh` refuses to start unless it names a JDK of
+`EXPECTED_JDK_MAJOR`.
+
 To move this host to a new major version:
 
 1. Change `EXPECTED_JDK_MAJOR` in `.github/workflows/analysis.yaml` (one value,
@@ -581,7 +589,8 @@ controller stack and the `ar-deploy` runner. Three things change:
   registering the new one.
 - **The runner's environment.** A runner started by launchd gets no login
   shell. `fleet macos install` gives it `RUNNER_PATH`, whose default already
-  holds Homebrew and its `openjdk@17`, and checks the tools resolve there; the
+  holds Homebrew and its `openjdk@17`, and checks the tools resolve there.
+  `runner.sh` sets `JAVA_HOME` to that JDK (see "JDK Version"); the
   one thing left to check by hand is that `sudo -iu worker colima status`
   succeeds before the first deploy.
 

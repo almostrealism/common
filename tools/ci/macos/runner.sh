@@ -141,6 +141,17 @@ if [ -z "${JAVA_MAJOR}" ] || [ "${JAVA_MAJOR}" != "${EXPECTED_JDK_MAJOR}" ]; the
     exit 1
 fi
 
+# Maven runs on the JDK JAVA_HOME names, and Homebrew's mvn falls back to the
+# newest Homebrew openjdk when it is unset, so pin it to the JDK checked above.
+JAVA_HOME="${JAVA_HOME:-$(java -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java\.home = //p')}"
+JAVA_HOME_MAJOR="$("${JAVA_HOME}/bin/java" -version 2>&1 | head -1 | sed -n 's/.*"\([0-9][0-9]*\).*/\1/p')"
+if [ -z "${JAVA_HOME}" ] || [ "${JAVA_HOME_MAJOR}" != "${EXPECTED_JDK_MAJOR}" ]; then
+    echo "ERROR: JAVA_HOME (${JAVA_HOME:-unset}) is not a JDK ${EXPECTED_JDK_MAJOR}; Maven would build with it."
+    echo "  Remove JAVA_HOME from the env file, or point it at a JDK ${EXPECTED_JDK_MAJOR}."
+    exit 1
+fi
+export JAVA_HOME
+
 # ---------- Runner configuration ----------
 
 RUNNER_LABELS_SOURCE="${RUNNER_LABELS:+${ENV_FILE}}"
