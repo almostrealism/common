@@ -231,8 +231,16 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 	 * worked out, so a change made while it is being worked out leaves it
 	 * marked as older than the change, and it is worked out again. They are read
 	 * once more <em>after</em> it is worked out, and a change seen there means it
-	 * is worked out again before it is returned, so a call still running when a
-	 * save returns does not hand back the value from before that save.</p>
+	 * is worked out again before it is returned, so a call does not hand back a
+	 * value older than a save it saw complete while it was working the value out.</p>
+	 *
+	 * <p>The guarantee callers rely on is the usual one for concurrent reads: a
+	 * call that starts after {@link #includeGroup} has returned sees that save,
+	 * because the save count is raised before {@code includeGroup} returns and
+	 * every call reads it first. A call that overlaps a save may return the value
+	 * from either side of it; a save that completes between the final check and
+	 * the return is ordered after that call, exactly as if the call had finished
+	 * a moment sooner.</p>
 	 *
 	 * @param <T> the derived type
 	 */
