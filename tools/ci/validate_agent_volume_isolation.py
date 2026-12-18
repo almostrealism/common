@@ -208,10 +208,15 @@ def paths_overlap(a: str, b: str) -> bool:
 
     Either being an ancestor of the other constitutes overlap: if agent A can
     write ``/data`` and agent B mounts ``/data/sub``, A can deposit a file for
-    B to read. The filesystem root is an ancestor of every absolute path. An
-    absolute and a relative source are never compared as nested.
+    B to read. The filesystem root is an ancestor of every absolute path, and
+    the compose directory (``.``) is an ancestor of every relative path that
+    does not climb out of it with ``..``. An absolute and a relative source are
+    never compared as nested.
     """
     na, nb = _normalize(a), _normalize(b)
+    for outer, inner in ((na, nb), (nb, na)):
+        if outer == os.curdir and not os.path.isabs(inner):
+            return inner.split(os.sep)[0] != os.pardir
     try:
         common = os.path.commonpath([na, nb])
     except ValueError:

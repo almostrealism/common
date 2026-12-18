@@ -121,6 +121,12 @@ public class PullRequestStateCacheTest extends TestSuiteBase {
      */
     private record Hold(CountDownLatch arrived, CountDownLatch release) { }
 
+    /**
+     * A clock the stub advances by one second for every request it receives,
+     * standing in for GitHub's latency, or {@code null} for none.
+     */
+    private volatile AtomicLong requestClock;
+
     /** The stub GitHub server. */
     private HttpServer server;
 
@@ -401,6 +407,44 @@ public class PullRequestStateCacheTest extends TestSuiteBase {
     }
 
     /**
+     * Branch lookups that together outlast {@link PullRequestStateCache#REPOSITORY_TTL_MS}
+     * leave the cache answering the listing that follows: every repository's
+     * page, including that of a repository needing no lookup at all, and every
+     * branch that was looked up, are known after {@link PullRequestStateCache#warm}
+     * rather than reported as unknown because their pages expired mid-warm.
+     */
+    @Test(timeout = 60000)
+    public void pagesThatExpireDuringBranchLookupsStillAnswer() {
+        String complete = seedRepository("ttl-complete", 3);
+        String busy = seedRepository("ttl-busy", 170);
+        AtomicLong now = new AtomicLong(1_000_000L);
+        requestClock = now;
+        PullRequestStateCache cache = new PullRequestStateCache(now::get);
+        List<Workstream> workstreams = new ArrayList<>();
+        workstreams.add(workstream(complete, "feature/b-2"));
+        for (int n = 1; n <= 70; n++) workstreams.add(workstream(busy, "feature/b-" + n));
+
+        long started = now.get();
+        cache.warm(handler, workstreams);
+        assertTrue("the lookups outlast a page's lifetime",
+                now.get() - started > PullRequestStateCache.REPOSITORY_TTL_MS);
+
+        List<JsonNode> completeAnswer = cache.pullRequests(complete, "feature/b-2");
+        assertTrue("the complete page still answers", completeAnswer != null);
+        assertEquals(1, completeAnswer.size());
+        int lookedUp = 0;
+        for (int n = 1; n <= 70; n++) {
+            String branch = "feature/b-" + n;
+            if (headRequestCount(busy, branch) == 0) continue;
+            lookedUp++;
+            List<JsonNode> answer = cache.pullRequests(busy, branch);
+            assertTrue("a looked-up branch answers: " + branch, answer != null);
+            assertEquals(1, answer.size());
+        }
+        assertTrue("branches were looked up", lookedUp > 0);
+    }
+
+    /**
      * When two listings warm one cache at once, the repository page whose
      * response arrives last is not necessarily the newest: a slow response to
      * an earlier request describes GitHub as it was before. Such a page must
@@ -674,6 +718,8 @@ public class PullRequestStateCacheTest extends TestSuiteBase {
      * {@link #unsortedRequests}.
      */
     private void serve(HttpExchange exchange) throws IOException {
+        AtomicLong latency = requestClock;
+        if (latency != null) latency.addAndGet(1_000L);
         String path = exchange.getRequestURI().getPath();
         String prefix = "/repos/";
         String suffix = "/pulls";

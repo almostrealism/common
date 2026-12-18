@@ -50,6 +50,9 @@ public final class CiPromptScript {
     /** How long a builder may run before it is abandoned. */
     private static final long TIMEOUT_SECONDS = 30;
 
+    /** How long an abandoned builder is given to exit once it has been killed. */
+    private static final long TERMINATION_WAIT_SECONDS = 5;
+
     /** The builder script. */
     private final Path script;
 
@@ -88,14 +91,14 @@ public final class CiPromptScript {
         }
         Path output = Files.createTempFile("ci-prompt-", ".txt");
         Path transcript = Files.createTempFile("ci-prompt-log-", ".txt");
+        Process process = null;
         try {
             ProcessBuilder builder = new ProcessBuilder("bash", script.toString(), output.toString());
             builder.environment().putAll(environment);
             builder.redirectErrorStream(true);
             builder.redirectOutput(transcript.toFile());
-            Process process = builder.start();
+            process = builder.start();
             if (!process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                process.destroyForcibly();
                 throw new IOException("Prompt builder timed out: " + script.getFileName());
             }
             if (process.exitValue() != 0) {
@@ -108,8 +111,31 @@ public final class CiPromptScript {
             Thread.currentThread().interrupt();
             throw new IOException("Interrupted while running " + script.getFileName(), e);
         } finally {
+            if (process != null) terminate(process);
             Files.deleteIfExists(output);
             Files.deleteIfExists(transcript);
+        }
+    }
+
+    /**
+     * Kills {@code process} and every process it started, if any is still
+     * running, and waits briefly for it to exit, so that it cannot recreate
+     * a temporary file after the caller deletes it. A pending interrupt of the
+     * calling thread does not cut the wait short and is preserved.
+     *
+     * @param process the builder process
+     */
+    private static void terminate(Process process) {
+        if (!process.isAlive()) return;
+        process.descendants().forEach(ProcessHandle::destroyForcibly);
+        process.destroyForcibly();
+        boolean interrupted = Thread.interrupted();
+        try {
+            process.waitFor(TERMINATION_WAIT_SECONDS, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            interrupted = true;
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
         }
     }
 
