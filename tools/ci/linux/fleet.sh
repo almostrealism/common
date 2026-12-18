@@ -334,34 +334,38 @@ resolve_api_base() {
 
 # GitHub's view of the runner: "online ...", "offline ...", or nothing. The
 # token reaches curl through a config file on stdin, never the command line,
-# and only a curl untrusted_program passes for you; for any other it says why
-# on stderr and returns 1 without asking GitHub.
+# and only a curl and jq that untrusted_program passes for you run: curl
+# receives the token and jq decides what the answer says. For any other it
+# says why on stderr and returns 1 without asking GitHub.
 github_status() {
-    [ -n "${API_BASE:-}" ] && command -v jq >/dev/null 2>&1 || return 0
-    local name curl bad
+    [ -n "${API_BASE:-}" ] || return 0
+    local name curl jq program bad
     curl="$(command -v curl 2>/dev/null || true)"
-    case "${curl}" in
-        /*) ;;
+    jq="$(command -v jq 2>/dev/null || true)"
+    case "${curl}:${jq}" in
+        /*:/*) ;;
         *) return 0 ;;
     esac
-    bad="$(untrusted_program "$(id -un)" "${curl}")"
-    if [ -n "${bad}" ]; then
-        echo "ERROR: ${bad}, on the way to ${curl}, can be changed by an account other than you and root;" >&2
-        echo "  it would receive the GitHub token, so GitHub is not asked." >&2
-        return 1
-    fi
-    name="$(jq -rn --arg n "${ENV_RUNNER_NAME}" '$n | @uri')"
+    for program in "${curl}" "${jq}"; do
+        bad="$(untrusted_program "$(id -un)" "${program}")"
+        if [ -n "${bad}" ]; then
+            echo "ERROR: ${bad}, on the way to ${program}, can be changed by an account other than you and root;" >&2
+            echo "  it would handle the GitHub token or its answer, so GitHub is not asked." >&2
+            return 1
+        fi
+    done
+    name="$("${jq}" -rn --arg n "${ENV_RUNNER_NAME}" '$n | @uri')"
     printf 'header = "Authorization: token %s"\n' "${ENV_GITHUB_PAT}" \
         | "${curl}" -fsS --config - -H "Accept: application/vnd.github+json" \
         "${API_BASE}/actions/runners?per_page=100&name=${name}" 2>/dev/null \
-        | jq -r --arg n "${ENV_RUNNER_NAME}" \
+        | "${jq}" -r --arg n "${ENV_RUNNER_NAME}" \
             '.runners[]? | select(.name == $n) | "\(.status) \(.busy) [\([.labels[].name] | join(","))]"' \
         | head -1 || true
 }
 
-# The value of KEY= in the installed unit.
+# The value of KEY= in the unit file FILE (default: the installed unit).
 unit_value() {
-    sed -n "s/^$1=//p" "${INSTALLED_UNIT}" | head -1
+    sed -n "s/^$1=//p" "${2:-${INSTALLED_UNIT}}" | head -1
 }
 
 # Everything the other commands need is in the registered unit.
@@ -407,10 +411,12 @@ jdk_major() {
 # nothing retrying in the background.
 wait_online() {
     echo "Waiting for ${ENV_RUNNER_NAME} to come online in GitHub..."
-    local waited=0 status
+    local waited=0 status reason=""
     while [ "${waited}" -lt "${ONLINE_TIMEOUT_SECONDS}" ]; do
-        # TODO(review): on this early break the message below wrongly says it waited the full timeout.
-        status="$(github_status)" || break
+        if ! status="$(github_status)"; then
+            reason="could not be checked in GitHub, because a program it needs is not trusted (see above)"
+            break
+        fi
         case "${status}" in
             online*)
                 echo "  ✓ ${ENV_RUNNER_NAME}: ${status}"
@@ -420,7 +426,7 @@ wait_online() {
         sleep 5
         waited=$((waited + 5))
     done
-    echo "ERROR: ${ENV_RUNNER_NAME} is not online in GitHub after ${ONLINE_TIMEOUT_SECONDS}s. Last lines of its log:" >&2
+    echo "ERROR: ${ENV_RUNNER_NAME} ${reason:-is not online in GitHub after ${ONLINE_TIMEOUT_SECONDS}s}. Last lines of its log:" >&2
     sudo journalctl -u "${UNIT_NAME}.service" -n 30 --no-pager >&2 || true
     echo "Stopping the half-installed ${UNIT_NAME} so systemd stops retrying it..." >&2
     sudo systemctl disable --now "${UNIT_NAME}.service" || true
@@ -553,6 +559,29 @@ cmd_install() {
             errors=$((errors + 1))
             ;;
     esac
+    # Only the default RUNNER_DIR carries the instance suffix, so a custom one
+    # can name the directory of another installed unit. Two runners sharing a
+    # runner or work directory share .runner and checkouts, and each install's
+    # config.sh --replace takes over the other's registration. The other unit's
+    # work tree is taken as its default, since only its runner reads its env.
+    local other_unit other_dir claimed mine
+    for other_unit in "${UNIT_DIR}/${UNIT_BASE}"*.service; do
+        if [ ! -f "${other_unit}" ] || [ "${other_unit}" = "${INSTALLED_UNIT}" ]; then
+            continue
+        fi
+        other_dir="$(unit_value ExecStart "${other_unit}" | awk '{print $4}')"
+        [ -n "${other_dir}" ] || continue
+        other_dir="$(realpath -m -- "${other_dir}")"
+        for mine in "${RUNNER_DIR}" "${WORK_DIR}"; do
+            for claimed in "${other_dir}" "${other_dir}/_work"; do
+                if [ "$(realpath -m -- "${mine}")" = "${claimed}" ]; then
+                    echo "  ✗ ${mine} is already used by ${other_unit##*/} (as ${claimed}); give this" >&2
+                    echo "      instance its own RUNNER_DIR and RUNNER_WORKDIR, or unset them for the defaults" >&2
+                    errors=$((errors + 1))
+                fi
+            done
+        done
+    done
     # systemd runs the service from STAGE_DIR, where an empty or relative
     # RUNNER_PATH entry would name a directory nobody screened.
     local entry
@@ -790,7 +819,7 @@ cmd_status() {
         if status="$(github_status)"; then
             echo "  GitHub:   ${ENV_RUNNER_NAME}: ${status:-not registered}"
         else
-            echo "  GitHub:   not checked; the curl on your PATH is not trusted with the token"
+            echo "  GitHub:   not checked; the curl or jq on your PATH is not trusted (see above)"
         fi
     else
         echo "  GitHub:   not checked; ${ENV_FILE} is missing, unreadable, or readable by another account"

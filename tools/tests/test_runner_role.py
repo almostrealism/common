@@ -201,6 +201,35 @@ class RoleWriteEnvTests(unittest.TestCase):
         with open(target) as f:
             self.assertEqual("KEEP=1\n", f.read())
 
+    def test_the_written_file_leaves_no_temporary_file_beside_it(self):
+        result, target, tmp = self._write("201")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(["deploy-agent-x.env"],
+                         sorted(n for n in os.listdir(tmp) if n.startswith("deploy-agent-x")))
+
+    def test_a_fifo_at_the_path_never_receives_the_token(self):
+        """A FIFO is refused before the token is asked for, not opened and written to."""
+        tmp = tempfile.mkdtemp()
+        fifo = os.path.join(tmp, "deploy-agent-x.env")
+        os.mkfifo(fifo)
+        result = _bash(f'untrusted_program() {{ :; }}; '
+                       f'runner_role_write_env "{fifo}" deploy-agent-x linux o/r',
+                       env={"GITHUB_PAT": "ghp_token"}, stdin=subprocess.DEVNULL)
+        self.assertEqual(1, result.returncode)
+        self.assertIn("already exists", result.stderr)
+        self.assertTrue(stat.S_ISFIFO(os.lstat(fifo).st_mode))
+        self.assertEqual(["deploy-agent-x.env"], os.listdir(tmp))
+
+    def test_a_dangling_link_at_the_path_is_refused(self):
+        tmp = tempfile.mkdtemp()
+        link = os.path.join(tmp, "deploy-agent-x.env")
+        os.symlink(os.path.join(tmp, "elsewhere"), link)
+        result = _bash(f'untrusted_program() {{ :; }}; '
+                       f'runner_role_write_env "{link}" deploy-agent-x linux o/r',
+                       env={"GITHUB_PAT": "ghp_token"}, stdin=subprocess.DEVNULL)
+        self.assertEqual(1, result.returncode)
+        self.assertFalse(os.path.exists(os.path.join(tmp, "elsewhere")))
+
     def test_a_curl_another_account_could_replace_never_sees_the_token(self):
         result, target, tmp = self._write("201", screen="/opt/shared")
         self.assertEqual(1, result.returncode)

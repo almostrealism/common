@@ -516,16 +516,18 @@ class WorkDirOverlapTests(unittest.TestCase):
 class GithubStatusTests(unittest.TestCase):
     """github_status with stand-in jq and curl, and untrusted_program stubbed to echo SCREEN."""
 
-    def _status(self, screen):
+    def _status(self, screen, screened=None):
+        """SCREEN is echoed for every program, or only for the one whose name is SCREENED."""
         tmp = os.path.realpath(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, True)
         with open(os.path.join(tmp, "curl"), "w") as f:
             f.write('#!/bin/sh\ncat > "%s/curl-config"\necho "{}"\n' % tmp)
         with open(os.path.join(tmp, "jq"), "w") as f:
-            f.write("#!/bin/sh\ncat >/dev/null 2>&1 || true\necho online\n")
+            f.write('#!/bin/sh\ntouch "%s/jq-ran"\ncat >/dev/null 2>&1 || true\necho online\n' % tmp)
         for name in ("curl", "jq"):
             os.chmod(os.path.join(tmp, name), 0o755)
-        script = (f'untrusted_program() {{ printf "%s" "{screen}"; }}\n'
+        match = f'"$2" = "{tmp}/{screened}"' if screened else "true"
+        script = (f'untrusted_program() {{ if [ {match} ]; then printf "%s" "{screen}"; fi; }}\n'
                   + _functions("github_status")
                   + 'PATH="$1:$PATH" API_BASE=https://api.github.com/repos/o/r ENV_RUNNER_NAME=r '
                     'ENV_GITHUB_PAT=ghp_secret github_status\n')
@@ -543,6 +545,109 @@ class GithubStatusTests(unittest.TestCase):
         self.assertEqual(1, result.returncode)
         self.assertIn("/opt/shared", result.stderr)
         self.assertFalse(os.path.exists(os.path.join(tmp, "curl-config")))
+
+    def test_a_jq_another_account_could_replace_is_never_run(self):
+        """jq decides whether the answer says online, so it is screened like curl."""
+        result, tmp = self._status("/opt/shared", screened="jq")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("/opt/shared", result.stderr)
+        self.assertIn(os.path.join(tmp, "jq"), result.stderr)
+        self.assertFalse(os.path.exists(os.path.join(tmp, "jq-ran")))
+        self.assertFalse(os.path.exists(os.path.join(tmp, "curl-config")))
+
+    def test_the_refused_program_is_the_one_named(self):
+        result, tmp = self._status("/opt/shared", screened="curl")
+        self.assertEqual(1, result.returncode)
+        self.assertIn(os.path.join(tmp, "curl"), result.stderr)
+
+
+class WaitOnlineTests(unittest.TestCase):
+    """wait_online with github_status, sleep, sudo and exit stubbed."""
+
+    def _wait(self, status_body):
+        script = ("github_status() { " + status_body + " }\n"
+                  "sleep() { :; }\nsudo() { echo \"sudo $*\"; }\n"
+                  + _functions("wait_online")
+                  + "ENV_RUNNER_NAME=r UNIT_NAME=u ONLINE_TIMEOUT_SECONDS=10 wait_online\n")
+        return _bash(script)
+
+    def test_an_online_runner_returns_at_once(self):
+        result = self._wait('echo "online false [x]";')
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("online false [x]", result.stdout)
+        self.assertNotIn("disable", result.stdout)
+
+    def test_a_runner_that_stays_offline_reports_the_timeout(self):
+        result = self._wait('echo "offline false [x]";')
+        self.assertEqual(1, result.returncode)
+        self.assertIn("is not online in GitHub after 10s", result.stderr)
+        self.assertIn("sudo systemctl disable --now u.service", result.stdout)
+
+    def test_an_untrusted_program_is_not_reported_as_a_timeout(self):
+        result = self._wait("return 1;")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("could not be checked in GitHub", result.stderr)
+        self.assertNotIn("after 10s", result.stderr)
+        self.assertIn("sudo systemctl disable --now u.service", result.stdout)
+
+
+def _claimed_directories(unit_dir, runner_dir, work_dir, installed="almostrealism-ci-runner-me.service"):
+    """Runs the install's check that no other installed unit uses this unit's directories."""
+    with open(_LINUX_FLEET) as f:
+        src = f.read()
+    match = re.search(r"    local other_unit other_dir claimed mine\n.*?\n    done\n", src, re.S)
+    if match is None:
+        raise AssertionError("no claimed directory check in %s" % _LINUX_FLEET)
+    body = "f() {\n errors=0\n" + match.group(0) + " echo \"errors=${errors}\"\n}\nf\n"
+    return _bash(_functions("unit_value")
+                 + 'UNIT_DIR="$1"\nUNIT_BASE=almostrealism-ci-runner\n'
+                 + 'INSTALLED_UNIT="$1/$4"\nRUNNER_DIR="$2"\nWORK_DIR="$3"\n' + body,
+                 unit_dir, runner_dir, work_dir, installed)
+
+
+class ClaimedDirectoryTests(unittest.TestCase):
+    """Two installed units must not share a runner or work directory."""
+
+    def setUp(self):
+        self.units = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.units, True)
+
+    def _unit(self, name, runner_dir):
+        with open(os.path.join(self.units, name), "w") as f:
+            f.write("[Service]\nExecStart=/bin/bash /s/bin/runner.sh /s/runner.env %s\n" % runner_dir)
+
+    def test_no_other_unit_passes(self):
+        result = _claimed_directories(self.units, "/home/r/actions-runner-me", "/home/r/actions-runner-me/_work")
+        self.assertEqual("errors=0\n", result.stdout, result.stderr)
+
+    def test_distinct_directories_pass(self):
+        self._unit("almostrealism-ci-runner.service", "/home/r/actions-runner")
+        result = _claimed_directories(self.units, "/home/r/actions-runner-me", "/home/r/actions-runner-me/_work")
+        self.assertEqual("errors=0\n", result.stdout, result.stderr)
+
+    def test_this_units_own_registration_is_not_a_collision(self):
+        """Re-running install for the same instance replaces its own unit."""
+        self._unit("almostrealism-ci-runner-me.service", "/home/r/actions-runner-me")
+        result = _claimed_directories(self.units, "/home/r/actions-runner-me", "/home/r/actions-runner-me/_work")
+        self.assertEqual("errors=0\n", result.stdout, result.stderr)
+
+    def test_a_runner_directory_another_unit_uses_is_refused(self):
+        self._unit("almostrealism-ci-runner.service", "/home/r/actions-runner")
+        result = _claimed_directories(self.units, "/home/r/./actions-runner/", "/home/r/other-work")
+        self.assertEqual("errors=1\n", result.stdout)
+        self.assertIn("almostrealism-ci-runner.service", result.stderr)
+
+    def test_a_work_directory_another_unit_uses_is_refused(self):
+        for work in ("/home/r/actions-runner", "/home/r/actions-runner/_work"):
+            with self.subTest(work=work):
+                self._unit("almostrealism-ci-runner-b.service", "/home/r/actions-runner")
+                result = _claimed_directories(self.units, "/home/r/actions-runner-me", work)
+                self.assertEqual("errors=1\n", result.stdout)
+
+    def test_units_of_other_services_are_ignored(self):
+        self._unit("unrelated.service", "/home/r/actions-runner-me")
+        result = _claimed_directories(self.units, "/home/r/actions-runner-me", "/home/r/actions-runner-me/_work")
+        self.assertEqual("errors=0\n", result.stdout, result.stderr)
 
 
 class StageFileTests(unittest.TestCase):

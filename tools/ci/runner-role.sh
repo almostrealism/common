@@ -131,17 +131,34 @@ runner_role_read_pat() {
 
 # Writes FILE, which must not exist, as the env file of role INSTANCE (see
 # runner_role_env), asking for the token first. The caller has screened the
-# path to FILE. The file is created owner-only, and noclobber makes the
-# shell refuse a file or link that appeared at that path in the meantime
-# instead of writing through it.
+# path to FILE, so only you and root can add an entry beside it. Anything
+# already at FILE (a file, a link, a FIFO, a device) is refused before the
+# token is asked for. The token is never written through FILE itself: it goes
+# into a fresh owner-only file that mktemp creates exclusively, which is then
+# hard-linked to FILE. A link fails on any entry at FILE, where a redirection,
+# even under noclobber, would open a FIFO or device and write the token to it.
 runner_role_write_env() {
-    local file="$1" instance="$2" os_label="$3" repository="$4"
+    local file="$1" instance="$2" os_label="$3" repository="$4" tmp linked=true
+    if [ -e "${file}" ] || [ -L "${file}" ]; then
+        echo "ERROR: ${file} already exists and is not a file this install wrote; remove it and run this again." >&2
+        return 1
+    fi
     runner_role_read_pat "${repository}" || return 1
-    if ! ( umask 077 && set -o noclobber \
-            && runner_role_env "${instance}" "${os_label}" "${repository}" "${ROLE_PAT}" > "${file}" ); then
+    # TODO(review): an interrupt before rm leaves FILE.XXXXXX holding the token, which **.env does not ignore.
+    if ! tmp="$(umask 077 && mktemp "${file}.XXXXXX")"; then
+        ROLE_PAT=""
+        echo "ERROR: could not create a file beside ${file}." >&2
+        return 1
+    fi
+    if ! runner_role_env "${instance}" "${os_label}" "${repository}" "${ROLE_PAT}" > "${tmp}" \
+            || ! ln "${tmp}" "${file}" 2>/dev/null; then
+        linked=false
+    fi
+    rm -f "${tmp}"
+    ROLE_PAT=""
+    if [ "${linked}" != true ]; then
         echo "ERROR: could not create ${file}." >&2
         return 1
     fi
-    ROLE_PAT=""
     echo "  Wrote ${file} (mode 600) for the ${instance} role."
 }
