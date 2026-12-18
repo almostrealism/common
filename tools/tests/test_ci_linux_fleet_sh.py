@@ -201,6 +201,25 @@ class SharedRunnerTests(unittest.TestCase):
         self.assertIn('RUNNER_LABELS="${RUNNER_LABELS:-self-hosted,${HOST_LABEL},ar-ci,ar-build}"', text)
         self.assertNotIn("self-hosted,macos,ar-ci,ar-build}", text)
 
+    def test_the_env_file_cannot_override_the_detected_operating_system(self):
+        """A stray RUNNER_OS or HOST_LABEL in the env file must not pick the download or labels."""
+        with open(_RUNNER) as f:
+            text = f.read()
+        match = re.search(r'^source "\$\{ENV_FILE\}"\n.*?^esac\n', text, re.M | re.S)
+        self.assertIsNotNone(match, "the OS must be derived after the env file is sourced")
+        expected = {"Darwin": ("osx", "macos"), "Linux": ("linux", "linux")}.get(platform.system())
+        if expected is None:
+            self.skipTest("runner.sh supports only macOS and Linux hosts")
+        directory = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, directory, True)
+        env_file = os.path.join(directory, "runner.env")
+        wrong = "linux" if expected[0] == "osx" else "osx"
+        with open(env_file, "w") as f:
+            f.write("RUNNER_OS=%s\nHOST_LABEL=%s\n" % (wrong, wrong))
+        result = _bash('ENV_FILE="$1"\n' + match.group(0) + 'echo "${RUNNER_OS} ${HOST_LABEL}"\n', env_file)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("%s %s\n" % expected, result.stdout)
+
     def test_the_token_never_reaches_a_curl_command_line(self):
         """``ps`` shows every argument to the jobs the runner executes."""
         with open(_RUNNER) as f:
@@ -281,6 +300,57 @@ def _run_path_entries(value):
         raise AssertionError("no RUNNER_PATH entry check in %s" % _LINUX_FLEET)
     body = "f() {\n errors=0\n" + match.group(0) + " echo \"errors=${errors}\"\n}\nf\n"
     return _bash('RUNNER_PATH="$1"\n' + body, value)
+
+
+class RequireSystemToolsTests(unittest.TestCase):
+    """require_system_tools: what the script runs as the administrator comes from the system directories."""
+
+    _SYSTEM_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
+
+    def setUp(self):
+        self.dir = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    def _call(self, path, *names, prelude=""):
+        script = _functions("require_system_tools") + prelude + 'PATH="$1"\nshift\nrequire_system_tools "$@"\necho ok\n'
+        return _bash(script, path, *names)
+
+    def test_tools_in_the_system_directories_pass(self):
+        result = self._call(self._SYSTEM_PATH, "sed", "id", "uname")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("ok\n", result.stdout)
+
+    def test_a_tool_found_only_on_the_inherited_path_is_refused(self):
+        tool = os.path.join(self.dir, "ar-fleet-admin-tool")
+        with open(tool, "w") as f:
+            f.write("#!/bin/sh\n")
+        os.chmod(tool, 0o755)
+        result = self._call(self._SYSTEM_PATH + ":" + self.dir, "sed", "ar-fleet-admin-tool")
+        self.assertEqual(1, result.returncode)
+        self.assertEqual("", result.stdout)
+        self.assertIn("ar-fleet-admin-tool resolves to %s" % tool, result.stderr)
+
+    def test_a_missing_tool_is_refused(self):
+        result = self._call(self._SYSTEM_PATH, "ar-fleet-no-such-tool")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("ar-fleet-no-such-tool is not available", result.stderr)
+
+    def test_a_shell_function_standing_in_for_a_tool_is_refused(self):
+        result = self._call(self._SYSTEM_PATH, "sed", prelude="sed() { :; }\n")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("sed resolves to sed,", result.stderr)
+
+    def test_the_privileged_tools_are_held_to_the_system_directories(self):
+        with open(_LINUX_FLEET) as f:
+            src = f.read()
+        required = set()
+        for call in re.findall(r"^require_system_tools ((?:[^\n]*\\\n)*[^\n]*)$", src, re.M):
+            required.update(call.replace("\\\n", " ").split())
+        for name in ("sudo", "systemctl", "journalctl", "getent", "stat", "realpath", "find", "ps"):
+            with self.subTest(tool=name):
+                self.assertIn(name, required)
+        self.assertNotIn("curl", required)
+        self.assertNotIn("jq", required)
 
 
 class RunnerPathEntryTests(unittest.TestCase):

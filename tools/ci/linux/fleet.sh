@@ -64,6 +64,34 @@ set -euo pipefail
 PATH="/usr/bin:/bin:/usr/sbin:/sbin:${PATH}"
 export PATH
 
+# Exits unless every named command resolves to a program in the system
+# directories PATH starts with. The caller's PATH still follows them, so a
+# command missing from them would be found in a directory nobody screened and
+# run as the administrator; sudo found there would control every privileged
+# step. An exported shell function of the same name, which bash would run in
+# place of the program, does not resolve to a path and is refused too. curl
+# and jq are not held to this: they are screened by untrusted_program instead.
+require_system_tools() {
+    local cmd resolved
+    for cmd in "$@"; do
+        resolved="$(command -v "${cmd}" 2>/dev/null || true)"
+        case "${resolved}" in
+            /usr/bin/*|/bin/*|/usr/sbin/*|/sbin/*) ;;
+            "")
+                echo "ERROR: ${cmd} is not available; this host runner needs it (and systemd)." >&2
+                exit 1
+                ;;
+            *)
+                echo "ERROR: ${cmd} resolves to ${resolved}, outside /usr/bin, /bin, /usr/sbin and /sbin;" >&2
+                echo "  this script runs it as you, and trusts only those directories for that." >&2
+                exit 1
+                ;;
+        esac
+    done
+}
+
+require_system_tools dirname basename sed uname id
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CHECKOUT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
 REGISTER_SCRIPT="${CHECKOUT}/flowtree/runtime/agent/linux/register-unit.sh"
@@ -153,12 +181,8 @@ if [ "$(id -u)" -eq 0 ]; then
     echo "ERROR: run this as an administrator, not as root; it calls sudo where it needs to." >&2
     exit 1
 fi
-for cmd in systemctl journalctl sudo getent stat; do
-    if ! command -v "${cmd}" >/dev/null 2>&1; then
-        echo "ERROR: ${cmd} is not available; this host runner needs systemd." >&2
-        exit 1
-    fi
-done
+require_system_tools systemctl journalctl sudo getent stat awk cut head realpath find ls ps \
+    hostname env sleep
 
 # Every path from here on is absolute; `sudo -u <runner>` keeps the working
 # directory, which the runner account may not be able to enter.

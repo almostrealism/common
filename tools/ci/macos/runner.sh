@@ -25,17 +25,6 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
-# The same wrapper runs the host runners of the Linux fleet (tools/ci/linux),
-# which stages this file; only the runner download and the default name differ.
-case "$(uname -s)" in
-    Darwin) RUNNER_OS="osx";   HOST_LABEL="macos" ;;
-    Linux)  RUNNER_OS="linux"; HOST_LABEL="linux" ;;
-    *)
-        echo "ERROR: unsupported operating system: $(uname -s)"
-        exit 1
-        ;;
-esac
-
 # ---------- Load configuration ----------
 
 ENV_FILE="${1:-${SCRIPT_DIR}/.env}"
@@ -53,6 +42,18 @@ fi
 
 # shellcheck source=/dev/null
 source "${ENV_FILE}"
+
+# The same wrapper runs the host runners of the Linux fleet (tools/ci/linux),
+# which stages this file; only the runner download and the default name differ.
+# Derived after the env file is sourced, so no setting there can override them.
+case "$(uname -s)" in
+    Darwin) RUNNER_OS="osx";   HOST_LABEL="macos" ;;
+    Linux)  RUNNER_OS="linux"; HOST_LABEL="linux" ;;
+    *)
+        echo "ERROR: unsupported operating system: $(uname -s)"
+        exit 1
+        ;;
+esac
 
 # Track the origin of each setting. A value that silently falls back to a
 # default is indistinguishable from one that was set — and because the shipped
