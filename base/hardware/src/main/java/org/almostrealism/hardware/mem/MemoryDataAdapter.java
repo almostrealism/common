@@ -258,13 +258,37 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	 * ordering}, whatever ordering {@code m} has. An implementation whose elements are instead the
 	 * logical elements of {@code m} composes what it inherits into its own ordering with
 	 * {@link MemoryData#getViewOrdering(TraversalOrdering, int, long)}.</p>
+	 *
+	 * <p>The ordering is {@link #setLayout(TraversalOrdering) applied} before the delegate is
+	 * checked, since it decides the {@link #getDelegatedLength() delegated length}, and the
+	 * previous ordering is restored when the delegate is refused, so a refused call changes
+	 * nothing.</p>
 	 */
 	@Override
 	public void setDelegate(MemoryData m, int offset, TraversalOrdering order) {
-		this.memOrder = order;
-		checkDelegate(m, offset);
+		TraversalOrdering previous = getMemOrdering();
+		if (order != previous) setLayout(order);
+
+		try {
+			checkDelegate(m, offset);
+		} catch (RuntimeException e) {
+			if (order != previous) setLayout(previous);
+			throw e;
+		}
+
 		this.delegateMem = m;
 		this.delegateMemOffset = offset;
+	}
+
+	/**
+	 * Makes {@code order} the {@link #getMemOrdering() memory ordering} of this data. This is
+	 * how {@link #setDelegate(MemoryData, int, TraversalOrdering)} changes the layout, and an
+	 * implementation that keeps its layout elsewhere overrides it to keep it there.
+	 *
+	 * @param order the new memory ordering, or {@code null} for none
+	 */
+	protected void setLayout(TraversalOrdering order) {
+		this.memOrder = order;
 	}
 
 	/**
@@ -305,6 +329,27 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 		} else if ((long) offset + getDelegatedLength() > extent) {
 			throw new HardwareException("MemoryData extends beyond the length of the delegate");
 		}
+	}
+
+	/**
+	 * Returns the memory this data reads, from where it reads it, as data with no ordering:
+	 * element {@code p} is the element at position {@code p} of this data's
+	 * {@link #getMemOrdering() ordering}. Data created over it with an ordering that is a
+	 * complete layout of that memory (as the transpose of a sparse matrix is) reads it directly.
+	 *
+	 * <p>Data that owns its memory is itself the root of that memory, and its length is
+	 * its logical length, which for a sparse matrix may exceed the range of an {@code int}; the
+	 * memory it reads is then a {@link BytesView} of the memory it owns.</p>
+	 *
+	 * @return the memory read through this data's ordering
+	 */
+	protected MemoryData getLayoutMemory() {
+		if (getDelegate() == null) {
+			return new BytesView(getMem(), getOffset() + getDelegatedLength()).range(getOffset(), getDelegatedLength());
+		}
+
+		MemoryData root = getRootDelegate();
+		return new Bytes(getDelegatedLength(), root, getOffset() - root.getOffset());
 	}
 
 	/**
@@ -352,13 +397,20 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	 * it. Elements the ordering leaves absent, and memory outside this data's elements, are left
 	 * untouched. Without an ordering, every element is written.
 	 *
+	 * <p>The ordering is consulted once for each logical element, so the cost is proportional to
+	 * the logical length of this data even when the ordering stores far fewer elements.</p>
+	 *
 	 * @param values the value of each element, by its logical index
 	 */
 	protected void setStoredMem(IntToDoubleFunction values) {
 		TraversalOrdering order = getMemOrdering();
-		// TODO(review): two host indexOf lookups per logical element; a view of a large sparse layout pays O(logical size)
-		IntStream.range(0, getMemLength()).filter(i -> order == null || order.indexOf(i) >= 0)
-				.forEach(i -> setMem(i, values.applyAsDouble(i)));
+		Memory memory = getMem();
+		IntStream.range(0, getMemLength()).forEach(i -> {
+			int position = order == null ? i : order.indexOf(i);
+			if (position >= 0) {
+				MemoryData.setMem(memory, storedIndex(position), new double[] { values.applyAsDouble(i) }, 0, 1);
+			}
+		});
 	}
 
 	/**
@@ -384,6 +436,18 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 			throw new IllegalArgumentException("Element " + index + " is absent from the ordering of this MemoryData");
 		}
 
+		return storedIndex(position);
+	}
+
+	/**
+	 * Returns the index within {@link #getMem() memory} of {@code position}, a position relative
+	 * to {@link #getOffset()} that the {@link #getMemOrdering() memory ordering} gave an element.
+	 *
+	 * @param position the non-negative position of an element relative to this data's offset
+	 * @return {@code getOffset() + position}
+	 * @throws IllegalArgumentException if the position is stored beyond the underlying storage
+	 */
+	private int storedIndex(int position) {
 		MemoryData root = getRootDelegate();
 		if (getOffset() - root.getOffset() + position + 1 > root.getDelegatedLength()) {
 			throw new IllegalArgumentException("Offset is beyond the length of this MemoryData");

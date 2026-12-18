@@ -495,9 +495,18 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	 * buffer's current position; {@code getMemLength()} elements are consumed.
 	 * All values reach the backing memory in a single transfer.</p>
 	 *
+	 * <p>Data with a {@link #getMemOrdering() memory ordering} is refused: its logical elements
+	 * are not its memory in order, and an ordering may leave elements without any memory to
+	 * receive a value.</p>
+	 *
 	 * @param b Buffer containing serialized double values
+	 * @throws UnsupportedOperationException if this data has a memory ordering
 	 */
 	default void read(ByteBuffer b) {
+		if (getMemOrdering() != null) {
+			throw new UnsupportedOperationException("Serialized values cannot be read into ordered MemoryData");
+		}
+
 		double values[] = new double[getMemLength()];
 		b.asDoubleBuffer().get(values);
 		getMem().set(getOffset(), values);
@@ -542,25 +551,30 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	/**
 	 * Serializes this memory data to a byte array.
 	 *
-	 * <p>Converts all double values to bytes (8 bytes per element). The returned array
-	 * will contain {@code getMemLength() * 8} bytes.</p>
+	 * <p>Converts all double values to bytes (8 bytes per element, big-endian). The returned
+	 * array will contain {@code getMemLength() * 8} bytes. The values are the logical elements
+	 * in order, as {@link #toArray()} returns them, so data with a
+	 * {@link #getMemOrdering() memory ordering} is written as it reads rather than as it is
+	 * laid out in memory.</p>
 	 *
 	 * @return Byte array containing serialized data
 	 */
 	default byte[] persist() {
-		return getMem().getBytes(getOffset(), getMemLength()).array();
+		ByteBuffer bytes = ByteBuffer.allocate(Double.BYTES * getMemLength());
+		bytes.asDoubleBuffer().put(toArray());
+		return bytes.array();
 	}
 
 	/**
 	 * Writes this memory data to an output stream.
 	 *
-	 * <p>Serializes all double values to bytes (8 bytes per element) and writes to the stream.</p>
+	 * <p>Writes the bytes {@link #persist()} returns to the stream.</p>
 	 *
 	 * @param out Output stream to write to
 	 * @throws IOException If writing to the stream fails
 	 */
 	default void persist(OutputStream out) throws IOException {
-		out.write(getMem().getBytes(getOffset(), getMemLength()).array());
+		out.write(persist());
 	}
 
 	/**

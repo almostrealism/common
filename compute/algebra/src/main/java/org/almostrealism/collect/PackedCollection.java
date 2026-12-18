@@ -30,7 +30,6 @@ import org.almostrealism.hardware.MemoryBank;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.mem.ByteBufferTransfer;
 import org.almostrealism.hardware.mem.Bytes;
-import org.almostrealism.hardware.mem.BytesView;
 import org.almostrealism.hardware.mem.DirectMemory;
 import org.almostrealism.hardware.mem.Heap;
 import org.almostrealism.hardware.mem.MemoryDataAdapter;
@@ -354,7 +353,7 @@ public class PackedCollection extends MemoryDataAdapter
 				delegateOffset, own.getTotalInputSizeLong())) : own;
 		this.physicalLength = this.shape.getPhysicalLength();
 		warnIfIdenticalTo(delegate);
-		super.setDelegate(delegate, inherits ? 0 : delegateOffset, null);
+		super.setDelegate(delegate, inherits ? 0 : delegateOffset, getMemOrdering());
 		init();
 	}
 
@@ -499,12 +498,14 @@ public class PackedCollection extends MemoryDataAdapter
 		}
 
 		warnIfIdenticalTo(m);
-		if (order != null) {
-			shape = shape.withOrder(order);
-			physicalLength = shape.getPhysicalLength();
-		}
+		super.setDelegate(m, offset, order == null ? getMemOrdering() : order);
+	}
 
-		super.setDelegate(m, offset, null);
+	/** {@inheritDoc} The layout of a collection is the ordering of its {@link #getShape() shape}. */
+	@Override
+	protected void setLayout(TraversalOrdering order) {
+		shape = shape.withOrder(order);
+		physicalLength = shape.getPhysicalLength();
 	}
 
 	/**
@@ -1119,27 +1120,6 @@ public class PackedCollection extends MemoryDataAdapter
 
 		// Other axes have no member supply yet; tracked as "provide a member supply for traversal axes other than 1"
 		return new PackedCollection(shape, axis, target, 0);
-	}
-
-	/**
-	 * Returns the memory this collection reads, from where it reads it, as data with no ordering:
-	 * element {@code p} is the element at position {@code p} of this collection's
-	 * {@link #getMemOrdering() ordering}. A collection created over it with an ordering that is a
-	 * complete layout of that memory (as the transpose of a sparse matrix is) reads it directly.
-	 *
-	 * <p>A collection that owns its memory is itself the root of that memory, and its length is
-	 * its logical length, which for a sparse matrix may exceed the range of an {@code int}; the
-	 * memory it reads is then a {@link BytesView} of the memory it owns.</p>
-	 *
-	 * @return the memory read through this collection's ordering
-	 */
-	protected MemoryData getLayoutMemory() {
-		if (getDelegate() == null) {
-			return new BytesView(getMem(), getOffset() + getDelegatedLength()).range(getOffset(), getDelegatedLength());
-		}
-
-		MemoryData root = getRootDelegate();
-		return new Bytes(getDelegatedLength(), root, getOffset() - root.getOffset());
 	}
 
 	/**

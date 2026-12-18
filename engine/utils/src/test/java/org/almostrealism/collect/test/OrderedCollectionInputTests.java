@@ -44,12 +44,15 @@ import org.almostrealism.collect.SplitIndexTraversalOrdering;
 import org.almostrealism.collect.computations.CollectionProviderProducer;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.HardwareException;
+import org.almostrealism.hardware.mem.Bytes;
 import org.almostrealism.hardware.mem.Heap;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -674,6 +677,83 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 		} finally {
 			heap.destroy();
 		}
+	}
+
+	/**
+	 * Moving a collection onto memory with an explicit layout gives it that layout, and a move
+	 * that is refused (here, at an offset beyond the memory) leaves the collection exactly as it
+	 * was: its layout, its backing length and its memory. The same holds for data that keeps its
+	 * ordering outside a shape.
+	 */
+	@Test(timeout = 60000)
+	public void refusedDelegationKeepsTheLayout() {
+		PackedCollection values = pack(10.0, 20.0, 30.0, 40.0);
+		TraversalOrdering swap = new ExplicitIndexTraversalOrdering(pack(1, 0));
+
+		PackedCollection moved = new PackedCollection(shape(2));
+		moved.setDelegate(values, 1, swap);
+		assertEquals(swap, moved.getMemOrdering());
+		assertEquals("element 0 is stored at position 1 from offset 1", 30.0, moved.toDouble(0));
+		assertEquals(20.0, moved.toDouble(1));
+
+		PackedCollection refused = pack(1.0, 2.0);
+		try {
+			refused.setDelegate(values, 10, swap);
+			Assert.fail("an offset beyond the memory of the delegate is refused");
+		} catch (HardwareException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("out of bounds"));
+		}
+
+		Assert.assertNull(refused.getMemOrdering());
+		Assert.assertNull(refused.getShape().getOrder());
+		Assert.assertNull(refused.getDelegate());
+		assertEquals(2, refused.getDelegatedLength());
+		assertTrue(Arrays.equals(new double[] { 1.0, 2.0 }, refused.toArray()));
+
+		Bytes bytes = new Bytes(2);
+		try {
+			bytes.setDelegate(values, 10, swap);
+			Assert.fail("an offset beyond the memory of the delegate is refused");
+		} catch (HardwareException expected) {
+			Assert.assertNull(bytes.getMemOrdering());
+			Assert.assertNull(bytes.getDelegate());
+		}
+	}
+
+	/**
+	 * A view of ordered data is serialized as it reads, its logical elements in order, not as
+	 * the memory it views is laid out; serialized values cannot be read back into ordered data,
+	 * which is left unchanged.
+	 */
+	@Test(timeout = 60000)
+	public void serializationOfOrderedViewIsLogical() throws IOException {
+		PackedCollection values = pack(10.0, 20.0, 30.0, 40.0);
+		PackedCollection permutation = ordered(shape(4), values, new ExplicitIndexTraversalOrdering(pack(2, 0, 3, 1)));
+		PackedCollection tail = permutation.range(shape(2), 2);
+
+		double[] persisted = new double[2];
+		ByteBuffer.wrap(tail.persist()).asDoubleBuffer().get(persisted);
+		assertEquals(40.0, persisted[0]);
+		assertEquals(20.0, persisted[1]);
+
+		ByteArrayOutputStream out = new ByteArrayOutputStream();
+		permutation.persist(out);
+		double[] streamed = new double[4];
+		ByteBuffer.wrap(out.toByteArray()).asDoubleBuffer().get(streamed);
+		assertTrue(Arrays.toString(streamed), Arrays.equals(new double[] { 30.0, 10.0, 40.0, 20.0 }, streamed));
+
+		PackedCollection plain = new PackedCollection(shape(2));
+		plain.read(tail.persist());
+		assertTrue(Arrays.equals(new double[] { 40.0, 20.0 }, plain.toArray()));
+
+		try {
+			tail.read(plain.persist());
+			Assert.fail("serialized values cannot be read into ordered data");
+		} catch (UnsupportedOperationException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("ordered"));
+		}
+
+		assertTrue(Arrays.equals(new double[] { 10.0, 20.0, 30.0, 40.0 }, values.toArray()));
 	}
 
 	/**
