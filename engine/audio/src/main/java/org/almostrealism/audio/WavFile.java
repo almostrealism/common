@@ -527,6 +527,16 @@ public class WavFile implements AutoCloseable {
 	 * read frames. {@link #openWavFile(File)} closes the stream when this throws,
 	 * so a malformed file does not leak an open file descriptor.
 	 *
+	 * <p>A PCM sample narrower than its byte container (12 bits in two bytes, 20 in
+	 * three) is stored left-justified with zero low bits, so signed samples are
+	 * normalised by the container's range {@code 2^(8 * bytesPerSample - 1)}, not by
+	 * {@code 2^(validBits - 1)}; this is the scaling every other PCM reader in the
+	 * library applies. The power of two is computed in floating point because an
+	 * integer shift overflows at 32 and 64 bits and would sign-invert every sample.
+	 * Unsigned samples of 8 bits or fewer are normalised about the midpoint of their
+	 * valid-bit range, scaled up by the zero low bits left-justification leaves, so a
+	 * 4-bit sample of 15 (stored as {@code 0xF0}) reads as full scale.</p>
+	 *
 	 * @param wavFile the file being opened, with its input stream set
 	 * @throws IOException if the header is missing, malformed or unsupported
 	 */
@@ -641,21 +651,15 @@ public class WavFile implements AutoCloseable {
 		if (!foundData) throw new IOException("Did not find a data chunk");
 
 		// Calculate the scaling factor for converting to a normalised double
+		int containerBits = 8 * wavFile.bytesPerSample;
 		if (wavFile.validBits > 8) {
-			// If more than 8 validBits, data is signed. Compute 2^(validBits-1)
-			// in floating point: an integer shift overflows at validBits == 32
-			// (int) and again at validBits == 64 (long, where 1L << 63 is
-			// Long.MIN_VALUE), and either overflow sign-inverts every sample.
-			// Math.scalb returns the power-of-two exactly within the range a
-			// double can represent, which is sufficient because floatScale is
-			// only used to normalise samples into the [-1.0, 1.0] range.
+			// Signed samples, scaled by the container's range because a narrower sample is left-justified
 			wavFile.floatOffset = 0;
-			wavFile.floatScale = Math.scalb(1.0, wavFile.validBits - 1);
+			wavFile.floatScale = Math.scalb(1.0, containerBits - 1);
 		} else {
-			// Else if 8 or less validBits, data is unsigned
-			// Conversion required dividing by max positive value
+			// Unsigned samples in a single byte, scaled by the valid-bit range shifted to its left-justified position
 			wavFile.floatOffset = -1;
-			wavFile.floatScale = 0.5 * ((1 << wavFile.validBits) - 1);
+			wavFile.floatScale = Math.scalb(0.5 * ((1 << wavFile.validBits) - 1), containerBits - wavFile.validBits);
 		}
 
 		wavFile.bufferPointer = 0;
@@ -765,13 +769,33 @@ public class WavFile implements AutoCloseable {
 	 * outside {@code [-1.0, 1.0]} at full scale. Without the clamp, an
 	 * out-of-range value exceeds the sample's byte width and {@link #writeSample}
 	 * keeps only its low bytes, which wraps it to a sample of the opposite sign.
+	 * The value is quantised to {@link #validBits} and placed left-justified in its
+	 * byte container, as the WAVE format stores a sample narrower than its container.
+	 *
+	 * <p>The quantised value is capped at the largest value {@link #validBits} can
+	 * hold before it is shifted. Above 53 bits the scale's maximum rounds up to a
+	 * power of two when held as a double, so full scale would otherwise reach the
+	 * sign bit and be written as negative full scale.</p>
 	 *
 	 * @param value the normalized sample
 	 * @return the integer sample value to write
 	 */
 	private long toSample(double value) {
 		double clamped = Math.max(-1.0, Math.min(1.0, value));
-		return (long) (floatScale * (floatOffset + clamped));
+		long maximum = validBits > 8 ? Long.MAX_VALUE >> (64 - validBits) : (1L << validBits) - 1;
+		long quantised = Math.min(maximum, (long) (floatScale * (floatOffset + clamped)));
+		return quantised << getPaddingBits();
+	}
+
+	/**
+	 * Returns the number of unused low bits in each sample's byte container: zero
+	 * when the bit depth is a whole number of bytes, and otherwise the zero bits a
+	 * left-justified sample leaves below its value (four for 20-bit samples).
+	 *
+	 * @return the padding bits per sample
+	 */
+	public int getPaddingBits() {
+		return 8 * bytesPerSample - validBits;
 	}
 
 	/**
