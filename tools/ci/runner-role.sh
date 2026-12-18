@@ -137,27 +137,36 @@ runner_role_read_pat() {
 # into a fresh owner-only file that mktemp creates exclusively, which is then
 # hard-linked to FILE. A link fails on any entry at FILE, where a redirection,
 # even under noclobber, would open a FIFO or device and write the token to it.
+# An INT or TERM while the temporary file exists removes it before exiting,
+# and tools/ci/.gitignore ignores **.env.* should a KILL leave it behind.
 runner_role_write_env() {
-    local file="$1" instance="$2" os_label="$3" repository="$4" tmp linked=true
+    local file="$1" instance="$2" os_label="$3" repository="$4" tmp="" linked=true saved_int saved_term
     if [ -e "${file}" ] || [ -L "${file}" ]; then
         echo "ERROR: ${file} already exists and is not a file this install wrote; remove it and run this again." >&2
         return 1
     fi
-    runner_role_read_pat "${repository}" || return 1
-    # TODO(review): an interrupt before rm leaves FILE.XXXXXX holding the token, which **.env does not ignore.
-    if ! tmp="$(umask 077 && mktemp "${file}.XXXXXX")"; then
+    if ! runner_role_read_pat "${repository}"; then
         ROLE_PAT=""
-        echo "ERROR: could not create a file beside ${file}." >&2
         return 1
     fi
-    if ! runner_role_env "${instance}" "${os_label}" "${repository}" "${ROLE_PAT}" > "${tmp}" \
+    saved_int="$(trap -p INT)"
+    saved_term="$(trap -p TERM)"
+    trap 'rm -f "${tmp}"; exit 130' INT
+    trap 'rm -f "${tmp}"; exit 143' TERM
+    if ! tmp="$(umask 077 && mktemp "${file}.XXXXXX")"; then
+        tmp=""
+        echo "ERROR: could not create a file beside ${file}." >&2
+        linked=false
+    elif ! runner_role_env "${instance}" "${os_label}" "${repository}" "${ROLE_PAT}" > "${tmp}" \
             || ! ln "${tmp}" "${file}" 2>/dev/null; then
         linked=false
     fi
-    rm -f "${tmp}"
+    [ -z "${tmp}" ] || rm -f "${tmp}"
     ROLE_PAT=""
+    eval "${saved_int:-trap - INT}"
+    eval "${saved_term:-trap - TERM}"
     if [ "${linked}" != true ]; then
-        echo "ERROR: could not create ${file}." >&2
+        [ -z "${tmp}" ] || echo "ERROR: could not create ${file}." >&2
         return 1
     fi
     echo "  Wrote ${file} (mode 600) for the ${instance} role."

@@ -591,18 +591,20 @@ class WaitOnlineTests(unittest.TestCase):
         self.assertIn("sudo systemctl disable --now u.service", result.stdout)
 
 
-def _claimed_directories(unit_dir, runner_dir, work_dir, installed="almostrealism-ci-runner-me.service"):
+def _claimed_directories(unit_dir, runner_dir, work_dir, installed="almostrealism-ci-runner-me.service",
+                         stage_dir="/home/r/ci-runner-me"):
     """Runs the install's check that no other installed unit uses this unit's directories."""
     with open(_LINUX_FLEET) as f:
         src = f.read()
-    match = re.search(r"    local other_unit other_dir claimed mine\n.*?\n    done\n", src, re.S)
+    match = re.search(r"    local other_unit other_dir other_stage claimed mine\n.*?\n    done\n"
+                      r"(?=    # systemd runs the service)", src, re.S)
     if match is None:
         raise AssertionError("no claimed directory check in %s" % _LINUX_FLEET)
     body = "f() {\n errors=0\n" + match.group(0) + " echo \"errors=${errors}\"\n}\nf\n"
-    return _bash(_functions("unit_value")
+    return _bash(_functions("unit_value", "paths_overlap")
                  + 'UNIT_DIR="$1"\nUNIT_BASE=almostrealism-ci-runner\n'
-                 + 'INSTALLED_UNIT="$1/$4"\nRUNNER_DIR="$2"\nWORK_DIR="$3"\n' + body,
-                 unit_dir, runner_dir, work_dir, installed)
+                 + 'INSTALLED_UNIT="$1/$4"\nRUNNER_DIR="$2"\nWORK_DIR="$3"\nSTAGE_DIR="$5"\n' + body,
+                 unit_dir, runner_dir, work_dir, installed, stage_dir)
 
 
 class ClaimedDirectoryTests(unittest.TestCase):
@@ -612,9 +614,12 @@ class ClaimedDirectoryTests(unittest.TestCase):
         self.units = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.units, True)
 
-    def _unit(self, name, runner_dir):
+    def _unit(self, name, runner_dir, stage_dir=None):
         with open(os.path.join(self.units, name), "w") as f:
-            f.write("[Service]\nExecStart=/bin/bash /s/bin/runner.sh /s/runner.env %s\n" % runner_dir)
+            f.write("[Service]\n")
+            if stage_dir is not None:
+                f.write("WorkingDirectory=%s\n" % stage_dir)
+            f.write("ExecStart=/bin/bash /s/bin/runner.sh /s/runner.env %s\n" % runner_dir)
 
     def test_no_other_unit_passes(self):
         result = _claimed_directories(self.units, "/home/r/actions-runner-me", "/home/r/actions-runner-me/_work")
@@ -643,6 +648,29 @@ class ClaimedDirectoryTests(unittest.TestCase):
                 self._unit("almostrealism-ci-runner-b.service", "/home/r/actions-runner")
                 result = _claimed_directories(self.units, "/home/r/actions-runner-me", work)
                 self.assertEqual("errors=1\n", result.stdout)
+
+    def test_a_directory_overlapping_another_units_stage_directory_is_refused(self):
+        for runner_dir in ("/home/r/ci-runner", "/home/r/ci-runner/x", "/home/r"):
+            with self.subTest(runner_dir=runner_dir):
+                self._unit("almostrealism-ci-runner.service", "/home/r/actions-runner", "/home/r/ci-runner")
+                result = _claimed_directories(self.units, runner_dir, "/srv/work-me", stage_dir="/srv/stage-me")
+                self.assertEqual("errors=1\n", result.stdout, result.stderr)
+                self.assertIn("stage directory /home/r/ci-runner", result.stderr)
+
+    def test_a_work_directory_inside_another_units_stage_directory_is_refused(self):
+        self._unit("almostrealism-ci-runner.service", "/home/r/actions-runner", "/home/r/ci-runner")
+        result = _claimed_directories(self.units, "/home/r/actions-runner-me", "/home/r/ci-runner/work")
+        self.assertEqual("errors=1\n", result.stdout, result.stderr)
+
+    def test_a_directory_overlapping_this_units_stage_directory_is_refused(self):
+        result = _claimed_directories(self.units, "/home/r/ci-runner-me/runner", "/srv/work-me")
+        self.assertEqual("errors=1\n", result.stdout, result.stderr)
+        self.assertIn("this unit's stage directory", result.stderr)
+
+    def test_a_sibling_whose_name_shares_a_prefix_is_not_an_overlap(self):
+        self._unit("almostrealism-ci-runner.service", "/home/r/actions-runner", "/home/r/ci-runner")
+        result = _claimed_directories(self.units, "/home/r/ci-runner2", "/home/r/ci-runner2/_work")
+        self.assertEqual("errors=0\n", result.stdout, result.stderr)
 
     def test_units_of_other_services_are_ignored(self):
         self._unit("unrelated.service", "/home/r/actions-runner-me")

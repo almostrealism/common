@@ -354,7 +354,10 @@ github_status() {
             return 1
         fi
     done
+    # The jq filters are single-quoted on purpose: $n is a jq variable.
+    # shellcheck disable=SC2016
     name="$("${jq}" -rn --arg n "${ENV_RUNNER_NAME}" '$n | @uri')"
+    # shellcheck disable=SC2016
     printf 'header = "Authorization: token %s"\n' "${ENV_GITHUB_PAT}" \
         | "${curl}" -fsS --config - -H "Accept: application/vnd.github+json" \
         "${API_BASE}/actions/runners?per_page=100&name=${name}" 2>/dev/null \
@@ -366,6 +369,17 @@ github_status() {
 # The value of KEY= in the unit file FILE (default: the installed unit).
 unit_value() {
     sed -n "s/^$1=//p" "${2:-${INSTALLED_UNIT}}" | head -1
+}
+
+# Whether directory A is directory B, lies inside it, or holds it, compared
+# after both are resolved; a job writing anywhere in one could reach the other.
+paths_overlap() {
+    local a b
+    a="$(realpath -m -- "$1")"
+    b="$(realpath -m -- "$2")"
+    case "${a%/}/" in "${b%/}/"*) return 0 ;; esac
+    case "${b%/}/" in "${a%/}/"*) return 0 ;; esac
+    return 1
 }
 
 # Everything the other commands need is in the registered unit.
@@ -564,15 +578,29 @@ cmd_install() {
     # runner or work directory share .runner and checkouts, and each install's
     # config.sh --replace takes over the other's registration. The other unit's
     # work tree is taken as its default, since only its runner reads its env.
-    local other_unit other_dir claimed mine
+    # Neither directory may overlap a stage directory, this unit's or another's,
+    # where its jobs could rewrite the staged runner.sh, env file and unit.
+    local other_unit other_dir other_stage claimed mine
+    for mine in "${RUNNER_DIR}" "${WORK_DIR}"; do
+        if paths_overlap "${mine}" "${STAGE_DIR}"; then
+            echo "  ✗ ${mine} overlaps this unit's stage directory ${STAGE_DIR}" >&2
+            errors=$((errors + 1))
+        fi
+    done
     for other_unit in "${UNIT_DIR}/${UNIT_BASE}"*.service; do
         if [ ! -f "${other_unit}" ] || [ "${other_unit}" = "${INSTALLED_UNIT}" ]; then
             continue
         fi
+        other_stage="$(unit_value WorkingDirectory "${other_unit}")"
         other_dir="$(unit_value ExecStart "${other_unit}" | awk '{print $4}')"
-        [ -n "${other_dir}" ] || continue
-        other_dir="$(realpath -m -- "${other_dir}")"
+        [ -z "${other_dir}" ] || other_dir="$(realpath -m -- "${other_dir}")"
         for mine in "${RUNNER_DIR}" "${WORK_DIR}"; do
+            if [ -n "${other_stage}" ] && paths_overlap "${mine}" "${other_stage}"; then
+                echo "  ✗ ${mine} overlaps ${other_unit##*/}'s stage directory ${other_stage}; give this" >&2
+                echo "      instance its own RUNNER_DIR and RUNNER_WORKDIR, or unset them for the defaults" >&2
+                errors=$((errors + 1))
+            fi
+            [ -n "${other_dir}" ] || continue
             for claimed in "${other_dir}" "${other_dir}/_work"; do
                 if [ "$(realpath -m -- "${mine}")" = "${claimed}" ]; then
                     echo "  ✗ ${mine} is already used by ${other_unit##*/} (as ${claimed}); give this" >&2

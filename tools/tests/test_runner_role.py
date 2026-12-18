@@ -143,7 +143,7 @@ class RoleWriteEnvTests(unittest.TestCase):
     """runner_role_write_env with a stand-in curl that answers with STATUS."""
 
     def _write(self, status, target_exists=False, token="ghp_token", screen="",
-               path_prefix=""):
+               path_prefix="", after=""):
         """Calls runner_role_write_env with untrusted_program stubbed to echo SCREEN."""
         tmp = tempfile.mkdtemp()
         bin_dir = os.path.join(tmp, "bin")
@@ -158,7 +158,7 @@ class RoleWriteEnvTests(unittest.TestCase):
             with open(target, "w") as f:
                 f.write("KEEP=1\n")
         result = _bash(f'untrusted_program() {{ printf "%s" "{screen}"; }}; {path_prefix}'
-                       f'runner_role_write_env "{target}" deploy-agent-x linux o/r',
+                       f'runner_role_write_env "{target}" deploy-agent-x linux o/r{after}',
                        env={"PATH": f"{bin_dir}:{os.environ['PATH']}", "GITHUB_PAT": token},
                        stdin=subprocess.DEVNULL)
         return result, target, tmp
@@ -207,6 +207,21 @@ class RoleWriteEnvTests(unittest.TestCase):
         self.assertEqual(["deploy-agent-x.env"],
                          sorted(n for n in os.listdir(tmp) if n.startswith("deploy-agent-x")))
 
+    def test_an_interrupt_while_writing_removes_the_temporary_file(self):
+        """A TERM before the link leaves neither FILE nor the token-bearing temporary file."""
+        result, _, tmp = self._write(
+            "201", path_prefix='runner_role_env() { echo GITHUB_PAT=ghp_token; kill -TERM $$; sleep 5; }; ')
+        self.assertEqual(143, result.returncode, result.stderr)
+        self.assertEqual([], [n for n in os.listdir(tmp) if n.startswith("deploy-agent-x")])
+
+    def test_the_callers_signal_handling_is_restored(self):
+        result, _, _ = self._write(
+            "201", path_prefix="trap 'echo kept' INT; ",
+            after="; trap -p INT; trap -p TERM")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("trap -- 'echo kept' SIGINT", result.stdout)
+        self.assertNotIn("SIGTERM", result.stdout)
+
     def test_a_fifo_at_the_path_never_receives_the_token(self):
         """A FIFO is refused before the token is asked for, not opened and written to."""
         tmp = tempfile.mkdtemp()
@@ -243,6 +258,23 @@ class RoleWriteEnvTests(unittest.TestCase):
         self.assertIn("curl is not on PATH", result.stderr)
         self.assertFalse(os.path.exists(target))
         self.assertFalse(os.path.exists(os.path.join(tmp, "curl-config")))
+
+
+class RoleEnvIgnoreTests(unittest.TestCase):
+    """The env file and an interrupted write's temporary name are never staged."""
+
+    def _ignored(self, path):
+        return subprocess.run(
+            ["git", "check-ignore", "-q", "--no-index", path],
+            cwd=_REPO_ROOT, capture_output=True, timeout=30).returncode == 0
+
+    def test_an_interrupted_writes_temporary_name_is_ignored(self):
+        self.assertTrue(self._ignored("tools/ci/linux/deploy-agent-spark.env.AbC123"))
+        self.assertTrue(self._ignored("tools/ci/macos/deploy-agent-spark.env.AbC123"))
+
+    def test_the_env_file_is_ignored_and_the_example_is_not(self):
+        self.assertTrue(self._ignored("tools/ci/linux/deploy-agent-spark.env"))
+        self.assertFalse(self._ignored("tools/ci/linux/.env.example"))
 
 
 if __name__ == "__main__":
