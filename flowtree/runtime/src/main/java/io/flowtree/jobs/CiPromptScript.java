@@ -56,14 +56,31 @@ public final class CiPromptScript {
     /** The builder script. */
     private final Path script;
 
+    /** The directory the builder's output and transcript files are created in. */
+    private final Path temporaryDirectory;
+
     /**
-     * Creates the builder named {@code scriptName} in {@code directory}.
+     * Creates the builder named {@code scriptName} in {@code directory}, whose
+     * temporary files go to the system temporary directory.
      *
      * @param directory  the prompt directory
      * @param scriptName the builder's file name, such as {@code build-review-prompt.sh}
      */
     public CiPromptScript(Path directory, String scriptName) {
+        this(directory, scriptName, Paths.get(System.getProperty("java.io.tmpdir")));
+    }
+
+    /**
+     * Creates the builder named {@code scriptName} in {@code directory}, whose
+     * output and transcript files are created in {@code temporaryDirectory}.
+     *
+     * @param directory          the prompt directory
+     * @param scriptName         the builder's file name, such as {@code build-review-prompt.sh}
+     * @param temporaryDirectory an existing directory for the builder's temporary files
+     */
+    CiPromptScript(Path directory, String scriptName, Path temporaryDirectory) {
         this.script = directory.resolve(scriptName);
+        this.temporaryDirectory = temporaryDirectory;
     }
 
     /**
@@ -89,8 +106,8 @@ public final class CiPromptScript {
         if (!Files.isRegularFile(script)) {
             throw new IOException("Prompt builder not found: " + script);
         }
-        Path output = Files.createTempFile("ci-prompt-", ".txt");
-        Path transcript = Files.createTempFile("ci-prompt-log-", ".txt");
+        Path output = Files.createTempFile(temporaryDirectory, "ci-prompt-", ".txt");
+        Path transcript = Files.createTempFile(temporaryDirectory, "ci-prompt-log-", ".txt");
         Process process = null;
         try {
             ProcessBuilder builder = new ProcessBuilder("bash", script.toString(), output.toString());

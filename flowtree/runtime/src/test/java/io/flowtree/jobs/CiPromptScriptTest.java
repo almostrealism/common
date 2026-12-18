@@ -26,7 +26,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Optional;
@@ -57,9 +56,11 @@ public class CiPromptScriptTest extends TestSuiteBase {
     @After
     public void tearDown() throws IOException {
         if (builderPid > 0) ProcessHandle.of(builderPid).ifPresent(ProcessHandle::destroyForcibly);
-        try (DirectoryStream<Path> files = Files.newDirectoryStream(directory)) {
-            for (Path file : files) Files.deleteIfExists(file);
+        Path temporary = directory.resolve("tmp");
+        if (Files.isDirectory(temporary)) {
+            for (Path file : filesIn(temporary)) Files.deleteIfExists(file);
         }
+        for (Path file : filesIn(directory)) Files.deleteIfExists(file);
         Files.deleteIfExists(directory);
     }
 
@@ -75,8 +76,8 @@ public class CiPromptScriptTest extends TestSuiteBase {
                 "echo $$ > \"$PID_FILE\"\n"
                         + "while true; do echo partial > \"$1\"; sleep 0.1; done\n",
                 StandardCharsets.UTF_8);
-        CiPromptScript script = new CiPromptScript(directory, "slow-builder.sh");
-        Set<Path> before = promptFiles();
+        Path temporary = Files.createDirectory(directory.resolve("tmp"));
+        CiPromptScript script = new CiPromptScript(directory, "slow-builder.sh", temporary);
 
         AtomicReference<Throwable> failure = new AtomicReference<>();
         Thread renderer = new Thread(() -> {
@@ -104,21 +105,43 @@ public class CiPromptScriptTest extends TestSuiteBase {
                 builder.isPresent() && builder.get().isAlive());
 
         Thread.sleep(500);
-        Set<Path> left = promptFiles();
-        left.removeAll(before);
-        assertTrue("no ci-prompt temporary file is left behind: " + left, left.isEmpty());
+        Set<Path> left = filesIn(temporary);
+        assertTrue("no temporary file is left behind: " + left, left.isEmpty());
     }
 
     /**
-     * Returns the {@code ci-prompt-*.txt} files in the temporary directory.
+     * A builder that succeeds has its prompt returned, and its output and
+     * transcript files are created in the temporary directory the script was
+     * given and removed from it afterwards.
+     */
+    @Test(timeout = 30000)
+    public void renderReturnsThePromptAndRemovesItsFiles() throws Exception {
+        Files.writeString(directory.resolve("builder.sh"),
+                "ls \"$(dirname \"$1\")\" > \"$SEEN_FILE\"\n"
+                        + "printf 'prompt for %s' \"$BRANCH\" > \"$1\"\n",
+                StandardCharsets.UTF_8);
+        Path temporary = Files.createDirectory(directory.resolve("tmp"));
+        Path seen = directory.resolve("seen.txt");
+        CiPromptScript script = new CiPromptScript(directory, "builder.sh", temporary);
+
+        String prompt = script.render(Map.of("BRANCH", "feature/x", "SEEN_FILE", seen.toString()));
+
+        assertEquals("prompt for feature/x", prompt);
+        String listed = Files.readString(seen, StandardCharsets.UTF_8);
+        assertTrue("the output file was in the given directory: " + listed, listed.contains("ci-prompt-"));
+        assertTrue("the transcript was in the given directory: " + listed, listed.contains("ci-prompt-log-"));
+        assertTrue("nothing is left behind", filesIn(temporary).isEmpty());
+    }
+
+    /**
+     * Returns the files in {@code dir}.
      *
+     * @param dir the directory to list
      * @return the files currently present
      */
-    private static Set<Path> promptFiles() throws IOException {
+    private static Set<Path> filesIn(Path dir) throws IOException {
         Set<Path> found = new HashSet<>();
-        // TODO(review): scanning the shared tmpdir can flake if another render runs concurrently; consider an injectable temp directory
-        Path tmp = Paths.get(System.getProperty("java.io.tmpdir"));
-        try (DirectoryStream<Path> files = Files.newDirectoryStream(tmp, "ci-prompt-*.txt")) {
+        try (DirectoryStream<Path> files = Files.newDirectoryStream(dir)) {
             for (Path file : files) found.add(file);
         }
         return found;

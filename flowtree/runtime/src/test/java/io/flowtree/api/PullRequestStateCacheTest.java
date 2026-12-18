@@ -114,6 +114,16 @@ public class PullRequestStateCacheTest extends TestSuiteBase {
     private final Set<String> failingPages = ConcurrentHashMap.newKeySet();
 
     /**
+     * Repositories, by {@code owner/repo}, whose repository-wide requests the
+     * stub answers once and then fails with a server error, as when GitHub
+     * goes down part way through a listing.
+     */
+    private final Set<String> failingRefetches = ConcurrentHashMap.newKeySet();
+
+    /** Repository-wide requests received, by {@code owner/repo}. */
+    private final Map<String, AtomicInteger> pageRequests = new ConcurrentHashMap<>();
+
+    /**
      * A request the stub holds back until the test releases it.
      *
      * @param arrived counted down when the request reaches the stub
@@ -432,16 +442,44 @@ public class PullRequestStateCacheTest extends TestSuiteBase {
         List<JsonNode> completeAnswer = cache.pullRequests(complete, "feature/b-2");
         assertTrue("the complete page still answers", completeAnswer != null);
         assertEquals(1, completeAnswer.size());
-        int lookedUp = 0;
         for (int n = 1; n <= 70; n++) {
             String branch = "feature/b-" + n;
-            if (headRequestCount(busy, branch) == 0) continue;
-            lookedUp++;
+            assertEquals("each branch off the page is looked up once: " + branch,
+                    1, headRequestCount(busy, branch));
             List<JsonNode> answer = cache.pullRequests(busy, branch);
-            assertTrue("a looked-up branch answers: " + branch, answer != null);
+            assertTrue("every branch answers: " + branch, answer != null);
             assertEquals(1, answer.size());
         }
-        assertTrue("branches were looked up", lookedUp > 0);
+    }
+
+    /**
+     * When a page goes stale during the branch lookups and GitHub then fails
+     * to list it again, the rest of that repository's branches are not looked
+     * up and the page is not asked for again branch by branch: one failed
+     * re-fetch stops the repository, and {@link PullRequestStateCache#warm}
+     * makes only its one closing attempt after that.
+     */
+    @Test(timeout = 60000)
+    public void failedRefetchDuringBranchLookupsStopsTheRepository() {
+        String busy = seedRepository("ttl-refetch-outage", 170);
+        failingRefetches.add(busy);
+        AtomicLong now = new AtomicLong(1_000_000L);
+        requestClock = now;
+        PullRequestStateCache cache = new PullRequestStateCache(now::get);
+        List<Workstream> workstreams = new ArrayList<>();
+        for (int n = 1; n <= 70; n++) workstreams.add(workstream(busy, "feature/b-" + n));
+
+        cache.warm(handler, workstreams);
+
+        assertEquals("the first page, one failed re-fetch, and warm's closing attempt",
+                3, pageRequests.get(busy).get());
+        assertEquals(1, headRequestCount(busy, "feature/b-1"));
+        assertEquals("branches after the failed re-fetch are not looked up",
+                0, headRequestCount(busy, "feature/b-70"));
+        int lookedUp = 0;
+        for (int n = 1; n <= 70; n++) lookedUp += headRequestCount(busy, "feature/b-" + n);
+        assertTrue("the lookups stopped part way: " + lookedUp, lookedUp > 0 && lookedUp < 70);
+        assertNull("a stale page answers nothing", cache.pullRequests(busy, "feature/b-1"));
     }
 
     /**
@@ -746,9 +784,12 @@ public class PullRequestStateCacheTest extends TestSuiteBase {
                 respond(exchange, 502, "{\"message\":\"Server Error\"}");
                 return;
             }
-        } else if (failingPages.contains(repo)) {
-            respond(exchange, 502, "{\"message\":\"Server Error\"}");
-            return;
+        } else {
+            int received = pageRequests.computeIfAbsent(repo, k -> new AtomicInteger()).incrementAndGet();
+            if (failingPages.contains(repo) || (received > 1 && failingRefetches.contains(repo))) {
+                respond(exchange, 502, "{\"message\":\"Server Error\"}");
+                return;
+            }
         }
         int perPage = Integer.parseInt(query.getOrDefault("per_page", "30"));
         for (ObjectNode pr : ordered) {
