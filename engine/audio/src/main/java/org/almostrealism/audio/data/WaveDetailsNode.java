@@ -17,6 +17,7 @@
 package org.almostrealism.audio.data;
 
 import io.almostrealism.relation.Tree;
+import io.almostrealism.util.FrequencyCache;
 import org.almostrealism.audio.AudioLibrary;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.io.SystemUtils;
@@ -28,7 +29,6 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -54,7 +54,7 @@ import java.util.stream.Collectors;
  * several paths (which gives it several content identifiers, and so several
  * records) is listed once, under the first of its paths to rank. Two files
  * with the same name are the same sound when they score the same, or when they
- * decode to the same audio (see {@link WaveData#digest()}); two different
+ * decode to the same audio (see {@link WaveData#signature()}); two different
  * sounds that share a name are both listed.
  * <p>
  * Similarity scores are computed by
@@ -98,22 +98,20 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 	/** The digest recorded for a file that cannot be decoded, which matches no other. */
 	private static final String UNREADABLE = "";
 
-	/** The most digests {@link #audioDigests} keeps before it forgets the least recently used. */
+	/** The most distinct digests {@link #audioDigests} keeps before it evicts the least valuable. */
 	private static final int MAX_AUDIO_DIGESTS = 4096;
 
 	/**
-	 * Digests of decoded audio, by content identifier. Only files sharing a name
-	 * with another file in a column are ever decoded, and at most
-	 * {@link #MAX_AUDIO_DIGESTS} are kept (least recently used first to go), so
-	 * the cache stays small however many libraries and columns a session opens.
+	 * {@link WaveData#signature() Signatures of decoded audio}, by content
+	 * identifier. Only files sharing a name with another file in a column are
+	 * ever decoded, and at most {@link #MAX_AUDIO_DIGESTS} distinct digests are
+	 * kept, so the cache stays small however many libraries and columns a session
+	 * opens. Identifiers whose audio is the same share one entry, and are evicted
+	 * together. A {@link FrequencyCache} is not thread-safe, so every access
+	 * synchronizes on it.
 	 */
-	private static final Map<String, String> audioDigests = Collections.synchronizedMap(
-			new LinkedHashMap<>(16, 0.75f, true) {
-				@Override
-				protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
-					return size() > MAX_AUDIO_DIGESTS;
-				}
-			});
+	private static final FrequencyCache<String, String> audioDigests =
+			new FrequencyCache<>(MAX_AUDIO_DIGESTS, 0.4);
 
 	/**
 	 * When set, every candidate child that is dropped, or kept under a file name
@@ -394,7 +392,7 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 	}
 
 	/**
-	 * Returns the {@link WaveData#digest() digest of the decoded audio} of the
+	 * Returns the {@link WaveData#signature() signature of the decoded audio} of the
 	 * given sound, decoding its file the first time the sound's content
 	 * identifier is asked for and answering from {@link #audioDigests} after
 	 * that. A content identifier names the file's bytes, so the audio it decodes
@@ -408,17 +406,24 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 	private String audioDigest(ListedSound sound) {
 		if (sound.identifier() == null) return UNREADABLE;
 
-		String cached = audioDigests.get(sound.identifier());
+		String cached;
+		synchronized (audioDigests) {
+			cached = audioDigests.get(sound.identifier());
+		}
+
 		if (cached != null) return cached;
 
 		String digest = decodeDigest(sound.path());
-		audioDigests.put(sound.identifier(), digest);
+		synchronized (audioDigests) {
+			audioDigests.put(sound.identifier(), digest);
+		}
+
 		return digest;
 	}
 
 	/**
 	 * Decodes the file at the given path and returns the
-	 * {@link WaveData#digest() digest of its audio}.
+	 * {@link WaveData#signature() signature of its audio}.
 	 *
 	 * @param path the file path
 	 * @return the digest, or an empty string if the file cannot be decoded
@@ -428,7 +433,7 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 
 		try {
 			data = WaveData.load(new File(path));
-			return data == null ? UNREADABLE : data.digest();
+			return data == null ? UNREADABLE : data.signature();
 		} catch (IOException | RuntimeException e) {
 			warn("Could not decode " + path + " to compare it with a file of the same name", e);
 			return UNREADABLE;
