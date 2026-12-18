@@ -690,6 +690,25 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 	 * its MD5 identifier. Records newly-written WAVs and newly-added store ids
 	 * into the supplied rollback accumulators.
 	 *
+	 * <p>A member already in the library is referenced where it lies: the content
+	 * is identical by construction, and copying it again under a second name would
+	 * add a duplicate the user never asked for.
+	 *
+	 * <p>Otherwise the member goes to a fresh target. That path may have held other
+	 * bytes earlier in this JVM (a rolled-back save, a file the user since deleted,
+	 * or one since overwritten), and the identity cached for it would then name
+	 * that content: the collision check would accept the wrong file, and the
+	 * indexing and analysis after it would record the wrong one. The cached
+	 * identity is therefore forgotten first, so both read the bytes there now.
+	 *
+	 * <p>The member is indexed now rather than at the next refresh. Until it is,
+	 * it is invisible to everything that reads the index: the group claims no
+	 * file, so the member also shows as a loose row; and a later member of the
+	 * same save with identical audio finds nothing to reuse, and is written again
+	 * under its own name as an unclaimed copy. It is then analysed through the
+	 * single-sample path, so it lands in the main details store with its
+	 * similarity embedding.
+	 *
 	 * @param layer        the audio layer to store
 	 * @param wavSource    per-layer source WAV resolver
 	 * @param targetSource per-layer destination resolver, or {@code null} to
@@ -718,21 +737,14 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 				? library.getStore().containsKey(md5)
 				: library.get(md5) != null;
 
-		/* A member already in the library is referenced where it lies: the
-		   content is identical by construction, and copying it again under a
-		   second name would add a duplicate the user never asked for. */
+		// Reuse a file already in the library rather than copying it again
 		File target = reusableFileFor(md5);
 
 		if (target == null) {
 			target = targetSource == null ? null : targetSource.apply(layer);
 			if (target == null) target = new File(libraryRoot, md5 + ".wav");
 
-			/* The path may have held other bytes earlier in this JVM (a
-			   rolled-back save, a file the user since deleted, or one since
-			   overwritten), and the identity cached for it would then name that
-			   content: the collision check below would accept the wrong file,
-			   and the indexing and analysis after it would record the wrong
-			   one. Forgetting it first makes both read the bytes there now. */
+			// The path may have held other bytes earlier; read what it holds now
 			FileWaveDataProvider.forgetFile(target);
 
 			if (target.exists()) {
@@ -747,16 +759,9 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 			}
 		}
 
-		/* Indexed now rather than at the next refresh. Until it is, the
-		   member is invisible to everything that reads the index: the group
-		   claims no file, so the member also shows as a loose row; and a
-		   later member of this same save with identical audio finds nothing
-		   to reuse, and is written again under its own name as an unclaimed
-		   copy. */
+		// Index now so later members of this save can reuse it
 		library.indexFile(target);
 
-		// Route through the existing single-sample analysis path so the member
-		// lands in the main details store with its similarity embedding.
 		WaveDetails details = library.getDetailsForFileAwait(target.getAbsolutePath(), true);
 		if (details == null) {
 			throw new GroupSaveException("Analysis failed for audio layer " + layer.getLayerId());
