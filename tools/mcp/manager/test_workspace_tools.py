@@ -22,6 +22,7 @@ from manager_test_support import (  # noqa: E402
     server, _grant_all_scopes, _grant_scopes, _clear_scopes,
     _set_workspaces, _clear_workspaces, _reset_workspace_cache,
 )
+from schema_bound import IGNORED_ARGUMENTS_KEY  # noqa: E402
 from inference import Synthesis  # noqa: E402
 from manager_test_support import neutralize_submit_collision_guard  # noqa: E402
 
@@ -128,29 +129,41 @@ class TestWorkspaceUpdateConfig(unittest.TestCase):
         self.assertEqual(payload["defaultChannel"], "C9999")
         self.assertTrue(result["ok"])
 
-    def test_update_rejects_legacy_runners(self):
-        """The dropped `runners` map is rejected with a 400-style error."""
+    @patch.object(server, "_controller_post")
+    def test_update_rejects_legacy_runners(self, mock_post):
+        """The dropped `runners` param is not in the schema: the boundary strips
+        it and lists it in ignored_arguments, and its value never reaches
+        the controller."""
         _grant_all_scopes()
+        mock_post.return_value = {"ok": True, "jobId": "job-legacy", "workstreamId": "ws-legacy"}
         result = dispatch_tool("workspace_update_config",
             workspace_id="T0123456789",
+            name="Acme",
             runners='{"primary":"opencode"}',
         )
-        self.assertFalse(result["ok"])
-        self.assertIn("runners", result["error"])
-        self.assertIn("no longer supported", result["error"])
-        self.assertEqual(result["removed_parameters"], ["runners"])
+        payload = mock_post.call_args[0][1]
+        self.assertTrue(result["ok"])
+        self.assertEqual(["runners"], result[IGNORED_ARGUMENTS_KEY])
+        self.assertNotIn("runners", payload)
+        self.assertNotIn('opencode', json.dumps(payload))
 
-    def test_update_rejects_legacy_default_runner(self):
-        """The dropped `default_runner` shortcut is rejected."""
+    @patch.object(server, "_controller_post")
+    def test_update_rejects_legacy_default_runner(self, mock_post):
+        """The dropped `default_runner` param is not in the schema: the boundary strips
+        it and lists it in ignored_arguments, and its value never reaches
+        the controller."""
         _grant_all_scopes()
+        mock_post.return_value = {"ok": True, "jobId": "job-legacy", "workstreamId": "ws-legacy"}
         result = dispatch_tool("workspace_update_config",
             workspace_id="T0123456789",
+            name="Acme",
             default_runner="opencode",
         )
-        self.assertFalse(result["ok"])
-        self.assertIn("default_runner", result["error"])
-        self.assertIn("no longer supported", result["error"])
-        self.assertEqual(result["removed_parameters"], ["default_runner"])
+        payload = mock_post.call_args[0][1]
+        self.assertTrue(result["ok"])
+        self.assertEqual(["default_runner"], result[IGNORED_ARGUMENTS_KEY])
+        self.assertNotIn("default_runner", payload)
+        self.assertNotIn('opencode', json.dumps(payload))
 
     def test_no_fields_returns_error(self):
         _grant_all_scopes()

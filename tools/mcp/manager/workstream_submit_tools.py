@@ -58,7 +58,7 @@ QueueBehindInflight = Annotated[bool, Field(description=(
     "because two jobs on one branch collide. It does not wait or reorder; it "
     "submits now. Default false."))]
 
-@mcp.tool(retired_arguments=server._reject_removed_config_params)
+@mcp.tool()
 def workstream_submit_task(
     prompt: str = "",
     job_type: str = "",

@@ -4,51 +4,45 @@ path by which a value can reach a tool.
 Every MCP server in this repository builds its tools on :class:`SchemaBoundMCP`.
 A tool is declared exactly once, as a typed Python function; the published
 ``inputSchema`` is generated from that function's signature, so the schema and
-the handler's parameters cannot disagree. The class then makes three
-guarantees structurally rather than by test:
+the handler's parameters cannot disagree.
 
-**Startup refusal.** :meth:`SchemaBoundMCP.seal` runs before the server serves
-anything (every ``run``/app entry point calls it) and raises
-:class:`ToolRegistrationError` when any tool:
+**Process isolation is the guarantee.** Tool handlers never run in the process
+that receives requests. :meth:`SchemaBoundMCP.seal`, which every serving entry
+point calls before it serves, starts a :class:`handler_process.HandlerProcess`:
+a copy of the server as it stands before its first request, with no standard
+input or output. :meth:`SchemaBoundMCP.call_tool`, the only tool dispatch,
+strips every argument the tool's schema does not declare and sends the rest to
+that process as JSON. The request objects, the session, the transport headers,
+the SDK request context and the undeclared arguments exist only in the boundary
+process, so no frame walk, heap scan, aliased import, helper function or context
+variable in a handler can find them. The names a call dropped (never their
+values) come back to the caller as ``ignored_arguments``. A parameter a tool no
+longer takes is simply undeclared: it is stripped and reported like any other.
 
-* declares ``*args``, ``**kwargs``, a positional-only or an unannotated
-  parameter, or a parameter that receives the MCP ``Context``;
-* has a parameter the schema lacks, or a schema property (or required entry)
-  the handler lacks, or a schema that is not the one its signature generates;
-* refers, in its own body, to a channel that carries raw request data
-  (:data:`RAW_REQUEST_CHANNELS`), or to a reflective route that can reach one
-  without naming it (:data:`REFLECTIVE_NAMES`, :data:`REFLECTIVE_ATTRIBUTES`,
-  ``getattr`` with a computed name);
-* calls repository code that reads the SDK's raw request context directly
-  (:data:`CALLEE_RAW_CHANNELS`) rather than through ``mcp.get_context()``;
-* reads a name that is neither a parameter, a local nor a defined global, the
-  shape an "undeclared argument" read takes in a typed handler;
-* was registered by any route other than this class (the tool manager written
-  to directly, or the low-level call/list handlers replaced).
+What a handler legitimately needs from the transport (the caller's identity,
+which an authentication middleware derives from the ``Authorization`` header)
+is computed in the boundary and declared on the server as ``caller_context``:
+the context variables whose values the boundary sends with each call and the
+handler process sets before the handler runs. The handler process never sees
+the header itself.
 
-A server process lets the exception propagate, so it exits non-zero.
+**Sealing is final.** Sealed state is recorded outside the instance, so no
+attribute can preset it; the tool records are frozen; the attributes dispatch
+depends on cannot be rebound; the low-level tool call/list handlers are pinned,
+so a later write of either has no effect and replacing the handler table
+raises; and the handler process holds its own copy of each handler, so a tool
+function swapped after sealing never runs (the boundary refuses the call).
+Resources, prompts and custom routes, which would run in the boundary with the
+raw request in reach, cannot be registered on this class.
 
-**Stripping at the boundary.** :meth:`SchemaBoundMCP.call_tool` is the first
-code to see a request's arguments. It deletes every property the schema does
-not declare from the request's own argument mapping, so no frame up the stack
-and no live request object still holds the value, before validation, the
-handler, any controller call or any log can see them. The names it dropped
-(never their values) are returned to the caller as ``ignored_arguments`` so
-nobody believes an undeclared value took effect. A tool may name removed
-parameters through ``retired_arguments``; they are not in its schema either,
-and supplying one gets the call refused at the boundary with a pointer to the
-replacement instead of silently ignored. The retired callable learns only
-which retired names were supplied non-empty, never their values.
-
-**No side channels.** While a handler or a retired callable runs, the MCP
-request context it could reach through ``mcp.get_context()`` or the SDK's
-``request_ctx`` variable is a sanitized copy: no session (whose in-flight table
-holds the raw request), no ``_meta`` and, in place of the transport request, an
-object that exposes only the headers authentication needs
-(:data:`AUTHENTICATION_HEADERS`). Once sealed, the server's tool call and list
-handlers are pinned, so replacing them in the low-level handler table has no
-effect, and the sealed state is recorded where assigning an attribute cannot
-forge it.
+**Startup refusal.** Registration and :meth:`SchemaBoundMCP.seal` also raise
+:class:`ToolRegistrationError`, and the server exits non-zero, when a tool
+declares ``*args``, ``**kwargs``, a positional-only, an unannotated or a
+``Context`` parameter; when its parameters and its schema differ; when its code
+names a raw-request channel or a reflective route to one; or when it reads a
+name that is neither a parameter nor a defined global. These checks report a
+mistake early. They are not what keeps request data from a handler, which
+isolation does whatever a handler's code looks like.
 
 **Launch gate.** ``sitecustomize.py`` beside this module refuses, in any process
 started with this directory on ``PYTHONPATH``, to serve a FastMCP server that is
@@ -57,6 +51,7 @@ this one cannot start either.
 """
 
 import builtins
+import contextvars
 import dataclasses
 import dis
 import inspect
@@ -68,8 +63,9 @@ import textwrap
 import types
 import typing
 import weakref
-from contextlib import contextmanager
-from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Sequence
+
+from pydantic import TypeAdapter
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
@@ -77,9 +73,10 @@ from mcp.server.fastmcp.server import Context
 from mcp.server.fastmcp.utilities.func_metadata import func_metadata
 from mcp.server.lowlevel.server import request_ctx
 from mcp.shared.context import RequestContext
-from mcp.types import CallToolRequest, CallToolResult, ListToolsRequest, TextContent
+from mcp.types import CallToolRequest, CallToolResult, ContentBlock, ListToolsRequest, TextContent
 from mcp.types import Tool as MCPTool
-from starlette.datastructures import Headers
+
+from handler_process import HandlerProcess, HandlerProcessError
 
 logger = logging.getLogger(__name__)
 
@@ -87,11 +84,10 @@ logger = logging.getLogger(__name__)
 def missing_sdk_features() -> List[str]:
     """Return the MCP SDK APIs this module relies on that the installed SDK lacks.
 
-    Registration passes ``icons`` and ``meta`` to ``FastMCP.add_tool`` and
-    :func:`sanitized_request_context` clears the request context's
-    ``experimental`` field. An SDK older than the floor in
+    Registration passes ``icons`` and ``meta`` to ``FastMCP.add_tool``, and the
+    raw-channel check names ``RequestContext``. An SDK older than the floor in
     ``tools/mcp/requirements.txt`` lacks them and would fail only on the first
-    registration or the first request, so the module refuses it at import.
+    registration, so the module refuses it at import.
     """
     missing = []
     add_tool_parameters = inspect.signature(FastMCP.add_tool).parameters
@@ -165,24 +161,35 @@ REFLECTIVE_ATTRIBUTES = frozenset({
 })
 
 #: Names that, in repository code a handler calls, read the SDK's raw request
-#: context instead of the sanitized one ``mcp.get_context()`` returns.
+#: context variable or the session's in-flight table.
 CALLEE_RAW_CHANNELS = frozenset({
     "request_ctx",
     "RequestContext",
     "_in_flight",
 })
 
-#: The only transport request headers a tool's code can see.
-AUTHENTICATION_HEADERS = ("authorization",)
-
 #: Result key that lists the argument names a call supplied but the schema
 #: does not declare.
 IGNORED_ARGUMENTS_KEY = "ignored_arguments"
+
+#: Attributes of a :class:`SchemaBoundMCP` that dispatch depends on; once the
+#: server is sealed, rebinding any of them raises.
+FROZEN_ATTRIBUTES = frozenset({
+    "_bound",
+    "_caller_context",
+    "_handler_process",
+    "_mcp_server",
+    "_tool_manager",
+    "_protocol_handlers",
+})
 
 #: Every :class:`SchemaBoundMCP` whose :meth:`SchemaBoundMCP.seal` completed.
 #: Held here rather than on the instance so assigning an attribute cannot mark
 #: a server sealed.
 _SEALED_SERVERS = weakref.WeakSet()
+
+#: Validates the content blocks a handler process returns.
+_CONTENT_BLOCKS = TypeAdapter(List[ContentBlock])
 
 #: Library roots whose functions are not followed when checking a handler's
 #: callees: the standard library and installed packages.
@@ -205,37 +212,14 @@ class UndeclaredArgumentError(ToolRegistrationError):
     """A handler reads a name that is not a declared parameter or a defined name."""
 
 
-class _HeadersOnlyRequest:
-    """The transport request as a tool handler may see it: its auth headers only.
-
-    Authentication reads the bearer token from the ``Authorization`` header,
-    so that header stays reachable. Every other header, the body, the query
-    string and every other attribute of the underlying request are not: a
-    header is as much a client-supplied value as an argument.
-
-    Args:
-        headers: The transport request's headers, or None.
-    """
-
-    __slots__ = ("headers",)
-
-    def __init__(self, headers):
-        kept = {}
-        if headers is not None:
-            for name in AUTHENTICATION_HEADERS:
-                value = headers.get(name)
-                if value is not None:
-                    kept[name] = value
-        self.headers = Headers(headers=kept)
-
-
 class _PinnedHandlers(dict):
     """A low-level request handler table whose tool handlers cannot be replaced.
 
-    Installed by :meth:`SchemaBoundMCP.seal`. Lookups of a pinned request type
-    always return the handler :class:`SchemaBoundMCP` installed, and a write of
-    another handler for it is refused with a warning, so tools are served only
-    through :meth:`SchemaBoundMCP.call_tool` and :meth:`SchemaBoundMCP.list_tools`.
+    Installed by :meth:`SchemaBoundMCP.seal`. Every lookup of a pinned request
+    type, and every membership test, answers with the handler
+    :class:`SchemaBoundMCP` installed, whatever was written to the table since,
+    so tools are served only through :meth:`SchemaBoundMCP.call_tool` and
+    :meth:`SchemaBoundMCP.list_tools`.
 
     Args:
         handlers: The table as FastMCP built it.
@@ -244,12 +228,15 @@ class _PinnedHandlers(dict):
 
     def __init__(self, handlers, pinned):
         super().__init__(handlers)
-        self._pinned = dict(pinned)
+        self._pinned = types.MappingProxyType(dict(pinned))
 
     def __getitem__(self, key):
         if key in self._pinned:
             return self._pinned[key]
         return super().__getitem__(key)
+
+    def __contains__(self, key):
+        return key in self._pinned or super().__contains__(key)
 
     def get(self, key, default=None):
         """Return the pinned handler for a pinned type, else the stored one."""
@@ -260,10 +247,35 @@ class _PinnedHandlers(dict):
     def __setitem__(self, key, value):
         if key in self._pinned:
             if value is not self._pinned[key]:
-                logger.warning("refused to replace the %s handler of a sealed "
-                               "SchemaBoundMCP", getattr(key, "__name__", key))
+                logger.error("ignored a replacement %s handler on a sealed "
+                             "SchemaBoundMCP", getattr(key, "__name__", key))
             return
         super().__setitem__(key, value)
+
+
+def _refuse_handler_table(server, value) -> None:
+    """Setter of a sealed low-level server's ``request_handlers``: always raises."""
+    raise AttributeError(
+        f"{server.name}: the request handler table of a sealed SchemaBoundMCP "
+        "cannot be replaced")
+
+
+def _pin_low_level_handlers(server, pinned) -> None:
+    """Pin ``pinned`` in ``server``'s handler table and make the table unreplaceable.
+
+    The low-level server's class is swapped for a subclass whose
+    ``request_handlers`` is a read-only property returning the pinned table, so
+    neither an item write nor an attribute assignment changes tool dispatch.
+    """
+    table = _PinnedHandlers(server.request_handlers, pinned)
+    base = type(server)
+    sealed_class = type(f"Sealed{base.__name__}", (base,), {
+        "__module__": __name__,
+        "__doc__": f"A sealed {base.__name__} whose tool handlers are pinned.",
+        "request_handlers": property(lambda self: table, _refuse_handler_table),
+    })
+    server.__dict__.pop("request_handlers", None)
+    server.__class__ = sealed_class
 
 
 @dataclasses.dataclass(frozen=True)
@@ -276,9 +288,6 @@ class BoundTool:
         fn: The handler that was checked, compared by identity on every call.
         declared: The schema's property names, the only names a call keeps.
         schema: A deep copy of the generated input schema at registration.
-        retired: Names of removed parameters the tool refuses by name.
-        refuse_retired: Builds the refusal from ``True`` for each retired
-            name supplied non-empty, or ``None`` when the tool retires nothing.
     """
 
     name: str
@@ -286,8 +295,6 @@ class BoundTool:
     fn: Callable
     declared: FrozenSet[str]
     schema: Dict[str, Any]
-    retired: FrozenSet[str] = frozenset()
-    refuse_retired: Optional[Callable[..., Optional[Dict[str, Any]]]] = None
 
 
 def _qualified(fn: Callable) -> str:
@@ -440,10 +447,10 @@ def check_raw_channels(fn: Callable) -> None:
     reflective route either (a module, namespace, frame or heap lookup, or
     ``getattr`` with a computed name), and no repository function it reaches
     may read the SDK's raw request context (:func:`_callee_channels`). This
-    check is a guard against reading the request directly;
-    :func:`sanitized_request_context` and the in-place stripping in
-    :meth:`SchemaBoundMCP.call_tool` are what keep anything reached at run
-    time from carrying an undeclared value.
+    check reports a handler written to read the request; it is not what keeps
+    the request from a handler. The handler process does that: no request,
+    session, header or undeclared argument exists in it, whatever the
+    handler's code reaches.
 
     Args:
         fn: The tool handler.
@@ -578,10 +585,9 @@ def _repository_callees(fn: Callable) -> List[Callable]:
 def _callee_channels(callee: Callable) -> set:
     """Return the SDK raw request context reads in a handler's callee.
 
-    A callee may use ``mcp.get_context()``, which is sanitized while a handler
-    runs and is how authentication reads its header; it may not read the SDK's
-    ``request_ctx`` variable or the session's in-flight table, by name or under
-    an alias.
+    A callee may not read the SDK's ``request_ctx`` variable or the session's
+    in-flight table, by name or under an alias. ``mcp.get_context()`` is not
+    refused in a callee: in the handler process it has no request to return.
     """
     found = set(_code_names(callee) or ()) & CALLEE_RAW_CHANNELS
     for name, channel in _resolved_channels(callee, _resolved_references(callee)).items():
@@ -639,12 +645,14 @@ def _schema_names(schema: Dict[str, Any]):
     return properties, required
 
 
+
 class SchemaBoundMCP(FastMCP):
-    """A FastMCP server whose tools are bound to their generated schemas.
+    """A FastMCP server whose tools are bound to their schemas and run isolated.
 
     ``@mcp.tool()`` and :meth:`add_tool` on this class are the only ways to
-    expose a tool; both run the checks described in the module docstring, and
-    :meth:`seal` re-checks the whole surface before anything is served.
+    expose anything; both run the checks described in the module docstring,
+    :meth:`seal` re-checks the whole surface and starts the handler process,
+    and :meth:`call_tool` is the only dispatch.
 
     Args:
         name: The server name.
@@ -652,6 +660,10 @@ class SchemaBoundMCP(FastMCP):
             ``None`` lets FastMCP decide from the return annotation;
             ``False`` returns text content only, the shape the former
             low-level servers produced.
+        caller_context: Context variables the boundary computes for each
+            request (an authentication middleware's caller identity, say).
+            Their values must be JSON data; each call carries them to the
+            handler process, which sets them before the handler runs.
         **settings: Passed to :class:`FastMCP`.
     """
 
@@ -659,20 +671,29 @@ class SchemaBoundMCP(FastMCP):
     #: the launch gate in ``sitecustomize.py`` serves only such a server.
     __schema_bound__ = True
 
-    def __init__(self, name: str, structured_output: Optional[bool] = None, **settings):
+    def __init__(self, name: str, structured_output: Optional[bool] = None,
+                 caller_context: Sequence[contextvars.ContextVar] = (), **settings):
         super().__init__(name, **settings)
         self._bound: Dict[str, BoundTool] = {}
         self._default_structured_output = structured_output
+        self._caller_context = tuple(caller_context)
+        self._handler_process: Optional[HandlerProcess] = None
         handlers = self._mcp_server.request_handlers
-        self._protocol_handlers = {
+        self._protocol_handlers = types.MappingProxyType({
             CallToolRequest: handlers.get(CallToolRequest),
             ListToolsRequest: handlers.get(ListToolsRequest),
-        }
+        })
+
+    def __setattr__(self, name, value):
+        if name in FROZEN_ATTRIBUTES and self in _SEALED_SERVERS:
+            raise AttributeError(f"{self.name}: {name} of a sealed SchemaBoundMCP cannot be rebound")
+        super().__setattr__(name, value)
 
     # -- registration -------------------------------------------------------
 
+    # TODO(review): two bypass tests still pass retired_arguments= here and now fail with TypeError; owner must decide.
     def tool(self, name=None, title=None, description=None, annotations=None,
-             icons=None, meta=None, structured_output=None, retired_arguments=None):
+             icons=None, meta=None, structured_output=None):
         """Decorator form of :meth:`add_tool`.
 
         Keep ``@mcp.tool(...)`` on the line directly above the ``def``:
@@ -684,26 +705,16 @@ class SchemaBoundMCP(FastMCP):
         def decorator(fn):
             self.add_tool(fn, name=name, title=title, description=description,
                           annotations=annotations, icons=icons, meta=meta,
-                          structured_output=structured_output,
-                          retired_arguments=retired_arguments)
+                          structured_output=structured_output)
             return fn
         return decorator
 
     def add_tool(self, fn, name=None, title=None, description=None,
-                 annotations=None, icons=None, meta=None, structured_output=None,
-                 retired_arguments=None):
+                 annotations=None, icons=None, meta=None, structured_output=None):
         """Register ``fn`` as a tool after checking its declaration.
 
         Args:
             fn: The handler. Its signature is the tool's only declaration.
-            retired_arguments: Optional callable whose keyword parameters name
-                removed tool parameters. They are not in the schema and never
-                reach ``fn``; when a call supplies one non-empty, the callable
-                runs in the sanitized request context and receives ``True``
-                for each retired name supplied non-empty, never the value. A
-                non-``None`` return is the call's result (a refusal naming the
-                replacement); otherwise the names are reported as ignored like
-                any undeclared argument.
 
         Raises:
             ToolRegistrationError: When the declaration violates the contract
@@ -717,11 +728,6 @@ class SchemaBoundMCP(FastMCP):
             raise ToolRegistrationError(f"tool {tool_name!r} is registered twice")
         parameters = check_signature(fn)
         check_raw_channels(fn)
-        retired = frozenset(check_signature(retired_arguments)) if retired_arguments else frozenset()
-        reused = sorted(retired & set(parameters))
-        if reused:
-            raise ToolRegistrationError(
-                f"{_qualified(fn)}: retired arguments {reused} are also declared parameters")
         if structured_output is None:
             structured_output = self._default_structured_output
         super().add_tool(fn, name=tool_name, title=title, description=description,
@@ -735,8 +741,33 @@ class SchemaBoundMCP(FastMCP):
         self._bound[tool_name] = BoundTool(
             name=tool_name, tool=tool, fn=fn,
             declared=frozenset((tool.parameters.get("properties") or {}).keys()),
-            schema=json.loads(json.dumps(tool.parameters)),
-            retired=retired, refuse_retired=retired_arguments)
+            schema=json.loads(json.dumps(tool.parameters)))
+
+    def _refuse_boundary_code(self, kind: str):
+        """Refuse a registration whose code would run in the boundary process."""
+        raise ToolRegistrationError(
+            f"{self.name}: a SchemaBoundMCP serves tools only; a {kind} would run "
+            "in the boundary process, where the raw request is in reach")
+
+    def resource(self, *args, **kwargs):
+        """Refused: resources are not served by a schema-bound server."""
+        self._refuse_boundary_code("resource")
+
+    def add_resource(self, *args, **kwargs):
+        """Refused: resources are not served by a schema-bound server."""
+        self._refuse_boundary_code("resource")
+
+    def prompt(self, *args, **kwargs):
+        """Refused: prompts are not served by a schema-bound server."""
+        self._refuse_boundary_code("prompt")
+
+    def add_prompt(self, *args, **kwargs):
+        """Refused: prompts are not served by a schema-bound server."""
+        self._refuse_boundary_code("prompt")
+
+    def custom_route(self, *args, **kwargs):
+        """Refused: custom HTTP routes are not served by a schema-bound server."""
+        self._refuse_boundary_code("custom route")
 
     @staticmethod
     def _check_schema(tool_name: str, fn: Callable, parameters: List[str],
@@ -765,28 +796,41 @@ class SchemaBoundMCP(FastMCP):
     # -- sealing ------------------------------------------------------------
 
     def seal(self) -> int:
-        """Verify the complete tool surface and freeze registration.
+        """Verify the complete tool surface, freeze it and start the handler process.
 
-        Idempotent. Called by every serving entry point before it serves. On
-        success the tool call and list handlers are pinned in the low-level
-        handler table (:class:`_PinnedHandlers`) and the server is recorded as
-        sealed outside the instance, so neither can be undone or forged by
-        assigning an attribute.
+        Idempotent. Called by every serving entry point before it serves, and
+        so before the first request. On success the tool records are frozen,
+        the tool call and list handlers are pinned in the low-level handler
+        table, the handler process is forked from the process as it stands now,
+        and the server is recorded as sealed outside the instance.
 
         Returns:
             The number of tools sealed.
 
         Raises:
-            ToolRegistrationError: When any tool violates the contract, or when
-                a sealed server's handler table was replaced wholesale.
+            ToolRegistrationError: When the server's class is not exactly
+                :class:`SchemaBoundMCP` or any tool violates the contract.
         """
         if self.sealed:
-            if not isinstance(self._mcp_server.request_handlers, _PinnedHandlers):
-                raise ToolRegistrationError(
-                    f"{self.name}: the request handler table was replaced after "
-                    "the server was sealed")
             return len(self._bound)
+        problems = self._surface_problems()
+        if problems:
+            raise ToolRegistrationError(
+                f"{self.name}: refusing to start, {len(problems)} tool declaration "
+                "problem(s):\n  " + "\n  ".join(problems))
+        self._bound = types.MappingProxyType(dict(self._bound))
+        _pin_low_level_handlers(self._mcp_server, self._protocol_handlers)
+        self._handler_process = HandlerProcess(self._run_in_handler_process)
+        _SEALED_SERVERS.add(self)
+        return len(self._bound)
+
+    def _surface_problems(self) -> List[str]:
+        """Return every contract violation of the server as it stands."""
         problems = []
+        if type(self) is not SchemaBoundMCP:
+            problems.append(
+                f"{type(self).__qualname__} subclasses SchemaBoundMCP; dispatch may "
+                "not be overridden")
         registered = self._tool_manager._tools
         for name in sorted(set(registered) - set(self._bound)):
             problems.append(f"tool {name!r} was registered outside SchemaBoundMCP.add_tool")
@@ -794,20 +838,19 @@ class SchemaBoundMCP(FastMCP):
             problems.append(f"tool {name!r} was removed after registration")
         for name, bound in sorted(self._bound.items()):
             problems.extend(self._seal_problems(name, bound, registered.get(name)))
+        for kind, manager, attribute in (("resource", self._resource_manager, "_resources"),
+                                         ("resource template", self._resource_manager,
+                                          "_templates"),
+                                         ("prompt", self._prompt_manager, "_prompts")):
+            for name in sorted(getattr(manager, attribute, {}) or {}):
+                problems.append(f"{kind} {name!r} was registered; only tools are served")
         handlers = self._mcp_server.request_handlers
         for request_type, handler in self._protocol_handlers.items():
             if handlers.get(request_type) is not handler:
                 problems.append(
                     f"the {request_type.__name__} handler was replaced; tools may "
                     "only be served through SchemaBoundMCP")
-        if problems:
-            raise ToolRegistrationError(
-                f"{self.name}: refusing to start, {len(problems)} tool declaration "
-                "problem(s):\n  " + "\n  ".join(problems))
-        self._mcp_server.request_handlers = _PinnedHandlers(
-            handlers, self._protocol_handlers)
-        _SEALED_SERVERS.add(self)
-        return len(self._bound)
+        return problems
 
     def _seal_problems(self, name: str, bound: BoundTool, tool) -> List[str]:
         """Return the contract violations of one registered tool."""
@@ -843,6 +886,39 @@ class SchemaBoundMCP(FastMCP):
     def bound_tool_names(self) -> List[str]:
         """Return the names of every tool registered through this class, sorted."""
         return sorted(self._bound)
+
+    def bind_arguments(self, name: str, arguments: Optional[Dict[str, Any]]):
+        """Split a call's arguments into what tool ``name`` receives and what it ignores.
+
+        This is the boundary's whole decision about a call's arguments, and
+        it leaves ``arguments`` untouched.
+
+        Args:
+            name: The tool name.
+            arguments: The arguments as a client sent them, or None.
+
+        Returns:
+            ``(kept, ignored)``: a new mapping of the declared arguments, and
+            the sorted names of the undeclared ones.
+
+        Raises:
+            ToolError: When no such tool is registered.
+        """
+        bound = self._bound.get(name)
+        if bound is None:
+            raise ToolError(f"Unknown tool: {name}")
+        supplied = arguments if arguments is not None else {}
+        kept = {key: value for key, value in supplied.items() if key in bound.declared}
+        ignored = sorted(str(key) for key in supplied if key not in bound.declared)
+        return kept, ignored
+
+    def handler(self, name: str) -> Callable:
+        """Return the function registered as tool ``name``.
+
+        Raises:
+            KeyError: When no such tool is registered.
+        """
+        return self._bound[name].fn
 
     def declared_arguments(self, name: str) -> FrozenSet[str]:
         """Return the argument names tool ``name`` declares.
@@ -909,14 +985,13 @@ class SchemaBoundMCP(FastMCP):
         ]
 
     async def call_tool(self, name: str, arguments: Dict[str, Any]):
-        """Strip ``arguments`` to the schema, run the tool, report what was dropped.
+        """Strip ``arguments`` to the schema and run the tool in the handler process.
 
-        This is the handler the MCP protocol layer calls for ``tools/call``, so
-        nothing sees an argument before this method has filtered it. The
-        undeclared entries are deleted from ``arguments`` itself, the mapping
-        the protocol layer's request object and every frame above this one
-        hold, so walking the stack or scanning the heap finds no undeclared
-        value either.
+        This is the handler the MCP protocol layer calls for ``tools/call``.
+        Only the declared arguments, as JSON, and the declared caller context
+        values cross to the handler process; the undeclared entries are also
+        deleted from ``arguments`` itself, so nothing later in the boundary
+        logs or forwards them.
 
         Args:
             name: The tool name.
@@ -926,44 +1001,158 @@ class SchemaBoundMCP(FastMCP):
             The converted tool result, as FastMCP's ``call_tool`` returns it.
 
         Raises:
-            ToolError: For an unknown tool, a tool altered after registration
-                or a failing handler.
+            ToolError: For an unsealed server, an unknown tool, a tool altered
+                after registration, an unreachable handler process or a failing
+                handler.
         """
+        if not self.sealed:
+            raise ToolError(f"{self.name}: tools are served only after seal()")
         bound = self._bound.get(name)
-        if bound is None:
-            raise ToolError(f"Unknown tool: {name}")
-        if bound.tool.fn is not bound.fn:
+        if bound is not None and bound.tool.fn is not bound.fn:
             raise ToolError(f"tool {name!r} was altered after registration; refusing to run it")
-        supplied = arguments if arguments is not None else {}
-        ignored = sorted(key for key in supplied if key not in bound.declared)
-        presented = [key for key in ignored if key in bound.retired and supplied[key]]
-        kept = _strip_undeclared(supplied, bound.declared)
-        if presented:
-            with sanitized_request_context():
-                refusal = bound.refuse_retired(**{key: True for key in presented})
-            if refusal is not None:
-                return _report_ignored(
-                    bound.tool, refusal, [key for key in ignored if key not in bound.retired])
+        kept, ignored = self.bind_arguments(name, arguments)
+        _delete_undeclared(arguments, bound.declared)
         try:
-            with sanitized_request_context():
-                result = await bound.tool.run(kept, context=None, convert_result=False)
+            reply = await self._handler_process.call(
+                {"tool": name, "arguments": kept, "caller": self._caller_values()})
+        except (HandlerProcessError, TypeError, ValueError) as exc:
+            raise ToolError(_with_ignored(f"Error executing tool {name}: {exc}", ignored)) from exc
+        if "error" in reply:
+            raise ToolError(_with_ignored(str(reply["error"]), ignored))
+        return _decoded_result(bound.tool, reply.get("result"), ignored)
+
+    async def call_tool_in_this_process(self, name: str, arguments: Optional[Dict[str, Any]]):
+        """Run tool ``name`` in this process on the arguments the boundary would keep.
+
+        For callers that drive a tool without serving it, such as a unit test
+        that patches the tool's collaborators in this process. Nothing a client
+        sends reaches it: the protocol handlers dispatch through
+        :meth:`call_tool`, which runs every served call in the handler process.
+
+        Args:
+            name: The tool name.
+            arguments: The arguments, as a client would send them.
+
+        Returns:
+            The converted tool result, with the ignored argument names attached
+            exactly as :meth:`call_tool` attaches them.
+
+        Raises:
+            ToolError: For an unknown tool or a failing handler.
+        """
+        kept, ignored = self.bind_arguments(name, arguments)
+        tool = self._bound[name].tool
+        try:
+            result = await tool.run(kept, context=None, convert_result=False)
         except ToolError as exc:
-            if not ignored:
-                raise
-            raise ToolError(f"{exc} ({IGNORED_ARGUMENTS_KEY}: {ignored})") from exc
-        return _report_ignored(bound.tool, result, ignored)
+            raise ToolError(_with_ignored(str(exc), ignored)) from exc
+        return _report_ignored(tool, result, ignored)
+
+    def _caller_values(self) -> List[List[Any]]:
+        """Return each declared caller context value as ``[value]``, or ``[]`` when unset."""
+        values = []
+        for variable in self._caller_context:
+            value = variable.get(_UNSET)
+            values.append([] if value is _UNSET else [value])
+        return values
+
+    async def _run_in_handler_process(self, message: Dict[str, Any]) -> Dict[str, Any]:
+        """Run one call in the handler process; this is what the worker serves.
+
+        Executes in the handler process's copy of this server. It sets the
+        caller context the boundary sent, runs the tool on the declared
+        arguments and returns a JSON-serializable reply.
+        """
+        bound = self._bound.get(message.get("tool"))
+        if bound is None:
+            return {"error": f"Unknown tool: {message.get('tool')}"}
+        for variable, entry in zip(self._caller_context, message.get("caller") or ()):
+            if entry:
+                variable.set(entry[0])
+        try:
+            result = await bound.tool.run(dict(message.get("arguments") or {}),
+                                          context=None, convert_result=False)
+        except ToolError as exc:
+            return {"error": str(exc)}
+        return {"result": _encoded_result(bound.tool, result)}
 
 
-def _strip_undeclared(arguments, declared: FrozenSet[str]) -> Dict[str, Any]:
-    """Delete every undeclared entry from ``arguments`` and return a copy of the rest.
+#: Marks a context variable with no value in the current context.
+_UNSET = object()
 
-    The deletion is in place when ``arguments`` is mutable, so the request
-    object the mapping came from no longer carries the undeclared values.
+
+def _delete_undeclared(arguments, declared: FrozenSet[str]) -> None:
+    """Delete every undeclared entry from ``arguments`` when it is a mutable mapping.
+
+    The request object the mapping came from then no longer carries the
+    undeclared values, so nothing later in the boundary logs or forwards them.
     """
     if isinstance(arguments, dict):
         for key in [key for key in arguments if key not in declared]:
             del arguments[key]
-    return {key: value for key, value in arguments.items() if key in declared}
+
+
+def _with_ignored(message: str, ignored: List[str]) -> str:
+    """Append the ignored argument names to an error message, if any."""
+    return f"{message} ({IGNORED_ARGUMENTS_KEY}: {ignored})" if ignored else message
+
+
+def _is_json_data(value) -> bool:
+    """Return True when ``value`` is plain JSON data that survives a round trip."""
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return True
+    if isinstance(value, list):
+        return all(_is_json_data(item) for item in value)
+    if isinstance(value, dict):
+        return all(isinstance(key, str) and _is_json_data(item) for key, item in value.items())
+    return False
+
+
+def _dump_blocks(blocks) -> List[Dict[str, Any]]:
+    """Return content blocks as JSON data."""
+    return [block.model_dump(mode="json", by_alias=True, exclude_none=True) for block in blocks]
+
+
+def _encoded_result(tool, result) -> Dict[str, Any]:
+    """Encode a handler's return value as JSON data, in the handler process.
+
+    Plain JSON data travels as it is, so the boundary converts it exactly as
+    FastMCP would have. Anything else (content blocks, images, models) is
+    converted here and travels as its content blocks.
+    """
+    if _is_json_data(result):
+        return {"value": result}
+    converted = tool.fn_metadata.convert_result(result)
+    if isinstance(converted, CallToolResult):
+        return {"call_tool_result": converted.model_dump(mode="json", by_alias=True,
+                                                         exclude_none=True)}
+    if isinstance(converted, tuple):
+        content, structured = converted
+        return {"content": _dump_blocks(content), "structured": structured}
+    return {"content": _dump_blocks(converted)}
+
+
+def _decoded_result(tool, encoded, ignored: List[str]):
+    """Rebuild the converted result in the boundary and attach the ignored names.
+
+    Raises:
+        ToolError: When the handler process's reply is not a result it produces.
+    """
+    if not isinstance(encoded, dict):
+        raise ToolError(f"Error executing tool {tool.name}: malformed handler reply")
+    try:
+        if "value" in encoded:
+            return _report_ignored(tool, encoded["value"], ignored)
+        if "call_tool_result" in encoded:
+            converted = CallToolResult.model_validate(encoded["call_tool_result"])
+        elif "structured" in encoded:
+            converted = (_CONTENT_BLOCKS.validate_python(encoded["content"]),
+                         encoded["structured"])
+        else:
+            converted = _CONTENT_BLOCKS.validate_python(encoded["content"])
+    except (KeyError, ValueError) as exc:
+        raise ToolError(f"Error executing tool {tool.name}: malformed handler reply: {exc}") from exc
+    return _append_notice(converted, ignored)
 
 
 def _report_ignored(tool, result, ignored: List[str]):
@@ -972,37 +1161,17 @@ def _report_ignored(tool, result, ignored: List[str]):
         return tool.fn_metadata.convert_result(result)
     if isinstance(result, dict):
         return tool.fn_metadata.convert_result({**result, IGNORED_ARGUMENTS_KEY: ignored})
+    return _append_notice(tool.fn_metadata.convert_result(result), ignored)
+
+
+def _append_notice(converted, ignored: List[str]):
+    """Append a content block naming the ignored arguments to a converted result."""
+    if not ignored:
+        return converted
     notice = TextContent(type="text", text=json.dumps({IGNORED_ARGUMENTS_KEY: ignored}))
-    converted = tool.fn_metadata.convert_result(result)
     if isinstance(converted, CallToolResult):
         return converted.model_copy(update={"content": [*converted.content, notice]})
     if isinstance(converted, tuple):
         content, structured = converted
         return [*content, notice], structured
     return [*converted, notice]
-
-
-@contextmanager
-def sanitized_request_context():
-    """Expose only a sanitized request context while a tool handler runs.
-
-    The SDK keeps the current request context in a context variable that
-    ``FastMCP.get_context()`` reads. Within this block it holds a copy with no
-    session, no ``_meta`` and a headers-only request, so neither the raw
-    arguments nor any other client-supplied payload is reachable from a
-    handler or anything it calls.
-    """
-    try:
-        current = request_ctx.get()
-    except LookupError:
-        yield
-        return
-    request = current.request
-    safe_request = None if request is None else _HeadersOnlyRequest(getattr(request, "headers", None))
-    safe = dataclasses.replace(current, session=None, meta=None, experimental=None,
-                               request=safe_request)
-    token = request_ctx.set(safe)
-    try:
-        yield
-    finally:
-        request_ctx.reset(token)

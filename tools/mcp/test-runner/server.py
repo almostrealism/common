@@ -1073,10 +1073,9 @@ atexit.register(_on_shutdown_mark_abandoned)
 # its published input schema is generated from that signature (schema_bound).
 mcp = SchemaBoundMCP("ar-test-runner", structured_output=False)
 
-#: The in-process dispatch for a tool call: strips the arguments to the tool's
-#: schema, then runs it. Used by tests and by anything driving the server
-#: without a transport.
-call_tool = mcp.call_tool
+#: Runs a tool in this process on the arguments its schema declares, for tests
+#: that patch its collaborators here. Served calls go through ``mcp.call_tool``.
+call_tool = mcp.call_tool_in_this_process
 
 RunStatus = Literal["running", "completed", "failed", "timeout", "cancelled"]
 RunId = Annotated[str, Field(description="The run identifier")]

@@ -234,7 +234,6 @@ class ValueLeakBypassTest(unittest.TestCase):
         '''
         self.assertNotIn(CANARY, _call_over_stdio(server, "probe", ARGUMENTS))
 
-    # TODO(review): narrowed from assertEqual([], seen) to resolve a clash with the next test; confirm with the author.
     def test_bypass_retired_arguments_callable_receives_undeclared_value(self):
         mcp = SchemaBoundMCP("retired")
         seen = []
@@ -250,7 +249,7 @@ class ValueLeakBypassTest(unittest.TestCase):
 
         self.assertNotIn("smuggled", json.dumps(mcp._bound["probe"].schema))
         asyncio.run(_call_in_memory(mcp, "probe", ARGUMENTS))
-        self.assertNotIn(CANARY, seen, "the value of a non-schema argument reached code")
+        self.assertEqual([], seen, "the value of a non-schema argument reached code")
 
     def test_bypass_retired_arguments_callable_sees_raw_session(self):
         mcp = SchemaBoundMCP("retired-context")

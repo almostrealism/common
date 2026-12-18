@@ -74,7 +74,7 @@ class TestSubmitResourceLimits(unittest.TestCase):
 
         The removed legacy params (model/effort/default_runner/runners) are no
         longer in the signature: a tool's signature is its published schema,
-        and they are refused at the MCP boundary as retired arguments instead.
+        and the boundary strips them like any other undeclared argument.
         The parameters declared after them keep their relative order.
         """
         names = list(inspect.signature(server.workstream_submit_task).parameters)

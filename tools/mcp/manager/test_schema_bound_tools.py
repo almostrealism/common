@@ -4,7 +4,8 @@ The mechanism lives in ``tools/mcp/common/schema_bound.py`` and is covered by
 ``tools/mcp/common/test_schema_bound.py``. These tests pin what it means for
 this server: every tool seals, ``queue_behind_inflight`` is a declared,
 described schema property, an undeclared argument never reaches the
-controller, and startup refuses a tool the harness allowlist has not
+controller, a served call carries the boundary's caller identity to the
+handler process, and startup refuses a tool the harness allowlist has not
 classified.
 """
 
@@ -21,16 +22,9 @@ _MANAGER_DIR = os.path.dirname(os.path.abspath(__file__))
 if _MANAGER_DIR not in sys.path:
     sys.path.insert(0, _MANAGER_DIR)
 
-from manager_test_support import server, _grant_all_scopes  # noqa: E402
+from manager_test_support import dispatch_tool, server, _grant_all_scopes  # noqa: E402
 import workstream_submit_tools  # noqa: E402
 from schema_bound import IGNORED_ARGUMENTS_KEY  # noqa: E402
-
-
-def _dispatch(name, arguments):
-    """Call a tool through ar-manager's enforced MCP entry point."""
-    result = asyncio.run(server.mcp.call_tool(name, arguments))
-    content = result[0] if isinstance(result, tuple) else result
-    return json.loads(content[0].text)
 
 
 def _schema(name):
@@ -73,7 +67,7 @@ class TestUndeclaredArgumentsNeverReachTheController(unittest.TestCase):
     @mock.patch.object(server, "_controller_post")
     def test_undeclared_argument_is_stripped_and_reported(self, post):
         post.return_value = {"ok": True, "jobId": "job-1", "workstreamId": "ws-test"}
-        result = _dispatch("workstream_submit_task", {
+        result = dispatch_tool("workstream_submit_task", **{
             "prompt": "Fix the bug", "workstream_id": "ws-test",
             "skip_collision_guard": True, "priority": "high"})
         post.assert_called_once()
@@ -86,7 +80,7 @@ class TestUndeclaredArgumentsNeverReachTheController(unittest.TestCase):
     @mock.patch.object(server, "_controller_post")
     def test_declared_queue_behind_inflight_skips_the_guard(self, post):
         post.return_value = {"ok": True, "jobId": "job-2", "workstreamId": "ws-test"}
-        result = _dispatch("workstream_submit_task", {
+        result = dispatch_tool("workstream_submit_task", **{
             "prompt": "Fix the bug", "workstream_id": "ws-test",
             "queue_behind_inflight": True})
         self.detect.assert_not_called()
@@ -95,24 +89,64 @@ class TestUndeclaredArgumentsNeverReachTheController(unittest.TestCase):
 
 
     @mock.patch.object(server, "_controller_post")
-    def test_retired_argument_is_refused_before_the_handler(self, post):
-        result = _dispatch("workstream_submit_task", {
+    def test_removed_legacy_argument_is_only_reported(self, post):
+        post.return_value = {"ok": True, "jobId": "job-3", "workstreamId": "ws-test"}
+        result = dispatch_tool("workstream_submit_task", **{
             "prompt": "Fix the bug", "workstream_id": "ws-test", "model": "opus",
             "smuggled": 1})
-        post.assert_not_called()
-        self.detect.assert_not_called()
-        self.assertFalse(result["ok"])
-        self.assertEqual(["model"], result["removed_parameters"])
-        self.assertEqual(["smuggled"], result[IGNORED_ARGUMENTS_KEY])
-
-    @mock.patch.object(server, "_controller_post")
-    def test_empty_retired_argument_is_only_reported(self, post):
-        post.return_value = {"ok": True, "jobId": "job-3", "workstreamId": "ws-test"}
-        result = _dispatch("workstream_submit_task", {
-            "prompt": "Fix the bug", "workstream_id": "ws-test", "model": ""})
         post.assert_called_once()
         self.assertNotIn("model", post.call_args[0][1])
-        self.assertEqual(["model"], result[IGNORED_ARGUMENTS_KEY])
+        self.assertNotIn("opus", json.dumps(post.call_args[0][1]))
+        self.assertEqual(["model", "smuggled"], result[IGNORED_ARGUMENTS_KEY])
+
+
+class TestServedCallsCarryTheCallerIdentity(unittest.TestCase):
+    """A served call runs in the handler process with the boundary's caller identity."""
+
+    def test_scopes_set_by_the_boundary_reach_the_handler_process(self):
+        server.mcp.seal()
+        token = server._request_scopes.set([])
+        label = server._request_token_label.set("boundary-label")
+        try:
+            with self.assertRaisesRegex(Exception, "required scope: read"):
+                asyncio.run(server.mcp.call_tool("workstream_list", {}))
+        finally:
+            server._request_token_label.reset(label)
+            server._request_scopes.reset(token)
+
+
+class TestServedOverHttpUsesOnlyTheBoundaryIdentity(unittest.TestCase):
+    """Over HTTP, the auth middleware's identity reaches the handler; nothing else does."""
+
+    _TOKENS = [{"value": "read-token", "scopes": ["read"], "label": "reader"},
+               {"value": "write-token", "scopes": ["write"], "label": "writer"}]
+
+    def _call(self, client, token, arguments):
+        body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "workstream_list", "arguments": arguments}}
+        return client.post("/", json=body, headers={
+            "accept": "application/json, text/event-stream",
+            "authorization": f"Bearer {token}",
+            "x-smuggled": "HEADER-CANARY"}).text
+
+    def test_bearer_scopes_reach_the_handler_process_and_headers_do_not(self):
+        from starlette.testclient import TestClient
+        from mcp.server.transport_security import TransportSecuritySettings
+
+        server.mcp.settings.streamable_http_path = "/"
+        server.mcp.settings.stateless_http = True
+        server.mcp.settings.transport_security = TransportSecuritySettings(
+            enable_dns_rebinding_protection=False)
+        app = server.BearerAuthMiddleware(server.mcp.streamable_http_app(), self._TOKENS)
+        with TestClient(app) as client:
+            reader = self._call(client, "read-token", {"smuggled": "ARGUMENT-CANARY"})
+            writer = self._call(client, "write-token", {})
+        self.assertNotIn("required scope", reader)
+        self.assertNotIn("Unauthenticated", reader)
+        self.assertIn("smuggled", reader)
+        self.assertNotIn("ARGUMENT-CANARY", reader)
+        self.assertNotIn("HEADER-CANARY", reader)
+        self.assertIn("Token does not have required scope: read", writer)
 
 
 class TestStartupRefusesUnclassifiedTools(unittest.TestCase):

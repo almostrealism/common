@@ -3,31 +3,37 @@
     "ar-docs": {
       "command": "python3",
       "args": ["docs/mcp/server.py"],
+      "env": {"PYTHONPATH": "tools/mcp/common"},
       "description": "Almost Realism documentation search server"
     },
     "ar-test-runner": {
       "command": "python3",
       "args": ["tools/mcp/test-runner/server.py"],
+      "env": {"PYTHONPATH": "tools/mcp/common"},
       "description": "Test execution and result tracking server"
     },
     "ar-build-validator": {
       "command": "python3",
       "args": ["tools/mcp/build-validator/server.py"],
+      "env": {"PYTHONPATH": "tools/mcp/common"},
       "description": "Static analysis and build validation: checkstyle, CodePolicy, test timeouts, duplicate code, ErrorProne"
     },
     "ar-profile-analyzer": {
       "command": "python3",
       "args": ["tools/mcp/profile-analyzer/server.py"],
+      "env": {"PYTHONPATH": "tools/mcp/common"},
       "description": "Performance profile analysis server"
     },
     "ar-commit": {
       "command": "python3",
       "args": ["tools/mcp/commit/server.py"],
+      "env": {"PYTHONPATH": "tools/mcp/common"},
       "description": "Checked commits: commits the staged change with the message in commit.txt after checking both against the commit-message rules"
     },
     "ar-jmx": {
       "command": "python3",
       "args": ["tools/mcp/jmx/server.py"],
+      "env": {"PYTHONPATH": "tools/mcp/common"},
       "description": "JVM memory analysis and leak detection via JDK diagnostic tools"
     }
   }

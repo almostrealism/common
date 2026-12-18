@@ -268,8 +268,8 @@ _REMOVED_CONFIG_PARAM_HINT = {
 }
 
 
-def _reject_removed_config_params(model: str = "", effort: str = "",
-                                  default_runner: str = "", runners: str = "") -> Optional[dict]:
+def _reject_removed_config_params(model="", effort="",
+                                  default_runner="", runners="") -> Optional[dict]:
     """Return a 400-style error dict when a caller passes any removed legacy
     configuration parameter, or ``None`` when none were supplied.
 
@@ -278,6 +278,12 @@ def _reject_removed_config_params(model: str = "", effort: str = "",
     ``default_phase_config`` and ``phase_configs``. This is a deliberate clean
     break: rather than silently translating the legacy shape, the call is
     rejected so the caller migrates explicitly.
+
+    No MCP tool calls this any longer. A removed parameter is simply
+    undeclared, so ``SchemaBoundMCP`` strips it at the boundary and lists it
+    in ``ignored_arguments``; its value never reaches a handler. The function
+    remains only because ``tests/test_phase_config.py`` on the base branch
+    exercises it; remove the two together.
 
     Args:
         model: Removed ``model`` argument; non-empty means the caller passed it.
