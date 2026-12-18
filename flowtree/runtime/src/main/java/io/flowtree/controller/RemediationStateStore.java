@@ -353,6 +353,11 @@ public class RemediationStateStore extends ControllerDatabase {
         /** Skip: as {@link #ALREADY_REVIEWED}, and that pass ended without a
          *  reviewable change, so the loop has settled on this commit. Not counted. */
         ALREADY_SETTLED,
+        /** Skip: as {@link #ALREADY_SETTLED}, but a review thread on the pull
+         *  request or a companion pull request is still waiting for an answer, so
+         *  the pass that ended without a change did not address it and the loop
+         *  must not settle. A person has to look. Not counted. */
+        UNANSWERED_THREADS,
         /** Skip: the record could not be read or the counted pass could not be
          *  persisted, so dispatch fails closed. */
         UNAVAILABLE
@@ -429,7 +434,10 @@ public class RemediationStateStore extends ControllerDatabase {
      * ({@link RemediationState#isRepeatOf}) — is skipped as
      * {@link Decision#ALREADY_SETTLED} when that pass ended without a reviewable
      * change, and as {@link Decision#ALREADY_REVIEWED} otherwise, without
-     * counting or writing anything.
+     * counting or writing anything. A settled repeat while a review thread is
+     * still waiting for an answer ({@link ReviewActivity#hasWaitingThreads()}) is
+     * {@link Decision#UNANSWERED_THREADS} instead: the pass found nothing to change
+     * yet left the thread unanswered, so the loop has not settled.
      * Without known review activity a submission is never skipped this way. The
      * cap takes precedence over the repeat skip: once the budget is exhausted a
      * repeat still surfaces the one-time cap-reached ping rather than being
@@ -468,7 +476,8 @@ public class RemediationStateStore extends ControllerDatabase {
                     : Decision.BUDGET_SPENT_SILENT;
         }
         if (state.isRepeatOf(triggerCommit, activity)) {
-            return state.isLastPassSettled() ? Decision.ALREADY_SETTLED : Decision.ALREADY_REVIEWED;
+            if (!state.isLastPassSettled()) return Decision.ALREADY_REVIEWED;
+            return activity.hasWaitingThreads() ? Decision.UNANSWERED_THREADS : Decision.ALREADY_SETTLED;
         }
         if (!write(state.afterDispatch(triggerCommit, activity, dispatchId), null, null)) {
             // The counted pass could not be persisted. Fail closed rather than

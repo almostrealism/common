@@ -42,10 +42,20 @@ another chunk whenever anything above it was edited. A line anchor is rejected.
 ## What the `agent-volume-isolation` job covers
 
 Runs the Python validator (`tools/ci/validate_agent_volume_isolation.py`) and its
-unit tests, enforcing that FlowTree agent containers cannot share a writable
-volume. Path-gated on `agent_isolation_changed`; depends only on `changes` (no
-Maven build). Does not upload coverage. Part of the `all-checks` gate (skipped →
-treated as passing).
+unit tests, enforcing that FlowTree agent jobs cannot share a writable volume.
+Agents run as one host Server per machine whose container Nodes start one
+container per job, so the isolation lives in that launch: each job gets a
+distinct `/agent-transcripts` subdirectory and no other writable mount, and SSH
+keys are mounted read-only (`DockerNodeTest.eachJobGetsAnIsolatedTranscriptDirectory`
+and `sshKeysAreMountedReadOnly`, which run in `test-flowtree`). The validator
+holds the agent compose file to building the worker image: an agent service
+that declares `volumes`, `restart`, `command` or `entrypoint` fails as a
+Server-in-a-container service, a file with no agent service fails, and the
+cross-agent sharing and guard-drift checks still apply to any compose file it
+is given. Path-gated on `agent_isolation_changed`, which also watches
+`DockerNode.java` and `DockerCliContainerLauncher.java`; depends only on
+`changes` (no Maven build). Does not upload coverage. Part of the `all-checks`
+gate (skipped → treated as passing).
 
 ## Branch checks: test integrity, the CI file lock, and agent-commit-validation
 

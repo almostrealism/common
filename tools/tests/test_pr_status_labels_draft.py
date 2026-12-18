@@ -42,6 +42,11 @@ class FakeClient:
         payload = self.get(path)
         return payload.get(key, []) if key else payload
 
+    def graphql(self, query, variables):
+        """No review thread is waiting (test_pr_status_labels_threads.py covers some)."""
+        return {"data": {"repository": {"pullRequest": {"reviewThreads": {
+            "pageInfo": {"hasNextPage": False}, "nodes": []}}}}}
+
     def send(self, method, path, body=None):
         self.sent.append((method, path, body))
 

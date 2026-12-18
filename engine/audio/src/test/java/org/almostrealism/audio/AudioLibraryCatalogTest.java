@@ -1,0 +1,267 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.almostrealism.audio;
+
+import org.almostrealism.audio.data.WaveDetails;
+import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
+import org.junit.Test;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.function.Consumer;
+import java.util.function.DoubleConsumer;
+
+/**
+ * Verifies the in-memory catalog contract of {@link AudioLibrary} — a library
+ * over an empty directory with no backing store and no feature provider — for
+ * records added directly with {@link AudioLibrary#include}: which records count
+ * as complete, how they are retrieved, removed and cleaned up, and how the
+ * library's simple configuration accessors behave.
+ *
+ * <p>With no feature provider configured, a record is complete when it carries
+ * frequency data and a legacy feature slot.</p>
+ */
+public class AudioLibraryCatalogTest extends TestSuiteBase {
+
+	/** Sample rate of the library and its records. */
+	private static final int SAMPLE_RATE = 44100;
+
+	/**
+	 * Creates a library over a fresh, empty temporary directory.
+	 *
+	 * @return the library
+	 * @throws IOException if the directory cannot be created
+	 */
+	private AudioLibrary library() throws IOException {
+		File root = Files.createTempDirectory("audio-library-catalog").toFile();
+		root.deleteOnExit();
+		return new AudioLibrary(root, SAMPLE_RATE);
+	}
+
+	/**
+	 * Creates a record that is complete for a library with no feature provider.
+	 *
+	 * @param id the record identifier
+	 * @return the record
+	 */
+	private WaveDetails complete(String id) {
+		WaveDetails d = new WaveDetails(id, SAMPLE_RATE);
+		d.setFrameCount(SAMPLE_RATE);
+		d.setFreqData(new PackedCollection(1));
+		d.setFeatureData(new PackedCollection(2));
+		return d;
+	}
+
+	/** A record without an identifier cannot be included. */
+	@Test(timeout = 60000)
+	public void includeRequiresAnIdentifier() throws IOException {
+		AudioLibrary library = library();
+
+		try {
+			library.include(new WaveDetails());
+			Assert.fail("a record without an identifier must be refused");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertTrue(library.getAllIdentifiers().isEmpty());
+		} finally {
+			library.stop(5);
+		}
+	}
+
+	/**
+	 * A complete record is listed and retrievable through every identifier-based
+	 * accessor, without any analysis being scheduled.
+	 */
+	@Test(timeout = 60000)
+	public void completeRecordIsRetrievable() throws IOException {
+		AudioLibrary library = library();
+
+		try {
+			WaveDetails details = complete("kick");
+			library.include(details);
+
+			Assert.assertEquals(Set.of("kick"), library.getAllIdentifiers());
+			Assert.assertTrue(library.isComplete(details));
+			Assert.assertSame(details, library.get("kick"));
+			Assert.assertSame(details, library.getDetailsNow("kick").orElseThrow());
+			Assert.assertSame(details, library.getDetailsAwait("kick", 1));
+
+			List<WaveDetails> delivered = new ArrayList<>();
+			library.getDetails("kick", delivered::add, true);
+			Assert.assertEquals("a complete record is delivered at once", List.of(details), delivered);
+			Assert.assertEquals(List.of(details), library.allDetails().toList());
+		} finally {
+			library.stop(5);
+		}
+	}
+
+	/**
+	 * An identifier that is neither complete nor backed by a file in the library
+	 * resolves to nothing, and no consumer is called for it.
+	 */
+	@Test(timeout = 60000)
+	public void unknownIdentifierResolvesToNothing() throws IOException {
+		AudioLibrary library = library();
+
+		try {
+			Assert.assertTrue(library.getDetailsNow("missing").isEmpty());
+			Assert.assertNull(library.getDetailsAwait("missing", 1));
+			Assert.assertNull(library.get("missing"));
+
+			List<WaveDetails> delivered = new ArrayList<>();
+			library.getDetails("missing", delivered::add, false);
+			Assert.assertTrue(delivered.isEmpty());
+		} finally {
+			library.stop(5);
+		}
+	}
+
+	/**
+	 * An incomplete record is held but not listed, and replacing a complete record
+	 * with an incomplete one removes it from the complete set.
+	 */
+	@Test(timeout = 60000)
+	public void incompleteRecordIsNotListed() throws IOException {
+		AudioLibrary library = library();
+
+		try {
+			library.include(complete("snare"));
+			Assert.assertEquals(Set.of("snare"), library.getAllIdentifiers());
+
+			WaveDetails incomplete = new WaveDetails("snare", SAMPLE_RATE);
+			Assert.assertFalse("no frequency data", library.isComplete(incomplete));
+			library.include(incomplete);
+
+			Assert.assertTrue(library.getAllIdentifiers().isEmpty());
+			Assert.assertEquals(0, library.allDetails().count());
+			Assert.assertSame("the incomplete record is still held", incomplete, library.get("snare"));
+		} finally {
+			library.stop(5);
+		}
+	}
+
+	/** Removing a record forgets it entirely; removing an unknown or null identifier does nothing. */
+	@Test(timeout = 60000)
+	public void removeForgetsTheRecord() throws IOException {
+		AudioLibrary library = library();
+
+		try {
+			WaveDetails kept = complete("kept");
+			WaveDetails dropped = complete("dropped");
+			dropped.setPersistent(true);
+			library.include(kept);
+			library.include(dropped);
+			Assert.assertEquals(Set.of("dropped"), library.getPersistentIdentifiers());
+
+			library.remove("dropped");
+			library.remove("never-included");
+			library.remove(null);
+
+			Assert.assertEquals(Set.of("kept"), library.getAllIdentifiers());
+			Assert.assertTrue(library.getPersistentIdentifiers().isEmpty());
+			Assert.assertNull(library.get("dropped"));
+			Assert.assertSame(kept, library.get("kept"));
+		} finally {
+			library.stop(5);
+		}
+	}
+
+	/**
+	 * Cleanup drops complete records that have no file in the library, unless they
+	 * are persistent or preserved by the predicate.
+	 */
+	@Test(timeout = 60000)
+	public void cleanupKeepsPersistentAndPreservedRecords() throws IOException {
+		AudioLibrary library = library();
+
+		try {
+			WaveDetails persistent = complete("persistent");
+			persistent.setPersistent(true);
+			library.include(persistent);
+			library.include(complete("preserved"));
+			library.include(complete("orphan"));
+
+			library.cleanup(id -> id.equals("preserved"));
+			Assert.assertEquals(Set.of("persistent", "preserved"), library.getAllIdentifiers());
+			Assert.assertNull("the orphan is evicted", library.get("orphan"));
+
+			library.cleanup(null);
+			Assert.assertEquals("without a predicate only persistent records survive",
+					Set.of("persistent"), library.getAllIdentifiers());
+		} finally {
+			library.stop(5);
+		}
+	}
+
+	/** Resetting similarities clears the similarity map of every held record. */
+	@Test(timeout = 60000)
+	public void resetSimilaritiesClearsHeldRecords() throws IOException {
+		AudioLibrary library = library();
+
+		try {
+			WaveDetails a = complete("a");
+			WaveDetails b = complete("b");
+			a.getSimilarities().put("b", 0.75);
+			b.getSimilarities().put("a", 0.75);
+			library.include(a);
+			library.include(b);
+
+			library.resetSimilarities();
+
+			Assert.assertTrue(a.getSimilarities().isEmpty());
+			Assert.assertTrue(b.getSimilarities().isEmpty());
+		} finally {
+			library.stop(5);
+		}
+	}
+
+	/** The library's configuration accessors return what was set. */
+	@Test(timeout = 60000)
+	public void configurationAccessors() throws IOException {
+		AudioLibrary library = library();
+
+		try {
+			Assert.assertEquals(SAMPLE_RATE, library.getSampleRate());
+			Assert.assertNotNull(library.getRoot());
+			Assert.assertNull("no store is configured", library.getStore());
+			Assert.assertNull("no feature provider is configured", library.currentModelId());
+			Assert.assertNull(library.getPrototypeIndex());
+			Assert.assertTrue("a missing prototype index is stale", library.isPrototypeIndexStale());
+			Assert.assertFalse("a library without a store never re-analyses", library.isReanalysisNeeded());
+
+			DoubleConsumer progress = p -> { };
+			Consumer<Exception> errors = e -> { };
+			library.setProgressListener(progress);
+			library.setErrorListener(errors);
+			Assert.assertSame(progress, library.getProgressListener());
+			Assert.assertSame(errors, library.getErrorListener());
+
+			Assert.assertFalse(library.isPaused());
+			library.pause();
+			Assert.assertTrue(library.isPaused());
+			library.resume();
+			Assert.assertFalse(library.isPaused());
+		} finally {
+			library.stop(5);
+		}
+	}
+}

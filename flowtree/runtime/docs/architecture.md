@@ -1065,7 +1065,12 @@ consulted to determine which servers are enabled.
 3. Read `.claude/settings.json` to get the `enabledMcpjsonServers` list.
 4. Filter out the `ar-manager` server (it is always handled separately as the centralized HTTP entry).
 5. Filter out any servers already covered by centralized or pushed configs.
-6. Return the remaining servers.
+6. Expand the `${NAME}` and `${NAME:-default}` references in each source path against the
+   environment and the job's dependent checkout variables, so a server that ships in a
+   dependent repository resolves to the job's checkout of it. A server whose source names a
+   variable that is neither set nor given a default is skipped with a warning (see
+   [Servers That Ship in a Dependent Repository](configuration.md#servers-that-ship-in-a-dependent-repository)).
+7. Return the remaining servers.
 
 For each discovered project server, `McpToolDiscovery.discoverToolNames()` parses the
 Python source file to extract the tool function names, so they can be added to the

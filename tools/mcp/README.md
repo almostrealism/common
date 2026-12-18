@@ -97,6 +97,34 @@ For agents working on **this repo** (almostrealism/common), additional project-l
 
 These run locally via stdio and are only available when the project's `.mcp.json` defines them.
 
+#### From a repository built on this one
+
+A repository that depends on this one can run these servers from the framework checkout its
+FlowTree jobs clone beside the working directory. That checkout's directory is named
+`<owner>-<repo>` (`almostrealism-common`), not what a developer's own clone is usually called,
+so declare each source through the variable the job sets to the checkout's path, with the
+developer layout as the default:
+
+```json
+{
+  "mcpServers": {
+    "ar-test-runner": {
+      "command": "python3",
+      "args": ["${AR_DEPENDENT_REPO_ALMOSTREALISM_COMMON:-../common}/tools/mcp/test-runner/server.py"]
+    }
+  }
+}
+```
+
+A job sets `AR_DEPENDENT_REPO_<OWNER>_<REPO>` for each dependent repository it prepared (the
+checkout's directory name in upper case, other characters replaced by `_`). FlowTree expands the
+reference when it builds the session's MCP configuration and tool allowlist, and exports the
+variable to the session; outside a job it is unset and the default applies. See
+[Servers That Ship in a Dependent Repository](../../flowtree/runtime/docs/configuration.md#servers-that-ship-in-a-dependent-repository).
+The test runner and the build validator started this way work on the framework checkout by
+default; pass `project` to `start_test_run` or `start_validation` to work on the repository that
+declared them.
+
 ### Configuration
 
 For FlowTree jobs to have ar-manager access, set these environment variables on the controller and ar-manager Docker services:

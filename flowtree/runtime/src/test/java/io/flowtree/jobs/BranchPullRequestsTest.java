@@ -192,6 +192,47 @@ public class BranchPullRequestsTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Agents post through the owner's own account, so who spoke last says
+	 * nothing about whether an agent answered. A thread whose latest comment is
+	 * a follow-up without the agent reply marker is still waiting, however many
+	 * comments it has and whoever wrote them; one whose latest comment carries
+	 * the marker is answered, even under the owner's login.
+	 */
+	@Test(timeout = 30000)
+	public void threadIsAnsweredOnlyByAMarkedReply() {
+		FakeGitHubProxy proxy = bothOpen()
+				.withThreads("example-org/app-primary", "["
+						+ thread(false, 1, "owner", "owner-root") + ","
+						+ thread(false, 3, "owner", "owner-follow-up", "Still broken, see the log.") + ","
+						+ thread(false, 2, "owner", "agent-replied") + "]")
+				.withThreads("example-lib/framework-dep", "[]");
+		List<BranchPullRequests.UnansweredThread> unanswered =
+				new BranchPullRequests(proxy, BRANCH, REPOSITORIES).unansweredThreads();
+		assertEquals(2, unanswered.size());
+		assertEquals("owner-root", unanswered.get(0).url());
+		assertEquals("owner-follow-up", unanswered.get(1).url());
+	}
+
+	/**
+	 * A review pass that committed nothing anywhere while the owner's comment on
+	 * the companion pull request waits is held by the completion gate, so it
+	 * cannot end as a clean review that settles the loop.
+	 */
+	@Test(timeout = 30000)
+	public void passThatCommittedNothingIsHeldToCompanionOwnerThreads() {
+		FakeGitHubProxy proxy = bothOpen()
+				.withThreads("example-org/app-primary", "[]")
+				.withThreads("example-lib/framework-dep",
+						"[" + thread(false, 2, "owner", COMPANION_THREAD, "Please also cover the empty case.") + "]");
+		CodingAgentJob job = reviewJobCommittedIn("nowhere");
+		List<BranchPullRequests.UnansweredThread> unanswered = new JobWorkOutcome(job)
+				.unaddressedReviewFeedback(job.getPrompt(), new BranchPullRequests(proxy, BRANCH, REPOSITORIES));
+		assertEquals(1, unanswered.size());
+		assertEquals(COMPANION_THREAD, unanswered.get(0).url());
+		assertEquals(42, unanswered.get(0).pullRequest().number());
+	}
+
+	/**
 	 * Threads that cannot be read contribute no thread rather than failing,
 	 * and each such pull request is recorded as unchecked, once, however
 	 * often the view is asked.

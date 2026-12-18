@@ -16,6 +16,8 @@
 
 package io.flowtree.github;
 
+import com.fasterxml.jackson.databind.JsonNode;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -24,11 +26,13 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * The pull-request facts a cap-reached remediation ping lists so a person knows
- * what is still outstanding: the PR's page, its unresolved review threads, and
- * the TODO lines the branch added. Assembled by
- * {@link GitHubProxyHandler#escalationFor(String, String)} from GitHub and
- * rendered by {@code RemediationEscalation}.
+ * The pull-request facts of a workstream's branch that the remediation loop
+ * reads: the owning pull request's page, its unresolved review threads, the TODO
+ * lines the branch added, and every companion pull request the branch has in the
+ * workstream's dependent repositories. A cap-reached remediation ping lists them
+ * so a person knows what is still outstanding, and the submit-time repeat check
+ * reads them as the {@link ReviewActivity} a pass runs against. Read from GitHub
+ * by {@link #read} and rendered by {@code RemediationEscalation}.
  *
  * @param prUrl                 the PR's HTML URL, or {@code null} when none was found
  * @param unresolvedThreads     the PR's unresolved review threads, each a
@@ -38,36 +42,133 @@ import java.util.regex.Pattern;
  * @param reviewThreadsComplete whether {@code unresolvedThreads} is the whole,
  *                              reliably-read set, or was truncated or could not
  *                              be listed
+ * @param unansweredThreads     the latest-comment links of the PR's threads still
+ *                              waiting for an agent's answer
+ *                              ({@link ReviewThreadListing#unanswered()})
+ * @param companions            the branch's open companion pull requests
  */
 public record PullRequestEscalation(String prUrl, List<Finding> unresolvedThreads,
-                                    List<Finding> addedTodos, boolean reviewThreadsComplete) {
+                                    List<Finding> addedTodos, boolean reviewThreadsComplete,
+                                    Set<String> unansweredThreads, List<Companion> companions) {
 
     /** An empty escalation: no PR was found, so nothing is listed. */
     public static final PullRequestEscalation NONE =
             new PullRequestEscalation(null, List.of(), List.of(), false);
 
     /**
+     * The facts of a pull request with no unanswered-thread or companion
+     * information: its threads, added TODOs and whether the threads were read
+     * completely.
+     *
+     * @param prUrl                 the PR's HTML URL, or {@code null} when none was found
+     * @param unresolvedThreads     the PR's unresolved review threads
+     * @param addedTodos            the TODO lines the branch added
+     * @param reviewThreadsComplete whether {@code unresolvedThreads} is the whole set
+     */
+    public PullRequestEscalation(String prUrl, List<Finding> unresolvedThreads,
+                                 List<Finding> addedTodos, boolean reviewThreadsComplete) {
+        this(prUrl, unresolvedThreads, addedTodos, reviewThreadsComplete, Set.of(), List.of());
+    }
+
+    /**
+     * Reads the facts of the open pull request on {@code branch} from GitHub,
+     * and of each companion pull request on the same branch in
+     * {@code dependentRepos}. Best-effort for the ping — a lookup that cannot be
+     * made (no token, no open PR, a transport failure) contributes nothing
+     * rather than failing — but never mistaken for "nothing outstanding" by the
+     * repeat check: a companion whose pull requests or threads cannot be read
+     * is kept as an incomplete {@link Companion}, which makes the activity
+     * unknown.
+     *
+     * @param github         the GitHub client, holding the per-organisation tokens
+     * @param repoUrl        the repository URL the workstream names
+     * @param branch         the workstream's branch (the pull request head)
+     * @param dependentRepos the workstream's dependent repository URLs; may be
+     *                       {@code null} or empty
+     * @return the facts, or {@link #NONE} when no open pull request could be resolved
+     */
+    public static PullRequestEscalation read(GitHubProxyHandler github, String repoUrl, String branch,
+                                             List<String> dependentRepos) {
+        String ownerRepo = GitHubProxyHandler.extractOwnerRepo(repoUrl);
+        if (ownerRepo == null || branch == null || branch.isEmpty()) return NONE;
+        String token = github.resolveGithubToken(GitHubProxyHandler.extractOrgFromRepoUrl(repoUrl));
+        if (token == null) return NONE;
+        PullRequest pr = github.findOpenPullRequest(ownerRepo, branch);
+        if (pr == null) return NONE;
+        ReviewThreadListing threads = ReviewThreadListing.read(github, ownerRepo, pr.number(), token);
+        List<Companion> companions = new ArrayList<>();
+        for (String dependent : dependentRepos == null ? List.<String>of() : dependentRepos) {
+            Companion companion = Companion.read(github, dependent, branch);
+            if (companion != null) companions.add(companion);
+        }
+        return new PullRequestEscalation(pr.htmlUrl(), threads.findings(),
+                addedTodos(github, ownerRepo, pr.number(), pr.headSha(), token), threads.complete(),
+                threads.unanswered(), List.copyOf(companions));
+    }
+
+    /**
+     * Lists the TODO lines the branch added, from the unified-diff patches in the
+     * pull request's files listing. A renamed file reports its patch under its new
+     * name, so a TODO moved into a renamed file is attributed to the new path.
+     *
+     * @param github    the GitHub client
+     * @param ownerRepo the {@code owner/repo} path component
+     * @param number    the pull request number
+     * @param headSha   the pull request head SHA, for stable blob links; may be {@code null}
+     * @param token     the GitHub API bearer token
+     * @return the added TODO lines; empty on any failure
+     */
+    private static List<Finding> addedTodos(GitHubProxyHandler github, String ownerRepo, int number,
+                                            String headSha, String token) {
+        List<Finding> todos = new ArrayList<>();
+        JsonNode files = github.getApiPath("/repos/" + ownerRepo + "/pulls/" + number
+                + "/files?per_page=100", token);
+        if (files == null || !files.isArray()) return todos;
+        for (JsonNode file : files) {
+            String path = file.path("filename").asText("");
+            String patch = file.path("patch").asText("");
+            if (path.isEmpty() || patch.isEmpty()) continue;
+            String blobUrl = headSha != null
+                    ? "https://github.com/" + ownerRepo + "/blob/" + headSha + "/" + path
+                    : null;
+            todos.addAll(Finding.addedTodos(path, patch, blobUrl));
+        }
+        return todos;
+    }
+
+    /**
      * Returns the review activity a remediation pass labelled {@code label} runs
-     * against on this pull request: its unresolved review threads, each
-     * identified by its first comment's link. The repeat check this feeds skips a
-     * pass only when the activity is known to be unchanged, so the activity is
-     * reported unknown ({@code null}) whenever it cannot be trusted to be
-     * complete: no pull request was found, the thread listing was truncated or
-     * could not be read ({@link #reviewThreadsComplete}), or a thread has no
-     * stable link to identify it by. That way "nothing could be looked up" is
-     * never mistaken for "no open threads".
+     * against on this pull request and its companions: each unresolved review
+     * thread identified by its first comment's link, each thread still waiting
+     * for an answer also by its latest comment's link, and each companion pull
+     * request by its head commit and its own threads
+     * ({@link Companion#activityIdentifiers()}). A companion-only push or a new
+     * comment on a companion thread is therefore new activity, though the owning
+     * head did not move. The repeat check this feeds skips a pass only when the
+     * activity is known to be unchanged, so the activity is reported unknown
+     * ({@code null}) whenever it cannot be trusted to be complete: no pull request
+     * was found, the thread listing was truncated or could not be read
+     * ({@link #reviewThreadsComplete}), a thread has no stable link to identify it
+     * by, or a companion could not be read completely. That way "nothing could be
+     * looked up" is never mistaken for "no open threads".
      *
      * @param label the submitter's label for the pass, or {@code null}
      * @return the activity, or {@code null} when it is unknown
      */
     public ReviewActivity reviewActivity(String label) {
         if (prUrl == null || !reviewThreadsComplete) return null;
-        Set<String> threads = new TreeSet<>();
+        Set<String> threads = new TreeSet<>(unansweredThreads);
+        Set<String> waiting = new TreeSet<>(unansweredThreads);
         for (Finding thread : unresolvedThreads) {
             if (thread.url() == null || thread.url().isBlank()) return null;
             threads.add(thread.url());
         }
-        return new ReviewActivity(label, threads);
+        for (Companion companion : companions) {
+            if (!companion.isComplete()) return null;
+            threads.addAll(companion.activityIdentifiers());
+            waiting.addAll(companion.threads().unanswered());
+        }
+        return new ReviewActivity(label, threads, waiting);
     }
 
     /**
@@ -84,7 +185,74 @@ public record PullRequestEscalation(String prUrl, List<Finding> unresolvedThread
             message.append("\n\nPull request: ").append(prUrl);
         }
         appendSection(message, "Unresolved review threads", unresolvedThreads);
+        for (Companion companion : companions) {
+            appendSection(message, "Unresolved review threads on the companion pull request "
+                    + (companion.prUrl() == null ? companion.ownerRepo() : companion.prUrl()),
+                    companion.threads().findings());
+        }
         appendSection(message, "TODOs added on this branch", addedTodos);
+    }
+
+    /**
+     * The open pull request a workstream's branch has in one of its dependent
+     * repositories: the companion of the owning pull request, whose review
+     * threads belong to the branch's work as much as the owning pull request's do.
+     *
+     * @param ownerRepo the dependent repository's {@code owner/repo}
+     * @param prUrl     the companion pull request's page, or {@code null} when it
+     *                  could not be read
+     * @param headSha   its head commit, or {@code null} when it could not be read
+     * @param threads   its review threads
+     */
+    public record Companion(String ownerRepo, String prUrl, String headSha, ReviewThreadListing threads) {
+
+        /**
+         * Reads the companion pull request of {@code branch} in the dependent
+         * repository {@code repoUrl}.
+         *
+         * @param github  the GitHub client
+         * @param repoUrl the dependent repository's URL
+         * @param branch  the branch
+         * @return the companion; {@code null} when the repository has no open
+         *         pull request on the branch; an incomplete one when its pull
+         *         requests or threads cannot be read
+         */
+        static Companion read(GitHubProxyHandler github, String repoUrl, String branch) {
+            String ownerRepo = GitHubProxyHandler.extractOwnerRepo(repoUrl);
+            ReviewThreadListing unread = new ReviewThreadListing(List.of(), false);
+            if (ownerRepo == null) return new Companion(repoUrl, null, null, unread);
+            List<PullRequest> prs = github.listPullRequestsForBranch(ownerRepo, branch);
+            if (prs == null) return new Companion(ownerRepo, null, null, unread);
+            PullRequest pr = prs.stream().filter(PullRequest::isOpen).findFirst().orElse(null);
+            if (pr == null) return null;
+            String token = github.resolveGithubToken(GitHubProxyHandler.extractOrgFromRepoUrl(repoUrl));
+            ReviewThreadListing threads = token == null ? unread
+                    : ReviewThreadListing.read(github, ownerRepo, pr.number(), token);
+            return new Companion(ownerRepo, pr.htmlUrl(), pr.headSha(), threads);
+        }
+
+        /**
+         * Returns whether this companion was read completely: its head commit
+         * is known and its review threads were all listed.
+         *
+         * @return {@code true} when complete
+         */
+        public boolean isComplete() {
+            return headSha != null && threads.complete();
+        }
+
+        /**
+         * Returns the review-activity identifiers of this companion: its head
+         * commit, as {@code owner/repo@sha}, and its threads'
+         * ({@link ReviewThreadListing#activityIdentifiers()}).
+         *
+         * @return the identifiers, sorted
+         */
+        public Set<String> activityIdentifiers() {
+            Set<String> identifiers = new TreeSet<>(threads.activityIdentifiers());
+            identifiers.add(ownerRepo + "@" + headSha);
+            return identifiers;
+        }
     }
 
     /**
