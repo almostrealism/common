@@ -30,7 +30,11 @@ public class BatchedNoteInputsLayoutTest extends TestSuiteBase {
 	/** The batched bucket is the smallest configured bucket that fits the note count. */
 	@Test(timeout = 10000)
 	public void batchedBucketFitsNoteCount() {
-		Assert.assertEquals(64, BatchedPatternLayerRenderer.bucketFor(0));
+		Assert.assertEquals(4, BatchedPatternLayerRenderer.bucketFor(0));
+		Assert.assertEquals(4, BatchedPatternLayerRenderer.bucketFor(1));
+		Assert.assertEquals(4, BatchedPatternLayerRenderer.bucketFor(4));
+		Assert.assertEquals(16, BatchedPatternLayerRenderer.bucketFor(5));
+		Assert.assertEquals(64, BatchedPatternLayerRenderer.bucketFor(17));
 		Assert.assertEquals(64, BatchedPatternLayerRenderer.bucketFor(64));
 		Assert.assertEquals(128, BatchedPatternLayerRenderer.bucketFor(65));
 		Assert.assertEquals(512, BatchedPatternLayerRenderer.bucketFor(300));
@@ -40,6 +44,42 @@ public class BatchedNoteInputsLayoutTest extends TestSuiteBase {
 		BatchedPatternLayerRenderer renderer = new BatchedPatternLayerRenderer(44100, 3);
 		Assert.assertEquals(44100, renderer.getSampleRate());
 		Assert.assertEquals(3, renderer.getFilterOrder());
+	}
+
+	/**
+	 * A dispatch's source length is the smallest power of two, from the minimum, that holds
+	 * the frames its notes read, up to {@link BatchedPatternLayerRenderer#SOURCE_BUCKET}, and
+	 * the next multiple of that bucket beyond it. It never binds less than is read, nor, below
+	 * the bucket, more than twice what is read once past the minimum.
+	 */
+	@Test(timeout = 10000)
+	public void sourceLengthFitsFramesRead() {
+		int min = BatchedPatternLayerRenderer.MIN_SOURCE_LENGTH;
+		int bucket = BatchedPatternLayerRenderer.SOURCE_BUCKET;
+
+		Assert.assertEquals(min, BatchedPatternLayerRenderer.sourceBucketFor(0));
+		Assert.assertEquals(min, BatchedPatternLayerRenderer.sourceBucketFor(min));
+		Assert.assertEquals(2 * min, BatchedPatternLayerRenderer.sourceBucketFor(min + 1));
+		Assert.assertEquals(2048, BatchedPatternLayerRenderer.sourceBucketFor(1027));
+		Assert.assertEquals(bucket, BatchedPatternLayerRenderer.sourceBucketFor(bucket));
+		Assert.assertEquals(2 * bucket, BatchedPatternLayerRenderer.sourceBucketFor(bucket + 1));
+		Assert.assertEquals(3 * bucket, BatchedPatternLayerRenderer.sourceBucketFor(2 * bucket + 1));
+
+		for (int required = 1; required <= 4 * bucket; required += 97) {
+			int length = BatchedPatternLayerRenderer.sourceBucketFor(required);
+			Assert.assertTrue("source length " + length + " holds " + required, length >= required);
+			if (required > min && required <= bucket) {
+				Assert.assertTrue("source length " + length + " is under twice " + required,
+						length < 2 * required);
+			}
+		}
+
+		try {
+			BatchedPatternLayerRenderer.sourceBucketFor(-1);
+			Assert.fail("a negative source length must be rejected");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertEquals("Source length must not be negative", expected.getMessage());
+		}
 	}
 
 	/**

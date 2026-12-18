@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: in-progress
 created: 2026-12-17
 closed:
 tracker: [fcaf8950-1018-4bb0-ac8d-19115c0f2bb2]
@@ -361,3 +361,53 @@ repeated reproduction on a GPU host with the library, thread dumps and profile a
 The outcome could range from "already fixed, add a guard" to a fix in `base/hardware`
 completion signalling, so the reviewer should expect the file set to be settled by the
 diagnosis.
+
+## Implementation outcome
+
+**Step 1 (CI evidence).** In the master push runs from 2026-12-15 to 2026-12-18,
+`test-media-cuda (1)` executed the test 10 times and timed out every time, at genome 79 to
+81. Its per-genome time was a flat 7 to 8 s. `test-media-cl (1)` passed every run in 192 to
+204 s, and `test-media-mac (1)` passed every run it executed in 65 to 76 s. No run returned
+early. The CUDA time did not change when PR #1378 landed. So open question 1 is answered:
+master still fails, but only on CUDA, and deterministically, not as a flake. Open question
+2 is answered too: a Metal host cannot reproduce the timeout.
+
+**Step 2 (classification).** The cost is steady and over budget (fact 3, third case). The
+per-genome series is flat, the heap is flat, and the ar-jmx thread dump on Metal shows the
+JUnit thread RUNNABLE in the batched accumulate, not waiting on a missed signal. The CUDA
+timeout stack is in `BatchedSourceRows.zeroLeadingRows` →
+`MemoryReplacementManager` staging → `CudaMemoryProvider.setMem` → `CU.memcpyHtoD`. Under
+`native,cuda` the native and CUDA contexts do not share memory: sharing has been off since
+"Do not share memory with CUDA by default", and turning it back on is tracker task
+`c406152b`. So every batched kernel stages each bound buffer in a temporary on the CUDA
+provider on every dispatch. A Metal breakdown of the test's loop measured about 2.3
+dispatches per buffer, each with about 1.5 notes reading about 1027 frames of a 1024-frame
+window. Yet every dispatch bound 64 rows × 16384 frames per source layer, about 700 times
+what it read. Temporaries above `CudaMemoryProvider.maxCachedAllocation` (64 KB) are
+allocated and freed on every dispatch, and the free synchronizes the device. That fixed
+per-dispatch cost is why the CUDA time did not move when PR #1378 cut the clear's byte
+count.
+
+**Step 3 (fix).** `BatchedPatternLayerRenderer` now sizes each dispatch's shape close to
+its work. The note buckets are {4, 16, 64, 128, 256, 512}, and `sourceBucketFor` rounds the
+source length to a power of two of at least 1024 up to `SOURCE_BUCKET`, and to multiples of
+it beyond that. A typical streaming dispatch now binds 4 × 2048 frames per layer (32 KB, so
+128 times less), and its temporaries fit the CUDA allocation cache. The
+`boundSourceFrames` and `requiredSourceFrames` counters measure the ratio.
+
+**Step 4 (guard).** `PatternRenderTest#batchedBufferBindsSourcesSizedToTheWindow` asserts
+that bound source frames are at most 16 times the frames the notes need. It fails with the
+old sizing (12 582 912 bound for 49 182 needed, 256 times) and passes with the fix.
+`BatchedNoteInputsLayoutTest` covers the new buckets and `sourceBucketFor`.
+
+**Local results (Apple Silicon).**
+
+- Metal: `multiGenomePatternRender` passed three runs in a row, at 81 to 83 s each, with
+  per-genome time flat at about 0.55 s and no heap growth.
+- `-DAR_HARDWARE_DRIVER=native,cl` (non-shared, staging arguments like CUDA): the steady
+  per-genome time fell from about 2.9 s to about 1.95 s.
+
+**Still open.** The CUDA lane result has to come from CI, because no FlowTree host has
+CUDA and the curated library. The remaining per-dispatch cost on non-shared backends is
+the synchronous source clear, the request and the accumulate, each a round trip. It goes
+away when CUDA memory is shared (`c406152b`).
