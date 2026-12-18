@@ -47,7 +47,7 @@ def _parse_tracker_capabilities(value: str) -> tuple:
     return caps, None
 
 
-@mcp.tool(retired_arguments=server._reject_removed_config_params)
+@mcp.tool()
 def workstream_register(
     default_branch: str,
     justification: str,
@@ -471,7 +471,7 @@ def workstream_register(
 
     return result
 
-@mcp.tool(retired_arguments=server._reject_removed_config_params)
+@mcp.tool()
 def workstream_update_config(
     workstream_id: str,
     default_branch: str = "",

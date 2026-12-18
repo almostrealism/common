@@ -45,11 +45,13 @@ NEW_PROJECT_JUSTIFICATION = (
 
 
 def dispatch_tool(tool_name, /, **arguments):
-    """Call an ar-manager tool the way an MCP client does and parse its result.
+    """Call an ar-manager tool in this process with the arguments a client would send.
 
-    The call goes through ``server.mcp.call_tool``, the enforced boundary that
-    strips undeclared arguments and refuses retired ones, rather than calling
-    the Python function directly, which can only receive declared parameters.
+    The arguments are split by ``server.mcp.bind_arguments``, the decision the
+    MCP boundary makes for every call: the handler receives only the declared
+    ones, and the undeclared names are reported under ``ignored_arguments``.
+    The handler then runs here rather than in the isolated handler process a
+    served call uses, so the patches a test applies to this process reach it.
 
     Args:
         tool_name: The tool name. Positional-only, so a tool argument may
@@ -57,12 +59,15 @@ def dispatch_tool(tool_name, /, **arguments):
         **arguments: The arguments a client would send.
 
     Returns:
-        The tool's result, decoded from its JSON text content.
+        The tool's result dict, with ``ignored_arguments`` added when any
+        argument was undeclared.
     """
-    import asyncio
-    result = asyncio.run(server.mcp.call_tool(tool_name, arguments))
-    content = result[0] if isinstance(result, tuple) else result
-    return json.loads(content[0].text)
+    from schema_bound import IGNORED_ARGUMENTS_KEY
+    kept, ignored = server.mcp.bind_arguments(tool_name, arguments)
+    result = server.mcp.handler(tool_name)(**kept)
+    if ignored:
+        result = {**result, IGNORED_ARGUMENTS_KEY: ignored}
+    return result
 
 
 def _grant_all_scopes():

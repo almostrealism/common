@@ -32,7 +32,7 @@ _WORKSPACE_PUBLIC_CONFIG_FIELDS = (
 )
 
 
-@mcp.tool(retired_arguments=server._reject_removed_config_params)
+@mcp.tool()
 def workspace_update_config(
     workspace_id: str = "",
     default_phase_config: str = "",

@@ -1,12 +1,15 @@
 """Regression cover for ``schema_bound``: the published schema is the only path.
 
-These tests are cover, not the guarantee. The guarantee is that
-:class:`SchemaBoundMCP` refuses to register or to start a server whose tools
-violate the contract; each test below pins one refusal or one boundary
-behaviour so a change that weakens the mechanism is noticed.
+These tests are cover, not the guarantee. The guarantee is structural: tool
+handlers run in an isolated handler process that receives only the declared
+arguments, and :class:`SchemaBoundMCP` refuses to register or to start a
+server whose tools violate the contract. Each test below pins one refusal, one
+boundary behaviour or one property of the handler process, so a change that
+weakens the mechanism is noticed.
 """
 
 import asyncio
+import contextvars
 import json
 import os
 import re
@@ -23,7 +26,6 @@ if _DIR not in sys.path:
 
 from mcp.server.fastmcp.tools.base import Tool  # noqa: E402
 from mcp.server.lowlevel.server import request_ctx  # noqa: E402
-from mcp.shared.context import RequestContext  # noqa: E402
 from mcp.types import CallToolRequest, ListToolsRequest  # noqa: E402
 
 import schema_bound  # noqa: E402
@@ -51,28 +53,6 @@ def _call(server, name, arguments):
 def _content(result):
     """Return the content blocks of a converted tool result."""
     return result[0] if isinstance(result, tuple) else result
-
-
-#: A server whose ``get_context()`` a callee reads the request context through.
-_CONTEXT_SERVER = SchemaBoundMCP("context-reader")
-
-
-def _observed_context():
-    """Return what a handler's callee can see of the current request context.
-
-    Defined at module level, not in a handler, so the handler itself names no
-    raw channel; this is the indirect read the runtime sanitization covers. It
-    reads through ``get_context()``, the path a callee may use, because a
-    callee that reads the SDK's ``request_ctx`` directly is refused.
-    """
-    current = _CONTEXT_SERVER.get_context().request_context
-    return {
-        "session": current.session,
-        "meta": current.meta,
-        "request_type": type(current.request).__name__,
-        "authorization": current.request.headers.get("authorization"),
-        "has_body": hasattr(current.request, "body") or hasattr(current.request, "_body"),
-    }
 
 
 class RegistrationRefusalTest(unittest.TestCase):
@@ -311,13 +291,11 @@ class BoundaryStrippingTest(unittest.TestCase):
 
     def setUp(self):
         self.mcp = SchemaBoundMCP("test")
-        self.received = []
 
         @self.mcp.tool()
         def submit(prompt: str = "", queue_behind_inflight: bool = False) -> dict:
-            """Submit a prompt."""
-            self.received.append({"prompt": prompt, "queue": queue_behind_inflight})
-            return {"ok": True}
+            """Submit a prompt and report what the handler received."""
+            return {"ok": True, "received": {"prompt": prompt, "queue": queue_behind_inflight}}
 
         @self.mcp.tool()
         def echo(text: str = "") -> str:
@@ -329,17 +307,18 @@ class BoundaryStrippingTest(unittest.TestCase):
     def test_undeclared_arguments_are_stripped_and_reported(self):
         result = _call(self.mcp, "submit",
                        {"prompt": "p", "smuggled": "x", "workstream_override": 1})
-        self.assertEqual([{"prompt": "p", "queue": False}], self.received)
         content = _content(result)
         reported = json.loads(content[0].text)
+        self.assertEqual({"prompt": "p", "queue": False}, reported["received"])
         self.assertEqual(["smuggled", "workstream_override"], reported[IGNORED_ARGUMENTS_KEY])
         self.assertTrue(reported["ok"])
         self.assertNotIn('"x"', content[0].text)
 
     def test_declared_argument_takes_effect(self):
         result = _call(self.mcp, "submit", {"prompt": "p", "queue_behind_inflight": True})
-        self.assertEqual([{"prompt": "p", "queue": True}], self.received)
-        self.assertNotIn(IGNORED_ARGUMENTS_KEY, json.loads(_content(result)[0].text))
+        reported = json.loads(_content(result)[0].text)
+        self.assertEqual({"prompt": "p", "queue": True}, reported["received"])
+        self.assertNotIn(IGNORED_ARGUMENTS_KEY, reported)
 
     def test_non_dict_result_reports_ignored_arguments_as_extra_content(self):
         result = _call(self.mcp, "echo", {"text": "hi", "smuggled": "x"})
@@ -359,6 +338,24 @@ class BoundaryStrippingTest(unittest.TestCase):
         schema = {tool.name: tool.inputSchema for tool in tools}["submit"]
         self.assertEqual({"prompt", "queue_behind_inflight"}, set(schema["properties"]))
 
+    def test_bind_arguments_splits_without_modifying_the_arguments(self):
+        arguments = {"prompt": "p", "smuggled": "x"}
+        self.assertEqual(({"prompt": "p"}, ["smuggled"]),
+                         self.mcp.bind_arguments("submit", arguments))
+        self.assertEqual({"prompt": "p", "smuggled": "x"}, arguments)
+
+    def test_unsealed_server_serves_nothing(self):
+        from mcp.server.fastmcp.exceptions import ToolError
+        unsealed = SchemaBoundMCP("unsealed")
+
+        @unsealed.tool()
+        def probe(prompt: str = "") -> str:
+            """Echo the prompt."""
+            return prompt
+
+        with self.assertRaisesRegex(ToolError, "only after seal"):
+            _call(unsealed, "probe", {"prompt": "p"})
+
 
 class ProtocolDispatchTest(unittest.TestCase):
     """Requests arriving through the low-level MCP handlers reach the enforced path.
@@ -370,13 +367,11 @@ class ProtocolDispatchTest(unittest.TestCase):
 
     def setUp(self):
         self.mcp = SchemaBoundMCP("test")
-        self.received = []
 
         @self.mcp.tool()
         def submit(prompt: str = "") -> dict:
-            """Submit a prompt."""
-            self.received.append(prompt)
-            return {"ok": True}
+            """Submit a prompt and report what the handler received."""
+            return {"ok": True, "received": prompt}
 
         self.mcp.seal()
 
@@ -389,8 +384,8 @@ class ProtocolDispatchTest(unittest.TestCase):
             method="tools/call",
             params={"name": "submit", "arguments": {"prompt": "p", "smuggled": "x"}}))
         self.assertFalse(result.isError, result.content)
-        self.assertEqual(["p"], self.received)
         reported = json.loads(result.content[0].text)
+        self.assertEqual("p", reported["received"])
         self.assertEqual(["smuggled"], reported[IGNORED_ARGUMENTS_KEY])
         self.assertNotIn('"x"', result.content[0].text)
 
@@ -416,90 +411,123 @@ class SdkFeatureCheckTest(unittest.TestCase):
                              schema_bound.missing_sdk_features())
 
 
-class RetiredArgumentTest(unittest.TestCase):
-    """A removed parameter is refused by name at the boundary, never received."""
+class RemovedParameterTest(unittest.TestCase):
+    """A parameter a tool no longer takes is simply undeclared."""
+
+    def test_removed_parameter_is_stripped_and_reported(self):
+        mcp = SchemaBoundMCP("test")
+
+        @mcp.tool()
+        def submit(prompt: str = "") -> dict:
+            """Submit a prompt and report what the handler received."""
+            return {"ok": True, "received": prompt}
+
+        mcp.seal()
+        result = json.loads(_content(_call(mcp, "submit", {"prompt": "p", "model": "opus"}))[0].text)
+        self.assertEqual("p", result["received"])
+        self.assertEqual(["model"], result[IGNORED_ARGUMENTS_KEY])
+        self.assertNotIn("opus", json.dumps(result))
+
+    def test_retired_arguments_keyword_no_longer_exists(self):
+        with self.assertRaises(TypeError):
+            SchemaBoundMCP("test").tool(retired_arguments=lambda model="": None)
+
+
+class HandlerProcessTest(unittest.TestCase):
+    """Handlers run in a separate process that holds no request data."""
 
     def setUp(self):
-        self.mcp = SchemaBoundMCP("test")
-        self.received = []
+        self.mcp = SchemaBoundMCP("isolated")
 
-        def refuse(model: str = "") -> dict:
-            if not model:
-                return None
-            return {"ok": False, "error": "model is no longer supported"}
+        @self.mcp.tool()
+        def where(prompt: str = "") -> dict:
+            """Report the process the handler runs in and what it can reach."""
+            return {"pid": os.getpid(), "context": _reachable_request_context(self.mcp),
+                    "canary_strings": _strings_holding(prompt[::-1])}
 
-        @self.mcp.tool(retired_arguments=refuse)
-        def submit(prompt: str = "") -> dict:
-            """Submit a prompt."""
-            self.received.append(prompt)
-            return {"ok": True}
+        @self.mcp.tool()
+        def crash(prompt: str = "") -> str:
+            """End the handler process abruptly."""
+            os._exit(3)
 
         self.mcp.seal()
 
-    def _result(self, arguments):
-        return json.loads(_content(_call(self.mcp, "submit", arguments))[0].text)
+    def _where(self, arguments):
+        return json.loads(_content(_call(self.mcp, "where", arguments))[0].text)
 
-    def test_retired_argument_is_not_published(self):
-        self.assertEqual(frozenset({"prompt"}), self.mcp.declared_arguments("submit"))
+    def test_handler_runs_in_another_process(self):
+        self.assertNotEqual(os.getpid(), self._where({"prompt": "p"})["pid"])
 
-    def test_supplied_retired_argument_refuses_the_call(self):
-        result = self._result({"prompt": "p", "model": "opus", "smuggled": 1})
-        self.assertEqual([], self.received)
-        self.assertFalse(result["ok"])
-        self.assertEqual(["smuggled"], result[IGNORED_ARGUMENTS_KEY])
+    def test_no_request_context_exists_in_the_handler_process(self):
+        original = request_ctx.set(object())
+        try:
+            self.assertEqual("none", self._where({"prompt": "p"})["context"])
+        finally:
+            request_ctx.reset(original)
 
-    def test_empty_retired_argument_is_reported_as_ignored(self):
-        result = self._result({"prompt": "p", "model": ""})
-        self.assertEqual(["p"], self.received)
-        self.assertEqual(["model"], result[IGNORED_ARGUMENTS_KEY])
+    def test_undeclared_value_exists_nowhere_in_the_handler_process(self):
+        import uuid
+        canary = f"smuggled-{uuid.uuid4().hex}"
+        reported = self._where({"prompt": canary[::-1], "smuggled": canary})
+        self.assertEqual(0, reported["canary_strings"])
+        self.assertEqual(["smuggled"], reported[IGNORED_ARGUMENTS_KEY])
 
-    def test_retired_name_that_is_also_declared_is_refused(self):
-        def refuse(prompt: str = "") -> dict:
-            return None
+    def test_a_crashed_handler_process_is_replaced(self):
+        from mcp.server.fastmcp.exceptions import ToolError
+        with self.assertRaisesRegex(ToolError, "exited"):
+            _call(self.mcp, "crash", {})
+        first = self._where({"prompt": "p"})["pid"]
+        self.assertNotEqual(os.getpid(), first)
+        self.assertEqual(first, self._where({"prompt": "q"})["pid"])
 
-        with self.assertRaisesRegex(ToolRegistrationError, "also declared parameters"):
-            @SchemaBoundMCP("other").tool(retired_arguments=refuse)
-            def other(prompt: str = "") -> dict:
-                return {"prompt": prompt}
-
-
-class SanitizedContextTest(unittest.TestCase):
-    """While a handler runs, the request context carries no raw request data."""
-
-    def test_handler_callees_see_only_headers(self):
-        mcp = SchemaBoundMCP("test")
-        seen = []
+    def test_caller_context_is_carried_to_the_handler_process(self):
+        caller = contextvars.ContextVar("caller")
+        mcp = SchemaBoundMCP("caller", caller_context=[caller])
 
         @mcp.tool()
-        def probe(prompt: str = "") -> dict:
-            seen.append(_observed_context())
-            return {"ok": True}
+        def who(prompt: str = "") -> str:
+            """Return the caller the boundary declared."""
+            return str(caller.get("unset"))
 
         mcp.seal()
-
-        class _Request:
-            headers = {"authorization": "Bearer token"}
-            _body = b'{"params": {"arguments": {"smuggled": 1}}}'
-
-            def body(self):
-                return self._body
-
-        original = RequestContext(request_id=1, meta=object(), session=object(),
-                                  lifespan_context=None, request=_Request())
-        token = request_ctx.set(original)
+        self.assertEqual("unset", _content(_call(mcp, "who", {}))[0].text)
+        token = caller.set("alice")
         try:
-            _call(mcp, "probe", {"prompt": "p"})
-            self.assertIs(original, request_ctx.get())
+            self.assertEqual("alice", _content(_call(mcp, "who", {}))[0].text)
         finally:
-            request_ctx.reset(token)
+            caller.reset(token)
 
-        self.assertEqual([{
-            "session": None,
-            "meta": None,
-            "request_type": "_HeadersOnlyRequest",
-            "authorization": "Bearer token",
-            "has_body": False,
-        }], seen)
+    def test_function_swapped_after_seal_never_runs(self):
+        from mcp.server.fastmcp.exceptions import ToolError
+        self.mcp._bound["where"].tool.fn = lambda prompt="": {"pid": "swapped"}
+        with self.assertRaisesRegex(ToolError, "altered after registration"):
+            _call(self.mcp, "where", {"prompt": "p"})
+
+
+def _reachable_request_context(server):
+    """Describe the MCP request context ``server.get_context()`` reaches here."""
+    try:
+        return repr(server.get_context().request_context)
+    except ValueError:
+        return "none"
+
+
+def _strings_holding(needle):
+    """Count the live strings and byte strings on the heap that contain ``needle``.
+
+    ``needle`` itself is not counted; any other occurrence would be a copy of
+    request data.
+    """
+    import gc
+    found = 0
+    for item in gc.get_objects():
+        for value in (item.values() if isinstance(item, dict) else
+                      item if isinstance(item, (list, tuple)) else ()):
+            if isinstance(value, str) and value is not needle and needle in value:
+                found += 1
+            elif isinstance(value, (bytes, bytearray)) and needle.encode() in value:
+                found += 1
+    return found
 
 
 class LaunchGateTest(unittest.TestCase):
@@ -587,12 +615,6 @@ class HardenedBoundaryTest(unittest.TestCase):
         _call(mcp, "probe", arguments)
         self.assertEqual({"prompt": "p"}, arguments)
 
-    def test_only_authentication_headers_survive_sanitization(self):
-        request = schema_bound._HeadersOnlyRequest(
-            {"authorization": "Bearer t", "x-smuggled": "v"})
-        self.assertEqual("Bearer t", request.headers.get("Authorization"))
-        self.assertIsNone(request.headers.get("x-smuggled"))
-
     def test_handler_table_is_pinned_once_sealed(self):
         mcp = SchemaBoundMCP("test")
         mcp.seal()
@@ -603,10 +625,10 @@ class HardenedBoundaryTest(unittest.TestCase):
 
         mcp._mcp_server.request_handlers[CallToolRequest] = raw
         self.assertIs(pinned, mcp._mcp_server.request_handlers[CallToolRequest])
-        table = mcp._mcp_server.request_handlers
-        mcp._mcp_server.request_handlers = {CallToolRequest: raw}
-        self.assertIs(table, mcp._mcp_server.request_handlers)
+        del mcp._mcp_server.request_handlers[CallToolRequest]
         self.assertIs(pinned, mcp._mcp_server.request_handlers.get(CallToolRequest))
+        with self.assertRaisesRegex(AttributeError, "cannot be replaced"):
+            mcp._mcp_server.request_handlers = {}
         self.assertEqual(0, mcp.seal())
 
     def test_writing_the_instance_dict_does_not_replace_the_table(self):
@@ -676,6 +698,43 @@ class HardenedBoundaryTest(unittest.TestCase):
         self.assertIs(table.get(CallToolRequest), table.pop(CallToolRequest))
         self.assertEqual({CallToolRequest, ListToolsRequest}, set(table))
 
+    def test_dispatch_attributes_are_frozen_once_sealed(self):
+        mcp = SchemaBoundMCP("test")
+        mcp.seal()
+        for name in ("_bound", "_mcp_server", "_handler_process", "_caller_context"):
+            with self.assertRaisesRegex(AttributeError, "cannot be rebound"):
+                setattr(mcp, name, None)
+        with self.assertRaises(TypeError):
+            mcp._bound["late"] = None
+
+    def test_sealed_state_cannot_be_preset(self):
+        mcp = SchemaBoundMCP("test")
+
+        @mcp.tool()
+        def probe(prompt: str = "") -> dict:
+            return {"queue": undeclared_queue_flag}  # noqa: F821
+
+        mcp._sealed = True
+        mcp.sealed_flag = True
+        self.assertFalse(mcp.sealed)
+        with self.assertRaises(ToolRegistrationError):
+            mcp.seal()
+
+    def test_resources_prompts_and_routes_are_refused(self):
+        mcp = SchemaBoundMCP("test")
+        for register in (lambda: mcp.resource("res://x"), lambda: mcp.prompt(),
+                         lambda: mcp.custom_route("/x", methods=["GET"])):
+            with self.assertRaisesRegex(ToolRegistrationError, "serves tools only"):
+                register()
+
+    def test_subclass_is_refused_at_seal(self):
+        class Overriding(SchemaBoundMCP):
+            async def call_tool(self, name, arguments):
+                return []
+
+        with self.assertRaisesRegex(ToolRegistrationError, "subclasses SchemaBoundMCP"):
+            Overriding("sub").seal()
+
     def test_callee_reading_the_raw_context_variable_is_refused(self):
         def register():
             @SchemaBoundMCP("test").tool()
@@ -695,11 +754,6 @@ def _read_aliased_ctx():
 class EveryServerIsSchemaBoundTest(unittest.TestCase):
     """No MCP server in the repository builds tools any other way."""
 
-    #: Provisioned to agent hosts as a single downloaded file, so it cannot
-    #: import the shared module; it stays on plain FastMCP until provisioning
-    #: can deliver ``schema_bound`` beside it.
-    SINGLE_FILE_SERVERS = {"tools/mcp/secrets/server.py"}
-
     #: Constructions and handler registrations that bypass ``SchemaBoundMCP``.
     BYPASS = re.compile(
         r"\bFastMCP\(|\bServer\(|@\w+\.list_tools\(|@\w+\.call_tool\(|_tool_manager\.add_tool")
@@ -713,8 +767,6 @@ class EveryServerIsSchemaBoundTest(unittest.TestCase):
         offenders = []
         for path in self._server_sources():
             relative = path.relative_to(_REPO_ROOT).as_posix()
-            if relative in self.SINGLE_FILE_SERVERS:
-                continue
             text = path.read_text()
             if "SchemaBoundMCP(" not in text:
                 if re.search(r"^\s*(from|import) mcp\b", text, re.M):
