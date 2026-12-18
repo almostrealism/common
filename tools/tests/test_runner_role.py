@@ -47,7 +47,7 @@ class RoleServerTests(unittest.TestCase):
         self.assertEqual("spark", result.stdout.strip())
 
     def test_a_bare_deploy_agent_instance_names_this_host(self):
-        result = _bash("runner_role_server deploy-agent")
+        result = _bash("untrusted_program() { :; }; runner_role_server deploy-agent")
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertTrue(result.stdout.strip())
         self.assertEqual(result.stdout.strip().lower(), result.stdout.strip())
@@ -58,6 +58,68 @@ class RoleServerTests(unittest.TestCase):
                 result = _bash(f'runner_role_server "{instance}"')
                 self.assertEqual(1, result.returncode)
                 self.assertEqual("", result.stdout)
+
+    def test_an_untrusted_hostname_or_tr_is_never_run(self):
+        """Install runs them as the administrator, so they are screened like curl and git."""
+        for name in ("hostname", "tr"):
+            with self.subTest(program=name):
+                with tempfile.TemporaryDirectory() as tmp:
+                    marker = os.path.join(tmp, "ran")
+                    stand_in = os.path.join(tmp, name)
+                    with open(stand_in, "w") as f:
+                        f.write(f'#!/bin/sh\n: > "{marker}"\necho planted\n')
+                    os.chmod(stand_in, 0o755)
+                    screen = f'untrusted_program() {{ case "$2" in {stand_in}) printf /opt/shared ;; esac; }}; '
+                    result = _bash(screen + "runner_role_server deploy-agent",
+                                   env={"PATH": tmp + os.pathsep + os.environ["PATH"]})
+                    self.assertEqual(2, result.returncode, result.stderr)
+                    self.assertEqual("", result.stdout)
+                    self.assertIn("/opt/shared, on the way to %s" % stand_in, result.stderr)
+                    self.assertIn("it is needed to name this host's deploy-agent server", result.stderr)
+                    self.assertFalse(os.path.exists(marker))
+
+    def test_an_untrusted_hostname_stops_the_env_file_before_the_token_is_asked_for(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = os.path.join(tmp, "deploy-agent.env")
+            screen = 'untrusted_program() { case "$2" in */hostname) printf /opt/shared ;; esac; }; '
+            result = _bash(screen + f'runner_role_write_env "{env_file}" deploy-agent linux o/r',
+                           stdin=subprocess.DEVNULL)
+            self.assertEqual(1, result.returncode)
+            self.assertIn("on the way to", result.stderr)
+            self.assertNotIn("token", result.stderr)
+            self.assertFalse(os.path.exists(env_file))
+
+    def test_a_named_server_needs_no_program(self):
+        """deploy-agent-<server> is read from the name, so no screen is consulted."""
+        result = _bash('untrusted_program() { printf /opt/shared; }; runner_role_server deploy-agent-spark')
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("spark\n", result.stdout)
+
+
+class RoleInstanceTests(unittest.TestCase):
+    """runner_role_instance decides from the name alone, running nothing."""
+
+    def test_role_instances(self):
+        for instance in ("deploy-agent", "deploy-agent-spark", "deploy-agent-x"):
+            with self.subTest(instance=instance):
+                result = _bash(f'untrusted_program() {{ exit 9; }}; runner_role_instance "{instance}"')
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual("", result.stdout)
+
+    def test_other_instances(self):
+        for instance in ("", "2", "deploy", "deploy-agent-", "ci", "xdeploy-agent"):
+            with self.subTest(instance=instance):
+                result = _bash(f'untrusted_program() {{ exit 9; }}; runner_role_instance "{instance}"')
+                self.assertEqual(1, result.returncode, result.stderr)
+
+    def test_the_fleets_ask_it_rather_than_naming_the_server(self):
+        """Asking for the server to learn whether there is a role would run hostname before any screen."""
+        for fleet in ("linux", "macos"):
+            with self.subTest(fleet=fleet):
+                with open(os.path.join(_REPO_ROOT, "tools", "ci", fleet, "fleet.sh")) as f:
+                    src = f.read()
+                self.assertIn('runner_role_instance "${INSTANCE}"', src)
+                self.assertNotIn('runner_role_server "${INSTANCE}"', src)
 
 
 class RoleEnvTests(unittest.TestCase):

@@ -346,7 +346,7 @@ class RequireSystemToolsTests(unittest.TestCase):
         required = set()
         for call in re.findall(r"^require_system_tools ((?:[^\n]*\\\n)*[^\n]*)$", src, re.M):
             required.update(call.replace("\\\n", " ").split())
-        for name in ("sudo", "systemctl", "journalctl", "getent", "stat", "realpath", "find", "ps"):
+        for name in ("sudo", "systemctl", "journalctl", "getent", "stat", "awk", "find", "ps"):
             with self.subTest(tool=name):
                 self.assertIn(name, required)
         self.assertNotIn("curl", required)
@@ -569,7 +569,7 @@ def _work_dir_overlap(runner_dir, work_dir):
     if match is None:
         raise AssertionError("no work directory overlap check in %s" % _LINUX_FLEET)
     body = "f() {\n errors=0\n" + match.group(0) + " echo \"errors=${errors}\"\n}\nf\n"
-    return _bash('RUNNER_DIR="$1"\nWORK_DIR="$2"\n' + body, runner_dir, work_dir)
+    return _bash(_functions("resolved_path") + 'RUNNER_DIR="$1"\nWORK_DIR="$2"\n' + body, runner_dir, work_dir)
 
 
 class WorkDirOverlapTests(unittest.TestCase):
@@ -595,6 +595,46 @@ class WorkDirOverlapTests(unittest.TestCase):
             with self.subTest(work=work):
                 result = _work_dir_overlap("/home/r/actions-runner", work)
                 self.assertEqual("errors=1\n", result.stdout)
+
+
+class ResolvedPathTests(unittest.TestCase):
+    """resolved_path is GNU ``realpath -m`` done with bash builtins, on any host."""
+
+    def setUp(self):
+        self.dir = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    def _resolve(self, path, env_path=None):
+        script = _functions("resolved_path") + 'resolved_path "$1"\n'
+        if env_path is not None:
+            script = 'PATH="%s"\n' % env_path + script
+        result = _bash(script, path)
+        self.assertEqual(0, result.returncode, result.stderr)
+        return result.stdout
+
+    def test_a_missing_path_is_normalised_lexically(self):
+        cases = (("/nonexistent-a/b/c", "/nonexistent-a/b/c"),
+                 ("/nonexistent-a/./b/", "/nonexistent-a/b"),
+                 ("/nonexistent-a//b/../c", "/nonexistent-a/c"),
+                 ("/nonexistent-a/..", "/"),
+                 ("/..", "/"),
+                 ("/", "/"),
+                 ("//", "/"))
+        for path, expected in cases:
+            with self.subTest(path=path):
+                self.assertEqual(expected + "\n", self._resolve(path))
+
+    def test_an_existing_link_is_replaced_by_where_it_leads(self):
+        target = os.path.join(self.dir, "real")
+        os.mkdir(target)
+        os.symlink(target, os.path.join(self.dir, "link"))
+        self.assertEqual(target + "/later/x\n", self._resolve(self.dir + "/link/later/x"))
+        self.assertEqual(self.dir + "/other\n", self._resolve(self.dir + "/link/../other"))
+
+    def test_it_runs_no_program_from_path(self):
+        """Nothing it needs comes from PATH, so an empty PATH changes nothing."""
+        os.mkdir(os.path.join(self.dir, "d"))
+        self.assertEqual(self.dir + "/d/new\n", self._resolve(self.dir + "/./d/new/", env_path=""))
 
 
 class GithubStatusTests(unittest.TestCase):
@@ -680,12 +720,12 @@ def _claimed_directories(unit_dir, runner_dir, work_dir, installed="almostrealis
     """Runs the install's check that no other installed unit uses this unit's directories."""
     with open(_LINUX_FLEET) as f:
         src = f.read()
-    match = re.search(r"    local other_unit other_dir other_stage other_work claimed mine\n.*?\n    done\n"
+    match = re.search(r"    local other_unit other_dir other_stage other_work claimed mine hint\n.*?\n    done\n"
                       r"(?=    # systemd runs the service)", src, re.S)
     if match is None:
         raise AssertionError("no claimed directory check in %s" % _LINUX_FLEET)
     body = "f() {\n errors=0\n" + match.group(0) + " echo \"errors=${errors}\"\n}\nf\n"
-    return _bash(_functions("unit_value", "paths_overlap")
+    return _bash(_functions("unit_value", "resolved_path", "paths_overlap")
                  + 'UNIT_DIR="$1"\nUNIT_BASE=almostrealism-ci-runner\n'
                  + 'INSTALLED_UNIT="$1/$4"\nRUNNER_DIR="$2"\nWORK_DIR="$3"\nSTAGE_DIR="$5"\n' + body,
                  unit_dir, runner_dir, work_dir, installed, stage_dir)
@@ -803,6 +843,25 @@ class ClaimedDirectoryTests(unittest.TestCase):
     def test_a_sibling_whose_name_shares_a_prefix_is_not_an_overlap(self):
         self._unit("almostrealism-ci-runner.service", "/home/r/actions-runner", "/home/r/ci-runner")
         result = _claimed_directories(self.units, "/home/r/ci-runner2", "/home/r/ci-runner2/_work")
+        self.assertEqual("errors=0\n", result.stdout, result.stderr)
+
+    def test_this_units_stage_directory_inside_another_units_directory_is_refused(self):
+        """Staging writes runner.sh and runner.env there, over the other unit's live files."""
+        for runner_dir, work_dir in (("/home/r/ci-runner-me", None),
+                                     ("/home/r/actions-runner-b", "/home/r/ci-runner-me"),
+                                     ("/home/r/actions-runner-b", "/home/r")):
+            with self.subTest(runner_dir=runner_dir, work_dir=work_dir):
+                self._unit("almostrealism-ci-runner-b.service", runner_dir, "/home/r/ci-runner-b", work_dir)
+                result = _claimed_directories(self.units, "/srv/runner-me", "/srv/work-me")
+                self.assertEqual("errors=1\n", result.stdout, result.stderr)
+                self.assertIn("/home/r/ci-runner-me overlaps a directory almostrealism-ci-runner-b.service",
+                              result.stderr)
+                self.assertIn("choose another --instance", result.stderr)
+
+    def test_this_units_stage_directory_beside_another_units_directories_passes(self):
+        self._unit("almostrealism-ci-runner-b.service", "/home/r/actions-runner-b", "/home/r/ci-runner-b",
+                   "/home/r/ci-runner-me2")
+        result = _claimed_directories(self.units, "/srv/runner-me", "/srv/work-me")
         self.assertEqual("errors=0\n", result.stdout, result.stderr)
 
     def test_units_of_other_services_are_ignored(self):

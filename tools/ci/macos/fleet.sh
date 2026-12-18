@@ -668,10 +668,10 @@ cmd_install() {
     . "${ROLE_LIB}"
     # The monitor belongs to the host's CI runners, not to a role runner beside
     # them; it is installed for a role only when asked for with --store-from.
-    if runner_role_server "${INSTANCE}" >/dev/null && [ -z "${STORE_FROM}" ]; then
+    if runner_role_instance "${INSTANCE}" && [ -z "${STORE_FROM}" ]; then
         MONITOR=false
     fi
-    if [ ! -f "${ENV_FILE}" ] && [ -z "${ENV_FILE_ARG}" ] && runner_role_server "${INSTANCE}" >/dev/null; then
+    if [ ! -f "${ENV_FILE}" ] && [ -z "${ENV_FILE_ARG}" ] && runner_role_instance "${INSTANCE}"; then
         local role_env_bad
         role_env_bad="$(untrusted_ancestor "${admin_user}" "${ENV_FILE}")"
         if [ -n "${role_env_bad}" ]; then

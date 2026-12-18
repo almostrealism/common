@@ -17,8 +17,8 @@
 # Functions only; nothing runs at source time. The sourcing fleet provides
 # untrusted_program OWNER PATH, which echoes where an account other than root
 # or OWNER could change the program at PATH and nothing when none can;
-# runner_role_program uses it to screen git, curl and the file tools that
-# write the token before any of them runs.
+# runner_role_program uses it to screen git, curl, hostname, tr and the file
+# tools that write the token before any of them runs.
 
 # Echoes the absolute path of the program NAME found on PATH once
 # untrusted_program finds no account other than root and you that could
@@ -43,11 +43,28 @@ runner_role_program() {
     printf '%s\n' "${path}"
 }
 
-# The server a deploy-agent instance installs, or nothing (status 1) when the
-# instance names no role.
-runner_role_server() {
+# Whether INSTANCE names a role (status 0) or not (status 1), from the name
+# alone: nothing runs, so it suits a check made before anything is screened.
+runner_role_instance() {
     case "$1" in
-        deploy-agent) hostname -s | tr '[:upper:]' '[:lower:]' ;;
+        deploy-agent|deploy-agent-?*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# The server a deploy-agent instance installs, or nothing (status 1) when the
+# instance names no role. A bare deploy-agent names this host, through a
+# hostname and tr that runner_role_program has screened, since install runs
+# them as the administrator; one that fails the screen is reported on stderr
+# and the status is 2, so nothing is installed under a name it chose.
+runner_role_server() {
+    local hostname_cmd tr_cmd
+    case "$1" in
+        deploy-agent)
+            hostname_cmd="$(runner_role_program hostname "to name this host's deploy-agent server")" || return 2
+            tr_cmd="$(runner_role_program tr "to name this host's deploy-agent server")" || return 2
+            "${hostname_cmd}" -s | "${tr_cmd}" '[:upper:]' '[:lower:]'
+            ;;
         deploy-agent-?*) printf '%s\n' "${1#deploy-agent-}" ;;
         *) return 1 ;;
     esac
@@ -150,7 +167,8 @@ runner_role_write_env() {
         echo "ERROR: ${file} already exists and is not a file this install wrote; remove it and run this again." >&2
         return 1
     fi
-    if ! runner_role_read_pat "${repository}" \
+    if ! runner_role_server "${instance}" >/dev/null \
+            || ! runner_role_read_pat "${repository}" \
             || ! mktemp_cmd="$(runner_role_program mktemp "to create the env file")" \
             || ! ln_cmd="$(runner_role_program ln "to create the env file")" \
             || ! rm_cmd="$(runner_role_program rm "to remove the env file's temporary copy")"; then

@@ -181,7 +181,7 @@ if [ "$(id -u)" -eq 0 ]; then
     echo "ERROR: run this as an administrator, not as root; it calls sudo where it needs to." >&2
     exit 1
 fi
-require_system_tools systemctl journalctl sudo getent stat awk cut head realpath find ls ps \
+require_system_tools systemctl journalctl sudo getent stat awk cut head find ls ps \
     hostname env sleep
 
 # Every path from here on is absolute; `sudo -u <runner>` keeps the working
@@ -395,12 +395,35 @@ unit_value() {
     sed -n "s/^$1=//p" "${2:-${INSTALLED_UNIT}}" | head -1
 }
 
+# Echoes the absolute PATH with ".", ".." and repeated slashes removed and
+# every directory on it that exists, and can be entered, replaced by its
+# physical location, so a link is judged by where it leads. Components that do
+# not exist yet are kept as written. This is what GNU `realpath -m` gives, done
+# with bash builtins alone: no program from PATH runs, and it behaves the same
+# on the developer machines the tests run on.
+resolved_path() {
+    local cur="" part real
+    local -a parts
+    IFS='/' read -r -a parts <<< "${1#/}"
+    for part in ${parts[@]+"${parts[@]}"}; do
+        case "${part}" in
+            ""|.) continue ;;
+            ..) cur="${cur%/*}"; continue ;;
+        esac
+        cur="${cur}/${part}"
+        if [ -d "${cur}" ] && real="$(cd -P -- "${cur}" 2>/dev/null && pwd -P)"; then
+            cur="${real%/}"
+        fi
+    done
+    printf '%s\n' "${cur:-/}"
+}
+
 # Whether directory A is directory B, lies inside it, or holds it, compared
 # after both are resolved; a job writing anywhere in one could reach the other.
 paths_overlap() {
     local a b
-    a="$(realpath -m -- "$1")"
-    b="$(realpath -m -- "$2")"
+    a="$(resolved_path "$1")"
+    b="$(resolved_path "$2")"
     case "${a%/}/" in "${b%/}/"*) return 0 ;; esac
     case "${b%/}/" in "${a%/}/"*) return 0 ;; esac
     return 1
@@ -500,7 +523,7 @@ cmd_install() {
     fi
     # shellcheck source=../runner-role.sh
     . "${ROLE_LIB}"
-    if [ ! -f "${ENV_FILE}" ] && [ -z "${ENV_FILE_ARG}" ] && runner_role_server "${INSTANCE}" >/dev/null; then
+    if [ ! -f "${ENV_FILE}" ] && [ -z "${ENV_FILE_ARG}" ] && runner_role_instance "${INSTANCE}"; then
         bad="$(untrusted_ancestor "${admin_user}" "${ENV_FILE}")"
         if [ -n "${bad}" ]; then
             echo "ERROR: ${bad}, on the path to ${ENV_FILE}, can be changed by an account other than you (${admin_user}) and root;" >&2
@@ -589,9 +612,9 @@ cmd_install() {
     # it, so a work tree holding the runner directory would leave run.sh and
     # the runner binaries unscanned and changeable by any job.
     local work_real
-    work_real="$(realpath -m -- "${WORK_DIR}")"
+    work_real="$(resolved_path "${WORK_DIR}")"
     work_real="${work_real%/}"
-    case "$(realpath -m -- "${RUNNER_DIR}")/" in
+    case "$(resolved_path "${RUNNER_DIR}")/" in
         "${work_real}"/*)
             echo "  ✗ RUNNER_WORKDIR '${WORK_DIR}' must not be ${RUNNER_DIR} or a directory above it" >&2
             errors=$((errors + 1))
@@ -606,8 +629,10 @@ cmd_install() {
     # directory inside or holding a claim collides as surely as the claim itself.
     # Neither directory may overlap a stage directory, this unit's or another's,
     # where its jobs could rewrite the staged runner.sh, env file and unit.
-    # Each of this unit's directories is reported once per other unit.
-    local other_unit other_dir other_stage other_work claimed mine
+    # This unit's stage directory, which install writes, must not overlap the
+    # other unit's directories either, or staging would overwrite its live
+    # runner files. Each of this unit's directories is reported once per unit.
+    local other_unit other_dir other_stage other_work claimed mine hint
     local -a claims
     for mine in "${RUNNER_DIR}" "${WORK_DIR}"; do
         if paths_overlap "${mine}" "${STAGE_DIR}"; then
@@ -621,22 +646,26 @@ cmd_install() {
         fi
         other_stage="$(unit_value WorkingDirectory "${other_unit}")"
         other_dir="$(unit_value ExecStart "${other_unit}" | awk '{print $4}')"
-        [ -z "${other_dir}" ] || other_dir="$(realpath -m -- "${other_dir}")"
         other_work="$(unit_value Environment=RUNNER_WORKDIR "${other_unit}")"
         claims=()
         [ -z "${other_dir}" ] || claims=("${other_dir}")
-        [ -z "${other_work}" ] || claims+=("$(realpath -m -- "${other_work}")")
-        for mine in "${RUNNER_DIR}" "${WORK_DIR}"; do
+        [ -z "${other_work}" ] || claims+=("${other_work}")
+        for mine in "${RUNNER_DIR}" "${WORK_DIR}" "${STAGE_DIR}"; do
+            if [ "${mine}" = "${STAGE_DIR}" ]; then
+                hint="this instance's stage directory is fixed; choose another --instance, or move ${other_unit##*/}'s directories"
+            else
+                hint="give this instance its own RUNNER_DIR and RUNNER_WORKDIR, or unset them for the defaults"
+            fi
             if [ -n "${other_stage}" ] && paths_overlap "${mine}" "${other_stage}"; then
-                echo "  ✗ ${mine} overlaps ${other_unit##*/}'s stage directory ${other_stage}; give this" >&2
-                echo "      instance its own RUNNER_DIR and RUNNER_WORKDIR, or unset them for the defaults" >&2
+                echo "  ✗ ${mine} overlaps ${other_unit##*/}'s stage directory ${other_stage};" >&2
+                echo "      ${hint}" >&2
                 errors=$((errors + 1))
                 continue
             fi
             for claimed in ${claims[@]+"${claims[@]}"}; do
                 if paths_overlap "${mine}" "${claimed}"; then
-                    echo "  ✗ ${mine} overlaps a directory ${other_unit##*/} uses (as ${claimed}); give this" >&2
-                    echo "      instance its own RUNNER_DIR and RUNNER_WORKDIR, or unset them for the defaults" >&2
+                    echo "  ✗ ${mine} overlaps a directory ${other_unit##*/} uses (as ${claimed});" >&2
+                    echo "      ${hint}" >&2
                     errors=$((errors + 1))
                     break
                 fi
