@@ -35,8 +35,9 @@ images and packages), **G9** (Slack posts), **G10** (GitHub-side enforcement),
 > `flowtree/base/src/main/resources/io/flowtree/private-link-patterns.json`, and
 > that list includes the attribution-credit and vendor e-mail patterns as well
 > as links and session ids. Check those classes before relying on a row below.
-> The G2 and G3 rows that this changed are marked *Superseded* in place; the
-> other rows have not been re-verified against the guard.
+> The G1, G2 and G3 rows that this changed, and gap 2 below, are marked
+> *Superseded* in place; the other rows have not been re-verified against the
+> guard.
 
 ## The in-session detector (pre-guard snapshot)
 
@@ -87,7 +88,7 @@ All ar-manager GitHub writes are issued by the tool implementations under
 | `github_pr_reply` | `github_tools.py` (`github_pr_reply`) → `review_threads.py` (`reply_in_thread`) | `POST …/pulls/{n}/comments/{root}/replies` | `body` | G1 |
 | `github_request_copilot_review` | `github_tools.py` | `POST …/requested_reviewers` | bot login only (no prose) | G1 (n/a) |
 | `github_set_pr_state` | `github_lifecycle_tools.py` (`github_set_pr_state`) | `PATCH …/pulls/{n}` | `state` only (no prose) | G1 (n/a) |
-| `github_start_test_run` | `github_lifecycle_tools.py` (`github_start_test_run`) | `POST …/deployments` | **branch name as `ref`** | G1 — **gap, see below** |
+| `github_start_test_run` | `github_lifecycle_tools.py` (`github_start_test_run`) | `POST …/deployments` | **branch name as `ref`** | G1 — *Superseded:* refused server-side by the controller proxy, see below |
 | `github_rerun_failed_jobs` | `github_lifecycle_tools.py` | `POST …/actions/runs/{id}/rerun-failed-jobs` | none | G1 (n/a) |
 
 Credential: none in ar-manager itself. The tools call the controller proxy,
@@ -98,6 +99,13 @@ The in-session detector's `GITHUB_WRITE_TOOL` regex is
 first three rows and misses the rest — acceptable for the three that carry no
 prose, **but a concrete gap for `github_start_test_run`** (see
 "Gaps the guard task does not cover").
+
+*Superseded:* every row above sends its request through `_github_request`
+(`github_api.py`) to the controller's `/api/github/proxy`, where
+`GitHubProxyHandler.handle` passes the request URL and JSON body to
+`GitHubWriteGuard.refusal` before forwarding it. The deployment body carries the
+branch as `ref`, so a session id in the branch name is refused there even though
+the in-session regex still does not match the tool.
 
 ### The controller GitHub proxy (G2)
 
@@ -245,6 +253,15 @@ ids) with the corpus case that reproduces it.
    `placement_branch`. Location: `tools/mcp/manager/github_lifecycle_tools.py`
    (`github_start_test_run`, `_test_run_branch_error`);
    `.claude/hooks/lib/private_url_check.py` (`GITHUB_WRITE_TOOL`).
+
+   *Superseded in part:* the deployment request reaches GitHub only through the
+   controller proxy, whose `GitHubWriteGuard.refusal` scans the body (`ref`
+   included) with `PrivateLinkDetector`, so a branch named with a session id is
+   no longer published as a deployment ref. What remains: the in-session regex
+   still does not match the tool, the tool's module docstring still says there
+   is nothing for the guard to screen, and the tool deploys only a branch that
+   already exists on `refs/heads` — so the branch name has already reached
+   GitHub through the unscanned push of gap 1.
 
 ## Detector-matcher gaps (in scope for the guard, demonstrated by the corpus)
 
