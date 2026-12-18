@@ -87,8 +87,14 @@ public final class HostFingerprint {
         return raw.isEmpty() ? "unknown" : raw;
     }
 
-    /** Returns the local hostname, or {@code "unknown"} if it cannot be resolved. */
-    private static String hostname() {
+    /**
+     * Returns the local host name, the identity that leads both {@link #node()}
+     * and {@link #describe()}. Safe to call at any time and never throws, so it
+     * suits log and diagnostic lines that name the host a process runs on.
+     *
+     * @return the local host name, or {@code "unknown"} if it cannot be resolved
+     */
+    public static String hostname() {
         try {
             return InetAddress.getLocalHost().getHostName();
         } catch (UnknownHostException e) {
