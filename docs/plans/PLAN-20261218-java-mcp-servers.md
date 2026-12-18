@@ -33,7 +33,8 @@ Shape of the result:
 - **`ar-mcp-framework`**, a named JPMS module. It contains the protocol (JSON-RPC 2.0, MCP
   lifecycle, `tools/list`, `tools/call`), the stdio and streamable-HTTP transports, and
   authentication (the `armt_tmp_` HMAC tokens and the static token file). It exports only an
-  API package with annotations, `Caller`, result and failure types, and a launcher entry point.
+  API package with annotations, `Caller`, result and failure types, a launcher entry point,
+  and the `TemporaryTokens` codec (whose export is open, [Q17](#8-open-questions-for-the-owner)).
   Transport, protocol, binding and auth internals are in non-exported, non-opened packages.
   Tool code cannot name them at compile time and cannot reach them by reflection.
 - **`ar-mcp-testing`**, a harness that drives a server through its real transport in a child
@@ -309,6 +310,7 @@ module org.almostrealism.mcp {
     exports org.almostrealism.mcp.api;        // annotations, ToolArguments, ToolHandler,
                                               // Caller, ForwardingCredential, UpstreamClient,
                                               // ToolFailure, StringValue, results
+    exports org.almostrealism.mcp.tokens;     // TemporaryTokens (§5.3); see the note below
     exports org.almostrealism.mcp.launch;     // McpServerDefinition (SPI), Launcher.main
 
     uses org.almostrealism.mcp.launch.McpServerDefinition;
@@ -333,6 +335,24 @@ Consequences:
   accident.
 - **There is no ambient request state.** No `ThreadLocal`, `ScopedValue` or static holds the
   current request. The handler is invoked with exactly `(A arguments, Caller caller)`.
+
+**Where `TemporaryTokens` lives.** §5.3 makes `TemporaryTokens` the one token codec, used by
+the controller and ar-manager. Earlier drafts listed neither it nor its package in the
+exports. Two facts settle where it goes:
+
+- The controller (`flowtree/runtime`) runs on the class path. There the framework jar is part
+  of the unnamed module and its `module-info` is ignored, so the controller needs no export.
+  It can see the internal packages too, which costs nothing because the controller never
+  hosts tool code.
+- ar-manager is a named module on the module path. Its tools mint workstream-scoped tokens
+  (§2.3, the `workspace_secret_*` tools), so its tool code needs an exported minting API.
+  A qualified export (`exports ... to org.almostrealism.mcp.manager`) would limit it to
+  ar-manager. An unqualified export also hands the API to every other server module.
+
+<!-- TODO(review): the unqualified tokens export here and "(framework, exported)" in §5.3 contradict Q17's recommendation that TemporaryTokens stay unexported to server modules; reconcile once Q17 is answered. -->
+The block above exports a separate `tokens` package so that the decision is visible. Whether
+tool code should hold the shared secret and mint tokens itself at all is
+[Q17](#8-open-questions-for-the-owner).
 
 **Caller identity** is computed at the boundary by the framework's own authenticator and
 passed as a typed value:
@@ -437,10 +457,12 @@ the **effective state of the JVM** rather than scanning code:
 
 1. `Launcher.class.getModule().isNamed()`, and the server module is named. On the class path
    everything would be one open unnamed module, so a class-path launch refuses to start.
-2. For every module in the boot layer and every internal framework package:
-   `!framework.isOpen(pkg, m) && !framework.isExported(pkg, m)`. This catches `--add-opens`
-   and `--add-exports` from the command line, from `JDK_JAVA_OPTIONS` or from a jar
-   manifest, because it checks the outcome and not the means.
+2. For every module in the boot layer other than the framework itself (a module always has
+   access to its own packages, so `isOpen(pkg, framework)` is trivially true) and every
+   internal framework package: `!framework.isOpen(pkg, m) && !framework.isExported(pkg, m)`.
+   This catches `--add-opens` and `--add-exports` from the command line, from
+   `JDK_JAVA_OPTIONS` or from a jar manifest, because it checks the outcome and not the
+   means.
 3. **Forbidden capability modules are absent** from the boot layer: `java.instrument`,
    `jdk.attach`, `jdk.unsupported` (`sun.misc.Unsafe`), `java.management`, `jdk.management`,
    `jdk.jdi`, `jdk.jdwp.agent`, `jdk.hotspot.agent`, `jdk.jcmd`. The launcher starts the JVM
@@ -1235,3 +1257,14 @@ with Stage 7 once Stage 3 has merged, giving a critical path of about 20-24 week
     a server such as ar-manager build its own `java.net.http` clients for credentials it holds
     itself? The first is stricter but makes `UpstreamClient` carry ar-manager's needs as well
     (GraphQL through the GitHub proxy, long-polling `await_message`, inference streaming).
+17. **Who mints ar-manager's upstream tokens.** Today `workspace_tools.py` calls
+    `server._mint_temp_token(workstream_id)`, so tool code holds the shared secret and gets
+    the token as a string. Ported as is, `TemporaryTokens` is exported to ar-manager (§2.3,
+    "Where `TemporaryTokens` lives") and the shared secret is handed to tool code as launch
+    configuration. That tool code could then mint a token for any workstream and job. The
+    alternative keeps the secret inside the framework: a framework method takes a
+    workstream id and returns a `ForwardingCredential`, which only `UpstreamClient`
+    accepts, and `TemporaryTokens` stays unexported to server modules. It is stricter. It
+    also widens `UpstreamClient` to ar-manager's controller calls, which ties this question
+    to Q16. Recommendation: the framework mints, because it applies §2.3's
+    opaque-credential rule to the one credential that is worth most.
