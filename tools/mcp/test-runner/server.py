@@ -1143,9 +1143,9 @@ def start_test_run(
         f"(default: {DEFAULT_MODULE}, which assumes the default project)"))] = DEFAULT_MODULE,
     test_classes: Annotated[Optional[List[str]], Field(
         description="List of test class names to run")] = None,
-    test_methods: Annotated[Optional[List[Any]], Field(
-        description="List of specific test methods to run",
-        json_schema_extra={"items": TEST_METHOD_ITEM_SCHEMA})] = None,
+    test_methods: Annotated[Optional[List[Annotated[Any, Field(
+        json_schema_extra=TEST_METHOD_ITEM_SCHEMA)]]], Field(
+        description="List of specific test methods to run")] = None,
     timeout_minutes: Annotated[Optional[int], Field(json_schema_extra={
         "minimum": 1, "maximum": MAX_TIMEOUT_MINUTES}, description=(
         f"Max run time in minutes (default: {DEFAULT_TIMEOUT}). "
@@ -1222,7 +1222,10 @@ def start_test_run(
     )
     # Resolve eagerly so a bad path is reported as a tool error rather
     # than surfacing later as an opaque Maven failure inside a run.
-    project_root = config.project_root()
+    try:
+        project_root = config.project_root()
+    except ValueError as exc:
+        return {"error": str(exc)}
 
     active = build_tree.in_flight(project_root=project_root)
     if active:

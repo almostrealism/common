@@ -15,6 +15,7 @@ import sys
 import textwrap
 import unittest
 from pathlib import Path
+from unittest import mock
 
 _DIR = os.path.dirname(os.path.abspath(__file__))
 if _DIR not in sys.path:
@@ -23,7 +24,7 @@ if _DIR not in sys.path:
 from mcp.server.fastmcp.tools.base import Tool  # noqa: E402
 from mcp.server.lowlevel.server import request_ctx  # noqa: E402
 from mcp.shared.context import RequestContext  # noqa: E402
-from mcp.types import CallToolRequest  # noqa: E402
+from mcp.types import CallToolRequest, ListToolsRequest  # noqa: E402
 
 import schema_bound  # noqa: E402
 from schema_bound import (  # noqa: E402
@@ -295,6 +296,62 @@ class BoundaryStrippingTest(unittest.TestCase):
         tools = asyncio.run(self.mcp.list_tools())
         schema = {tool.name: tool.inputSchema for tool in tools}["submit"]
         self.assertEqual({"prompt", "queue_behind_inflight"}, set(schema["properties"]))
+
+
+class ProtocolDispatchTest(unittest.TestCase):
+    """Requests arriving through the low-level MCP handlers reach the enforced path.
+
+    The transports dispatch ``tools/list`` and ``tools/call`` through
+    ``_mcp_server.request_handlers``, not through ``SchemaBoundMCP.call_tool``
+    directly, so these tests go through those handlers as a client would.
+    """
+
+    def setUp(self):
+        self.mcp = SchemaBoundMCP("test")
+        self.received = []
+
+        @self.mcp.tool()
+        def submit(prompt: str = "") -> dict:
+            """Submit a prompt."""
+            self.received.append(prompt)
+            return {"ok": True}
+
+        self.mcp.seal()
+
+    def _handle(self, request):
+        handler = self.mcp._mcp_server.request_handlers[type(request)]
+        return asyncio.run(handler(request)).root
+
+    def test_call_request_is_stripped_at_the_boundary(self):
+        result = self._handle(CallToolRequest(
+            method="tools/call",
+            params={"name": "submit", "arguments": {"prompt": "p", "smuggled": "x"}}))
+        self.assertFalse(result.isError, result.content)
+        self.assertEqual(["p"], self.received)
+        reported = json.loads(result.content[0].text)
+        self.assertEqual(["smuggled"], reported[IGNORED_ARGUMENTS_KEY])
+        self.assertNotIn('"x"', result.content[0].text)
+
+    def test_list_request_publishes_the_bound_schema(self):
+        result = self._handle(ListToolsRequest(method="tools/list"))
+        self.assertEqual(["submit"], [tool.name for tool in result.tools])
+        self.assertEqual({"prompt"}, set(result.tools[0].inputSchema["properties"]))
+
+
+class SdkFeatureCheckTest(unittest.TestCase):
+    """An MCP SDK without the APIs the module uses is detected, not met at runtime."""
+
+    def test_installed_sdk_has_every_feature(self):
+        self.assertEqual([], schema_bound.missing_sdk_features())
+
+    def test_add_tool_without_icons_or_meta_is_reported(self):
+        def old_add_tool(self, fn, name=None, title=None, description=None,
+                         annotations=None, structured_output=None):
+            return None
+
+        with mock.patch.object(schema_bound.FastMCP, "add_tool", old_add_tool):
+            self.assertEqual(["FastMCP.add_tool(icons=...)", "FastMCP.add_tool(meta=...)"],
+                             schema_bound.missing_sdk_features())
 
 
 class RetiredArgumentTest(unittest.TestCase):

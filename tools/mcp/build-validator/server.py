@@ -1065,8 +1065,8 @@ START_VALIDATION_DESCRIPTION = (
 
 @mcp.tool(description=START_VALIDATION_DESCRIPTION)
 def start_validation(
-    checks: Annotated[Optional[List[str]], Field(
-        json_schema_extra={"items": {"type": "string", "enum": ADVERTISED_CHECKS}},
+    checks: Annotated[Optional[List[Annotated[str, Field(
+        json_schema_extra={"enum": ADVERTISED_CHECKS})]]], Field(
         description=(
             "Checks to run. Defaults to: checkstyle, code_policy, "
             "test_timeouts, duplicate_code, invalid_files.\n"

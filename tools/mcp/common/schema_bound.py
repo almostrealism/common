@@ -56,8 +56,36 @@ from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.fastmcp.server import Context
 from mcp.server.fastmcp.utilities.func_metadata import func_metadata
 from mcp.server.lowlevel.server import request_ctx
+from mcp.shared.context import RequestContext
 from mcp.types import CallToolRequest, CallToolResult, ListToolsRequest, TextContent
 from mcp.types import Tool as MCPTool
+
+
+def missing_sdk_features() -> List[str]:
+    """Return the MCP SDK APIs this module relies on that the installed SDK lacks.
+
+    Registration passes ``icons`` and ``meta`` to ``FastMCP.add_tool`` and
+    :func:`sanitized_request_context` clears the request context's
+    ``experimental`` field. An SDK older than the floor in
+    ``tools/mcp/requirements.txt`` lacks them and would fail only on the first
+    registration or the first request, so the module refuses it at import.
+    """
+    missing = []
+    add_tool_parameters = inspect.signature(FastMCP.add_tool).parameters
+    for keyword in ("icons", "meta"):
+        if keyword not in add_tool_parameters:
+            missing.append(f"FastMCP.add_tool({keyword}=...)")
+    if "experimental" not in {f.name for f in dataclasses.fields(RequestContext)}:
+        missing.append("RequestContext.experimental")
+    return missing
+
+
+_MISSING_SDK_FEATURES = missing_sdk_features()
+if _MISSING_SDK_FEATURES:
+    raise ImportError(
+        "the installed mcp SDK is older than tools/mcp/requirements.txt allows; "
+        f"it lacks {_MISSING_SDK_FEATURES}. Reinstall with "
+        "'pip install -r tools/mcp/requirements.txt'.")
 
 
 #: Names that reach raw request data when they appear in a tool handler's body:
