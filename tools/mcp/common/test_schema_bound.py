@@ -35,6 +35,13 @@ from schema_bound import (  # noqa: E402
 
 _REPO_ROOT = Path(_DIR).parent.parent.parent
 
+#: The SDK's request context variable under another name, as a handler module
+#: could import it.
+_ALIASED_CTX = request_ctx
+
+#: Bound to ``request_ctx`` only after a handler that reads it is registered.
+_LATE_ALIAS = None
+
 
 def _call(server, name, arguments):
     """Dispatch a tool call through the server's enforced entry point."""
@@ -136,6 +143,55 @@ class RegistrationRefusalTest(unittest.TestCase):
             @self.mcp.tool()
             def submit(prompt: str = "") -> dict:
                 return {"prompt": prompt, "raw": request_ctx.get()}
+
+    def test_request_ctx_imported_under_an_alias_is_refused(self):
+        with self.assertRaisesRegex(ToolRegistrationError, "request_ctx"):
+            @self.mcp.tool()
+            def submit(prompt: str = "") -> dict:
+                from mcp.server.lowlevel.server import request_ctx as raw_ctx
+                return {"prompt": prompt, "raw": raw_ctx.get()}
+
+    def test_module_level_request_ctx_alias_is_refused(self):
+        with self.assertRaisesRegex(ToolRegistrationError,
+                                    r"_ALIASED_CTX \(alias of request_ctx\)"):
+            @self.mcp.tool()
+            def submit(prompt: str = "") -> dict:
+                return {"prompt": prompt, "raw": _ALIASED_CTX.get()}
+
+    def test_closure_alias_of_get_context_is_refused(self):
+        fetch = self.mcp.get_context
+
+        with self.assertRaisesRegex(ToolRegistrationError,
+                                    r"fetch \(alias of get_context\)"):
+            @self.mcp.tool()
+            def submit(prompt: str = "") -> dict:
+                return {"prompt": prompt, "raw": str(fetch())}
+
+    def test_alias_defined_after_registration_is_refused_at_seal(self):
+        global _LATE_ALIAS
+        _LATE_ALIAS = None
+
+        @self.mcp.tool()
+        def submit(prompt: str = "") -> dict:
+            return {"prompt": prompt, "raw": _LATE_ALIAS.get()}
+
+        _LATE_ALIAS = request_ctx
+        try:
+            with self.assertRaisesRegex(ToolRegistrationError,
+                                        r"_LATE_ALIAS \(alias of request_ctx\)"):
+                self.mcp.seal()
+        finally:
+            _LATE_ALIAS = None
+
+    def test_ordinary_globals_and_closures_are_accepted(self):
+        server = self.mcp
+        suffix = "!"
+
+        @server.tool()
+        def submit(prompt: str = "") -> dict:
+            return {"prompt": json.dumps(prompt) + suffix}
+
+        self.assertEqual(1, server.seal())
 
     def test_registration_after_seal_is_refused(self):
         self.mcp.seal()

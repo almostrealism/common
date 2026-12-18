@@ -242,20 +242,68 @@ def _code_names(fn: Callable) -> Optional[FrozenSet[str]]:
     return frozenset(names)
 
 
-def check_raw_channels(fn: Callable) -> None:
-    """Refuse a handler whose body names a raw-request channel.
+def _raw_channel_object_name(value) -> Optional[str]:
+    """Return the raw-request channel ``value`` is, or None when it is none.
 
-    The handler's source is inspected when it is available; otherwise the
-    names in its compiled code are, so a handler without readable source is
-    checked rather than refused outright.
+    Identifies the channel objects themselves rather than the names they are
+    reached by: the SDK's ``request_ctx`` variable, the ``Context`` and
+    ``RequestContext`` types, and ``FastMCP.get_context`` (bound or unbound).
+    """
+    if value is request_ctx:
+        return "request_ctx"
+    if inspect.isclass(value):
+        for channel in (Context, RequestContext):
+            if issubclass(value, channel):
+                return channel.__name__
+        return None
+    # TODO(review): a global whose __getattr__ raises a non-AttributeError escapes as a crash, not a ToolRegistrationError.
+    if getattr(value, "__func__", value) is FastMCP.get_context:
+        return "get_context"
+    return None
+
+
+def _resolved_references(fn: Callable) -> Dict[str, Any]:
+    """Return the objects ``fn``'s global and closure references currently name.
+
+    Covers every code object nested in ``fn``. A global that is not defined
+    (yet) is skipped; :func:`undefined_global_reads` reports it at seal time.
+    """
+    code = getattr(fn, "__code__", None)
+    if code is None:
+        return {}
+    known = getattr(fn, "__globals__", {})
+    resolved = {}
+    for nested in _code_objects(code):
+        for instruction in dis.get_instructions(nested):
+            if instruction.opname == "LOAD_GLOBAL" and instruction.argval in known:
+                resolved[instruction.argval] = known[instruction.argval]
+    for name, cell in zip(code.co_freevars, getattr(fn, "__closure__", None) or ()):
+        try:
+            resolved[name] = cell.cell_contents
+        except ValueError:
+            continue
+    return resolved
+
+
+def check_raw_channels(fn: Callable) -> None:
+    """Refuse a handler whose body reaches a raw-request channel.
+
+    A channel is refused when the body names it (an identifier, attribute or
+    imported name in :data:`RAW_REQUEST_CHANNELS`, from the source when it is
+    available and from the compiled code otherwise), and when a global or
+    closure variable the body reads is a channel object under another name
+    (``from ... import request_ctx as raw_ctx``). This check is a guard against
+    reading the request directly; :func:`sanitized_request_context` is what
+    keeps a channel reached any other way, such as through a callee, from
+    carrying anything but headers.
 
     Args:
         fn: The tool handler.
 
     Raises:
-        ToolRegistrationError: When the handler refers to any name or
-            attribute in :data:`RAW_REQUEST_CHANNELS`, or when neither its
-            source nor its compiled code is available.
+        ToolRegistrationError: When the handler reaches a raw-request
+            channel, or when neither its source nor its compiled code is
+            available.
     """
     import ast
     found = set()
@@ -273,6 +321,12 @@ def check_raw_channels(fn: Callable) -> None:
                 found.add(node.id)
             elif isinstance(node, ast.Attribute) and node.attr in RAW_REQUEST_CHANNELS:
                 found.add(node.attr)
+            elif isinstance(node, ast.alias):
+                found.update(set(node.name.split(".")) & RAW_REQUEST_CHANNELS)
+    for name, value in _resolved_references(fn).items():
+        channel = _raw_channel_object_name(value)
+        if channel is not None:
+            found.add(channel if channel == name else f"{name} (alias of {channel})")
     if found:
         raise ToolRegistrationError(
             f"{_qualified(fn)}: reads request data through {sorted(found)}; a "
@@ -497,6 +551,10 @@ class SchemaBoundMCP(FastMCP):
             problems.append(
                 f"tool {name!r} ({_qualified(tool.fn)}) reads undeclared names "
                 f"{missing}")
+        try:
+            check_raw_channels(tool.fn)
+        except ToolRegistrationError as exc:
+            problems.append(f"tool {name!r}: {exc}")
         return problems
 
     @property
