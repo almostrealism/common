@@ -76,7 +76,7 @@ of scope here; see [Q6](#8-open-questions-for-the-owner).
 
 Total: **9 MCP servers and 130 tools**. ar-manager has 74 of them.
 
-Shared Python library: `tools/mcp/common` (~9k LOC, ~513 tests). Some of its modules are used
+Shared Python library: `tools/mcp/common` (~9k LOC, ~515 tests). Some of its modules are used
 outside the MCP servers: `plan_front_matter.py` by `tools/ci/sweep-plans.py`;
 `concept_graph.py`, `visualise_schema.py` and `snapshot_index.py` by `scripts/`. Those
 modules do not leave when the servers do; see [§5.6](#56-retiring-the-python-servers).
@@ -129,13 +129,13 @@ modules do not leave when the servers do; see [§5.6](#56-retiring-the-python-se
 
 | Need | What exists | Reuse? |
 |---|---|---|
-| HTTP serving | The controller uses **NanoHTTPD** (`FlowTreeApiEndpoint`, 1576 of 1600 allowed lines, hand-routed). Tomcat 9.0.4 (`javax.servlet`), Jetty 9.4 and Netty are declared but barely or never used. Tests already use **JDK `com.sun.net.httpserver.HttpServer`** for fake upstreams. | Use the JDK server (module `jdk.httpserver`): no dependency, fully supported, sufficient for this load (ar-manager is rate-limited to 60 req/min per caller). Do not build on NanoHTTPD, which is unmaintained. |
-| JSON | Jackson 2.16.1 (databind and YAML) managed in the root pom. `JsonFieldExtractor` in `flowtree/base`. | The framework uses **jackson-core streaming only**, so no reflective databind touches framework types. Servers may use databind for their own upstream DTOs. |
+| HTTP serving | The controller uses **NanoHTTPD** (`FlowTreeApiEndpoint`, 1576 of 1600 allowed lines, hand-routed). Tomcat 9 (`javax.servlet`), Jetty 9 and Netty are declared but barely or never used. Tests already use **JDK `com.sun.net.httpserver.HttpServer`** for fake upstreams. | Use the JDK server (module `jdk.httpserver`): no dependency, fully supported, sufficient for this load (ar-manager is rate-limited to 60 req/min per caller). Do not build on NanoHTTPD, which is unmaintained. |
+| JSON | Jackson (databind and YAML), its version managed in the root pom. `JsonFieldExtractor` in `flowtree/base`. | The framework uses **jackson-core streaming only**, so no reflective databind touches framework types. Servers may use databind for their own upstream DTOs. |
 | HTTP clients | `java.net.http.HttpClient` in `TrackerService`, `OpenRouterPricing` and `OpencodeRunner`. `HttpURLConnection` elsewhere. | `java.net.http.HttpClient` for every upstream client. |
 | Auth | Minting and verification in `SecretsRequestHandler`. | Move the codec into the framework (`TemporaryTokens`) and have the controller delegate to it. One implementation, with golden vectors shared with Python during the transition. |
 | Controller client | None general. `ControllerGitHubProxy` and `ConversationCatchUp` cover single endpoints. | Write typed clients in `ar-mcp-manager`. |
 | Test harnesses | `FlowTreeApiSubmitTestBase` (endpoint on an ephemeral port), `SecretsEndpointTest` (token template), JDK `HttpServer` fakes in `GitHubProxyHandlerTest` and `TaskCloseOutReconcilerTest`. | Use this pattern for the fake upstream in `ar-mcp-testing`. |
-| Build | `release 17`; ErrorProne is the only annotation processor; **no `module-info.java` anywhere**; JUnit 4.12. | The MCP modules are the first JPMS modules in the repository (see [§3.1](#31-modules)). |
+| Build | `release 17`; ErrorProne is the only annotation processor; **no `module-info.java` anywhere**; JUnit 4. | The MCP modules are the first JPMS modules in the repository (see [§3.1](#31-modules)). |
 
 **Host processes.** No MCP server should be hosted inside an existing Java process:
 
@@ -561,7 +561,7 @@ above the engine layer. It cannot go under `tools/mcp`, because `tools/` is itse
 | Directory | Artifact | JPMS module | Depends on | Why it is separate |
 |---|---|---|---|---|
 | `mcp/processor` | `ar-mcp-processor` | (processor path only) | JDK only | An annotation processor must be its own artifact on `annotationProcessorPaths`, and must not be a runtime dependency. |
-| `mcp/framework` | `ar-mcp-framework` | `org.almostrealism.mcp` | `jackson-core`, `jdk.httpserver`, `java.net.http` (only `jackson-databind` is in the root pom's `dependencyManagement` today, so the module's pom pins `jackson-core` to the same Jackson version) | The encapsulation guarantee requires it to be a distinct named module from all tool code. |
+| `mcp/framework` | `ar-mcp-framework` | `org.almostrealism.mcp` | `jackson-core`, `jdk.httpserver`, `java.net.http` (the root pom's `dependencyManagement` lists `jackson-databind` and `jackson-dataformat-yaml` but not `jackson-core`, so the module's pom pins `jackson-core` to the same Jackson version) | The encapsulation guarantee requires it to be a distinct named module from all tool code. |
 | `mcp/testing` | `ar-mcp-testing` | `org.almostrealism.mcp.testing` | `ar-mcp-framework`, `junit`; test scope: the official MCP Java SDK client | The harness and contract runner are used by every server's tests; keeping them out of the framework keeps JUnit and the SDK out of production. (It could become a `test-jar` of the framework if the owner prefers fewer modules.) |
 | `mcp/manager` | `ar-mcp-manager` | `org.almostrealism.mcp.manager` | `ar-mcp-framework`, `jackson-databind` (own upstream DTOs, `opens` its DTO packages to databind only) | Central, container-deployed, different dependency set and release cadence. |
 | `mcp/devtools` | `ar-mcp-devtools` | `org.almostrealism.mcp.devtools` | `ar-mcp-framework` | The eight local stdio servers share run storage, polling, Maven project resolution and the launcher; one module with one `McpServerDefinition` per server keeps them together without eight modules. |
