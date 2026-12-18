@@ -48,11 +48,9 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field, asdict
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Annotated, List, Literal, Optional
 
-from mcp.server import Server
-from mcp.server.stdio import stdio_server
-from mcp.types import Tool, TextContent
+from pydantic import Field
 
 # Shared MCP helpers (tools/mcp/common); imported as top-level modules to avoid
 # triggering the package __init__'s heavier dependencies.
@@ -60,6 +58,7 @@ _COMMON_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "co
 if _COMMON_DIR not in sys.path:
     sys.path.insert(0, _COMMON_DIR)
 from polling import block_until_terminal, resolve_block_timeout  # noqa: E402
+from schema_bound import SchemaBoundMCP  # noqa: E402
 from maven_project import resolve_project_root  # noqa: E402
 import build_tree  # noqa: E402
 import run_store  # noqa: E402
@@ -1026,319 +1025,212 @@ class BuildValidator:
 # ──────────────────────────────────────────────────────────────────────
 
 validator = BuildValidator()
-server = Server("ar-build-validator")
+
+# Every tool is declared once, as the typed function below; its published
+# input schema is generated from that signature (schema_bound).
+mcp = SchemaBoundMCP("ar-build-validator", structured_output=False)
+
+#: The in-process dispatch for a tool call: strips the arguments to the tool's
+#: schema, then runs it. Used by tests and by anything driving the server
+#: without a transport.
+call_tool = mcp.call_tool
+
+RunId = Annotated[str, Field(description="The run identifier.")]
+RunStatus = Literal["running", "completed", "failed", "timeout", "cancelled"]
+
+#: The order in which the ``checks`` parameter advertises its allowed values.
+#: ``start_validation`` itself rejects an unknown check, naming the valid ones.
+ADVERTISED_CHECKS = ["checkstyle", "code_policy", "test_timeouts", "duplicate_code",
+                     "javadoc", "errorprone", "invalid_files"]
+
+START_VALIDATION_DESCRIPTION = (
+    "Start a build validation run asynchronously. Runs static analysis checks "
+    "without executing the full test suite. Returns a run_id for tracking. "
+    "\n\nDefault checks: checkstyle, code_policy, test_timeouts, duplicate_code. "
+    "Checks that need compiled artifacts (code_policy, test_timeouts, "
+    "duplicate_code) automatically run 'mvn install -DskipTests' "
+    "first unless skip_build=true. "
+    "\n\nFor a fast pre-commit check: use checks=['checkstyle'] — no build needed. "
+    "For a full pre-push check: use the defaults (all four checks). "
+    "\n\nValidates this repository by default; pass project to validate any other "
+    "Maven checkout (a sibling checkout or worktree of a downstream consumer). "
+    "\n\nRun this on its own. It builds the same target/ directories as a test "
+    "run, and the checks walk that tree while they work, so an overlapping run "
+    "makes both results meaningless — the validation typically reports a failed "
+    "check with zero violations, which reads like a real finding. Starting one "
+    "while a test run is in flight is refused; wait for that run or cancel it. "
+    "The same applies to a plain 'mvn' in a shell, which cannot be detected."
+)
 
 
-@server.list_tools()
-async def list_tools():
-    """Advertise the tools provided by this server."""
-    return [
-        Tool(
-            name="start_validation",
-            description=(
-                "Start a build validation run asynchronously. Runs static analysis checks "
-                "without executing the full test suite. Returns a run_id for tracking. "
-                "\n\nDefault checks: checkstyle, code_policy, test_timeouts, duplicate_code. "
-                "Checks that need compiled artifacts (code_policy, test_timeouts, "
-                "duplicate_code) automatically run 'mvn install -DskipTests' "
-                "first unless skip_build=true. "
-                "\n\nFor a fast pre-commit check: use checks=['checkstyle'] — no build needed. "
-                "For a full pre-push check: use the defaults (all four checks). "
-                "\n\nValidates this repository by default; pass project to validate any other "
-                "Maven checkout (a sibling checkout or worktree of a downstream consumer). "
-                "\n\nRun this on its own. It builds the same target/ directories as a test "
-                "run, and the checks walk that tree while they work, so an overlapping run "
-                "makes both results meaningless — the validation typically reports a failed "
-                "check with zero violations, which reads like a real finding. Starting one "
-                "while a test run is in flight is refused; wait for that run or cancel it. "
-                "The same applies to a plain 'mvn' in a shell, which cannot be detected."
-            ),
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "checks": {
-                        "type": "array",
-                        "items": {
-                            "type": "string",
-                            "enum": [
-                                "checkstyle",
-                                "code_policy",
-                                "test_timeouts",
-                                "duplicate_code",
-                                "javadoc",
-                                "errorprone",
-                                "invalid_files",
-                            ],
-                        },
-                        "description": (
-                            "Checks to run. Defaults to: checkstyle, code_policy, "
-                            "test_timeouts, duplicate_code, invalid_files.\n"
-                            "  checkstyle     — style rules (no var, no @SuppressWarnings, etc.)\n"
-                            "  code_policy    — Producer pattern, GPU memory model, naming conventions\n"
-                            "  test_timeouts  — all @Test annotations must have a timeout parameter\n"
-                            "  duplicate_code — no 10+ identical lines across different files\n"
-                            "  javadoc        — all non-private types/methods have Javadoc\n"
-                            "  errorprone     — Java compiler ErrorProne static analysis\n"
-                            "  invalid_files  — no invalid binary (*.bin) files anywhere in the repo"
-                        ),
-                    },
-                    "skip_build": {
-                        "type": "boolean",
-                        "description": (
-                            "Skip the 'mvn install -DskipTests' step that normally runs before "
-                            "checks requiring compiled artifacts. Set to true if the project is "
-                            "already built and only source files changed (default: false)."
-                        ),
-                    },
-                    "timeout_minutes": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "description": (
-                            f"Maximum run time in minutes (default: {DEFAULT_TIMEOUT_MINUTES}). "
-                            "The build step alone can take 5–10 minutes on a cold cache."
-                        ),
-                    },
-                    "project": {
-                        "type": "string",
-                        "description": (
-                            "Root of the Maven project to validate — the directory holding "
-                            "the reactor pom.xml. Defaults to this repository. Use it to "
-                            "validate any other Maven project, such as a sibling checkout of "
-                            "a downstream consumer: a relative path is resolved against this "
-                            "repository, so \"../downstream\" names a sibling. The style and "
-                            "structure checks (checkstyle, javadoc, errorprone, invalid_files) "
-                            "apply to any project; the policy checks (code_policy, "
-                            "test_timeouts, duplicate_code) run the platform's own "
-                            "CodePolicyEnforcementTest and are meaningful only against a "
-                            "checkout of the platform."
-                        ),
-                    },
-                },
-            },
-        ),
-        Tool(
-            name="get_validation_status",
-            description=(
-                "Get the current status of a validation run. Returns the overall run status "
-                "and the per-check breakdown (pending, running, passed, failed, skipped). "
-                "Returns immediately by default; poll until status is completed, failed, "
-                "timeout, or cancelled.\n\n"
-                "Set block=true to have the server wait until the run reaches a terminal "
-                "state before responding, so you can wait for completion with one call "
-                "instead of polling. The wait is bounded by timeout_seconds; if it elapses "
-                "the latest (still-running) status is returned. Use blocking when you have "
-                "nothing else to do meanwhile; otherwise return and do other work."
-            ),
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "run_id": {"type": "string", "description": "The run identifier returned by start_validation."},
-                    "block": {
-                        "type": "boolean",
-                        "description": (
-                            "When true, wait server-side until the run finishes (or "
-                            "timeout_seconds elapses) before responding. Default: false."
-                        ),
-                    },
-                    "timeout_seconds": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "description": (
-                            "Maximum seconds to wait when block=true (default: 600, max: 3600). "
-                            "Ignored when block is false."
-                        ),
-                    },
-                },
-                "required": ["run_id"],
-            },
-        ),
-        Tool(
-            name="get_validation_output",
-            description=(
-                f"Get the raw console output from a validation run. Returns at most "
-                f"{DEFAULT_OUTPUT_LINES} lines by default (head + tail). Each check is "
-                "delimited by a === CHECK: <name> === banner. "
-                "Use the filter parameter to focus on specific patterns like '[ERROR]'."
-            ),
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "run_id": {"type": "string", "description": "The run identifier."},
-                    "tail": {"type": "integer", "description": "Return only the last N lines."},
-                    "filter": {
-                        "type": "string",
-                        "description": "Regex pattern to filter lines (e.g. '\\[ERROR\\]').",
-                    },
-                    "max_lines": {
-                        "type": "integer",
-                        "description": (
-                            f"Max lines to return (default: {DEFAULT_OUTPUT_LINES}). "
-                            "Set to 0 for unlimited (use sparingly)."
-                        ),
-                    },
-                },
-                "required": ["run_id"],
-            },
-        ),
-        Tool(
-            name="get_validation_violations",
-            description=(
-                "Get structured violation data for each check. Returns parsed violations "
-                "with file paths, line numbers, rules, and messages — capped at "
-                f"{MAX_VIOLATIONS} violations per check. For the full violation list use "
-                "get_validation_output with filter='\\[ERROR\\]'."
-            ),
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "run_id": {"type": "string", "description": "The run identifier."},
-                },
-                "required": ["run_id"],
-            },
-        ),
-        Tool(
-            name="list_validations",
-            description="List recent validation runs, newest first.",
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "limit": {
-                        "type": "integer",
-                        "description": "Maximum number of runs to return (default: 10).",
-                    },
-                    "status": {
-                        "type": "string",
-                        "enum": ["running", "completed", "failed", "timeout", "cancelled"],
-                        "description": "Filter by status.",
-                    },
-                },
-            },
-        ),
-        Tool(
-            name="cancel_validation",
-            description="Cancel a running validation.",
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "run_id": {"type": "string", "description": "The run identifier."},
-                },
-                "required": ["run_id"],
-            },
-        ),
-    ]
+@mcp.tool(description=START_VALIDATION_DESCRIPTION)
+def start_validation(
+    checks: Annotated[Optional[List[str]], Field(
+        json_schema_extra={"items": {"type": "string", "enum": ADVERTISED_CHECKS}},
+        description=(
+            "Checks to run. Defaults to: checkstyle, code_policy, "
+            "test_timeouts, duplicate_code, invalid_files.\n"
+            "  checkstyle     — style rules (no var, no @SuppressWarnings, etc.)\n"
+            "  code_policy    — Producer pattern, GPU memory model, naming conventions\n"
+            "  test_timeouts  — all @Test annotations must have a timeout parameter\n"
+            "  duplicate_code — no 10+ identical lines across different files\n"
+            "  javadoc        — all non-private types/methods have Javadoc\n"
+            "  errorprone     — Java compiler ErrorProne static analysis\n"
+            "  invalid_files  — no invalid binary (*.bin) files anywhere in the repo"))] = None,
+    skip_build: Annotated[bool, Field(description=(
+        "Skip the 'mvn install -DskipTests' step that normally runs before "
+        "checks requiring compiled artifacts. Set to true if the project is "
+        "already built and only source files changed (default: false)."))] = False,
+    timeout_minutes: Annotated[int, Field(ge=1, description=(
+        f"Maximum run time in minutes (default: {DEFAULT_TIMEOUT_MINUTES}). "
+        "The build step alone can take 5–10 minutes on a cold cache."))] = DEFAULT_TIMEOUT_MINUTES,
+    project: Annotated[str, Field(description=(
+        "Root of the Maven project to validate — the directory holding "
+        "the reactor pom.xml. Defaults to this repository. Use it to "
+        "validate any other Maven project, such as a sibling checkout of "
+        "a downstream consumer: a relative path is resolved against this "
+        "repository, so \"../downstream\" names a sibling. The style and "
+        "structure checks (checkstyle, javadoc, errorprone, invalid_files) "
+        "apply to any project; the policy checks (code_policy, "
+        "test_timeouts, duplicate_code) run the platform's own "
+        "CodePolicyEnforcementTest and are meaningful only against a "
+        "checkout of the platform."))] = "",
+) -> dict:
+    """Start a validation run unless a build of the same project is in flight."""
+    if checks is None:
+        checks = list(DEFAULT_CHECKS)
+    bad = [c for c in checks if c not in VALID_CHECKS]
+    if bad:
+        return {"error": f"Unknown checks: {bad}. Valid: {sorted(VALID_CHECKS)}"}
 
-
-@server.call_tool()
-async def call_tool(name: str, arguments: dict):
-    """Dispatch tool calls."""
+    config = ValidationConfig(checks=checks, skip_build=skip_build,
+                              timeout_minutes=timeout_minutes, project=project)
     try:
-        if name == "start_validation":
-            checks = arguments.get("checks", list(DEFAULT_CHECKS))
-            bad = [c for c in checks if c not in VALID_CHECKS]
-            if bad:
-                return [TextContent(type="text",
-                    text=json.dumps({"error": f"Unknown checks: {bad}. Valid: {sorted(VALID_CHECKS)}"}))]
+        project_root = config.project_root()
+    except ValueError as exc:
+        return {"error": str(exc)}
 
-            config = ValidationConfig(
-                checks=checks,
-                skip_build=arguments.get("skip_build", False),
-                timeout_minutes=arguments.get("timeout_minutes", DEFAULT_TIMEOUT_MINUTES),
-                project=arguments.get("project", ""),
-            )
-            try:
-                project_root = config.project_root()
-            except ValueError as exc:
-                return [TextContent(type="text", text=json.dumps({"error": str(exc)}))]
+    active = build_tree.in_flight(project_root=project_root)
+    if active:
+        return {
+            "error": build_tree.conflict_message(
+                active, "ar-build-validator", project_root=project_root),
+            "active_runs": [
+                {"tool": r.tool, "run_id": r.run_id, "started_at": r.started_at}
+                for r in active
+            ],
+        }
 
-            active = build_tree.in_flight(project_root=project_root)
-            if active:
-                return [TextContent(type="text", text=json.dumps({
-                    "error": build_tree.conflict_message(
-                        active, "ar-build-validator", project_root=project_root),
-                    "active_runs": [
-                        {"tool": r.tool, "run_id": r.run_id, "started_at": r.started_at}
-                        for r in active
-                    ],
-                }, indent=2))]
-
-            run_id = validator.start_run(config)
-            return [TextContent(type="text", text=json.dumps({
-                "run_id": run_id,
-                "status": "started",
-                "checks": checks,
-                "skip_build": config.skip_build,
-                "project": str(project_root),
-                "note": (
-                    "Poll get_validation_status until status is completed/failed. "
-                    "Then call get_validation_violations for structured results."
-                ),
-            }, indent=2))]
-
-        if name == "get_validation_status":
-            run_id = arguments["run_id"]
-            if arguments.get("block"):
-                status = await block_until_terminal(
-                    lambda: validator.get_status(run_id),
-                    TERMINAL_VALIDATION_STATES,
-                    timeout_seconds=resolve_block_timeout(arguments.get("timeout_seconds")),
-                )
-            else:
-                status = validator.get_status(run_id)
-            if status is None:
-                return [TextContent(type="text",
-                    text=json.dumps({"error": f"Run {run_id!r} not found"}))]
-            return [TextContent(type="text", text=json.dumps(status, indent=2))]
-
-        if name == "get_validation_output":
-            run_id = arguments["run_id"]
-            output = validator.get_output(
-                run_id,
-                tail=arguments.get("tail"),
-                filter_pattern=arguments.get("filter"),
-                max_lines=arguments.get("max_lines"),
-            )
-            if output is None:
-                return [TextContent(type="text",
-                    text=json.dumps({"error": f"Run {run_id!r} not found"}))]
-            return [TextContent(type="text", text=json.dumps(output, indent=2))]
-
-        if name == "get_validation_violations":
-            run_id = arguments["run_id"]
-            violations = validator.get_violations(run_id)
-            if violations is None:
-                return [TextContent(type="text",
-                    text=json.dumps({"error": f"Run {run_id!r} not found"}))]
-            return [TextContent(type="text", text=json.dumps(violations, indent=2))]
-
-        if name == "list_validations":
-            runs = validator.list_runs(
-                limit=arguments.get("limit", 10),
-                status_filter=arguments.get("status"),
-            )
-            return [TextContent(type="text", text=json.dumps({"runs": runs}, indent=2))]
-
-        if name == "cancel_validation":
-            run_id = arguments["run_id"]
-            cancelled = validator.cancel_run(run_id)
-            return [TextContent(type="text", text=json.dumps({
-                "run_id": run_id,
-                "status": "cancelled" if cancelled else "not_running",
-            }))]
-
-        return [TextContent(type="text", text=json.dumps({"error": f"Unknown tool: {name!r}"}))]
-
-    except Exception as exc:
-        return [TextContent(type="text", text=json.dumps({"error": str(exc)}))]
+    run_id = validator.start_run(config)
+    return {
+        "run_id": run_id,
+        "status": "started",
+        "checks": checks,
+        "skip_build": config.skip_build,
+        "project": str(project_root),
+        "note": (
+            "Poll get_validation_status until status is completed/failed. "
+            "Then call get_validation_violations for structured results."
+        ),
+    }
 
 
-async def main():
-    """Run the MCP server over stdio."""
-    async with stdio_server() as (read_stream, write_stream):
-        await server.run(
-            read_stream, write_stream, server.create_initialization_options()
+GET_VALIDATION_STATUS_DESCRIPTION = (
+    "Get the current status of a validation run. Returns the overall run status "
+    "and the per-check breakdown (pending, running, passed, failed, skipped). "
+    "Returns immediately by default; poll until status is completed, failed, "
+    "timeout, or cancelled.\n\n"
+    "Set block=true to have the server wait until the run reaches a terminal "
+    "state before responding, so you can wait for completion with one call "
+    "instead of polling. The wait is bounded by timeout_seconds; if it elapses "
+    "the latest (still-running) status is returned. Use blocking when you have "
+    "nothing else to do meanwhile; otherwise return and do other work."
+)
+
+
+@mcp.tool(description=GET_VALIDATION_STATUS_DESCRIPTION)
+async def get_validation_status(
+    run_id: Annotated[str, Field(description="The run identifier returned by start_validation.")],
+    block: Annotated[bool, Field(description=(
+        "When true, wait server-side until the run finishes (or "
+        "timeout_seconds elapses) before responding. Default: false."))] = False,
+    timeout_seconds: Annotated[Optional[int], Field(ge=1, description=(
+        "Maximum seconds to wait when block=true (default: 600, max: 3600). "
+        "Ignored when block is false."))] = None,
+) -> dict:
+    """Return a run's status, optionally waiting for it to finish."""
+    if block:
+        status = await block_until_terminal(
+            lambda: validator.get_status(run_id),
+            TERMINAL_VALIDATION_STATES,
+            timeout_seconds=resolve_block_timeout(timeout_seconds),
         )
+    else:
+        status = validator.get_status(run_id)
+    if status is None:
+        return {"error": f"Run {run_id!r} not found"}
+    return status
+
+
+GET_VALIDATION_OUTPUT_DESCRIPTION = (
+    f"Get the raw console output from a validation run. Returns at most "
+    f"{DEFAULT_OUTPUT_LINES} lines by default (head + tail). Each check is "
+    "delimited by a === CHECK: <name> === banner. "
+    "Use the filter parameter to focus on specific patterns like '[ERROR]'."
+)
+
+
+@mcp.tool(description=GET_VALIDATION_OUTPUT_DESCRIPTION)
+def get_validation_output(
+    run_id: RunId,
+    tail: Annotated[Optional[int], Field(description="Return only the last N lines.")] = None,
+    filter: Annotated[Optional[str], Field(
+        description="Regex pattern to filter lines (e.g. '\\[ERROR\\]').")] = None,
+    max_lines: Annotated[Optional[int], Field(description=(
+        f"Max lines to return (default: {DEFAULT_OUTPUT_LINES}). "
+        "Set to 0 for unlimited (use sparingly)."))] = None,
+) -> dict:
+    """Return a run's console output."""
+    output = validator.get_output(run_id, tail=tail, filter_pattern=filter,
+                                  max_lines=max_lines)
+    if output is None:
+        return {"error": f"Run {run_id!r} not found"}
+    return output
+
+
+GET_VALIDATION_VIOLATIONS_DESCRIPTION = (
+    "Get structured violation data for each check. Returns parsed violations "
+    "with file paths, line numbers, rules, and messages — capped at "
+    f"{MAX_VIOLATIONS} violations per check. For the full violation list use "
+    "get_validation_output with filter='\\[ERROR\\]'."
+)
+
+
+@mcp.tool(description=GET_VALIDATION_VIOLATIONS_DESCRIPTION)
+def get_validation_violations(run_id: RunId) -> dict:
+    """Return a run's parsed violations."""
+    violations = validator.get_violations(run_id)
+    if violations is None:
+        return {"error": f"Run {run_id!r} not found"}
+    return violations
+
+
+@mcp.tool(description="List recent validation runs, newest first.")
+def list_validations(
+    limit: Annotated[int, Field(
+        description="Maximum number of runs to return (default: 10).")] = 10,
+    status: Annotated[Optional[RunStatus], Field(description="Filter by status.")] = None,
+) -> dict:
+    """Return the most recent validation runs."""
+    return {"runs": validator.list_runs(limit=limit, status_filter=status)}
+
+
+@mcp.tool(description="Cancel a running validation.")
+def cancel_validation(run_id: RunId) -> dict:
+    """Cancel a validation run."""
+    cancelled = validator.cancel_run(run_id)
+    return {"run_id": run_id, "status": "cancelled" if cancelled else "not_running"}
 
 
 if __name__ == "__main__":
-    import asyncio
-    asyncio.run(main())
+    mcp.run()

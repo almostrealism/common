@@ -22,11 +22,9 @@ import uuid
 from dataclasses import dataclass, field, asdict, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Annotated, Any, List, Literal, Optional
 
-from mcp.server import Server
-from mcp.server.stdio import stdio_server
-from mcp.types import Tool, TextContent
+from pydantic import Field
 
 # Shared MCP helpers (tools/mcp/common); imported as top-level modules to avoid
 # triggering the package __init__'s heavier dependencies.
@@ -34,6 +32,7 @@ _COMMON_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "co
 if _COMMON_DIR not in sys.path:
     sys.path.insert(0, _COMMON_DIR)
 from polling import block_until_terminal, resolve_block_timeout  # noqa: E402
+from schema_bound import SchemaBoundMCP  # noqa: E402
 import build_tree  # noqa: E402
 
 # Preflight seeding of upstream module artifacts. Lives alongside server.py
@@ -1070,462 +1069,306 @@ def _on_shutdown_mark_abandoned():
 
 atexit.register(_on_shutdown_mark_abandoned)
 
-# Create MCP server
-server = Server("ar-test-runner")
+# Create MCP server. Every tool is declared once, as the typed function below;
+# its published input schema is generated from that signature (schema_bound).
+mcp = SchemaBoundMCP("ar-test-runner", structured_output=False)
+
+#: The in-process dispatch for a tool call: strips the arguments to the tool's
+#: schema, then runs it. Used by tests and by anything driving the server
+#: without a transport.
+call_tool = mcp.call_tool
+
+RunStatus = Literal["running", "completed", "failed", "timeout", "cancelled"]
+RunId = Annotated[str, Field(description="The run identifier")]
+
+#: The published shape of one ``test_methods`` entry. The selection's limits
+#: (entry shape, timeout range) are enforced by run_validation, which reports
+#: each violation in its own words, so the schema advertises them to clients
+#: without pydantic pre-empting those messages.
+TEST_METHOD_ITEM_SCHEMA = {
+    "type": "object",
+    "properties": {"class": {"type": "string"}, "method": {"type": "string"}},
+    "required": ["class", "method"],
+}
 
 
-@server.list_tools()
-async def list_tools():
-    """List available tools."""
-    return [
-        Tool(
-            name="start_test_run",
-            description=(
-                "Start a new test run asynchronously. Returns a run_id for tracking.\n"
-                "\n"
-                "POLLING IS MANDATORY. This tool is asynchronous: it returns "
-                "immediately with status=\"started\" while maven runs in the "
-                "background. You MUST poll get_run_status(run_id) repeatedly "
-                "until status is one of completed | failed | timeout | cancelled, "
-                "then call get_run_failures(run_id) for the result, BEFORE "
-                "ending your turn.\n"
-                "\n"
-                "If you end your turn while status==\"running\", the ar-test-runner "
-                "subprocess will be killed by the harness — even if maven completes "
-                "successfully — and your test result will be silently abandoned. "
-                "The job will be marked DEGRADED and the next agent session will "
-                "have to redo the work.\n"
-                "\n"
-                "Between polls, emit small productive tool calls (Read, Grep) "
-                "every 30-60 seconds to keep the harness's inactivity clock alive. "
-                "Do NOT use Bash sleep or ScheduleWakeup with delaySeconds>=300 "
-                "to wait — both exceed the harness's 20-minute inactivity ceiling.\n"
-                "\n"
-                f"Default timeout_minutes is {DEFAULT_TIMEOUT}, set 5 minutes under the "
-                "harness's 20-minute inactivity timeout. Values >20 are unsafe — "
-                "the harness will kill the agent (and ar-test-runner) before the "
-                "test-runner's own timer fires.\n"
-                "\n"
-                "Run this on its own. It builds the same target/ directories as a "
-                "build validation, and the policy checks walk that tree while they "
-                "work, so an overlapping run makes both results meaningless. Starting "
-                "one while a validation is in flight is refused; wait for it or cancel "
-                "it. The same applies to a plain 'mvn' in a shell, which cannot be "
-                "detected. A run against a different project is unaffected."
-            ),
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "depth": {
-                        "type": "integer",
-                        "minimum": 0,
-                        "maximum": 10,
-                        "description": "AR_TEST_DEPTH value (0-10). Omit for no limit."
-                    },
-                    "project": {
-                        "type": "string",
-                        "description": (
-                            "Root of the Maven project to test — the directory holding "
-                            "the reactor pom.xml. Defaults to this repository. Use it to "
-                            "test any other Maven project, such as a sibling checkout of "
-                            "a downstream consumer: a relative path is resolved against "
-                            "this repository, so \"../downstream\" names a sibling. "
-                            "module is always relative to this root."
-                        )
-                    },
-                    "module": {
-                        "type": "string",
-                        "description": (
-                            f"Maven module to test, relative to the project root "
-                            f"(default: {DEFAULT_MODULE}, which assumes the default project)"
-                        )
-                    },
-                    "test_classes": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "List of test class names to run"
-                    },
-                    "test_methods": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "class": {"type": "string"},
-                                "method": {"type": "string"}
-                            },
-                            "required": ["class", "method"]
-                        },
-                        "description": "List of specific test methods to run"
-                    },
-                    "timeout_minutes": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "maximum": MAX_TIMEOUT_MINUTES,
-                        "description": (
-                            f"Max run time in minutes (default: {DEFAULT_TIMEOUT}). "
-                            "Values >20 are unsafe under the harness's "
-                            f"20-minute inactivity timeout. Rejected above "
-                            f"{MAX_TIMEOUT_MINUTES} minutes (2400s) -- broad "
-                            "verification belongs to CI."
-                        )
-                    },
-                    "jvm_args": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "Additional JVM arguments (e.g., [\"-Xmx4g\"])"
-                    },
-                    "profile": {
-                        "type": "string",
-                        "description": "Test profile name (sets AR_TEST_PROFILE). Use 'pipeline' to skip comparison tests."
-                    },
-                    "jmx_monitoring": {
-                        "type": "boolean",
-                        "description": "Enable JMX monitoring: discovers the forked test JVM PID so ar-jmx tools can attach (default: false). Injects no JVM startup flags -- thread dumps, JFR, class histograms, GC stats and allocation reports all attach via jcmd at runtime. (JFR and NMT are NOT auto-injected: -XX:StartFlightRecording corrupts the surefire fork channel via stdout, and -XX:NativeMemoryTracking aborts this project's JVM when the JNI hardware library loads. Start JFR via ar-jmx start_jfr_recording; pass NMT explicitly through jvm_args only if you accept the crash risk.)"
-                    },
-                    "jfr_settings": {
-                        "type": "string",
-                        "enum": ["default", "profile"],
-                        "description": "Accepted for backward compatibility but no longer wired to JVM startup; pass the chosen profile to ar-jmx start_jfr_recording when you call it (default: 'default')"
-                    },
-                    "repetitions": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "maximum": 100,
-                        "description": "Number of times to run the test (default: 1). When > 1, runs the test N times sequentially under one run_id. Use get_run_timing to get statistical analysis of results."
-                    },
-                    "test_group": {
-                        "type": "integer",
-                        "minimum": 0,
-                        "description": "REJECTED. Reproducing a CI test-matrix group (running the WHOLE module in one JVM with AR_TEST_GROUP set) is a CI shard, which agents and job submitters may never run -- there is no bypass. Pass test_classes or test_methods to select the specific test(s) you need."
-                    },
-                    "test_groups": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "description": "REJECTED alongside test_group; see its description. Present only for wire-format compatibility."
-                    }
-                }
-            }
-        ),
-        Tool(
-            name="get_run_status",
-            description=(
-                "Get the status of a test run including test counts and duration. "
-                "Returns immediately by default; poll until status is completed, failed, "
-                "timeout, or cancelled.\n\n"
-                "Set block=true to have the server wait until the run reaches a terminal "
-                "state before responding, so you can wait for completion with one call "
-                "instead of polling. The wait is bounded by timeout_seconds; if it elapses "
-                "the latest (still-running) status is returned. Use blocking when you have "
-                "nothing else to do meanwhile; otherwise return and do other work."
-            ),
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "run_id": {
-                        "type": "string",
-                        "description": "The run identifier"
-                    },
-                    "block": {
-                        "type": "boolean",
-                        "description": (
-                            "When true, wait server-side until the run finishes (or "
-                            "timeout_seconds elapses) before responding. Default: false."
-                        )
-                    },
-                    "timeout_seconds": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "description": (
-                            "Maximum seconds to wait when block=true (default: 600, max: 3600). "
-                            "Ignored when block is false."
-                        )
-                    }
-                },
-                "required": ["run_id"]
-            }
-        ),
-        Tool(
-            name="get_run_output",
-            description=f"Get the console output from a test run. By default, returns at most {DEFAULT_OUTPUT_LINES} lines (head + tail) to avoid large payloads.",
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "run_id": {
-                        "type": "string",
-                        "description": "The run identifier"
-                    },
-                    "tail": {
-                        "type": "integer",
-                        "description": "Only return last N lines (overrides max_lines)"
-                    },
-                    "filter": {
-                        "type": "string",
-                        "description": "Regex pattern to filter lines"
-                    },
-                    "max_lines": {
-                        "type": "integer",
-                        "description": f"Max lines to return (default: {DEFAULT_OUTPUT_LINES}). Set to 0 for unlimited."
-                    }
-                },
-                "required": ["run_id"]
-            }
-        ),
-        Tool(
-            name="get_run_failures",
-            description="Get failure information with truncated stacktraces. Returns summary counts and failure details only (not all tests by default).",
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "run_id": {
-                        "type": "string",
-                        "description": "The run identifier"
-                    },
-                    "include_all_tests": {
-                        "type": "boolean",
-                        "description": "Include all test results, not just failures (default: false)"
-                    },
-                    "full_stacktraces": {
-                        "type": "boolean",
-                        "description": "Return full stacktraces without truncation (default: false)"
-                    }
-                },
-                "required": ["run_id"]
-            }
-        ),
-        Tool(
-            name="list_runs",
-            description="List recent test runs.",
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "limit": {
-                        "type": "integer",
-                        "description": "Max runs to return (default: 10)"
-                    },
-                    "status": {
-                        "type": "string",
-                        "enum": ["running", "completed", "failed", "timeout", "cancelled"],
-                        "description": "Filter by status"
-                    }
-                }
-            }
-        ),
-        Tool(
-            name="cancel_run",
-            description="Cancel a running test.",
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "run_id": {
-                        "type": "string",
-                        "description": "The run identifier"
-                    }
-                },
-                "required": ["run_id"]
-            }
-        ),
-        Tool(
-            name="get_run_timing",
-            description="Get timing analysis for a multi-invocation run. Returns per-invocation durations, aggregate stats (mean, median, std_dev, min, max, CV%), and per-test-method timing stats sorted by slowest first.",
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "run_id": {
-                        "type": "string",
-                        "description": "The run identifier"
-                    }
-                },
-                "required": ["run_id"]
-            }
-        )
-    ]
+START_TEST_RUN_DESCRIPTION = (
+    "Start a new test run asynchronously. Returns a run_id for tracking.\n"
+    "\n"
+    "POLLING IS MANDATORY. This tool is asynchronous: it returns "
+    "immediately with status=\"started\" while maven runs in the "
+    "background. You MUST poll get_run_status(run_id) repeatedly "
+    "until status is one of completed | failed | timeout | cancelled, "
+    "then call get_run_failures(run_id) for the result, BEFORE "
+    "ending your turn.\n"
+    "\n"
+    "If you end your turn while status==\"running\", the ar-test-runner "
+    "subprocess will be killed by the harness — even if maven completes "
+    "successfully — and your test result will be silently abandoned. "
+    "The job will be marked DEGRADED and the next agent session will "
+    "have to redo the work.\n"
+    "\n"
+    "Between polls, emit small productive tool calls (Read, Grep) "
+    "every 30-60 seconds to keep the harness's inactivity clock alive. "
+    "Do NOT use Bash sleep or ScheduleWakeup with delaySeconds>=300 "
+    "to wait — both exceed the harness's 20-minute inactivity ceiling.\n"
+    "\n"
+    f"Default timeout_minutes is {DEFAULT_TIMEOUT}, set 5 minutes under the "
+    "harness's 20-minute inactivity timeout. Values >20 are unsafe — "
+    "the harness will kill the agent (and ar-test-runner) before the "
+    "test-runner's own timer fires.\n"
+    "\n"
+    "Run this on its own. It builds the same target/ directories as a "
+    "build validation, and the policy checks walk that tree while they "
+    "work, so an overlapping run makes both results meaningless. Starting "
+    "one while a validation is in flight is refused; wait for it or cancel "
+    "it. The same applies to a plain 'mvn' in a shell, which cannot be "
+    "detected. A run against a different project is unaffected."
+)
 
 
-@server.call_tool()
-async def call_tool(name: str, arguments: dict):
-    """Handle tool calls."""
+@mcp.tool(description=START_TEST_RUN_DESCRIPTION)
+def start_test_run(
+    depth: Annotated[Optional[int], Field(
+        ge=0, le=10, description="AR_TEST_DEPTH value (0-10). Omit for no limit.")] = None,
+    project: Annotated[str, Field(description=(
+        "Root of the Maven project to test — the directory holding "
+        "the reactor pom.xml. Defaults to this repository. Use it to "
+        "test any other Maven project, such as a sibling checkout of "
+        "a downstream consumer: a relative path is resolved against "
+        "this repository, so \"../downstream\" names a sibling. "
+        "module is always relative to this root."))] = "",
+    module: Annotated[str, Field(description=(
+        f"Maven module to test, relative to the project root "
+        f"(default: {DEFAULT_MODULE}, which assumes the default project)"))] = DEFAULT_MODULE,
+    test_classes: Annotated[Optional[List[str]], Field(
+        description="List of test class names to run")] = None,
+    test_methods: Annotated[Optional[List[Any]], Field(
+        description="List of specific test methods to run",
+        json_schema_extra={"items": TEST_METHOD_ITEM_SCHEMA})] = None,
+    timeout_minutes: Annotated[Optional[int], Field(json_schema_extra={
+        "minimum": 1, "maximum": MAX_TIMEOUT_MINUTES}, description=(
+        f"Max run time in minutes (default: {DEFAULT_TIMEOUT}). "
+        "Values >20 are unsafe under the harness's "
+        f"20-minute inactivity timeout. Rejected above "
+        f"{MAX_TIMEOUT_MINUTES} minutes (2400s) -- broad "
+        "verification belongs to CI."))] = None,
+    jvm_args: Annotated[Optional[List[str]], Field(
+        description="Additional JVM arguments (e.g., [\"-Xmx4g\"])")] = None,
+    profile: Annotated[Optional[str], Field(description=(
+        "Test profile name (sets AR_TEST_PROFILE). Use 'pipeline' to skip "
+        "comparison tests."))] = None,
+    jmx_monitoring: Annotated[bool, Field(description=(
+        "Enable JMX monitoring: discovers the forked test JVM PID so ar-jmx tools "
+        "can attach (default: false). Injects no JVM startup flags -- thread dumps, "
+        "JFR, class histograms, GC stats and allocation reports all attach via jcmd "
+        "at runtime. (JFR and NMT are NOT auto-injected: -XX:StartFlightRecording "
+        "corrupts the surefire fork channel via stdout, and "
+        "-XX:NativeMemoryTracking aborts this project's JVM when the JNI hardware "
+        "library loads. Start JFR via ar-jmx start_jfr_recording; pass NMT "
+        "explicitly through jvm_args only if you accept the crash risk.)"))] = False,
+    jfr_settings: Annotated[Literal["default", "profile"], Field(description=(
+        "Accepted for backward compatibility but no longer wired to JVM startup; "
+        "pass the chosen profile to ar-jmx start_jfr_recording when you call it "
+        "(default: 'default')"))] = "default",
+    repetitions: Annotated[int, Field(ge=1, le=100, description=(
+        "Number of times to run the test (default: 1). When > 1, runs the test N "
+        "times sequentially under one run_id. Use get_run_timing to get "
+        "statistical analysis of results."))] = 1,
+    test_group: Annotated[Optional[int], Field(ge=0, description=(
+        "REJECTED. Reproducing a CI test-matrix group (running the WHOLE module in "
+        "one JVM with AR_TEST_GROUP set) is a CI shard, which agents and job "
+        "submitters may never run -- there is no bypass. Pass test_classes or "
+        "test_methods to select the specific test(s) you need."))] = None,
+    test_groups: Annotated[Optional[int], Field(ge=1, description=(
+        "REJECTED alongside test_group; see its description. Present only for "
+        "wire-format compatibility."))] = None,
+) -> dict:
+    """Start a test run after checking it against the "no broad test runs" rule.
+
+    Enforces the rule in run_validation.py; the sibling rule for job
+    submission is tools/mcp/manager/execution_limits.py. No bypass.
+
+    Returns:
+        ``run_id``, ``status``, ``project``, ``command`` and ``arg_line``, or
+        ``error`` when the selection is refused or a build is in flight.
+    """
+    selection = {
+        "test_group": test_group, "test_groups": test_groups,
+        "jvm_args": jvm_args, "timeout_minutes": timeout_minutes,
+        "test_classes": test_classes, "test_methods": test_methods,
+    }
     try:
-        if name == "start_test_run":
-            # Enforces the "no broad test runs" rule -- see run_validation.py
-            # for the checks and tools/mcp/manager/execution_limits.py
-            # for the sibling rule enforced at job submission. No bypass.
-            try:
-                normalized = validate_start_test_run_arguments(
-                    arguments, DEFAULT_TIMEOUT, MAX_TIMEOUT_MINUTES)
-            except ValidationError as exc:
-                return [TextContent(type="text", text=json.dumps({"error": exc.error}, indent=2))]
-            timeout_minutes = normalized["timeout_minutes"]
-            test_classes = normalized["test_classes"]
-            test_methods = normalized["test_methods"]
-            jvm_args = normalized["jvm_args"]
-            config = RunConfig(
-                depth=arguments.get("depth"),
-                project=arguments.get("project", ""),
-                module=arguments.get("module", DEFAULT_MODULE),
-                test_classes=test_classes,
-                test_methods=test_methods,
-                timeout_minutes=timeout_minutes,
-                jvm_args=jvm_args,
-                profile=arguments.get("profile"),
-                jmx_monitoring=arguments.get("jmx_monitoring", False),
-                jfr_settings=arguments.get("jfr_settings", "default"),
-                repetitions=arguments.get("repetitions", 1),
-                test_group=None,
-                test_groups=None
-            )
-            # Resolve eagerly so a bad path is reported as a tool error rather
-            # than surfacing later as an opaque Maven failure inside a run.
-            project_root = config.project_root()
+        normalized = validate_start_test_run_arguments(
+            {key: value for key, value in selection.items() if value is not None},
+            DEFAULT_TIMEOUT, MAX_TIMEOUT_MINUTES)
+    except ValidationError as exc:
+        return {"error": exc.error}
+    normalized_jvm_args = normalized["jvm_args"]
+    config = RunConfig(
+        depth=depth,
+        project=project,
+        module=module,
+        test_classes=normalized["test_classes"],
+        test_methods=normalized["test_methods"],
+        timeout_minutes=normalized["timeout_minutes"],
+        jvm_args=normalized_jvm_args,
+        profile=profile,
+        jmx_monitoring=jmx_monitoring,
+        jfr_settings=jfr_settings,
+        repetitions=repetitions,
+        test_group=None,
+        test_groups=None
+    )
+    # Resolve eagerly so a bad path is reported as a tool error rather
+    # than surfacing later as an opaque Maven failure inside a run.
+    project_root = config.project_root()
 
-            active = build_tree.in_flight(project_root=project_root)
-            if active:
-                return [TextContent(type="text", text=json.dumps({
-                    "error": build_tree.conflict_message(
-                        active, "ar-test-runner", project_root=project_root),
-                    "active_runs": [
-                        {"tool": r.tool, "run_id": r.run_id, "started_at": r.started_at}
-                        for r in active
-                    ],
-                }, indent=2))]
+    active = build_tree.in_flight(project_root=project_root)
+    if active:
+        return {
+            "error": build_tree.conflict_message(
+                active, "ar-test-runner", project_root=project_root),
+            "active_runs": [
+                {"tool": r.tool, "run_id": r.run_id, "started_at": r.started_at}
+                for r in active
+            ],
+        }
 
-            # config.test_group/test_groups are always None here -- both are
-            # rejected above before RunConfig is built. resolve_ci_test_groups
-            # is still used by RunConfig callers outside this MCP surface (see
-            # test_runner_server.py).
-            run_id, command = runner.start_run(config)
-            response = {
-                "run_id": run_id,
-                "status": "started",
-                "project": str(project_root),
-                "command": command
-            }
-            # The forked JVM's effective extra arguments (space-joined, in
-            # order), so a caller can confirm every jvm_args entry was carried
-            # into the fork's argLine rather than silently dropped. Always
-            # present -- empty string when the run passes no jvm_args -- so a
-            # caller has one stable, checkable shape rather than an optional
-            # field. Joined the same way build_maven_command builds the
-            # -DargLine= value; splitting the rendered command string instead
-            # would re-break it on the very spaces that join the entries.
-            response["arg_line"] = " ".join(jvm_args)
-            # Include instruction set output directory if it was auto-injected
-            output_dir_prefix = "-DAR_INSTRUCTION_SET_OUTPUT_DIR="
-            for part in command.split():
-                if part.startswith(output_dir_prefix):
-                    response["instruction_set_output_dir"] = part[len(output_dir_prefix):]
-                    break
-            return [TextContent(
-                type="text",
-                text=json.dumps(response, indent=2)
-            )]
-
-        elif name == "get_run_status":
-            run_id = arguments["run_id"]
-            if arguments.get("block"):
-                status = await block_until_terminal(
-                    lambda: runner.get_run_status(run_id),
-                    TERMINAL_RUN_STATES,
-                    timeout_seconds=resolve_block_timeout(arguments.get("timeout_seconds")),
-                )
-            else:
-                status = runner.get_run_status(run_id)
-            if status is None:
-                return [TextContent(
-                    type="text",
-                    text=json.dumps({"error": f"Run {run_id} not found"})
-                )]
-            return [TextContent(
-                type="text",
-                text=json.dumps(status, indent=2)
-            )]
-
-        elif name == "get_run_output":
-            run_id = arguments["run_id"]
-            output = runner.get_run_output(
-                run_id,
-                tail=arguments.get("tail"),
-                filter_pattern=arguments.get("filter"),
-                max_lines=arguments.get("max_lines")
-            )
-            if output is None:
-                return [TextContent(
-                    type="text",
-                    text=json.dumps({"error": f"Run {run_id} not found"})
-                )]
-            return [TextContent(
-                type="text",
-                text=json.dumps(output, indent=2)
-            )]
-
-        elif name == "get_run_failures":
-            run_id = arguments["run_id"]
-            failures = runner.get_run_failures(
-                run_id,
-                include_all_tests=arguments.get("include_all_tests", False),
-                truncate_stacktraces=not arguments.get("full_stacktraces", False)
-            )
-            if failures is None:
-                return [TextContent(
-                    type="text",
-                    text=json.dumps({"error": f"Run {run_id} not found"})
-                )]
-            return [TextContent(
-                type="text",
-                text=json.dumps(failures, indent=2)
-            )]
-
-        elif name == "list_runs":
-            runs = runner.list_runs(
-                limit=arguments.get("limit", 10),
-                status_filter=arguments.get("status")
-            )
-            return [TextContent(
-                type="text",
-                text=json.dumps({"runs": runs}, indent=2)
-            )]
-
-        elif name == "cancel_run":
-            run_id = arguments["run_id"]
-            cancelled = runner.cancel_run(run_id)
-            return [TextContent(
-                type="text",
-                text=json.dumps({
-                    "run_id": run_id,
-                    "status": "cancelled" if cancelled else "not_found"
-                })
-            )]
-
-        elif name == "get_run_timing":
-            run_id = arguments["run_id"]
-            timing = runner.get_run_timing(run_id)
-            if timing is None:
-                return [TextContent(
-                    type="text",
-                    text=json.dumps({"error": f"Run {run_id} not found"})
-                )]
-            return [TextContent(
-                type="text",
-                text=json.dumps(timing, indent=2)
-            )]
-
-        else:
-            return [TextContent(
-                type="text",
-                text=json.dumps({"error": f"Unknown tool: {name}"})
-            )]
-
-    except Exception as e:
-        return [TextContent(
-            type="text",
-            text=json.dumps({"error": str(e)})
-        )]
+    run_id, command = runner.start_run(config)
+    response = {
+        "run_id": run_id,
+        "status": "started",
+        "project": str(project_root),
+        "command": command
+    }
+    # The forked JVM's effective extra arguments, space-joined in order the
+    # way build_maven_command builds -DargLine=, so a caller can confirm every
+    # jvm_args entry reached the fork. Always present, empty when none.
+    response["arg_line"] = " ".join(normalized_jvm_args)
+    output_dir_prefix = "-DAR_INSTRUCTION_SET_OUTPUT_DIR="
+    for part in command.split():
+        if part.startswith(output_dir_prefix):
+            response["instruction_set_output_dir"] = part[len(output_dir_prefix):]
+            break
+    return response
 
 
-async def main():
-    """Run the MCP server."""
-    async with stdio_server() as (read_stream, write_stream):
-        await server.run(read_stream, write_stream, server.create_initialization_options())
+GET_RUN_STATUS_DESCRIPTION = (
+    "Get the status of a test run including test counts and duration. "
+    "Returns immediately by default; poll until status is completed, failed, "
+    "timeout, or cancelled.\n\n"
+    "Set block=true to have the server wait until the run reaches a terminal "
+    "state before responding, so you can wait for completion with one call "
+    "instead of polling. The wait is bounded by timeout_seconds; if it elapses "
+    "the latest (still-running) status is returned. Use blocking when you have "
+    "nothing else to do meanwhile; otherwise return and do other work."
+)
+
+
+@mcp.tool(description=GET_RUN_STATUS_DESCRIPTION)
+async def get_run_status(
+    run_id: RunId,
+    block: Annotated[bool, Field(description=(
+        "When true, wait server-side until the run finishes (or "
+        "timeout_seconds elapses) before responding. Default: false."))] = False,
+    timeout_seconds: Annotated[Optional[int], Field(ge=1, description=(
+        "Maximum seconds to wait when block=true (default: 600, max: 3600). "
+        "Ignored when block is false."))] = None,
+) -> dict:
+    """Return a run's status, optionally waiting for it to finish."""
+    if block:
+        status = await block_until_terminal(
+            lambda: runner.get_run_status(run_id),
+            TERMINAL_RUN_STATES,
+            timeout_seconds=resolve_block_timeout(timeout_seconds),
+        )
+    else:
+        status = runner.get_run_status(run_id)
+    if status is None:
+        return {"error": f"Run {run_id} not found"}
+    return status
+
+
+GET_RUN_OUTPUT_DESCRIPTION = (
+    f"Get the console output from a test run. By default, returns at most "
+    f"{DEFAULT_OUTPUT_LINES} lines (head + tail) to avoid large payloads."
+)
+
+
+@mcp.tool(description=GET_RUN_OUTPUT_DESCRIPTION)
+def get_run_output(
+    run_id: RunId,
+    tail: Annotated[Optional[int], Field(
+        description="Only return last N lines (overrides max_lines)")] = None,
+    filter: Annotated[Optional[str], Field(
+        description="Regex pattern to filter lines")] = None,
+    max_lines: Annotated[Optional[int], Field(description=(
+        f"Max lines to return (default: {DEFAULT_OUTPUT_LINES}). "
+        "Set to 0 for unlimited."))] = None,
+) -> dict:
+    """Return a run's console output."""
+    output = runner.get_run_output(
+        run_id, tail=tail, filter_pattern=filter, max_lines=max_lines)
+    if output is None:
+        return {"error": f"Run {run_id} not found"}
+    return output
+
+
+GET_RUN_FAILURES_DESCRIPTION = (
+    "Get failure information with truncated stacktraces. Returns summary counts "
+    "and failure details only (not all tests by default)."
+)
+
+
+@mcp.tool(description=GET_RUN_FAILURES_DESCRIPTION)
+def get_run_failures(
+    run_id: RunId,
+    include_all_tests: Annotated[bool, Field(description=(
+        "Include all test results, not just failures (default: false)"))] = False,
+    full_stacktraces: Annotated[bool, Field(description=(
+        "Return full stacktraces without truncation (default: false)"))] = False,
+) -> dict:
+    """Return a run's failures."""
+    failures = runner.get_run_failures(
+        run_id, include_all_tests=include_all_tests,
+        truncate_stacktraces=not full_stacktraces)
+    if failures is None:
+        return {"error": f"Run {run_id} not found"}
+    return failures
+
+
+@mcp.tool(description="List recent test runs.")
+def list_runs(
+    limit: Annotated[int, Field(description="Max runs to return (default: 10)")] = 10,
+    status: Annotated[Optional[RunStatus], Field(description="Filter by status")] = None,
+) -> dict:
+    """Return the most recent runs."""
+    return {"runs": runner.list_runs(limit=limit, status_filter=status)}
+
+
+@mcp.tool(description="Cancel a running test.")
+def cancel_run(run_id: RunId) -> dict:
+    """Cancel a run."""
+    cancelled = runner.cancel_run(run_id)
+    return {"run_id": run_id, "status": "cancelled" if cancelled else "not_found"}
+
+
+GET_RUN_TIMING_DESCRIPTION = (
+    "Get timing analysis for a multi-invocation run. Returns per-invocation "
+    "durations, aggregate stats (mean, median, std_dev, min, max, CV%), and "
+    "per-test-method timing stats sorted by slowest first."
+)
+
+
+@mcp.tool(description=GET_RUN_TIMING_DESCRIPTION)
+def get_run_timing(run_id: RunId) -> dict:
+    """Return a multi-invocation run's timing analysis."""
+    timing_analysis = runner.get_run_timing(run_id)
+    if timing_analysis is None:
+        return {"error": f"Run {run_id} not found"}
+    return timing_analysis
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    mcp.run()

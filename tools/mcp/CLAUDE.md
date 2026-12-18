@@ -13,6 +13,38 @@ Before committing, verify all three requirements below. There is a test suite in
 
 ---
 
+## The Schema Is the Only Path: `SchemaBoundMCP`
+
+Every MCP server in this repository builds its tools on `SchemaBoundMCP`
+(`tools/mcp/common/schema_bound.py`). A tool's published input schema is the
+only way a value can reach it: a property that is not in the schema does not
+exist. The mechanism is structural, not a test:
+
+- **One declaration.** A tool is a typed Python function registered with
+  `@mcp.tool()` on a `SchemaBoundMCP` instance. Its `inputSchema` is generated
+  from the signature, so the two cannot disagree. Per-parameter descriptions
+  and constraints go in `Annotated[T, Field(description=..., ge=...)]` on the
+  parameter itself. There are no hand-written `inputSchema` dicts, no
+  `@server.list_tools()`/`@server.call_tool()` dispatch and no parallel lists of
+  parameter names.
+- **Startup refusal.** Registration, and `seal()` (which every `run`/app entry
+  point calls before serving), raise `ToolRegistrationError` and the server
+  exits non-zero when a handler declares `*args`/`**kwargs`, a positional-only,
+  unannotated or `Context` parameter; when its parameters and its schema
+  properties or required set differ; when its body names a raw-request channel
+  (`get_context`, `request_context`, `request_ctx`, `Context`, ...); when it
+  reads a name that is neither a parameter nor a defined global (an undeclared
+  argument read); or when any tool was registered around `SchemaBoundMCP`.
+- **Stripping at the boundary.** `SchemaBoundMCP.call_tool` keeps exactly the
+  schema's properties before anything else runs. The dropped names (never their
+  values) come back to the caller as `ignored_arguments`.
+- **No side channels.** While a handler runs, the request context reachable
+  through `mcp.get_context()` has no session, no `_meta` and a request object
+  that exposes only HTTP headers (which authentication reads).
+
+`ar-secrets` is the one exception: it is provisioned to agent hosts as a single
+downloaded `server.py`, so it cannot import the shared module yet.
+
 ## The Three Requirements
 
 ### Requirement 1: The `@mcp.tool()` Decorator
@@ -44,12 +76,12 @@ def github_request_copilot_review(pr_number: int = 0) -> dict:
 
 ### Requirement 2: Parameters in the Function Signature
 
-Every parameter the tool accepts **MUST** be declared in the function signature with a type hint
-and a default value. FastMCP generates the MCP JSON schema from the signature. If a parameter is
-consumed inside the function body (e.g., pulled from `**kwargs` or `locals()`) it will be absent
-from the schema and invisible to MCP clients.
+Every parameter the tool accepts **MUST** be declared in the function signature with a type hint.
+The schema is generated from the signature, and `SchemaBoundMCP` refuses to start a server whose
+handler takes `**kwargs`/`*args`, leaves a parameter unannotated, or reads a value any other way.
+A value a caller sends that the signature does not declare is stripped and reported back in
+`ignored_arguments`; it never reaches the handler.
 
-**Correct — parameter declared in signature:**
 ```python
 @mcp.tool()
 def workstream_register(
@@ -57,21 +89,8 @@ def workstream_register(
     justification: str,           # <-- required (no default), so it comes before defaulted params
     base_branch: str = "master",
     required_labels: str = "",    # <-- declared here, appears in MCP schema
-    dependent_repos: str = "",    # <-- declared here, appears in MCP schema
 ) -> dict:
     ...
-    labels = _parse_required_labels(required_labels)
-```
-
-**Wrong — parameter handled in body but not in signature (schema will omit it):**
-```python
-@mcp.tool()
-def workstream_register(
-    default_branch: str,
-    base_branch: str = "master",
-    **kwargs,                     # <-- required_labels/dependent_repos hidden here
-) -> dict:
-    required_labels = kwargs.get("required_labels", "")
 ```
 
 ### Requirement 3: A Complete Docstring
@@ -135,7 +154,11 @@ were a recurring source of surprising behaviour. A caller that passes any of
 them is rejected with a 400-style `{"ok": False, "error": "..."}` dict
 naming the offending parameter and pointing to its replacement (see
 `_reject_removed_config_params` in `tools/mcp/manager/phase_config.py`).
-This is a deliberate clean break — there is no silent translation. Migrate
+They are not in any tool's schema and never reach a handler: each tool
+names that function as its `retired_arguments`
+(`@mcp.tool(retired_arguments=server._reject_removed_config_params)`), and
+`SchemaBoundMCP` refuses the call at the boundary when one is supplied
+non-empty. This is a deliberate clean break — there is no silent translation. Migrate
 callers as follows:
 
 | Removed parameter | Replacement |
@@ -345,11 +368,17 @@ on runs that go on to pass.
 
 | Directory | Server name | Tool registration pattern |
 |-----------|-------------|---------------------------|
-| `manager/` | ar-manager | `@mcp.tool()` decorator on each function |
-| `build-validator/` | ar-build-validator | `@mcp.tool()` decorator on each function |
-| `test-runner/` | ar-test-runner | `@server.list_tools()` handler returning `Tool(name=...)` entries |
-| `jmx/` | ar-jmx | `@server.list_tools()` handler returning `Tool(name=...)` entries |
-| `memory/` | ar-memory | `@mcp.tool()` decorator on each function |
-| `profile-analyzer/` | ar-profile-analyzer | `@mcp.tool()` decorator on each function |
+| `manager/` | ar-manager | `@mcp.tool()` on a `SchemaBoundMCP` |
+| `build-validator/` | ar-build-validator | `@mcp.tool()` on a `SchemaBoundMCP` |
+| `test-runner/` | ar-test-runner | `@mcp.tool()` on a `SchemaBoundMCP` |
+| `jmx/` | ar-jmx | `@mcp.tool()` on a `SchemaBoundMCP` |
+| `commit/` | ar-commit | `@mcp.tool()` on a `SchemaBoundMCP` |
+| `profile-analyzer/` | ar-profile-analyzer | `@mcp.tool()` on a `SchemaBoundMCP` |
+| `transcript-analyzer/` | ar-transcript-analyzer | `@mcp.tool()` on a `SchemaBoundMCP` |
+| `../../docs/mcp/` | ar-docs | `@mcp.tool()` on a `SchemaBoundMCP` |
+| `secrets/` | ar-secrets | plain FastMCP `@mcp.tool()` (single-file provisioning; see above) |
+| `memory/` | ar-memory | not an MCP server: an HTTP API used through `common/memory_http_client.py` |
 
-`McpToolDiscovery.discoverToolNames()` handles all three patterns automatically.
+Keep `@mcp.tool()` immediately above the `def` (a `description=` argument must fit on that
+line; put long descriptions in a module constant). `McpToolDiscovery.discoverToolNames()` finds
+tools by that decorator line.

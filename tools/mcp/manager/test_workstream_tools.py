@@ -18,6 +18,7 @@ if _MANAGER_DIR not in sys.path:
     sys.path.insert(0, _MANAGER_DIR)
 
 from manager_test_support import (  # noqa: E402
+    dispatch_tool,
     server, _grant_all_scopes, _grant_scopes, _clear_scopes,
     _set_workspaces, _clear_workspaces, _reset_workspace_cache,
     NEW_PROJECT_JUSTIFICATION, neutralize_submit_collision_guard,
@@ -516,7 +517,7 @@ class TestWorkstreamRegister(unittest.TestCase):
     def test_register_rejects_legacy_model(self):
         """The dropped `model` param is rejected with a 400-style error."""
         _grant_all_scopes()
-        result = server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION,
+        result = dispatch_tool("workstream_register", justification=NEW_PROJECT_JUSTIFICATION,
             default_branch="feature/me", model="sonnet")
         self.assertFalse(result["ok"])
         self.assertIn("model", result["error"])
@@ -526,7 +527,7 @@ class TestWorkstreamRegister(unittest.TestCase):
     def test_register_rejects_legacy_effort(self):
         """The dropped `effort` param is rejected."""
         _grant_all_scopes()
-        result = server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION,
+        result = dispatch_tool("workstream_register", justification=NEW_PROJECT_JUSTIFICATION,
             default_branch="feature/me", effort="medium")
         self.assertFalse(result["ok"])
         self.assertIn("effort", result["error"])
@@ -535,7 +536,7 @@ class TestWorkstreamRegister(unittest.TestCase):
     def test_register_rejects_legacy_runners(self):
         """The dropped `runners` map is rejected."""
         _grant_all_scopes()
-        result = server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION,
+        result = dispatch_tool("workstream_register", justification=NEW_PROJECT_JUSTIFICATION,
             default_branch="feature/x",
             runners='{"primary":"opencode","deduplication":"opencode"}',
         )
@@ -546,7 +547,7 @@ class TestWorkstreamRegister(unittest.TestCase):
     def test_register_rejects_legacy_default_runner(self):
         """The dropped `default_runner` shortcut is rejected."""
         _grant_all_scopes()
-        result = server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION,
+        result = dispatch_tool("workstream_register", justification=NEW_PROJECT_JUSTIFICATION,
             default_branch="feature/x",
             default_runner="opencode",
         )
@@ -683,7 +684,7 @@ class TestWorkstreamUpdateConfig(unittest.TestCase):
     def test_update_rejects_legacy_model(self):
         """The dropped `model` param is rejected with a 400-style error."""
         _grant_all_scopes()
-        result = server.workstream_update_config(
+        result = dispatch_tool("workstream_update_config",
             workstream_id="ws-test", model="haiku")
         self.assertFalse(result["ok"])
         self.assertIn("model", result["error"])
@@ -692,7 +693,7 @@ class TestWorkstreamUpdateConfig(unittest.TestCase):
     def test_update_rejects_legacy_effort(self):
         """The dropped `effort` param is rejected."""
         _grant_all_scopes()
-        result = server.workstream_update_config(
+        result = dispatch_tool("workstream_update_config",
             workstream_id="ws-test", effort="low")
         self.assertFalse(result["ok"])
         self.assertIn("effort", result["error"])
@@ -701,7 +702,7 @@ class TestWorkstreamUpdateConfig(unittest.TestCase):
     def test_update_rejects_legacy_runners(self):
         """The dropped `runners` map is rejected."""
         _grant_all_scopes()
-        result = server.workstream_update_config(
+        result = dispatch_tool("workstream_update_config",
             workstream_id="ws-test",
             runners='{"primary":"opencode"}',
         )
@@ -712,7 +713,7 @@ class TestWorkstreamUpdateConfig(unittest.TestCase):
     def test_update_rejects_legacy_default_runner(self):
         """The dropped `default_runner` shortcut is rejected."""
         _grant_all_scopes()
-        result = server.workstream_update_config(
+        result = dispatch_tool("workstream_update_config",
             workstream_id="ws-test",
             default_runner="opencode",
         )

@@ -20,6 +20,7 @@ if _MANAGER_DIR not in sys.path:
     sys.path.insert(0, _MANAGER_DIR)
 
 from manager_test_support import (  # noqa: E402
+    dispatch_tool,
     server, _grant_all_scopes, _grant_scopes, _clear_scopes,
     _set_workspaces, _clear_workspaces, _reset_workspace_cache,
     NEW_PROJECT_JUSTIFICATION,
@@ -339,16 +340,16 @@ class TestPhaseConfigParameters(unittest.TestCase):
         """Dispatch ``tool`` (one of the four entry point names) with the
         smallest required positional args plus ``kwargs``. Hides the
         per-tool boilerplate so the test bodies focus on the new
-        parameters."""
+        parameters. Calls go through the MCP boundary, as a client's do."""
         if tool == "submit":
-            return server.workstream_submit_task(prompt="Task", **kwargs)
+            return dispatch_tool("workstream_submit_task", prompt="Task", **kwargs)
         if tool == "register":
-            return server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION, default_branch="feature/x", **kwargs)
+            return dispatch_tool("workstream_register", justification=NEW_PROJECT_JUSTIFICATION, default_branch="feature/x", **kwargs)
         if tool == "update":
-            return server.workstream_update_config(workstream_id="ws-test", **kwargs)
+            return dispatch_tool("workstream_update_config", workstream_id="ws-test", **kwargs)
         if tool == "workspace":
-            return server.workspace_update_config(
-                workspace_id="almostrealism", **kwargs)
+            return dispatch_tool("workspace_update_config",
+                                 workspace_id="almostrealism", **kwargs)
         raise AssertionError("unknown tool: " + tool)
 
     def _payload(self, mock_post):

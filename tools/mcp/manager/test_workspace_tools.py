@@ -18,6 +18,7 @@ if _MANAGER_DIR not in sys.path:
     sys.path.insert(0, _MANAGER_DIR)
 
 from manager_test_support import (  # noqa: E402
+    dispatch_tool,
     server, _grant_all_scopes, _grant_scopes, _clear_scopes,
     _set_workspaces, _clear_workspaces, _reset_workspace_cache,
 )
@@ -130,7 +131,7 @@ class TestWorkspaceUpdateConfig(unittest.TestCase):
     def test_update_rejects_legacy_runners(self):
         """The dropped `runners` map is rejected with a 400-style error."""
         _grant_all_scopes()
-        result = server.workspace_update_config(
+        result = dispatch_tool("workspace_update_config",
             workspace_id="T0123456789",
             runners='{"primary":"opencode"}',
         )
@@ -142,7 +143,7 @@ class TestWorkspaceUpdateConfig(unittest.TestCase):
     def test_update_rejects_legacy_default_runner(self):
         """The dropped `default_runner` shortcut is rejected."""
         _grant_all_scopes()
-        result = server.workspace_update_config(
+        result = dispatch_tool("workspace_update_config",
             workspace_id="T0123456789",
             default_runner="opencode",
         )
@@ -162,7 +163,7 @@ class TestWorkspaceUpdateConfig(unittest.TestCase):
         """Empty-string optional fields are omitted from the controller payload."""
         _grant_all_scopes()
         mock_post.return_value = {"ok": True}
-        server.workspace_update_config(
+        dispatch_tool("workspace_update_config",
             workspace_id="T0123456789",
             name="Acme",
             default_channel="",

@@ -47,7 +47,7 @@ def _parse_tracker_capabilities(value: str) -> tuple:
     return caps, None
 
 
-@mcp.tool()
+@mcp.tool(retired_arguments=server._reject_removed_config_params)
 def workstream_register(
     default_branch: str,
     justification: str,
@@ -72,13 +72,6 @@ def workstream_register(
     kind: str = "",
     slack_workspace_id: str = "",
     settled_ci_trigger: str = "",
-    # Removed legacy config parameters — see _reject_removed_config_params.
-    # Untyped so they stay out of the declared tool schema while still being
-    # captured here for a clear rejection error.
-    model="",
-    effort="",
-    default_runner="",
-    runners="",
 ) -> dict:
     """Register a new workstream for a branch/repo combination.
 
@@ -298,10 +291,6 @@ def workstream_register(
                      "instead. Workspace identity is not Slack's — Slack is an "
                      "optional integration, not the source of truth.",
         }
-    err = server._reject_removed_config_params(
-        model=model, effort=effort, default_runner=default_runner, runners=runners)
-    if err:
-        return err
     # A workstream is a long-lived collection of work, so registering one is a
     # deliberate act the caller must justify. Enforced here, before any
     # controller round-trip, so a one-off change (a doc tweak, a one-file fix,
@@ -482,7 +471,7 @@ def workstream_register(
 
     return result
 
-@mcp.tool()
+@mcp.tool(retired_arguments=server._reject_removed_config_params)
 def workstream_update_config(
     workstream_id: str,
     default_branch: str = "",
@@ -502,13 +491,6 @@ def workstream_update_config(
     max_wall_clock_hours: Optional[int] = None,
     kind: str = "",
     settled_ci_trigger: Optional[str] = None,
-    # Removed legacy config parameters — see _reject_removed_config_params.
-    # Untyped so they stay out of the declared tool schema while still being
-    # captured here for a clear rejection error.
-    model="",
-    effort="",
-    default_runner="",
-    runners="",
 ) -> dict:
     """Update configuration for an existing workstream.
 
@@ -616,10 +598,6 @@ def workstream_update_config(
     # for either harness. Admin / operator
     # callers (no caller workstream bound) are always permitted.
     server._require_dispatch_capable()
-    err = server._reject_removed_config_params(
-        model=model, effort=effort, default_runner=default_runner, runners=runners)
-    if err:
-        return err
     err = server._check_short_strings(
         workstream_id=workstream_id, default_branch=default_branch,
         base_branch=base_branch, repo_url=repo_url,

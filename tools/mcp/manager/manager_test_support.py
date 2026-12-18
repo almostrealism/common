@@ -44,6 +44,27 @@ NEW_PROJECT_JUSTIFICATION = (
 )
 
 
+def dispatch_tool(tool_name, /, **arguments):
+    """Call an ar-manager tool the way an MCP client does and parse its result.
+
+    The call goes through ``server.mcp.call_tool``, the enforced boundary that
+    strips undeclared arguments and refuses retired ones, rather than calling
+    the Python function directly, which can only receive declared parameters.
+
+    Args:
+        tool_name: The tool name. Positional-only, so a tool argument may
+            itself be called ``name``.
+        **arguments: The arguments a client would send.
+
+    Returns:
+        The tool's result, decoded from its JSON text content.
+    """
+    import asyncio
+    result = asyncio.run(server.mcp.call_tool(tool_name, arguments))
+    content = result[0] if isinstance(result, tuple) else result
+    return json.loads(content[0].text)
+
+
 def _grant_all_scopes():
     """Grant all scopes for the current request context."""
     server._set_scopes(

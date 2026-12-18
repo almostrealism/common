@@ -320,9 +320,9 @@ github_api.configure(
 # memory workstream:98600d20-225d-488c-ad3b-cfa4a1e547aa for the full analysis.
 # ---------------------------------------------------------------------------
 
-from mcp.server.fastmcp import FastMCP
+from schema_bound import SchemaBoundMCP
 
-mcp = FastMCP("ar-manager")
+mcp = SchemaBoundMCP("ar-manager")
 
 
 # -- Tier 1: Universal tools -----------------------------------------------

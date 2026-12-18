@@ -18,6 +18,7 @@ if _MANAGER_DIR not in sys.path:
     sys.path.insert(0, _MANAGER_DIR)
 
 from manager_test_support import (  # noqa: E402
+    dispatch_tool,
     server, _grant_all_scopes, _grant_scopes, _clear_scopes,
     _set_workspaces, _clear_workspaces, _reset_workspace_cache,
     neutralize_submit_collision_guard,
@@ -590,7 +591,7 @@ class TestWorkstreamSubmitTask(unittest.TestCase):
         """The dropped `model` param is rejected with a 400-style error
         pointing callers at default_phase_config / phase_configs."""
         _grant_all_scopes()
-        result = server.workstream_submit_task(prompt="Task", model="opus")
+        result = dispatch_tool("workstream_submit_task", prompt="Task", model="opus")
         self.assertFalse(result["ok"])
         self.assertIn("model", result["error"])
         self.assertIn("no longer supported", result["error"])
@@ -599,7 +600,7 @@ class TestWorkstreamSubmitTask(unittest.TestCase):
     def test_submit_rejects_legacy_effort(self):
         """The dropped `effort` param is rejected with a 400-style error."""
         _grant_all_scopes()
-        result = server.workstream_submit_task(prompt="Task", effort="high")
+        result = dispatch_tool("workstream_submit_task", prompt="Task", effort="high")
         self.assertFalse(result["ok"])
         self.assertIn("effort", result["error"])
         self.assertIn("no longer supported", result["error"])
@@ -731,7 +732,7 @@ class TestWorkstreamSubmitTask(unittest.TestCase):
         """The dropped `runners` map is rejected with a 400-style error
         pointing callers at phase_configs / default_phase_config."""
         _grant_all_scopes()
-        result = server.workstream_submit_task(
+        result = dispatch_tool("workstream_submit_task",
             prompt="Task",
             runners='{"primary":"claude","deduplication":"opencode"}',
         )
@@ -743,7 +744,7 @@ class TestWorkstreamSubmitTask(unittest.TestCase):
     def test_submit_rejects_legacy_default_runner(self):
         """The dropped `default_runner` shortcut is rejected."""
         _grant_all_scopes()
-        result = server.workstream_submit_task(
+        result = dispatch_tool("workstream_submit_task",
             prompt="Task", default_runner="opencode")
         self.assertFalse(result["ok"])
         self.assertIn("default_runner", result["error"])
@@ -812,7 +813,7 @@ class TestWorkstreamSubmitTask(unittest.TestCase):
         """A legacy `runners` map is rejected up front even when the new
         phase_configs form is also supplied — no silent translation."""
         _grant_all_scopes()
-        result = server.workstream_submit_task(
+        result = dispatch_tool("workstream_submit_task",
             prompt="Task",
             runners='{"primary":"opencode"}',
             phase_configs='{"review":{"effort":"high"}}',

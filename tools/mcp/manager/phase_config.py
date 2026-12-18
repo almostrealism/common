@@ -268,8 +268,8 @@ _REMOVED_CONFIG_PARAM_HINT = {
 }
 
 
-def _reject_removed_config_params(model="", effort="",
-                                  default_runner="", runners="") -> Optional[dict]:
+def _reject_removed_config_params(model: str = "", effort: str = "",
+                                  default_runner: str = "", runners: str = "") -> Optional[dict]:
     """Return a 400-style error dict when a caller passes any removed legacy
     configuration parameter, or ``None`` when none were supplied.
 
