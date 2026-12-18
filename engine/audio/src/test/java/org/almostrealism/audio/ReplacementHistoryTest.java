@@ -33,8 +33,9 @@ import java.util.function.ToIntFunction;
  * current when the record it read was {@linkplain RecordWrites#replace replaced} meanwhile: a
  * correction set and removed in the replacement's history asks for a re-estimation that the job's
  * earlier estimate must not mask, and so does a correction removed from the replaced record after the
- * job read it, while an unchanged replacement keeps the job's fresh estimate. Each case runs for the key
- * and for the tempo.
+ * job read it, while an unchanged replacement keeps the job's fresh estimate. A record inserted with no
+ * record stored before it, after the job began, keeps its own cleared version too. Each case runs for the
+ * key and for the tempo.
  */
 public class ReplacementHistoryTest extends TestSuiteBase {
 	/** The record identifier used throughout. */
@@ -131,6 +132,22 @@ public class ReplacementHistoryTest extends TestSuiteBase {
 	}
 
 	/**
+	 * The key a job estimated is estimated again when, after the job began, a record whose key correction
+	 * was set and removed (clearing its version) is inserted while no record was stored: its revisions
+	 * restart from zero, equal to the job's, and must not let the job's estimate mask the cleared version.
+	 */
+	@Test(timeout = 60000)
+	public void keyInvalidatedBeforeAnInsertionIsReEstimated() {
+		assertInvalidationBeforeTheInsertionIsKept(KEY);
+	}
+
+	/** {@link #keyInvalidatedBeforeAnInsertionIsReEstimated} for the tempo. */
+	@Test(timeout = 60000)
+	public void tempoInvalidatedBeforeAnInsertionIsReEstimated() {
+		assertInvalidationBeforeTheInsertionIsKept(TEMPO);
+	}
+
+	/**
 	 * Merging a record with itself (a library with no store) never rolls back a correction a person makes
 	 * at the same moment: each correction's revision is still in place after it, however the merges
 	 * interleave with the corrections.
@@ -143,7 +160,7 @@ public class ReplacementHistoryTest extends TestSuiteBase {
 			WaveDetails shared = new WaveDetails(ID);
 			AtomicBoolean done = new AtomicBoolean();
 			Thread merger = new Thread(() -> {
-				while (!done.get()) shared.copyUserFieldsFrom(shared);
+				while (!done.get()) shared.copyUserFieldsFrom(shared, true);
 			});
 			merger.start();
 
@@ -186,6 +203,40 @@ public class ReplacementHistoryTest extends TestSuiteBase {
 		Assert.assertEquals("the job's " + attribute.name() + " estimate masked a correction removed before the replacement",
 				"", attribute.version().apply(job));
 		Assert.assertEquals(2, attribute.revision().applyAsInt(job));
+	}
+
+	/**
+	 * A job begins while no record is stored and estimates the attribute on its own new copy. A record
+	 * built elsewhere, whose correction was set and removed (so its version is cleared), is then inserted
+	 * with no record to replace, which restarts its revision at zero, the job's own. The job's write must
+	 * keep the cleared version. A job that begins after the insertion and estimates afresh is unaffected:
+	 * its estimate is kept, and the insertion marker is retired once no older job is outstanding.
+	 *
+	 * @param attribute the attribute under test
+	 */
+	private void assertInvalidationBeforeTheInsertionIsKept(Attribute attribute) {
+		long ticket = writes.begin();
+		WaveDetails job = estimatedCopy(attribute);
+
+		WaveDetails inserted = replacementWithPastCorrection(attribute);
+		replace(inserted, null);
+		Assert.assertEquals("an insertion with no stored record restarts the revision",
+				0, attribute.revision().applyAsInt(inserted));
+		Assert.assertEquals("", attribute.version().apply(inserted));
+
+		Assert.assertTrue(writes.writeAnalysed(job, ticket, id -> inserted, d -> { }, d -> { }));
+		writes.end(ticket);
+
+		Assert.assertEquals("the job's " + attribute.name() + " estimate masked a correction removed before the insertion",
+				"", attribute.version().apply(job));
+		Assert.assertEquals("the insertion marker outlived every older job", 0, writes.insertionMarkerCount());
+
+		long later = writes.begin();
+		WaveDetails laterJob = estimatedCopy(attribute);
+		Assert.assertTrue(writes.writeAnalysed(laterJob, later, id -> inserted, d -> { }, d -> { }));
+		writes.end(later);
+		Assert.assertEquals("an estimate begun after the insertion was dropped",
+				VERSION, attribute.version().apply(laterJob));
 	}
 
 	/**

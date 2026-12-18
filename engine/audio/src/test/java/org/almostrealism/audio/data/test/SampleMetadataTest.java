@@ -329,7 +329,7 @@ public class SampleMetadataTest extends TestSuiteBase {
 		job.setTempoEstimatorVersion("tempo1");
 		job.setComputedInstrument(new InstrumentClassification("lead", 0.5, "c"));
 
-		job.copyUserFieldsFrom(stored);
+		job.copyUserFieldsFrom(stored, true);
 
 		Assert.assertEquals(3.0, job.getRank(), 0.0);
 		Assert.assertEquals(stored.getKeyOverride(), job.getKey());
@@ -344,7 +344,7 @@ public class SampleMetadataTest extends TestSuiteBase {
 		WaveDetails plain = new WaveDetails("id");
 		WaveDetails estimated = new WaveDetails("id");
 		estimated.setKeyEstimatorVersion("key2");
-		estimated.copyUserFieldsFrom(plain);
+		estimated.copyUserFieldsFrom(plain, true);
 		Assert.assertEquals("same user-set state keeps the job's version", "key2", estimated.getKeyEstimatorVersion());
 		Assert.assertFalse(estimated.isKeyUserSet());
 
@@ -352,9 +352,9 @@ public class SampleMetadataTest extends TestSuiteBase {
 		withOverride.setKeyOverride(key(D, null, true));
 		withOverride.setKeyEstimatorVersion("key1");
 		WaveDetails removed = new WaveDetails("id");
-		removed.copyUserFieldsFrom(withOverride);
+		removed.copyUserFieldsFrom(withOverride, true);
 		withOverride.setKeyOverride(null);
-		removed.copyUserFieldsFrom(withOverride);
+		removed.copyUserFieldsFrom(withOverride, true);
 		Assert.assertFalse("a removed correction is not resurrected", removed.isKeyUserSet());
 		Assert.assertEquals("", removed.getKeyEstimatorVersion());
 	}

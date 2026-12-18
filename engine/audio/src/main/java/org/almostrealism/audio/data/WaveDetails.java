@@ -1390,8 +1390,9 @@ public class WaveDetails implements CodeFeatures, Node {
 	 *
 	 * @param stored the record currently held by the store; ignored when {@code null}. When it is this same
 	 *               instance (no store) nothing is carried, but each attribute's fresh estimate still ends
+	 * @param keepFreshEstimates {@code false} when {@code stored} was inserted with no record before it after this copy was read: its revisions restarted, so a fresh estimate never outweighs its versions
 	 */
-	public void copyUserFieldsFrom(WaveDetails stored) {
+	public void copyUserFieldsFrom(WaveDetails stored, boolean keepFreshEstimates) {
 		if (stored == null) return;
 
 		long storedHistory = stored.history;
@@ -1400,9 +1401,9 @@ public class WaveDetails implements CodeFeatures, Node {
 
 		rank = stored.rank;
 		persistent = stored.persistent;
-		instrument.copyCorrectionFrom(stored.instrument, sameHistory);
-		key.copyCorrectionFrom(stored.key, sameHistory);
-		tempo.copyCorrectionFrom(stored.tempo, sameHistory);
+		instrument.copyCorrectionFrom(stored.instrument, sameHistory, keepFreshEstimates);
+		key.copyCorrectionFrom(stored.key, sameHistory, keepFreshEstimates);
+		tempo.copyCorrectionFrom(stored.tempo, sameHistory, keepFreshEstimates);
 	}
 
 	/** Returns the persisted marker shared by the copies of one record history; {@code 0} until replaced. */
@@ -1422,7 +1423,7 @@ public class WaveDetails implements CodeFeatures, Node {
 	/**
 	 * Returns how many times the key correction has changed (set, set to none, or removed).
 	 * Persisted with the record so an analysis job can tell, from two copies of it, whether the
-	 * correction changed in between ({@link #copyUserFieldsFrom(WaveDetails)}), and so an estimate
+	 * correction changed in between ({@link #copyUserFieldsFrom(WaveDetails, boolean)}), and so an estimate
 	 * begun before a change is not written ({@link #setEstimatedKey}).
 	 *
 	 * @return the key correction revision

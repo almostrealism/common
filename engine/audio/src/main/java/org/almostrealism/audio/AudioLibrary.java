@@ -390,7 +390,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	/**
 	 * Atomically changes one stored record: reads it, applies {@code change} and writes it back
 	 * under the record's lock. Analysis jobs write under the same lock and first carry over the
-	 * stored record's person-owned fields ({@link WaveDetails#copyUserFieldsFrom(WaveDetails)}), so
+	 * stored record's person-owned fields ({@link WaveDetails#copyUserFieldsFrom(WaveDetails, boolean)}), so
 	 * a correction made here is never replaced by a job that read the record earlier. Use this
 	 * rather than {@link #get(String)} then {@link #include(WaveDetails)} for any change a person
 	 * makes to an existing record (a key, tempo or type correction, a rank).
@@ -1550,7 +1550,9 @@ public class AudioLibrary implements ConsoleFeatures {
 	 *   <li>Its identifier does not match any current file in the library tree</li>
 	 *   <li>The optional {@code preserve} predicate does not protect it</li>
 	 * </ul>
-	 * <p>Each removal is a {@link RecordWrites#remove}, so an analysis already running for it does not put it back.</p>
+	 * <p>Each removal is a {@link RecordWrites#removeIf}, so an analysis already running for it does not put it
+	 * back. Persistence is checked again under the record's lock, so a record made persistent after the scan
+	 * is neither evicted nor tombstoned.</p>
 	 *
 	 * @param preserve optional predicate that returns {@code true} for identifiers
 	 *                 that should be kept regardless of file association; may be null
@@ -1571,11 +1573,13 @@ public class AudioLibrary implements ConsoleFeatures {
 				.filter(id -> preserve == null || !preserve.test(id))
 				.toList();
 
-		// Remove everything else under each record's lock, leaving a tombstone so an analysis
-		// already running for it cannot put it back (RecordWrites#remove)
-		toRemove.forEach(id -> writes.remove(id, removed -> {
+		// Remove the rest under each record's lock, with a tombstone (RecordWrites#removeIf), unless a
+		// write made it persistent since the scan: such a write indexes it under this same lock
+		toRemove.forEach(id -> writes.removeIf(id, removed -> {
+			if (persistentIdentifiers.contains(removed)) return false;
 			completeIdentifiers.remove(removed);
 			detailsCache.evict(removed);
+			return true;
 		}));
 	}
 

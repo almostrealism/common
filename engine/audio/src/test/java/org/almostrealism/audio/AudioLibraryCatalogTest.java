@@ -212,6 +212,40 @@ public class AudioLibraryCatalogTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * A record made persistent after cleanup chose it for removal, but before the removal took the
+	 * record's lock, is kept: it stays complete and held. The {@code preserve} predicate runs during the
+	 * scan, after the persistence filter has passed the record, so making the record persistent from it
+	 * forces exactly that interleaving.
+	 */
+	@Test(timeout = 60000)
+	public void cleanupKeepsARecordMadePersistentAfterTheScan() throws IOException {
+		AudioLibrary library = library();
+
+		try {
+			WaveDetails late = complete("late");
+			library.include(late);
+			library.include(complete("orphan"));
+
+			library.cleanup(id -> {
+				if (id.equals("late")) {
+					Assert.assertNotNull(library.update("late", d -> d.setPersistent(true)));
+				}
+
+				return false;
+			});
+
+			Assert.assertEquals(Set.of("late"), library.getPersistentIdentifiers());
+			Assert.assertEquals("a record made persistent after the scan was evicted from the completeness index",
+					Set.of("late"), library.getAllIdentifiers());
+			Assert.assertSame("a record made persistent after the scan was evicted from the cache",
+					late, library.get("late"));
+			Assert.assertNull("the orphan is evicted", library.get("orphan"));
+		} finally {
+			library.stop(5);
+		}
+	}
+
 	/** Resetting similarities clears the similarity map of every held record. */
 	@Test(timeout = 60000)
 	public void resetSimilaritiesClearsHeldRecords() throws IOException {

@@ -164,6 +164,29 @@ public class RecordWritesTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A removal withdrawn under the record's lock ({@link RecordWrites#removeIf} whose delete returns
+	 * {@code false}) leaves no tombstone, so an analysis that began before it still writes the record,
+	 * while an accepted one leaves a tombstone that drops that analysis's write.
+	 */
+	@Test(timeout = 60000)
+	public void aWithdrawnRemovalLeavesNoTombstone() {
+		records.put(ID, new WaveDetails(ID));
+		long ticket = writes.begin();
+
+		Assert.assertFalse(writes.removeIf(ID, id -> false));
+		Assert.assertEquals("a withdrawn removal left a tombstone", 0, writes.tombstoneCount());
+		Assert.assertTrue("an analysis was dropped by a withdrawn removal",
+				writes.writeAnalysed(new WaveDetails(ID), ticket, records::get, NO_RELEASE, this::put));
+
+		Assert.assertTrue(writes.removeIf(ID, id -> records.remove(id) != null));
+		Assert.assertEquals(1, writes.tombstoneCount());
+		Assert.assertFalse("an accepted removal did not drop the older analysis",
+				writes.writeAnalysed(new WaveDetails(ID), ticket, records::get, NO_RELEASE, this::put));
+		writes.end(ticket);
+		Assert.assertEquals(0, writes.tombstoneCount());
+	}
+
+	/**
 	 * A removal's tombstone is kept only while an analysis that began before it is outstanding: it
 	 * is retired when that analysis ends (even with a newer one still running), and a removal made
 	 * while no analysis is outstanding keeps none, so tombstones do not accumulate.

@@ -176,11 +176,16 @@ public final class EstimatedValue<T> {
 	 * jobs); nothing is carried then, and the merge only ends this attribute's fresh estimate, under one
 	 * hold of its lock so a correction made concurrently is never rolled back.</p>
 	 *
+	 * <p>{@code keepFresh} is {@code false} when the stored record was inserted with no record before it
+	 * after this copy was read: its revision restarted from zero, so an equal revision is no evidence that
+	 * the correction did not change, and the stored version is taken even over a fresh estimate.</p>
+	 *
 	 * @param stored      the stored record's attribute
 	 * @param sameHistory whether this copy and {@code stored} come from the same record history
 	 *                    (the record was not replaced in between); revisions are only comparable then
+	 * @param keepFresh   whether a fresh estimate may be kept over a stored record of another history
 	 */
-	public void copyCorrectionFrom(EstimatedValue<T> stored, boolean sameHistory) {
+	public void copyCorrectionFrom(EstimatedValue<T> stored, boolean sameHistory, boolean keepFresh) {
 		if (stored == this) {
 			synchronized (this) {
 				freshEstimate = false;
@@ -202,8 +207,8 @@ public final class EstimatedValue<T> {
 
 		synchronized (this) {
 			boolean changed = revision != storedRevision || value.isUserSet() != storedValue.isUserSet();
-			boolean keepFresh = freshEstimate && storedRevision == revision;
-			if (sameHistory ? changed : !keepFresh) estimatorVersion = storedVersion;
+			boolean fresh = keepFresh && freshEstimate && storedRevision == revision;
+			if (sameHistory ? changed : !fresh) estimatorVersion = storedVersion;
 			if (!sameHistory || changed) revision = storedRevision;
 
 			freshEstimate = false;
