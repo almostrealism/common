@@ -345,7 +345,8 @@ screen_system_tools() {
 # mode (a group or world write bit), else nothing. ACLs are looked for first
 # because an ACL entry turns the group bits into its mask, so a file with an
 # ACL granting write also looks group-writable; the ACL line names the cause.
-# Links, whose own mode means nothing, and everything under PRUNE (the job
+# Links, whose own mode means nothing (untrusted_link_in_tree follows them
+# instead), and everything under PRUNE (the job
 # work tree, which each job replaces) are skipped. A tree that cannot be
 # scanned is reported as DIR, never passed. The service runs config.sh,
 # run.sh and the runner binaries from this tree, so ownership by the runner
@@ -364,6 +365,26 @@ writable_in_tree() {
         }
     fi
     printf '%s' "${found}"
+}
+
+# Echoes the first place where an account other than root or OWNER could
+# change what a symlink under the directory DIR leads to, skipping everything
+# under PRUNE as writable_in_tree does, and nothing when every link is safe.
+# writable_in_tree passes over links because their own mode means nothing,
+# but the service runs whatever a config.sh, run.sh or runner binary link
+# leads to, so each link is followed by untrusted_program: its target, every
+# link on the way, and their directories. A tree that cannot be scanned is
+# reported as DIR. PRIV is as for untrusted_path.
+untrusted_link_in_tree() {
+    local owner="$1" dir="$2" prune="$3" priv="${4:-}" link bad
+    ${priv} find "${dir}" -maxdepth 0 >/dev/null 2>&1 || { echo "${dir}"; return 0; }
+    while IFS= read -r -d '' link; do
+        bad="$(untrusted_program "${owner}" "${link}" "${priv}")"
+        if [ -n "${bad}" ]; then
+            echo "${bad}"
+            return 0
+        fi
+    done < <(${priv} find "${dir}" -path "${prune}" -prune -o -type l -print0 2>/dev/null)
 }
 
 # Echoes PATH when the credential file there could be read or changed by an
@@ -883,6 +904,13 @@ EOF
         if [ -n "${writable}" ]; then
             echo "  ✗ ${RUNNER_DIR} holds a file another account can write, by mode or ACL (first: ${writable})" >&2
             echo "      Fix: sudo chmod -R go-w ${RUNNER_DIR} && sudo setfacl -R -b ${RUNNER_DIR}" >&2
+            errors=$((errors + 1))
+        fi
+        local link_bad
+        link_bad="$(untrusted_link_in_tree "${RUNNER_USER}" "${RUNNER_DIR}" "${WORK_DIR}" sudo)"
+        if [ -n "${link_bad}" ]; then
+            echo "  ✗ ${RUNNER_DIR} holds a link that leads through ${link_bad}, which an account other than" >&2
+            echo "      root and ${RUNNER_USER} can change, or the link cannot be followed; the service would run it." >&2
             errors=$((errors + 1))
         fi
     fi

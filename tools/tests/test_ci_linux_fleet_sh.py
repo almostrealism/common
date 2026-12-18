@@ -278,6 +278,34 @@ class SharedRunnerTests(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual("%s %s\n" % expected, result.stdout)
 
+    def test_a_uname_on_the_runner_path_is_never_run(self):
+        """uname picks the runner build, so a planted one ahead on PATH must neither run nor decide it."""
+        with open(_RUNNER) as f:
+            text = f.read()
+        match = re.search(r'^source "\$\{ENV_FILE\}"\n.*?^esac\n', text, re.M | re.S)
+        self.assertIsNotNone(match)
+        expected = {"Darwin": ("osx", "macos"), "Linux": ("linux", "linux")}.get(platform.system())
+        if expected is None:
+            self.skipTest("runner.sh supports only macOS and Linux hosts")
+        directory = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, directory, True)
+        marker = os.path.join(directory, "ran")
+        planted = os.path.join(directory, "uname")
+        with open(planted, "w") as f:
+            f.write('#!/bin/sh\n: > "%s"\necho FreeBSD\n' % marker)
+        os.chmod(planted, 0o755)
+        env_file = os.path.join(directory, "runner.env")
+        with open(env_file, "w") as f:
+            f.write('PATH="%s:$PATH"\n' % directory)
+        result = _bash('ENV_FILE="$1"\n' + match.group(0) + 'echo "${RUNNER_OS} ${HOST_LABEL} ${UNAME}"\n',
+                       env_file)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertFalse(os.path.exists(marker), "the uname on PATH ran")
+        os_name, label, uname = result.stdout.split()
+        self.assertEqual(expected, (os_name, label))
+        self.assertIn(uname, ("/usr/bin/uname", "/bin/uname"))
+        self.assertNotIn("$(uname", text, "every uname in runner.sh must go through the resolved system one")
+
     def test_the_token_never_reaches_a_curl_command_line(self):
         """``ps`` shows every argument to the jobs the runner executes."""
         with open(_RUNNER) as f:
@@ -709,6 +737,101 @@ class WritableTreeTests(unittest.TestCase):
                        self.dir, self.work, bin_dir)
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual("+", result.stdout[10], result.stdout)
+
+
+class LinkInTreeTests(unittest.TestCase):
+    """untrusted_link_in_tree: a link in the runner tree is judged by where it leads."""
+
+    def setUp(self):
+        self.dir = os.path.realpath(tempfile.mkdtemp())
+        os.chmod(self.dir, 0o755)
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.work = os.path.join(self.dir, "_work")
+        os.makedirs(os.path.join(self.dir, "bin"))
+        os.mkdir(self.work)
+        self.run_sh = os.path.join(self.dir, "bin", "run.sh")
+        with open(self.run_sh, "w") as f:
+            f.write("#!/bin/sh\n")
+
+    def _stubbed(self, screen, root=None):
+        """Runs the scan with untrusted_program stubbed: it logs each path and echoes SCREEN for a link named bad*."""
+        log = os.path.join(self.dir, "calls")
+        stub = ('untrusted_program() {\n printf "%s|%s|%s\\n" "$1" "$2" "${3:-}" >> "$LOG"\n'
+                ' case "${2##*/}" in bad*) printf "%s" "$SCREEN" ;; esac\n}\n')
+        script = (stub + _functions("untrusted_link_in_tree")
+                  + 'LOG="$3"\nSCREEN="$4"\nuntrusted_link_in_tree runner "$1" "$2"\n')
+        result = _bash(script, root or self.dir, self.work, log, screen)
+        calls = []
+        if os.path.exists(log):
+            with open(log) as f:
+                calls = f.read().splitlines()
+        return result, calls
+
+    def test_a_tree_without_links_screens_nothing(self):
+        result, calls = self._stubbed("/opt/shared")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("", result.stdout)
+        self.assertEqual([], calls)
+
+    def test_every_link_is_screened_for_the_runner(self):
+        os.symlink(self.run_sh, os.path.join(self.dir, "run.sh"))
+        os.symlink("bin/run.sh", os.path.join(self.dir, "config.sh"))
+        result, calls = self._stubbed("/opt/shared")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("", result.stdout)
+        self.assertEqual(sorted(["runner|%s/run.sh|" % self.dir, "runner|%s/config.sh|" % self.dir]),
+                         sorted(calls))
+
+    def test_a_link_whose_target_fails_the_screen_is_reported(self):
+        os.symlink(self.run_sh, os.path.join(self.dir, "bin", "bad-config.sh"))
+        result, _ = self._stubbed("/opt/shared")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("/opt/shared\n", result.stdout)
+
+    def test_links_in_the_job_work_tree_are_not_screened(self):
+        os.symlink("/nonexistent", os.path.join(self.work, "bad-checkout-link"))
+        result, calls = self._stubbed("/opt/shared")
+        self.assertEqual("", result.stdout, result.stderr)
+        self.assertEqual([], calls)
+
+    def test_a_link_with_a_newline_in_its_name_is_screened_whole(self):
+        name = os.path.join(self.dir, "bad\nrun.sh")
+        os.symlink(self.run_sh, name)
+        result, _ = self._stubbed("/opt/shared")
+        self.assertEqual("/opt/shared\n", result.stdout, result.stderr)
+
+    def test_a_tree_that_cannot_be_scanned_is_reported(self):
+        missing = os.path.join(self.dir, "missing")
+        result, _ = self._stubbed("", root=missing)
+        self.assertEqual(missing + "\n", result.stdout, result.stderr)
+
+    def test_a_link_to_a_file_another_account_could_replace_is_reported(self):
+        """The real screen, unstubbed: the link's target sits in a world-writable directory."""
+        if platform.system() != "Linux":
+            self.skipTest("the screen uses GNU stat, and the Linux fleet runs only on Linux")
+        shared = os.path.join(self.dir, "shared")
+        os.mkdir(shared)
+        os.chmod(shared, 0o777)
+        target = os.path.join(shared, "Runner.Listener")
+        with open(target, "w") as f:
+            f.write("#!/bin/sh\n")
+        os.symlink(target, os.path.join(self.dir, "bin", "Runner.Listener"))
+        script = (_functions("untrusted_path", "untrusted_target", "untrusted_ancestor", "untrusted_program",
+                             "untrusted_link_in_tree")
+                  + 'untrusted_link_in_tree "$(id -un)" "$1" "$2"\n')
+        result = _bash(script, self.dir, self.work)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertTrue(result.stdout.strip(), "a link into a world-writable directory must be reported")
+        self.assertTrue(shared.startswith(result.stdout.strip()), result.stdout)
+
+    def test_install_screens_the_links_of_the_runner_tree(self):
+        with open(_LINUX_FLEET) as f:
+            src = f.read()
+        self.assertIn('link_bad="$(untrusted_link_in_tree "${RUNNER_USER}" "${RUNNER_DIR}" "${WORK_DIR}" sudo)"',
+                      src)
+        install = _functions("cmd_install")
+        self.assertLess(install.index("untrusted_link_in_tree"), install.index('if [ "${errors}" -gt 0 ]; then'),
+                        "the link screen must count toward the errors that stop the install")
 
 
 def _work_dir_overlap(runner_dir, work_dir):

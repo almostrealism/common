@@ -46,11 +46,22 @@ source "${ENV_FILE}"
 # The same wrapper runs the host runners of the Linux fleet (tools/ci/linux),
 # which stages this file; only the runner download and the default name differ.
 # Derived after the env file is sourced, so no setting there can override them.
-case "$(uname -s)" in
+UNAME=""
+for candidate in /usr/bin/uname /bin/uname; do
+    if [ -x "${candidate}" ]; then
+        UNAME="${candidate}"
+        break
+    fi
+done
+# uname picks the runner build to download and run, so it is a system one, not
+# whichever RUNNER_PATH holds first (the macOS fleet screens only the job tools).
+HOST_OS=""
+[ -z "${UNAME}" ] || HOST_OS="$("${UNAME}" -s 2>/dev/null || true)"
+case "${HOST_OS}" in
     Darwin) RUNNER_OS="osx";   HOST_LABEL="macos" ;;
     Linux)  RUNNER_OS="linux"; HOST_LABEL="linux" ;;
     *)
-        echo "ERROR: unsupported operating system: $(uname -s)"
+        echo "ERROR: unsupported operating system: ${HOST_OS:-no uname in /usr/bin or /bin}"
         exit 1
         ;;
 esac
@@ -259,7 +270,7 @@ fi
 if [ ! -f "${RUNNER_DIR}/config.sh" ]; then
     echo "Runner not found at ${RUNNER_DIR}. Installing..."
 
-    ARCH="$(uname -m)"
+    ARCH="$("${UNAME}" -m)"
     if [ "${RUNNER_OS}" = "osx" ] && [ "${ARCH}" = "arm64" ] && ! /usr/bin/pgrep -q oahd; then
         echo "Installing Rosetta 2..."
         softwareupdate --install-rosetta --agree-to-license

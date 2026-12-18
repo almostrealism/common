@@ -176,6 +176,71 @@ class RoleRepositoryTests(unittest.TestCase):
         self.assertEqual("", result.stdout)
         self.assertIn("/opt/shared", result.stderr)
 
+    def _git(self, *args):
+        subprocess.run(["git", *args], check=True, timeout=30, capture_output=True)
+
+    def _screened(self, checkout, screen):
+        """runner_role_repository with untrusted_program logging each path and echoing SCREEN for a config file."""
+        log = os.path.join(checkout, "..", os.path.basename(checkout) + ".screened")
+        result = _bash(f'untrusted_program() {{ printf "%s\\n" "$2" >> "{log}"; '
+                       f'case "$2" in */config) printf "%s" "{screen}" ;; esac; }}; '
+                       f'runner_role_repository "{checkout}"')
+        with open(log) as f:
+            screened = f.read().splitlines()
+        os.remove(log)
+        return result, screened
+
+    def test_a_config_another_account_could_rewrite_is_never_read(self):
+        """The origin names where the token goes, so an untrusted config fails rather than falling back."""
+        with tempfile.TemporaryDirectory() as tmp:
+            checkout = os.path.join(tmp, "checkout")
+            self._git("init", "-q", checkout)
+            self._git("-C", checkout, "remote", "add", "origin", "git@github.com:someone/thing.git")
+            result, screened = self._screened(checkout, "/opt/shared")
+            self.assertEqual(1, result.returncode)
+            self.assertEqual("", result.stdout)
+            self.assertIn("/opt/shared, on the way to %s/.git/config" % checkout, result.stderr)
+            self.assertIn("%s/.git/config" % checkout, screened)
+
+    def test_the_screened_config_is_the_one_the_origin_is_read_from(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checkout = os.path.join(tmp, "checkout")
+            self._git("init", "-q", checkout)
+            self._git("-C", checkout, "remote", "add", "origin", "https://github.com/someone/thing.git")
+            result, screened = self._screened(checkout, "")
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual("someone/thing\n", result.stdout)
+            self.assertEqual("%s/.git/config" % checkout, screened[-1])
+
+    def test_a_worktree_reads_the_origin_from_the_shared_config(self):
+        """A linked worktree's .git is a file; its origin lives in the main repository's config."""
+        with tempfile.TemporaryDirectory() as tmp:
+            main = os.path.join(tmp, "main")
+            tree = os.path.join(tmp, "tree")
+            self._git("init", "-q", main)
+            self._git("-C", main, "remote", "add", "origin", "git@github.com:someone/thing.git")
+            self._git("-C", main, "-c", "user.name=t", "-c", "user.email=t@example.com",
+                      "commit", "-q", "--allow-empty", "-m", "start")
+            self._git("-C", main, "worktree", "add", "-q", tree)
+            result, screened = self._screened(tree, "")
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual("someone/thing\n", result.stdout)
+            self.assertEqual(os.path.realpath(os.path.join(main, ".git", "config")),
+                             os.path.realpath(screened[-1]))
+
+    def test_an_origin_from_an_included_file_is_not_followed(self):
+        """Only the screened file counts; an include could name a file nobody screened."""
+        with tempfile.TemporaryDirectory() as tmp:
+            checkout = os.path.join(tmp, "checkout")
+            self._git("init", "-q", checkout)
+            included = os.path.join(tmp, "included")
+            with open(included, "w") as f:
+                f.write('[remote "origin"]\n\turl = https://github.com/elsewhere/thing.git\n')
+            self._git("-C", checkout, "config", "include.path", included)
+            result, _ = self._screened(checkout, "")
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual("almostrealism/common\n", result.stdout)
+
     def test_an_ssh_origin(self):
         self.assertEqual("someone/thing", self._repository("git@github.com:someone/thing.git"))
 

@@ -18,7 +18,8 @@
 # untrusted_program OWNER PATH, which echoes where an account other than root
 # or OWNER could change the program at PATH and nothing when none can;
 # runner_role_program uses it to screen git, curl, hostname, tr and the file
-# tools that write the token before any of them runs.
+# tools that write the token before any of them runs, and
+# runner_role_repository to screen the checkout's git config before reading it.
 
 # Echoes the absolute path of the program NAME found on PATH once
 # untrusted_program finds no account other than root and you that could
@@ -73,11 +74,33 @@ runner_role_server() {
 # The OWNER/REPO the checkout at CHECKOUT was cloned from, read from its origin
 # remote (an https or ssh GitHub URL), or almostrealism/common when it has none.
 # Only a URL whose host is exactly github.com counts; any other host falls back.
-# Fails (status 1, nothing printed) when git is missing or not trusted.
+# The token is checked against, and the runner registered with, that repository,
+# so the repository's config file, which names the origin, is screened with
+# untrusted_program like the programs are: an account that could rewrite it
+# could send the token to a repository of its own. The origin is then read
+# from that file alone, without the includes or global settings that
+# `git remote get-url` would also consult. Fails (status 1, nothing printed)
+# when git is missing or not trusted, or the config file is not.
 runner_role_repository() {
-    local git url slug
+    local git common config url="" slug bad
     git="$(runner_role_program git "to read the checkout's origin")" || return 1
-    url="$("${git}" -C "$1" remote get-url origin 2>/dev/null || true)"
+    common="$("${git}" -C "$1" rev-parse --git-common-dir 2>/dev/null || true)"
+    if [ -n "${common}" ]; then
+        case "${common}" in
+            /*) ;;
+            *) common="$1/${common}" ;;
+        esac
+        config="${common%/}/config"
+        if [ -f "${config}" ]; then
+            bad="$(untrusted_program "$(id -un)" "${config}")"
+            if [ -n "${bad}" ]; then
+                echo "ERROR: ${bad}, on the way to ${config}, can be changed by an account other than you and root;" >&2
+                echo "  it names the repository the GitHub token is sent to, so it is not read." >&2
+                return 1
+            fi
+            url="$("${git}" config --file "${config}" --get remote.origin.url 2>/dev/null || true)"
+        fi
+    fi
     case "${url}" in
         https://github.com/*) slug="${url#https://github.com/}" ;;
         git@github.com:*) slug="${url#git@github.com:}" ;;
