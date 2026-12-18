@@ -23,12 +23,12 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.flowtree.git.GitOperations;
 import io.flowtree.git.RepositoryUrl;
 import io.flowtree.github.PullRequest;
+import io.flowtree.github.ReviewThread;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Locale;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -94,14 +94,14 @@ public class BranchPullRequests implements ConsoleFeatures {
 
     /**
      * GraphQL query listing one page of a pull request's review threads with
-     * their first comment, starting after {@code $cursor} ({@code null} for
+     * their root and latest comments ({@link ReviewThread#NODE_FIELDS}), starting after {@code $cursor} ({@code null} for
      * the first page).
      */
     private static final String THREADS_QUERY =
             "query($owner:String!,$name:String!,$number:Int!,$cursor:String)"
             + "{repository(owner:$owner,name:$name){pullRequest(number:$number)"
             + "{reviewThreads(first:" + THREAD_PAGE_SIZE + ",after:$cursor){pageInfo{hasNextPage endCursor}"
-            + " nodes{isResolved comments(first:1){totalCount nodes{url path author{login}}}}}}}}";
+            + " nodes{" + ReviewThread.NODE_FIELDS + "}}}}}";
 
     /**
      * One repository the branch lives in.
@@ -352,9 +352,13 @@ public class BranchPullRequests implements ConsoleFeatures {
     }
 
     /**
-     * Lists the unresolved review threads with no reply on the branch's open
-     * pull requests, leaving out threads opened by an account the agent is
-     * told never to answer (CodeRabbit), whose only remedy is in the code.
+     * Lists the unresolved review threads no agent has answered on the branch's
+     * open pull requests ({@link ReviewThread#isWaiting()}), leaving out threads
+     * opened by an account the agent is told never to answer (CodeRabbit), whose
+     * only remedy is in the code. Whether a thread is answered is read from the
+     * {@link ReviewThread#AGENT_REPLY_MARKER} on its latest comment, never from
+     * who wrote it: agents and the owner share one login, so a thread the owner
+     * opened, or followed up on, is waiting however many comments it has.
      * Which of them a job is held to depends on where the job committed, which
      * {@link JobWorkOutcome#unaddressedReviewFeedback} decides.
      *
@@ -375,17 +379,11 @@ public class BranchPullRequests implements ConsoleFeatures {
                         "the review threads of " + pr.url() + " could not be read"));
                 continue;
             }
-            for (JsonNode thread : threads) {
-                if (thread.path("isResolved").asBoolean(false)) continue;
-                JsonNode comments = thread.path("comments");
-                if (comments.path("totalCount").asInt(0) > 1) continue;
-                JsonNode first = comments.path("nodes").path(0);
-                String author = first.path("author").path("login").asText("");
-                if (first.isMissingNode() || author.toLowerCase(Locale.ROOT).contains("coderabbit")) {
-                    continue;
-                }
-                found.add(new UnansweredThread(pr, first.path("path").asText(""),
-                        first.path("url").asText(pr.url())));
+            for (JsonNode node : threads) {
+                ReviewThread thread = ReviewThread.from(node);
+                if (thread == null || !thread.isWaiting() || !thread.expectsReply()) continue;
+                found.add(new UnansweredThread(pr, thread.path(),
+                        thread.url() == null ? pr.url() : thread.url()));
             }
         }
         unanswered = Collections.unmodifiableList(found);
@@ -453,21 +451,18 @@ public class BranchPullRequests implements ConsoleFeatures {
     /**
      * Returns whether a review-thread node carries everything
      * {@link #unansweredThreads()} reads from it: a boolean
-     * {@code isResolved}, a numeric {@code comments.totalCount}, and a
+     * {@code isResolved}, a numeric {@code comments.totalCount}, a
      * {@code comments.nodes} array whose first entry is an object whenever the
-     * thread has a comment. A node missing any of them cannot be told apart
-     * from an answered or resolved thread, so it must not be skipped as one.
+     * thread has a comment, and its latest comment whenever it has a reply
+     * ({@link ReviewThread#from}). A node missing any of them cannot be told
+     * apart from an answered or resolved thread, so it must not be skipped as one.
      *
      * @param thread one node of the {@code reviewThreads} connection
      * @return {@code true} when the node is complete
      */
     private static boolean isReadableThread(JsonNode thread) {
-        if (thread == null || !thread.path("isResolved").isBoolean()) return false;
-        JsonNode comments = thread.path("comments");
-        JsonNode total = comments.path("totalCount");
-        JsonNode nodes = comments.path("nodes");
-        if (!total.isIntegralNumber() || total.asInt() < 0 || !nodes.isArray()) return false;
-        return total.asInt() == 0 || nodes.path(0).isObject();
+        return thread != null && thread.path("comments").path("totalCount").isIntegralNumber()
+                && ReviewThread.from(thread) != null;
     }
 
     /**

@@ -176,6 +176,25 @@ public class RemediationOutcomeReporterTest extends TestSuiteBase {
     }
 
     /**
+     * A review pass the completion gate held for unanswered review threads ends
+     * DEGRADED without a commit. Nothing follows such a pass on its own, so it is
+     * reported, and the pull request reads needs attention instead of keeping its
+     * auto-review label.
+     */
+    @Test(timeout = 30000)
+    public void degradedPassWithoutAChangeIsReported() {
+        JobCompletionEvent degraded = JobCompletionEvent.degraded("job-1", "Review the branch",
+                "Review feedback left unaddressed: 1 unresolved review thread(s) with no reply");
+        Assert.assertTrue(degraded.isStoppedWithoutChange());
+        reporter.report(new RemediationPass("job-1", "ws-1", HEAD), degraded);
+        Assert.assertEquals(1, writesTo("statuses/" + HEAD).size());
+        Assert.assertTrue(writesTo("statuses/" + HEAD).get(0).contains("DEGRADED: Review feedback left unaddressed"));
+        List<String> comments = writesTo("issues/5/comments");
+        Assert.assertEquals(1, comments.size());
+        Assert.assertTrue(comments.get(0), comments.get(0).contains("ci: needs attention"));
+    }
+
+    /**
      * The reason reaches a public repository with private repository links,
      * session ids and bare controller ids removed.
      */

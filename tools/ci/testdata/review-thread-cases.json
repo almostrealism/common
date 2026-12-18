@@ -1,0 +1,55 @@
+{
+  "description": "Whether a pull-request review thread has been answered by an agent. The rule is the same in every implementation: a thread is answered only when it has a reply after its root comment and its latest comment carries the agent reply marker. The author's login never decides it, because agents post through the owner's account. Shared by tools/mcp/manager/review_threads.py, tools/ci/review_thread_state.py and io.flowtree.github.ReviewThread so the three cannot drift.",
+  "marker": "<!-- flowtree-agent-reply -->",
+  "cases": [
+    {
+      "name": "owner-root-with-no-reply",
+      "comments": [{"author": "owner", "body": "Task ids should never appear in code like this."}],
+      "answered": false
+    },
+    {
+      "name": "single-comment-carrying-the-marker",
+      "comments": [{"author": "owner", "body": "Note\n\n<!-- flowtree-agent-reply -->"}],
+      "answered": false
+    },
+    {
+      "name": "agent-reply-with-marker",
+      "comments": [
+        {"author": "copilot-pull-request-reviewer", "body": "This leaks a handle."},
+        {"author": "owner", "body": "Fixed: the handle is closed.\n\n<!-- flowtree-agent-reply -->"}
+      ],
+      "answered": true
+    },
+    {
+      "name": "owner-follow-up-without-marker",
+      "comments": [
+        {"author": "owner", "body": "Please rename this."},
+        {"author": "owner", "body": "Also the javadoc."}
+      ],
+      "answered": false
+    },
+    {
+      "name": "owner-speaks-after-agent-reply",
+      "comments": [
+        {"author": "owner", "body": "Please rename this."},
+        {"author": "owner", "body": "Renamed.\n\n<!-- flowtree-agent-reply -->"},
+        {"author": "owner", "body": "Not what I meant."}
+      ],
+      "answered": false
+    },
+    {
+      "name": "reviewer-speaks-last",
+      "comments": [
+        {"author": "copilot-pull-request-reviewer", "body": "Possible null."},
+        {"author": "owner", "body": "Guarded.\n\n<!-- flowtree-agent-reply -->"},
+        {"author": "copilot-pull-request-reviewer", "body": "Still possible on the other path."}
+      ],
+      "answered": false
+    },
+    {
+      "name": "empty-thread",
+      "comments": [],
+      "answered": false
+    }
+  ]
+}

@@ -5,16 +5,21 @@ replies GitHub nests under it. Two tools depend on that structure:
 
 - ``github_pr_review_comments`` reads every thread and reports, for each
   comment, the comment it replies to (``in_reply_to_id``), and for each root
-  comment whether the thread has been answered by the agent account.
+  comment whether the thread has been answered by an agent.
 - ``github_pr_reply`` answers a thread. GitHub's reply endpoint
   (``POST /pulls/{n}/comments/{comment_id}/replies``) accepts only a thread's
   root comment, so a reply to a reply is first resolved to its root.
 
-The "agent account" is the account the controller's GitHub token
-authenticates as (GraphQL ``viewer``): every reply ar-manager posts is made
-through that token, so a thread whose latest comment is by that account has
-been answered, and one whose latest comment is by anyone else is waiting for
-an answer.
+Whether a thread is answered is never decided by its latest author's login.
+Agents post through the controller's token, which is the owner's own account,
+so the owner's review comments and the agents' replies share one login, and a
+login comparison would call every owner comment answered the moment it was
+written. Instead every reply ``github_pr_reply`` posts ends with
+:data:`AGENT_REPLY_MARKER`, a hidden HTML comment, and a thread is answered
+only when it has a reply after its root and its latest comment carries that
+marker (:func:`is_answered`). The same rule is implemented by
+``tools/ci/review_thread_state.py`` and ``io.flowtree.github.ReviewThread``;
+all three are driven by ``tools/ci/testdata/review-thread-cases.json``.
 
 GitHub requests go through ``server`` so the test suite's patches on
 ``server._github_request`` and ``server._github_graphql_request`` apply.
@@ -61,6 +66,10 @@ the first page of one) and its newest comments (``latest``, the last page of
 its newest comments, so neither the root, which carries the thread's state,
 nor the latest reply is lost, whatever the thread's length."""
 
+AGENT_REPLY_MARKER = "<!-- flowtree-agent-reply -->"
+"""The hidden HTML comment every agent reply ends with. GitHub renders it as
+nothing, so a reader sees only the reply's text."""
+
 THREAD_PAGE = 50
 """How many of a thread's newest comments the query reads, passed as its
 ``threadPage`` variable."""
@@ -75,7 +84,34 @@ def _login(node: Optional[dict]) -> Optional[str]:
     return ((node or {}).get("author") or {}).get("login")
 
 
-def thread_comments(thread: dict, agent_login: Optional[str]) -> list:
+def with_marker(body: str) -> str:
+    """``body`` followed by :data:`AGENT_REPLY_MARKER`, unless it already ends
+    with it."""
+    text = (body or "").rstrip()
+    if text.endswith(AGENT_REPLY_MARKER):
+        return text
+    return f"{text}\n\n{AGENT_REPLY_MARKER}"
+
+
+def is_answered(comment_bodies: list) -> bool:
+    """Whether a thread whose comments, in thread order, have these bodies has
+    been answered by an agent: it has a reply after its root, and its latest
+    comment carries :data:`AGENT_REPLY_MARKER`. A single-comment thread is
+    never answered, whoever wrote it.
+
+    Args:
+        comment_bodies: The bodies of the thread's comments, root first; a
+            long thread may be given as its root and its newest comments.
+
+    Returns:
+        ``True`` when an agent spoke last, ``False`` otherwise.
+    """
+    if len(comment_bodies) < 2:
+        return False
+    return AGENT_REPLY_MARKER in (comment_bodies[-1] or "")
+
+
+def thread_comments(thread: dict) -> list:
     """Convert one GraphQL review thread into the tool's comment dicts.
 
     Each comment carries ``in_reply_to_id`` (the ``databaseId`` of the comment
@@ -88,13 +124,12 @@ def thread_comments(thread: dict, agent_login: Optional[str]) -> list:
 
     - ``thread_comment_count``: comments in the thread, root included.
     - ``thread_last_author``: login of the thread's latest comment.
-    - ``thread_answered``: ``True`` when that latest comment is by the agent
-      account, ``False`` when it is by anyone else, ``None`` when the agent
-      account is unknown.
+    - ``thread_answered``: ``True`` when an agent spoke last
+      (:func:`is_answered`), ``False`` otherwise. It is never decided by
+      ``thread_last_author``: the owner and the agents share one login.
 
     Args:
         thread: A ``reviewThreads`` node from :data:`REVIEW_THREADS_QUERY`.
-        agent_login: The agent account's login, or ``None`` when unknown.
 
     Returns:
         The thread's root followed by its newest comments (at most
@@ -129,7 +164,8 @@ def thread_comments(thread: dict, agent_login: Optional[str]) -> list:
             comment["thread_comment_count"] = connection.get("totalCount", len(nodes))
             comment["thread_last_author"] = last_author
             comment["thread_answered"] = (
-                None if not agent_login else last_author == agent_login)
+                connection.get("totalCount", len(nodes)) > 1
+                and is_answered([n.get("body") for n in nodes]))
         comments.append(comment)
     return comments
 
@@ -177,7 +213,7 @@ def fetch_review_comments(owner: str, repo: str, pr_number: int,
             is_resolved = bool(thread.get("isResolved"))
             if is_resolved and not include_resolved:
                 continue
-            for comment in thread_comments(thread, agent_login):
+            for comment in thread_comments(thread):
                 if include_resolved:
                     comment["is_resolved"] = is_resolved
                 all_comments.append(comment)
@@ -268,9 +304,11 @@ def reply_in_thread(owner: str, repo: str, pr_number: int,
                     comment_id: int, body: str) -> dict:
     """Post ``body`` as a reply inside the thread that ``comment_id`` belongs to.
 
-    The reply is created with GitHub's reply endpoint and a body of only
-    ``body``, addressed to the thread's root comment, so it is nested in the
-    reviewer's thread rather than posted as a new comment at the same line.
+    The reply is created with GitHub's reply endpoint, addressed to the
+    thread's root comment, so it is nested in the reviewer's thread rather
+    than posted as a new comment at the same line. Its body is ``body``
+    followed by :data:`AGENT_REPLY_MARKER`, which is what marks the thread as
+    answered.
 
     Args:
         owner: Repository owner.
@@ -289,7 +327,7 @@ def reply_in_thread(owner: str, repo: str, pr_number: int,
     result = server._github_request(
         "POST",
         f"/repos/{owner}/{repo}/pulls/{pr_number}/comments/{root_id}/replies",
-        {"body": body},
+        {"body": with_marker(body)},
     )
     if not isinstance(result, dict) or not result.get("id"):
         return result

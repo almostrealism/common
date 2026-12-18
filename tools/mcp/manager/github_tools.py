@@ -255,10 +255,12 @@ def github_pr_review_comments(
     id of its thread's root, the id to pass to ``github_pr_reply``. Each root comment also
     carries its thread's state: ``thread_comment_count``,
     ``thread_last_author`` and ``thread_answered``. ``thread_answered`` is
-    ``True`` when the thread's latest comment is from the agent account (the
-    account replies are posted as, reported as ``agent_login``) and ``False``
-    when a reviewer spoke last. An unresolved thread with
-    ``thread_answered=False`` is one that still needs a response.
+    ``True`` only when the thread has a reply after its root and its latest
+    comment carries the marker ``github_pr_reply`` appends to every reply, and
+    ``False`` otherwise. It is never decided by the login: agents post through
+    the owner's account (reported as ``agent_login``), so the owner's own
+    comments share it. An unresolved thread with ``thread_answered=False`` is
+    one that still needs a response.
 
     Returns:
         dict with ok, ``comments`` (the newest 50, plus the root of every
@@ -469,7 +471,10 @@ def github_pr_reply(
     the thread's root comment. When ``comment_id`` is itself a reply, it is
     resolved to the root of its thread first. Answer a review thread only
     with this tool, never by creating a new review comment at the same path
-    and line.
+    and line. The posted body ends with a hidden marker that records the
+    thread as answered by an agent (``thread_answered`` in
+    ``github_pr_review_comments``); a comment posted any other way, even
+    under the same login, leaves the thread unanswered.
 
     Args:
         comment_id: The ID of any comment in the thread being answered;

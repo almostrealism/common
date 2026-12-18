@@ -177,14 +177,22 @@ Review threads are handled in `review_threads.py`. Each comment returned by
 to, or `null` on a thread's root, and `thread_root_id`: the id of its thread's
 root, the id to pass to `github_pr_reply`. Each root comment also carries its thread's
 state: `thread_comment_count`, `thread_last_author` and `thread_answered`.
-`thread_answered` is `true` when the latest comment is from the agent account
-(`agent_login`, the account the controller's GitHub token authenticates as)
-and `false` when a reviewer spoke last. A thread is read as its root plus its
+`thread_answered` is `true` only when the thread has a reply after its root
+and its latest comment carries the agent reply marker
+(`review_threads.AGENT_REPLY_MARKER`, a hidden HTML comment `github_pr_reply`
+appends to every reply), and `false` otherwise, so a single-comment thread is
+never answered. It is never decided by the login: agents post through the
+owner's account, so `agent_login` (the account the controller's GitHub token
+authenticates as) is also the login of the owner's own review comments. The
+same rule is implemented in `tools/ci/review_thread_state.py` and
+`io.flowtree.github.ReviewThread`, all three driven by
+`tools/ci/testdata/review-thread-cases.json`. A thread is read as its root plus its
 newest 50 comments, so a long thread never loses either. Across companion
 repositories, each `prs` entry carries its own `agent_login` (repositories in
 different orgs can use different tokens), and the top-level `agent_login` is
 present only when they agree. `github_pr_reply` always posts through
-GitHub's reply endpoint (`POST /pulls/{n}/comments/{root}/replies`, body only),
+GitHub's reply endpoint (`POST /pulls/{n}/comments/{root}/replies`, the body
+followed by the marker),
 so the answer is nested in the reviewer's thread. It follows a reply's
 `in_reply_to_id` chain to the thread root first, and reports an error if GitHub
 returns a comment outside that thread.
