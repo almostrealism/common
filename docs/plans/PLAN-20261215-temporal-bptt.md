@@ -363,7 +363,7 @@ Its contract is the one `ModelOptimizer` needs:
 | Member | Behaviour |
 |---|---|
 | `getOutputShape()` / `getOutput()` | The readout recording buffer, `(T/k, width)` |
-| constructor | Takes the system, `T`, the readout `h` (a function of the state alone; see the readout contract in 4.3) and its interval `k`. Checks, in this order and each with an `IllegalArgumentException` naming the values: `T > 0`, `k > 0`, then `T % k == 0` (section 3). The positivity checks come first because `T % 0` throws `ArithmeticException` and a negative `k` can pass the modulus test, failing later and less clearly in `SimulationRunner`'s interval check. Builds the forward runner and its recordings; does not build the adjoint (4.4) |
+| constructor | Takes the system, `T`, the readout `h` (a function of the state alone; see the readout contract in 4.3) and its interval `k`. Checks, in this order and each with an `IllegalArgumentException` naming the values: `T > 0`, `k > 0`, then `T % k == 0` (section 3). The positivity checks come first because `T % 0` throws `ArithmeticException` and a negative `k` can pass the modulus test, failing later and less clearly in `SimulationRunner`'s interval check. With step 7, an optional checkpoint interval `C` is validated next, the same way (4.7). Builds the forward runner and its recordings; does not build the adjoint (4.4) |
 | `submitForward(dependsOn, drive, initialState?)` | Takes the drive sequence `(T, n_in)` (primary input) and the optional initial state (argument 0). Then, as one host submission: copy them into the model's owned drive-sequence and initial-state buffers, `forward.reset()`, then `forward.run(T)`. The initial state is written by a boundary input of the forward runner at interval `T`, so it is due only before step 0 of that run (see the ordering note below). That input is registered unconditionally and copies from the owned initial-state buffer, which the submission fills with the caller's state or with zeros when none is given, so every sample starts from the stated state and never from what the previous pass left behind |
 | `submitBackward(dependsOn, G)` | On the first call, builds the `TemporalAdjoint`, the adjoint runner and the update list from the current slots (4.4), with the readout injection compiled against the model's owned loss-gradient buffer `(T/k, width)`. Then, as one host submission: copy *this call's* `G` into that owned buffer (see "How a pass binds the caller's collections" below; `G` of a shape other than `(T/k, width)` is rejected with `IllegalArgumentException` when the call is made), `adjoint.reset()`, `adjoint.run(T)`, then the compiled parameter updates |
 | `getDriveGradient()` / `getInitialStateGradient()` | Members of `TrajectoryModel` only, **not** of `TrainableModel` (4.6; names open with Q-B). They return `∂L/∂u` as `(T, n_in)` and `∂L/∂r_0` as the state's shape. Both are owned collections allocated by the constructor, so they exist before the first backward. The adjoint is built to write the drive gradient into the first, and the backward submission copies `λ` into the second after `adjoint.run(T)`. As with `CompiledModel`'s input gradient, the contents may be read only after that backward's completion has fired and before the next `submitBackward` is issued. `ModelOptimizer` never reads them; they are for a test or a caller holding the model directly (Q-I) |
@@ -518,13 +518,17 @@ horizon needs it (Q-H). The design is settled now so that the earlier steps do n
   interval `C`, capacity `T/C`, where row `j` holds `r_{jC}`. `T % C == 0` is required. With
   `C ≈ √T` the memory is about `2√T·n`.
 - A **replay `SimulationRunner`** over the same system holds a before-step recording at interval
-  1 with capacity `C`, which is the segment trajectory. The drive gather in both runners reads
-  row `offset + step`: the forward from the owned drive-sequence buffer, the replay from the forward's
-  drive recording, so a replay never reads a binding the caller may already have replaced (4.5).
-  `offset` is a one-element device collection: 0 for the forward run, and for a replay the
-  segment start, written by a compiled operation from the adjoint counter. The drive recording
-  itself is not checkpointed. It stays `T × n_in`, which Q-H should weigh when the drive is per
-  unit.
+  1 with capacity `C`, which is the segment trajectory. The replay's drive input (interval 1)
+  reads row `offset + step` of the forward's drive recording, so a replay never reads a binding
+  the caller may already have replaced (4.5). `offset` is a one-element device collection holding
+  the segment start, written by a compiled operation from the adjoint counter. It is read **only
+  by the replay**: the forward's drive input stays the 4.5 gather of row `step` of the owned
+  drive-sequence buffer and does not read `offset`. Sharing one offset-keyed gather between the
+  two runners would make the forward correct only while `offset` happens to hold 0, which a full
+  sweep leaves behind (its last segment write is `T − C − (T − C) = 0`) but a backward that
+  throws part-way does not, so the next forward would silently read shifted drive rows. The drive
+  recording itself is not checkpointed. It stays `T × n_in`, which Q-H should weigh when the
+  drive is per unit.
 - The adjoint runner gets a **boundary listener at interval `C`**. Before adjoint
   steps `m = 0, C, 2C, ...` it dispatches a compiled write of `offset ← T − C − m` (from the
   adjoint counter), then `replay.reset()` and `replay.run(C)`. The state restore (state ←
@@ -541,6 +545,28 @@ horizon needs it (Q-H). The design is settled now so that the earlier steps do n
   due listener before every due input at the same step, so no relation between `C` and `k` is
   required beyond `T % C == 0` and `T % k == 0`. Step 7 tests a `C` that is not a multiple of
   `k`, for example `T = 120, C = 10, k = 4`.
+- **How `C` is given and validated.** Checkpointing is switched on by an optional checkpoint
+  interval `C` passed to the `TrajectoryModel` constructor; without it the model is the
+  uncheckpointed one of 4.5 and allocates no replay runner, checkpoint recording or `offset`.
+  When `C` is given, the constructor checks it after `T` and `k` and in the same way: `C > 0`
+  first, then `T % C == 0`, each with an `IllegalArgumentException` naming the values, because
+  `T % 0` throws `ArithmeticException` and a negative `C` can pass the modulus test (the
+  reasoning of the `T`/`k` checks in 4.5).
+- **Degenerate intervals.** Every `C` with `1 ≤ C ≤ T` and `T % C == 0` is valid and gives the
+  uncheckpointed gradients. `C = T` is one segment: the checkpoint recording holds only `r_0`,
+  the single replay re-runs the whole horizon, and the listener fires once, before adjoint step
+  0. `C = 1` stores every state in the checkpoint recording and replays one step per adjoint
+  step, so it saves nothing and only adds cost. Neither is rejected, since both are correct; the
+  memory-optimal choice remains `C ≈ √T`.
+- **When the replay runner is built.** The replay runner and its segment recording depend only on
+  the system, so they are built by the constructor with the forward runner, not deferred to the
+  first backward as the adjoint is (4.4). The listener that drives them is registered on the
+  adjoint runner when that runner is built. Each replay begins with `replay.reset()`, which
+  returns the segment recording's sample count to zero (`SimulationRunner.reset()` resets every
+  recording), so `run(C)` fits the capacity `C` on every segment.
+- **State after the sweep.** The last adjoint step `m = T − 1` restores segment row
+  `C − 1 − ((T − 1) mod C) = 0`, which is `r_0`, so the end state of 4.3 (state `r_0`, drive
+  `u_0`) holds with checkpointing on as well.
 - Cost: one forward, one full replay and one adjoint, about `2F + A` instead of `F + A`.
 - Correctness rests on the replay being deterministic. `RatePopulation`'s step has no atomics
   and no random numbers, but the acceptance test (section 9, step 7) compares checkpointed and
@@ -813,10 +839,15 @@ the uncheckpointed gradients to
 the FP tolerance of section 8 (exactly, if the replay is bitwise deterministic on that backend;
 the test reports which), on native and on the Metal lane. Peak state-recording memory is
 `(T/C + C)·n`, asserted from the recording capacities. The drive recording, `T·n_in`, is not
-part of that bound. `T % C != 0` is rejected at
-construction. The step 5 test of a system with state-overwriting `Setup`/`Lifecycle` hooks
-(4.1) passes with checkpointing on, since each replay runs `reset()` and setup before its
-restore.
+part of that bound. The degenerate intervals `C = 1` and `C = T` (at `T = 10, k = 5`) also equal
+the uncheckpointed gradients. The constructor rejects `C = 0` and `C < 0` with
+`IllegalArgumentException` (not `ArithmeticException`), and then `T % C != 0`. The replay's drive
+input and the listener's `offset` write are the only operations built over `offset`; the
+forward's drive input is the 4.5 gather and does not read it (4.7). That is a property of how the
+operations are built, checked in review, because a partial sweep cannot be provoked from a
+`DifferentiableTemporal` whose tick is only the compiled assign-and-copy of 4.1. The step 5
+test of a system with state-overwriting `Setup`/`Lifecycle` hooks (4.1) passes with
+checkpointing on, since each replay runs `reset()` and setup before its restore.
 
 Steps 1–6 replace the single S7 task `27b10238`; the connectome plan's S7 does not ask for
 checkpointing, so step 7 is not part of that replacement. After approval, `27b10238` is
