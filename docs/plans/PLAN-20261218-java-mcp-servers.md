@@ -185,8 +185,9 @@ test-scope interoperability client.**
 - Its servlet and Reactor dependencies would make the minimal, fully modular runtime in
   [§2.5](#25-reflection-native-code-and-the-jvm) much harder.
 - As a test client, the SDK is the independent implementation that proves our server
-  interoperates ([Stage 2](#stage-2--http-transport-and-authentication) and
-  `ar-mcp-testing`). The Python SDK client serves the same purpose for the contract runner.
+  interoperates (`SdkInteroperabilityTest` in `ar-mcp-testing`,
+  [Stage 3](#stage-3--developer-tooling-harness-docs-registration-bypass-suite)). The Python
+  SDK client serves the same purpose for the contract runner.
 
 ---
 
@@ -687,9 +688,16 @@ mcp/devtools/src/test/java/.../<server>/
 `@McpServer` on the package generates the `McpServerDefinition`, the registry, the manifest
 and the docs page. `module-info.java` gains one `provides` line (the processor fails the
 build if it is missing). An example server, `ar-mcp-example` (an `echo` and an `add` tool),
-lives in `mcp/framework/src/test` as the living template: it is compiled with the real
-processor and driven by the real harness in the framework's own build. `mcp/README.md` walks
-through it.
+lives in `mcp/testing/src/test` as the living template: it is compiled with the real
+processor and driven by the real harness in `ar-mcp-testing`'s own build. `mcp/README.md`
+walks through it.
+
+It cannot live in `mcp/framework/src/test`: the harness is in `ar-mcp-testing`, which
+depends on `ar-mcp-framework`, so a framework test that used the harness would need a
+dependency from the framework back to `ar-mcp-testing`. Maven rejects that cycle in every
+scope, test scope included. The framework's own tests (Stages 1 and 2) therefore use small
+fixture servers in their own test sources and launch the child JVM with `ProcessBuilder`
+directly, without the harness.
 
 ### 3.3 Generated documentation
 
@@ -741,9 +749,10 @@ class extending the harness base.
   class and asserts the server's `tools/list` equals the committed manifest.
   It does not extend `TestSuiteBase`: that class lives in `ar-utils` (`engine/utils`), and
   §3.1 says `mcp/` depends on no `ar-*` module. It therefore also lacks `TestSuiteBase`'s
-  `@TestDepth` handling and the CI test-profile filtering. The precedent is `base/io` (`HostFingerprintTest` is plain
-  JUnit for the same reason). Whether that is acceptable for `mcp/`, or `ar-mcp-testing`
-  takes a test-scope edge to `ar-utils`, is [Q14](#8-open-questions-for-the-owner).
+  `@TestDepth` handling and the CI test-profile filtering. The precedent is `base/io`
+  (`HostFingerprintTest` is plain JUnit for the same reason). Whether that is acceptable for
+  `mcp/`, or `ar-mcp-testing` takes a test-scope edge to `ar-utils`, is
+  [Q14](#8-open-questions-for-the-owner).
 - **`FakeUpstream`** is a JDK `HttpServer` on `127.0.0.1:0` that serves scripted responses
   and records every outbound request (method, path, query, body, headers), so tests assert
   what a tool *sent* as well as what it returned.
@@ -808,7 +817,8 @@ class extending the harness base.
   carry their behavioural content. Java unit tests are written for Java logic that the
   contracts do not reach (token codec, binder, run store, execution limits).
   `execution_limits.py` (the submit caps that enforce the test-execution limits; 233 test
-  functions in `tools/mcp/manager/test_execution_limits.py`) is the exception: it is ported test for test, because it is a security control.
+  functions in `tools/mcp/manager/test_execution_limits.py`) is the exception: it is ported
+  test for test, because it is a security control.
 
 ### 5.3 Authentication and token compatibility
 
@@ -1028,7 +1038,9 @@ class.
   - the stdio transport;
   - start-time verification (§2.5);
   - `Launcher`;
-  - the example server in test sources.
+  - fixture servers in the framework's test sources, launched in a child JVM with
+    `ProcessBuilder` (the harness and the example server arrive with `ar-mcp-testing` in
+    Stage 3; §3.2 explains why they cannot be framework test code).
 - **Tests:**
   - `ToolProcessorTest`: in-memory `javax.tools` compilation of fixture sources, one case
     per refusal in §2.1 asserting the diagnostic, plus a golden schema for every supported
@@ -1056,7 +1068,7 @@ class.
   - `ErrorMessageValueTest`;
   - `LogValueTest`.
 - **Acceptance:**
-  - the example server answers `tools/list` and `tools/call` over stdio in a child JVM on
+  - a fixture server answers `tools/list` and `tools/call` over stdio in a child JVM on
     the module path;
   - every §2.1 refusal fails compilation with a named diagnostic;
   - every §2.5 check refuses the corresponding bad launch.
@@ -1094,12 +1106,14 @@ class.
     `workstreamCredentials`; a server with a `WORKSTREAM` tool and no shared secret refuses
     to start);
   - `RateLimitTest`;
-  - `SdkInteroperabilityTest` (official SDK client over HTTP and stdio);
   - the existing `SecretsEndpointTest`, unchanged and passing.
 - **Acceptance:**
-  - a token minted by the controller authenticates against the example server over HTTP, and
-    the handler sees the right `Caller`;
-  - the SDK client interoperates over both transports.
+  - a token minted by the controller authenticates against a fixture server over HTTP, and
+    the handler sees the right `Caller`.
+- **Not in this stage:** `SdkInteroperabilityTest`. §3.1 gives the official SDK client only
+  to `ar-mcp-testing` (test scope), which does not exist until Stage 3, so the interop test
+  runs there against the example server. Running it here instead would mean a second
+  test-scope SDK dependency in `ar-mcp-framework`.
 - **Effort:** 2 weeks.
 
 ### Stage 3 — Developer tooling: harness, docs, registration, bypass suite
@@ -1114,9 +1128,12 @@ class.
   - `McpRegistrationTest`;
   - the enforcer rule banning the SDK outside test scope;
   - `SchemaBoundBypassTest` (all 17 routes, §2.6);
+  - the example server `ar-mcp-example` in `mcp/testing/src/test` (§3.2);
   - `mcp/README.md` with the template walkthrough.
 - **Tests:**
   - `SchemaBoundBypassTest`;
+  - `SdkInteroperabilityTest` (official SDK client against the example server over HTTP and
+    stdio);
   - `ContractSuiteSelfTest`: a contract case run against the example server and against a
     trivial Python fixture server;
   - `GeneratedDocsFreshnessTest`;
@@ -1125,7 +1142,8 @@ class.
 - **Acceptance:**
   - a developer can add a new stdio server following `mcp/README.md` by touching only the
     files in §3.2 and the `.mcp.json` entry;
-  - all 17 routes fail as §2.6 states.
+  - all 17 routes fail as §2.6 states;
+  - the official SDK client interoperates with the example server over both transports.
 - **Effort:** 2 weeks.
 
 ### Stage 4 — Small stdio servers
@@ -1186,8 +1204,8 @@ class.
   the string codec and as `optional string pushed_tools_config` in its protobuf codec, with
   the content "JSON text, as today". The archive entry kind this stage adds must therefore
   be an addition inside that JSON, readable by both codecs, and `PushedToolEntry`
-  (`io.flowtree.workstream`) must accept it. Whichever of the two lands second checks the other's
-  round-trip tests.
+  (`io.flowtree.workstream`) must accept it. Whichever of the two lands second checks the
+  other's round-trip tests.
 - **Tests:**
   - `SecretsServerTest` (the 15 Python cases);
   - `ManagedToolsDownloaderTest` and `McpConfigBuilderTest`, extended for the archive form;
@@ -1298,13 +1316,16 @@ with Stage 7 once Stage 3 has merged, giving a critical path of about 20-24 week
 10. **FlowTree freeze boundary.** Stage 6 changes the content (not the field) of the
     pushed-tools configuration string carried by `CodingAgentJobCodec`, and how
     `ManagedToolsDownloader` fetches it. Is that inside the freeze? (The 2026-12-13
-    clarification, quoted in §3.1, places job implementations outside it.) The in-progress
+    clarification, summarized in §3.1, places job implementations outside it.) The in-progress
     `PLAN-20261115-pluggable-job-serialization.md` also changes how that field is encoded;
     Stage 6 lists what the two plans must agree on.
 11. **PR #1386.** Accept the cut-down recommendation (§6), or merge ar-manager's process
     isolation as interim protection?
 12. **New modules.** Approve the five modules and the `mcp/` aggregator (§3.1), or fold
-    `ar-mcp-testing` into a framework `test-jar` (four modules)?
+    `ar-mcp-testing` into a framework `test-jar` (four modules)? With five modules the example
+    server and `SdkInteroperabilityTest` live in `ar-mcp-testing`, because the framework
+    cannot depend back on its own harness (§3.2). With the `test-jar` they move into the
+    framework's test sources, and the SDK becomes a test-scope dependency of the framework.
 13. **Strict parity** of tool names and schemas during the port (recommended), or permission
     to fix tool-surface warts (for example the 18 `github_*` tools that each take `org`/`repo`
     overrides) as part of it? Any change to names also touches prompts in
