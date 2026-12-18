@@ -34,17 +34,20 @@ import java.util.List;
  * Finds the MPEG-1 audio frames in an MP3 file by walking frame headers,
  * without decoding any audio.
  *
- * <p>A leading ID3v2 tag is skipped. The first frame is the first position
- * whose header is valid and is followed by another valid, consistent header,
- * by the end of the file, or by a recognised trailing tag (an ID3v1 tag that
- * ends the file, or an APE tag), which keeps a stray sync pattern inside
- * leftover tag data from being taken as audio while still accepting a file of
- * one frame. From there frames are followed header to header. The stream ends
- * only at the end of the file or at a recognised trailing ID3v1/APE tag, and a
- * final frame cut short by truncation is dropped. An ID3v2 tag in the middle of
- * the stream (as concatenated files carry) is skipped by its declared size and
- * the walk resumes at the next frame consistent with the first, so the audio on
- * both sides of it is read. Any other position that is not a consistent frame
+ * <p>A leading ID3v2 tag is skipped. A valid header right after it (or at
+ * the start of the file), past any zero padding, is the first frame. Failing
+ * that, the first frame is the first position whose header is valid and is
+ * followed by another valid, consistent header, by the end of the file, or by a
+ * recognised tag, which keeps a stray sync pattern inside leading junk from
+ * being taken as audio while still accepting a file of one frame. From there
+ * frames are followed header to header. The stream ends only at the end of the
+ * file, at zero padding running to the end of the file, or at a recognised
+ * trailing tag (ID3v1, optionally preceded by an extended {@code TAG+} or a
+ * Lyrics3 block, APE, or an appended ID3v2 tag), and a final frame cut short by
+ * truncation is dropped. An ID3v2 tag in the middle of the stream (as
+ * concatenated files carry) is skipped by its declared size, along with any zero
+ * padding after it, and the walk resumes at the next frame consistent with the
+ * first, so the audio on both sides of it is read. Any other position that is not a consistent frame
  * header, such as a damaged sync word, is reported as an {@link IOException}
  * rather than taken as the end of the audio, which would silently drop every
  * frame after it.</p>
@@ -80,6 +83,9 @@ final class MpegFrameScanner {
 
 	/** Length in bytes of an ID3v1 tag, which always ends the file. */
 	private static final int ID3V1_LENGTH = 128;
+
+	/** Length in bytes of an extended ID3v1 ({@code TAG+}) block, which precedes an ID3v1 tag. */
+	private static final int ID3V1_EXTENDED_LENGTH = 227;
 
 	/** Length in bytes of an APE tag header or footer. */
 	private static final int APE_HEADER_LENGTH = 32;
@@ -137,12 +143,15 @@ final class MpegFrameScanner {
 	/**
 	 * Decides what follows a run of frames that ended at a position which does not
 	 * start a complete, consistent frame. The stream ends there if the position is
-	 * the end of the file, a final frame (or header) cut short by truncation, or a
-	 * recognised trailing tag. An embedded ID3v2 tag, as left between the halves
-	 * of concatenated files, is skipped by its declared size and the walk resumes
-	 * at the next frame consistent with the first. Anything else is damage, which
-	 * is reported rather than read as the end of the audio, because ending there
-	 * would silently drop every frame after it.
+	 * the end of the file or a final frame (or header) cut short by truncation.
+	 * Otherwise the bytes from there must be, in any order, zero padding and
+	 * tags: the stream ends at the end of the file or at a recognised trailing tag
+	 * (see {@link Window#isTrailingTag(long)}), and an ID3v2 tag, as left between
+	 * the halves of concatenated files, is skipped by its declared size. After
+	 * such a tag the audio may resume, at a position that starts a run of frames
+	 * consistent with the first. Anything else is damage, which is reported rather
+	 * than read as the end of the audio (or skipped over), because that would
+	 * silently drop the frames it holds and every frame after it.
 	 *
 	 * @param data        the file
 	 * @param firstHeader the first frame's header
@@ -151,56 +160,46 @@ final class MpegFrameScanner {
 	 * @return the offset at which the next run of frames starts, or -1 if the
 	 *         stream has ended
 	 * @throws IOException if the file cannot be read, or the stream is damaged
-	 *                     at {@code position}
 	 */
 	private static long nextRun(Window data, int firstHeader, long position, String name) throws IOException {
-		// TODO(review): trailing zero padding, Lyrics3v2 or ID3v1 "TAG+" blocks now reject the whole file; confirm intended
-		if (position + 4 > data.length() || data.isTrailingTag(position)) return -1;
+		if (position + 4 > data.length()) return -1;
 		if (consistent(firstHeader, data.header(position))) return -1;
 
-		long tagEnd = data.id3v2End(position);
-		if (tagEnd < 0) {
-			throw new IOException("damaged MPEG stream at offset " + position + " in " + name);
-		}
+		boolean afterTag = false;
 
-		return resync(data, firstHeader, tagEnd);
+		while (true) {
+			long p = data.skipZeros(position);
+			if (p == data.length() || data.isTrailingTag(p)) return -1;
+
+			long tagEnd = data.id3v2End(p);
+			if (tagEnd >= 0) {
+				position = tagEnd;
+				afterTag = true;
+				continue;
+			}
+
+			if (afterTag && p + 4 <= data.length() && startsRun(data, firstHeader, p)) return p;
+			throw new IOException("damaged MPEG stream at offset " + p + " in " + name);
+		}
 	}
 
 	/**
-	 * Finds where the audio resumes after an embedded tag: the first position at
-	 * or after {@code start} that starts a run of frames consistent with the
-	 * first (see {@link #startsRun(Window, int, long)}) or another ID3v2 tag.
-	 * Bytes before it, such as tag padding left out of the declared size, are not
-	 * audio and are passed over.
-	 *
-	 * @param data        the file
-	 * @param firstHeader the first frame's header
-	 * @param start       the offset just past the tag
-	 * @return the offset where the audio or the next tag starts, or -1 if the file
-	 *         ends, or a trailing tag starts, before any more audio
-	 * @throws IOException if the file cannot be read
-	 */
-	private static long resync(Window data, int firstHeader, long start) throws IOException {
-		// TODO(review): non-zero junk after an embedded tag is skipped silently, and garbage to EOF ends the stream without an error
-		for (long i = start; i + 4 <= data.length(); i++) {
-			if (data.isTrailingTag(i)) return -1;
-			if (data.id3v2End(i) >= 0) return i;
-			if (data.byteAt(i) == 0xFF && startsRun(data, firstHeader, i)) return i;
-		}
-
-		return -1;
-	}
-
-	/**
-	 * Finds the first frame: a valid header that starts a run of frames (see
-	 * {@link #startsRun(Window, int, long)}).
+	 * Finds the first frame. A valid header at {@code start}, after any zero
+	 * padding, is the first frame whatever follows it, so damage to the frame after
+	 * it is reported by the walk rather than taken as a sign that the first frame
+	 * is leading junk. Only when no header starts the audio there is the data
+	 * searched for the first valid header that starts a run of frames (see
+	 * {@link #startsRun(Window, int, long)}), skipping leading junk.
 	 *
 	 * @param data  the file
-	 * @param start the offset to search from
+	 * @param start the offset just past any leading ID3v2 tag
 	 * @return the offset of the first frame, or -1 if there is none
 	 * @throws IOException if the file cannot be read
 	 */
 	private static long findFirstFrame(Window data, long start) throws IOException {
+		long audio = data.skipZeros(start);
+		if (audio + 4 <= data.length() && valid(data.header(audio))) return audio;
+
 		for (long i = start; i + 4 <= data.length(); i++) {
 			if (data.byteAt(i) != 0xFF) continue;
 
@@ -388,8 +387,8 @@ final class MpegFrameScanner {
 
 		/**
 		 * Returns the offset just past an ID3v2 tag starting at a position, or -1 if
-		 * there is none there: the {@code ID3} identifier, a defined version and a
-		 * synchsafe size (every size byte below {@code 0x80}). A footer, when the
+		 * there is none there: the {@code ID3} identifier, a major version of 2, 3
+		 * or 4 with a defined revision, and a synchsafe size (every size byte below {@code 0x80}). A footer, when the
 		 * header flags one, is included. The result never exceeds the file length.
 		 *
 		 * @param position the offset to check
@@ -398,7 +397,9 @@ final class MpegFrameScanner {
 		 */
 		long id3v2End(long position) throws IOException {
 			if (length - position < 10 || !matches(position, "ID3")) return -1;
-			if (byteAt(position + 3) == 0xFF || byteAt(position + 4) == 0xFF) return -1;
+
+			int major = byteAt(position + 3);
+			if (major < 2 || major > 4 || byteAt(position + 4) == 0xFF) return -1;
 
 			long size = 0;
 			for (int i = 6; i < 10; i++) {
@@ -416,9 +417,12 @@ final class MpegFrameScanner {
 		/**
 		 * Returns whether a tag that can only follow the audio starts at a position:
 		 * an ID3v1 tag ({@code TAG}) occupying exactly the last 128 bytes of the
-		 * file, or an APE tag ({@code APETAGEX}) with room for its 32-byte header or
-		 * footer. Both are fixed, recognisable layouts, so a stray sync whose computed
-		 * frame length happens to land on one is very unlikely.
+		 * file, optionally preceded by an extended ID3v1 block ({@code TAG+}, 227
+		 * bytes) or a Lyrics3 block ({@code LYRICSBEGIN} ... {@code LYRICS200} or
+		 * {@code LYRICSEND}) that ends where the ID3v1 tag starts, or an APE tag
+		 * ({@code APETAGEX}) with room for its 32-byte header or footer. All are
+		 * fixed, recognisable layouts, so a stray sync whose computed frame length
+		 * happens to land on one is very unlikely.
 		 *
 		 * @param position the offset just past a candidate frame
 		 * @return true if a recognised trailing tag starts there
@@ -426,8 +430,27 @@ final class MpegFrameScanner {
 		 */
 		boolean isTrailingTag(long position) throws IOException {
 			long remaining = length - position;
-			if (remaining == ID3V1_LENGTH && matches(position, "TAG")) return true;
-			return remaining >= APE_HEADER_LENGTH && matches(position, "APETAGEX");
+			if (remaining >= APE_HEADER_LENGTH && matches(position, "APETAGEX")) return true;
+			if (remaining < ID3V1_LENGTH || !matches(length - ID3V1_LENGTH, "TAG")) return false;
+			if (remaining == ID3V1_LENGTH) return true;
+			if (remaining == ID3V1_LENGTH + ID3V1_EXTENDED_LENGTH && matches(position, "TAG+")) return true;
+
+			long lyricsEnd = length - ID3V1_LENGTH - 9;
+			return matches(position, "LYRICSBEGIN") && lyricsEnd >= position + 11
+					&& (matches(lyricsEnd, "LYRICS200") || matches(lyricsEnd, "LYRICSEND"));
+		}
+
+		/**
+		 * Returns the first position at or after a given one whose byte is not zero.
+		 *
+		 * @param position the offset to start from
+		 * @return the offset of the first non-zero byte, or {@link #length()} if
+		 *         every byte from {@code position} to the end is zero
+		 * @throws IOException if the file cannot be read
+		 */
+		long skipZeros(long position) throws IOException {
+			while (position < length && byteAt(position) == 0) position++;
+			return position;
 		}
 
 		/**

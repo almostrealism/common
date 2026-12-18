@@ -74,14 +74,18 @@ escape partitions, wasted bits, the four channel assignments, and bit depths up 
 truncation and malformed frames are still detected. A stream whose `STREAMINFO`
 total is zero (streamed encodes) is counted by decoding it.
 
-**MP3.** `MpegFrameScanner` skips a leading ID3v2 tag, finds the first frame (a
-valid header followed by a consistent header, the end of the data or a tag), and
-follows frame headers. The stream ends only at the end of the file or at a
-trailing ID3v1/APE tag, and a final frame cut short by truncation is dropped. An
-ID3v2 tag in the middle of the stream (concatenated files) is skipped by its
-declared size and the walk resyncs to the next frame consistent with the first,
-so the audio after it is kept. Any other inconsistent position, such as a damaged
-sync word, fails with `IOException("damaged MPEG stream at offset ...")` rather
+**MP3.** `MpegFrameScanner` skips a leading ID3v2 tag, takes a valid header right
+after it (past any zero padding) as the first frame, and otherwise searches for
+the first frame (a valid header followed by a consistent header, the end of the
+data or a tag), then follows frame headers. The stream ends only at the end of
+the file, at zero padding that runs to the end, or at a trailing tag — ID3v1
+(optionally preceded by an extended `TAG+` or a Lyrics3 block), APE, or an ID3v2
+tag appended after the last frame — and a final frame cut short by truncation is
+dropped. An ID3v2 tag in the middle of the stream (concatenated files) is
+skipped by its declared size, along with zero padding after it, and the walk
+resumes at the next frame consistent with the first, so the audio after it is
+kept. Any other inconsistent position, such as a damaged sync word or junk after
+an embedded tag, fails with `IOException("damaged MPEG stream at offset ...")` rather
 than silently ending the audio there. `validate` also decodes the payload and
 rejects a file whose frames stop decoding early. The header is the scan:
 `frames × samples-per-frame`, which is exact and needs no decoding — one pass over

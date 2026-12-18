@@ -25,6 +25,7 @@ import org.junit.Test;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -48,6 +49,9 @@ import static org.almostrealism.audio.format.test.AudioFormatFixtures.write;
  * of importing only the audio before it.
  */
 public class Mp3StreamContinuityTest extends TestSuiteBase {
+
+	/** Offset of the second of the stereo fixture's frames, just past the 417-byte first frame. */
+	private static final int SECOND_FRAME = 417;
 
 	/**
 	 * Offset of the fourth of the stereo fixture's six (variable bitrate) frames,
@@ -129,6 +133,113 @@ public class Mp3StreamContinuityTest extends TestSuiteBase {
 			File damaged = write(dir, "damaged-" + Arrays.hashCode(bytes) + ".mp3", bytes);
 			assertDamaged(damaged);
 		}
+	}
+
+	/**
+	 * A damaged sync on the second frame is reported rather than taken as a sign
+	 * that the first frame is leading junk, which would let the scan start at a
+	 * later intact run and silently drop the frames before it.
+	 *
+	 * @throws IOException if a fixture cannot be written
+	 */
+	@Test(timeout = 60000)
+	public void damagedSecondFrameIsRejected() throws IOException {
+		Path dir = Files.createTempDirectory("damaged-second-mp3");
+		byte[] mp3 = Files.readAllBytes(file(STEREO_MP3).toPath());
+		Assert.assertEquals((byte) 0xFF, mp3[SECOND_FRAME]);
+
+		byte[] plain = mp3.clone();
+		plain[SECOND_FRAME] = 0x00;
+
+		byte[] tagged = join(id3v2(64), mp3);
+		tagged[64 + 10 + SECOND_FRAME] = 0x00;
+
+		assertDamaged(write(dir, "second-plain.mp3", plain));
+		assertDamaged(write(dir, "second-tagged.mp3", tagged));
+	}
+
+	/**
+	 * After an embedded ID3v2 tag only zero padding may precede the next run of
+	 * frames: junk before it, a damaged first frame after the tag, or garbage
+	 * running to the end of the file are all reported as damage rather than
+	 * skipped or read as the end of the audio, while zero padding is accepted.
+	 *
+	 * @throws IOException if a fixture cannot be written or read
+	 */
+	@Test(timeout = 60000)
+	public void onlyPaddingMayFollowAnEmbeddedTag() throws IOException {
+		Path dir = Files.createTempDirectory("after-tag-mp3");
+		byte[] mp3 = Files.readAllBytes(file(STEREO_MP3).toPath());
+		long single = AudioFileType.readHeader(file(STEREO_MP3)).getFrameCount();
+
+		byte[] tag = id3v2(100);
+		byte[] junk = new byte[37];
+		Arrays.fill(junk, (byte) 'J');
+
+		File padded = write(dir, "padded.mp3", join(join(mp3, tag), join(new byte[300], mp3)));
+		Assert.assertEquals(2 * single, AudioFileType.readHeader(padded).getFrameCount());
+		Assert.assertEquals(2 * single, WaveData.load(padded).getFrameCount());
+
+		byte[] corruptFirst = join(join(mp3, tag), mp3);
+		corruptFirst[mp3.length + tag.length] = 0x00;
+
+		assertDamaged(write(dir, "junk-before-run.mp3", join(join(mp3, tag), join(junk, mp3))));
+		assertDamaged(write(dir, "corrupt-first-after-tag.mp3", corruptFirst));
+		assertDamaged(write(dir, "garbage-to-end.mp3", join(join(mp3, tag), junk)));
+	}
+
+	/**
+	 * Bytes spelling {@code ID3} followed by a reserved major version are not an
+	 * ID3v2 tag, so a stream meeting them between runs is reported as damaged
+	 * rather than skipping their declared size.
+	 *
+	 * @throws IOException if a fixture cannot be written
+	 */
+	@Test(timeout = 60000)
+	public void reservedId3VersionIsDamage() throws IOException {
+		Path dir = Files.createTempDirectory("reserved-id3-mp3");
+		byte[] mp3 = Files.readAllBytes(file(STEREO_MP3).toPath());
+
+		for (byte version : new byte[] { 0, 1, 5 }) {
+			byte[] tag = id3v2(100);
+			tag[3] = version;
+			assertDamaged(write(dir, "version-" + version + ".mp3", join(join(mp3, tag), mp3)));
+		}
+	}
+
+	/**
+	 * Trailers that real files carry after the last frame end the stream without
+	 * changing the frame count: zero padding to the end of the file (alone or
+	 * before an ID3v1 tag), an extended ID3v1 {@code TAG+} block and a Lyrics3v2
+	 * block before an ID3v1 tag. A Lyrics3 marker without the ID3v1 tag it must
+	 * precede is still damage.
+	 *
+	 * @throws IOException if a fixture cannot be written or read
+	 */
+	@Test(timeout = 60000)
+	public void commonTrailersEndTheStream() throws IOException {
+		Path dir = Files.createTempDirectory("trailers-mp3");
+		byte[] mp3 = Files.readAllBytes(file(STEREO_MP3).toPath());
+		long single = AudioFileType.readHeader(file(STEREO_MP3)).getFrameCount();
+
+		byte[] extended = new byte[227];
+		System.arraycopy("TAG+".getBytes(StandardCharsets.US_ASCII), 0, extended, 0, 4);
+		Arrays.fill(extended, 4, 64, (byte) 'x');
+
+		byte[] lyrics = "LYRICSBEGININD0000210000000LYR00010some lyrics000037LYRICS200"
+				.getBytes(StandardCharsets.US_ASCII);
+
+		byte[][] tails = { new byte[500], join(new byte[50], id3v1()),
+				join(extended, id3v1()), join(lyrics, id3v1()) };
+
+		for (int i = 0; i < tails.length; i++) {
+			File f = write(dir, "trailer-" + i + ".mp3", join(mp3, tails[i]));
+			Assert.assertEquals(f.getName(), single, AudioFileType.readHeader(f).getFrameCount());
+			Assert.assertEquals(f.getName(), single, AudioFileType.MP3.validateAs(f).getFrameCount());
+			Assert.assertEquals(f.getName(), single, WaveData.load(f).getFrameCount());
+		}
+
+		assertDamaged(write(dir, "lyrics-without-id3v1.mp3", join(mp3, lyrics)));
 	}
 
 	/**
