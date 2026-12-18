@@ -193,6 +193,26 @@ public class WaveDataResampleTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * A count that falls exactly half-way between two integers rounds up even when the
+	 * product of the frame count and the target rate exceeds 2<sup>53</sup>, where a
+	 * double-precision product would lose the half and round down: 852741104 frames from
+	 * 1705482208 to 1492188009 Hz is exactly 746094004.5 frames. Below and above the
+	 * half-way point the count rounds to the nearer integer, and a half-way count of a
+	 * small clip (3 frames halved) also rounds up.
+	 */
+	@Test(timeout = 60000)
+	public void halfWayCountsRoundUpExactly() {
+		Assert.assertEquals(746094005, WaveData.resampledFrameCount(852741104, 1705482208, 1492188009));
+		Assert.assertEquals(536765437, WaveData.resampledFrameCount(837900572, 1675801144, 1073530873));
+		Assert.assertEquals(2, WaveData.resampledFrameCount(3, 2, 1));
+		Assert.assertEquals(1, WaveData.resampledFrameCount(4, 3, 1));
+		Assert.assertEquals(2, WaveData.resampledFrameCount(5, 3, 1));
+		Assert.assertEquals(Integer.MAX_VALUE,
+				WaveData.resampledFrameCount(Integer.MAX_VALUE, Integer.MAX_VALUE, Integer.MAX_VALUE - 1)
+						+ 1);
+	}
+
 	/** A clip too short to keep a frame at the lower rate still keeps one. */
 	@Test(timeout = 60000)
 	public void aClipTooShortToKeepAFrameKeepsOne() {

@@ -390,7 +390,9 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	/**
 	 * Returns the number of frames {@link #resample(int, int)} produces for a source of
 	 * {@code frames} frames converted from {@code fromRate} to {@code toRate}: the frame
-	 * count scaled by the rate ratio and rounded, never below one. This lets a caller
+	 * count scaled by the rate ratio and rounded half up, never below one. The count is
+	 * computed in integer arithmetic, so it is exact for every pair of rates rather than
+	 * subject to the rounding of a double-precision product. This lets a caller
 	 * size or reject a resampled clip (for example against a model's minimum analysis
 	 * window) without performing the resample itself.
 	 *
@@ -407,7 +409,7 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 		}
 		if (fromRate == toRate) return Math.max(1, frames);
 
-		long count = Math.round(frames * (double) toRate / fromRate);
+		long count = Math.floorDiv(2L * frames * toRate + fromRate, 2L * fromRate);
 		if (count > Integer.MAX_VALUE) {
 			throw new IllegalArgumentException("Resampling " + frames + " frames from " + fromRate
 					+ " to " + toRate + " Hz produces " + count + " frames, above " + Integer.MAX_VALUE);
@@ -439,8 +441,11 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	 * frames after source frame {@code n*advance}, so the floor is a sum of integers and the
 	 * fraction a ratio of integers within one period. Both are therefore exact up to the one
 	 * rounding of that ratio, and every
-	 * output frame is the same however the computation is split into kernels or however
-	 * many frames the source has. The per-period floor and fraction tables are part of the
+	 * output frame is the same however the computation is split into kernels. The period
+	 * origin {@code n*advance} and the floor added to it are source frame indices, so on a
+	 * single-precision backend they are exact only while the source is shorter than
+	 * 2<sup>24</sup> frames; beyond that the neighbours read can be off by the spacing of
+	 * single-precision values at that magnitude. The per-period floor and fraction tables are part of the
 	 * same computation, derived from {@code integers(0, period)} with
 	 * {@code advance = whole*period + step}: residue {@code r} lies
 	 * {@code r*whole + (r*step - m)/period} frames after its period's origin with fraction
