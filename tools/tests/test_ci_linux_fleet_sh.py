@@ -845,6 +845,33 @@ class StageFileTests(unittest.TestCase):
             self.assertEqual("old\n", f.read())
         self.assertEqual(["runner.sh"], os.listdir(self.dir))
 
+    def test_a_program_on_the_inherited_path_never_receives_the_content(self):
+        """The staged content can be runner.env; a cat planted ahead on PATH must not read it."""
+        planted = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, planted, True)
+        marker = os.path.join(planted, "ran")
+        for name in ("cat", "chmod", "mv", "rm"):
+            tool = os.path.join(planted, name)
+            with open(tool, "w") as f:
+                f.write('#!/bin/sh\necho %s >> "%s"\nexit 1\n' % (name, marker))
+            os.chmod(tool, 0o755)
+        env = dict(os.environ, PATH=planted + ":" + os.environ["PATH"])
+        result = subprocess.run(["bash", "-c", self.script, "_", self.dest, "600"],
+                                input="GITHUB_PAT=ghp_token\n", env=env,
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertFalse(os.path.exists(marker))
+        with open(self.dest) as f:
+            self.assertEqual("GITHUB_PAT=ghp_token\n", f.read())
+        self.assertEqual(0o600, os.stat(self.dest).st_mode & 0o777)
+
+    def test_the_stage_directory_is_created_with_a_fixed_path(self):
+        """The runner-side mkdir of the stage directory does not search an inherited PATH."""
+        with open(_LINUX_FLEET) as f:
+            src = f.read()
+        line = next(l for l in src.splitlines() if 'mkdir -p "$1/bin"' in l)
+        self.assertIn("PATH=/usr/bin:/bin && export PATH && ", line)
+
 
 if __name__ == "__main__":
     unittest.main()

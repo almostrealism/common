@@ -795,7 +795,7 @@ EOF
     # Everything under STAGE_DIR is written as the runner, never through sudo,
     # so a link the runner planted there can only redirect a write to a place
     # the runner could already write.
-    sudo -u "${RUNNER_USER}" /bin/sh -c 'umask 022 && mkdir -p "$1/bin" && chmod 755 "$1" "$1/bin"' _ "${STAGE_DIR}"
+    sudo -u "${RUNNER_USER}" /bin/sh -c 'PATH=/usr/bin:/bin && export PATH && umask 022 && mkdir -p "$1/bin" && chmod 755 "$1" "$1/bin"' _ "${STAGE_DIR}"
     stage_file "${STAGE_DIR}/bin/runner.sh" 755 < "${RUNNER_SCRIPT}"
     stage_file "${STAGE_DIR}/bin/cpu-watcher.sh" 755 < "${WATCHER_SCRIPT}"
     stage_file "${STAGE_DIR}/runner.env" 600 < "${ENV_FILE}"
@@ -819,9 +819,13 @@ EOF
 # Writes stdin to DEST with MODE, as the runner account. The content goes to
 # a temporary file beside DEST that is then renamed over it, so a runner.sh
 # the running service is still reading keeps its old, complete copy until
-# register-unit.sh stops the service.
+# register-unit.sh stops the service. The child shell sets its own PATH to the
+# system directories before running anything: stdin can be runner.env, which
+# holds the token, and a cat found on an inherited PATH would receive it.
 stage_file() {
     sudo -u "${RUNNER_USER}" /bin/sh -c '
+        PATH=/usr/bin:/bin
+        export PATH
         umask 077
         tmp="$1.staging.$$"
         if cat > "${tmp}" && chmod "$2" "${tmp}" && mv -f "${tmp}" "$1"; then

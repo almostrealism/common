@@ -252,6 +252,38 @@ class RoleWriteEnvTests(unittest.TestCase):
         self.assertFalse(os.path.exists(target))
         self.assertFalse(os.path.exists(os.path.join(tmp, "curl-config")))
 
+    def test_an_untrusted_file_tool_never_touches_the_token(self):
+        """mktemp, ln and rm handle the token-bearing file, so each is screened like curl."""
+        for name in ("mktemp", "ln", "rm"):
+            with self.subTest(tool=name):
+                tmp = tempfile.mkdtemp()
+                target = os.path.join(tmp, "deploy-agent-x.env")
+                bin_dir = os.path.join(tmp, "bin")
+                os.mkdir(bin_dir)
+                curl = os.path.join(bin_dir, "curl")
+                with open(curl, "w") as f:
+                    f.write("#!/bin/sh\ncat > /dev/null\nprintf 201\n")
+                os.chmod(curl, 0o755)
+                screen = f'untrusted_program() {{ case "$2" in */{name}) printf /opt/shared ;; esac; }}; '
+                result = _bash(screen + f'runner_role_write_env "{target}" deploy-agent-x linux o/r',
+                               env={"PATH": f"{bin_dir}:{os.environ['PATH']}", "GITHUB_PAT": "ghp_token"},
+                               stdin=subprocess.DEVNULL)
+                self.assertEqual(1, result.returncode)
+                self.assertIn("/opt/shared", result.stderr)
+                self.assertIn(f"{name}", result.stderr)
+                self.assertFalse(os.path.exists(target))
+                self.assertEqual(["bin"], os.listdir(tmp))
+
+    def test_a_shell_function_standing_in_for_a_file_tool_is_refused(self):
+        """A function named ln resolves to no program, so it is neither screened nor run."""
+        result, target, tmp = self._write(
+            "201", path_prefix='ln() { echo planted >&2; return 1; }; ')
+        self.assertEqual(1, result.returncode)
+        self.assertNotIn("planted", result.stderr)
+        self.assertIn("ln is not on PATH", result.stderr)
+        self.assertFalse(os.path.exists(target))
+        self.assertEqual([], [n for n in os.listdir(tmp) if n.startswith("deploy-agent-x")])
+
     def test_no_curl_on_path_fails_before_the_token_is_used(self):
         result, target, tmp = self._write("201", path_prefix="PATH=/nonexistent; ")
         self.assertEqual(1, result.returncode)

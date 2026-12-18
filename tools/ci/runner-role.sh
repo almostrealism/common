@@ -17,7 +17,8 @@
 # Functions only; nothing runs at source time. The sourcing fleet provides
 # untrusted_program OWNER PATH, which echoes where an account other than root
 # or OWNER could change the program at PATH and nothing when none can;
-# runner_role_program uses it to screen git and curl before either runs.
+# runner_role_program uses it to screen git, curl and the file tools that
+# write the token before any of them runs.
 
 # Echoes the absolute path of the program NAME found on PATH once
 # untrusted_program finds no account other than root and you that could
@@ -139,29 +140,36 @@ runner_role_read_pat() {
 # even under noclobber, would open a FIFO or device and write the token to it.
 # An INT or TERM while the temporary file exists removes it before exiting,
 # and tools/ci/.gitignore ignores **.env.* should a KILL leave it behind.
+# mktemp, ln and rm see the token-bearing file, so like curl they are screened
+# by runner_role_program and run by absolute path; one that fails the screen
+# stops the install before the token is written anywhere.
 runner_role_write_env() {
     local file="$1" instance="$2" os_label="$3" repository="$4" tmp="" linked=true saved_int saved_term
+    local mktemp_cmd ln_cmd rm_cmd
     if [ -e "${file}" ] || [ -L "${file}" ]; then
         echo "ERROR: ${file} already exists and is not a file this install wrote; remove it and run this again." >&2
         return 1
     fi
-    if ! runner_role_read_pat "${repository}"; then
+    if ! runner_role_read_pat "${repository}" \
+            || ! mktemp_cmd="$(runner_role_program mktemp "to create the env file")" \
+            || ! ln_cmd="$(runner_role_program ln "to create the env file")" \
+            || ! rm_cmd="$(runner_role_program rm "to remove the env file's temporary copy")"; then
         ROLE_PAT=""
         return 1
     fi
     saved_int="$(trap -p INT)"
     saved_term="$(trap -p TERM)"
-    trap 'rm -f "${tmp}"; exit 130' INT
-    trap 'rm -f "${tmp}"; exit 143' TERM
-    if ! tmp="$(umask 077 && mktemp "${file}.XXXXXX")"; then
+    trap '"${rm_cmd}" -f "${tmp}"; exit 130' INT
+    trap '"${rm_cmd}" -f "${tmp}"; exit 143' TERM
+    if ! tmp="$(umask 077 && "${mktemp_cmd}" "${file}.XXXXXX")"; then
         tmp=""
         echo "ERROR: could not create a file beside ${file}." >&2
         linked=false
     elif ! runner_role_env "${instance}" "${os_label}" "${repository}" "${ROLE_PAT}" > "${tmp}" \
-            || ! ln "${tmp}" "${file}" 2>/dev/null; then
+            || ! "${ln_cmd}" "${tmp}" "${file}" 2>/dev/null; then
         linked=false
     fi
-    [ -z "${tmp}" ] || rm -f "${tmp}"
+    [ -z "${tmp}" ] || "${rm_cmd}" -f "${tmp}"
     ROLE_PAT=""
     eval "${saved_int:-trap - INT}"
     eval "${saved_term:-trap - TERM}"
