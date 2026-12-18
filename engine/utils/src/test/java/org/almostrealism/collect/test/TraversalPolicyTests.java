@@ -227,6 +227,39 @@ public class TraversalPolicyTests extends TestSuiteBase {
 	}
 
 	/**
+	 * {@link TraversalPolicy#withRate(int, int, long)} and {@link TraversalPolicy#withInput(int...)}
+	 * on a permuted policy must rate the input axis each output axis reads, and an axis outside
+	 * {@code [0, dims)} must be rejected. For {@code (2, 3).permute(1, 0)}, output axis 0 reads
+	 * input axis 1 and output axis 1 reads input axis 0.
+	 */
+	@Test(timeout = 10000)
+	public void withRateOfPermutedPolicyRatesTheAxisItReads() {
+		TraversalPolicy permuted = new TraversalPolicy(2, 3).permute(1, 0);
+
+		TraversalPolicy rated = permuted.withRate(0, 2, 1);
+		assertEquals(2, rated.rateNumeratorLong(1));
+		assertEquals(1, rated.rateNumeratorLong(0));
+		assertEquals(2, rated.inputLengthLong(0));
+		assertEquals(6, rated.inputLengthLong(1));
+
+		TraversalPolicy input = permuted.withInput(6, 2);
+		assertEquals(3, input.length(0));
+		assertEquals(2, input.length(1));
+		assertEquals(2, input.inputLengthLong(0));
+		assertEquals(6, input.inputLengthLong(1));
+		assertEquals(12, input.getTotalInputSizeLong());
+
+		for (int axis : new int[] { -1, 2 }) {
+			try {
+				permuted.withRate(axis, 2, 1);
+				Assert.fail("Axis " + axis + " is outside a two-dimensional policy");
+			} catch (IllegalArgumentException expected) {
+				// The axis must be rejected before it is used as an index
+			}
+		}
+	}
+
+	/**
 	 * A policy that carries traversal rates — as produced by {@link TraversalPolicy#repeat(int, long)},
 	 * {@link TraversalPolicy#withRate(int, int, long)}, and {@link TraversalPolicy#withInput(int...)} —
 	 * must still support the dimension-mutating operations. Each of
