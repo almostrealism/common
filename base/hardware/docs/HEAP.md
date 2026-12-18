@@ -411,7 +411,8 @@ protected void init() {
         } else {
             Bytes data = heap.allocate(getMemLength());
             setDelegate(data.getDelegate(), data.getDelegateOffset(), data.getMemOrdering());
-            setMem(new double[getMemLength()]);
+            // Zero the stored memory itself, not logical elements an ordering may leave absent
+            MemoryData.setMem(getMem(), getOffset(), new double[getMemLength()], 0, getMemLength());
         }
     }
 }

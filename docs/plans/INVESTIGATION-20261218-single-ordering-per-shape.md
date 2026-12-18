@@ -132,12 +132,17 @@ This is not an argument for a second ordering. It is a conflict between mutable 
 an immutable shape, and it is resolved within the rule in one of two ways:
 
 1. `setDelegate` refuses an ordered delegate (or a nonzero offset into one) after construction.
-   Every current post-construction caller delegates to unordered memory.
-   <!-- TODO(review): unverified; PackedCollection.extract delegates each entry to `this`, which may itself be ordered. -->
+   This is not free: `PackedCollection.extract` delegates each entry to `this`, which may be
+   ordered, and `MemorySharingRegimeTest.relocationOfOrderedMemoryIsRefused` gives an owned
+   collection an ordering through `setDelegate(null, 0, order)`.
 
 2. The shape is recomputed when the delegate changes.
 
-Option 1 is smaller and loses nothing that is used today.
+The branch takes option 2 in its narrowest form. `PackedCollection.setDelegate` with a non-null
+ordering gives the shape that ordering, as the layout over the delegate's memory (the
+`MemoryDataAdapter` contract), and `extract` passes each entry the ordering
+`getViewOrdering(null, offset, atomicLength)` composes for it. A null ordering moves the memory
+and keeps the layout, and is still refused for a view of ordered memory.
 
 ## What this means for the branch
 

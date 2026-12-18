@@ -28,6 +28,8 @@ import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.function.IntToDoubleFunction;
+import java.util.stream.IntStream;
 
 /**
  * Base implementation of {@link MemoryData} with delegation support and memory versioning.
@@ -209,7 +211,7 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 			} else {
 				Bytes data = heap.allocate(length);
 				setDelegate(data.getDelegate(), data.getDelegateOffset(), data.getMemOrdering());
-				setMem(new double[length]);
+				MemoryData.setMem(getMem(), getOffset(), new double[length], 0, length);
 			}
 		}
 	}
@@ -342,6 +344,21 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	 */
 	public void setMem(int offset, float value) {
 		MemoryData.setMem(getMem(), memoryIndex(offset), new float[] { value }, 0, 1);
+	}
+
+	/**
+	 * Writes {@code values.applyAsDouble(i)} to every element {@code i} of this data that its
+	 * {@link #getMemOrdering() memory ordering} stores, each where {@link #toDouble(int)} reads
+	 * it. Elements the ordering leaves absent, and memory outside this data's elements, are left
+	 * untouched. Without an ordering, every element is written.
+	 *
+	 * @param values the value of each element, by its logical index
+	 */
+	protected void setStoredMem(IntToDoubleFunction values) {
+		TraversalOrdering order = getMemOrdering();
+		// TODO(review): two host indexOf lookups per logical element; a view of a large sparse layout pays O(logical size)
+		IntStream.range(0, getMemLength()).filter(i -> order == null || order.indexOf(i) >= 0)
+				.forEach(i -> setMem(i, values.applyAsDouble(i)));
 	}
 
 	/**
@@ -617,8 +634,8 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 			throw new IllegalStateException("Pinned memory cannot be relocated");
 		} else if (target != null && delegateMem != null) {
 			throw new IllegalStateException("Memory that is already a view of other memory cannot be relocated");
-		} else if (memOrder != null) {
-			throw new IllegalStateException("Memory read through an ordering cannot be relocated");
+		} else if (getMemOrdering() != null) {
+			throw new IllegalStateException("Memory read through a delegate ordering cannot be relocated");
 		}
 
 		checkDelegate(target, offset);

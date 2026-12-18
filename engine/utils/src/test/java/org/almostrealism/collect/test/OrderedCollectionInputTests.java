@@ -44,6 +44,7 @@ import org.almostrealism.collect.SplitIndexTraversalOrdering;
 import org.almostrealism.collect.computations.CollectionProviderProducer;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.HardwareException;
+import org.almostrealism.hardware.mem.Heap;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -599,6 +600,79 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 			Assert.fail("the layout of a collection is fixed when it is created");
 		} catch (IllegalArgumentException expected) {
 			assertTrue(expected.getMessage(), expected.getMessage().contains("fixed"));
+		}
+	}
+
+	/**
+	 * Filling a view of an ordered collection writes only the view's own stored elements, through
+	 * the layout: the other elements of the collection it views are left untouched, and an element
+	 * the layout leaves absent stays absent.
+	 */
+	@Test(timeout = 60000)
+	public void fillOfViewWritesOnlyItsOwnElements() {
+		PackedCollection values = pack(10.0, 20.0, 30.0, 40.0);
+		PackedCollection permutation = ordered(shape(4), values, new ExplicitIndexTraversalOrdering(pack(2, 0, 3, 1)));
+		PackedCollection tail = permutation.range(shape(2), 2);
+
+		tail.fill(1.0, 2.0);
+		assertLaidOutByShape(new double[] { 1.0, 2.0 }, tail);
+		assertLaidOutByShape(new double[] { 30.0, 10.0, 1.0, 2.0 }, permutation);
+		assertEquals(10.0, values.toDouble(0));
+		assertEquals("logical element 3 is stored at position 1", 2.0, values.toDouble(1));
+		assertEquals(30.0, values.toDouble(2));
+		assertEquals("logical element 2 is stored at position 3", 1.0, values.toDouble(3));
+
+		PackedCollection compact = compact();
+		PackedCollection whole = new PackedCollection(shape(4), 0, compact, 0);
+		whole.fill(5.0);
+		assertLaidOutByShape(new double[] { 5.0, 0.0, 0.0, 5.0 }, compact);
+	}
+
+	/**
+	 * The entries extracted from an ordered collection are its logical entries, read and written
+	 * through its layout, as {@link PackedCollection#get(int)} would give them.
+	 */
+	@Test(timeout = 60000)
+	public void extractedEntriesOfOrderedCollection() {
+		PackedCollection values = pack(10.0, 20.0, 30.0, 40.0);
+		PackedCollection matrix = ordered(shape(2, 2), values, new ExplicitIndexTraversalOrdering(pack(2, 0, 3, 1)));
+
+		List<PackedCollection> entries = matrix.extract(PackedCollection::new).collect(Collectors.toList());
+		assertEquals(2, entries.size());
+		assertEquals(30.0, entries.get(0).toDouble(0));
+		assertEquals(10.0, entries.get(0).toDouble(1));
+		assertEquals(40.0, entries.get(1).toDouble(0));
+		assertEquals(20.0, entries.get(1).toDouble(1));
+		assertTrue(entries.get(1).hasSameElements(matrix.get(1)));
+
+		entries.get(1).setMem(1, 7.0);
+		assertEquals(7.0, matrix.toDouble(3));
+		assertEquals("logical element 3 is stored at position 1", 7.0, values.toDouble(1));
+	}
+
+	/**
+	 * A collection whose ordering stores fewer elements than it has, allocated on a heap (as the
+	 * subclasses that take their memory from {@link Heap#getDefault()} are), is created with its
+	 * stored memory zeroed rather than refused for writing absent elements.
+	 */
+	@Test(timeout = 60000)
+	public void compactCollectionAllocatedOnHeap() {
+		PackedCollection table = pack(0, -1, -1, 1);
+		Heap heap = new Heap(1024);
+
+		try {
+			PackedCollection compact = heap.use(() ->
+					new PackedCollection(shape(2, 2), 1, null, 0, new ExplicitIndexTraversalOrdering(table)) {
+						@Override
+						public Heap getDefaultDelegate() { return Heap.getDefault(); }
+					});
+			assertNotNull("the collection should be allocated on the heap", compact.getDelegate());
+			assertLaidOutByShape(new double[] { 0.0, 0.0, 0.0, 0.0 }, compact);
+
+			compact.setMem(3, 3.0);
+			assertLaidOutByShape(new double[] { 0.0, 0.0, 0.0, 3.0 }, compact);
+		} finally {
+			heap.destroy();
 		}
 	}
 
