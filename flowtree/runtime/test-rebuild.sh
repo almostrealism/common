@@ -82,6 +82,14 @@ echo "401"
 EOF
 chmod +x "$MOCK_BIN/curl"
 
+# --with-llm drives ollama; the curl mock above reports a server already up,
+# so only `ollama list`/`ollama pull` are reached, and both succeed silently.
+cat > "$MOCK_BIN/ollama" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "$MOCK_BIN/ollama"
+
 cleanup() {
   rm -rf "$MOCK_BIN"
   rm -f "$MOCK_DOCKER_LOG"
@@ -363,8 +371,9 @@ preflight_starts() {
 
 SWAP_UP="up -d --force-recreate --wait"
 PREFLIGHT_UP="-p controller-preflight"
-AGENT_ENV_ARGS=(FLOWTREE_AGENT_ENV=/nonexistent/agent.env
-    FLOWTREE_ROOT_HOST=controller.example CLAUDE_CODE_OAUTH_TOKEN=placeholder)
+# An agent deploy runs no agent on this daemon, so it is given no agent
+# credentials: a case that needed them would fail rather than prompt.
+AGENT_ENV_ARGS=(FLOWTREE_AGENT_ENV=/nonexistent/agent.env)
 
 echo ""
 echo "rebuild.sh safe replacement tests"
@@ -427,21 +436,25 @@ run_case "a failed swap with nothing previously running reports there is nothing
     flowtree-controller -- \
     MOCK_DOCKER_FAIL_ON="--force-recreate --wait"
 
-run_case "an agent deploy builds the agent images before replacing the controller stack" 0 \
-    "Replacing the agent pool" "" \
+run_case "an agent deploy builds the worker image before replacing the controller stack" 0 \
+    "Retiring the Server-in-a-container agent pool" "is required to rebuild the agent pool" \
     flowtree-controller --agents -- \
-    "${AGENT_ENV_ARGS[@]}" TRANSCRIPT_DIR_HOST="$(mktemp -d)"
-check_docker_log "every image is built before any container is replaced" \
+    "${AGENT_ENV_ARGS[@]}"
+check_docker_log "every image is built before the controller stack is replaced and the old pool retired" \
     in_order "compose -f flowtree/runtime/agent/docker-compose.yml build" "${PREFLIGHT_UP}" \
         "compose -f flowtree/runtime/controller/docker-compose.yml ${SWAP_UP}" \
-        "compose -f flowtree/runtime/agent/docker-compose.yml ${SWAP_UP} --wait-timeout 6000 --remove-orphans"
+        "compose -f flowtree/runtime/agent/docker-compose.yml down --remove-orphans"
+check_docker_log "an agent deploy starts no agent container" \
+    absent "compose -f flowtree/runtime/agent/docker-compose.yml up"
 
 run_case "a failed agent build leaves the controller stack running" 1 \
     "" "Replacing the controller stack" \
     flowtree-controller --agents -- \
-    "${AGENT_ENV_ARGS[@]}" TRANSCRIPT_DIR_HOST="$(mktemp -d)" \
+    "${AGENT_ENV_ARGS[@]}" \
     MOCK_DOCKER_FAIL_ON="agent/docker-compose.yml build"
 check_docker_log "no container is replaced when an agent image fails to build" absent "${SWAP_UP}"
+check_docker_log "no agent container is removed when an agent image fails to build" \
+    absent "agent/docker-compose.yml down"
 
 run_case "a preflight whose ar-manager image has no documentation corpus fails" 1 \
     "no usable documentation corpus" "Replacing the controller stack" \
@@ -636,6 +649,70 @@ run_case "an unsearchable settings directory stops the deploy instead of resetti
     FLEET_BIND_ADDR=100.64.1.2
 check_compose_env "an unsearchable settings directory writes no compose env with the settings dropped" \
     compose_env_lacks "FLEET_BIND_ADDR=100.64.1.2"
+
+# ── --with-llm agent env target ─────────────────────────────────────
+#
+# --with-llm writes OPENCODE_* into the host Server's agent env file. A
+# defaulted path that does not exist means no Server under this account loads
+# it (the split-account deploy host), so the run must stop before building
+# anything; an explicit FLOWTREE_AGENT_ENV, or a defaulted file that exists,
+# receives the settings.
+
+# check_agent_env NAME FILE: records pass/fail for NAME by whether FILE holds
+# the OPENCODE_PROVIDER_URL that --with-llm writes.
+check_agent_env() {
+  if grep -q '^OPENCODE_PROVIDER_URL=http://host.docker.internal:11434/v1$' "$2" 2>/dev/null; then
+    PASS=$((PASS + 1))
+    echo "  PASS: $1"
+  else
+    FAIL=$((FAIL + 1))
+    FAILED_TESTS+=("$1")
+    echo "  FAIL: $1"
+  fi
+}
+
+echo ""
+echo "rebuild.sh --with-llm agent env tests"
+
+LLM_HOME="$(mktemp -d)"
+run_case "--with-llm refuses a defaulted agent env file that does not exist" 1 \
+    "does not exist, so no host Server" "Preflight passed" \
+    --with-llm -- \
+    FLEET_BIND_ADDR=100.64.1.2 HOME="${LLM_HOME}"
+check_docker_log "a refused --with-llm run builds nothing" absent "build"
+if [ ! -e "${LLM_HOME}/flowtree-agent/agent.env" ]; then
+  PASS=$((PASS + 1))
+  echo "  PASS: a refused --with-llm run creates no agent env file"
+else
+  FAIL=$((FAIL + 1))
+  FAILED_TESTS+=("a refused --with-llm run creates no agent env file")
+  echo "  FAIL: a refused --with-llm run creates no agent env file"
+fi
+
+LLM_AGENT_HOME="$(mktemp -d)"
+printf 'FLOWTREE_ROOT_HOST=controller.example\n' > "${LLM_AGENT_HOME}/agent.env"
+run_case "--with-llm writes to an installed host Server's defaulted agent env file" 0 \
+    "OPENCODE_PROVIDER_URL=http://host.docker.internal" "does not exist" \
+    --with-llm -- \
+    FLEET_BIND_ADDR=100.64.1.2 HOME="$(mktemp -d)" FLOWTREE_AGENT_HOME="${LLM_AGENT_HOME}"
+check_agent_env "the defaulted agent env file receives OPENCODE_PROVIDER_URL" \
+    "${LLM_AGENT_HOME}/agent.env"
+if grep -q '^FLOWTREE_ROOT_HOST=controller.example$' "${LLM_AGENT_HOME}/agent.env"; then
+  PASS=$((PASS + 1))
+  echo "  PASS: --with-llm keeps the operator's other agent env settings"
+else
+  FAIL=$((FAIL + 1))
+  FAILED_TESTS+=("--with-llm keeps the operator's other agent env settings")
+  echo "  FAIL: --with-llm keeps the operator's other agent env settings"
+fi
+
+LLM_EXPLICIT_ENV="$(mktemp -d)/agent-user/agent.env"
+run_case "--with-llm creates an explicitly named agent env file" 0 \
+    "OPENCODE_PROVIDER_URL=http://host.docker.internal" "does not exist" \
+    --with-llm -- \
+    FLEET_BIND_ADDR=100.64.1.2 HOME="$(mktemp -d)" FLOWTREE_AGENT_ENV="${LLM_EXPLICIT_ENV}"
+check_agent_env "the explicitly named agent env file receives OPENCODE_PROVIDER_URL" \
+    "${LLM_EXPLICIT_ENV}"
 
 echo ""
 if [ "$FAIL" -eq 0 ]; then

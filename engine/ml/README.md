@@ -386,6 +386,22 @@ Block block = transformerBlock(
 );
 ```
 
+### DiffusionFeatures
+
+`DiffusionFeatures` (extends `LayerFeatures`) supplies building blocks of diffusion models: the
+timestep-embedding MLP and the resampling stages of a U-Net. Their structure lives in PDSL assets,
+and the Java methods only create weights and build the asset layers:
+
+- `timestepEmbeddings` / `siluMlp` — the `dense -> silu -> dense` projection head, the `silu_mlp`
+  layer of `/pdsl/silu_mlp.pdsl`.
+- `upsample(dim, dimOut)` / `downsample(dim, dimOut)` — the U-Net resampling stages, the
+  `unet_upsample` and `unet_downsample` layers of `/pdsl/unet_resampling.pdsl`. Upsampling is
+  nearest-neighbour 2x (two `repeat_each` stages over reshaped views) followed by a 3x3 convolution
+  with padding 1. Downsampling is a pixel unshuffle (`reshape`, `permute`, `reshape`: input channel
+  `c` at `(2i + p, 2j + q)` becomes channel `4c + 2p + q` at `(i, j)`) followed by a 1x1
+  convolution. The methods create the convolution's randomly initialized `[dimOut, in, k, k]`
+  weight and `[dimOut]` bias. The asset's `conv2d` rejects a map whose channel count is not `dim`.
+
 ### AutoregressiveModel
 
 ```java
@@ -461,17 +477,26 @@ uses for T5Gemma text conditioning. See [Text Tokenization](../../docs/internals
 ### Configuration
 
 ```java
-Qwen3Config config = new Qwen3Config();
-config.vocabSize = 151669;      // Vocabulary size
-config.dim = 3584;              // Model dimension
-config.hiddenDim = 11008;       // FFN hidden dimension
-config.nLayers = 36;            // Number of transformer layers
-config.nHeads = 32;             // Query heads
-config.nKVHeads = 8;            // KV heads (GQA 4:1 ratio)
-config.headDim = 112;           // Dimension per head
-config.maxSeqLen = 128000;      // Maximum context length
-config.ropeTheta = 1000000.0;   // RoPE base frequency
+Qwen3Config config = new Qwen3Config(
+    3584,        // dim: model dimension
+    11008,       // hiddenDim: FFN hidden dimension
+    36,          // layerCount: number of transformer layers
+    32,          // headCount: query heads
+    8,           // kvHeadCount: KV heads (GQA 4:1 ratio)
+    151669,      // vocabSize
+    128000,      // seqLen: positions the key/value caches hold
+    true,        // sharedWeights: output projection is the embedding table
+    1000000.0);  // ropeTheta: RoPE base frequency
+// config.headSize is derived as dim / headCount (112 here)
 ```
+
+The fields are final and named as in `TransformerConfig` (`dim`, `hiddenDim`, `layerCount`,
+`headCount`, `kvHeadCount`, `vocabSize`, `seqLen`, `headSize`); a checkpoint's binary header is
+read with `new Qwen3Config(ByteBuffer)`. `Qwen3Config.pdslModel(WeightGroup)` names the PDSL model
+that computes the configuration (`qwen3`, or `qwen2` for a checkpoint without QK-norm weights).
+`Qwen3MoeConfig` configures the mixture-of-experts decoder (`qwen3_moe.pdsl`) with a head size
+given explicitly rather than derived from `dim`, and `Qwen3OmniAudioConfig` configures the
+Qwen3-Omni audio encoder.
 
 ### Special Features
 

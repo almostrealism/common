@@ -564,6 +564,29 @@ Project servers that are already declared as a centralized or pushed server are 
 
 Tool names for project servers are automatically discovered by `McpToolDiscovery`, which parses the Python source files for `@mcp.tool()` decorators and `Tool(name="...")` entries in `@server.list_tools()` handlers.
 
+#### Servers That Ship in a Dependent Repository
+
+A server's source path may refer to environment variables in the two forms `.mcp.json` supports, `${NAME}` and `${NAME:-default}`. This is how a repository declares a server that ships in one of its dependent repositories rather than in its own tree. A job clones each dependent repository beside the working directory under the name `WorkspaceResolver.extractRepoName` gives it (`<owner>-<repo>`), which is not the name a developer's own clone usually has, so no relative path names the checkout in both places. Instead, the job sets one variable per dependent checkout:
+
+| Variable | Value |
+|---|---|
+| `AR_DEPENDENT_REPO_<NAME>` | The path of the job's checkout of a dependent repository. `<NAME>` is the checkout's directory name in upper case, with every character other than a letter or digit replaced by `_`: `git@github.com:almostrealism/common.git` is carried by `AR_DEPENDENT_REPO_ALMOSTREALISM_COMMON`. When two different checkouts would share a name (e.g. `owner-repo.name` and `owner-repo-name`), that variable is not set and a warning names both checkouts. |
+
+A repository built on this framework declares the framework's test runner with the developer layout as the default:
+
+```json
+{
+  "mcpServers": {
+    "ar-test-runner": {
+      "command": "python3",
+      "args": ["${AR_DEPENDENT_REPO_ALMOSTREALISM_COMMON:-../common}/tools/mcp/test-runner/server.py"]
+    }
+  }
+}
+```
+
+`McpConfigBuilder.discoverProjectMcpServers()` expands each source against the worker's environment overlaid with the job's own session variables (the workstream's `agentEnv` and the job's Maven install space, which `AgentRunRequestFactory.configureMcpBuilder()` passes to `McpConfigBuilder.setSessionEnvironment`) and then with these variables, the same environment the agent session is launched with, so the `--mcp-config` entry and the tool discovery for `--allowedTools` both use the job's checkout. `applyAgentEnvironment` exports the same variables to the agent session, so the agent CLI resolves the reference the same way when it reads `.mcp.json` itself, and outside a job the variable is unset and the default applies. A source that refers to a variable that is neither set nor given a default cannot be located; its server is left out with a warning. A source written without a reference, as this repository declares its own servers, is used exactly as written. The dependent checkouts come from the job's prepared dependent repositories (`AgentRunRequestFactory.configureMcpBuilder()` passes them to `McpConfigBuilder.setDependentCheckouts`).
+
 ### Allowed Tools Assembly
 
 The `McpConfigBuilder.buildAllowedTools(String baseTools)` method constructs the complete comma-separated tools string for the `--allowedTools` flag. It starts with the base tools (e.g., `"Read,Edit,Write,Bash,Glob,Grep"`) and appends:

@@ -168,6 +168,20 @@ public interface Collection<T> extends Multiple<T> {
 }
 ```
 
+### 6. Operation-Attributed Rejections
+
+`io.almostrealism.error.Try` lets a general-purpose check describe a rejection in its own terms
+while the caller attributes it to the operation that asked for it. An `IllegalArgumentException`
+or `IllegalStateException` thrown by the step is rethrown as the same kind of exception, with the
+operation name prefixed to the message and the original as its cause; every other exception
+propagates unchanged.
+
+```java
+import io.almostrealism.error.Try;
+
+TraversalPolicy joined = Try.forOperation("prepend()", () -> input.concat(axis, other));
+```
+
 ## Key Annotations
 
 ### @ModelEntity
