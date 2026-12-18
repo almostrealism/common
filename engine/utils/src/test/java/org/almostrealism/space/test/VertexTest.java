@@ -98,6 +98,23 @@ public class VertexTest extends TestSuiteBase {
 		Assert.assertEquals(2.0, v.getNormal().getY(), 1e-12);
 	}
 
+	/**
+	 * Scaling, accumulating and removing normals with fractional components matches the
+	 * component-wise results within FP32 precision.
+	 */
+	@Test(timeout = 10000)
+	public void fractionalNormalArithmetic() {
+		Vertex v = new Vertex();
+		v.setNormal(new Vector(1.5, -2.25, 0.75));
+		assertEquals(new Vector(0.45, -0.675, 0.225), v.getNormal(0.3));
+
+		v.addNormal(new Vector(0.125, 0.3, -1.1));
+		assertEquals(new Vector(1.625, -1.95, -0.35), v.getNormal());
+
+		v.removeNormal(new Vector(-0.4, 0.05, 2.0));
+		assertEquals(new Vector(2.025, -2.0, -2.35), v.getNormal());
+	}
+
 	/** Adding and removing normals accumulates and reverses component-wise. */
 	@Test(timeout = 10000)
 	public void addAndRemoveNormalAccumulate() {

@@ -38,7 +38,9 @@ What decides each state (``derive``), for the pull request's head commit:
       ``ci: auto-review``. The agent either pushes, which starts a new validate
       run, or finds nothing left to change, which starts the test run. When
       the controller refused it because the pull request reached the per-PR
-      remediation cap: ``ci: review limit``.
+      remediation cap: ``ci: review limit``. When the controller dispatched no
+      review but started the test run itself (the ``settled-ci`` status, see
+      "No review coming" below): ``ci: full tests``.
     - no agent, but the run succeeded and the ``review-settled`` marker is
       present: the review loop settled on ignored-only changes (every change
       since the previous validate run is under a ``.ftignore``-marked
@@ -170,6 +172,23 @@ every one of these statuses, and a new commit carries none, so each clears by
 itself. The labeller still holds no controller credentials: everything it reads
 was written to GitHub by a component that does.
 
+No review coming. A review that will never be dispatched must not read as
+``ci: auto-review``. When a validate run's gates passed, ``auto-review-submit``
+asks the controller to start the test run should it dispatch no review: it
+refuses the pass because automated jobs are off, or skips it because the same
+pass already ran on the head commit and no review thread has opened since (the
+pair's companion branch moved, the primary head did not). The controller then
+starts the test run of every repository in the pair and ``submit-agent-job.sh``
+marks the head commit with a successful ``settled-ci`` status
+(``Config.settled_status``), read as ``ci: full tests`` until the test run
+itself appears and decides the state as usual. The status's target URL names
+the validate run that settled, and only that run reads it (``settled_status``,
+``settled_for``): two
+runs of one head commit can overlap, and an earlier run's settlement must not
+hide a review the later run dispatched. A test run that then fails while
+automated jobs are off has its fix refused like any other submission, so it
+reads ``ci: needs attention``, never ``ci: auto-fix``.
+
 An unknown mergeability (``mergeability_unknown``) is never reported as
 ``ci: ready for review``: ``gather`` re-reads the pull request a few times while
 GitHub computes it, and if it is still unknown, ``derive`` keeps an earlier
@@ -277,6 +296,10 @@ COMPANION_STATUS = ""
 # The commit statuses that say whether a remediation agent is really working.
 # See "What an agent was sent" in the module docstring.
 SUBMITTED_STATUS = "remediation-submitted"
+
+# The commit status submit-agent-job.sh sets when the controller dispatched no
+# review and started the test run instead (see "No review coming").
+SETTLED_STATUS = "settled-ci"
 OUTCOME_STATUS = "remediation-outcome"
 REJECTED_STATUS = "remediation-rejected"
 
@@ -426,6 +449,9 @@ class Config:
     submitted_status: str = SUBMITTED_STATUS
     outcome_status: str = OUTCOME_STATUS
     rejected_status: str = REJECTED_STATUS
+    # The context marking a head commit whose test run the controller started
+    # because no review was coming. Read with cap_status, like the three above.
+    settled_status: str = SETTLED_STATUS
     submit_grace_minutes: int = SUBMIT_GRACE_MINUTES
 
     def remediation_statuses(self):
@@ -566,6 +592,33 @@ def remediation_record(facts, since):
     return newest(records)
 
 
+def settled_for(facts, run, record):
+    """The time the controller started the test run because no review was
+    coming for ``run`` (the ``settled-ci`` status), or None when the status
+    belongs to another run. The status names the validate run that posted it
+    (``settled_ci_run``); when both that and the run's id are known they must
+    match, since a status on the shared head commit may come from an earlier
+    run of the same commit that overlapped this one. A status naming no run is
+    judged by time: it must be no older than the run's start. Either way a
+    remediation ``record`` of this run newer than the status means a review
+    was dispatched after all, and wins."""
+    settled = facts.get("settled_ci")
+    if not settled:
+        return None
+    settled_run = facts.get("settled_ci_run")
+    if settled_run is not None and run.get("id") is not None:
+        if str(settled_run) != str(run["id"]):
+            return None
+    else:
+        started = run.get("run_started_at") or run.get("created_at")
+        if started and parse_time(settled) < parse_time(started):
+            return None
+    if record and parse_time(record.get("created_at")) \
+            and parse_time(record["created_at"]) > parse_time(settled):
+        return None
+    return settled
+
+
 def stop_reason(record, config=DEFAULTS):
     """Why no remediation agent is working, read from ``record`` (from
     ``remediation_record``), or None when the record does not say so — no
@@ -677,8 +730,12 @@ def derive(facts, now, config=DEFAULTS):
             if facts.get("capped"):
                 return REVIEW_LIMIT, facts["capped"], \
                     "the controller refused the review: per-PR pass limit reached"
-            record = remediation_record(
-                facts, validate.get("run_started_at") or validate.get("created_at"))
+            started = validate.get("run_started_at") or validate.get("created_at")
+            record = remediation_record(facts, started)
+            settled = settled_for(facts, validate, record)
+            if settled:
+                return FULL_TESTS, settled, \
+                    "no review was dispatched; the controller started the test run"
             stop = stop_reason(record, config)
             if stop:
                 return NEEDS_ATTENTION, record.get("created_at"), stop
@@ -1029,6 +1086,36 @@ def newest_status(statuses, context):
     return None
 
 
+def status_run_id(status):
+    """The id of the workflow run a status's target URL names, as a string, or
+    None when the status is None or its target names no run."""
+    if not status:
+        return None
+    match = re.search(r"/actions/runs/(\d+)", status.get("target_url") or "")
+    return match.group(1) if match else None
+
+
+def settled_status(statuses, run, config=DEFAULTS):
+    """The ``settled-ci`` status (``config.settled_status``) that belongs to the
+    validate ``run``, or None. Two runs of one head commit can overlap, so the
+    newest status overall may be an earlier run's settlement posted after this
+    run's own: the newest status whose target names ``run`` is taken, and only
+    when none does, the newest status naming no run at all (``settled_for``
+    then judges that one by time). A status naming another run is never
+    taken."""
+    run_id = str(run["id"]) if run and run.get("id") is not None else None
+    unnamed = None
+    for status in statuses:
+        if not config.settled_status or status.get("context") != config.settled_status:
+            continue
+        named = status_run_id(status)
+        if named is None:
+            unnamed = unnamed or status
+        elif named == run_id:
+            return status
+    return unnamed
+
+
 def read_detail(client, number, sleep=time.sleep):
     """The pull request's detail, re-read up to ``MERGEABILITY_POLLS`` times
     while GitHub is still computing its mergeability (``mergeability_unknown``).
@@ -1087,6 +1174,11 @@ def gather(client, pr, config=DEFAULTS, sleep=time.sleep):
             status for status in (newest_status(statuses, context)
                                   for context in config.remediation_statuses())
             if status]
+        if config.cap_status:
+            settled = settled_status(statuses, facts["validate_run"], config)
+            success = bool(settled) and settled.get("state") == "success"
+            facts["settled_ci"] = settled.get("created_at") if success else None
+            facts["settled_ci_run"] = status_run_id(settled) if success else None
         dependent = newest_status(statuses, config.dependent_status)
         facts["dependent"] = bool(dependent) and dependent.get("state") == "success"
         moved = newest_status(statuses, config.companion_status)

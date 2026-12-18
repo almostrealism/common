@@ -20,6 +20,7 @@ import io.almostrealism.concurrent.DefaultLatchSemaphore;
 import io.almostrealism.streams.Semaphore;
 import io.almostrealism.concurrent.Submittable;
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Evaluable;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.HardwareException;
@@ -301,6 +302,7 @@ public class AcceleratedProcessDetails implements Destroyable, ConsoleFeatures {
 	 * {@link #createTemporaryDestination(Evaluable, int)}). Only this instance creates them, it
 	 * owns them, and it {@link #destroy() destroys} them when it is itself destroyed.
 	 */
+	@Owned
 	private List<MemoryData> temporaryDestinations;
 
 	/**
@@ -552,22 +554,17 @@ public class AcceleratedProcessDetails implements Destroyable, ConsoleFeatures {
 	 * temporary destinations it created ({@link #createTemporaryDestination(Evaluable, int)}).
 	 * Call only once the completion from {@link #getSemaphore()} has fired, since nothing may read
 	 * or write that memory after. Destroying an instance that was already destroyed releases
-	 * nothing further.
+	 * nothing further. Both are always attempted, with the failure aggregation of
+	 * {@link Destroyable#releaseAll(Iterable)}.
+	 *
+	 * <p>The owned temporary destinations are detached and destroyed first, before
+	 * {@link #releaseResources()} runs, so a destination recorded while that release is in
+	 * progress belongs to a new list and is not destroyed by this call while its creator may
+	 * still be using it.</p>
 	 */
 	@Override
 	public void destroy() {
-		List<MemoryData> memory;
-
-		synchronized (this) {
-			memory = temporaryDestinations;
-			temporaryDestinations = null;
-		}
-
-		try {
-			releaseResources();
-		} finally {
-			if (memory != null) memory.forEach(MemoryData::destroy);
-		}
+		Destroyable.releaseAll(List.<Runnable>of(() -> Destroyable.super.destroy(), this::releaseResources));
 	}
 
 	/**

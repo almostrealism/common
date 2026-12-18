@@ -206,6 +206,110 @@ public class ExponentialSynapseNeuronsTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A silenced neuron is stepped, spikes and is counted like any other, but the spike vector the
+	 * population pushes on is zero for it on every step, while the spikes of an unsilenced neuron
+	 * are pushed unchanged. Clearing the mask between steps restores the silenced neuron's output,
+	 * because the mask is read on every step.
+	 */
+	@Test(timeout = 120000)
+	public void silencedNeuronSpikesButPushesNothing() {
+		int steps = 60;
+		int restored = 11;
+		try (ExponentialSynapseNeurons neurons = neurons(2);
+			 PackedCollection silenced = new PackedCollection(2);
+			 PackedCollection input = new PackedCollection(4);
+			 PackedCollection pushed = new PackedCollection(2);
+			 PackedCollection step = new PackedCollection(1)) {
+			silenced.fill(0.0, 1.0);
+			input.fill(10.0, 10.0, 0.0, 0.0);
+			neurons.silenceOutput(silenced);
+			neurons.getForward().setReceptor(protein -> a(cp(pushed), protein));
+			SimulationRunner runner = runner(neurons, step, cp(input));
+			SimulationRunner.Recording spikes = runner.record(cp(neurons.getSpikes()), 1, steps + restored);
+			SimulationRunner.Recording output = runner.record(cp(pushed), 1, steps + restored);
+			runner.run(steps);
+
+			double[] recordedSpikes = spikes.getBuffer().toArray();
+			double[] recordedOutput = output.getBuffer().toArray();
+			for (int s = 0; s < steps; s++) {
+				double expected = s % 23 == 1 ? 1.0 : 0.0;
+				Assert.assertEquals("neuron 0 spike step " + s, expected, recordedSpikes[2 * s], 0.0);
+				Assert.assertEquals("neuron 1 spike step " + s, expected, recordedSpikes[2 * s + 1], 0.0);
+				Assert.assertEquals("neuron 0 output step " + s, expected, recordedOutput[2 * s], 0.0);
+				Assert.assertEquals("neuron 1 output step " + s, 0.0, recordedOutput[2 * s + 1], 0.0);
+			}
+
+			Assert.assertEquals(3.0, neurons.getSpikeCounts().toDouble(0), 0.0);
+			Assert.assertEquals(3.0, neurons.getSpikeCounts().toDouble(1), 0.0);
+
+			silenced.clear();
+			runner.run(restored);
+			Assert.assertEquals(1.0, neurons.getSpikes().toDouble(1), 0.0);
+			Assert.assertEquals(1.0, pushed.toDouble(1), 0.0);
+			runner.destroy();
+		}
+	}
+
+	/**
+	 * Silencing rejects a mask that does not have one value per neuron, as the refractory
+	 * exemption does.
+	 */
+	@Test(timeout = 120000)
+	public void silenceOutputRejectsMismatchedMask() {
+		try (ExponentialSynapseNeurons neurons = neurons(3);
+			 PackedCollection small = new PackedCollection(2);
+			 PackedCollection large = new PackedCollection(4)) {
+			for (PackedCollection mask : new PackedCollection[] { small, large }) {
+				try {
+					neurons.silenceOutput(mask);
+					Assert.fail("Accepted a mask of " + mask.getShape().getTotalSize() + " values");
+				} catch (IllegalArgumentException expected) {
+					log("rejected=" + expected.getMessage());
+				}
+			}
+		}
+	}
+
+	/**
+	 * With a rate per neuron, each neuron of a Poisson input is kicked with probability
+	 * {@code rate * dt} for its own rate: two groups at 150 Hz and 50 Hz each receive a number of
+	 * kicks within four standard deviations of its expectation, and a neuron whose rate is zero is
+	 * never kicked.
+	 */
+	@Test(timeout = 120000)
+	public void poissonPerNeuronRates() {
+		int count = 900;
+		int steps = 1000;
+		double[] groupRates = { 150e-3, 50e-3, 0.0 };
+		try (PackedCollection rates = new PackedCollection(count);
+			 PackedCollection step = new PackedCollection(1);
+			 PackedCollection total = new PackedCollection(count)) {
+			rates.fill(150e-3, 50e-3, 0.0);
+			PoissonInput poisson = new PoissonInput(rates, DT, 2.0, step, 11);
+			Temporal system = () -> a(cp(total), cp(total).add(poisson.kicks()));
+			SimulationRunner runner = new SimulationRunner(system, DT, step);
+			runner.run(steps);
+
+			double[] kicks = total.toArray();
+			double[] groupKicks = new double[groupRates.length];
+			for (int i = 0; i < count; i++) {
+				groupKicks[i % groupRates.length] += kicks[i] / 2.0;
+			}
+
+			for (int g = 0; g < groupRates.length; g++) {
+				double p = groupRates[g] * DT;
+				double expected = count / (double) groupRates.length * steps * p;
+				double deviation = Math.sqrt(expected * (1 - p));
+				Assert.assertEquals("group " + g, expected, groupKicks[g], 4 * deviation);
+			}
+
+			Assert.assertEquals(0.0, groupKicks[2], 0.0);
+			runner.destroy();
+			poisson.destroy();
+		}
+	}
+
+	/**
 	 * Each target of a Poisson input is kicked with probability {@code rate * dt} per step,
 	 * independently: over 1000 neurons and 1000 steps at 150 Hz the number of kicks is within four
 	 * standard deviations of 15,000, a neuron outside the targets is never kicked, and a seed

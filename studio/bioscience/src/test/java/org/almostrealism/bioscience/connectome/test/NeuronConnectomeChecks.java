@@ -21,6 +21,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import io.almostrealism.compute.ComputeRequirement;
+import org.almostrealism.bioscience.connectome.ConnectomeNetwork;
 import org.almostrealism.bioscience.connectome.NeuronConnectome;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
@@ -34,6 +35,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Comparator;
 import java.util.stream.IntStream;
+import java.util.stream.StreamSupport;
 
 /**
  * The checks a connectome written by {@code studio/bioscience/scripts/connectome_csr.py} must
@@ -167,6 +169,46 @@ public abstract class NeuronConnectomeChecks extends TestSuiteBase {
 		try (Reader reader = Files.newBufferedReader(new File(directory, name).toPath(), StandardCharsets.UTF_8)) {
 			return JsonParser.parseReader(reader);
 		}
+	}
+
+	/**
+	 * Returns the synapse weight a Brian2 reference ran with: the recorded one, or the model's for
+	 * a manifest that predates recording it.
+	 *
+	 * @param manifest the reference's manifest
+	 * @return the synaptic potential of one synapse in millivolts
+	 */
+	protected static double synapseWeight(JsonObject manifest) {
+		return manifest.has("synapse_mv") ? manifest.get("synapse_mv").getAsDouble() : ConnectomeNetwork.SYNAPSE_WEIGHT;
+	}
+
+	/**
+	 * Returns the neuron indices a Brian2 reference's manifest records under a key, or none when
+	 * the manifest predates recording them (as for the optional second stimulated set and the
+	 * silenced neurons).
+	 *
+	 * @param manifest the reference's manifest
+	 * @param key      the key of the indices
+	 * @return the indices
+	 */
+	protected static int[] indices(JsonObject manifest, String key) {
+		return !manifest.has(key) ? new int[0]
+				: StreamSupport.stream(manifest.getAsJsonArray(key).spliterator(), false)
+						.mapToInt(JsonElement::getAsInt).toArray();
+	}
+
+	/**
+	 * Returns the body ids a Brian2 reference's manifest records under a key, where they are
+	 * written as strings, or none when the manifest predates recording them.
+	 *
+	 * @param manifest the reference's manifest
+	 * @param key      the key of the body ids
+	 * @return the body ids
+	 */
+	protected static long[] bodyIds(JsonObject manifest, String key) {
+		return !manifest.has(key) ? new long[0]
+				: StreamSupport.stream(manifest.getAsJsonArray(key).spliterator(), false)
+						.mapToLong(e -> Long.parseLong(e.getAsString())).toArray();
 	}
 
 	/**

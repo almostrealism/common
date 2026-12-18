@@ -1,0 +1,190 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.almostrealism.layers.test;
+
+import io.almostrealism.relation.Factor;
+import io.almostrealism.relation.Producer;
+import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.collect.computations.DynamicCollectionProducer;
+import org.almostrealism.layers.DefaultGradientPropagation;
+import org.almostrealism.layers.ParameterUpdate;
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
+import org.junit.Test;
+
+/**
+ * Verifies that {@link DefaultGradientPropagation} forms every weight gradient from the weights the
+ * forward pass used, and stores a gradient before the updates only when it may read an earlier
+ * weight. The layers here are element-wise, so the expected gradients are written out directly:
+ * for {@code y = x * w1 * w2} the gradient of each factor reads the other, while for
+ * {@code y = x * w + b} the gradient of the bias is the upstream gradient alone.
+ *
+ * @author Michael Murray
+ */
+public class DefaultGradientPropagationTest extends TestSuiteBase {
+
+	/** Learning rate of the plain gradient descent step applied by the propagation. */
+	private static final double LEARNING_RATE = 0.1;
+
+	/** Number of elements of the input, the output and every weight. */
+	private static final int SIZE = 4;
+
+	/**
+	 * The gradient of the second factor of {@code x * w1 * w2} reads the first, so it is stored
+	 * before any update; the gradient of a bias reads neither the weight before it nor anything
+	 * but the upstream gradient, so it is not; and the first weight never has an earlier one.
+	 */
+	@Test(timeout = 60000)
+	public void storesOnlyGradientsThatReadAnEarlierWeight() {
+		Producer<PackedCollection> w1 = p(pack(1.0, 2.0, 3.0, 4.0));
+		Producer<PackedCollection> w2 = p(pack(-1.0, 0.5, 2.0, 1.5));
+		Producer<PackedCollection> x = p(input());
+		Producer<PackedCollection> g = p(upstream());
+
+		Factor<PackedCollection> product = in -> c(in).multiply(w1).multiply(w2);
+		DefaultGradientPropagation factors = DefaultGradientPropagation.create("product", product, w1, w2);
+		Assert.assertFalse(factors.readsEarlierWeight(g, x, 0));
+		Assert.assertTrue(factors.readsEarlierWeight(g, x, 1));
+
+		Factor<PackedCollection> affine = in -> c(in).multiply(w1).add(w2);
+		DefaultGradientPropagation dense = DefaultGradientPropagation.create("affine", affine, w1, w2);
+		Assert.assertFalse(dense.readsEarlierWeight(g, x, 1));
+	}
+
+	/**
+	 * A gradient that reaches the value of an earlier weight through a producer that exposes no
+	 * tree to walk (a closure over the weight's memory) is taken to read that weight. For
+	 * {@code y = x * v * w2}, where {@code v} is such an opaque producer of the first weight's memory,
+	 * the gradient of {@code w2} reads {@code v}; the walk of that gradient cannot see through
+	 * {@code v} and is incomplete, so the gradient must be stored before any update runs.
+	 */
+	@Test(timeout = 60000)
+	public void opaqueProducerOfAnEarlierWeightIsTreatedAsARead() {
+		PackedCollection first = pack(1.0, 2.0, 3.0, 4.0);
+		Producer<PackedCollection> w1 = p(first);
+		Producer<PackedCollection> w2 = p(pack(-1.0, 0.5, 2.0, 1.5));
+		Producer<PackedCollection> opaque = new DynamicCollectionProducer(shape(SIZE), args -> first);
+		Producer<PackedCollection> x = p(input());
+		Producer<PackedCollection> g = p(upstream());
+
+		Factor<PackedCollection> hidden = in -> c(in).multiply(opaque).multiply(w2);
+		DefaultGradientPropagation propagation = DefaultGradientPropagation.create("hidden", hidden, w1, w2);
+		Assert.assertTrue(propagation.readsEarlierWeight(g, x, 1));
+	}
+
+	/**
+	 * An earlier weight whose memory cannot be found by walking it is taken to be read, even by a
+	 * gradient whose own walk is complete. For {@code y = x * w + b} with {@code w} an opaque producer,
+	 * the bias gradient is the upstream gradient alone and its walk finds only that memory, but the
+	 * walk of {@code w} is incomplete, so nothing proves the bias gradient misses it.
+	 */
+	@Test(timeout = 60000)
+	public void earlierWeightWithoutAWalkableRegionIsTreatedAsRead() {
+		PackedCollection weight = pack(0.5, -2.0, 1.0, 3.0);
+		Producer<PackedCollection> opaque = new DynamicCollectionProducer(shape(SIZE), args -> weight);
+		Producer<PackedCollection> b = p(pack(0.1, 0.2, -0.3, 0.4));
+		Producer<PackedCollection> x = p(input());
+		Producer<PackedCollection> g = p(upstream());
+
+		Factor<PackedCollection> affine = in -> c(in).multiply(opaque).add(b);
+		DefaultGradientPropagation propagation = DefaultGradientPropagation.create("opaque", affine, opaque, b);
+		Assert.assertFalse(propagation.readsEarlierWeight(g, x, 0));
+		Assert.assertTrue(propagation.readsEarlierWeight(g, x, 1));
+	}
+
+	/**
+	 * One step on {@code y = x * w1 * w2} moves each factor by the gradient formed from the other
+	 * factor's value before the step: {@code w1 -= lr * g * x * w2} and {@code w2 -= lr * g * x * w1},
+	 * both with the original weights. Updating {@code w1} before forming the gradient of {@code w2}
+	 * would move {@code w2} by a gradient computed from the updated {@code w1}.
+	 */
+	@Test(timeout = 60000)
+	public void dependentGradientsUseTheWeightsBeforeTheStep() {
+		PackedCollection w1 = pack(1.0, 2.0, 3.0, 4.0);
+		PackedCollection w2 = pack(-1.0, 0.5, 2.0, 1.5);
+		double[] first = w1.doubleStream().toArray();
+		double[] second = w2.doubleStream().toArray();
+		double[] x = input().doubleStream().toArray();
+		double[] g = upstream().doubleStream().toArray();
+		Producer<PackedCollection> w1p = p(w1);
+		Producer<PackedCollection> w2p = p(w2);
+
+		step(in -> c(in).multiply(w1p).multiply(w2p), w1p, w2p);
+
+		for (int i = 0; i < SIZE; i++) {
+			double upstream = g[i] * x[i];
+			Assert.assertEquals(first[i] - LEARNING_RATE * upstream * second[i], w1.toDouble(i), 1e-6);
+			Assert.assertEquals(second[i] - LEARNING_RATE * upstream * first[i], w2.toDouble(i), 1e-6);
+		}
+	}
+
+	/**
+	 * One step on {@code y = x * w + b}, whose bias gradient is computed by its own update rather
+	 * than stored, moves the weight by {@code lr * g * x} and the bias by {@code lr * g}.
+	 */
+	@Test(timeout = 60000)
+	public void independentGradientsAreAppliedUnchanged() {
+		PackedCollection w = pack(0.5, -2.0, 1.0, 3.0);
+		PackedCollection b = pack(0.1, 0.2, -0.3, 0.4);
+		double[] weight = w.doubleStream().toArray();
+		double[] bias = b.doubleStream().toArray();
+		double[] x = input().doubleStream().toArray();
+		double[] g = upstream().doubleStream().toArray();
+		Producer<PackedCollection> wp = p(w);
+		Producer<PackedCollection> bp = p(b);
+
+		step(in -> c(in).multiply(wp).add(bp), wp, bp);
+
+		for (int i = 0; i < SIZE; i++) {
+			Assert.assertEquals(weight[i] - LEARNING_RATE * g[i] * x[i], w.toDouble(i), 1e-6);
+			Assert.assertEquals(bias[i] - LEARNING_RATE * g[i], b.toDouble(i), 1e-6);
+		}
+	}
+
+	/**
+	 * Runs one backward pass of the operator over {@link #input()} with {@link #upstream()} as the
+	 * upstream gradient, applying plain gradient descent to both weights.
+	 *
+	 * @param operator the forward operator of the layer
+	 * @param first    the first weight
+	 * @param second   the second weight
+	 */
+	private void step(Factor<PackedCollection> operator,
+					  Producer<PackedCollection> first, Producer<PackedCollection> second) {
+		DefaultGradientPropagation propagation = DefaultGradientPropagation.create(
+				"step", operator, ParameterUpdate.scaled(LEARNING_RATE), first, second);
+		propagation.propagate(p(upstream()), p(input()), null).get().run();
+	}
+
+	/**
+	 * Returns the input to every layer.
+	 *
+	 * @return a new collection of {@link #SIZE} input values
+	 */
+	private PackedCollection input() {
+		return pack(0.5, -1.5, 2.0, 1.0);
+	}
+
+	/**
+	 * Returns the upstream gradient pushed into every layer.
+	 *
+	 * @return a new collection of {@link #SIZE} gradient values
+	 */
+	private PackedCollection upstream() {
+		return pack(1.0, 0.25, -0.5, 2.0);
+	}
+}

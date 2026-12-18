@@ -271,7 +271,7 @@ All configuration is via the `.env` file (see `.env.example`).
 | `RUNNER_NAME` | `$(hostname)-macos` | Runner display name in GitHub |
 | `RUNNER_GROUP` | `Default` | Runner group |
 | `RUNNER_WORKDIR` | `${RUNNER_DIR}/_work` | Job working directory. Must be absolute; `fleet macos install` refuses one under a directory any account but root and the runner's could change, one that already exists as a non-directory, or one the runner account cannot create (`runner.sh` makes it with `mkdir -p`). The `~/actions-runner/_work` in `.env.example` is this default for the default `RUNNER_DIR` |
-| `RUNNER_LABELS` | `self-hosted,macos,ar-ci,ar-build` | Labels advertised to GitHub — decides which jobs this runner may take. `ar-build` lets the FlowTree controller send the bounded `build` job here when this runner is idle (see "Controller-driven build-runner selection" in [`../../../.github/CLAUDE.md`](../../../.github/CLAUDE.md)); a deploy runner overrides this to drop `ar-ci`/`ar-build` |
+| `RUNNER_LABELS` | `self-hosted,macos,ar-ci,ar-build` | Labels advertised to GitHub — decides which jobs this runner may take. `ar-build` lets the FlowTree controller send the bounded `build` job here when this runner is idle (see "Controller-driven build-runner selection" in [`docs/ci/analysis-jobs.md`](../../../docs/ci/analysis-jobs.md)); a deploy runner overrides this to drop `ar-ci`/`ar-build` |
 | `RUNNER_CPU_LIMIT` | *(unset — no limit)* | Max CPUs for jobs (requires `cpulimit`) |
 | `RUNNER_DIR` | `~<user>/actions-runner` | Where the runner agent is installed; must be absolute. `fleet macos install` resolves `~` to the runner account's home |
 | `RUNNER_PATH` | Homebrew, `openjdk@17`, `~/.local/bin`, system dirs | PATH the LaunchDaemon gives `runner.sh` and its jobs; set it if the runner account's JDK or Maven lives elsewhere. Every entry must be absolute and writable — by mode bits or by an ACL — only by root, the runner account and the `admin` group (install refuses e.g. `/tmp/bin`, and an empty or trailing `:` entry). The same holds for each required program found on it, and for every symlink on the way to it. Set this, never `PATH` itself: `runner.sh` sources the env file after launchd sets the screened PATH, so install refuses an env file that assigns `PATH` |
@@ -437,15 +437,21 @@ changing `RUNNER_LABELS` — the service runs a staged copy of the env file.
 
 ## Deploying the native macOS agent
 
-`Deploy Controller Stack` has a second job, `deploy-macos-agent`, that keeps a
-**native** FlowTree agent — a JVM under launchd, with Metal — on the same JARs
-as the Docker pool. It runs whenever the pool is rebuilt (the `redeploy_agents`
-dispatch input) and asks for `[self-hosted, macos, ar-deploy-agent]`.
+`Deploy Controller Stack` has a second job, `deploy-macos-agent`, that
+reinstalls the machine's **one FlowTree host Server** — a JVM under launchd —
+on the JARs just merged. That Server runs a native Node (with Metal, for jobs
+that require `platform=macos`) plus Colima Nodes, each of which starts one
+worker container per job from the agent worker image. The job is the whole
+agent deploy for the host: `install.sh` rebuilds the JARs, builds the worker
+image into the Colima context the node list names (the agent account's own
+Colima), and restarts the Server. It runs when the `redeploy_agents` dispatch
+input is `true` and asks for `[self-hosted, macos, ar-deploy-agent]`.
 
 That is a **third label and a third runner**, and the reason is the account.
-The agent is a launchd service that runs as the `worker` service account, and
-a redeploy swaps the JARs under `~worker/flowtree-agent` and restarts the
-agent's process. Both of those need the job to *be* `worker`: only the owner
+The host Server is a launchd service that runs as the `worker` service
+account, and a redeploy swaps the JARs under `~worker/flowtree-agent`, builds
+the worker image into worker's Colima daemon and restarts the Server's
+process. Both of those need the job to *be* `worker`: only the owner
 of the install directory can write it, and only the owner of a process can
 signal it. The job never elevates or switches user, so:
 
@@ -530,6 +536,57 @@ needs the Claude Code CLI, Node.js, git and python3 — launchd starts services
 with almost no PATH, so `bin/run.sh` puts Homebrew and `~/.npm-global/bin`
 ahead of it by default; set `FLOWTREE_AGENT_PATH` in `agent.env` if worker's
 tools live elsewhere (a `claude` under `~/.local/bin`, for instance).
+
+**Colima, as `worker`.** `install.sh` builds the worker image into the Colima
+daemon its node list names (`nodes.<i>.kind=colima`; see
+`flowtree/runtime/agent/macos/nodes.properties.example`), and the Colima Nodes
+start each job's container there, so `worker` needs its own Colima and the
+`docker` CLI:
+
+- Colima started under `worker` as a **LaunchDaemon** with `UserName` set to
+  `worker`, running `colima start` in the foreground, for the same reason the
+  host Server is one: a LaunchAgent needs a login session that a service
+  account never has. `install.sh` refuses to install while `docker --context
+  <context> info` fails for a configured Colima Node.
+- `docker` (and `colima`) on worker's tool PATH: on `FLOWTREE_AGENT_PATH` in
+  `agent.env`, or in the Homebrew directories `run.sh` and `install.sh` put
+  first by default. The runner's job runs `install.sh`, so the runner's PATH
+  must find `docker` too.
+
+`flowtree/docs/operations/COLIMA_DEPLOY_HOST.md` walks through setting up
+both Colima daemons on a deploy host (the controller stack's and the agent
+account's), including the reboot ordering between Colima and the host Server.
+
+### An agent host that is not the controller's machine
+
+The host Server is installed wherever the `ar-deploy-agent` runner runs, so
+the agent host can be a different machine from the one running the
+controller stack and the `ar-deploy` runner. Three things change:
+
+- **The controller URL.** `deploy-macos-agent` and `verify-agent-canary`
+  close and reopen job intake, drain, and submit the canary through the
+  controller's HTTP API. They read the repository variable
+  `FLOWTREE_AGENT_CONTROLLER_URL` (for example
+  `http://<controller-host>:7780`) before `FLOWTREE_LOCAL_CONTROLLER_URL`,
+  which the `deploy` job keeps using on the controller's own machine. Check
+  it from the agent host as `worker` first:
+  `curl -fsS http://<controller-host>:7780/api/health`.
+- **One runner carries the label.** GitHub gives a job to any online runner
+  with matching labels, so two `ar-deploy-agent` runners would install the
+  host Server on whichever machine answered first. To move the agent host,
+  unregister the old machine's `ar-deploy-agent` runner (and boot out its
+  `com.almostrealism.flowtree-agent` daemon, so it stops taking jobs) before
+  registering the new one.
+- **The runner's environment.** A runner started by launchd gets no login
+  shell, so the tools `install.sh` needs must be on the runner's own PATH:
+  put `JAVA_HOME=/opt/homebrew/opt/openjdk@17` and a PATH starting with
+  `/opt/homebrew/bin` in the runner directory's `.env` file, and check
+  `sudo -iu worker colima status` succeeds before the first deploy.
+
+Every agent account an `account` Node names (see
+`flowtree/runtime/agent/macos/nodes.properties.example`) needs its own GitHub
+SSH key and its own `claude`; `install.sh` checks that each account can run a
+worker, but not that it can reach GitHub.
 
 ### Registering the agent daemon (once, as an administrator)
 
@@ -643,7 +700,8 @@ checkouts. Override the location with the repository variable
 Changing either means re-registering the daemon (`install.sh` says so).
 
 The service label is `com.almostrealism.flowtree-agent`, in the system domain.
-As worker, or anyone else:
+It is the host Server, not a container: no `flowtree-agent-N` container runs
+on the host, and the deploy fails if one remains. As worker, or anyone else:
 
 ```bash
 launchctl print system/com.almostrealism.flowtree-agent | grep -E 'state|pid|last exit'

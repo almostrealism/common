@@ -38,19 +38,19 @@ import java.util.List;
  * <pre>{@code
  * // Bronze: 88% Copper, 12% Tin
  * Alloy bronze = new Alloy(
- *     Arrays.asList(PeriodicTable.Copper, PeriodicTable.Tin),
+ *     Arrays.asList(Element.Copper, Element.Tin),
  *     0.88, 0.12
  * );
  *
  * // Steel: 98% Iron, 1.5% Carbon, 0.5% Manganese
  * Alloy steel = new Alloy(
- *     Arrays.asList(PeriodicTable.Iron, PeriodicTable.Carbon, PeriodicTable.Manganese),
+ *     Arrays.asList(Element.Iron, Element.Carbon, Element.Manganese),
  *     0.98, 0.015, 0.005
  * );
  *
  * // Brass: 70% Copper, 30% Zinc
  * Alloy brass = new Alloy(
- *     Arrays.asList(PeriodicTable.Copper, PeriodicTable.Zinc),
+ *     Arrays.asList(Element.Copper, Element.Zinc),
  *     0.70, 0.30
  * );
  * }</pre>
@@ -58,7 +58,7 @@ import java.util.List;
  * <h2>Generating Atoms from an Alloy</h2>
  * <pre>{@code
  * Alloy bronze = new Alloy(
- *     Arrays.asList(PeriodicTable.Copper, PeriodicTable.Tin),
+ *     Arrays.asList(Element.Copper, Element.Tin),
  *     0.88, 0.12
  * );
  *
@@ -88,16 +88,18 @@ public class Alloy extends ProbabilisticFactory<Atom> implements Atomic {
     /**
      * Creates an alloy with the specified components and composition ratios.
      *
-     * <p>The composition values should correspond to the probability of selecting
-     * each component. They do not need to sum to 1.0 - they will be normalized
-     * internally.</p>
+     * <p>Each composition value is used directly as the probability of selecting the
+     * component at the same position; the values are not normalized. They should sum
+     * to 1.0: when they sum to less, {@link #construct()} returns {@code null} for the
+     * remaining probability.</p>
      *
      * @param components the list of atomic substances that make up this alloy
      * @param g          the composition ratios for each component (varargs)
      *
-     * @throws IllegalArgumentException if components and ratios have different sizes
+     * @throws IndexOutOfBoundsException if there are fewer ratios than components;
+     *         ratios beyond the number of components are ignored
      *
-     * @see PeriodicTable
+     * @see Element
      */
     public Alloy(List<Atomic> components, double... g) {
         this(components, HeredityFeatures.getInstance().g(g));
@@ -108,10 +110,14 @@ public class Alloy extends ProbabilisticFactory<Atom> implements Atomic {
      *
      * <p>This constructor allows the alloy composition to be controlled by a
      * {@link Gene}, enabling integration with genetic algorithms for evolving
-     * material compositions.</p>
+     * material compositions. The value of each factor applied to 1.0 is the probability
+     * of selecting the component at the same position, used as given (see
+     * {@link #Alloy(List, double...)}).</p>
      *
      * @param components  the list of atomic substances that make up this alloy
      * @param composition a Gene containing the composition ratios
+     *
+     * @throws IndexOutOfBoundsException if the gene has fewer factors than there are components
      *
      * @see org.almostrealism.heredity.Gene
      */

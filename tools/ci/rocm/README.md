@@ -76,7 +76,7 @@ only when a CL runner is idle, keeping the machine busy between CL jobs, and
 is free. The runners are ephemeral and re-register on every job, so this
 committed label is the only durable place for it. See "Controller-driven
 build-runner selection" in
-[`../../../.github/CLAUDE.md`](../../../.github/CLAUDE.md).
+[`docs/ci/analysis-jobs.md`](../../../docs/ci/analysis-jobs.md).
 
 ## What This Image Is Not
 

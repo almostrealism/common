@@ -148,7 +148,9 @@ public final class JobLifecycleRecorder {
      * commit is recorded as the workstream's last-produced commit, so the next
      * pass that commit triggers is recognised as the loop's own rather than a
      * person's. The dispatched-pass count is not changed here — a pass is counted
-     * when it is dispatched, not when it completes. A {@code CANCELLED} event is a
+     * when it is dispatched, not when it completes. A pass that settled the loop
+     * ({@link JobCompletionEvent#isSettledWithoutReview()}) is recorded as such,
+     * so a later repeat of it counts as a clean review. A {@code CANCELLED} event is a
      * superseded run, not a completed pass, so it records nothing. See
      * {@link RemediationStateStore#completeJob}. A pass that ended blocked or
      * failed without a commit is also reported on its pull request
@@ -179,7 +181,8 @@ public final class JobLifecycleRecorder {
                     : remediationStore.registeredPass(event.getJobId());
             if (pass != null) outcomeReporter.report(pass, event);
             remediationStore.completeJob(event.getJobId(), workstreamId, event.getTargetBranch(),
-                    event.getCommitHash(), event.getStatus() != JobCompletionEvent.Status.CANCELLED);
+                    event.getCommitHash(), event.getStatus() != JobCompletionEvent.Status.CANCELLED,
+                    event.isSettledWithoutReview());
         }
         return true;
     }

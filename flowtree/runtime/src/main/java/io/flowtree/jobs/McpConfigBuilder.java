@@ -34,8 +34,10 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -48,7 +50,11 @@ import java.util.regex.Pattern;
  * it as an HTTP entry in the MCP config.</p>
  *
  * <p>Project-local servers discovered from {@code .mcp.json} (e.g.,
- * ar-test-runner, ar-docs) are included alongside ar-manager.</p>
+ * ar-test-runner, ar-docs) are included alongside ar-manager. A server may
+ * ship in one of the job's dependent repositories rather than in the working
+ * directory: {@code .mcp.json} names its source through the environment
+ * variable that carries that repository's checkout (see
+ * {@link #setDependentCheckouts(List)}).</p>
  *
  * @author Michael Murray
  * @see CodingAgentJob
@@ -310,6 +316,13 @@ public class McpConfigBuilder implements ConsoleFeatures {
      */
     static final long MCP_TOOL_TIMEOUT_MILLIS = 30L * 60L * 1000L;
 
+    /**
+     * Prefix of the environment variable that carries a dependent
+     * repository's checkout path into an agent session; see
+     * {@link #dependentCheckoutVariables()}.
+     */
+    static final String DEPENDENT_REPO_VARIABLE_PREFIX = "AR_DEPENDENT_REPO_";
+
     /** Shared Jackson mapper for serializing the MCP config JSON. */
     private static final ObjectMapper mapper = new ObjectMapper();
 
@@ -345,6 +358,19 @@ public class McpConfigBuilder implements ConsoleFeatures {
 
     /** Project working directory used to locate {@code .mcp.json}. */
     private Path workingDirectory;
+
+    /**
+     * The variable that carries each of the job's dependent checkouts, mapped
+     * to the checkout's path (see {@link #setDependentCheckouts(List)}).
+     */
+    private Map<String, String> dependentCheckoutVariables = Map.of();
+
+    /**
+     * The variables the job adds to the agent session's environment beyond
+     * what it inherits from this process (see
+     * {@link #setSessionEnvironment(Map)}).
+     */
+    private Map<String, String> sessionEnvironment = Map.of();
 
     /** Python executable used to launch stdio MCP servers (default: {@code "python3"}). */
     private String pythonCommand = "python3";
@@ -401,6 +427,97 @@ public class McpConfigBuilder implements ConsoleFeatures {
      */
     public void setWorkingDirectory(Path workingDirectory) {
         this.workingDirectory = workingDirectory;
+    }
+
+    /**
+     * Sets the checkouts of the job's dependent repositories, which a job
+     * clones beside its working directory.
+     *
+     * <p>Each checkout is exported to the agent session as the environment
+     * variable named after its directory (see
+     * {@link #dependentCheckoutVariables()} and
+     * {@link #applyAgentEnvironment(Map, String)}), and a server source in the
+     * working directory's {@code .mcp.json} may refer to that variable (see
+     * {@link #discoverProjectMcpServers()}). That is how a repository built on
+     * another one runs MCP servers that ship in the other repository's
+     * checkout: its {@code .mcp.json} names the source as
+     * {@code ${AR_DEPENDENT_REPO_OWNER_REPO:-../repo}/tools/mcp/name/server.py},
+     * which is the job's checkout in a FlowTree session and {@code ../repo}
+     * in a developer's own clone.</p>
+     *
+     * <p>Two different checkouts whose directory names differ only in case
+     * or in characters other than letters and digits (for example
+     * {@code owner-repo.name} and {@code owner-repo-name}) would be carried
+     * by the same variable, so that variable cannot say which checkout it
+     * means. It is not exported at all, and a warning names every checkout
+     * that claimed it: a declaration that refers to it then falls back to
+     * its default, or is left out, instead of reaching whichever checkout
+     * happened to be listed last.</p>
+     *
+     * @param checkouts the path of each dependent repository's checkout;
+     *                  {@code null} or empty for none
+     */
+    public void setDependentCheckouts(List<String> checkouts) {
+        Map<String, Set<String>> claims = new LinkedHashMap<>();
+        for (String checkout : checkouts == null ? List.<String>of() : checkouts) {
+            String directory = Path.of(checkout).getFileName().toString();
+            String variable = DEPENDENT_REPO_VARIABLE_PREFIX
+                    + directory.toUpperCase(Locale.ROOT).replaceAll("[^A-Z0-9]", "_");
+            claims.computeIfAbsent(variable, name -> new LinkedHashSet<>()).add(checkout);
+        }
+
+        Map<String, String> variables = new LinkedHashMap<>();
+        for (Map.Entry<String, Set<String>> claim : claims.entrySet()) {
+            if (claim.getValue().size() == 1) {
+                variables.put(claim.getKey(), claim.getValue().iterator().next());
+            } else {
+                warn("Not exporting " + claim.getKey() + ": it would name each of the dependent checkouts "
+                        + claim.getValue());
+            }
+        }
+        this.dependentCheckoutVariables = Collections.unmodifiableMap(variables);
+    }
+
+    /**
+     * Returns the environment variables that carry the job's dependent
+     * checkouts into the agent session, one per checkout, each mapped to the
+     * checkout's path.
+     *
+     * <p>A job checks each dependent repository out beside its working
+     * directory, in the directory {@link WorkspaceResolver#extractRepoName(String)}
+     * names after the clone URL. That name is FlowTree's, not the one a
+     * developer's own clone of the repository usually has, so a repository's
+     * configuration cannot name the checkout by a relative path that holds in
+     * both places; the variable names it instead. The variable is
+     * {@link #DEPENDENT_REPO_VARIABLE_PREFIX} followed by the checkout's
+     * directory name in upper case, with every character other than a letter
+     * or digit replaced by an underscore: the checkout of
+     * {@code git@github.com:owner/repo-name.git}, in {@code owner-repo-name},
+     * is carried by {@code AR_DEPENDENT_REPO_OWNER_REPO_NAME}. A variable
+     * that two different checkouts would share is omitted (see
+     * {@link #setDependentCheckouts(List)}).</p>
+     *
+     * @return the variables, unmodifiable; empty when the job has no
+     *         dependent repositories
+     */
+    public Map<String, String> dependentCheckoutVariables() {
+        return dependentCheckoutVariables;
+    }
+
+    /**
+     * Sets the variables the job adds to the agent session's environment on
+     * top of what the session inherits from this process, such as a
+     * workstream's configured agent environment. A {@code .mcp.json} server
+     * source is expanded against them (see {@link #expandVariables(String)}),
+     * so a source that names one of them resolves to the value the agent CLI
+     * will see when it starts that server.
+     *
+     * @param environment the job's session variables; {@code null} or empty
+     *                    for none
+     */
+    public void setSessionEnvironment(Map<String, String> environment) {
+        this.sessionEnvironment = environment == null
+                ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(environment));
     }
 
     /**
@@ -600,6 +717,14 @@ public class McpConfigBuilder implements ConsoleFeatures {
     static final Pattern SAFE_TOOL_NAME = Pattern.compile("^[a-z_][a-z0-9_]*$");
 
     /**
+     * An environment variable reference in a {@code .mcp.json} value:
+     * {@code ${NAME}}, or {@code ${NAME:-default}}. Group 1 is the name and
+     * group 2 the default, absent in the first form.
+     */
+    private static final Pattern VARIABLE_REFERENCE =
+            Pattern.compile("\\$\\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?}");
+
+    /**
      * Returns {@code true} when {@code name} is a safe pushed MCP server name.
      *
      * @param name candidate server name from pushed-tools JSON
@@ -762,6 +887,14 @@ public class McpConfigBuilder implements ConsoleFeatures {
      * collaborating agent is not woken every few seconds. The value here is
      * {@link #MCP_TOOL_TIMEOUT_MILLIS}, which covers that cap with margin.</p>
      *
+     * <p>Each of the job's dependent checkouts is set as its
+     * {@link #dependentCheckoutVariables() variable}, replacing any value the
+     * caller's map already holds, since only the harness knows where this
+     * session's checkout is. These are the values a {@code .mcp.json} server
+     * source is expanded with, so the agent CLI, which expands the same
+     * references when it reads {@code .mcp.json} itself, resolves them to the
+     * same checkout.</p>
+     *
      * @param env    the mutable environment map (typically
      *               {@code pb.environment()})
      * @param wsUrl  the resolved workstream URL with placeholders replaced;
@@ -769,6 +902,7 @@ public class McpConfigBuilder implements ConsoleFeatures {
      */
     public void applyAgentEnvironment(Map<String, String> env, String wsUrl) {
         env.putIfAbsent("MCP_TOOL_TIMEOUT", String.valueOf(MCP_TOOL_TIMEOUT_MILLIS));
+        env.putAll(dependentCheckoutVariables());
         if (wsUrl != null && !wsUrl.isEmpty()) {
             env.put("AR_WORKSTREAM_URL", wsUrl);
             String base = DeduplicationSpawner.extractControllerBaseUrl(wsUrl);
@@ -789,7 +923,20 @@ public class McpConfigBuilder implements ConsoleFeatures {
      * <p>The {@code ar-manager} server is always excluded from discovery
      * since it is handled separately as a centralized HTTP service.</p>
      *
-     * @return map of server name to Python source file path (relative to working dir)
+     * <p>A server's source may refer to environment variables in the two
+     * forms {@code .mcp.json} supports, {@code ${NAME}} and
+     * {@code ${NAME:-default}}, which {@link #expandVariables(String)}
+     * expands. A source that names one of the job's
+     * {@link #dependentCheckoutVariables() dependent checkout variables}
+     * therefore resolves to the job's checkout of that repository, which is
+     * how a repository runs servers shipped by a repository it depends on. A
+     * source that refers to a variable that is neither set nor given a
+     * default cannot be located, so its server is left out with a warning. A
+     * source with no reference is used exactly as written.</p>
+     *
+     * @return map of server name to Python source file path: relative to the
+     *         working directory as written, or absolute when the expansion of
+     *         a variable made it so
      */
     Map<String, String> discoverProjectMcpServers() {
         Map<String, String> servers = new LinkedHashMap<>();
@@ -808,11 +955,51 @@ public class McpConfigBuilder implements ConsoleFeatures {
             // ar-manager is centralized — skip it in project discovery
             if ("ar-manager".equals(name)) continue;
             if (enabled.isEmpty() || enabled.contains(name)) {
-                servers.put(name, entry.getValue());
+                String source = expandVariables(entry.getValue());
+                if (source == null) {
+                    warn("Skipping project MCP server " + name + ": its source " + entry.getValue()
+                            + " refers to an environment variable that is not set and has no default");
+                    continue;
+                }
+                servers.put(name, source);
             }
         }
 
         return servers;
+    }
+
+    /**
+     * Expands the environment variable references in a {@code .mcp.json}
+     * value against the variables the agent session sees: this process's
+     * environment, which the session inherits, overlaid with the job's
+     * {@link #setSessionEnvironment(Map) session variables} and then with its
+     * {@link #dependentCheckoutVariables() dependent checkout variables},
+     * the same order in which the session's environment is assembled before
+     * {@link #applyAgentEnvironment(Map, String)} sets the latter.
+     *
+     * <p>{@code ${NAME}} is replaced by the value of {@code NAME}, and
+     * {@code ${NAME:-default}} by that value or, when {@code NAME} is unset
+     * or empty, by {@code default}. Every other character is kept as
+     * written, so a value with no reference is returned unchanged.</p>
+     *
+     * @param value the value as written in {@code .mcp.json}
+     * @return the expanded value, or {@code null} when a reference without a
+     *         default names a variable that is unset or empty
+     */
+    String expandVariables(String value) {
+        Map<String, String> environment = new LinkedHashMap<>(System.getenv());
+        environment.putAll(sessionEnvironment);
+        environment.putAll(dependentCheckoutVariables());
+        Matcher reference = VARIABLE_REFERENCE.matcher(value);
+        StringBuilder expanded = new StringBuilder();
+        while (reference.find()) {
+            String resolved = environment.get(reference.group(1));
+            if (resolved == null || resolved.isEmpty()) resolved = reference.group(2);
+            if (resolved == null) return null;
+            reference.appendReplacement(expanded, Matcher.quoteReplacement(resolved));
+        }
+        reference.appendTail(expanded);
+        return expanded.toString();
     }
 
     /**
