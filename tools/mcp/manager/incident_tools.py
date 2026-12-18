@@ -252,7 +252,10 @@ def incident_report(
     if error:
         return error
     if caller_ws:
-        own_repo = (server._find_workstream(caller_ws) or {}).get("repoUrl", "")
+        own_repo = ((server._find_workstream(caller_ws) or {}).get("repoUrl") or "").strip()
+        if not own_repo:
+            return {"ok": False, "error": "The repository of this job's workstream "
+                                          "could not be resolved; try again later."}
         if repo_url.strip() and _repository_key(repo_url) != _repository_key(own_repo):
             return {"ok": False, "error": "An agent job's report is attributed to its own "
                                           "workstream's repository; leave repo_url out."}

@@ -125,6 +125,17 @@ class TestReportContext(_IncidentToolTestBase):
         self.assertIn("could not be resolved", result["error"])
         mock_post.assert_not_called()
 
+    @patch.object(server, "_workspace_for_workstream", return_value="W1")
+    @patch.object(server, "_tracker_post")
+    def test_agent_report_fails_closed_when_its_repository_is_unresolved(self, mock_post, _ws):
+        self._as_agent()
+        for found in (None, {}, {"repoUrl": ""}, {"repoUrl": None}):
+            with patch.object(server, "_find_workstream", return_value=found):
+                result = server.incident_report(**_VALID)
+            self.assertFalse(result["ok"], found)
+            self.assertIn("could not be resolved", result["error"])
+        mock_post.assert_not_called()
+
     @patch.object(server, "_find_workstream", return_value={"repoUrl": "git@example:o/r.git"})
     @patch.object(server, "_is_multi_workspace_mode", return_value=False)
     @patch.object(server, "_workspace_for_workstream", return_value=None)
