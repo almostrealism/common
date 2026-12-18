@@ -9,7 +9,8 @@ tracker: [81a70f1b-bc22-4670-b2d1-56de78108208, 27b10238-1dc4-4a45-a6c9-164d8e66
 
 **Tracker task:** `81a70f1b`, "Plan: backpropagation through time for Temporal systems (adjoint
 stepping under ModelOptimizer and SimulationRunner)". This plan is step S6 of
-`PLAN-20261214-connectome-next-phase.md` (on `project/connectome-next-phase`). It answers that
+[`PLAN-20261214-connectome-next-phase.md`](PLAN-20261214-connectome-next-phase.md) (now on
+`master`). It answers that
 plan's Q3 (BPTT placement) and proposes an answer to its Q11 (trainable rate-model parameters).
 **Implementation task:** `27b10238` (S7). It waits for the owner to approve this plan, and
 section 9 proposes splitting it into one-job steps.
@@ -326,7 +327,14 @@ forward.
 - After the sweep, one compiled `OperationList` applies `update_i.apply(name_i, p(θ_i),
   p(acc_i))` for every trainable parameter, with `name_i` the parameter's key in
   `getParameters()`. This is exactly how `DefaultGradientPropagation`
-  folds gradients into a layer's backward, so `AdamOptimizer` works unchanged.
+  folds gradients into a layer's backward, so `AdamOptimizer` works unchanged. One hazard that
+  `DefaultGradientPropagation` now guards against does not arise here: it builds every weight's
+  update only after all weight gradients are formed, and materialises a gradient into its own
+  buffer when that gradient reads a weight updated earlier in the same list
+  (`readsEarlierWeight`). Here every update reads a finished accumulator, never an expression
+  over another parameter, so the order of the updates cannot change what any of them reads.
+  The implementation must keep it that way: no update may be given a producer over another
+  parameter `θ_j` in place of its accumulator.
 - `TemporalAdjoint`'s targets are arbitrary producers, not only `getParameters()`. That lets the
   step 3 test take the gradient with respect to `RatePopulation`'s borrowed row-scale producer,
   which is not a trainable parameter (it is the type-size normalisation). `TrajectoryModel` has
@@ -561,7 +569,15 @@ r' = d ⊙ r + (1 − d) ⊙ f(g ⊙ s ⊙ (W r) + b + input),     d = exp(−dt
 - **Constructors.** The existing scalar constructor keeps its signature and behaviour. It
   allocates *owned* one-element `g` and `τ` collections filled with the given values and a
   zero `b`, and releases them in `destroy()`. A new constructor takes borrowed `g`, `b` and `τ`
-  collections, with the same lifetime rule as `weights`. One code path only: the scalar
+  collections, with the same lifetime rule as `weights`. It validates their sizes the way the
+  existing constructor validates the row scale (`shape(rowScale).getTotalSizeLong() != count`
+  throws `IllegalArgumentException`): `g` and `τ` must each hold exactly 1 or `n` values and `b`
+  exactly `n`, and any other total size throws an `IllegalArgumentException` naming the
+  parameter, its size and `n`, before anything is allocated. Without that check a wrong-sized
+  collection would be silently broadcast or would fail only when the step compiles. The check
+  reads shapes only. It does not check that `τ` is positive, because that would be a host read of
+  a borrowed collection whose values may change after construction (and, if `τ` is trained, every
+  step); keeping `τ` positive is part of Q-D. One code path only: the scalar
   constructor does not keep compile-time constants, because two kernels for one request is
   exactly what `compute/CLAUDE.md` forbids.
 - **`DifferentiableTemporal`:** `getState()` is `rates`, `getDrive()` is `input`, and
@@ -669,7 +685,10 @@ Section 7.
 change, and unedited otherwise. New tests: a per-unit gain equal to the scalar reproduces the
 scalar population's rates; a bias of `b` equals driving the scalar population with
 `input + b`; a per-unit `τ` equal to the scalar reproduces it; and `destroy()` releases the
-owned `g`/`b`/`τ` but not borrowed ones. `CellTypeSugarCircuitTest` and
+owned `g`/`b`/`τ` but not borrowed ones. The collection constructor rejects, with
+`IllegalArgumentException` and before allocating anything, a `g` or `τ` whose size is neither 1
+nor `n` (tested with 0, 2 and `n + 1` values at `n = 8`) and a `b` whose size is not `n` (tested
+with 1 and `n + 1` values), one test per parameter. `CellTypeSugarCircuitTest` and
 `CellTypeRateModelTest` pass unchanged in their assertions. On the 250-type fixture the
 scalar-constructor rates agree with the pre-change rates to 1e-6 relative (recorded from
 `master` in the same job). `RatePopulation implements DifferentiableTemporal`, and `tick()`
