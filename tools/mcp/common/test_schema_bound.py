@@ -531,6 +531,45 @@ class LaunchGateTest(unittest.TestCase):
         self.assertNotEqual(0, result.returncode)
         self.assertIn("refusing to serve before seal()", result.stderr)
 
+    def test_forged_schema_bound_attributes_are_refused(self):
+        result = self._launch('''
+            from mcp.server.fastmcp import FastMCP
+            class Forged(FastMCP):
+                __schema_bound__ = True
+                sealed = True
+            Forged("forged").run()
+        ''')
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("UnboundServerError", result.stderr)
+        self.assertIn("Forged is not a SchemaBoundMCP", result.stderr)
+
+    def test_unsealed_server_with_a_forged_sealed_attribute_is_refused(self):
+        result = self._launch('''
+            from mcp.server.fastmcp import FastMCP
+            from schema_bound import SchemaBoundMCP
+            class Forged(SchemaBoundMCP):
+                sealed = True
+            FastMCP.run(Forged("forged"))
+        ''')
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("forged: refusing to serve before seal()", result.stderr)
+
+    def test_gated_entry_points_do_not_expose_the_original(self):
+        result = self._launch('''
+            import inspect
+            from mcp.server.fastmcp import FastMCP
+            from sitecustomize import SERVING_ENTRY_POINTS
+            for name in SERVING_ENTRY_POINTS:
+                entry = getattr(FastMCP, name)
+                assert getattr(entry, "__schema_bound_gate__", False), name
+                assert not hasattr(entry, "__wrapped__"), name
+                assert entry.__name__ == name, entry.__name__
+                assert inspect.unwrap(entry) is entry, name
+            print("gated", len(SERVING_ENTRY_POINTS))
+        ''')
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("gated 6", result.stdout.strip())
+
 
 class HardenedBoundaryTest(unittest.TestCase):
     """The run-time half of the guarantee: what a call leaves behind for code to find."""

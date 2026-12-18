@@ -234,7 +234,6 @@ class ValueLeakBypassTest(unittest.TestCase):
         '''
         self.assertNotIn(CANARY, _call_over_stdio(server, "probe", ARGUMENTS))
 
-    # TODO(review): narrowed from assertEqual([], seen) to resolve a clash with the next test; confirm with the author.
     def test_bypass_retired_arguments_callable_receives_undeclared_value(self):
         mcp = SchemaBoundMCP("retired")
         seen = []

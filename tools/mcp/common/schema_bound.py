@@ -143,7 +143,8 @@ REFLECTIVE_NAMES = frozenset({
 #: Attributes that reach a raw-request channel without naming it: the module
 #: table, module import, frame and traceback links, and the heap scan.
 REFLECTIVE_ATTRIBUTES = frozenset({
-    # TODO(review): "modules" refuses any handler reading obj.modules, not only sys.modules.
+    # Refuses any attribute named "modules", not only sys.modules; narrowing it safely is
+    # the backlog item "narrow the modules attribute refusal to the sys module table".
     "modules",
     "import_module",
     "_getframe",
