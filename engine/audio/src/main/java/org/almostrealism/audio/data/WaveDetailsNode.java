@@ -28,11 +28,11 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 /**
@@ -98,12 +98,22 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 	/** The digest recorded for a file that cannot be decoded, which matches no other. */
 	private static final String UNREADABLE = "";
 
+	/** The most digests {@link #audioDigests} keeps before it forgets the least recently used. */
+	private static final int MAX_AUDIO_DIGESTS = 4096;
+
 	/**
 	 * Digests of decoded audio, by content identifier. Only files sharing a name
-	 * with another file in a column are ever decoded, so this holds an entry for
-	 * a small part of a library at most.
+	 * with another file in a column are ever decoded, and at most
+	 * {@link #MAX_AUDIO_DIGESTS} are kept (least recently used first to go), so
+	 * the cache stays small however many libraries and columns a session opens.
 	 */
-	private static final Map<String, String> audioDigests = new ConcurrentHashMap<>();
+	private static final Map<String, String> audioDigests = Collections.synchronizedMap(
+			new LinkedHashMap<>(16, 0.75f, true) {
+				@Override
+				protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+					return size() > MAX_AUDIO_DIGESTS;
+				}
+			});
 
 	/**
 	 * When set, every candidate child that is dropped, or kept under a file name
@@ -388,7 +398,9 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 	 * given sound, decoding its file the first time the sound's content
 	 * identifier is asked for and answering from {@link #audioDigests} after
 	 * that. A content identifier names the file's bytes, so the audio it decodes
-	 * to never changes.
+	 * to never changes. The file is decoded outside the cache's lock, so columns
+	 * filling at once do not wait on each other's decodes; two that ask for the
+	 * same identifier together may both decode it, and record the same digest.
 	 *
 	 * @param sound the sound
 	 * @return the digest, or an empty string if the file cannot be decoded
@@ -396,19 +408,33 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 	private String audioDigest(ListedSound sound) {
 		if (sound.identifier() == null) return UNREADABLE;
 
-		return audioDigests.computeIfAbsent(sound.identifier(), id -> {
-			WaveData data = null;
+		String cached = audioDigests.get(sound.identifier());
+		if (cached != null) return cached;
 
-			try {
-				data = WaveData.load(new File(sound.path()));
-				return data == null ? UNREADABLE : data.digest();
-			} catch (IOException | RuntimeException e) {
-				warn("Could not decode " + sound.path() + " to compare it with a file of the same name", e);
-				return UNREADABLE;
-			} finally {
-				if (data != null) data.destroy();
-			}
-		});
+		String digest = decodeDigest(sound.path());
+		audioDigests.put(sound.identifier(), digest);
+		return digest;
+	}
+
+	/**
+	 * Decodes the file at the given path and returns the
+	 * {@link WaveData#digest() digest of its audio}.
+	 *
+	 * @param path the file path
+	 * @return the digest, or an empty string if the file cannot be decoded
+	 */
+	private String decodeDigest(String path) {
+		WaveData data = null;
+
+		try {
+			data = WaveData.load(new File(path));
+			return data == null ? UNREADABLE : data.digest();
+		} catch (IOException | RuntimeException e) {
+			warn("Could not decode " + path + " to compare it with a file of the same name", e);
+			return UNREADABLE;
+		} finally {
+			if (data != null) data.destroy();
+		}
 	}
 
 	/**
