@@ -148,14 +148,14 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 						Paths.get(directory, "config.json"), StandardCharsets.UTF_8))
 				.getAsJsonObject().getAsJsonObject("thinker_config");
 		Qwen3Tokenizer tokenizer = Qwen3Tokenizer.fromCheckpoint(directory);
-		int audioToken = singleToken(tokenizer, AUDIO_PLACEHOLDER);
+		int audioToken = tokenizer.singleToken(AUDIO_PLACEHOLDER);
 		int configuredAudioToken = thinker.get("audio_token_id").getAsInt();
 		if (audioToken != configuredAudioToken) {
 			throw new IllegalArgumentException("The tokenizer encodes " + AUDIO_PLACEHOLDER + " as " + audioToken
 					+ " but the configuration's audio_token_id is " + configuredAudioToken);
 		}
 
-		int endToken = singleToken(tokenizer, MESSAGE_END);
+		int endToken = tokenizer.singleToken(MESSAGE_END);
 		PdslNode.Program encoderProgram = new PdslLoader().parseResource(ENCODER_RESOURCE);
 		StateDictionary checkpoint = new StateDictionary(directory);
 		try {
@@ -215,25 +215,6 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 		this.encoderProgram = encoderProgram;
 		this.audioToken = audioToken;
 		this.endToken = endToken;
-	}
-
-	/**
-	 * Returns the one id a tokenizer encodes a marker of the chat template to, so the captioner
-	 * stops on the id the checkpoint's own vocabulary assigns rather than on a fixed one.
-	 *
-	 * @param tokenizer the checkpoint's tokenizer
-	 * @param marker    the marker's text, such as {@code <|im_end|>}
-	 * @return the marker's token id
-	 * @throws IllegalArgumentException if the tokenizer does not encode the marker as one token
-	 */
-	static int singleToken(Qwen3Tokenizer tokenizer, String marker) {
-		int[] ids = tokenizer.encode(marker, false, false);
-		if (ids.length != 1) {
-			throw new IllegalArgumentException("The tokenizer encodes " + marker + " as " + ids.length
-					+ " tokens rather than one");
-		}
-
-		return ids[0];
 	}
 
 	/**

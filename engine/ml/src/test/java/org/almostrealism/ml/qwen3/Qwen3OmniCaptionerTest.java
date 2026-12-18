@@ -182,13 +182,13 @@ public class Qwen3OmniCaptionerTest extends TestSuiteBase {
 	public void endTokenComesFromTheCheckpointTokenizer() throws IOException {
 		String pieces = "\"<\": 0, \"|\": 1, \"i\": 2, \"m\": 3, \"_\": 4, \"e\": 5, \"n\": 6,"
 				+ " \"d\": 7, \">\": 8";
-		Assert.assertEquals(9, Qwen3OmniCaptioner.singleToken(checkpointTokenizer(pieces,
-				"\"9\": {\"content\": \"<|im_end|>\", \"special\": true}"), "<|im_end|>"));
+		Assert.assertEquals(9, checkpointTokenizer(pieces,
+				"\"9\": {\"content\": \"<|im_end|>\", \"special\": true}").singleToken("<|im_end|>"));
 
 		Qwen3Tokenizer plain = checkpointTokenizer(pieces, "\"9\": {\"content\": \"<|other|>\", \"special\": true}");
 		Assert.assertEquals(10, plain.encode("<|im_end|>", false, false).length);
 		try {
-			Qwen3OmniCaptioner.singleToken(plain, "<|im_end|>");
+			plain.singleToken("<|im_end|>");
 			Assert.fail("A marker that encodes as several tokens was accepted");
 		} catch (IllegalArgumentException expected) {
 			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("as 10 tokens"));

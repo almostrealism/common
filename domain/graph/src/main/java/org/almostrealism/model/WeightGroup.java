@@ -38,7 +38,7 @@ import java.util.List;
  * <p>This is the contract a model description reads its weights through, independent of where they
  * came from or how they are stored.</p>
  */
-public interface WeightGroup {
+public interface WeightGroup extends CollectionFeatures {
 
 	/**
 	 * Returns the weight with the given name.
@@ -138,7 +138,6 @@ public interface WeightGroup {
 			throw new IllegalArgumentException("Cannot stack " + key + " over a group with no members");
 		}
 
-		CollectionFeatures cf = CollectionFeatures.getInstance();
 		PackedCollection first = group(members.get(0)).require(key);
 		TraversalPolicy memberShape = first.getShape();
 		int memberSize = memberShape.getTotalSize();
@@ -154,14 +153,14 @@ public interface WeightGroup {
 			}
 			laidOut = laidOut && weight.isRegularLayout() && weight.getDelegate() == first.getDelegate()
 					&& weight.getDelegateOffset() == first.getDelegateOffset() + i * memberSize;
-			rows.add(cf.reshape(rowShape, cf.cp(weight)));
+			rows.add(reshape(rowShape, cp(weight)));
 		}
 
 		if (laidOut) {
-			return cf.cp(new PackedCollection(memberShape.prependDimension(members.size()), 0,
+			return cp(new PackedCollection(memberShape.prependDimension(members.size()), 0,
 					first.getDelegate(), first.getDelegateOffset()));
 		}
 
-		return cf.concat(0, rows.toArray(new Producer[0]));
+		return concat(0, rows.toArray(new Producer[0]));
 	}
 }

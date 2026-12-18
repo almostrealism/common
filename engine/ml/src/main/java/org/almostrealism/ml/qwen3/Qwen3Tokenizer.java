@@ -192,6 +192,25 @@ public class Qwen3Tokenizer extends ByteLevelBPETokenizer implements ConsoleFeat
 	}
 
 	/**
+	 * Returns the one id this tokenizer encodes a marker to, such as a chat template's
+	 * {@code <|im_end|>}, so a caller relies on the id the checkpoint's own vocabulary assigns
+	 * rather than on a fixed one.
+	 *
+	 * @param marker the marker's text
+	 * @return the marker's token id
+	 * @throws IllegalArgumentException if this tokenizer does not encode the marker as one token
+	 */
+	public int singleToken(String marker) {
+		int[] ids = encode(marker, false, false);
+		if (ids.length != 1) {
+			throw new IllegalArgumentException("The tokenizer encodes " + marker + " as " + ids.length
+					+ " tokens rather than one");
+		}
+
+		return ids[0];
+	}
+
+	/**
 	 * Returns the text of one entry of {@code added_tokens_decoder}.
 	 *
 	 * @param entry the entry, keyed by token id
