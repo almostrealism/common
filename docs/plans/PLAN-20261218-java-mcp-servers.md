@@ -373,6 +373,11 @@ value accessor cannot be added without a reviewed change.
   module that wants a general HTTP client for credentials it holds itself (ar-manager's
   typed upstream clients, §1.4) declares its own `requires java.net.http`; that client cannot
   obtain a `ForwardingCredential`'s value, so the guarantee does not depend on it.
+- `UpstreamClient` does not make the hop confidential. ar-secrets reaches the controller at
+  whatever `AR_CONTROLLER_URL` names, plain `http://` in the default deployment.
+  `PLAN-20261205-post-quantum-cryptography.md` (item 3a) records that plain-HTTP hop as a
+  deployment issue. The Java port neither fixes nor worsens it: `UpstreamClient` accepts an
+  `https://` upstream exactly as the Python `urllib` client does.
 
 Whether `UpstreamClient` is also the only HTTP client ar-manager uses for its own
 launch-configured credentials, or whether server modules may build `java.net.http` clients
@@ -403,9 +408,9 @@ it. A server's own upstream credentials (the shared secret, the tracker token) a
 configuration, never request data.
 
 **Scope checks** are declarative (`@McpTool(scopes = ...)`) and enforced by the dispatcher
-before the handler runs. That replaces the 120-odd `_require_scope` calls, which could be
-forgotten. Workspace, org and repository scoping (`workspace_map.py`) needs controller
-lookups, so it stays server logic. It is a function of `Caller` and the declared arguments,
+before the handler runs. That replaces the 70 `_require_scope` calls in the manager's
+non-test sources, any of which could be forgotten. Workspace, org and repository scoping
+(`workspace_map.py`) needs controller lookups, so it stays server logic. It is a function of `Caller` and the declared arguments,
 never of the request.
 
 ### 2.4 No kill switches, exemption lists or escape hatches
@@ -448,15 +453,15 @@ the **effective state of the JVM** rather than scanning code:
    `-XX:+DisableAttachMechanism`, so a subprocess spawned by a tool cannot attach back to the
    server JVM. The flag's presence in the arguments is verified.
 
-   *Reviewer note — gap in item 4 as written.* `ProcessHandle.Info.arguments()` reports the
-   process's own argv. Options injected through `JAVA_TOOL_OPTIONS` (read by the JVM itself)
-   or `JDK_JAVA_OPTIONS` (expanded inside the `java` launcher), and the legacy
-   `_JAVA_OPTIONS`, do not appear there, so an `-agentpath:` native JVMTI agent supplied that
-   way passes the check. Item 3 does not cover it: a native agent needs no Java module. The
-   start check should also refuse to start when any of those three variables is set in the
-   server's environment (`System.getenv` is in `java.base`), and `tools/bin/ar-mcp` should
-   unset them before `exec`. `StartupVerificationTest` would then add one case per variable.
-   Stage 0 should confirm, on the JDKs the agent hosts actually run, that none of these
+5. **No environment-injected JVM options** (proposed; [Q15](#8-open-questions-for-the-owner)
+   decides it). Item 4 alone has a gap: `ProcessHandle.Info.arguments()` reports the
+   process's own argv. Options injected through `JAVA_TOOL_OPTIONS` (read by the JVM itself),
+   `JDK_JAVA_OPTIONS` (expanded inside the `java` launcher) or the legacy `_JAVA_OPTIONS` do
+   not appear there, so an `-agentpath:` native JVMTI agent supplied that way passes item 4.
+   Item 3 does not cover it either, because a native agent needs no Java module. The start
+   check therefore refuses to start when any of those three variables is set in the server's
+   environment (`System.getenv` is in `java.base`), and `tools/bin/ar-mcp` unsets them before
+   `exec`. Stage 0 confirms, on the JDKs the agent hosts actually run, that none of these
    variables' options become visible through `arguments()`.
 
 This is a fixed list of JDK capabilities, the same for every server, with no exemption. A
@@ -673,10 +678,9 @@ class extending the harness base.
   selection.
 - **`McpServerTestBase`** (JUnit 4, every `@Test` with a timeout) starts the harness once per
   class and asserts the server's `tools/list` equals the committed manifest.
-  *Reviewer note:* the draft said this base "extends `TestSuiteBase` conventions", but
-  `TestSuiteBase` lives in `ar-utils` (`engine/utils`), and §3.1 says `mcp/` depends on no
-  `ar-*` module. It therefore cannot extend `TestSuiteBase`, which also carries `@TestDepth`
-  and the CI test-profile filtering. The precedent is `base/io` (`HostFingerprintTest` is plain
+  It does not extend `TestSuiteBase`: that class lives in `ar-utils` (`engine/utils`), and
+  §3.1 says `mcp/` depends on no `ar-*` module. It therefore also lacks `TestSuiteBase`'s
+  `@TestDepth` handling and the CI test-profile filtering. The precedent is `base/io` (`HostFingerprintTest` is plain
   JUnit for the same reason). Whether that is acceptable for `mcp/`, or `ar-mcp-testing`
   takes a test-scope edge to `ar-utils`, is [Q14](#8-open-questions-for-the-owner).
 - **`FakeUpstream`** is a JDK `HttpServer` on `127.0.0.1:0` that serves scripted responses
@@ -742,8 +746,8 @@ class extending the harness base.
 - **The Python unit tests (~2,700) are not translated line by line.** The contract cases
   carry their behavioural content. Java unit tests are written for Java logic that the
   contracts do not reach (token codec, binder, run store, execution limits).
-  `execution_limits.py` (233 tests), the submit caps that enforce the test-execution limits,
-  is the exception: it is ported test for test, because it is a security control.
+  `execution_limits.py` (the submit caps that enforce the test-execution limits; 233 test
+  functions in `tools/mcp/manager/test_execution_limits.py`) is the exception: it is ported test for test, because it is a security control.
 
 ### 5.3 Authentication and token compatibility
 
@@ -965,7 +969,8 @@ class.
   - `ProtocolVersionNegotiationTest`;
   - `StdioTransportTest`;
   - `StartupVerificationTest`: class-path launch refused, `--add-opens` refused, forbidden
-    module present refused, `-javaagent` refused;
+    module present refused, `-javaagent` refused, and (if Q15 accepts §2.5 item 5) one case
+    each for `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` and `_JAVA_OPTIONS` set;
   - `ApiSurfaceTest`;
   - `ConfigurationSurfaceTest`;
   - `ErrorMessageValueTest`;
@@ -1088,6 +1093,13 @@ class.
     it, and `McpConfigBuilder` launches `ar-mcp` instead of `pythonCommand` for an entry whose
     downloaded artifact is an archive;
   - the controller Dockerfile copies the built archive instead of `tools/mcp/secrets/`.
+- **Dependency on `PLAN-20261115-pluggable-job-serialization.md`** (status `in-progress`).
+  That plan carries the pushed-tools JSON as `pushedToolsConfig` (job key `pushedTools`) in
+  the string codec and as `optional string pushed_tools_config` in its protobuf codec, with
+  the content "JSON text, as today". The archive entry kind this stage adds must therefore
+  be an addition inside that JSON, readable by both codecs, and `PushedToolEntry`
+  (`io.flowtree.workstream`) must accept it. Whichever of the two lands second checks the other's
+  round-trip tests.
 - **Tests:**
   - `SecretsServerTest` (the 15 Python cases);
   - `ManagedToolsDownloaderTest` and `McpConfigBuilderTest`, extended for the archive form;
@@ -1104,10 +1116,10 @@ class.
 
 | Sub-stage | Tools | Main work | Tests | Effort |
 |---|---|---|---|---|
-| 7a | `controller_health`, `agent_options`, `controller_update_config`, the 9 `workstream_*` tools, the 3 workstream config tools, `throughput_window`, `workstream_submit_task` (17) | Server skeleton, Dockerfile, typed controller client, workspace and org scoping (`WorkspaceScope`), execution limits | `ControllerClientTest`, `WorkspaceScopeTest`, `ExecutionLimitsTest` (233 cases ported), `WorkstreamToolsContractTest`, `WorkstreamSubmitContractTest` | 3 weeks |
+| 7a | `controller_health`, `agent_options`, `controller_update_config`, `phase_config_explain`, `throughput_window`, and the 13 `workstream_*` tools including `workstream_submit_task` and `workstream_update_config` (18) | Server skeleton, Dockerfile, typed controller client, workspace and org scoping (`WorkspaceScope`), execution limits | `ControllerClientTest`, `WorkspaceScopeTest`, `ExecutionLimitsTest` (233 cases ported), `WorkstreamToolsContractTest`, `WorkstreamSubmitContractTest` | 3 weeks |
 | 7b | 18 `tracker_*` tools | Tracker client, planner-role capabilities | `TrackerClientTest`, `TrackerToolsContractTest` | 1.5 weeks |
 | 7c | 20 `github_*` tools | GitHub through the controller proxy (REST and GraphQL), private-link detection on writes | `GitHubProxyClientTest`, `PrivateLinkDetectorTest`, `GitHubToolsContractTest` | 2.5 weeks |
-| 7d | 5 messaging, 4 project, 5 workspace tools | Mailbox and await, alerts, plan commit and read with front-matter validation, secrets via controller | `MessagingToolsContractTest`, `ProjectToolsContractTest`, `WorkspaceToolsContractTest`, `PlanFrontMatterTest` | 2 weeks |
+| 7d | 5 messaging (`send_message`, `await_message`, `mailbox_peek`, `send_alert`, `job_report_blocked`), 4 `project_*`, 4 `workspace_*` tools (13) | Mailbox and await, alerts, plan commit and read with front-matter validation, secrets via controller | `MessagingToolsContractTest`, `ProjectToolsContractTest`, `WorkspaceToolsContractTest`, `PlanFrontMatterTest` | 2 weeks |
 | 7e | `memory_recall`, `memory_store`, `memory_namespaces`, `inference_health`, `consult` | Memory client; inference backends over HTTP (llama.cpp, Ollama, OpenRouter; MLX only through an HTTP server, Q9); consult engine (docs retriever, snapshot index reader, concept map, evidence tiers, citation verifier, conversations) | `MemoryClientTest`, `InferenceBackendTest`, `CitationVerifierTest`, `ConsultTiersTest`, `ConsultEngineTest`, `MemoryToolsContractTest`, and the consult eval set run against both | 4 weeks |
 
 Total: 74 tools; about 13 weeks.
@@ -1198,7 +1210,9 @@ with Stage 7 once Stage 3 has merged, giving a critical path of about 20-24 week
 10. **FlowTree freeze boundary.** Stage 6 changes the content (not the field) of the
     pushed-tools configuration string carried by `CodingAgentJobCodec`, and how
     `ManagedToolsDownloader` fetches it. Is that inside the freeze? (The 2026-12-13
-    clarification, quoted in §3.1, places job implementations outside it.)
+    clarification, quoted in §3.1, places job implementations outside it.) The in-progress
+    `PLAN-20261115-pluggable-job-serialization.md` also changes how that field is encoded;
+    Stage 6 lists what the two plans must agree on.
 11. **PR #1386.** Accept the cut-down recommendation (§6), or merge ar-manager's process
     isolation as interim protection?
 12. **New modules.** Approve the five modules and the `mcp/` aggregator (§3.1), or fold
@@ -1212,8 +1226,8 @@ with Stage 7 once Stage 3 has merged, giving a critical path of about 20-24 week
     `base/io` already does), or give `ar-mcp-testing` a test-scope dependency on `ar-utils`,
     pulling the engine stack into the MCP modules' test classpath? (§3.5)
 15. **Environment-injected JVM options.** Should the start check refuse to start when
-    `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS` is set (reviewer
-    recommendation, §2.5 item 4)? Some hosts may set one of them for unrelated reasons
+    `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS` is set (proposed as §2.5
+    item 5)? Some hosts may set one of them for unrelated reasons
     (proxy or memory settings), and those hosts would need it unset for MCP servers.
 16. **Outbound HTTP from server modules.** `UpstreamClient` (§2.3) is the only way to use a
     `ForwardingCredential`. Should it also be the only outbound HTTP client server modules may
