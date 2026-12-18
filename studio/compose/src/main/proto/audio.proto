@@ -91,17 +91,11 @@ message WaveDetailData {
   // The tempo estimator version the computed tempo was produced under. Additive.
   string tempo_estimator_version = 29;
 
-  // How many times the key (and tempo) correction has changed: set, explicit none or
-  // removed. An analysis job compares these between the copy it read and the record
-  // stored when it writes, so a correction set and removed while the job ran still
-  // keeps the cleared estimator version. Additive.
-  int32 key_correction_revision = 30;
-  int32 tempo_correction_revision = 31;
-
   // Marks the record's history: a record that replaced the stored one wholesale gets a
   // new value, so an analysis job holding a copy of the replaced record does not compare
-  // its correction revisions with the replacement's. 0 when never replaced. Additive.
-  int64 history = 32;
+  // the correction revisions it read (KeyEstimate and TempoEstimate correction_revision)
+  // with the replacement's. 0 when never replaced. Additive.
+  int64 history = 30;
 
   reserved 1;
 }
@@ -117,12 +111,8 @@ message InstrumentEstimate {
   // hasUser()/getUser()/setUser() accessors are kept.
   oneof correction {
     InstrumentClassification user = 2;
-    NoValue none = 4;
+    NoValue none = 3;
   }
-  // Field 3 was a separate "user stated none" flag beside `user`; never reuse it.
-  // A record that still carries it is migrated when it is read.
-  reserved 3;
-  reserved "user_none";
 }
 
 // The "none" choice of a value: a person stated an attribute has no value.
@@ -154,12 +144,13 @@ message KeyEstimate {
   // hasUser()/getUser()/setUser() accessors are kept.
   oneof correction {
     MusicalKey user = 2;
-    NoValue none = 4;
+    NoValue none = 3;
   }
-  // Field 3 was a separate "user stated none" flag beside `user`; never reuse it.
-  // A record that still carries it is migrated when it is read.
-  reserved 3;
-  reserved "user_none";
+  // How many times the correction has changed: set, none or removed. An analysis job
+  // compares this between the copy it read and the record stored when it writes, so a
+  // correction set and removed while the job ran still keeps the cleared estimator
+  // version. Comparable only within one WaveDetailData history. Additive.
+  int32 correction_revision = 4;
 }
 
 // A musical key: a tonic pitch class within a pitch system, and a scale/mode.
@@ -202,10 +193,11 @@ message TempoEstimate {
   // The person's correction: a tempo, or a TempoValue holding `none` when the
   // person stated the sample has no tempo. Unset when there is no correction.
   optional TempoValue user = 2;
-  // Field 3 was a separate "user stated none" flag beside `user`; never reuse it.
-  // A record that still carries it is migrated when it is read.
-  reserved 3;
-  reserved "user_none";
+  // How many times the correction has changed: set, none or removed. An analysis job
+  // compares this between the copy it read and the record stored when it writes, so a
+  // correction set and removed while the job ran still keeps the cleared estimator
+  // version. Comparable only within one WaveDetailData history. Additive.
+  int32 correction_revision = 3;
 }
 
 // Tempo in beats per minute, or none: some sounds have no tempo. BPM is a

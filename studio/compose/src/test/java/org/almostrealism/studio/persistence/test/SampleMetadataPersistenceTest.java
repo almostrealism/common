@@ -39,7 +39,6 @@ import org.junit.Test;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -523,61 +522,36 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A record written with the retired "user stated none" flag (field 3 of each estimate, beside the
-	 * user slot) still reads as a none correction, and is written back in the new shape without it.
-	 *
-	 * @throws IOException if the hand-built bytes cannot be parsed
+	 * Each correction revision is written in its own attribute's estimate, beside the correction it
+	 * counts, and a removed correction with no computed value still writes its estimate so the
+	 * revision survives; an attribute whose correction never changed writes no estimate at all.
 	 */
 	@Test(timeout = 10000)
-	public void legacyUserNoneFlagIsMigratedOnLoad() throws IOException {
-		Audio.WaveDetailData legacy = Audio.WaveDetailData.newBuilder()
-				.setIdentifier("legacy")
-				.setSampleRate(44100)
-				.setKey(Audio.KeyEstimate.parseFrom(withLegacyNone(Audio.KeyEstimate.newBuilder()
-						.setComputed(AudioLibraryPersistence.encode(keyed(COMPUTED_KEY), null).getKey().getComputed())
-						.build().toByteArray())))
-				.setTempo(Audio.TempoEstimate.parseFrom(withLegacyNone(Audio.TempoEstimate.newBuilder()
-						.setComputed(Audio.TempoValue.newBuilder().setBpm(120.0)).build().toByteArray())))
-				.setInstrument(Audio.InstrumentEstimate.parseFrom(withLegacyNone(new byte[0])))
-				.build();
+	public void correctionRevisionIsWrittenInItsEstimate() {
+		WaveDetails details = completeDetails("revision");
+		details.setKeyOverride(USER_KEY);
+		details.setKeyOverride(null);
+		details.setTempoOverride(USER_TEMPO);
 
-		WaveDetails decoded = AudioLibraryPersistence.decode(legacy);
-		Assert.assertTrue(decoded.isKeyOverrideNone());
-		Assert.assertEquals(COMPUTED_KEY, decoded.getComputedKey());
-		Assert.assertTrue(decoded.isTempoOverrideNone());
-		Assert.assertEquals(120.0, decoded.getComputedTempo().bpm(), 0.0);
-		Assert.assertTrue(decoded.isInstrumentOverrideNone());
+		Audio.WaveDetailData data = AudioLibraryPersistence.encode(details, null);
+		Assert.assertTrue(data.hasKey());
+		Assert.assertEquals(Audio.KeyEstimate.CorrectionCase.CORRECTION_NOT_SET, data.getKey().getCorrectionCase());
+		Assert.assertFalse(data.getKey().hasComputed());
+		Assert.assertEquals(2, data.getKey().getCorrectionRevision());
+		Assert.assertEquals(1, data.getTempo().getCorrectionRevision());
+		Assert.assertFalse(data.hasInstrument());
 
-		Audio.WaveDetailData migrated = AudioLibraryPersistence.encode(decoded, null);
-		Assert.assertEquals(Audio.KeyEstimate.CorrectionCase.NONE, migrated.getKey().getCorrectionCase());
-		Assert.assertFalse("the retired field was written again", migrated.getKey().getUnknownFields()
-				.hasField(AudioLibraryPersistence.LEGACY_USER_NONE_FIELD));
-		Assert.assertTrue(AudioLibraryPersistence.decode(migrated).isTempoOverrideNone());
-	}
+		WaveDetails decoded = AudioLibraryPersistence.decode(data);
+		Assert.assertFalse(decoded.isKeyUserSet());
+		Assert.assertNull(decoded.getKey());
+		Assert.assertEquals(2, decoded.getKeyCorrectionRevision());
+		Assert.assertEquals(USER_TEMPO, decoded.getTempoOverride());
+		Assert.assertEquals(1, decoded.getTempoCorrectionRevision());
 
-	/**
-	 * Returns a complete record whose key slot holds the given computed key, to encode it.
-	 *
-	 * @param key the computed key
-	 * @return the record
-	 */
-	private WaveDetails keyed(MusicalKey key) {
-		WaveDetails details = completeDetails("keyed");
-		details.setComputedKey(key);
-		return details;
-	}
-
-	/**
-	 * Appends the retired flag, field 3 as a varint of 1, to an encoded estimate, as a record
-	 * written before the user slot could hold none carried it.
-	 *
-	 * @param estimate the encoded estimate
-	 * @return the estimate's bytes with the flag set
-	 */
-	private static byte[] withLegacyNone(byte[] estimate) {
-		byte[] out = Arrays.copyOf(estimate, estimate.length + 2);
-		out[estimate.length] = (byte) (AudioLibraryPersistence.LEGACY_USER_NONE_FIELD << 3);
-		out[estimate.length + 1] = 1;
-		return out;
+		WaveDetails untouched = completeDetails("untouched");
+		Audio.WaveDetailData empty = AudioLibraryPersistence.encode(untouched, null);
+		Assert.assertFalse(empty.hasKey());
+		Assert.assertFalse(empty.hasTempo());
+		Assert.assertEquals(0, AudioLibraryPersistence.decode(empty).getKeyCorrectionRevision());
 	}
 }

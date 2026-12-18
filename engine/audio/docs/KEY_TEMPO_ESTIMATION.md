@@ -245,9 +245,7 @@ In the protobuf schema the user slot carries the none choice itself. `TempoValue
 no "none" of their own, so `KeyEstimate` and `InstrumentEstimate` hold the correction in a
 `oneof correction` whose choices are the value, still named `user` and still field 2 (so earlier
 records read unchanged and the generated `hasUser()`/`getUser()`/`setUser()` accessors are kept), or
-`NoValue none`. An earlier draft kept a separate `user_none` flag (field 3) beside the slot; that
-field is reserved, and a record that still carries it is read as a correction to none and written
-back in the new shape (`AudioLibraryPersistence.correction`).
+`NoValue none`.
 
 Corrections are made through `AudioLibrary.update(identifier, change)`, which reads the stored
 record, applies the change and writes it back under a per-record lock (`RecordWrites`, striped by
@@ -256,8 +254,9 @@ can be older than a correction made meanwhile. Before writing, the job takes the
 the stored record and carries its person-owned fields onto its copy with
 `WaveDetails.copyUserFieldsFrom`: the rank and the corrections (values and nones) of the
 instrument, key and tempo. Every change to the key (or tempo) correction advances a per-attribute
-correction revision, persisted with the record (`key_correction_revision`,
-`tempo_correction_revision`); assigning the correction already present, or removing one that is
+correction revision, persisted beside the correction it counts (`KeyEstimate.correction_revision`,
+`TempoEstimate.correction_revision`; an estimate whose correction was removed is still written so
+its revision survives); assigning the correction already present, or removing one that is
 not there, changes nothing and does not advance it. When the revision differs between the job's
 copy and the stored record, the stored estimator version travels with the correction, so a removed
 correction is still re-estimated on the next pass, even when it was set and removed again while the

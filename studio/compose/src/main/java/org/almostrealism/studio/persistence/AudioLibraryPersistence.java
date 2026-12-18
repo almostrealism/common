@@ -16,9 +16,7 @@
 
 package org.almostrealism.studio.persistence;
 
-import com.google.protobuf.Message;
 import com.google.protobuf.MessageLite;
-import com.google.protobuf.UnknownFieldSet;
 import io.almostrealism.code.Precision;
 import org.almostrealism.audio.AudioLibrary;
 import org.almostrealism.audio.api.Audio;
@@ -142,12 +140,6 @@ public class AudioLibraryPersistence {
 
 	/** Rate window in milliseconds for loadSingleDetail call tracking. */
 	static final long SINGLE_DETAIL_RATE_WINDOW_MS = 60_000;
-
-	/**
-	 * The reserved field number of the earlier "user stated none" flag of an instrument, key or
-	 * tempo estimate, read only to migrate records that carry it ({@link #correction}).
-	 */
-	public static final int LEGACY_USER_NONE_FIELD = 3;
 
 	/** The none choice of a user slot; carries nothing. */
 	private static final Audio.NoValue NO_VALUE = Audio.NoValue.getDefaultInstance();
@@ -829,12 +821,14 @@ public class AudioLibraryPersistence {
 		if (details.getIdentifier() != null) data.setIdentifier(details.getIdentifier());
 		if (details.getRank() != null) data.setRank(details.getRank());
 		if (!details.getInstrumentValue().isEmpty()) data.setInstrument(encodeInstrument(details.getInstrumentValue()));
-		if (!details.getKeyValue().isEmpty()) data.setKey(encodeKey(details.getKeyValue()));
-		if (!details.getTempoValue().isEmpty()) data.setTempo(encodeTempo(details.getTempoValue()));
+		if (hasEstimate(details.getKeyValue(), details.getKeyCorrectionRevision())) {
+			data.setKey(encodeKey(details.getKeyValue(), details.getKeyCorrectionRevision()));
+		}
+		if (hasEstimate(details.getTempoValue(), details.getTempoCorrectionRevision())) {
+			data.setTempo(encodeTempo(details.getTempoValue(), details.getTempoCorrectionRevision()));
+		}
 		data.setKeyEstimatorVersion(details.getKeyEstimatorVersion());
 		data.setTempoEstimatorVersion(details.getTempoEstimatorVersion());
-		data.setKeyCorrectionRevision(details.getKeyCorrectionRevision());
-		data.setTempoCorrectionRevision(details.getTempoCorrectionRevision());
 		data.setHistory(details.getHistory());
 		if (details.hasOrigin()) data.setOrigin(encodeOrigin(details.getOrigin()));
 		if (audioPrecision != null) {
@@ -936,13 +930,14 @@ public class AudioLibraryPersistence {
 			Audio.InstrumentEstimate instrument = data.getInstrument();
 			if (instrument.hasComputed()) details.setComputedInstrument(decodeInstrument(instrument.getComputed()));
 			details.setInstrumentCorrection(correction(
-					instrument.hasUser() ? decodeInstrument(instrument.getUser()) : null,
-					instrument.hasNone(), instrument));
+					instrument.hasUser() ? decodeInstrument(instrument.getUser()) : null, instrument.hasNone()));
 		}
 		if (data.hasKey()) {
 			Audio.KeyEstimate key = data.getKey();
 			if (key.hasComputed()) details.setComputedKey(decodeKey(key.getComputed()));
-			details.setKeyCorrection(correction(key.hasUser() ? decodeKey(key.getUser()) : null, key.hasNone(), key));
+			details.setKeyCorrection(correction(key.hasUser() ? decodeKey(key.getUser()) : null, key.hasNone()));
+			// After the correction, whose setter advances the revision
+			details.setKeyCorrectionRevision(key.getCorrectionRevision());
 		}
 		if (data.hasTempo()) {
 			Audio.TempoEstimate tempo = data.getTempo();
@@ -951,13 +946,12 @@ public class AudioLibraryPersistence {
 			}
 			boolean userTempo = tempo.hasUser() && !tempo.getUser().hasNone();
 			details.setTempoCorrection(correction(userTempo ? decodeTempo(tempo.getUser()) : null,
-					tempo.hasUser() && tempo.getUser().hasNone(), tempo));
+					tempo.hasUser() && tempo.getUser().hasNone()));
+			// After the correction, whose setter advances the revision
+			details.setTempoCorrectionRevision(tempo.getCorrectionRevision());
 		}
 		details.setKeyEstimatorVersion(data.getKeyEstimatorVersion());
 		details.setTempoEstimatorVersion(data.getTempoEstimatorVersion());
-		// After the corrections, whose setters advance the revisions
-		details.setKeyCorrectionRevision(data.getKeyCorrectionRevision());
-		details.setTempoCorrectionRevision(data.getTempoCorrectionRevision());
 		details.setHistory(data.getHistory());
 		if (data.hasOrigin()) details.setOrigin(decodeOrigin(data.getOrigin()));
 		if (data.hasData()) details.setData(CollectionEncoder.decode(data.getData()));
@@ -1008,14 +1002,15 @@ public class AudioLibraryPersistence {
 	}
 
 	/**
-	 * Encodes the populated slots of a musical key.
+	 * Encodes the populated slots of a musical key and its correction revision.
 	 *
-	 * @param value the computed and user slots; at least one is populated
+	 * @param value    the computed and user slots
+	 * @param revision the {@link WaveDetails#getKeyCorrectionRevision() correction revision}
 	 * @return the encoded estimate, carrying only the populated slots; a none
 	 *         correction is the {@code none} choice of the {@code correction} oneof
 	 */
-	private static Audio.KeyEstimate encodeKey(OverridableValue<MusicalKey> value) {
-		Audio.KeyEstimate.Builder out = Audio.KeyEstimate.newBuilder();
+	private static Audio.KeyEstimate encodeKey(OverridableValue<MusicalKey> value, int revision) {
+		Audio.KeyEstimate.Builder out = Audio.KeyEstimate.newBuilder().setCorrectionRevision(revision);
 		if (value.computed() != null) out.setComputed(encodeKey(value.computed()));
 		if (value.override() != null) out.setUser(encodeKey(value.override()));
 		if (value.isOverrideNone()) out.setNone(NO_VALUE);
@@ -1079,14 +1074,15 @@ public class AudioLibraryPersistence {
 	}
 
 	/**
-	 * Encodes the populated slots of a tempo.
+	 * Encodes the populated slots of a tempo and its correction revision.
 	 *
-	 * @param value the computed and user slots; at least one is populated
+	 * @param value    the computed and user slots
+	 * @param revision the {@link WaveDetails#getTempoCorrectionRevision() correction revision}
 	 * @return the encoded estimate, carrying only the populated slots; a none
 	 *         correction is a user {@code TempoValue} whose measure is {@code none}
 	 */
-	private static Audio.TempoEstimate encodeTempo(OverridableValue<Tempo> value) {
-		Audio.TempoEstimate.Builder out = Audio.TempoEstimate.newBuilder();
+	private static Audio.TempoEstimate encodeTempo(OverridableValue<Tempo> value, int revision) {
+		Audio.TempoEstimate.Builder out = Audio.TempoEstimate.newBuilder().setCorrectionRevision(revision);
 		if (value.computed() != null) out.setComputed(encodeTempo(value.computed()));
 		if (value.override() != null) out.setUser(encodeTempo(value.override()));
 		if (value.isOverrideNone()) out.setUser(Audio.TempoValue.newBuilder().setNone(NO_VALUE));
@@ -1116,27 +1112,31 @@ public class AudioLibraryPersistence {
 	}
 
 	/**
+	 * Returns whether an attribute's estimate message is written: when it holds a computed value
+	 * or a correction, or when its correction has changed at least once, so a removed correction
+	 * keeps its revision even with nothing else to write.
+	 *
+	 * @param value    the computed and user slots
+	 * @param revision the attribute's correction revision
+	 * @return whether the estimate is written
+	 */
+	private static boolean hasEstimate(OverridableValue<?> value, int revision) {
+		return !value.isEmpty() || revision != 0;
+	}
+
+	/**
 	 * Decodes the user slot of an instrument, key or tempo estimate: the decoded value, or none
 	 * when the slot says the person stated there is no value, or no correction at all.
 	 *
-	 * <p>A record written before the user slot could hold none carried a separate flag, field
-	 * {@value #LEGACY_USER_NONE_FIELD} of the estimate, which the schema now reserves. It is still
-	 * kept by the parser as an unknown field, and is read here as a none correction, so such a
-	 * record is migrated to the new shape the next time it is written.</p>
-	 *
-	 * @param value    the decoded user value, or {@code null} when there is none (or it could not
-	 *                 be read, which is no correction rather than a guess)
-	 * @param none     whether the user slot holds none
-	 * @param estimate the estimate message, checked for the legacy flag
-	 * @param <T>      the type of the attribute's value
+	 * @param value the decoded user value, or {@code null} when there is none (or it could not
+	 *              be read, which is no correction rather than a guess)
+	 * @param none  whether the user slot holds none
+	 * @param <T>   the type of the attribute's value
 	 * @return the correction, or {@code null} when there is none
 	 */
-	private static <T> ValueOption<T> correction(T value, boolean none, Message estimate) {
+	private static <T> ValueOption<T> correction(T value, boolean none) {
 		if (value != null) return ValueOption.of(value);
-		if (none) return ValueOption.none();
-
-		UnknownFieldSet.Field legacy = estimate.getUnknownFields().getField(LEGACY_USER_NONE_FIELD);
-		return legacy.getVarintList().stream().anyMatch(flag -> flag != 0) ? ValueOption.none() : null;
+		return none ? ValueOption.none() : null;
 	}
 
 	/**
