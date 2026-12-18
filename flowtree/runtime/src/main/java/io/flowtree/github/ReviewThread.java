@@ -34,7 +34,7 @@ import java.util.TreeSet;
  * owner writes answered the moment it is written. Instead every reply the
  * reply tool posts ends with {@link #AGENT_REPLY_MARKER}, a hidden HTML comment,
  * and a thread is answered only when it has a reply after its root and its
- * latest comment carries that marker. The same rule is implemented by
+ * latest comment ends with that marker. The same rule is implemented by
  * {@code tools/mcp/manager/review_threads.py} and
  * {@code tools/ci/review_thread_state.py}; all three are driven by
  * {@code tools/ci/testdata/review-thread-cases.json}.</p>
@@ -100,13 +100,16 @@ public record ReviewThread(boolean resolved, int commentCount, String path, int 
 
     /**
      * Returns whether an agent has answered this thread: it has a reply after
-     * its root, and its latest comment carries {@link #AGENT_REPLY_MARKER}. A
-     * single-comment thread never is, whoever wrote it.
+     * its root, and its latest comment, trailing whitespace aside, ends with
+     * {@link #AGENT_REPLY_MARKER} as every agent reply does. A comment that
+     * merely quotes or mentions the marker is not an answer. A single-comment
+     * thread never is, whoever wrote it.
      *
      * @return {@code true} when an agent spoke last
      */
     public boolean isAnswered() {
-        return commentCount > 1 && latestBody != null && latestBody.contains(AGENT_REPLY_MARKER);
+        return commentCount > 1 && latestBody != null
+                && latestBody.stripTrailing().endsWith(AGENT_REPLY_MARKER);
     }
 
     /**

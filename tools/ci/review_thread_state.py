@@ -8,7 +8,7 @@ an owning or companion pull request restarts the owning pipeline, so a review
 pass addresses it).
 
 A thread is answered only when it has a reply after its root comment and its
-latest comment carries :data:`AGENT_REPLY_MARKER`, the hidden HTML comment the
+latest comment ends with :data:`AGENT_REPLY_MARKER`, the hidden HTML comment the
 ``github_pr_reply`` tool appends to every reply an agent posts. The author's
 login never decides it: agents post through the owner's account, so a login
 comparison would call every comment the owner writes answered the moment it is
@@ -48,11 +48,13 @@ MAX_PAGES = 20
 
 def is_answered(comment_bodies):
     """Whether a thread whose comments, root first, have these bodies has been
-    answered by an agent: it has a reply after its root and its latest comment
-    carries :data:`AGENT_REPLY_MARKER`. A single-comment thread never is."""
+    answered by an agent: it has a reply after its root and its latest comment,
+    trailing whitespace aside, ends with :data:`AGENT_REPLY_MARKER` as every
+    agent reply does. A comment that merely quotes the marker is not an answer.
+    A single-comment thread never is."""
     if len(comment_bodies) < 2:
         return False
-    return AGENT_REPLY_MARKER in (comment_bodies[-1] or "")
+    return (comment_bodies[-1] or "").rstrip().endswith(AGENT_REPLY_MARKER)
 
 
 def expects_reply(author):
@@ -64,22 +66,54 @@ def expects_reply(author):
     return "coderabbit" not in (author or "").lower()
 
 
+def read_thread(node):
+    """``(resolved, count, root, latest)`` for one ``reviewThreads`` node, or
+    None when the node does not carry everything the thread's state depends
+    on: a boolean ``isResolved``, its comments as a list whose first entry is
+    an object whenever the thread has a comment, and the latest comment
+    whenever it has a reply. Such a node cannot be told apart from an answered
+    or resolved thread, so it is never guessed at; in particular a reply-bearing
+    thread whose latest comment is missing is not read as its root. An absent
+    ``totalCount`` is taken as the number of comment nodes read. Mirrors
+    ``io.flowtree.github.ReviewThread.from()``."""
+    if not isinstance(node, dict) or not isinstance(node.get("isResolved"), bool):
+        return None
+    comments = node.get("comments")
+    nodes = comments.get("nodes") if isinstance(comments, dict) else None
+    if not isinstance(nodes, list):
+        return None
+    count = comments.get("totalCount", len(nodes))
+    if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+        return None
+    if count == 0:
+        return node["isResolved"], 0, {}, {}
+    root = nodes[0] if nodes else None
+    if not isinstance(root, dict):
+        return None
+    latest_connection = node.get("latest")
+    latest_nodes = latest_connection.get("nodes") if isinstance(latest_connection, dict) else None
+    latest = latest_nodes[0] if isinstance(latest_nodes, list) and latest_nodes else None
+    if count > 1 and not isinstance(latest, dict):
+        return None
+    return node["isResolved"], count, root, latest if isinstance(latest, dict) else root
+
+
 def unanswered(nodes):
     """The unanswered, unresolved threads among GraphQL ``reviewThreads``
     nodes, each as ``{"url", "path", "latest_url", "latest_at"}``: the root
     comment's link and file, and the link and time of the thread's latest
-    comment (its identifier). A thread opened by an account no agent answers
-    (:func:`expects_reply`) is never waiting, so it can neither hold a pull
-    request out of ``ci: ready for review`` nor restart a pipeline."""
+    comment (its identifier), or None when any node is unreadable
+    (:func:`read_thread`), so a partial read never looks like valid feedback.
+    A thread opened by an account no agent answers (:func:`expects_reply`) is
+    never waiting, so it can neither hold a pull request out of
+    ``ci: ready for review`` nor restart a pipeline."""
     waiting = []
     for node in nodes:
-        if node.get("isResolved"):
-            continue
-        comments = node.get("comments") or {}
-        root = ((comments.get("nodes") or [None])[0]) or {}
-        latest = (((node.get("latest") or {}).get("nodes") or [None])[0]) or root
-        count = comments.get("totalCount") or 0
-        if count == 0:
+        thread = read_thread(node)
+        if thread is None:
+            return None
+        resolved, count, root, latest = thread
+        if resolved or count == 0:
             continue
         if not expects_reply((root.get("author") or {}).get("login")):
             continue

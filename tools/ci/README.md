@@ -510,7 +510,9 @@ pull requests) and fixes them in the dependent checkout.
 login: agents post through the owner's own account, so the owner's comments and
 the agents' replies share one login. `github_pr_reply` ends every reply with
 `<!-- flowtree-agent-reply -->`, and a thread is answered only when it has a
-reply after its root and its latest comment carries the marker. The rule is
+reply after its root and its latest comment ends with the marker; a comment
+that merely quotes it is not an answer. A reply-bearing thread read without its
+latest comment makes the whole read fail rather than count as waiting. The rule is
 shared by the MCP server, `review_thread_state.py` and the controller's
 `ReviewThread`, all tested against `testdata/review-thread-cases.json`.
 

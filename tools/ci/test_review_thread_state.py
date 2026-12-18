@@ -63,6 +63,52 @@ class UnansweredTest(unittest.TestCase):
         deleted["comments"]["nodes"][0]["author"] = None
         self.assertEqual(1, len(state.unanswered([deleted])))
 
+    def test_reply_bearing_thread_without_its_latest_comment_is_unreadable(self):
+        node = _node(["root", "reply"])
+        node["latest"] = {"nodes": []}
+        self.assertIsNone(state.read_thread(node))
+        self.assertIsNone(state.unanswered([_node(["other"]), node]))
+        del node["latest"]
+        self.assertIsNone(state.unanswered([node]))
+
+    def test_single_comment_thread_needs_no_latest_comment(self):
+        node = _node(["root"])
+        del node["latest"]
+        self.assertEqual([{"url": "u0", "path": "A.java", "latest_url": "u0",
+                           "latest_at": "2026-12-16T00:00:00Z"}], state.unanswered([node]))
+
+    def test_malformed_nodes_are_unreadable(self):
+        unresolved_unknown = _node(["root"])
+        del unresolved_unknown["isResolved"]
+        bad_count = _node(["root"])
+        bad_count["comments"]["totalCount"] = "2"
+        negative = _node(["root"])
+        negative["comments"]["totalCount"] = -1
+        rootless = _node(["root"])
+        rootless["comments"]["nodes"] = [None]
+        for node in (unresolved_unknown, bad_count, negative, rootless, None):
+            self.assertIsNone(state.unanswered([node]))
+
+    def test_missing_total_count_is_the_node_count(self):
+        node = _node(["root"])
+        del node["comments"]["totalCount"]
+        self.assertEqual(1, len(state.unanswered([node])))
+        empty = {"isResolved": False, "comments": {"nodes": []}}
+        self.assertEqual([], state.unanswered([empty]))
+
+    def test_quoting_the_marker_does_not_answer_a_thread(self):
+        quoted = "Why is %s in your reply? Still broken." % state.AGENT_REPLY_MARKER
+        self.assertEqual(1, len(state.unanswered([_node(["root", quoted])])))
+        reply = "Fixed.\n\n%s\n" % state.AGENT_REPLY_MARKER
+        self.assertEqual([], state.unanswered([_node(["root", reply])]))
+
+    def test_unreadable_page_makes_the_read_none(self):
+        node = _node(["root", "reply"])
+        node["latest"] = {"nodes": []}
+        page = {"data": {"repository": {"pullRequest": {"reviewThreads": {
+            "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": [node]}}}}}
+        self.assertIsNone(state.read_unanswered(lambda q, v: page, "o/r", 5))
+
     def test_expects_reply(self):
         self.assertFalse(state.expects_reply("coderabbitai"))
         self.assertTrue(state.expects_reply("owner"))

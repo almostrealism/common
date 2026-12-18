@@ -135,6 +135,25 @@ public class ReviewThreadTest extends TestSuiteBase {
         assertNull(ReviewThread.from(node));
     }
 
+    /**
+     * A latest comment that quotes the marker mid-text is not an agent reply,
+     * so the thread keeps waiting; a reply ending with the marker followed only
+     * by whitespace is one.
+     */
+    @Test(timeout = 10000)
+    public void quotingTheMarkerDoesNotAnswerAThread() {
+        ReviewThread quoted = new ReviewThread(false, 2, "A.java", 3, "root", "owner", "Fix this.",
+                "follow-up", "Why is " + ReviewThread.AGENT_REPLY_MARKER + " here? Still broken.");
+        assertFalse(quoted.isAnswered());
+        assertTrue(quoted.isWaiting());
+        assertEquals(Set.of("root", "follow-up"), quoted.activityIdentifiers());
+
+        ReviewThread trailing = new ReviewThread(false, 2, "A.java", 3, "root", "owner", "Fix this.",
+                "reply", "Fixed.\n\n" + ReviewThread.AGENT_REPLY_MARKER + "\n  ");
+        assertTrue(trailing.isAnswered());
+        assertFalse(trailing.isWaiting());
+    }
+
     /** CodeRabbit's threads are never ones an agent is expected to answer. */
     @Test(timeout = 10000)
     public void codeRabbitThreadsExpectNoReply() {

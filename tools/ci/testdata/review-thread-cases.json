@@ -47,6 +47,22 @@
       "answered": false
     },
     {
+      "name": "reviewer-quotes-the-marker",
+      "comments": [
+        {"author": "owner", "body": "Please rename this."},
+        {"author": "owner", "body": "Why does the reply end with <!-- flowtree-agent-reply --> here? Still not renamed."}
+      ],
+      "answered": false
+    },
+    {
+      "name": "agent-reply-with-trailing-whitespace",
+      "comments": [
+        {"author": "owner", "body": "Please rename this."},
+        {"author": "owner", "body": "Renamed.\n\n<!-- flowtree-agent-reply -->\n  "}
+      ],
+      "answered": true
+    },
+    {
       "name": "empty-thread",
       "comments": [],
       "answered": false

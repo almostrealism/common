@@ -178,7 +178,7 @@ to, or `null` on a thread's root, and `thread_root_id`: the id of its thread's
 root, the id to pass to `github_pr_reply`. Each root comment also carries its thread's
 state: `thread_comment_count`, `thread_last_author` and `thread_answered`.
 `thread_answered` is `true` only when the thread has a reply after its root
-and its latest comment carries the agent reply marker
+and its latest comment ends with the agent reply marker
 (`review_threads.AGENT_REPLY_MARKER`, a hidden HTML comment `github_pr_reply`
 appends to every reply), and `false` otherwise, so a single-comment thread is
 never answered. It is never decided by the login: agents post through the

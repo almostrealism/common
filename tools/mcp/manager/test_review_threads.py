@@ -387,6 +387,19 @@ class TestAnsweredByMarker(unittest.TestCase):
         self.assertFalse(root["thread_answered"])
 
     @patch.object(server, "_github_graphql_request")
+    def test_comment_quoting_the_marker_is_unanswered(self, mock_gql, *_):
+        follow_up = _node(11, "owner", "2026-12-16T01:00:00Z", reply_to=10)
+        follow_up["body"] = ("Why does %s show up here? Still broken."
+                             % review_threads.AGENT_REPLY_MARKER)
+        mock_gql.return_value = _response([_thread(False, [
+            _node(10, "owner", "2026-12-16T00:00:00Z"), follow_up])], viewer="owner")
+
+        root = next(c for c in server.github_pr_review_comments(pr_number=7)["comments"]
+                    if c["id"] == 10)
+
+        self.assertFalse(root["thread_answered"])
+
+    @patch.object(server, "_github_graphql_request")
     def test_marked_reply_under_the_owner_login_is_answered(self, mock_gql, *_):
         reply = _node(11, "owner", "2026-12-16T01:00:00Z", reply_to=10)
         reply["body"] = review_threads.with_marker("Renamed.")

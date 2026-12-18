@@ -16,7 +16,7 @@ so the owner's review comments and the agents' replies share one login, and a
 login comparison would call every owner comment answered the moment it was
 written. Instead every reply ``github_pr_reply`` posts ends with
 :data:`AGENT_REPLY_MARKER`, a hidden HTML comment, and a thread is answered
-only when it has a reply after its root and its latest comment carries that
+only when it has a reply after its root and its latest comment ends with that
 marker (:func:`is_answered`). The same rule is implemented by
 ``tools/ci/review_thread_state.py`` and ``io.flowtree.github.ReviewThread``;
 all three are driven by ``tools/ci/testdata/review-thread-cases.json``.
@@ -96,8 +96,10 @@ def with_marker(body: str) -> str:
 def is_answered(comment_bodies: list) -> bool:
     """Whether a thread whose comments, in thread order, have these bodies has
     been answered by an agent: it has a reply after its root, and its latest
-    comment carries :data:`AGENT_REPLY_MARKER`. A single-comment thread is
-    never answered, whoever wrote it.
+    comment, trailing whitespace aside, ends with :data:`AGENT_REPLY_MARKER`
+    as :func:`with_marker` writes it. A comment that merely quotes or mentions
+    the marker is not an answer. A single-comment thread is never answered,
+    whoever wrote it.
 
     Args:
         comment_bodies: The bodies of the thread's comments, root first; a
@@ -108,7 +110,7 @@ def is_answered(comment_bodies: list) -> bool:
     """
     if len(comment_bodies) < 2:
         return False
-    return AGENT_REPLY_MARKER in (comment_bodies[-1] or "")
+    return (comment_bodies[-1] or "").rstrip().endswith(AGENT_REPLY_MARKER)
 
 
 def thread_comments(thread: dict) -> list:
