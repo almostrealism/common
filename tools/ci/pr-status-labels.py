@@ -191,7 +191,7 @@ reads ``ci: needs attention``, never ``ci: auto-fix``.
 
 Unanswered review threads. A pull request is never ``ci: ready for review``
 while one of its unresolved review threads is waiting for an answer — no
-thread is answered until an agent reply carrying the reply marker follows it,
+thread is answered until an agent reply ending with the reply marker follows it,
 whoever wrote the thread, since agents post under the owner's own login
 (``review_thread_state.py``). ``hold_for_review_threads`` reads them only for a
 pull request about to be reported ready and reports it ``ci: needs attention``

@@ -41,7 +41,7 @@ started changes nothing on the owning repository either, so no review pass
 would ever address it and the pair sat in ``ci: auto-review`` until someone
 launched a fix by hand. With ``review_threads`` on (``REVIEW_THREADS``, on
 unless set to ``false``) a thread that is unanswered (``review_thread_state``:
-only an agent reply carrying the reply marker answers it, never the login)
+only an agent reply ending with the reply marker answers it, never the login)
 and whose latest comment is newer than that run counts as movement: the
 restart's ``sync=`` key covers the new threads' latest-comment links as well
 as the companion commits, so each new comment restarts the pipeline once. The

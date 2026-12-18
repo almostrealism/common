@@ -1,5 +1,5 @@
 {
-  "description": "Whether a pull-request review thread has been answered by an agent. The rule is the same in every implementation: a thread is answered only when it has a reply after its root comment and its latest comment carries the agent reply marker. The author's login never decides it, because agents post through the owner's account. Shared by tools/mcp/manager/review_threads.py, tools/ci/review_thread_state.py and io.flowtree.github.ReviewThread so the three cannot drift.",
+  "description": "Whether a pull-request review thread has been answered by an agent. The rule is the same in every implementation: a thread is answered only when it has a reply after its root comment and its latest comment ends with the agent reply marker (trailing whitespace aside); a comment that merely quotes the marker is not an answer. The author's login never decides it, because agents post through the owner's account. Shared by tools/mcp/manager/review_threads.py, tools/ci/review_thread_state.py and io.flowtree.github.ReviewThread so the three cannot drift.",
   "marker": "<!-- flowtree-agent-reply -->",
   "cases": [
     {
