@@ -315,6 +315,7 @@ module org.almostrealism.mcp {
 
     exports org.almostrealism.mcp.api;        // annotations, ToolArguments, ToolHandler,
                                               // Caller, ForwardingCredential, UpstreamClient,
+                                              // WorkstreamCredentials, UpstreamCredential,
                                               // ToolFailure, StringValue, results
     exports org.almostrealism.mcp.launch;     // McpServerDefinition (SPI), Launcher.main
 
@@ -353,13 +354,34 @@ which the block above does not export to server modules:
   hosts tool code.
 - ar-manager is a named module on the module path, and its tools mint workstream-scoped tokens
   today (§1.3, the `workspace_secret_*` tools). Following the recommendation of
-  [Q17](#8-open-questions-for-the-owner), the framework mints them instead: the exported API
-  offers a method that takes a workstream id and returns a `ForwardingCredential`, using the
-  shared secret from the server's `AuthConfiguration`. A server launched without a shared
-  secret gets a launch-time failure if it declares a tool that needs one. Tool code never
-  holds the secret or a token string.
-  <!-- TODO(review): name the exported type/package of the minting method (pin it in ApiSurfaceTest) and how a tool declares it needs the shared secret. -->
-
+  [Q17](#8-open-questions-for-the-owner), the framework mints them instead, using the shared
+  secret from the server's `AuthConfiguration`. Tool code never holds the secret or a token
+  string. Concretely:
+  - **The type.** `WorkstreamCredentials`, an exported interface in
+    `org.almostrealism.mcp.api` with one method,
+    `ForwardingCredential forWorkstream(WorkstreamId workstreamId)`. The job id
+    (`ar-manager`) and the TTL (60 seconds) are fixed by the framework, matching
+    `_mint_temp_token` today (§1.3); neither is a parameter. The only implementation is
+    internal (`.auth.internal`), so tool code cannot construct one. `ApiSurfaceTest` pins the
+    interface and its single signature.
+  - **How a tool asks for it.** `@McpTool` gains an attribute,
+    `credentials = UpstreamCredential.WORKSTREAM` (default `NONE`; `UpstreamCredential` an
+    exported enum). `Caller` gains a component `Optional<WorkstreamCredentials>
+    workstreamCredentials`, which the dispatcher fills only for a tool that declares
+    `WORKSTREAM`. This keeps the handler signature at exactly `(A arguments, Caller caller)`,
+    the same route `Caller.bearer()` already uses for stdio, rather than adding a third
+    parameter or constructor injection. The attribute is published in the manifest and the
+    generated docs page ([§3.3](#33-generated-documentation)), so a reviewer sees which tools
+    can mint.
+  - **Launch-time failure.** The launcher refuses to start a server whose registry contains a
+    `WORKSTREAM` tool when its `AuthConfiguration` has no shared secret, naming the tools.
+    Today the Python tools return `"Shared secret not configured on ar-manager"` per call
+    instead; that is a deliberate behavioural difference for the contract suite (§5.2) to
+    record.
+  - **What it does not restrict.** The framework mints for whatever workstream the tool passes.
+    Whether the caller may act on that workstream stays server logic, as it is today
+    (`_require_workstream_in_scope` in both `workspace_secret_*` tools, before minting); see
+    the scope-check paragraph below.
 
 If the owner answers Q17 the other way, the smallest change is a qualified export,
 `exports org.almostrealism.mcp.tokens to org.almostrealism.mcp.manager;`, with the shared
@@ -377,7 +399,8 @@ public record Caller(
         String label,                       // "tmp:{ws}/{job}" or the static token's label
         Set<String> workspaceScopes,        // empty = unscoped
         Verification verification,         // VERIFIED (HTTP, HMAC checked) or ASSERTED (stdio, see below)
-        Optional<ForwardingCredential> bearer) { }  // stdio only; empty for every HTTP caller
+        Optional<ForwardingCredential> bearer,      // stdio only; empty for every HTTP caller
+        Optional<WorkstreamCredentials> workstreamCredentials) { }  // only for credentials = WORKSTREAM
 ```
 
 `ForwardingCredential` is an exported final class with no public constructor and no
@@ -1030,8 +1053,10 @@ class.
   - `TemporaryTokens`;
   - the static token file;
   - `Caller` construction;
-  - `ForwardingCredential` and `UpstreamClient` (§2.3), including the framework method that
-    mints a workstream-scoped `ForwardingCredential` (§2.3, Q17);
+  - `ForwardingCredential` and `UpstreamClient` (§2.3);
+  - `WorkstreamCredentials`, the `@McpTool(credentials = ...)` attribute, the
+    `Caller.workstreamCredentials()` component and the launch-time refusal of a `WORKSTREAM`
+    tool without a shared secret (§2.3, Q17);
   - declarative scope enforcement;
   - `SecretsRequestHandler` delegating to `TemporaryTokens`.
 - **Tests:**
@@ -1043,6 +1068,11 @@ class.
   - `UpstreamClientTest` (against `FakeUpstream`-style JDK `HttpServer` fakes: the credential
     reaches the configured upstream as `Authorization`, an unconfigured upstream name is
     refused, a redirect is not followed);
+  - `WorkstreamCredentialsTest` (a `WORKSTREAM` tool's credential reaches `FakeUpstream` as an
+    `armt_tmp_` token for the requested workstream, job id `ar-manager`, 60-second expiry,
+    that the controller's verifier accepts; a `NONE` tool's `Caller` has no
+    `workstreamCredentials`; a server with a `WORKSTREAM` tool and no shared secret refuses
+    to start);
   - `RateLimitTest`;
   - `SdkInteroperabilityTest` (official SDK client over HTTP and stdio);
   - the existing `SecretsEndpointTest`, unchanged and passing.
@@ -1279,9 +1309,13 @@ with Stage 7 once Stage 3 has merged, giving a critical path of about 20-24 week
     `TemporaryTokens` would be exported to ar-manager (qualified, §2.3) and the shared secret
     handed to tool code as launch configuration. That tool code could then mint a token for
     any workstream and any job id, with any TTL. The alternative, which §2.3 and §5.3 are
-    written against, keeps the secret inside the framework: a framework method takes a
-    workstream id and returns a `ForwardingCredential` (job id and TTL fixed by the
-    framework), which only `UpstreamClient` accepts, and `TemporaryTokens` stays unexported
-    to server modules. It is stricter. It also widens `UpstreamClient` to ar-manager's
-    controller calls, which ties this question to Q16. Recommendation: the framework mints,
+    written against, keeps the secret inside the framework: `WorkstreamCredentials`, handed
+    only to tools declared `credentials = WORKSTREAM`, takes a workstream id and returns a
+    `ForwardingCredential` (job id and TTL fixed by the framework), which only `UpstreamClient`
+    accepts, and `TemporaryTokens` stays unexported to server modules. It is stricter, but
+    not complete: such a tool can still obtain a credential for any workstream id it passes,
+    and only the server's own `_require_workstream_in_scope`-style check stops it. Binding the
+    credential to the caller's verified workspace scopes inside the framework would close that,
+    but needs the controller lookups that §2.3 leaves to server logic. Framework minting also
+    widens `UpstreamClient` to ar-manager's controller calls, which ties this question to Q16. Recommendation: the framework mints,
     because it applies §2.3's opaque-credential rule to the one credential that is worth most.
