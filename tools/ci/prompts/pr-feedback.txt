@@ -21,9 +21,16 @@ part of this task — it is not a separate job for a later session.
   thread reading as unaddressed — that has caused the same feedback to be
   re-raised across many sessions in a row.
   In `github_pr_review_comments`, a root comment with `thread_answered: false`
-  is a thread whose latest comment is from a reviewer, not from you. That is
-  the set still waiting for an answer. `thread_answered: null` means your
-  account could not be determined; judge those threads by `thread_last_author`.
+  is a thread no agent has answered since its latest comment. That is the set
+  still waiting for an answer. Do not judge a thread by `thread_last_author`:
+  you post through the owner's account, so a comment the owner wrote carries
+  the same login as your own replies, and it is the most important feedback
+  there is. `github_pr_reply` marks every reply it posts, and only a marked
+  reply answers a thread.
+- The listing covers every open pull request of this branch, including the
+  companion pull requests in dependent repositories (each item names its
+  `repo`). A companion's threads are this branch's feedback too: fix them in
+  that repository's checkout and reply there.
 
 **Who you are answering decides whether to answer at all.** Your fixes are not
 pushed at the moment you reply. A commenter that re-reads the branch as soon as

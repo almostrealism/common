@@ -497,17 +497,43 @@ and handing the skipped review to the owning workstream would review without the
 owner's build against the new companion code. A watcher in the owning repository
 needs only its own token and read access to the companions, and is opt-in.
 
-**The restarted review is usually a repeat.** The owner's head did not move, so
-the restarted validate run's auto-review is the same pass that already ran on
-that head, and the controller skips it as a repeat ("already ran on commit ...
-and no review thread has opened since"). Without more, nothing then started the
-test runs and the owning pull request sat at `ci: auto-review`, then
-`ci: stalled`. A skipped repeat of a pass that ended without a change to review is therefore
-treated as a clean review: when the
-validate run's gates passed (`auto-review-submit` sends `SETTLE_WITHOUT_REVIEW`,
-which `submit-agent-job.sh` forwards as `settleWithoutReview`), the controller
-starts the test runs of the owner and of every companion with an open pull
-request, the way a settled review would, and reports `settledCi` in its answer.
+**Companion threads restart the owner too.** A review thread on either pull
+request that no agent has answered — a new thread, or a new comment on one an
+agent already answered — is also something left to change, though neither head
+moved. `companion-sync.py` reads the threads of the owning and companion pull
+requests (`review_thread_state.py`) and restarts the owning validate run for a
+thread whose latest comment is newer than that run, keying the restart on the
+companion commits and the threads' latest comments together. The restarted
+review lists the companion's threads (`github_pr_review_comments` covers both
+pull requests) and fixes them in the dependent checkout.
+
+**Whether a thread is answered** is read from a hidden marker, never from a
+login: agents post through the owner's own account, so the owner's comments and
+the agents' replies share one login. `github_pr_reply` ends every reply with
+`<!-- flowtree-agent-reply -->`, and a thread is answered only when it has a
+reply after its root and its latest comment ends with the marker; a comment
+that merely quotes it is not an answer. A reply-bearing thread read without its
+latest comment makes the whole read fail rather than count as waiting. The rule is
+shared by the MCP server, `review_thread_state.py` and the controller's
+`ReviewThread`, all tested against `testdata/review-thread-cases.json`.
+
+**The repeat check covers the pair.** The controller's dedupe key for a
+remediation pass (`ReviewActivity`) holds the owning pull request's unresolved
+threads, the latest comment of each thread still waiting for an answer, and,
+for every companion pull request, its head commit and the same thread
+identifiers. A companion-only push or a new comment on a companion thread is
+therefore new activity: the restarted review dispatches rather than being
+skipped as a repeat of a pass that never saw that content. An agent's reply
+that answers a thread is never new activity.
+
+**A repeat still settles when nothing waits.** When the content really is the
+same — a retried submission, or a validate run restarted for nothing new — the
+controller skips the repeat. A skipped repeat of a pass that ended without a
+change to review is treated as a clean review: when the validate run's gates
+passed (`auto-review-submit` sends `SETTLE_WITHOUT_REVIEW`, which
+`submit-agent-job.sh` forwards as `settleWithoutReview`), the controller starts
+the test runs of the owner and of every companion with an open pull request,
+the way a settled review would, and reports `settledCi` in its answer.
 `submit-agent-job.sh` marks the owning head commit with a successful
 `settled-ci` status and the labeller reads **`ci: full tests`**. The same path
 covers automated jobs being off: the controller refuses every automated
@@ -517,6 +543,33 @@ that then fails has its fix refused like any automated job, so it reads
 `ci: needs attention`, never `ci: auto-fix`. A repeat of a pass that is still
 running, or that failed, is skipped without starting anything: the review's own
 completion (or a new commit) moves the pull request on.
+
+**Every pass ends somewhere.** A review pass ends in a fix commit (a new
+pipeline run), in the test runs starting (`ci: full tests`), or in
+**`ci: needs attention`** with the reason — never in `ci: auto-review` with
+nothing running:
+
+- A settled repeat while a review thread on either pull request still waits for
+  an answer does not settle: the pass that ended without a change left it
+  unanswered. The controller skips it without starting the test runs, naming the
+  threads; `submit-agent-job.sh` records the failing `remediation-submitted`
+  status.
+- A review job that changed nothing while threads in a repository it did not
+  commit to wait is held by the completion gate and ends `DEGRADED`; a pass that
+  ends `BLOCKED`, `FAILED` or `DEGRADED` without a commit is reported by the
+  controller as the failing `remediation-outcome` status with a comment.
+- A pass that settled the loop whose test runs the controller could not start is
+  reported the same way.
+- `pr-status-labels.py` holds `ci: ready for review` back as
+  `ci: needs attention` while the pull request has an unanswered thread
+  (`review-threads` input, on by default). A thread opened by CodeRabbit is never
+  unanswered: agents never reply to it, so `review_thread_state.py` and the
+  controller (`ReviewThread.expectsReply()`) both leave it out.
+
+A job whose work was only in a dependent repository leaves the owning checkout
+unchanged, so the phases that review the owning checkout's changes and could
+commit to it — the second-pass review, deduplication, organizational placement
+and the object-oriented design review — are skipped for it.
 
 The owner's test run is keyed on the pair, not on the owner's head alone. A
 `deployment:` trigger starts nothing for a commit that already has its
@@ -530,16 +583,13 @@ starts nothing. A companion's own run is keyed on its head alone. A
 `workflow:` trigger has no such record and keys on the head commit only; its
 checks gate nothing.
 
-Why the repeat settles rather than counting companion heads in the dedupe key:
-the controller would have to read every companion head from GitHub on each
-submission and keep them in the remediation record, and most companion moves
-(a master merge, a checkstyle fix) are content the last review already saw, so
-re-reviewing them would only spend passes against the per-PR cap. A companion
-change that does need a look gets a review thread, which lifts the repeat skip,
-and both repositories' test runs and `All Checks` still gate the merge. A
-consumer repository using the shared scripts opts in by setting
+A consumer repository using the shared scripts opts in by setting
 `SETTLE_WITHOUT_REVIEW` on its own submit step from its own "gates passed"
 signal; the controller does the rest with the credentials it already holds.
+The companion heads and threads cost the controller one pull request and one
+thread listing per dependent repository on each submission; a companion it
+cannot read makes the activity unknown, so the pass dispatches rather than
+being skipped on a partial view.
 
 ## Coverage (`coverage/`)
 

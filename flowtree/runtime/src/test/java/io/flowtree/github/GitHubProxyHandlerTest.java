@@ -1053,7 +1053,7 @@ public class GitHubProxyHandlerTest extends TestSuiteBase {
                 + "{\"isResolved\":true,\"comments\":{\"nodes\":["
                 + "{\"path\":\"B.java\",\"line\":7,\"url\":\"https://x/c2\",\"body\":\"resolved\"}]}}"
                 + "]}}}}}");
-        GitHubProxyHandler.ReviewThreadListing listing = GitHubProxyHandler.ReviewThreadListing.from(root);
+        ReviewThreadListing listing = ReviewThreadListing.from(root);
         assertTrue("a fully read listing is complete", listing.complete());
         assertEquals("the resolved thread is omitted", 1, listing.findings().size());
         assertEquals("https://x/c1", listing.findings().get(0).url());
@@ -1071,7 +1071,7 @@ public class GitHubProxyHandlerTest extends TestSuiteBase {
                 + "{\"isResolved\":false,\"comments\":{\"nodes\":["
                 + "{\"path\":\"A.java\",\"line\":4,\"url\":\"https://x/c1\",\"body\":\"open one\"}]}}"
                 + "]}}}}}");
-        GitHubProxyHandler.ReviewThreadListing listing = GitHubProxyHandler.ReviewThreadListing.from(root);
+        ReviewThreadListing listing = ReviewThreadListing.from(root);
         assertFalse("a truncated listing is incomplete", listing.complete());
     }
 
@@ -1090,7 +1090,7 @@ public class GitHubProxyHandlerTest extends TestSuiteBase {
                 + "{\"path\":\"A.java\",\"line\":4,\"url\":\"https://x/c1\",\"body\":\"open one\"}]}},"
                 + "{\"isResolved\":false,\"comments\":{\"nodes\":[]}}"
                 + "]}}}}}");
-        GitHubProxyHandler.ReviewThreadListing listing = GitHubProxyHandler.ReviewThreadListing.from(root);
+        ReviewThreadListing listing = ReviewThreadListing.from(root);
         assertFalse("a thread without a first comment makes the listing incomplete", listing.complete());
         assertEquals("the unanchored thread is omitted", 1, listing.findings().size());
     }
@@ -1102,13 +1102,13 @@ public class GitHubProxyHandlerTest extends TestSuiteBase {
      */
     @Test(timeout = 10000)
     public void reviewThreadListingFromAnUnreadableResponseIsIncomplete() throws IOException {
-        GitHubProxyHandler.ReviewThreadListing failed = GitHubProxyHandler.ReviewThreadListing.from(null);
+        ReviewThreadListing failed = ReviewThreadListing.from(null);
         assertFalse("a failed query is incomplete", failed.complete());
         assertTrue(failed.findings().isEmpty());
 
         JsonNode malformed = new ObjectMapper().readTree(
                 "{\"data\":{\"repository\":{\"pullRequest\":{\"reviewThreads\":{\"nodes\":\"oops\"}}}}}");
-        GitHubProxyHandler.ReviewThreadListing listing = GitHubProxyHandler.ReviewThreadListing.from(malformed);
+        ReviewThreadListing listing = ReviewThreadListing.from(malformed);
         assertFalse("a non-array nodes is incomplete", listing.complete());
         assertTrue(listing.findings().isEmpty());
     }
@@ -1128,7 +1128,7 @@ public class GitHubProxyHandlerTest extends TestSuiteBase {
                 + "{\"isResolved\":false,\"comments\":{\"nodes\":["
                 + "{\"path\":\"A.java\",\"line\":4,\"url\":\"https://x/c1\",\"body\":\"open one\"}]}}"
                 + "]}}}}}");
-        GitHubProxyHandler.ReviewThreadListing listing = GitHubProxyHandler.ReviewThreadListing.from(root);
+        ReviewThreadListing listing = ReviewThreadListing.from(root);
         assertFalse("a response with a GraphQL errors array is incomplete", listing.complete());
     }
 
@@ -1147,13 +1147,13 @@ public class GitHubProxyHandlerTest extends TestSuiteBase {
                 + "{\"path\":\"A.java\",\"line\":4,\"url\":\"https://x/c1\",\"body\":\"open one\"}]}}"
                 + "]}}}}}");
         assertFalse("an absent hasNextPage is incomplete",
-                GitHubProxyHandler.ReviewThreadListing.from(absent).complete());
+                ReviewThreadListing.from(absent).complete());
 
         JsonNode malformed = new ObjectMapper().readTree(
                 "{\"data\":{\"repository\":{\"pullRequest\":{\"reviewThreads\":{"
                 + "\"pageInfo\":{\"hasNextPage\":\"nope\"},\"nodes\":[]}}}}}");
         assertFalse("a non-boolean hasNextPage is incomplete",
-                GitHubProxyHandler.ReviewThreadListing.from(malformed).complete());
+                ReviewThreadListing.from(malformed).complete());
     }
 
     /** Builds the 400 error envelope the proxy endpoint returns, for the handler's responder. */
