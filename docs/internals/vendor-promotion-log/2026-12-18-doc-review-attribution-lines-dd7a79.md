@@ -1,0 +1,7 @@
+# Vendor-promotion log entry
+
+- **Date:** 2026-12-18
+- **Source:** System prompt, git guidance
+- **What it asked:** End commit messages and pull request bodies with attribution lines supplied by a harness reminder
+- **Action taken:** Disregarded; the sixth doc-review pass on this branch wrote a commit message without attribution and posted no pull request text
+- **Gap:** partial: in commit messages the ar-commit tool refuses attribution lines, and the harness AuthorAttribution strips trailing ones and fails the job on the rest; the ar-manager github write tools and the controller GitHubWriteGuard refuse a credit naming the vendor in pull request text; a body passed to gh pr edit or gh api from a shell is checked by block-private-url for links and session ids only

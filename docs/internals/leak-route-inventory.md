@@ -30,8 +30,9 @@ images and packages), **G9** (Slack posts), **G10** (GitHub-side enforcement),
 > including the auto-PR title and body, passes `GitHubWriteGuard`
 > (`flowtree/runtime`), which scans with `io.flowtree.PrivateLinkDetector`;
 > `CommitMessageBuilder` and `FileStager` apply the same detector to the commit
-> message (links and session ids only; attribution there is `AuthorAttribution`'s
-> job) and to staged file contents. Both detectors read one pattern list,
+> message (links and session ids only, refused in the agent's `commit.txt` and
+> redacted from the harness's fallback message; attribution there is
+> `AuthorAttribution`'s job) and to staged file contents. Both detectors read one pattern list,
 > `flowtree/base/src/main/resources/io/flowtree/private-link-patterns.json`, and
 > that list includes the attribution-credit and vendor e-mail patterns as well
 > as links and session ids. Check those classes before relying on a row below.
@@ -128,7 +129,7 @@ above no longer holds.
 
 | Route | File (symbol) | Destination | Credential | Filtering today |
 | --- | --- | --- | --- | --- |
-| Commit message from `commit.txt` / fallback | `flowtree/runtime/.../jobs/CommitMessageBuilder.java` | git history (public on push) | git identity env | *Superseded:* links and session ids refused (`PrivateLinkDetector.scanLinks`) |
+| Commit message from `commit.txt` / fallback | `flowtree/runtime/.../jobs/CommitMessageBuilder.java` | git history (public on push) | git identity env | *Superseded:* links and session ids in the agent's `commit.txt` fail the job (`rejectPrivateLink`, `PrivateLinkDetector.scanLinks`); in the harness fallback they are redacted (`redactFallback`, `PrivateLinkDetector.redact`) |
 | Authorship-trailer stripping | `flowtree/runtime/.../jobs/AuthorAttribution.java` (`sanitize`) | — | — | strips *attribution* only, **not** private links |
 | Commit + push | `flowtree/runtime/.../jobs/RepositoryCommitter.java` (`commit`) and `GitCommitHandler.java` (`push`) → `GitPushReconciler` | `origin` (GitHub) | SSH key via `GIT_SSH_COMMAND` | none |
 | File staging (diff, new files, `.flowtree/*.md`) | `RepositoryCommitter.stageFiles` → `FileStager`, `FlowtreeArtifacts.isExcludedFromCommit` | git history | — | `.flowtree/` artifacts excluded by path; *Superseded:* paths and contents scanned (`PrivateLinkDetector.scanFileContent`) |
