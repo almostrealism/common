@@ -179,12 +179,13 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
         Function<String, String> message = workstreamId -> {
             Workstream ws = notifiers.workstreamFor(workstreamId);
             return escalation.compose(ws == null ? null : ws.getRepoUrl(),
-                    ws == null ? null : ws.getDefaultBranch(), budget);
+                    ws == null ? null : ws.getDefaultBranch(),
+                    ws == null ? null : ws.getDependentRepos(), budget);
         };
         Function<String, PullRequestEscalation> pullRequest = workstreamId -> {
             Workstream ws = notifiers.workstreamFor(workstreamId);
             return ws == null ? PullRequestEscalation.NONE
-                    : escalation.pullRequest(ws.getRepoUrl(), ws.getDefaultBranch());
+                    : escalation.pullRequest(ws.getRepoUrl(), ws.getDefaultBranch(), ws.getDependentRepos());
         };
         return new RemediationBudgetGuard(store, budget, notifier, message, pullRequest);
     }
@@ -337,6 +338,11 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
                 return new Skip("The last remediation pass of this kind already ran on commit "
                     + triggerCommit + " without a change to review and no review thread has opened since",
                     true);
+            case UNANSWERED_THREADS:
+                return new Skip("The last remediation pass of this kind already ran on commit "
+                    + triggerCommit + " without a change, but " + activity.getWaitingThreads().size()
+                    + " review thread(s) are still waiting for an answer: "
+                    + String.join(" ", activity.getWaitingThreads()), false);
             case ALREADY_REVIEWED:
                 return new Skip("The last remediation pass of this kind was already dispatched on commit "
                     + triggerCommit + " and has not settled; no review thread has opened since", false);
