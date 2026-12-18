@@ -439,6 +439,63 @@ public class AudioLayerGroupLibraryTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * A member the library already indexes is reused only while the indexed file
+	 * still holds its content. Take A is indexed at a library path, that path is
+	 * then overwritten with take B, and a group needing A is saved: the indexed
+	 * path must not be reused (that would record B's bytes under A's reference).
+	 * A is placed at a fresh target instead, B is left untouched, and the index
+	 * names each take by the file that actually holds it.
+	 */
+	@Test(timeout = 180000)
+	public void overwrittenIndexedFileIsNotReused() throws Exception {
+		File takeA = stagingWav("indexed-a", 261.0);
+		String idA = identifier(takeA);
+		File takeB = stagingWav("indexed-b", 392.0);
+		String idB = identifier(takeB);
+		Assert.assertNotEquals("The two takes must differ", idA, idB);
+
+		File indexed = new File(libraryRoot.toFile(), "take.wav");
+
+		Audio.AudioLayerGroup group = Audio.AudioLayerGroup.newBuilder()
+				.setKey("overwritten-indexed-take")
+				.addLayers(audioLayer("take", idA))
+				.build();
+
+		Ctx ctx = open();
+		try {
+			Files.copy(takeA.toPath(), indexed.toPath());
+			Assert.assertEquals("The path is indexed as take A", idA, ctx.library.indexFile(indexed));
+
+			Files.copy(takeB.toPath(), indexed.toPath(), StandardCopyOption.REPLACE_EXISTING);
+			byte[] before = Files.readAllBytes(indexed.toPath());
+			Assert.assertEquals("The path now holds take B", idB, DigestUtils.md5Hex(before));
+
+			Optional<String> key = ctx.coordinator.includeGroup(group, byLayerId(Map.of("take", takeA)));
+			Assert.assertTrue("The save should place take A afresh", key.isPresent());
+			assertSlimLayers(ctx.groupStore.get(key.get()), Map.of("take", idA));
+
+			Assert.assertArrayEquals("Take B must be left untouched",
+					before, Files.readAllBytes(indexed.toPath()));
+
+			File resolvedA = ctx.library.indexedFileFor(idA);
+			Assert.assertNotNull("Take A must be indexed", resolvedA);
+			Assert.assertNotEquals("Take A must not resolve to the overwritten path",
+					indexed.getCanonicalFile(), resolvedA.getCanonicalFile());
+			Assert.assertEquals("Take A must resolve to a file holding take A",
+					idA, DigestUtils.md5Hex(Files.readAllBytes(resolvedA.toPath())));
+
+			File resolvedB = ctx.library.indexedFileFor(idB);
+			Assert.assertNotNull("The overwritten path must be indexed under take B", resolvedB);
+			Assert.assertEquals("Take B must resolve to the overwritten path",
+					indexed.getCanonicalFile(), resolvedB.getCanonicalFile());
+
+			Assert.assertNotNull("Take A must be analysed under its own identifier", ctx.library.get(idA));
+		} finally {
+			ctx.close();
+		}
+	}
+
 	// ── Assertions ────────────────────────────────────────────────────────
 
 	/** Asserts a member is retrievable and searchable by identifier in the semantic index. */

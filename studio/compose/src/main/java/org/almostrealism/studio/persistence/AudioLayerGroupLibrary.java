@@ -721,7 +721,7 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 		/* A member already in the library is referenced where it lies: the
 		   content is identical by construction, and copying it again under a
 		   second name would add a duplicate the user never asked for. */
-		File target = library.fileFor(md5);
+		File target = reusableFileFor(md5);
 
 		if (target == null) {
 			target = targetSource == null ? null : targetSource.apply(layer);
@@ -764,6 +764,48 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 		if (!storeHadBefore) idsAdded.add(md5);
 
 		return md5;
+	}
+
+	/**
+	 * Returns the file the library already holds for {@code md5}, checked against
+	 * the bytes it holds now, or {@code null} when no file still holds that content.
+	 *
+	 * <p>The library resolves an identifier to a path it recorded earlier, and a
+	 * path can be overwritten after it was recorded. Reusing it on the strength of
+	 * that record would index and analyse the replacement bytes under {@code md5}.
+	 * So each resolved file has its cached identity forgotten and recomputed; one
+	 * whose content has moved on is indexed again under what it holds now (which
+	 * drops it from {@code md5}), and the next recorded copy is tried. When none
+	 * remains the member is treated as new and placed at a fresh target, where the
+	 * usual collision check applies.</p>
+	 *
+	 * <p>Correcting a stale index entry records what is already on disk, not
+	 * anything this save added, so a rollback leaves the correction in place.</p>
+	 *
+	 * @param md5 the member's content identifier
+	 * @return an existing file holding exactly that content, or {@code null}
+	 */
+	private File reusableFileFor(String md5) {
+		Set<File> rejected = new HashSet<>();
+
+		for (File candidate = library.fileFor(md5); candidate != null; candidate = library.fileFor(md5)) {
+			FileWaveDataProvider.forgetFile(candidate);
+			String current = identifierOf(candidate);
+			if (md5.equals(current)) return candidate;
+
+			// Guard against a resolver that keeps naming the same stale file.
+			if (!rejected.add(candidate)) return null;
+
+			warn(candidate.getName() + " no longer holds " + md5 + " (found " + current
+					+ "); it will not be reused for that content");
+			if (current == null) {
+				library.forgetFile(candidate);
+			} else {
+				library.indexFile(candidate);
+			}
+		}
+
+		return null;
 	}
 
 	/**
