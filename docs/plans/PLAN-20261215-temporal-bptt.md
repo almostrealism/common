@@ -220,7 +220,8 @@ It also takes
 the device step counter of the runner that will step it, through the existing caller-supplied
 counter constructor of `SimulationRunner`. Its adjoint step counter `m` maps to forward time
 `t = T − 1 − m`. (Throughout this plan `k` is only the readout interval and `m` only the adjoint
-step index; the two are never the same quantity.)
+step index; the two are never the same quantity.) It owns `λ`, `λNext` and the accumulators, and
+borrows everything it is built from; the ownership table at the end of 4.5 is the full split.
 
 **Setup** (run by the runner before the first step, and again after `reset()`): zero `λ`, every
 accumulator and the drive-gradient buffer.
@@ -432,6 +433,47 @@ one model owns one forward runner, one adjoint runner and one set of recordings,
 one model cannot run concurrently: each submission must be ordered after the previous pass by
 its `dependsOn`, which `ModelOptimizer` does. Making passes asynchronous would therefore also
 have to reject (or serialize) a submission that is not so ordered; that is not part of this plan.
+
+*Ownership and release.* `TrajectoryModel` is `Destroyable` through `TrainableModel` (4.6), and
+`ModelOptimizer` never destroys the model it is given (it has no `destroy()`; its
+`setLossFunction` releases only its own loss operations and terms buffer). So the caller that
+built the model releases it, as with `CompiledModel` today. The split follows the platform's
+existing rules: `RatePopulation` borrows `weights` and `rowScale`, and `SimulationRunner`
+releases the compiled inputs, recordings and step operations it built (and a step counter only
+when it allocated one) but never the `Temporal` it steps.
+
+| Resource | Owner | Released by |
+|---|---|---|
+| The `DifferentiableTemporal` system and its collections (state, drive, parameters) | **The caller** (borrowed) | The caller, after the model is destroyed |
+| The readout producer `h` and any collection it reads | **The caller** (borrowed) | The caller |
+| The drive, initial-state and `G` collections passed to a submission | **The caller** (read only by the copy that submission runs; 4.5) | The caller, once that pass has completed |
+| The owned drive-sequence, initial-state and loss-gradient buffers, their three `CollectionContainer`s, the drive-gradient and initial-state-gradient collections, and the two device step counters (supplied to the runners, so neither runner releases them) | `TrajectoryModel` | `TrajectoryModel.destroy()` |
+| The forward runner, its boundary inputs and its three recordings (trajectory, drive, readout) | `TrajectoryModel` | `forward.destroy()`, called by `TrajectoryModel.destroy()` |
+| The `TemporalAdjoint`, its runner, its readout-injection input and the compiled update list, when the first backward built them (4.4) | `TrajectoryModel` | `TrajectoryModel.destroy()`, skipped for whatever was never built |
+| `λ`, `λNext` and the accumulators | `TemporalAdjoint` | `TemporalAdjoint.destroy()`. It borrows the trajectory and drive recordings, the loss-gradient buffer and the drive-gradient buffer, and releases none of them |
+
+Consequences the implementation must state in its javadoc:
+
+- `getOutput()` is the forward runner's readout recording buffer, and the gradient accessors
+  return model-owned collections. A caller must not destroy any of them, and none is usable after
+  `TrajectoryModel.destroy()`.
+- The `ParameterUpdate`s installed through `Learning` are not released by the model. Today
+  `AdamOptimizer.apply` allocates its state collections (step count, gradient copy, first and
+  second moments) on every call, and nothing releases them: `AdamOptimizer` is not
+  `Destroyable`, and neither `DefaultGradientPropagation` nor `CompiledModel` frees them. The
+  compiled update list of 4.4 calls `apply` once per trainable parameter, so `TrajectoryModel`
+  inherits exactly the retention a layer model has today and adds none. Fixing that is a change to
+  `ParameterUpdate`'s lifecycle across every model, not part of this plan. It is filed as a
+  separate backlog task.
+- `destroy()` releases everything it owns even when one release fails
+  (`Destroyable.releaseAll`, as `SimulationRunner.destroy()` does), clears its references so a
+  second call is a no-op, and is valid before the first backward, when the adjoint does not yet
+  exist. A second call must not reach `TemporalRunner.destroy()` again, which today destroys its
+  compiled operations without clearing them.
+- With checkpointing (4.7), the replay runner, its segment recording, the checkpoint recording and
+  the one-element `offset` collection join the model-owned rows above.
+
+Borrowing the system rather than owning it is a proposal, not the only option; it is Q-P.
 
 ### 4.6 Extracting the interface `ModelOptimizer` depends on
 
@@ -748,7 +790,13 @@ the second `G` on a fresh model, which shows the once-compiled injection reads t
 loss-gradient buffer rather than the first call's collection (4.5). A `G` of the wrong shape is
 rejected. The state-completeness contract of 4.1 is tested with a system whose `Setup` and
 `Lifecycle` hooks overwrite its state: readouts and gradients equal those of the same system
-without the hooks.
+without the hooks. The ownership table of 4.5 is tested: after `TrajectoryModel.destroy()` the
+system's state, drive and parameter collections and the caller's drive, initial-state and `G`
+collections are still usable (a fresh `SimulationRunner` over the same system runs and reads
+them), while the model-owned buffers are released. `destroy()` is called once before any backward
+(no adjoint built) and once after a training run, and calling it a second time is a no-op.
+`TemporalAdjoint.destroy()` releases `λ`, `λNext` and its accumulators but not the recordings or
+buffers it was given.
 
 **Step 6: Scale measurement and the internals page** (`studio/bioscience` test, `docs/internals`).
 The section 8 scale check on the 250-type fixture, plus
@@ -887,3 +935,11 @@ None of this filing is done before approval (Q-A).
   parameter VJPs to the injection. Separately, should the constructors reject a readout that
   visibly reads the drive or a parameter (the input-tree check of 4.3), or should the
   restriction stay a documented contract only?
+- **Q-P. Who releases the system.** The ownership table at the end of 4.5 has `TrajectoryModel`
+  borrow the `DifferentiableTemporal`, its parameter collections and the readout `h`, and release
+  only what it allocated, matching `RatePopulation`'s borrowed weights and `SimulationRunner`,
+  which never destroys the system it steps. The cost is that a caller wrapping a population in a
+  model releases two objects, in order (the model, then the population). The alternative is for
+  the model to take ownership and destroy the system with itself, which is simpler for a
+  one-model-per-population caller, but it prevents reusing one population across models (for
+  example a training model and a separate evaluation runner). Is borrowing acceptable?
