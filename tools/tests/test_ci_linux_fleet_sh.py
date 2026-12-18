@@ -649,6 +649,30 @@ class ClaimedDirectoryTests(unittest.TestCase):
                 self.assertEqual("errors=1\n", result.stdout, result.stderr)
                 self.assertIn("as /srv/work-b", result.stderr)
 
+    def test_a_directory_inside_or_holding_a_recorded_work_directory_is_refused(self):
+        """The other unit's jobs write anywhere in its work tree, so nesting either way collides."""
+        for mine_dir, mine_work, claimed in (("/srv/work-b/runner-me", "/srv/work-me", "/srv/work-b"),
+                                             ("/home/r/actions-runner-me", "/srv/work-b/me", "/srv/work-b"),
+                                             ("/home/r/actions-runner-me", "/srv", "/srv/work-b"),
+                                             ("/home/r/actions-runner-me", "/home/r", "/home/r/actions-runner-b")):
+            with self.subTest(runner_dir=mine_dir, work_dir=mine_work):
+                self._unit("almostrealism-ci-runner-b.service", "/home/r/actions-runner-b", work_dir="/srv/work-b")
+                result = _claimed_directories(self.units, mine_dir, mine_work, stage_dir="/opt/stage-me")
+                self.assertEqual("errors=1\n", result.stdout, result.stderr)
+                self.assertIn("as %s" % claimed, result.stderr)
+
+    def test_a_directory_inside_another_units_runner_directory_is_refused(self):
+        self._unit("almostrealism-ci-runner-b.service", "/home/r/actions-runner-b")
+        result = _claimed_directories(self.units, "/home/r/actions-runner-b/me", "/srv/work-me")
+        self.assertEqual("errors=1\n", result.stdout, result.stderr)
+        self.assertIn("as /home/r/actions-runner-b", result.stderr)
+
+    def test_a_directory_overlapping_several_claims_is_reported_once(self):
+        """A work tree holding both of another unit's claims is one collision, not two."""
+        self._unit("almostrealism-ci-runner-b.service", "/home/r/actions-runner-b", work_dir="/home/r/work-b")
+        result = _claimed_directories(self.units, "/srv/runner-me", "/home/r", stage_dir="/opt/stage-me")
+        self.assertEqual("errors=1\n", result.stdout, result.stderr)
+
     def test_a_distinct_work_directory_beside_a_recorded_one_passes(self):
         self._unit("almostrealism-ci-runner-b.service", "/home/r/actions-runner-b", work_dir="/srv/work-b")
         result = _claimed_directories(self.units, "/home/r/actions-runner-me", "/srv/work-b2")
