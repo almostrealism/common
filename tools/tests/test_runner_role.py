@@ -16,7 +16,8 @@
 install --instance deploy-agent-<server>`` write the runner's env file itself.
 
 The functions are sourced into bash and called directly. GitHub is never
-contacted: the token check runs against a stand-in ``curl`` on PATH.
+contacted: the token check runs against a stand-in ``curl`` on PATH, and the
+fleet's ``untrusted_program`` screen is stubbed.
 """
 
 import os
@@ -129,7 +130,9 @@ class RoleRepositoryTests(unittest.TestCase):
 class RoleWriteEnvTests(unittest.TestCase):
     """runner_role_write_env with a stand-in curl that answers with STATUS."""
 
-    def _write(self, status, target_exists=False, token="ghp_token"):
+    def _write(self, status, target_exists=False, token="ghp_token", screen="",
+               path_prefix=""):
+        """Calls runner_role_write_env with untrusted_program stubbed to echo SCREEN."""
         tmp = tempfile.mkdtemp()
         bin_dir = os.path.join(tmp, "bin")
         os.mkdir(bin_dir)
@@ -142,7 +145,8 @@ class RoleWriteEnvTests(unittest.TestCase):
         if target_exists:
             with open(target, "w") as f:
                 f.write("KEEP=1\n")
-        result = _bash(f'runner_role_write_env "{target}" deploy-agent-x linux o/r',
+        result = _bash(f'untrusted_program() {{ printf "%s" "{screen}"; }}; {path_prefix}'
+                       f'runner_role_write_env "{target}" deploy-agent-x linux o/r',
                        env={"PATH": f"{bin_dir}:{os.environ['PATH']}", "GITHUB_PAT": token},
                        stdin=subprocess.DEVNULL)
         return result, target, tmp
@@ -184,6 +188,20 @@ class RoleWriteEnvTests(unittest.TestCase):
         self.assertEqual(1, result.returncode)
         with open(target) as f:
             self.assertEqual("KEEP=1\n", f.read())
+
+    def test_a_curl_another_account_could_replace_never_sees_the_token(self):
+        result, target, tmp = self._write("201", screen="/opt/shared")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("/opt/shared", result.stderr)
+        self.assertFalse(os.path.exists(target))
+        self.assertFalse(os.path.exists(os.path.join(tmp, "curl-config")))
+
+    def test_no_curl_on_path_fails_before_the_token_is_used(self):
+        result, target, tmp = self._write("201", path_prefix="PATH=/nonexistent; ")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("curl is not on PATH", result.stderr)
+        self.assertFalse(os.path.exists(target))
+        self.assertFalse(os.path.exists(os.path.join(tmp, "curl-config")))
 
 
 if __name__ == "__main__":

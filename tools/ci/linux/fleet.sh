@@ -263,6 +263,29 @@ ${hops}
 EOF
 }
 
+# Echoes the first file under the directory DIR that another account could
+# write by its mode (a group or world write bit), else the `ls -ld` line of
+# the first carrying an ACL, else nothing. Links, whose own mode means
+# nothing, and everything under PRUNE (the job work tree, which each job
+# replaces) are skipped. A tree that cannot be scanned is reported as DIR,
+# never passed. The service runs config.sh, run.sh and the runner binaries
+# from this tree, so ownership by the runner alone does not keep another
+# account from changing them. PRIV is as for untrusted_path.
+writable_in_tree() {
+    local dir="$1" prune="$2" priv="${3:-}" found
+    found="$(${priv} find "${dir}" -path "${prune}" -prune \
+        -o ! -type l \( -perm -g+w -o -perm -o+w \) -print -quit 2>/dev/null)" || {
+        echo "${dir}"
+        return 0
+    }
+    if [ -z "${found}" ]; then
+        # The mode string is all that is matched; the name is only reported.
+        found="$(${priv} find "${dir}" -path "${prune}" -prune -o ! -type l -exec ls -ld {} + 2>/dev/null \
+            | awk 'substr($0, 11, 1) == "+" { print; exit }' || true)"
+    fi
+    printf '%s' "${found}"
+}
+
 # Echoes PATH when the credential file there could be read or changed by an
 # account other than root or OWNER.
 exposed_secret() {
@@ -354,6 +377,12 @@ jdk_bin_dir() {
             return 0
         fi
     done
+}
+
+# The major version in the first line of `java -version` output (17 from
+# 'openjdk version "17.0.9" 2023-10-17'), or nothing when it names none.
+jdk_major() {
+    printf '%s\n' "$1" | sed -n '1s/.*"\([0-9][0-9]*\).*/\1/p'
 }
 
 # Waits for GitHub to list the runner online, so a successful install means a
@@ -511,23 +540,19 @@ cmd_install() {
     sudo -v
 
     # The tools, looked up the way the service will look them up: as the
-    # runner account, with the service's PATH.
+    # runner account, with the service's PATH. Only looked up: nothing found
+    # there runs until the screens below have passed it.
     local missing
-    missing="$(sudo -u "${RUNNER_USER}" env -i HOME="${RUNNER_HOME}" PATH="${RUNNER_PATH}" \
-        EXPECTED_JDK_MAJOR="${EXPECTED_JDK_MAJOR}" /bin/bash -c '
-        for c in "$@"; do command -v "$c" >/dev/null 2>&1 || printf "%s " "$c"; done
-        major=$(java -version 2>&1 | sed -n "1s/.*\"\([0-9][0-9]*\).*/\1/p")
-        [ -n "$major" ] && [ "$major" = "$EXPECTED_JDK_MAJOR" ] \
-            || printf "jdk%s exactly (java -version said: %s) " "$EXPECTED_JDK_MAJOR" "$(java -version 2>&1 | head -1)"' \
+    missing="$(sudo -u "${RUNNER_USER}" env -i HOME="${RUNNER_HOME}" PATH="${RUNNER_PATH}" /bin/bash -c '
+        for c in "$@"; do command -v "$c" >/dev/null 2>&1 || printf "%s " "$c"; done' \
         _ "${REQUIRED_TOOLS[@]}" 2>/dev/null || true)"
     if [ -n "${missing}" ]; then
         echo "  ✗ not on ${RUNNER_USER}'s service PATH: ${missing}" >&2
         echo "      Install with: sudo apt-get install openjdk-${EXPECTED_JDK_MAJOR}-jdk-headless maven jq curl git" >&2
         echo "      or set RUNNER_PATH in ${ENV_FILE} to where they are." >&2
         errors=$((errors + 1))
-    else
-        echo "  ✓ ${REQUIRED_TOOLS[*]} found for ${RUNNER_USER} (JDK ${EXPECTED_JDK_MAJOR})"
     fi
+    local screened_errors="${errors}"
 
     # A PATH directory another account can write lets it shadow java or mvn.
     # An entry may be a link (Ubuntu's /bin): it is judged by its target, and
@@ -568,6 +593,21 @@ cmd_install() {
 ${programs}
 EOF
 
+    # Running java is the first time this install executes anything from
+    # RUNNER_PATH, so it waits until every tool was found and every directory
+    # and program on the way to them passed the screens above.
+    if [ "${errors}" -eq "${screened_errors}" ] && [ -z "${missing}" ]; then
+        local version_line
+        version_line="$(sudo -u "${RUNNER_USER}" env -i HOME="${RUNNER_HOME}" PATH="${RUNNER_PATH}" /bin/bash -c \
+            'java -version 2>&1 | head -1' 2>/dev/null || true)"
+        if [ "$(jdk_major "${version_line}")" = "${EXPECTED_JDK_MAJOR}" ]; then
+            echo "  ✓ ${REQUIRED_TOOLS[*]} found for ${RUNNER_USER} (JDK ${EXPECTED_JDK_MAJOR})"
+        else
+            echo "  ✗ ${RUNNER_USER}'s service PATH needs JDK ${EXPECTED_JDK_MAJOR} exactly (java -version said: ${version_line})" >&2
+            errors=$((errors + 1))
+        fi
+    fi
+
     # register-unit.sh accepts a unit only when nobody but root and its owner
     # can change it or any directory above it; the stage and runner
     # directories are held to the same standard, since the service runs what
@@ -590,6 +630,13 @@ EOF
         if [ -n "${foreign}" ]; then
             echo "  ✗ ${RUNNER_DIR} holds files not owned by ${RUNNER_USER} (first: ${foreign})" >&2
             echo "      Fix: sudo chown -R ${RUNNER_USER} ${RUNNER_DIR}" >&2
+            errors=$((errors + 1))
+        fi
+        local writable
+        writable="$(writable_in_tree "${RUNNER_DIR}" "${WORK_DIR}" sudo)"
+        if [ -n "${writable}" ]; then
+            echo "  ✗ ${RUNNER_DIR} holds a file another account can write, by mode or ACL (first: ${writable})" >&2
+            echo "      Fix: sudo chmod -R go-w ${RUNNER_DIR} && sudo setfacl -R -b ${RUNNER_DIR}" >&2
             errors=$((errors + 1))
         fi
     fi

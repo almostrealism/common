@@ -222,6 +222,18 @@ class LinuxInstallPreflightTests(unittest.TestCase):
     def test_every_required_program_is_screened(self):
         self.assertIn('bad="$(untrusted_program "${RUNNER_USER}" "${program}" sudo)"', self.src)
 
+    def test_nothing_on_the_runner_path_runs_before_it_is_screened(self):
+        """A java planted in a writable RUNNER_PATH entry must never run as the runner."""
+        install = self.src[self.src.index("cmd_install() {"):self.src.index("stage_file() {")]
+        first_run = install.index("java -version 2>&1")
+        self.assertEqual(1, install.count("java -version 2>&1"))
+        self.assertLess(install.index('untrusted_ancestor "${RUNNER_USER}" "${dir}" sudo untrusted_target'), first_run)
+        self.assertLess(install.index('untrusted_program "${RUNNER_USER}" "${program}" sudo'), first_run)
+        self.assertIn('if [ "${errors}" -eq "${screened_errors}" ] && [ -z "${missing}" ]; then', install)
+
+    def test_an_existing_runner_directory_is_scanned_for_writable_files(self):
+        self.assertIn('writable="$(writable_in_tree "${RUNNER_DIR}" "${WORK_DIR}" sudo)"', self.src)
+
     def test_a_failed_preflight_reports_the_env_file_it_wrote(self):
         """The role's env file is kept for the re-run, so "nothing was changed" would be false."""
         self.assertIn("wrote_env=true", self.src)
@@ -361,6 +373,92 @@ class TrustHelperTests(unittest.TestCase):
         loop = os.path.join(self.dir, "loop")
         os.symlink(loop, loop)
         self.assertEqual(loop, self._call("untrusted_program", loop))
+
+
+class JdkMajorTests(unittest.TestCase):
+    """jdk_major reads the major version from the first line of ``java -version``."""
+
+    def _major(self, line):
+        result = _bash(_functions("jdk_major") + 'jdk_major "$1"\n', line)
+        self.assertEqual(0, result.returncode, result.stderr)
+        return result.stdout.strip()
+
+    def test_an_openjdk_banner(self):
+        self.assertEqual("17", self._major('openjdk version "17.0.9" 2023-10-17'))
+
+    def test_a_major_only_version(self):
+        self.assertEqual("21", self._major('openjdk version "21" 2023-09-19'))
+
+    def test_a_line_naming_no_version_gives_nothing(self):
+        for line in ("", "bash: java: command not found", 'openjdk version "x"'):
+            with self.subTest(line=line):
+                self.assertEqual("", self._major(line))
+
+
+class WritableTreeTests(unittest.TestCase):
+    """writable_in_tree on a scratch runner directory."""
+
+    def setUp(self):
+        self.dir = os.path.realpath(tempfile.mkdtemp())
+        os.chmod(self.dir, 0o755)
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.work = os.path.join(self.dir, "_work")
+        os.makedirs(os.path.join(self.dir, "bin"))
+        os.mkdir(self.work)
+        for d in (os.path.join(self.dir, "bin"), self.work):
+            os.chmod(d, 0o755)
+        self.run_sh = os.path.join(self.dir, "bin", "run.sh")
+        with open(self.run_sh, "w") as f:
+            f.write("#!/bin/sh\n")
+        os.chmod(self.run_sh, 0o755)
+
+    def _scan(self, root=None):
+        result = _bash(_functions("writable_in_tree") + 'writable_in_tree "$1" "$2"\n',
+                       root or self.dir, self.work)
+        self.assertEqual(0, result.returncode, result.stderr)
+        return result.stdout
+
+    def test_a_tree_only_its_owner_can_write_passes(self):
+        self.assertEqual("", self._scan())
+
+    def test_a_group_writable_file_is_reported(self):
+        os.chmod(self.run_sh, 0o775)
+        self.assertEqual(self.run_sh, self._scan())
+
+    def test_a_world_writable_directory_is_reported(self):
+        os.chmod(os.path.join(self.dir, "bin"), 0o757)
+        self.assertEqual(os.path.join(self.dir, "bin"), self._scan())
+
+    def test_the_job_work_tree_is_not_scanned(self):
+        shared = os.path.join(self.work, "checkout")
+        os.mkdir(shared)
+        os.chmod(shared, 0o777)
+        self.assertEqual("", self._scan())
+
+    def test_a_link_to_a_writable_file_outside_the_tree_is_skipped(self):
+        """The link's own mode means nothing; its target is outside what the service runs."""
+        outside = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, outside, True)
+        target = os.path.join(outside, "shared")
+        with open(target, "w") as f:
+            f.write("")
+        os.chmod(target, 0o666)
+        os.symlink(target, os.path.join(self.dir, "bin", "link"))
+        self.assertEqual("", self._scan())
+
+    def test_a_tree_that_cannot_be_scanned_is_reported(self):
+        missing = os.path.join(self.dir, "missing")
+        self.assertEqual(missing, self._scan(missing).strip())
+
+    def test_a_file_with_an_acl_is_reported(self):
+        if platform.system() != "Linux" or shutil.which("setfacl") is None:
+            self.skipTest("needs setfacl on Linux")
+        acl = subprocess.run(["setfacl", "-m", "u:root:rw", self.run_sh], capture_output=True, text=True)
+        if acl.returncode != 0:
+            self.skipTest("this filesystem does not take ACLs: " + acl.stderr)
+        found = self._scan()
+        self.assertTrue(found.rstrip().endswith(self.run_sh), found)
+        self.assertEqual("+", found[10])
 
 
 class StageFileTests(unittest.TestCase):

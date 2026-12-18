@@ -14,7 +14,10 @@
 # the generic one for the workflow jobs that target "the" agent host of an
 # OS, the per-server one for jobs that must reach one machine.
 #
-# Functions only; nothing runs at source time.
+# Functions only; nothing runs at source time. The sourcing fleet provides
+# untrusted_program OWNER PATH, which echoes where an account other than root
+# or OWNER could change the program at PATH and nothing when none can; the
+# token check uses it to screen curl before the token is read.
 
 # The server a deploy-agent instance installs, or nothing (status 1) when the
 # instance names no role.
@@ -70,8 +73,23 @@ runner_role_env() {
 # here rather than in a registration loop inside the service. The minted
 # token is short-lived and discarded. It goes to curl through a config file on
 # stdin, never on the command line, where `ps` would show it to every account.
+# That curl is screened with untrusted_program before the token is read, so a
+# curl that another account could replace never receives it.
 runner_role_read_pat() {
-    local repository="$1" status
+    local repository="$1" status curl bad
+    curl="$(command -v curl 2>/dev/null || true)"
+    case "${curl}" in
+        /*) bad="$(untrusted_program "$(id -un)" "${curl}")" ;;
+        *)
+            echo "ERROR: curl is not on PATH; it is needed to check the GitHub token." >&2
+            return 1
+            ;;
+    esac
+    if [ -n "${bad}" ]; then
+        echo "ERROR: ${bad}, on the way to ${curl}, can be changed by an account other than you and root;" >&2
+        echo "  it would receive the GitHub token." >&2
+        return 1
+    fi
     if [ -n "${GITHUB_PAT:-}" ]; then
         ROLE_PAT="${GITHUB_PAT}"
     else
@@ -88,7 +106,7 @@ runner_role_read_pat() {
         return 1
     fi
     status="$(printf 'header = "Authorization: token %s"\n' "${ROLE_PAT}" \
-        | curl -sS -o /dev/null -w '%{http_code}' --config - -X POST \
+        | "${curl}" -sS -o /dev/null -w '%{http_code}' --config - -X POST \
             -H "Accept: application/vnd.github+json" \
             "https://api.github.com/repos/${repository}/actions/runners/registration-token" 2>/dev/null || true)"
     if [ "${status}" != "201" ]; then
