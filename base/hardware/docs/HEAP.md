@@ -410,7 +410,7 @@ protected void init() {
             mem = Hardware.getLocalHardware().getMemoryProvider(getMemLength()).allocate(getMemLength());
         } else {
             Bytes data = heap.allocate(getMemLength());
-            setDelegate(data.getDelegate(), data.getDelegateOffset(), data.getDelegateOrdering());
+            setDelegate(data.getDelegate(), data.getDelegateOffset(), data.getMemOrdering());
             setMem(new double[getMemLength()]);
         }
     }

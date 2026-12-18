@@ -20,14 +20,12 @@ import io.almostrealism.code.ArgumentProvider;
 import io.almostrealism.code.AtomicAccumulation;
 import io.almostrealism.code.ScopeLifecycle;
 import io.almostrealism.collect.OrderingSegments;
-import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalOrdering;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ParallelProcess;
 import io.almostrealism.compute.Process;
 import io.almostrealism.compute.ProcessContext;
-import io.almostrealism.expression.Conditional;
 import io.almostrealism.expression.DoubleConstant;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.NotEquals;
@@ -67,9 +65,7 @@ import java.util.Set;
  * <p>The position of a member is the member itself for a matrix stored in the order of its
  * rows; for the structural {@code transpose(W)} of a compressed-sparse-row {@code W}, which
  * reads the memory of {@code W} without moving it, the position maps each member to the element
- * of {@code W} that holds it. A member the enumeration reports as not
- * {@link OrderingSegments#contains(Expression) stored} (one whose position the matrix's memory
- * ordering marks absent) contributes zero, and the memory at its position is never read.</p>
+ * of {@code W} that holds it.</p>
  * <p>The amount added into the destination is therefore {@code transpose(matrix) * activity},
  * the same vector the forward product {@code matmul(transpose(matrix), activity)} produces,
  * but the work is proportional to the number of entries of the active sources rather than to
@@ -270,42 +266,25 @@ public class SegmentedScatterAddComputation extends OperationComputationAdapter<
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Also binds the {@link #getMatrixOrdering() ordering of the matrix} to the arguments of
-	 * the kernel, and obtains the enumeration of its rows from the bound ordering.</p>
+	 * <p>Also binds the ordering of the matrix to the arguments of the kernel, and obtains the
+	 * enumeration of its rows from the bound ordering.</p>
 	 */
 	@Override
 	public void prepareScope(ArgumentProvider manager, KernelStructureContext context) {
 		super.prepareScope(manager, context);
-		segments = getMatrixOrdering().bind(manager).segments(targets).orElseThrow();
-	}
-
-	/**
-	 * Returns the ordering whose segments enumerate the rows of the matrix, with each member's
-	 * position addressing where the matrix operand stores that member. The matrix's own ordering
-	 * enumerates its entries, but those entries may themselves be stored through an ordering (a
-	 * view of a collection whose entries are kept in another order inherits that ordering), so
-	 * the matrix's ordering is read {@link Shape#getOrdering(TraversalOrdering) as the operand
-	 * reads it}, as the host does. The resolution is {@link Shape#readOrdering(TraversalOrdering)},
-	 * which {@link SegmentedWeightedSumComputation} shares.
-	 *
-	 * @return the ordering of the matrix, which both binding and argument counting use
-	 */
-	protected TraversalOrdering getMatrixOrdering() {
-		Producer<?> matrix = getInputs().get(MATRIX);
-		TraversalOrdering order = matrixShape.getOrder();
-		return matrix instanceof Shape ? ((Shape<?>) matrix).readOrdering(order) : order;
+		segments = matrixShape.getOrder().bind(manager).segments(targets).orElseThrow();
 	}
 
 	/**
 	 * {@inheritDoc}
 	 *
 	 * <p>Also counts the {@link TraversalOrdering#getArgumentCount() arguments} binding the
-	 * {@link #getMatrixOrdering() ordering of the matrix} obtains.</p>
+	 * ordering of the matrix obtains.</p>
 	 */
 	@Override
 	public int getScopeArgumentCount(int cap) {
 		return (int) Math.min(Integer.MAX_VALUE, (long) super.getScopeArgumentCount(cap)
-				+ getMatrixOrdering().getArgumentCount());
+				+ matrixShape.getOrder().getArgumentCount());
 	}
 
 	/**
@@ -341,10 +320,7 @@ public class SegmentedScatterAddComputation extends OperationComputationAdapter<
 		Expression<?> member = segments.start(source).add(entry);
 
 		ArrayVariable<?> destination = getArgument(DESTINATION);
-		Expression<?> value = getArgument(MATRIX).reference(segments.position(member));
-		Expression<Boolean> stored = segments.contains(member);
-		if (!stored.booleanValue().orElse(false)) value = Conditional.of(stored, value, new DoubleConstant(0.0));
-		Expression contribution = value.multiply(activity);
+		Expression contribution = getArgument(MATRIX).reference(segments.position(member)).multiply(activity);
 		Expression target = destination.reference(segments.offset(member));
 
 		Scope<Void> body = new Scope<>(getFunctionName() + "_body");

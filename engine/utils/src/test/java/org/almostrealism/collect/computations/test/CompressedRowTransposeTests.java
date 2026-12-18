@@ -22,18 +22,14 @@ import io.almostrealism.collect.TraversalOrdering;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.kernel.KernelIndex;
-import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.MatrixFeatures;
 import org.almostrealism.algebra.computations.SegmentedWeightedSumComputation;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.CompressedRowTraversalOrdering;
-import org.almostrealism.collect.DelegatedCollectionProducer;
-import org.almostrealism.collect.ExplicitIndexTraversalOrdering;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.SplitIndexTraversalOrdering;
 import org.almostrealism.collect.computations.CollectionPermute;
 import org.almostrealism.collect.computations.PackedCollectionEnumerate;
-import org.almostrealism.collect.computations.ReshapeProducer;
 import org.almostrealism.util.TestDepth;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -645,203 +641,26 @@ public class CompressedRowTransposeTests extends TestSuiteBase implements Matrix
 	}
 
 	/**
-	 * A view without an ordering of its own over a sparse matrix inherits the matrix's ordering
-	 * only through its delegate. Its shape is dense, so its transpose must not take the sparse
-	 * path: the ordering of the transpose addresses the matrix's entries, and placing it on the
-	 * shape of the view would apply the matrix's ordering a second time. The transpose of the
-	 * matrix itself, by contrast, carries the ordering of the transpose.
+	 * A view without an ordering of its own over a sparse matrix is laid out as the matrix is, so
+	 * its shape carries the matrix's ordering. Its transpose is therefore the sparse transpose,
+	 * reading the matrix's entries through the ordering of the transpose exactly once, as the
+	 * transpose of the matrix itself does, and it equals the dense transpose.
 	 */
 	@Test(timeout = 60000)
-	public void transposeOfUnorderedViewIsNotSparse() {
+	public void transposeOfViewWithoutOwnOrderingIsSparse() {
 		PackedCollection matrix = sparse();
 		PackedCollection view = matrix.range(shape(24)).reshape(shape(4, 6));
-		assertTrue("the view should not carry an ordering of its own", view.getShape().getOrder() == null);
-		assertTrue("the view should inherit the ordering of the matrix", view.getMemOrdering() != null);
+		CompressedRowTraversalOrdering order = (CompressedRowTraversalOrdering) matrix.getShape().getOrder();
+		assertTrue("the view should carry the ordering of the matrix", view.getShape().getOrder() == order);
+		assertTrue("the view's memory ordering should be its shape's", view.getMemOrdering() == order);
 
 		TraversalPolicy viewTranspose = shape(cp(view).transpose());
 		assertTrue(Arrays.equals(new long[] { 6, 4 }, viewTranspose.extentLong()));
-		assertTrue("the transpose of the view should be dense", viewTranspose.getOrder() == null);
+		assertTrue("the transpose of the view should be sparse", viewTranspose.getOrder() == order.transpose());
 
-		CompressedRowTraversalOrdering order = (CompressedRowTraversalOrdering) matrix.getShape().getOrder();
 		assertTrue("the transpose of the matrix should be sparse",
 				shape(cp(matrix).transpose()).getOrder() == order.transpose());
-	}
-
-	/**
-	 * A view without an ordering of its own over a sparse matrix is transposed densely, but every
-	 * element of it is still read through the memory ordering it inherits from the matrix, so its
-	 * product and its transpose equal those of the dense transpose of the matrix on every available
-	 * backend.
-	 */
-	@Test(timeout = 60000)
-	public void matmulTransposeOfUnorderedView() {
-		PackedCollection view = sparse().range(shape(24)).reshape(shape(4, 6));
-		assertTrue("the view should not carry an ordering of its own", view.getShape().getOrder() == null);
-		assertMatchesDenseTranspose(view, m -> matmul(m, cp(pack(1.0, 2.0, 3.0, 4.0))));
 		assertMatchesDenseTranspose(view, m -> m.multiply(c(2.0)));
-
-		double[] expected = cp(sparse()).transpose().evaluate().toArray();
-		double[] actual = cp(view).transpose().evaluate().toArray();
-		for (int i = 0; i < expected.length; i++) {
-			assertEquals("element " + i + " of the transpose", expected[i], actual[i]);
-		}
-	}
-
-	/**
-	 * The product of the transpose of a sparse matrix whose entries are stored in reverse and read
-	 * back through a permutation visits each entry where it is stored, through both orderings, and
-	 * equals the product computed by hand from the logical matrix.
-	 */
-	@Test(timeout = 60000)
-	public void nestedOrderedTransposeProductIsExact() {
-		PackedCollection reversed = pack(8.0, -7.0, 6.0, 5.0, -4.0, 3.0, -1.0, 2.0);
-		PackedCollection entries = new PackedCollection(shape(8), 0, reversed, 0,
-				SplitIndexTraversalOrdering.of(7, 6, 5, 4, 3, 2, 1, 0));
-		PackedCollection matrix = new PackedCollection(shape(4, 6), 0, entries, 0,
-				CompressedRowTraversalOrdering.of(6, OFFSETS, COLUMNS));
-
-		CollectionProducer product = matmul(cp(matrix).transpose(), cp(pack(1.0, 2.0, 3.0, 4.0)));
-		assertTrue("the product should visit only the stored entries", product instanceof SegmentedWeightedSumComputation);
-
-		double[] expected = { 8.0, -12.0, 47.0, 20.0, -21.0, 0.0 };
-		double[] actual = product.evaluate().toArray();
-		for (int i = 0; i < expected.length; i++) {
-			assertEquals("element " + i, expected[i], actual[i]);
-		}
-	}
-
-	/**
-	 * A delegate of a provided sparse matrix whose entries are stored in reverse delivers the
-	 * provided matrix, so the ordering of its transpose is read through the permutation of the
-	 * entries, as the transpose of the matrix itself is, whether the delegation is direct or not,
-	 * and the product of the transpose of a direct delegate visits every entry where it is
-	 * stored. Reading the ordering of the transpose alone would visit the reversed memory and
-	 * give a different product. A delegate of a computed value is stored in order.
-	 */
-	@Test(timeout = 60000)
-	public void delegatedNestedOrderedTransposeProductIsExact() {
-		PackedCollection reversed = pack(8.0, -7.0, 6.0, 5.0, -4.0, 3.0, -1.0, 2.0);
-		PackedCollection entries = new PackedCollection(shape(8), 0, reversed, 0,
-				SplitIndexTraversalOrdering.of(7, 6, 5, 4, 3, 2, 1, 0));
-		PackedCollection matrix = new PackedCollection(shape(4, 6), 0, entries, 0,
-				CompressedRowTraversalOrdering.of(6, OFFSETS, COLUMNS));
-		TraversalOrdering transpose = ((CompressedRowTraversalOrdering) matrix.getShape().getOrder()).transpose();
-		TraversalOrdering expected = matrix.getMemOrdering(transpose);
-		assertTrue("the entries should not be stored in order", expected.indexOf(0) != transpose.indexOf(0));
-
-		for (boolean direct : new boolean[] { true, false }) {
-			TraversalOrdering ordering = new DelegatedCollectionProducer(cp(matrix), direct).getOrdering(transpose);
-			for (int i = 0; i < 8; i++) {
-				assertEquals("member " + i + " with direct=" + direct, expected.indexOf(i), ordering.indexOf(i));
-			}
-		}
-
-		CollectionProducer product = matmul(transpose(new DelegatedCollectionProducer(cp(matrix), true)),
-				cp(pack(1.0, 2.0, 3.0, 4.0)));
-		assertTrue("the product should visit only the stored entries", product instanceof SegmentedWeightedSumComputation);
-		assertProductEquals(new double[] { 8.0, -12.0, 47.0, 20.0, -21.0, 0.0 }, product);
-
-		DelegatedCollectionProducer computed = new DelegatedCollectionProducer(cp(matrix).multiply(c(2.0)), false);
-		assertTrue("a computed value is stored in order", computed.getOrdering(transpose) == transpose);
-	}
-
-	/**
-	 * A reshape without an ordering of its own moves no element, so it reads an order through the
-	 * memory of a provided sparse matrix whose entries are stored in reverse, whether it reshapes
-	 * the provider itself or a direct or indirect delegate of it; and the product of the transpose
-	 * of a reshape of a direct delegate visits every entry where it is stored. A reshape of a
-	 * computed value is stored in order.
-	 */
-	@Test(timeout = 60000)
-	public void reshapeOfDelegatedNestedOrderedMatrixReadsThroughTheMatrix() {
-		PackedCollection reversed = pack(8.0, -7.0, 6.0, 5.0, -4.0, 3.0, -1.0, 2.0);
-		PackedCollection entries = new PackedCollection(shape(8), 0, reversed, 0,
-				SplitIndexTraversalOrdering.of(7, 6, 5, 4, 3, 2, 1, 0));
-		PackedCollection matrix = new PackedCollection(shape(4, 6), 0, entries, 0,
-				CompressedRowTraversalOrdering.of(6, OFFSETS, COLUMNS));
-		TraversalOrdering transpose = ((CompressedRowTraversalOrdering) matrix.getShape().getOrder()).transpose();
-		TraversalOrdering expected = matrix.getMemOrdering(transpose);
-		assertTrue("the entries should not be stored in order", expected.indexOf(0) != transpose.indexOf(0));
-
-		List<Producer<PackedCollection>> sources = List.of(cp(matrix),
-				new DelegatedCollectionProducer(cp(matrix), true),
-				new DelegatedCollectionProducer(cp(matrix), false));
-		for (int s = 0; s < sources.size(); s++) {
-			ReshapeProducer reshape = new ReshapeProducer(shape(4, 6), sources.get(s));
-			TraversalOrdering ordering = reshape.getOrdering(transpose);
-			for (int i = 0; i < 8; i++) {
-				assertEquals("member " + i + " of source " + s, expected.indexOf(i), ordering.indexOf(i));
-			}
-		}
-
-		ReshapeProducer delegated = new ReshapeProducer(shape(4, 6), new DelegatedCollectionProducer(cp(matrix), true));
-		CollectionProducer product = matmul(transpose(delegated), cp(pack(1.0, 2.0, 3.0, 4.0)));
-		assertTrue("the product should visit only the stored entries", product instanceof SegmentedWeightedSumComputation);
-		assertProductEquals(new double[] { 8.0, -12.0, 47.0, 20.0, -21.0, 0.0 }, product);
-
-		ReshapeProducer computed = new ReshapeProducer(shape(4, 6), cp(matrix).multiply(c(2.0)));
-		assertTrue("a computed value is stored in order", computed.getOrdering(transpose) == transpose);
-	}
-
-	/**
-	 * A sparse matrix whose entries are themselves read through an ordering that marks one entry
-	 * absent contributes zero for that entry to its product and to the product of its transpose,
-	 * rather than reading memory at the absent entry's negative position.
-	 */
-	@Test(timeout = 60000)
-	public void nestedOrderedProductSkipsAbsentEntries() {
-		PackedCollection stored = pack(2.0, -1.0, 3.0, -4.0, 6.0, -7.0, 8.0);
-		PackedCollection entries = new PackedCollection(shape(8), 0, stored, 0,
-				new ExplicitIndexTraversalOrdering(pack(0, 1, 2, 3, -1, 4, 5, 6)));
-		PackedCollection matrix = new PackedCollection(shape(4, 6), 0, entries, 0,
-				CompressedRowTraversalOrdering.of(6, OFFSETS, COLUMNS));
-
-		CollectionProducer transposed = matmul(cp(matrix).transpose(), cp(pack(1.0, 2.0, 3.0, 4.0)));
-		assertTrue("the product should visit only the stored entries", transposed instanceof SegmentedWeightedSumComputation);
-		assertProductEquals(new double[] { 8.0, -12.0, 32.0, 20.0, -21.0, 0.0 }, transposed);
-
-		CollectionProducer product = matmul(cp(matrix), cp(pack(1.0, 2.0, 3.0, 4.0, 5.0, 6.0)));
-		assertTrue("the product should visit only the stored entries", product instanceof SegmentedWeightedSumComputation);
-		assertProductEquals(new double[] { 7.0, 0.0, -16.0, 24.0 }, product);
-	}
-
-	/**
-	 * Evaluates the product and compares every element with the expected values.
-	 *
-	 * @param expected the expected values of the product
-	 * @param product  the product to evaluate
-	 */
-	private void assertProductEquals(double[] expected, CollectionProducer product) {
-		double[] actual = product.evaluate().toArray();
-		assertEquals("size of the product", expected.length, actual.length);
-		for (int i = 0; i < expected.length; i++) {
-			assertEquals("element " + i, expected[i], actual[i]);
-		}
-	}
-
-	/**
-	 * The product of the transpose of a sparse matrix whose entries are read back through a
-	 * permutation binds the permutation's table as well as the arguments of the transposed
-	 * ordering, so it reports exactly one more argument than the same product over entries stored
-	 * in order, whose structure is otherwise identical.
-	 */
-	@Test(timeout = 60000)
-	public void nestedOrderedTransposeProductCountsEveryOrderingArgument() {
-		CompressedRowTraversalOrdering order = CompressedRowTraversalOrdering.of(6, OFFSETS, COLUMNS);
-		PackedCollection plain = new PackedCollection(shape(4, 6), 0,
-				pack(2.0, -1.0, 3.0, -4.0, 5.0, 6.0, -7.0, 8.0), 0, order);
-		PackedCollection entries = new PackedCollection(shape(8), 0,
-				pack(8.0, -7.0, 6.0, 5.0, -4.0, 3.0, -1.0, 2.0), 0,
-				SplitIndexTraversalOrdering.of(7, 6, 5, 4, 3, 2, 1, 0));
-		PackedCollection nested = new PackedCollection(shape(4, 6), 0, entries, 0, order);
-
-		PackedCollection vector = pack(1.0, 2.0, 3.0, 4.0);
-		ScopeLifecycle plainProduct = (ScopeLifecycle) matmul(cp(plain).transpose(), cp(vector));
-		ScopeLifecycle nestedProduct = (ScopeLifecycle) matmul(cp(nested).transpose(), cp(vector));
-		assertTrue(nestedProduct instanceof SegmentedWeightedSumComputation);
-
-		int expected = plainProduct.getScopeArgumentCount(Integer.MAX_VALUE) + 1;
-		assertEquals(expected, nestedProduct.getScopeArgumentCount(Integer.MAX_VALUE));
 	}
 
 	/**

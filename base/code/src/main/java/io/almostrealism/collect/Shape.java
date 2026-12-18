@@ -248,46 +248,6 @@ public interface Shape<T> extends Traversable<T>, IndexSet, Describable {
 	default TraversalOrdering getOrdering() { return getShape().getOrder(); }
 
 	/**
-	 * Returns the {@link TraversalOrdering} through which generated code reads the elements of
-	 * this shape when they are visited in the given order rather than through this shape's own
-	 * ordering, as a reshape with an ordering of its own or the transpose of a sparse matrix
-	 * visits them. The order addresses the elements where this shape stores them. The default
-	 * stores them in order, so the given order alone describes the reads; a shape whose elements
-	 * are themselves stored through an ordering (a view of an ordered collection, or a producer
-	 * that delivers one) composes that storage after the given order.
-	 *
-	 * <p>The result is not bound to the arguments of any kernel; a caller that compiles it binds
-	 * it as it binds any other ordering.</p>
-	 *
-	 * @param order the order in which the elements are visited, which must not be null
-	 * @return the ordering that maps each visited element to where it is read
-	 */
-	default TraversalOrdering getOrdering(TraversalOrdering order) { return order; }
-
-	/**
-	 * Returns the {@link TraversalOrdering} through which generated code reads the elements of
-	 * this shape when a consumer visits them in the given order, an order the consumer recorded
-	 * earlier (for example, when it was built) rather than one it reads off this shape now:
-	 * <ul>
-	 *   <li>a shape with no ordering of its own stores its elements in order, so the given order
-	 *       alone describes the reads;</li>
-	 *   <li>when the order is this shape's own, the reads are {@link #getOrdering() this shape's
-	 *       ordering}, including any binding of it to the kernel being compiled;</li>
-	 *   <li>any other order is read {@link #getOrdering(TraversalOrdering) as this shape reads
-	 *       it}.</li>
-	 * </ul>
-	 *
-	 * @param order the order in which the elements are visited, which must not be null
-	 * @return the ordering that maps each visited element to where it is read
-	 */
-	default TraversalOrdering readOrdering(TraversalOrdering order) {
-		TraversalOrdering own = getShape().getOrder();
-		if (own == null) return order;
-		if (own == order) return getOrdering();
-		return getOrdering(order);
-	}
-
-	/**
 	 * Returns a detailed string description of this object's shape.
 	 *
 	 * @return a string representation of the shape details

@@ -209,20 +209,6 @@ public class CompressedRowTraversalOrdering implements TraversalOrdering, Orderi
 	public int getCols() { return cols; }
 
 	/**
-	 * {@inheritDoc}
-	 *
-	 * <p>A logical index is located through the row offsets of its row, which exist only for the
-	 * {@link #getRows() rows} of the matrix, so the indices mapped are those of its
-	 * {@code rows * cols} elements. A matrix with more elements than an {@code int} counts maps
-	 * every index a collection can have.</p>
-	 */
-	@Override
-	public OptionalInt getMappedIndexCount() {
-		long elements = (long) getRows() * cols;
-		return elements > Integer.MAX_VALUE ? OptionalInt.empty() : OptionalInt.of((int) elements);
-	}
-
-	/**
 	 * Returns the row boundaries.
 	 *
 	 * @return the row offsets as split lanes of shape {@code (rows + 1, 2)}

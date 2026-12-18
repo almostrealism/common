@@ -252,37 +252,21 @@ public class CollectionProviderProducer<T extends Shape>
 	public boolean isProvider() { return true; }
 
 	/**
-	 * Returns the ordering through which generated code reads the provided value: the value's
-	 * own {@link Shape#getOrdering() ordering}, which for a collection is the ordering through
-	 * which it reads its memory, {@link TraversalOrdering#bind(ArgumentProvider) bound} to the
-	 * kernel's arguments if {@link #prepareScope(ArgumentProvider, KernelStructureContext)} has
-	 * bound it. A view with a regular shape over an ordered collection reads its memory through
-	 * the ordering it inherits, so a kernel reads it through that ordering as the host does.
+	 * Returns the ordering through which generated code reads the provided value: the ordering
+	 * of its shape, {@link TraversalOrdering#bind(ArgumentProvider) bound} to the kernel's
+	 * arguments if {@link #prepareScope(ArgumentProvider, KernelStructureContext)} has bound it.
 	 *
 	 * @return the ordering applied to reads of the value, or {@code null} if it has none
 	 */
 	@Override
 	public TraversalOrdering getOrdering() {
-		return boundOrder == null ? value.getOrdering() : boundOrder;
+		return boundOrder == null ? getShape().getOrder() : boundOrder;
 	}
 
 	/**
-	 * {@inheritDoc}
-	 *
-	 * <p>The provided value decides where it stores its elements, so the order is read
-	 * {@link Shape#getOrdering(TraversalOrdering) as the value reads it}: a collection composes
-	 * the ordering of its memory after the order, and any other shape does what its own contract
-	 * says.</p>
-	 */
-	@Override
-	public TraversalOrdering getOrdering(TraversalOrdering order) {
-		return value.getOrdering(order);
-	}
-
-	/**
-	 * Binds the ordering through which the value is read to the arguments supplied by the given
-	 * manager, so that any collection the ordering reads in order to map an index is delivered to
-	 * the kernel. A value read in order depends on no other argument. Binding is
+	 * Binds the ordering of the value's shape to the arguments supplied by the given manager,
+	 * so that any collection the ordering reads in order to map an index is delivered to the
+	 * kernel. A value whose shape has no ordering depends on no other argument. Binding is
 	 * {@link TraversalOrdering#bind(ArgumentProvider) idempotent}, so the ordering is bound
 	 * again each time the scope is prepared: the same manager yields an ordering that reads
 	 * the same argument, and the manager of another compilation yields one that reads its own.
@@ -292,19 +276,19 @@ public class CollectionProviderProducer<T extends Shape>
 	 */
 	@Override
 	public void prepareScope(ArgumentProvider manager, KernelStructureContext context) {
-		TraversalOrdering order = value.getOrdering();
+		TraversalOrdering order = getShape().getOrder();
 		boundOrder = order == null ? null : order.bind(manager);
 	}
 
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Preparing this producer binds the ordering through which the value is read, which
-	 * obtains the {@link TraversalOrdering#getArgumentCount() arguments the ordering reads}.</p>
+	 * <p>Preparing this producer binds the ordering of the value's shape, which obtains the
+	 * {@link TraversalOrdering#getArgumentCount() arguments the ordering reads}.</p>
 	 */
 	@Override
 	public int getScopeArgumentCount(int cap) {
-		TraversalOrdering order = value.getOrdering();
+		TraversalOrdering order = getShape().getOrder();
 		return order == null ? 0 : order.getArgumentCount();
 	}
 
@@ -413,24 +397,17 @@ public class CollectionProviderProducer<T extends Shape>
 	 * must not share a compiled kernel. Encoding the root length scopes instruction reuse to
 	 * compatible aggregate layouts.</p>
 	 *
-	 * <p>When the value is read through a {@link TraversalOrdering}, the signature includes the
+	 * <p>When the shape carries a {@link TraversalOrdering}, the signature includes the
 	 * {@link TraversalOrdering#signature() ordering's signature}, because the ordering is
 	 * compiled into every kernel that reads the value and shape equality does not compare it.
 	 * An ordering without a signature (one that reads a collection delivered to the kernel as an
 	 * argument) leaves this producer without one, so no kernel that reads it is reused.</p>
 	 *
-	 * <p>A provided {@link MemoryData} whose delegate reads its memory through an ordering also
-	 * includes the signature of that {@link MemoryData#getDelegateMemOrdering() delegate memory
-	 * ordering}. A consumer that visits the members in an order of its own reads them through
-	 * {@link #getOrdering(TraversalOrdering)}, which composes that order with the delegate's
-	 * ordering alone, so a view inheriting an ordering and a collection whose shape carries the
-	 * same ordering are read alike on their own but differently by such a consumer.</p>
-	 *
 	 * @return A signature string, or {@code null} if kernels reading this value must not be reused
 	 */
 	@Override
 	public String signature() {
-		TraversalOrdering order = value.getOrdering();
+		TraversalOrdering order = value.getShape().getOrder();
 		String ordering = order == null ? "" : order.signature();
 		if (ordering == null) return null;
 
@@ -438,12 +415,7 @@ public class CollectionProviderProducer<T extends Shape>
 
 		if (value instanceof MemoryData) {
 			MemoryData md = (MemoryData) value;
-			TraversalOrdering memory = md.getDelegateMemOrdering();
-			String stored = memory == null ? "" : memory.signature();
-			if (stored == null) return null;
-
-			String sig = md.getOffset() + ":" + md.getMemLength() + shape
-					+ (stored.isEmpty() ? "" : "|stored=" + stored);
+			String sig = md.getOffset() + ":" + md.getMemLength() + shape;
 
 			// Aggregation-eligible: scope reuse to compatible aggregate layouts (see javadoc).
 			if (MemoryDataArgumentMap.isAggregationTarget(md.getRootDelegate())) {

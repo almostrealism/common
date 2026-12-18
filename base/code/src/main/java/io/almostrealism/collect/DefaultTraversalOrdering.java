@@ -1,5 +1,5 @@
 /*
- * Copyright 2024 Michael Murray
+ * Copyright 2026 Michael Murray
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -18,20 +18,19 @@ package io.almostrealism.collect;
 
 import io.almostrealism.expression.Expression;
 
+import java.util.Objects;
 import java.util.OptionalInt;
 
 /**
- * A {@link TraversalOrdering} that maps every index to itself, optionally shifted by a
- * constant number of positions: {@link #indexOf(Expression)} returns {@code idx + offset}.
+ * A {@link TraversalOrdering} that maps every index to itself, optionally shifted by a constant
+ * number of positions: {@link #indexOf(Expression)} returns {@code idx + offset}.
  *
- * <p>With no offset this is the identity ordering. With an offset it describes a contiguous
- * run of elements that starts {@code offset} positions into another sequence, which is how
- * the start of a view into the logical elements of an ordered collection is expressed: the
- * view's elements are the collection's elements from {@code offset} on, so composing this
- * ordering with the collection's ordering maps each element of the view to its position in
- * memory.</p>
+ * <p>With no offset this is the identity ordering. A {@link #shift(int) shift} describes the
+ * elements of a sequence from {@code offset} on, which is how the start of a view into the
+ * logical elements of an ordered collection is part of the view's single ordering: composing the
+ * shift with the collection's ordering maps each element of the view to its position in memory.</p>
  *
- * <p>Optionally records a fixed element count. When a length is provided, callers
+ * <p>The identity optionally records a fixed element count. When a length is provided, callers
  * can query it via {@link #getLength()}; otherwise the length is reported as empty
  * (unbounded).</p>
  */
@@ -60,19 +59,26 @@ public class DefaultTraversalOrdering implements TraversalOrdering {
 	 * Creates an ordering that shifts every index by the given offset.
 	 *
 	 * @param offset the number of positions every index is shifted by
-	 * @param length the number of logical indices this ordering maps, or empty if unbounded;
-	 *               the positions they map to extend to {@code offset + length}
-	 * @throws IllegalArgumentException if the offset or the length is negative
+	 * @param length the number of physical elements addressed, or empty if unbounded
 	 */
-	public DefaultTraversalOrdering(int offset, OptionalInt length) {
-		if (offset < 0) {
-			throw new IllegalArgumentException("Offset must not be negative: " + offset);
-		} else if (length.isPresent() && length.getAsInt() < 0) {
-			throw new IllegalArgumentException("Length must not be negative: " + length.getAsInt());
-		}
-
+	private DefaultTraversalOrdering(int offset, OptionalInt length) {
 		this.offset = offset;
 		this.length = length;
+	}
+
+	/**
+	 * Returns the unbounded ordering that maps index {@code i} to position {@code offset + i}.
+	 *
+	 * @param offset the number of positions every index is shifted by
+	 * @return the shift
+	 * @throws IllegalArgumentException if {@code offset} is negative
+	 */
+	public static DefaultTraversalOrdering shift(int offset) {
+		if (offset < 0) {
+			throw new IllegalArgumentException("A shift must not be negative: " + offset);
+		}
+
+		return new DefaultTraversalOrdering(offset, OptionalInt.empty());
 	}
 
 	/**
@@ -90,49 +96,18 @@ public class DefaultTraversalOrdering implements TraversalOrdering {
 		return offset == 0 ? idx : (Expression<Integer>) idx.add(offset);
 	}
 
-	/**
-	 * {@inheritDoc}
-	 *
-	 * <p>Every non-negative index has a position, so membership is {@code idx >= 0}.</p>
-	 */
-	@Override
-	public Expression<Boolean> containsIndex(Expression<Integer> index) {
-		return index.greaterThanOrEqual(0);
-	}
-
-	/**
-	 * {@inheritDoc}
-	 *
-	 * <p>The last of the {@code length} indices is mapped to {@code offset + length - 1}, so the
-	 * extent of the positions this ordering addresses is {@code offset + length}.</p>
-	 */
+	/** {@inheritDoc} */
 	@Override
 	public OptionalInt getLength() {
-		return length.isPresent() ? OptionalInt.of(Math.addExact(offset, length.getAsInt())) : length;
+		return length;
 	}
 
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Every non-negative index has a position, with or without a fixed length, so the last of
-	 * the {@code count} indices is mapped to {@code offset + count - 1} and the extent is
-	 * {@code offset + count}. When {@code count} exceeds a fixed length, this is beyond the
-	 * {@link #getLength() length}, which is how memory sized for that length is found to be too
-	 * small for those indices.</p>
-	 */
-	@Override
-	public long getExtent(long count) {
-		return Math.addExact(offset, count);
-	}
-
-	/**
-	 * {@inheritDoc}
-	 *
-	 * <p>The mapping is a closed-form function of the index determined by the offset. A fixed
-	 * length also determines the {@link #getLength() extent} of the positions addressed, which
-	 * decides the physical length of a collection read through this ordering, so the signature
-	 * includes it as well: two orderings with the same offset but different lengths must not
-	 * share a kernel compiled for the layout of the other.</p>
+	 * <p>The mapping is a closed-form function of the index determined by the offset, so the
+	 * offset identifies it. A fixed length is included because it decides the length of the
+	 * memory a collection read through this ordering has.</p>
 	 */
 	@Override
 	public String signature() {
@@ -141,8 +116,8 @@ public class DefaultTraversalOrdering implements TraversalOrdering {
 
 	/**
 	 * Returns {@code true} if the other object is a {@link DefaultTraversalOrdering} with the same
-	 * offset and the same optional length, so that two such orderings that map every index to
-	 * the same position are equal even when they were created separately.
+	 * offset and the same optional length, so that two such orderings created separately for the
+	 * same layout are equal.
 	 *
 	 * @param obj the object to compare with
 	 * @return {@code true} if both orderings shift by the same offset over the same length
@@ -159,6 +134,6 @@ public class DefaultTraversalOrdering implements TraversalOrdering {
 	/** {@inheritDoc} Consistent with {@link #equals(Object)}. */
 	@Override
 	public int hashCode() {
-		return 31 * offset + length.hashCode();
+		return Objects.hash(offset, length);
 	}
 }

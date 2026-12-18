@@ -16,19 +16,9 @@
 
 package org.almostrealism.collect;
 
-import io.almostrealism.code.ArgumentProvider;
-import io.almostrealism.code.ScopeLifecycle;
 import io.almostrealism.collect.CollectionProducerBase;
-import io.almostrealism.collect.TraversalOrdering;
 import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.compute.Process;
-import io.almostrealism.kernel.KernelStructureContext;
-import io.almostrealism.relation.Computable;
-import io.almostrealism.relation.Evaluable;
 import org.almostrealism.hardware.computations.DelegatedProducer;
-
-import java.util.Set;
-import java.util.stream.Stream;
 
 /**
  * A wrapper that delegates collection producer operations to an underlying {@link CollectionProducer}.
@@ -66,7 +56,7 @@ import java.util.stream.Stream;
  */
 public class DelegatedCollectionProducer
 						extends DelegatedProducer<PackedCollection>
-						implements CollectionProducerBase<PackedCollection, CollectionProducer>, ScopeLifecycle {
+						implements CollectionProducerBase<PackedCollection, CollectionProducer> {
 	/** When true, the traversal count reported by this producer is fixed and does not change. */
 	private final boolean fixedCount;
 
@@ -151,96 +141,6 @@ public class DelegatedCollectionProducer
 	@Override
 	public boolean isFixedCount() {
 		return fixedCount && super.isFixedCount();
-	}
-
-	/**
-	 * Returns whether the value this producer delivers is the value of a provider. Whether the
-	 * delegation is direct or not decides only whether the {@link Evaluable} of the wrapped
-	 * producer is returned itself or behind a forwarding evaluable; either way, when that producer
-	 * is a {@link Computable#provider(Object) provider} the value is the provided collection, read
-	 * as the provided collection is read, rather than a result computed into memory of its own.
-	 *
-	 * @return true if this producer delivers the value of a provider
-	 */
-	protected boolean deliversProvidedValue() {
-		return Computable.provider(op);
-	}
-
-	/**
-	 * {@inheritDoc}
-	 *
-	 * <p>A kernel reads the value of a provider through the provider's ordering whether the
-	 * delegation is direct or not, so the provider's signature, which encodes that ordering, is
-	 * part of the signature of either kind of delegate.</p>
-	 */
-	@Override
-	protected boolean dependsOnProvidedLayout() {
-		return deliversProvidedValue();
-	}
-
-	/**
-	 * {@inheritDoc}
-	 *
-	 * <p>A producer that {@link #deliversProvidedValue() delivers the value of a provider} is read
-	 * through the ordering of that provider, which for a collection is the ordering through which
-	 * it reads its memory and need not be carried by its shape (a view of an ordered collection has
-	 * a regular shape). Any other value is a result stored through its shape.</p>
-	 */
-	@Override
-	public TraversalOrdering getOrdering() {
-		return deliversProvidedValue() ? ((CollectionProducer) op).getOrdering() : getShape().getOrder();
-	}
-
-	/**
-	 * {@inheritDoc}
-	 *
-	 * <p>A producer that {@link #deliversProvidedValue() delivers the value of a provider} stores
-	 * its elements where that provider stores them, so the order is read as the provider reads it.
-	 * Any other value is a result stored in order.</p>
-	 */
-	@Override
-	public TraversalOrdering getOrdering(TraversalOrdering order) {
-		return deliversProvidedValue() ? ((CollectionProducer) op).getOrdering(order) : order;
-	}
-
-	/**
-	 * Prepares the wrapped producer when this producer {@link #deliversProvidedValue() delivers
-	 * its value}, so that the ordering through which the value is read is bound to the arguments
-	 * of the kernel that reads it.
-	 *
-	 * @param manager the provider of the kernel's arguments
-	 * @param context the kernel structure context for the compilation
-	 */
-	@Override
-	public void prepareScope(ArgumentProvider manager, KernelStructureContext context) {
-		if (deliversProvidedValue()) {
-			ScopeLifecycle.prepareScope(Stream.of(op), manager, context);
-		}
-	}
-
-	/**
-	 * {@inheritDoc}
-	 *
-	 * <p>Preparing the wrapped producer obtains the arguments its ordering reads. A wrapped
-	 * {@link Process} is a {@link #getChildren() child} of this producer, so those arguments are
-	 * counted at its own position of the process tree.</p>
-	 */
-	@Override
-	public int getScopeArgumentCount(int cap) {
-		if (!deliversProvidedValue() || op instanceof Process) return 0;
-		return ScopeLifecycle.getPreparedArgumentBound(Stream.of(op), cap);
-	}
-
-	@Override
-	public void resetArguments() {
-		ScopeLifecycle.resetArguments(this);
-	}
-
-	@Override
-	public void resetArguments(Set<ScopeLifecycle> visited) {
-		if (deliversProvidedValue()) {
-			ScopeLifecycle.resetArguments(Stream.of(op), visited);
-		}
 	}
 
 	/**

@@ -20,7 +20,6 @@ import io.almostrealism.code.ArgumentProvider;
 import io.almostrealism.code.ComputationBase;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.collect.CollectionVariable;
-import io.almostrealism.collect.DefaultTraversalOrdering;
 import io.almostrealism.collect.DelegatedTraversalOrdering;
 import io.almostrealism.collect.IndexSet;
 import io.almostrealism.collect.RepeatTraversalOrdering;
@@ -35,17 +34,14 @@ import io.almostrealism.profile.OperationProfileNode;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.scope.ArrayVariable;
-import io.almostrealism.sequence.DefaultIndex;
 import io.almostrealism.uml.Signature;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.CompressedRowTraversalOrdering;
-import org.almostrealism.collect.DelegatedCollectionProducer;
 import org.almostrealism.collect.ExplicitIndexTraversalOrdering;
 import org.almostrealism.collect.IndexMaskTraversalOrdering;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.SplitIndexTraversalOrdering;
 import org.almostrealism.collect.computations.CollectionProviderProducer;
-import org.almostrealism.collect.computations.ReshapeProducer;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.HardwareException;
 import org.almostrealism.util.TestSuiteBase;
@@ -54,8 +50,8 @@ import org.junit.Test;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
-import java.util.OptionalInt;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -226,751 +222,6 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 		PackedCollection mask = mask();
 		assertEvaluatesTo(new double[] { 4.0, 0.0, 0.0, 6.0 }, () -> c(2).multiply(reshape(shape(4), cp(compact))));
 		assertEvaluatesTo(new double[] { 4.0, 0.0, 0.0, 6.0 }, () -> c(2).multiply(reshape(shape(4, 1), cp(mask))));
-	}
-
-	/**
-	 * Asserts the single contract of a {@link PackedCollection}'s memory ordering: every element
-	 * {@code i} the host reads is stored at {@code getOffset() + getMemOrdering().indexOf(i)}, or is
-	 * absent and reads as zero where that position is negative.
-	 *
-	 * @param expected the logical values of the collection
-	 * @param data     the collection, which must read its memory through an ordering
-	 */
-	protected void assertReadsThroughMemOrdering(double[] expected, PackedCollection data) {
-		TraversalOrdering order = data.getMemOrdering();
-		assertNotNull("the collection should read its memory through an ordering", order);
-
-		for (int i = 0; i < expected.length; i++) {
-			int position = order.indexOf(i);
-			double stored = position < 0 ? 0.0 : data.getMem().toDouble(data.getOffset() + position);
-			assertEquals("element " + i + " in memory", expected[i], stored);
-			assertEquals("element " + i + " on the host", expected[i], data.toDouble(i));
-			assertEquals("element " + i + " as an expression", expected[i],
-					data.getValueAt(new IntegerConstant(i)).doubleValue().orElseThrow());
-		}
-	}
-
-	/**
-	 * A {@link PackedCollection#reshape(TraversalPolicy) reshape} of an ordered collection is a view
-	 * whose own shape is regular but whose memory is read through the ordering it inherits from its
-	 * delegate. A kernel reading that view must give the values the host reads, not the raw
-	 * backing memory.
-	 */
-	@Test(timeout = 60000)
-	public void reshapedOrderedViewInput() {
-		PackedCollection compact = compact().reshape(shape(4));
-		PackedCollection mask = mask().reshape(shape(4));
-		PackedCollection permutation = permutation().reshape(shape(2, 2));
-		assertTrue("the view's own shape should be regular", compact.getShape().getOrder() == null);
-		assertReadsThroughMemOrdering(new double[] { 2.0, 0.0, 0.0, 3.0 }, compact);
-		assertReadsThroughMemOrdering(new double[] { 2.0, 0.0, 0.0, 3.0 }, mask);
-		assertReadsThroughMemOrdering(new double[] { 30.0, 10.0, 40.0, 20.0 }, permutation);
-
-		assertEvaluatesTo(new double[] { 4.0, 0.0, 0.0, 6.0 }, () -> c(2).multiply(cp(compact)));
-		assertEvaluatesTo(new double[] { 4.0, 0.0, 0.0, 6.0 }, () -> c(2).multiply(cp(mask)));
-		assertEvaluatesTo(new double[] { 60.0, 20.0, 80.0, 40.0 }, () -> c(2).multiply(cp(permutation)));
-	}
-
-	/**
-	 * A view created directly over an ordered collection, with a regular shape and no ordering of
-	 * its own, inherits the ordering of its delegate. When the view starts part way into the
-	 * ordered collection, that start counts the collection's logical elements, so it is part of the
-	 * view's memory ordering rather than a position in memory, and the view's offset is the
-	 * collection's. A kernel reading the view must give the values the host reads.
-	 */
-	@Test(timeout = 60000)
-	public void rawOrderedViewInput() {
-		PackedCollection compact = compact();
-		PackedCollection permutation = permutation();
-		PackedCollection whole = new PackedCollection(shape(4), 0, compact, 0);
-		PackedCollection tail = new PackedCollection(shape(2), 0, permutation, 2);
-		assertTrue("the view's own shape should be regular", whole.getShape().getOrder() == null);
-		assertEquals("the offset into the permutation is not a memory position",
-				permutation.getOffset(), tail.getOffset());
-		assertReadsThroughMemOrdering(new double[] { 2.0, 0.0, 0.0, 3.0 }, whole);
-		assertReadsThroughMemOrdering(new double[] { 40.0, 20.0 }, tail);
-
-		assertEvaluatesTo(new double[] { 4.0, 0.0, 0.0, 6.0 }, () -> c(2).multiply(cp(whole)));
-		assertEvaluatesTo(new double[] { 80.0, 40.0 }, () -> c(2).multiply(cp(tail)));
-	}
-
-	/**
-	 * A {@link DelegatedCollectionProducer} of a provider delivers the provided collection whether
-	 * its delegation is direct or not, so in both modes it reports the ordering the provided view
-	 * inherits, a kernel reads the values the host reads, and its signature carries the provider's
-	 * (none when that ordering reads an index table). The direct delegate is folded into the
-	 * kernel's aggregate argument and the forwarded one is not, so their signatures differ and
-	 * neither reuses the other's kernel. A delegate of a computed value reports the ordering of
-	 * its shape.
-	 */
-	@Test(timeout = 60000)
-	public void delegatedProviderReadsInheritedOrdering() {
-		PackedCollection whole = new PackedCollection(shape(4), 0, compact(), 0);
-		PackedCollection root = pack(2.0, 3.0, 1.0);
-		PackedCollection repeated = new PackedCollection(shape(2, 3), 1,
-				new PackedCollection(shape(4, 3), 1, root, 0, new RepeatTraversalOrdering(3)), 3);
-		assertTrue("the view's own shape should be regular", repeated.getShape().getOrder() == null);
-
-		for (boolean direct : new boolean[] { true, false }) {
-			DelegatedCollectionProducer delegate = new DelegatedCollectionProducer(cp(whole), direct);
-			assertNotNull("direct=" + direct, delegate.getOrdering());
-			assertEquals("direct=" + direct, whole.getMemOrdering().indexOf(3), delegate.getOrdering().indexOf(3));
-			assertTrue("an index table ordering should leave no signature", Signature.of(delegate) == null);
-			assertEvaluatesTo(new double[] { 4.0, 0.0, 0.0, 6.0 },
-					() -> c(2).multiply(new DelegatedCollectionProducer(cp(whole), direct)));
-
-			String signature = Signature.of(new DelegatedCollectionProducer(cp(repeated), direct));
-			assertNotNull("direct=" + direct, signature);
-			assertTrue(signature, signature.contains("repeat:3"));
-			assertEvaluatesTo(new double[] { 4.0, 6.0, 2.0, 4.0, 6.0, 2.0 },
-					() -> c(2).multiply(new DelegatedCollectionProducer(cp(repeated), direct)));
-
-			DelegatedCollectionProducer computed = new DelegatedCollectionProducer(c(2).multiply(cp(whole)), direct);
-			assertTrue("a computed value should be read through its shape", computed.getOrdering() == null);
-			assertFalse(Signature.of(computed).contains("provider="));
-		}
-
-		assertFalse("a forwarded provider is bound differently from a direct one",
-				Signature.of(new DelegatedCollectionProducer(cp(repeated), true))
-						.equals(Signature.of(new DelegatedCollectionProducer(cp(repeated), false))));
-	}
-
-	/**
-	 * {@link Shape#readOrdering(TraversalOrdering)} resolves a recorded order in each of its three
-	 * cases: a shape with no ordering of its own reads the order alone, even when its memory
-	 * inherits one; the shape's own order reads through the shape's ordering, for a collection
-	 * and for a provider of it; any other order replaces the shape's own ordering and is composed
-	 * with where the shape stores its elements, here a permutation beneath a view.
-	 */
-	@Test(timeout = 60000)
-	public void readOrderingResolvesRecordedOrder() {
-		TraversalOrdering reverse = new ExplicitIndexTraversalOrdering(pack(3, 2, 1, 0));
-
-		PackedCollection plain = pack(1.0, 2.0, 3.0, 4.0);
-		assertTrue("a plain collection reads the order alone", plain.readOrdering(reverse) == reverse);
-		PackedCollection whole = new PackedCollection(shape(4), 0, compact(), 0);
-		assertTrue("a view with no ordering of its own reads the order alone", whole.readOrdering(reverse) == reverse);
-
-		PackedCollection compact = compact();
-		TraversalOrdering own = compact.getShape().getOrder();
-		int[] expectedOwn = { 0, -1, -1, 1 };
-		TraversalOrdering read = compact.readOrdering(own);
-		TraversalOrdering provided = ((Shape<?>) cp(compact)).readOrdering(own);
-		for (int i = 0; i < expectedOwn.length; i++) {
-			assertEquals("own order, element " + i, expectedOwn[i], read.indexOf(i));
-			assertEquals("provided own order, element " + i, expectedOwn[i], provided.indexOf(i));
-		}
-
-		TraversalOrdering swap = new ExplicitIndexTraversalOrdering(pack(1, 0, 3, 2));
-		PackedCollection view = new PackedCollection(shape(4), 0, permutation(), 0, swap);
-		int[] expectedOther = { 1, 3, 0, 2 };
-		TraversalOrdering composed = view.readOrdering(reverse);
-		for (int i = 0; i < expectedOther.length; i++) {
-			assertEquals("other order, element " + i, expectedOther[i], composed.indexOf(i));
-		}
-	}
-
-	/**
-	 * A view whose own shape carries an ordering, over a collection that is itself read through an
-	 * ordering, reads through both: its memory ordering applies its own ordering, then its start in
-	 * the delegate, then the delegate's ordering. A kernel reads the values the host reads.
-	 */
-	@Test(timeout = 60000)
-	public void orderedViewOfOrderedCollection() {
-		TraversalOrdering reverse = new ExplicitIndexTraversalOrdering(pack(3, 2, 1, 0));
-		PackedCollection view = new PackedCollection(shape(4), 0, permutation(), 0, reverse);
-		assertTrue("the view should carry its own ordering", view.getShape().getOrder() == reverse);
-		assertReadsThroughMemOrdering(new double[] { 20.0, 40.0, 10.0, 30.0 }, view);
-		assertEvaluatesTo(new double[] { 40.0, 80.0, 20.0, 60.0 }, () -> c(2).multiply(cp(view)));
-
-		TraversalOrdering swap = new ExplicitIndexTraversalOrdering(pack(1, 0));
-		PackedCollection tail = new PackedCollection(shape(2), 0, permutation(), 2, swap);
-		assertReadsThroughMemOrdering(new double[] { 20.0, 40.0 }, tail);
-		assertEvaluatesTo(new double[] { 40.0, 80.0 }, () -> c(2).multiply(cp(tail)));
-	}
-
-	/**
-	 * An expression read of a view over an ordered collection, by {@link PackedCollection#getValueAt},
-	 * gives the value the view's memory ordering maps the position to, as {@link PackedCollection#toDouble}
-	 * and kernels do, rather than the backing element at that position. Absent elements read as zero.
-	 */
-	@Test(timeout = 10000)
-	public void valueAtReadsThroughMemOrdering() {
-		PackedCollection whole = new PackedCollection(shape(4), 0, permutation(), 0);
-		PackedCollection tail = new PackedCollection(shape(2), 0, permutation(), 2);
-		PackedCollection reversed = new PackedCollection(shape(4), 0, permutation(), 0,
-				new ExplicitIndexTraversalOrdering(pack(3, 2, 1, 0)));
-		PackedCollection sparse = new PackedCollection(shape(4), 0, compact(), 0);
-
-		assertReadsThroughMemOrdering(new double[] { 30.0, 10.0, 40.0, 20.0 }, whole);
-		assertReadsThroughMemOrdering(new double[] { 40.0, 20.0 }, tail);
-		assertReadsThroughMemOrdering(new double[] { 20.0, 40.0, 10.0, 30.0 }, reversed);
-		assertReadsThroughMemOrdering(new double[] { 2.0, 0.0, 0.0, 3.0 }, sparse);
-
-		PackedCollection plain = new PackedCollection(shape(2), 0, pack(10.0, 20.0, 30.0, 40.0), 2);
-		assertEquals(30.0, plain.getValueAt(new IntegerConstant(0)).doubleValue().orElseThrow());
-		assertEquals(40.0, plain.getValueAt(new IntegerConstant(1)).doubleValue().orElseThrow());
-	}
-
-	/**
-	 * {@link PackedCollection#getValueAt} rejects the position one past the end of a view, whether
-	 * or not the view reads its memory through an ordering. The ordering of a view that covers
-	 * only the head of an ordered collection maps that position to a real backing element, so the
-	 * bound must be checked before the read rather than left to the ordering.
-	 */
-	@Test(timeout = 10000)
-	public void valueAtRejectsPositionPastEndOfView() {
-		PackedCollection head = new PackedCollection(shape(2), 0, permutation(), 0);
-		assertNotNull("the head view should read through an ordering", head.getMemOrdering());
-		assertEquals(30.0, head.getValueAt(new IntegerConstant(0)).doubleValue().orElseThrow());
-		assertEquals(10.0, head.getValueAt(new IntegerConstant(1)).doubleValue().orElseThrow());
-
-		PackedCollection plain = new PackedCollection(shape(2), 0, pack(10.0, 20.0, 30.0, 40.0), 0);
-		assertTrue("the plain view should read its memory in order", plain.getMemOrdering() == null);
-
-		for (PackedCollection view : List.of(head, plain)) {
-			try {
-				view.getValueAt(new IntegerConstant(2));
-				Assert.fail("position 2 should be out of bounds for a view of length 2");
-			} catch (IllegalArgumentException expected) {
-				assertTrue(expected.getMessage(), expected.getMessage().contains("out of bounds"));
-			}
-		}
-	}
-
-	/**
-	 * A collection asked, as a {@link Shape}, for the ordering through which its elements are read
-	 * in a given order composes that order with the ordering of the memory it inherits from its
-	 * delegate, so the reads give the values the collection holds, visited in that order. A
-	 * collection that reads its memory in order returns the given order itself.
-	 */
-	@Test(timeout = 10000)
-	public void shapeOrderingComposesInheritedOrdering() {
-		TraversalOrdering swap = new ExplicitIndexTraversalOrdering(pack(1, 0));
-		PackedCollection tail = new PackedCollection(shape(2), 0, permutation(), 2);
-		assertReadsThroughMemOrdering(new double[] { 40.0, 20.0 }, tail);
-
-		TraversalOrdering ordering = ((Shape<?>) tail).getOrdering(swap);
-		assertNotNull(ordering);
-		double[] expected = { 20.0, 40.0 };
-		for (int i = 0; i < expected.length; i++) {
-			assertEquals(tail.getMemOrdering(swap).indexOf(i), ordering.indexOf(i));
-			assertEquals(expected[i], tail.getMem().toDouble(tail.getOffset() + ordering.indexOf(i)));
-		}
-
-		PackedCollection plain = new PackedCollection(shape(2), 0, pack(10.0, 20.0, 30.0, 40.0), 2);
-		assertTrue("an unordered collection reads the given order alone",
-				((Shape<?>) plain).getOrdering(swap) == swap);
-	}
-
-	/**
-	 * A {@link DefaultTraversalOrdering} with an offset shifts every index by it and is identified
-	 * by it; the identity is the ordering with no offset.
-	 */
-	@Test(timeout = 10000)
-	public void shiftedDefaultOrdering() {
-		DefaultTraversalOrdering two = new DefaultTraversalOrdering(2, OptionalInt.empty());
-		assertEquals(2, two.indexOf(0));
-		assertEquals(7, two.indexOf(5));
-		assertEquals(5, new DefaultTraversalOrdering().indexOf(5));
-		assertFalse("a shifted ordering should differ in signature from the identity",
-				two.signature().equals(new DefaultTraversalOrdering().signature()));
-		assertTrue("an offset alone does not bound the memory it addresses", two.getLength().isEmpty());
-
-		TraversalOrdering repeated = two.compose(new RepeatTraversalOrdering(3));
-		assertEquals("element 2 shifted by 2 repeats to position 1", 1, repeated.indexOf(2));
-		assertEquals(3, repeated.getLength().getAsInt());
-	}
-
-	/**
-	 * The {@link TraversalOrdering#getExtent(long) extent} of an unbounded shift includes its
-	 * offset: four elements shifted by two reach position five, so they address six positions.
-	 * A collection that owns its memory allocates only the size of its shape for an unbounded
-	 * ordering, so it refuses to store its elements through such a shift rather than address
-	 * memory it never allocated. A bounded shift, which reports its extent as its length, and a
-	 * view of a larger collection through the same unbounded shift remain valid.
-	 */
-	@Test(timeout = 10000)
-	public void ownedStorageRefusesUnboundedShift() {
-		DefaultTraversalOrdering two = new DefaultTraversalOrdering(2, OptionalInt.empty());
-		assertEquals(5, two.indexOf(3));
-		assertEquals(6, two.getExtent(4));
-		assertEquals(4, new DefaultTraversalOrdering().getExtent(4));
-		assertEquals(6, new DefaultTraversalOrdering(2, OptionalInt.of(3)).getExtent(4));
-		assertEquals(4, new DefaultTraversalOrdering(2, OptionalInt.of(3)).getExtent(2));
-
-		TraversalOrdering shifts = new DefaultTraversalOrdering(1, OptionalInt.empty()).compose(two);
-		assertEquals(6, shifts.indexOf(3));
-		assertEquals(7, shifts.getExtent(4));
-		assertEquals("a bounded second ordering decides the extent", 3,
-				two.compose(new RepeatTraversalOrdering(3)).getExtent(4));
-
-		try {
-			new PackedCollection(new TraversalPolicy(two, 4));
-			Assert.fail("an owned collection should not store its elements beyond its memory");
-		} catch (IllegalArgumentException expected) {
-			assertTrue(expected.getMessage(), expected.getMessage().contains("beyond the 4 elements"));
-		}
-
-		PackedCollection bounded = new PackedCollection(
-				new TraversalPolicy(new DefaultTraversalOrdering(2, OptionalInt.of(4)), 4));
-		assertEquals("a bounded shift allocates every position", 6, bounded.getDelegatedLength());
-
-		PackedCollection view = new PackedCollection(shape(4), 0,
-				pack(1.0, 2.0, 3.0, 4.0, 5.0, 6.0), 0, two);
-		assertReadsThroughMemOrdering(new double[] { 3.0, 4.0, 5.0, 6.0 }, view);
-	}
-
-	/**
-	 * A bounded shift still maps every index past its length, so a collection with more elements
-	 * than the shift's length cannot own memory sized for that length: element three of a shift
-	 * by two over three indices is at position five, past the five positions allocated. A view
-	 * must likewise fit its delegate from its offset on, including the shift, while a view
-	 * through the same shift into a delegate long enough to hold it remains valid.
-	 */
-	@Test(timeout = 10000)
-	public void orderingExtentMustFitStorage() {
-		DefaultTraversalOrdering bounded = new DefaultTraversalOrdering(2, OptionalInt.of(3));
-		assertEquals(5, bounded.indexOf(3));
-
-		try {
-			new PackedCollection(new TraversalPolicy(bounded, 4));
-			Assert.fail("an owned collection should not store an element past its bounded shift");
-		} catch (IllegalArgumentException expected) {
-			assertTrue(expected.getMessage(), expected.getMessage().contains("addresses 6 positions, beyond the 5 elements"));
-		}
-
-		PackedCollection fits = new PackedCollection(new TraversalPolicy(bounded, 3));
-		assertEquals("a bounded shift allocates its offset and length", 5, fits.getDelegatedLength());
-
-		DefaultTraversalOrdering two = new DefaultTraversalOrdering(2, OptionalInt.empty());
-		try {
-			new PackedCollection(shape(4), 0, pack(1.0, 2.0, 3.0, 4.0), 0, two);
-			Assert.fail("a view should not address past the end of its delegate");
-		} catch (IllegalArgumentException expected) {
-			assertTrue(expected.getMessage(), expected.getMessage().contains("beyond the 4 elements"));
-		}
-
-		PackedCollection root = pack(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0);
-		try {
-			new PackedCollection(shape(4), 0, root, 2, two);
-			Assert.fail("the delegate offset and the shift together should not pass the delegate");
-		} catch (IllegalArgumentException expected) {
-			assertTrue(expected.getMessage(), expected.getMessage().contains("beyond the 5 elements"));
-		}
-
-		assertReadsThroughMemOrdering(new double[] { 4.0, 5.0, 6.0, 7.0 },
-				new PackedCollection(shape(4), 0, root, 1, two));
-	}
-
-	/**
-	 * An ordered view of a gather addresses the gather's logical elements through the gather's
-	 * own ordering, so it is bounded by where those elements are stored, not by the length of the
-	 * gather's backing memory. A root storing 3 elements at positions 2 to 4 has 5 positions of
-	 * memory, but a view that shifts all 3 of its elements by 2 reaches element 4, position 6.
-	 */
-	@Test(timeout = 10000)
-	public void orderedViewOfGatherIsBoundedByItsMemory() {
-		PackedCollection gather = new PackedCollection(
-				new TraversalPolicy(new DefaultTraversalOrdering(2, OptionalInt.of(3)), 3));
-		assertEquals(3, gather.getMemLength());
-		assertEquals(5, gather.getDelegatedLength());
-		gather.setMem(2, 1.0);
-		gather.setMem(3, 2.0);
-		gather.setMem(4, 3.0);
-
-		try {
-			new PackedCollection(shape(3), 0, gather, 0, new DefaultTraversalOrdering(2, OptionalInt.empty()));
-			Assert.fail("an ordered view should not address past the elements its gather stores");
-		} catch (IllegalArgumentException expected) {
-			assertTrue(expected.getMessage(), expected.getMessage().contains("addresses 7 positions, beyond the 5 elements"));
-		}
-
-		assertReadsThroughMemOrdering(new double[] { 2.0, 3.0 },
-				new PackedCollection(shape(2), 0, gather, 0, new DefaultTraversalOrdering(1, OptionalInt.empty())));
-	}
-
-	/**
-	 * A view without an ordering of its own still reads through the ordering it inherits from an
-	 * ordered root, so it is bounded by where that root stores its elements. A root storing 3
-	 * elements at positions 2 to 4 has 5 positions of memory, so a view of 3 elements at offset 1
-	 * would read its last element from position 5, past the memory allocated, while a view of 2
-	 * elements at the same offset fits.
-	 */
-	@Test(timeout = 10000)
-	public void unorderedViewOfGatherIsBoundedByItsMemory() {
-		PackedCollection gather = new PackedCollection(
-				new TraversalPolicy(new DefaultTraversalOrdering(2, OptionalInt.of(3)), 3));
-		assertEquals(5, gather.getDelegatedLength());
-		gather.setMem(2, 1.0);
-		gather.setMem(3, 2.0);
-		gather.setMem(4, 3.0);
-
-		try {
-			new PackedCollection(shape(3), 0, gather, 1);
-			Assert.fail("a view should not read past the elements its ordered root stores");
-		} catch (IllegalArgumentException expected) {
-			assertTrue(expected.getMessage(), expected.getMessage().contains("addresses 6 positions, beyond the 5 elements"));
-		}
-
-		assertReadsThroughMemOrdering(new double[] { 2.0, 3.0 }, new PackedCollection(shape(2), 0, gather, 1));
-	}
-
-	/**
-	 * A view of a view composes its ordering with the ordering of the view it reads, so it may
-	 * reach past that view into the rest of the root, but never past the end of the root.
-	 */
-	@Test(timeout = 10000)
-	public void orderedViewOfViewIsBoundedByTheRoot() {
-		PackedCollection root = pack(1.0, 2.0, 3.0, 4.0);
-		DefaultTraversalOrdering two = new DefaultTraversalOrdering(2, OptionalInt.empty());
-		PackedCollection shifted = new PackedCollection(shape(2), 0, root, 0, two);
-		assertReadsThroughMemOrdering(new double[] { 3.0, 4.0 }, shifted);
-
-		try {
-			new PackedCollection(shape(2), 0, shifted, 0, two);
-			Assert.fail("a view of a view should not address past the end of the root");
-		} catch (IllegalArgumentException expected) {
-			assertTrue(expected.getMessage(), expected.getMessage().contains("addresses 6 positions, beyond the 4 elements"));
-		}
-
-		DefaultTraversalOrdering one = new DefaultTraversalOrdering(1, OptionalInt.empty());
-		assertReadsThroughMemOrdering(new double[] { 4.0 }, new PackedCollection(shape(1), 0, shifted, 0, one));
-
-		PackedCollection fromStart = new PackedCollection(shape(1), 0, root, 0, one);
-		assertReadsThroughMemOrdering(new double[] { 4.0 }, new PackedCollection(shape(1), 0, fromStart, 0, two));
-	}
-
-	/**
-	 * An ordering that looks each logical index up in a table maps only as many indices as the
-	 * table has entries, however far its positions reach. A collection of more elements than that
-	 * would read past the table, so its extent is refused rather than reported as the table's
-	 * largest position. Orderings that compute a position for every index have no such limit.
-	 */
-	@Test(timeout = 10000)
-	public void lookupOrderingMapsOnlyItsEntries() {
-		ExplicitIndexTraversalOrdering explicit = new ExplicitIndexTraversalOrdering(pack(0, 1));
-		assertEquals(2, explicit.getMappedIndexCount().getAsInt());
-		assertEquals(2, explicit.getExtent(2));
-		assertRefusesExtent(explicit, 3, "maps 2 logical indices, fewer than the 3");
-
-		try {
-			new PackedCollection(new TraversalPolicy(explicit, 4));
-			Assert.fail("a collection should not store more elements than its index table maps");
-		} catch (IllegalArgumentException expected) {
-			assertTrue(expected.getMessage(), expected.getMessage().contains("fewer than the 4"));
-		}
-
-		assertEquals(2, new PackedCollection(new TraversalPolicy(explicit, 2)).getDelegatedLength());
-
-		ExplicitIndexTraversalOrdering ofView = new ExplicitIndexTraversalOrdering(pack(5, 1, 0).range(shape(2), 1));
-		assertEquals("a view of an index table maps only its own entries", 2, ofView.getMappedIndexCount().getAsInt());
-
-		SplitIndexTraversalOrdering split = SplitIndexTraversalOrdering.of(4, 0, 2);
-		assertEquals(3, split.getMappedIndexCount().getAsInt());
-		assertEquals(5, split.getExtent(3));
-		assertRefusesExtent(split, 4, "maps 3 logical indices, fewer than the 4");
-
-		CompressedRowTraversalOrdering rows = CompressedRowTraversalOrdering.of(3, new int[] { 0, 1, 2 }, new int[] { 0, 2 });
-		assertEquals("a sparse matrix maps each of its rows * cols elements", 6, rows.getMappedIndexCount().getAsInt());
-		assertEquals(2, rows.getExtent(6));
-		assertRefusesExtent(rows, 7, "maps 6 logical indices, fewer than the 7");
-
-		assertFalse(new IndexMaskTraversalOrdering(pack(0, 3)).getMappedIndexCount().isPresent());
-		assertFalse(new DefaultTraversalOrdering(2, OptionalInt.of(3)).getMappedIndexCount().isPresent());
-		assertEquals(9, new DefaultTraversalOrdering(2, OptionalInt.of(3)).getExtent(7));
-	}
-
-	/**
-	 * A lookup reads its table only below the table's memory length, which for a table whose shape
-	 * has a rate is fewer entries than its shape counts. Such a table maps only that many indices,
-	 * so an extent that would ask the lookup about a further index is refused, as the lookup itself
-	 * refuses it, rather than accepted and later read past the table.
-	 */
-	@Test(timeout = 10000)
-	public void lookupOrderingMapsOnlyStoredEntries() {
-		PackedCollection table = new PackedCollection(shape(4).withRate(0, 1, 2));
-		table.setMem(0, 1.0);
-		table.setMem(1, 0.0);
-		assertEquals("the table's shape counts more entries than it stores", 4, table.getShape().getTotalSize());
-		assertEquals(2, table.getMemLength());
-
-		ExplicitIndexTraversalOrdering explicit = new ExplicitIndexTraversalOrdering(table);
-		assertEquals(2, explicit.getMappedIndexCount().getAsInt());
-		assertEquals(2, explicit.getExtent(2));
-		assertRefusesExtent(explicit, 3, "maps 2 logical indices, fewer than the 3");
-		assertEquals(1, explicit.indexOf(0));
-
-		try {
-			explicit.indexOf(2);
-			Assert.fail("the lookup should not read an entry beyond those the table stores");
-		} catch (IllegalArgumentException expected) {
-			assertTrue(expected.getMessage(), expected.getMessage().contains("out of bounds"));
-		}
-
-		PackedCollection lanes = new PackedCollection(shape(4, 2).withRate(0, 1, 2));
-		lanes.setMem(0, 0.0);
-		lanes.setMem(1, 4.0);
-		lanes.setMem(2, 0.0);
-		lanes.setMem(3, 1.0);
-		assertEquals(4, lanes.getMemLength());
-
-		SplitIndexTraversalOrdering split = new SplitIndexTraversalOrdering(lanes);
-		assertEquals(2, split.getMappedIndexCount().getAsInt());
-		assertEquals(5, split.getExtent(2));
-		assertRefusesExtent(split, 3, "maps 2 logical indices, fewer than the 3");
-	}
-
-	/**
-	 * A view with an ordering of its own asks an inherited lookup about the positions its ordering
-	 * gives, so those must be among the logical indices the lookup maps even when the lookup's
-	 * positions all lie within the root. Over a permutation of 4 elements, a 2-element view
-	 * shifted by 3 asks about logical index 4, which the permutation's table has no entry for.
-	 */
-	@Test(timeout = 10000)
-	public void ownOrderingOfViewStaysWithinInheritedLookup() {
-		PackedCollection permutation = permutation();
-
-		try {
-			new PackedCollection(shape(2), 0, permutation, 0, new DefaultTraversalOrdering(3, OptionalInt.empty()));
-			Assert.fail("a view should not ask an inherited lookup about an index it has no entry for");
-		} catch (IllegalArgumentException expected) {
-			assertTrue(expected.getMessage(), expected.getMessage().contains("maps 4 logical indices, fewer than the 5"));
-		}
-
-		assertReadsThroughMemOrdering(new double[] { 40.0, 20.0 },
-				new PackedCollection(shape(2), 0, permutation, 0, new DefaultTraversalOrdering(2, OptionalInt.empty())));
-	}
-
-	/**
-	 * Asserts that the given ordering refuses to report the extent of {@code count} indices.
-	 *
-	 * @param order   the ordering
-	 * @param count   the number of logical indices beyond those it maps
-	 * @param message text the refusal must contain
-	 */
-	protected void assertRefusesExtent(TraversalOrdering order, long count, String message) {
-		try {
-			order.getExtent(count);
-			Assert.fail(order + " should not report the extent of " + count + " indices");
-		} catch (IllegalArgumentException expected) {
-			assertTrue(expected.getMessage(), expected.getMessage().contains(message));
-		}
-	}
-
-	/**
-	 * A shifted ordering of a fixed number of indices reports the extent of the positions it maps
-	 * to, which includes its offset, so every position it gives is below its length.
-	 */
-	@Test(timeout = 10000)
-	public void shiftedDefaultOrderingLengthCoversEveryPosition() {
-		DefaultTraversalOrdering shifted = new DefaultTraversalOrdering(2, OptionalInt.of(3));
-		assertEquals(4, shifted.indexOf(2));
-		assertEquals(5, shifted.getLength().getAsInt());
-		assertTrue("the last position should be below the length", shifted.indexOf(2) < shifted.getLength().getAsInt());
-
-		assertEquals(3, new DefaultTraversalOrdering(3).getLength().getAsInt());
-		assertEquals(3, new DefaultTraversalOrdering(0, OptionalInt.of(3)).getLength().getAsInt());
-
-		try {
-			new DefaultTraversalOrdering(-1, OptionalInt.of(3));
-			Assert.fail("a negative offset should be rejected");
-		} catch (IllegalArgumentException expected) {
-			assertTrue(expected.getMessage().contains("-1"));
-		}
-
-		try {
-			new DefaultTraversalOrdering(2, OptionalInt.of(-1));
-			Assert.fail("a negative length should be rejected");
-		} catch (IllegalArgumentException expected) {
-			assertTrue(expected.getMessage().contains("-1"));
-		}
-
-		assertEquals(0, new DefaultTraversalOrdering(0, OptionalInt.of(0)).getLength().getAsInt());
-	}
-
-	/**
-	 * A view at an offset into a collection read through a bounded shift composes the view offset
-	 * with that shift, and the composition reports the shift's extent. Every position the view can
-	 * map stays below that extent, because a view that would reach past the end of the collection
-	 * it delegates to is rejected when it is created.
-	 */
-	@Test(timeout = 10000)
-	public void offsetViewOfBoundedShiftStaysWithinItsLength() {
-		PackedCollection backing = pack(10.0, 20.0, 30.0, 40.0, 50.0);
-		PackedCollection shifted = new PackedCollection(shape(3), 0, backing, 0,
-				new DefaultTraversalOrdering(2, OptionalInt.of(3)));
-		assertReadsThroughMemOrdering(new double[] { 30.0, 40.0, 50.0 }, shifted);
-
-		PackedCollection tail = new PackedCollection(shape(2), 0, shifted, 1);
-		TraversalOrdering order = tail.getMemOrdering();
-		assertReadsThroughMemOrdering(new double[] { 40.0, 50.0 }, tail);
-		assertEquals(5, order.getLength().getAsInt());
-		assertEquals(3, order.indexOf(0));
-		assertEquals(4, order.indexOf(1));
-		assertTrue("the last position should be below the length", order.indexOf(1) < order.getLength().getAsInt());
-
-		try {
-			new PackedCollection(shape(3), 0, shifted, 1);
-			Assert.fail("a view of 3 at offset 1 should not fit within a collection of 3");
-		} catch (HardwareException expected) {
-			assertTrue(expected.getMessage(), expected.getMessage().contains("beyond the length"));
-		}
-	}
-
-	/**
-	 * Two shifted orderings with the same offset but different fixed lengths address positions up
-	 * to different extents, so their signatures differ and no kernel compiled for the layout of one
-	 * is reused for the other; equal orderings, and the unbounded and bounded identity, keep
-	 * signatures that agree exactly when the orderings do.
-	 */
-	@Test(timeout = 10000)
-	public void shiftedOrderingSignatureIncludesLength() {
-		DefaultTraversalOrdering three = new DefaultTraversalOrdering(2, OptionalInt.of(3));
-		DefaultTraversalOrdering four = new DefaultTraversalOrdering(2, OptionalInt.of(4));
-		DefaultTraversalOrdering unbounded = new DefaultTraversalOrdering(2, OptionalInt.empty());
-
-		assertEquals(5, three.getLength().getAsInt());
-		assertEquals(6, four.getLength().getAsInt());
-		assertFalse("different extents should differ in signature", three.signature().equals(four.signature()));
-		assertFalse("a bounded ordering should differ from an unbounded one",
-				three.signature().equals(unbounded.signature()));
-		assertEquals(three.signature(), new DefaultTraversalOrdering(2, OptionalInt.of(3)).signature());
-		assertFalse("a bounded identity should differ from the unbounded identity",
-				new DefaultTraversalOrdering(3).signature().equals(new DefaultTraversalOrdering().signature()));
-		assertEquals(new DefaultTraversalOrdering(3).signature(),
-				new DefaultTraversalOrdering(0, OptionalInt.of(3)).signature());
-		assertFalse("the same length at another offset should differ in signature",
-				three.signature().equals(new DefaultTraversalOrdering(1, OptionalInt.of(3)).signature()));
-	}
-
-	/**
-	 * Shifted orderings, and compositions of them, are equal when they map every index to the same
-	 * position, even when they were created separately, and differ when their offsets, lengths or
-	 * composed parts do.
-	 */
-	@Test(timeout = 10000)
-	public void shiftedOrderingsAreEqualByValue() {
-		DefaultTraversalOrdering two = new DefaultTraversalOrdering(2, OptionalInt.empty());
-		assertEquals(two, new DefaultTraversalOrdering(2, OptionalInt.empty()));
-		assertEquals(two.hashCode(), new DefaultTraversalOrdering(2, OptionalInt.empty()).hashCode());
-		assertEquals(new DefaultTraversalOrdering(), new DefaultTraversalOrdering(0, OptionalInt.empty()));
-		assertFalse(two.equals(new DefaultTraversalOrdering(3, OptionalInt.empty())));
-		assertFalse(two.equals(new DefaultTraversalOrdering(2, OptionalInt.of(4))));
-		assertFalse(two.equals(null));
-
-		TraversalOrdering permutation = new ExplicitIndexTraversalOrdering(pack(2, 0, 3, 1));
-		TraversalOrdering composed = two.compose(permutation);
-		assertEquals(composed, new DefaultTraversalOrdering(2, OptionalInt.empty()).compose(permutation));
-		assertEquals(composed.hashCode(),
-				new DefaultTraversalOrdering(2, OptionalInt.empty()).compose(permutation).hashCode());
-		assertFalse("the order of composition matters", composed.equals(permutation.compose(two)));
-		assertFalse(composed.equals(new DefaultTraversalOrdering(1, OptionalInt.empty()).compose(permutation)));
-	}
-
-	/**
-	 * A view starting part way into an ordered collection composes its memory ordering afresh on
-	 * every query, yet it, a reshape of it and another view at the same start are recognized as
-	 * presenting the same elements, while a view at another start, which has the same memory
-	 * offset and length, is not.
-	 */
-	@Test(timeout = 10000)
-	public void offsetViewsOfOrderedCollectionHaveSameElements() {
-		PackedCollection permutation = permutation();
-		PackedCollection fromOne = new PackedCollection(shape(2), 0, permutation, 1);
-		PackedCollection fromOneAgain = new PackedCollection(shape(2), 0, permutation, 1);
-		PackedCollection fromTwo = new PackedCollection(shape(2), 0, permutation, 2);
-		TraversalOrdering first = fromOne.getMemOrdering();
-		assertTrue("the ordering is composed afresh on each query", first != fromOne.getMemOrdering());
-		assertEquals(first, fromOne.getMemOrdering());
-
-		assertTrue(fromOne.hasSameElements(fromOne));
-		assertTrue(fromOne.hasSameElements(fromOneAgain));
-		assertTrue(fromOne.hasSameElements(fromOne.reshape(shape(2, 1))));
-		assertEquals("the views share a memory offset", fromOne.getOffset(), fromTwo.getOffset());
-		assertFalse("views at different starts present different elements", fromOne.hasSameElements(fromTwo));
-	}
-
-	/**
-	 * Ranges at different starts of a collection read through a closed-form ordering have the same
-	 * shape, memory, offset and length, and differ only in their memory ordering. Their providers
-	 * must have different signatures, and each must evaluate to its own values, so that a kernel
-	 * compiled for one is never reused for the other.
-	 */
-	@Test(timeout = 60000)
-	public void rangesOfRepeatedCollectionAtDifferentOffsets() {
-		PackedCollection root = pack(2.0, 3.0, 1.0);
-		PackedCollection repeated = new PackedCollection(shape(6), 0, root, 0, new RepeatTraversalOrdering(3));
-		PackedCollection fromOne = new PackedCollection(shape(3), 0, repeated, 1);
-		PackedCollection fromTwo = new PackedCollection(shape(3), 0, repeated, 2);
-		assertReadsThroughMemOrdering(new double[] { 3.0, 1.0, 2.0 }, fromOne);
-		assertReadsThroughMemOrdering(new double[] { 1.0, 2.0, 3.0 }, fromTwo);
-
-		String one = Signature.of(cp(fromOne));
-		String two = Signature.of(cp(fromTwo));
-		assertNotNull(one);
-		assertNotNull(two);
-		assertFalse("ranges at different starts must not share a signature", one.equals(two));
-
-		assertEvaluatesTo(new double[] { 6.0, 2.0, 4.0 }, () -> c(2).multiply(cp(fromOne)));
-		assertEvaluatesTo(new double[] { 2.0, 4.0, 6.0 }, () -> c(2).multiply(cp(fromTwo)));
-		assertEvaluatesTo(new double[] { 6.0, 2.0, 4.0 }, () -> c(2).multiply(cp(fromOne)));
-	}
-
-	/**
-	 * A view inheriting a shift from its delegate and a collection whose own shape carries the
-	 * same shift are read through the same ordering, but a reshape with an ordering of its own
-	 * re-addresses only the second one's members: the first one's members stay where its delegate
-	 * stores them. Their providers must therefore have different signatures, so that a kernel
-	 * compiled for a reshape of one is never reused for a reshape of the other, and each reshape
-	 * must evaluate to its own values.
-	 */
-	@Test(timeout = 60000)
-	public void inheritedAndOwnShiftsHaveDifferentSignatures() {
-		PackedCollection root = pack(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0);
-		DefaultTraversalOrdering two = new DefaultTraversalOrdering(2, OptionalInt.empty());
-		PackedCollection shifted = new PackedCollection(shape(4), 0, root, 0, two);
-		PackedCollection inherited = new PackedCollection(shape(4), 0, shifted, 0);
-		PackedCollection own = new PackedCollection(shape(4), 0, root, 0, two);
-		assertTrue("the view should not carry an ordering of its own", inherited.getShape().getOrder() == null);
-		assertTrue("both are read through the same ordering",
-				inherited.getOrdering().signature().equals(own.getOrdering().signature()));
-		assertReadsThroughMemOrdering(new double[] { 3.0, 4.0, 5.0, 6.0 }, inherited);
-		assertReadsThroughMemOrdering(new double[] { 3.0, 4.0, 5.0, 6.0 }, own);
-
-		String inheritedSignature = Signature.of(cp(inherited));
-		String ownSignature = Signature.of(cp(own));
-		assertNotNull(inheritedSignature);
-		assertNotNull(ownSignature);
-		assertFalse("an inherited and an own shift must not share a signature",
-				inheritedSignature.equals(ownSignature));
-
-		TraversalPolicy reshaped = new TraversalPolicy(new DefaultTraversalOrdering(1, OptionalInt.empty()), 4);
-		assertEvaluatesTo(new double[] { 8.0, 10.0, 12.0, 14.0 },
-				() -> c(2).multiply(new ReshapeProducer(reshaped, cp(inherited))));
-		assertEvaluatesTo(new double[] { 4.0, 6.0, 8.0, 10.0 },
-				() -> c(2).multiply(new ReshapeProducer(reshaped, cp(own))));
-		assertEvaluatesTo(new double[] { 8.0, 10.0, 12.0, 14.0 },
-				() -> c(2).multiply(new ReshapeProducer(reshaped, cp(inherited))));
-	}
-
-	/**
-	 * The provider of a view with a regular shape over an ordered collection keeps the view's
-	 * regular shape and reads it through the view's memory ordering. A traversal or a reshape of
-	 * the provider adds no ordering of its own, so it is read through the same ordering and gives
-	 * the values the host reads.
-	 */
-	@Test(timeout = 60000)
-	public void reshapeOfProvidedOrderedView() {
-		PackedCollection permutation = permutation().reshape(shape(2, 2));
-
-		CollectionProducer input = cp(permutation);
-		assertTrue("the provider should keep the view's regular shape", input.getShape().getOrder() == null);
-		assertTrue("the provider should read through the view's memory ordering",
-				((Shape<?>) input).getOrdering() != null);
-
-		assertEvaluatesTo(new double[] { 60.0, 20.0, 80.0, 40.0 }, () -> c(2).multiply(cp(permutation).traverse(1)));
-		assertEvaluatesTo(new double[] { 60.0, 20.0, 80.0, 40.0 }, () -> c(2).multiply(reshape(shape(4), cp(permutation))));
 	}
 
 	/** A subset of an ordered input selects the logical elements, not the stored ones. */
@@ -1185,48 +436,6 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 	}
 
 	/**
-	 * A composed ordering keeps an element absent when its first ordering gives it a negative
-	 * position only at run time: the position the composition gives it stays negative rather
-	 * than being shifted into a valid one by the second ordering, and the second ordering is
-	 * only ever asked about a position that exists, so a lookup in its place never reads its
-	 * index table out of bounds. Present elements are mapped through both orderings.
-	 */
-	@Test(timeout = 10000)
-	public void composedOrderingKeepsRuntimeAbsentElementsAbsent() {
-		DefaultIndex index = new DefaultIndex("element", 3);
-		List<Expression<Integer>> asked = new ArrayList<>();
-		TraversalOrdering dropFirst = idx -> (Expression<Integer>) idx.subtract(1);
-		TraversalOrdering shift = new DefaultTraversalOrdering(2, OptionalInt.empty());
-		TraversalOrdering recordingShift = position -> {
-			asked.add(position);
-			return shift.indexOf(position);
-		};
-
-		DelegatedTraversalOrdering composed = new DelegatedTraversalOrdering(dropFirst, shift);
-		Expression<Integer> position = composed.indexOf(index);
-		Expression<Boolean> member = composed.containsIndex(index);
-		int[] expectedPosition = { -1, 2, 3 };
-		boolean[] expectedMember = { false, true, true };
-		for (int i = 0; i < expectedPosition.length; i++) {
-			assertEquals("position of element " + i, expectedPosition[i],
-					position.withIndex(index, i).simplify().intValue().getAsInt());
-			assertEquals("membership of element " + i, expectedMember[i],
-					member.withIndex(index, i).simplify().booleanValue().orElseThrow());
-		}
-
-		DelegatedTraversalOrdering recorded = new DelegatedTraversalOrdering(dropFirst, recordingShift);
-		recorded.indexOf(index);
-		recorded.containsIndex(index);
-		assertFalse("the second ordering should be asked about the position", asked.isEmpty());
-		for (Expression<Integer> p : asked) {
-			for (int i = 0; i < 3; i++) {
-				assertTrue("the second ordering was asked about a negative position for element " + i,
-						p.withIndex(index, i).simplify().intValue().getAsInt() >= 0);
-			}
-		}
-	}
-
-	/**
 	 * A traversable expression that knows nothing of its extent defines a value at every
 	 * non-negative index, so membership no longer throws: a negative index (the position of an
 	 * absent element) is not a member, and every non-negative index is, however large.
@@ -1246,72 +455,198 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 	}
 
 	/**
-	 * A provider reads an order of its own through the provided value's
-	 * {@link Shape#getOrdering(TraversalOrdering)} contract whatever the value is: a shape that is
-	 * not memory, but stores its elements through a mapping of its own, has that mapping composed
-	 * after the order rather than dropped. A collection still composes the ordering of its memory.
+	 * Asserts that the given collection is laid out by the ordering of its shape alone: that
+	 * ordering is its memory ordering, element {@code i} is stored in memory at
+	 * {@code getOffset() + order.indexOf(i)} (or is absent and zero), and the host reads it there.
+	 *
+	 * @param expected the expected logical values
+	 * @param data     the collection
 	 */
-	@Test(timeout = 10000)
-	public void providerReadsOrderAsTheValueReadsIt() {
-		TraversalOrdering storage = new ExplicitIndexTraversalOrdering(pack(3, 2, 1, 0));
-		Shape<Shape<?>> value = new Shape<>() {
-			@Override
-			public TraversalPolicy getShape() { return shape(4); }
+	protected void assertLaidOutByShape(double[] expected, PackedCollection data) {
+		TraversalOrdering order = data.getShape().getOrder();
+		assertNotNull("the shape should carry the layout", order);
+		assertTrue("the memory ordering should be the shape's ordering", data.getMemOrdering() == order);
 
-			@Override
-			public Shape<?> reshape(TraversalPolicy shape) { throw new UnsupportedOperationException(); }
-
-			@Override
-			public Shape<?> traverse(int axis) { throw new UnsupportedOperationException(); }
-
-			@Override
-			public TraversalOrdering getOrdering(TraversalOrdering order) { return order.compose(storage); }
-		};
-
-		TraversalOrdering swap = new ExplicitIndexTraversalOrdering(pack(1, 0, 3, 2));
-		TraversalOrdering read = new CollectionProviderProducer<>(value).getOrdering(swap);
-		int[] expected = { 2, 3, 0, 1 };
 		for (int i = 0; i < expected.length; i++) {
-			assertEquals("member " + i, expected[i], read.indexOf(i));
+			int position = order.indexOf(i);
+			double stored = position < 0 ? 0.0 : data.getMem().toDouble(data.getOffset() + position);
+			assertEquals("element " + i + " in memory", expected[i], stored);
+			assertEquals("element " + i + " on the host", expected[i], data.toDouble(i));
 		}
-
-		PackedCollection permuted = permutation();
-		PackedCollection view = new PackedCollection(shape(4), 0, permuted, 0);
-		TraversalOrdering viewRead = new CollectionProviderProducer<>(view).getOrdering(swap);
-		Assert.assertEquals(view.getMemOrdering(swap), viewRead);
 	}
 
 	/**
-	 * An ordering that looks positions up in a table reads the table back to the host once to find
-	 * its length, rather than every time a view of a collection stored through it is bounded. A
-	 * change to the table after the length was read is therefore not seen, by the ordering or by
-	 * an ordering bound to a kernel's arguments. A plain view of a collection stored through such
-	 * an ordering is still bounded by it and reads through it.
+	 * A reshape of an ordered collection, with no ordering of its own, is laid out as the
+	 * collection is: its shape carries the collection's ordering, and a kernel reading it gives
+	 * the values the host reads.
+	 */
+	@Test(timeout = 60000)
+	public void reshapedOrderedViewCarriesTheLayout() {
+		PackedCollection compact = compact();
+		PackedCollection view = compact.reshape(shape(4));
+		PackedCollection mask = mask().reshape(shape(4));
+		PackedCollection permutation = permutation().reshape(shape(2, 2));
+
+		assertTrue("the view should carry the collection's ordering",
+				view.getShape().getOrder() == compact.getShape().getOrder());
+		assertLaidOutByShape(new double[] { 2.0, 0.0, 0.0, 3.0 }, view);
+		assertLaidOutByShape(new double[] { 2.0, 0.0, 0.0, 3.0 }, mask);
+		assertLaidOutByShape(new double[] { 30.0, 10.0, 40.0, 20.0 }, permutation);
+
+		assertEvaluatesTo(new double[] { 4.0, 0.0, 0.0, 6.0 }, () -> c(2).multiply(cp(view)));
+		assertEvaluatesTo(new double[] { 4.0, 0.0, 0.0, 6.0 }, () -> c(2).multiply(cp(mask)));
+		assertEvaluatesTo(new double[] { 60.0, 20.0, 80.0, 40.0 }, () -> c(2).multiply(cp(permutation)));
+	}
+
+	/**
+	 * A view starting part way into an ordered collection counts its start in the collection's
+	 * logical elements: the start is part of the view's ordering, and the view reads memory from
+	 * where the collection does. A view of such a view counts its start in the first view's
+	 * elements. The host and a kernel read the same values.
+	 */
+	@Test(timeout = 60000)
+	public void offsetViewCountsLogicalElements() {
+		PackedCollection permutation = permutation();
+		PackedCollection tail = new PackedCollection(shape(2), 0, permutation, 2);
+		PackedCollection middle = permutation.range(shape(3), 1);
+		PackedCollection nested = middle.range(shape(2), 1);
+
+		assertEquals("the start is not a memory position", permutation.getOffset(), tail.getOffset());
+		assertLaidOutByShape(new double[] { 40.0, 20.0 }, tail);
+		assertLaidOutByShape(new double[] { 10.0, 40.0, 20.0 }, middle);
+		assertLaidOutByShape(new double[] { 40.0, 20.0 }, nested);
+
+		assertEvaluatesTo(new double[] { 80.0, 40.0 }, () -> c(2).multiply(cp(tail)));
+		assertEvaluatesTo(new double[] { 20.0, 80.0, 40.0 }, () -> c(2).multiply(cp(middle)));
+		assertEvaluatesTo(new double[] { 80.0, 40.0 }, () -> c(2).multiply(cp(nested)));
+	}
+
+	/**
+	 * Views at different starts into a repeated collection read their own elements, in kernels
+	 * that are not reused for each other: the start is part of each view's ordering and of its
+	 * signature.
+	 */
+	@Test(timeout = 60000)
+	public void viewsOfRepeatedCollectionAtDifferentStarts() {
+		PackedCollection root = pack(2.0, 3.0, 1.0);
+		PackedCollection repeated = new PackedCollection(shape(4, 3), 1, root, 0, new RepeatTraversalOrdering(3));
+		PackedCollection aligned = new PackedCollection(shape(2, 3), 1, repeated, 3);
+		PackedCollection shifted = new PackedCollection(shape(2, 3), 1, repeated, 4);
+
+		assertLaidOutByShape(new double[] { 2.0, 3.0, 1.0, 2.0, 3.0, 1.0 }, aligned);
+		assertLaidOutByShape(new double[] { 3.0, 1.0, 2.0, 3.0, 1.0, 2.0 }, shifted);
+		assertNotNull(Signature.of(cp(aligned)));
+		assertFalse("views at different starts should not share a kernel",
+				Signature.of(cp(aligned)).equals(Signature.of(cp(shifted))));
+
+		assertEvaluatesTo(new double[] { 4.0, 6.0, 2.0, 4.0, 6.0, 2.0 }, () -> c(2).multiply(cp(aligned)));
+		assertEvaluatesTo(new double[] { 6.0, 2.0, 4.0, 6.0, 2.0, 4.0 }, () -> c(2).multiply(cp(shifted)));
+	}
+
+	/**
+	 * A write goes where the host reads: through the layout of the collection written to. Writing
+	 * an element that the layout leaves absent is refused, since no memory holds it.
+	 */
+	@Test(timeout = 60000)
+	public void writesGoThroughTheLayout() {
+		PackedCollection values = pack(10.0, 20.0, 30.0, 40.0);
+		PackedCollection permutation = ordered(shape(4), values, new ExplicitIndexTraversalOrdering(pack(2, 0, 3, 1)));
+		PackedCollection tail = new PackedCollection(shape(2), 0, permutation, 2);
+
+		tail.setMem(0, 99.0);
+		assertEquals(99.0, tail.toDouble(0));
+		assertEquals(99.0, permutation.toDouble(2));
+		assertEquals("logical element 2 is stored at position 3", 99.0, values.toDouble(3));
+
+		permutation.set(0, 1.0, 2.0, 3.0, 4.0);
+		assertEquals(3.0, permutation.toDouble(2));
+		assertEquals(2.0, values.toDouble(0));
+		assertEquals(4.0, values.toDouble(1));
+		assertEquals(1.0, values.toDouble(2));
+		assertEquals(3.0, values.toDouble(3));
+
+		PackedCollection compact = compact();
+		PackedCollection whole = new PackedCollection(shape(4), 0, compact, 0);
+		whole.setMem(3, 7.0);
+		assertEquals(7.0, compact.toDouble(3));
+
+		try {
+			whole.setMem(1, 5.0);
+			Assert.fail("an absent element has no memory to write");
+		} catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("absent"));
+		}
+	}
+
+	/**
+	 * A view of an ordered collection may not reach beyond its logical elements, and a collection
+	 * whose layout was fixed when it was created cannot later be moved onto an ordered collection.
+	 */
+	@Test(timeout = 60000)
+	public void orderedViewsAreBoundedAndFixed() {
+		PackedCollection permutation = permutation();
+
+		try {
+			new PackedCollection(shape(3), 0, permutation, 2);
+			Assert.fail("a view of three elements at 2 reaches beyond the four elements of its delegate");
+		} catch (HardwareException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("beyond the 4 elements"));
+		}
+
+		PackedCollection plain = new PackedCollection(shape(2));
+		try {
+			plain.setDelegate(permutation, 0);
+			Assert.fail("the layout of a collection is fixed when it is created");
+		} catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("fixed"));
+		}
+	}
+
+	/**
+	 * Views of the same elements of an ordered collection, created separately, have the same
+	 * elements, since their orderings are equal; a view at another start does not.
 	 */
 	@Test(timeout = 10000)
-	public void lookupOrderingsReadTheirLengthOnce() {
-		PackedCollection indices = pack(2, 0, 3, 1);
-		ExplicitIndexTraversalOrdering explicit = new ExplicitIndexTraversalOrdering(indices);
-		assertEquals(4, explicit.getLength().getAsInt());
-		indices.setMem(0, 9.0);
-		assertEquals("the length should be read once", 4, explicit.getLength().getAsInt());
+	public void separatelyCreatedViewsHaveTheSameElements() {
+		PackedCollection permutation = permutation();
+		PackedCollection first = new PackedCollection(shape(2), 0, permutation, 2);
+		PackedCollection second = permutation.range(shape(2), 2);
+		PackedCollection other = permutation.range(shape(2), 1);
 
-		TraversalOrdering bound = explicit.bind(recordingProvider(pack(2, 0, 3, 1), new ArrayList<>()));
-		assertFalse(bound == explicit);
-		assertEquals("a bound ordering should keep the length", 4, bound.getLength().getAsInt());
+		assertTrue(first.hasSameElements(second));
+		assertFalse(first.hasSameElements(other));
+	}
 
-		PackedCollection lanes = pack(0, 4, 0, 1, 0, 0).reshape(shape(3, 2));
-		assertEquals(4, new SplitIndexTraversalOrdering(lanes).getPosition(0));
-		SplitIndexTraversalOrdering split = new SplitIndexTraversalOrdering(lanes);
-		assertEquals(5, split.getLength().getAsInt());
-		lanes.setMem(1, 7.0);
-		assertEquals("the length should be read once", 5, split.getLength().getAsInt());
-		assertEquals("a bound ordering should keep the length", 5,
-				split.bind(recordingProvider(lanes, new ArrayList<>())).getLength().getAsInt());
+	/**
+	 * A sparse matrix whose entries are themselves stored through an ordering (in reverse, read
+	 * back through a permutation) has a single layout composing both, and it equals the same
+	 * matrix stored directly: on the host, through its transpose, and in a product of its
+	 * transpose. The transpose of the composed layout is the transpose of the sparse ordering
+	 * followed by the ordering of the entries.
+	 */
+	@Test(timeout = 60000)
+	public void sparseMatrixOverOrderedEntries() {
+		int[] offsets = { 0, 2, 2, 7, 8 };
+		int[] columns = { 3, 0, 0, 1, 2, 3, 4, 2 };
+		PackedCollection direct = new PackedCollection(shape(4, 6), 0,
+				pack(2.0, -1.0, 3.0, -4.0, 5.0, 6.0, -7.0, 8.0), 0,
+				CompressedRowTraversalOrdering.of(6, offsets, columns));
+		PackedCollection entries = new PackedCollection(shape(8), 0,
+				pack(8.0, -7.0, 6.0, 5.0, -4.0, 3.0, -1.0, 2.0), 0,
+				SplitIndexTraversalOrdering.of(7, 6, 5, 4, 3, 2, 1, 0));
+		PackedCollection nested = new PackedCollection(shape(4, 6), 0, entries, 0,
+				CompressedRowTraversalOrdering.of(6, offsets, columns));
 
-		PackedCollection permuted = permutation();
-		PackedCollection tail = new PackedCollection(shape(2), 0, permuted, 2);
-		assertEquals(40.0, tail.toDouble(0), 0.0);
-		assertEquals(20.0, tail.toDouble(1), 0.0);
+		assertEquals(Arrays.toString(direct.toArray()), Arrays.toString(nested.toArray()));
+		assertTrue("the transpose should be described structurally",
+				nested.getShape().getOrder().transpose(4, 6).isPresent());
+
+		PackedCollection directTranspose = cp(direct).transpose().evaluate();
+		PackedCollection nestedTranspose = cp(nested).transpose().evaluate();
+		assertEquals(Arrays.toString(directTranspose.toArray()), Arrays.toString(nestedTranspose.toArray()));
+
+		PackedCollection x = pack(1.0, 2.0, 3.0, 4.0);
+		double[] expected = matmul(cp(direct).transpose(), cp(x)).evaluate().toArray();
+		assertEvaluatesTo(expected, () -> matmul(cp(nested).transpose(), cp(x)));
 	}
 }

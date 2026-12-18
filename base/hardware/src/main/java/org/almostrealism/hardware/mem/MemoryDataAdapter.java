@@ -181,8 +181,8 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	private MemoryData delegateMem;
 	/** Byte offset within the delegate at which this adapter's data begins. */
 	private int delegateMemOffset;
-	/** Traversal ordering applied when accessing this adapter through the delegate. */
-	private TraversalOrdering delegateOrder;
+	/** The ordering through which this data is laid out in its memory; see {@link #getMemOrdering()}. */
+	private TraversalOrdering memOrder;
 	/** Whether the contents of this data are meaningful only within a pass; see {@link #isTransient()}. */
 	private boolean transientContents;
 	/**
@@ -208,7 +208,7 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 				init(Hardware.getLocalHardware().getMemoryProvider(length).allocate(length));
 			} else {
 				Bytes data = heap.allocate(length);
-				setDelegate(data.getDelegate(), data.getDelegateOffset(), data.getDelegateOrdering());
+				setDelegate(data.getDelegate(), data.getDelegateOffset(), data.getMemOrdering());
 				setMem(new double[length]);
 			}
 		}
@@ -246,11 +246,20 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	public int getDelegateOffset() { return delegateMemOffset; }
 
 	@Override
-	public TraversalOrdering getDelegateOrdering() { return delegateOrder; }
+	public TraversalOrdering getMemOrdering() { return memOrder; }
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>An adapter is a view of the backing memory of {@code m}: {@code offset} counts elements
+	 * of that memory, and {@code order} alone is this data's {@link #getMemOrdering() memory
+	 * ordering}, whatever ordering {@code m} has. An implementation whose elements are instead the
+	 * logical elements of {@code m} composes what it inherits into its own ordering with
+	 * {@link MemoryData#getViewOrdering(TraversalOrdering, int, long)}.</p>
+	 */
 	@Override
 	public void setDelegate(MemoryData m, int offset, TraversalOrdering order) {
-		this.delegateOrder = order;
+		this.memOrder = order;
 		checkDelegate(m, offset);
 		this.delegateMem = m;
 		this.delegateMemOffset = offset;
@@ -259,8 +268,13 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	/**
 	 * Verifies that this data, at its {@link #getDelegatedLength() delegated length}, can be a
 	 * view of {@code m} at {@code offset}, without changing anything. A {@code null} delegate is
-	 * always acceptable. The view may span the {@link MemoryData#getViewableLength() viewable
-	 * length} of {@code m}.
+	 * always acceptable.
+	 *
+	 * <p>A view of a root without an ordering spans the longer of its logical elements and its
+	 * delegated length. A view of data with a {@link #getMemOrdering() memory ordering} spans
+	 * that data's backing memory, the delegated length, which may be far shorter than its logical
+	 * elements (a sparse matrix): a view whose elements are the logical elements of ordered data
+	 * is bounded by them when it is created, by the implementation that composes its ordering.</p>
 	 *
 	 * @param m      the prospective delegate, or {@code null}
 	 * @param offset the offset within {@code m}
@@ -271,7 +285,14 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	private void checkDelegate(MemoryData m, int offset) {
 		if (m == null) return;
 
-		int extent = m.getViewableLength();
+		int extent;
+		if (m.getMemOrdering() != null) {
+			extent = m.getDelegatedLength();
+		} else if (m.getDelegate() == null) {
+			extent = Math.max(m.getMemLength(), m.getDelegatedLength());
+		} else {
+			extent = m.getMemLength();
+		}
 
 		if (m == this) {
 			throw new IllegalArgumentException("Circular delegate reference");
@@ -297,17 +318,17 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	 * concrete collection reference, or is a computation and belongs in a
 	 * {@link io.almostrealism.relation.Producer} rather than at a write site.</p>
 	 *
+	 * <p>The value is written where {@link #toDouble(int)} reads element {@code offset}: at
+	 * {@code getOffset() + getMemOrdering().indexOf(offset)} when there is a
+	 * {@link #getMemOrdering() memory ordering}.</p>
+	 *
 	 * @param offset Index in this memory
 	 * @param value Value to write
+	 * @throws IllegalArgumentException if the element is absent from the ordering, or is stored
+	 *                                  beyond the underlying storage
 	 */
 	public void setMem(int offset, double value) {
-		MemoryData root = getRootDelegate();
-
-		if (getOffset() - root.getOffset() + offset + 1 > root.getDelegatedLength()) {
-			throw new IllegalArgumentException("Offset is beyond the length of this MemoryData");
-		}
-
-		MemoryData.setMem(getMem(), getOffset() + offset, new double[] { value }, 0, 1);
+		MemoryData.setMem(getMem(), memoryIndex(offset), new double[] { value }, 0, 1);
 	}
 
 	/**
@@ -320,7 +341,38 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	 * @param value Value to write
 	 */
 	public void setMem(int offset, float value) {
-		MemoryData.setMem(getMem(), getOffset() + offset, new float[] { value }, 0, 1);
+		MemoryData.setMem(getMem(), memoryIndex(offset), new float[] { value }, 0, 1);
+	}
+
+	/**
+	 * Returns the index within {@link #getMem() memory} at which element {@code index} of this
+	 * data is stored, the element {@link #toDouble(int)} reads: {@code getOffset() + index}, or
+	 * {@code getOffset() + getMemOrdering().indexOf(index)} when there is a
+	 * {@link #getMemOrdering() memory ordering}.
+	 *
+	 * @param index the logical element
+	 * @return the index within memory at which the element is stored
+	 * @throws IllegalArgumentException if the element is beyond the {@link #getMemLength() length}
+	 *                                  of ordered data, is absent from the ordering, which gives
+	 *                                  it no memory, or is stored beyond the underlying storage
+	 */
+	private int memoryIndex(int index) {
+		TraversalOrdering order = getMemOrdering();
+		if (order != null && (index < 0 || index >= getMemLength())) {
+			throw new IllegalArgumentException("Element " + index + " is beyond the length of this MemoryData");
+		}
+
+		int position = order == null ? index : order.indexOf(index);
+		if (position < 0) {
+			throw new IllegalArgumentException("Element " + index + " is absent from the ordering of this MemoryData");
+		}
+
+		MemoryData root = getRootDelegate();
+		if (getOffset() - root.getOffset() + position + 1 > root.getDelegatedLength()) {
+			throw new IllegalArgumentException("Offset is beyond the length of this MemoryData");
+		}
+
+		return getOffset() + position;
 	}
 
 	/**
@@ -356,11 +408,27 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	 * into one entry of a bank continue into the entries that follow it, since those are
 	 * part of the same storage.</p>
 	 *
+	 * <p>With a {@link #getMemOrdering() memory ordering}, each value is written where
+	 * {@link #toDouble(int)} reads its element, as {@link #setMem(int, double)} writes it, and
+	 * the elements must lie within the {@link #getMemLength() length} of this data.</p>
+	 *
 	 * @param offset Index in this memory
 	 * @param source Values to write
 	 * @throws IllegalArgumentException if the write extends beyond this memory or its storage
 	 */
 	protected void setMem(int offset, double[] source) {
+		if (getMemOrdering() != null) {
+			if (offset < 0 || offset + source.length > getMemLength()) {
+				throw new IllegalArgumentException("Array extends beyond the length of this MemoryData");
+			}
+
+			for (int i = 0; i < source.length; i++) {
+				setMem(offset + i, source[i]);
+			}
+
+			return;
+		}
+
 		if (offset < 0 || offset + source.length > getDelegatedLength()) {
 			throw new IllegalArgumentException("Array extends beyond the length of this MemoryData");
 		}
@@ -382,6 +450,14 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	 * @param source Values to write
 	 */
 	protected void setMem(float[] source) {
+		if (getMemOrdering() != null) {
+			for (int i = 0; i < source.length; i++) {
+				setMem(i, source[i]);
+			}
+
+			return;
+		}
+
 		MemoryData.setMem(getMem(), getOffset(), source, 0, source.length);
 	}
 
@@ -528,7 +604,7 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	 * within is refused with this data still holding its memory and values. Only then is the
 	 * memory this data holds deallocated, as by {@link #destroy()}, and the delegate set. The
 	 * check of the pins and the move are one step with respect to {@link #pin()}. Data with a
-	 * {@link #getDelegateOrdering() delegate ordering} is refused, since the move sets no ordering
+	 * {@link #getMemOrdering() memory ordering} is refused, since the move sets no ordering
 	 * and the length of this data would change between the check and the move.</p>
 	 *
 	 * @throws HardwareException if this data does not fit within {@code target} at {@code offset}
@@ -541,8 +617,8 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 			throw new IllegalStateException("Pinned memory cannot be relocated");
 		} else if (target != null && delegateMem != null) {
 			throw new IllegalStateException("Memory that is already a view of other memory cannot be relocated");
-		} else if (delegateOrder != null) {
-			throw new IllegalStateException("Memory read through a delegate ordering cannot be relocated");
+		} else if (memOrder != null) {
+			throw new IllegalStateException("Memory read through an ordering cannot be relocated");
 		}
 
 		checkDelegate(target, offset);

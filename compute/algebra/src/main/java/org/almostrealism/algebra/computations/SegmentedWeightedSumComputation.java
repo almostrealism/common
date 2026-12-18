@@ -19,13 +19,11 @@ package org.almostrealism.algebra.computations;
 import io.almostrealism.code.ArgumentProvider;
 import io.almostrealism.code.ScopeLifecycle;
 import io.almostrealism.collect.OrderingSegments;
-import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalOrdering;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
 import io.almostrealism.compute.ProcessContext;
-import io.almostrealism.expression.Conditional;
 import io.almostrealism.expression.DoubleConstant;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.kernel.KernelIndex;
@@ -194,47 +192,23 @@ public class SegmentedWeightedSumComputation extends RepeatedProducerComputation
 	 * {@inheritDoc}
 	 *
 	 * <p>Also binds the ordering of the matrix to the arguments of the kernel, and obtains the
-	 * enumeration of its rows from the bound {@link #getMatrixOrdering() ordering of the
-	 * matrix}.</p>
+	 * enumeration of its rows from the bound ordering.</p>
 	 */
 	@Override
 	public void prepareScope(ArgumentProvider manager, KernelStructureContext context) {
 		super.prepareScope(manager, context);
-		segments = getMatrixOrdering().bind(manager).segments(matrixShape.length(1)).orElseThrow();
-	}
-
-	/**
-	 * Returns the ordering whose segments enumerate the rows of the matrix. When the operand is
-	 * the matrix itself, that is the {@link Shape#getOrdering() ordering through which the matrix
-	 * is read}, so that the position of each member is where it is stored in memory even when the
-	 * matrix's entries are themselves stored through an ordering. The tangent of the entries is
-	 * indexed by the members of the matrix's own ordering.
-	 *
-	 * <p>The {@link #inputGradient transpose} reads the same operand through the ordering of the
-	 * transpose rather than the operand's own ordering. Its members address the entries of the
-	 * operand where the operand's shape stores them, so the ordering of the transpose is read
-	 * {@link Shape#getOrdering(TraversalOrdering) as the operand reads it}, as a reshape with an
-	 * ordering of its own is. For a provided collection, directly or through a delegate, that is
-	 * the collection's memory. The resolution is {@link Shape#readOrdering(TraversalOrdering)},
-	 * which {@link SegmentedScatterAddComputation} shares.</p>
-	 *
-	 * @return the ordering of the matrix, which both binding and argument counting use
-	 */
-	protected TraversalOrdering getMatrixOrdering() {
-		Producer<?> matrix = getInputs().get(MATRIX);
-		TraversalOrdering order = matrixShape.getOrder();
-		return matrix instanceof Shape ? ((Shape<?>) matrix).readOrdering(order) : order;
+		segments = matrixShape.getOrder().bind(manager).segments(matrixShape.length(1)).orElseThrow();
 	}
 
 	/**
 	 * {@inheritDoc}
 	 *
 	 * <p>Also counts the {@link TraversalOrdering#getArgumentCount() arguments} binding the
-	 * {@link #getMatrixOrdering() ordering of the matrix} obtains.</p>
+	 * ordering of the matrix obtains.</p>
 	 */
 	@Override
 	public int getScopeArgumentCount(int cap) {
-		return (int) Math.min(Integer.MAX_VALUE, (long) super.getScopeArgumentCount(cap) + getMatrixOrdering().getArgumentCount());
+		return (int) Math.min(Integer.MAX_VALUE, (long) super.getScopeArgumentCount(cap) + matrixShape.getOrder().getArgumentCount());
 	}
 
 	/**
@@ -253,22 +227,20 @@ public class SegmentedWeightedSumComputation extends RepeatedProducerComputation
 	 * {@inheritDoc}
 	 *
 	 * <p>Also includes the {@link #matrixShape shape through which the matrix is read} and the
-	 * {@link TraversalOrdering#signature() signature} of the {@link #getMatrixOrdering() ordering
-	 * of the matrix}, the same ordering that is compiled into the kernel and whose arguments are
-	 * bound in {@link #prepareScope(ArgumentProvider, KernelStructureContext)}. That ordering need
-	 * not belong to any input: the {@link #deltaDependent Jacobian-vector product} with respect to
-	 * the matrix reads a dense tangent through it, and when the matrix's entries are stored
-	 * through an inherited ordering it is the composition of both. An ordering without a
-	 * signature, such as one that reads its row offsets from a collection, leaves this
-	 * computation without one, so its kernel is never reused for a matrix of another
-	 * structure.</p>
+	 * {@link TraversalOrdering#signature() signature of its ordering}. The ordering is compiled into
+	 * the kernel and its arguments are bound in
+	 * {@link #prepareScope(ArgumentProvider, KernelStructureContext)}, yet it need not belong to
+	 * any input: the {@link #deltaDependent Jacobian-vector product} with respect to the matrix
+	 * reads a dense tangent through it. An ordering without a signature, such as one that reads
+	 * its row offsets from a collection, leaves this computation without one, so its kernel is
+	 * never reused for a matrix of another structure.</p>
 	 *
 	 * @return the signature, or null if the kernel must not be reused
 	 */
 	@Override
 	public String signature() {
 		String signature = super.signature();
-		String ordering = getMatrixOrdering().signature();
+		String ordering = matrixShape.getOrder().signature();
 		if (signature == null || ordering == null) return null;
 		return signature + "|matrix=" + matrixShape.signature() + "|order=" + ordering;
 	}
@@ -390,8 +362,6 @@ public class SegmentedWeightedSumComputation extends RepeatedProducerComputation
 		Expression<?> position = segments.position(member);
 		Expression<?> entry = shape(getInputs().get(MATRIX)).getOrder() == null ? args[MATRIX].getValueAt(position)
 				: getArgumentForInput(getInputs().get(MATRIX)).reference(position);
-		Expression<Boolean> stored = segments.contains(member);
-		if (!stored.booleanValue().orElse(false)) entry = Conditional.of(stored, entry, new DoubleConstant(0.0));
 		return entry.multiply(gathered);
 	}
 

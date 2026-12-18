@@ -18,9 +18,7 @@ package io.almostrealism.collect;
 
 import io.almostrealism.code.ArgumentProvider;
 import io.almostrealism.expression.BooleanConstant;
-import io.almostrealism.expression.Conditional;
 import io.almostrealism.expression.Expression;
-import io.almostrealism.expression.IntegerConstant;
 import io.almostrealism.relation.Delegated;
 
 import java.util.Objects;
@@ -36,10 +34,10 @@ import java.util.OptionalInt;
  */
 public class DelegatedTraversalOrdering implements TraversalOrdering, Delegated<TraversalOrdering> {
 	/** The first ordering to apply. */
-	private TraversalOrdering order;
+	private final TraversalOrdering order;
 
 	/** The second ordering to apply after the first. */
-	private TraversalOrdering delegate;
+	private final TraversalOrdering delegate;
 
 	/**
 	 * Creates a composed ordering that applies {@code order} and then {@code delegate}.
@@ -70,24 +68,15 @@ public class DelegatedTraversalOrdering implements TraversalOrdering, Delegated<
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Returns {@code delegate.indexOf(order.indexOf(idx))} for an index the first ordering
-	 * gives a position, and the first ordering's negative position for an absent element, so
-	 * the element stays absent rather than being mapped by the second ordering (a shift would
-	 * make it a valid position). When the position is known to be negative, it is returned and
-	 * the second ordering is not consulted at all; when it is known to be non-negative, the
-	 * second ordering's position is returned without a test. Otherwise the choice is made when
-	 * the index is known, and the second ordering is asked only about an
-	 * {@link #existingPosition(Expression) existing position}, so a lookup never reads its
-	 * index table out of bounds even where generated code computes both choices.</p>
+	 * <p>Returns {@code delegate.indexOf(order.indexOf(idx))}. When the first ordering maps the
+	 * index to a known negative position (an absent element), that position is returned and the
+	 * second ordering is not asked to map it, since doing so would read its index table out of
+	 * bounds.</p>
 	 */
 	@Override
 	public Expression<Integer> indexOf(Expression<Integer> idx) {
 		Expression<Integer> position = order.indexOf(idx);
-		if (position.upperBound(null).orElse(0) < 0) return position;
-
-		Expression<Integer> mapped = getDelegate().indexOf(existingPosition(idx));
-		if (position.lowerBound(null).orElse(-1) >= 0) return mapped;
-		return (Expression<Integer>) Conditional.of(position.greaterThanOrEqual(0), mapped, position);
+		return position.upperBound(null).orElse(0) < 0 ? position : getDelegate().indexOf(position);
 	}
 
 	/**
@@ -96,32 +85,15 @@ public class DelegatedTraversalOrdering implements TraversalOrdering, Delegated<
 	 * <p>A logical index is a member when the first ordering gives it a position and the
 	 * second ordering gives that position a position in turn. When the first position is
 	 * known to be negative, the index is not a member and the second ordering is never
-	 * asked about it. Otherwise both tests are combined with a conjunction, and the second
-	 * ordering is asked only about an {@link #existingPosition(Expression) existing position},
-	 * so its test is safe to evaluate whether or not the first one holds.</p>
+	 * asked about it. Otherwise both tests are combined with a short-circuiting conjunction,
+	 * so generated code evaluates the second test only for a position that exists.</p>
 	 */
 	@Override
 	public Expression<Boolean> containsIndex(Expression<Integer> index) {
 		Expression<Integer> position = order.indexOf(index);
 		if (position.upperBound(null).orElse(0) < 0) return new BooleanConstant(false);
 
-		return order.containsIndex(index).and(getDelegate().containsIndex(existingPosition(index)));
-	}
-
-	/**
-	 * Returns the position the first ordering gives the index when that position exists, and
-	 * zero when it is negative (an absent element). The second ordering is only ever asked to
-	 * map this position: generated code may compute it before testing whether the element is
-	 * present, and a negative position passed to a lookup would read its index table out of
-	 * bounds. Whether the element is present is decided by the first position itself.
-	 *
-	 * @param idx the logical index
-	 * @return the first ordering's position for the index, or zero where it is negative
-	 */
-	public Expression<Integer> existingPosition(Expression<Integer> idx) {
-		Expression<Integer> position = order.indexOf(idx);
-		if (position.lowerBound(null).orElse(-1) >= 0) return position;
-		return (Expression<Integer>) Conditional.of(position.greaterThanOrEqual(0), position, new IntegerConstant(0));
+		return order.containsIndex(index).and(getDelegate().containsIndex(position));
 	}
 
 	/**
@@ -138,48 +110,14 @@ public class DelegatedTraversalOrdering implements TraversalOrdering, Delegated<
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>The first ordering maps the indices to positions below its own extent, and the second
-	 * ordering maps those positions, so the extent is that of the second ordering over the
-	 * extent of the first.</p>
+	 * <p>The first ordering maps each logical element of the matrix to a position that the
+	 * second ordering then maps to memory. The transpose reads the same elements, so it is the
+	 * transpose of the first ordering followed by the same second ordering. When the first
+	 * ordering cannot describe its transpose, neither can the composition.</p>
 	 */
 	@Override
-	public long getExtent(long count) {
-		return getDelegate().getExtent(order.getExtent(count));
-	}
-
-	/**
-	 * {@inheritDoc}
-	 *
-	 * <p>The composition enumerates the segments the first ordering enumerates: its members, and
-	 * their segments and offsets, are those of the first ordering, and each member is stored where
-	 * the second ordering maps the position the first ordering gives it. A sparse matrix whose
-	 * entries are themselves stored in another order is enumerated this way. A member is stored
-	 * only when the second ordering {@link TraversalOrdering#containsIndex(Expression) contains}
-	 * the position the first ordering gives it, so a member the second ordering marks absent is
-	 * reported as not {@link OrderingSegments#contains(Expression) contained}.</p>
-	 */
-	@Override
-	public Optional<OrderingSegments> segments(int segmentLength) {
-		return order.segments(segmentLength).map(first -> new OrderingSegments() {
-			@Override
-			public Expression<Integer> start(Expression<?> segment) { return first.start(segment); }
-
-			@Override
-			public Expression<Integer> length(Expression<?> segment) { return first.length(segment); }
-
-			@Override
-			public Expression<Integer> offset(Expression<?> member) { return first.offset(member); }
-
-			@Override
-			public Expression<Integer> position(Expression<?> member) {
-				return getDelegate().indexOf(first.storedPosition(member));
-			}
-
-			@Override
-			public Expression<Boolean> contains(Expression<?> member) {
-				return first.contains(member).and(getDelegate().containsIndex(first.storedPosition(member)));
-			}
-		});
+	public Optional<TraversalOrdering> transpose(int rows, int cols) {
+		return order.transpose(rows, cols).map(t -> t.compose(getDelegate()));
 	}
 
 	/** {@inheritDoc} Binds both of the composed orderings. */
@@ -211,9 +149,9 @@ public class DelegatedTraversalOrdering implements TraversalOrdering, Delegated<
 
 	/**
 	 * Returns {@code true} if the other object is a {@link DelegatedTraversalOrdering} composing
-	 * equal orderings in the same order. A composition is created afresh each time a memory
-	 * ordering is composed through a delegation chain, so two views reading the same memory in
-	 * the same order are recognized by their parts rather than by identity.
+	 * equal orderings in the same order, so that a composition built again for the same layout
+	 * (as a view's ordering is, each time a view of the same region is created) is equal to the
+	 * first.
 	 *
 	 * @param obj the object to compare with
 	 * @return {@code true} if both compositions apply equal orderings in the same order
@@ -221,10 +159,10 @@ public class DelegatedTraversalOrdering implements TraversalOrdering, Delegated<
 	@Override
 	public boolean equals(Object obj) {
 		if (obj == this) return true;
-		if (obj == null || obj.getClass() != getClass()) return false;
+		if (!(obj instanceof DelegatedTraversalOrdering)) return false;
 
 		DelegatedTraversalOrdering other = (DelegatedTraversalOrdering) obj;
-		return Objects.equals(order, other.order) && Objects.equals(getDelegate(), other.getDelegate());
+		return order.equals(other.order) && getDelegate().equals(other.getDelegate());
 	}
 
 	/** {@inheritDoc} Consistent with {@link #equals(Object)}. */

@@ -18,16 +18,13 @@ package org.almostrealism.collect.computations.test;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
-import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.MatrixFeatures;
 import org.almostrealism.algebra.computations.SegmentedOuterProductComputation;
 import org.almostrealism.algebra.computations.SegmentedWeightedSumComputation;
 import org.almostrealism.calculus.ReduceAxis;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.CompressedRowTraversalOrdering;
-import org.almostrealism.collect.DelegatedCollectionProducer;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.collect.SplitIndexTraversalOrdering;
 import org.almostrealism.util.GradientTestFeatures;
 import org.almostrealism.util.TestDepth;
 import org.almostrealism.util.TestSuiteBase;
@@ -39,7 +36,6 @@ import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
-import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
@@ -583,131 +579,6 @@ public class CompressedRowDeltaTests extends TestSuiteBase
 
 			values.setFrom(0, changed);
 			assertValues("after on " + backend, sparse.transposedProduct(host(changed), host(g), 1),
-					evaluate(gradient, backend).toArray(0, sparse.cols));
-		}
-	}
-
-	/**
-	 * The input gradient of a product over a sparse matrix whose entries are stored in reverse and
-	 * read back through a permutation reads each entry through the ordering of the transpose and
-	 * then the permutation, so it equals the transposed product of the logical entries.
-	 */
-	@Test(timeout = 120000)
-	public void inputGradientOfPermutedEntries() {
-		assertPermutedInputGradient("permuted input gradient", m -> cp(m));
-	}
-
-	/**
-	 * A direct delegate of a provided sparse matrix whose entries are stored in reverse delivers
-	 * the provided matrix, so the input gradient of a product over the delegate reads the operand
-	 * through the ordering of the transpose and then the permutation of the entries, exactly as
-	 * the input gradient over the matrix itself does.
-	 */
-	@Test(timeout = 120000)
-	public void inputGradientOfDelegatedPermutedEntries() {
-		assertPermutedInputGradient("delegated permuted input gradient",
-				m -> new DelegatedCollectionProducer(cp(m), true));
-	}
-
-	/**
-	 * The entry gradient of a product over a sparse matrix whose entries are stored in reverse and
-	 * read back through a permutation has one element per member of the matrix, the target, in
-	 * the order of its own entries rather than the order of the memory behind them. It is
-	 * therefore the gradient of the logical entries, and pairs with the entry tangent taken in the
-	 * same order: {@code gᵀ(J t)} equals {@code (gᵀJ)·t}.
-	 */
-	@Test(timeout = 120000)
-	public void entryGradientOfPermutedEntries() {
-		Sparse sparse = fixed();
-		int count = COLUMNS.length;
-		PackedCollection reversed = pack(8.0, -7.0, 6.0, 5.0, -4.0, 3.0, -1.0, 2.0);
-		PackedCollection entries = new PackedCollection(shape(count), 0, reversed, 0,
-				SplitIndexTraversalOrdering.of(7, 6, 5, 4, 3, 2, 1, 0));
-		PackedCollection x = pattern(sparse.cols, 1, 5);
-		PackedCollection g = pattern(sparse.rows, 2, 9);
-		PackedCollection tangent = pattern(count, 5, 8);
-		CollectionProducer matrix = cp(sparse.matrix(entries));
-		CollectionProducer gradient = matmul(matrix, cp(x)).delta(matrix, ReduceAxis.OUT, cp(g));
-		CollectionProducer jvp = matmul(matrix, cp(x)).delta(matrix, ReduceAxis.IN, cp(tangent));
-		assertReduced(gradient, count, SegmentedOuterProductComputation.class);
-
-		double[] expected = sparse.entryGradient(host(g), host(x), 1);
-		double[] product = sparse.product(host(tangent), host(x), 1);
-		double pairing = 0.0;
-		for (int i = 0; i < sparse.rows; i++) pairing += host(g)[i] * product[i];
-
-		for (ComputeRequirement backend : backends()) {
-			double[] actual = evaluate(gradient, backend).toArray(0, count);
-			assertValues("permuted entry gradient on " + backend, expected, actual);
-			assertValues("permuted entry tangent on " + backend, product,
-					evaluate(jvp, backend).toArray(0, sparse.rows));
-
-			double dual = 0.0;
-			for (int k = 0; k < count; k++) dual += actual[k] * host(tangent)[k];
-			assertEquals("gradient and tangent pairing on " + backend, pairing, dual,
-					1e-3 * Math.max(1.0, Math.abs(pairing)));
-		}
-	}
-
-	/**
-	 * The entry tangent of a product is read through the ordering of the matrix it perturbs. When
-	 * the tangent is a view with no ordering of its own over a collection whose elements are
-	 * stored rotated by one position and read back through a permutation, each member of the
-	 * matrix is paired with the logical element of the tangent for its entry: the permutation is
-	 * applied exactly once. The rotation is not its own inverse, so applying it twice (once in
-	 * the ordering of the matrix and again where the tangent is read) or not at all gives
-	 * different values. The same view as the entries of the matrix gives the same product.
-	 */
-	@Test(timeout = 120000)
-	public void entryTangentOfPermutedTangent() {
-		Sparse sparse = fixed();
-		int count = COLUMNS.length;
-		double[] logical = { -7.0, 6.0, 5.0, -4.0, 3.0, -1.0, 2.0, 8.0 };
-		PackedCollection stored = pack(8.0, -7.0, 6.0, 5.0, -4.0, 3.0, -1.0, 2.0);
-		PackedCollection permuted = new PackedCollection(shape(count), 0, stored, 0,
-				SplitIndexTraversalOrdering.of(1, 2, 3, 4, 5, 6, 7, 0));
-		PackedCollection tangent = new PackedCollection(shape(count), 0, permuted, 0);
-		Assert.assertNull(tangent.getShape().getOrder());
-		Assert.assertNotNull(tangent.getMemOrdering());
-
-		PackedCollection x = pattern(sparse.cols, 1, 5);
-		CollectionProducer matrix = cp(sparse.matrix(pattern(count, 3, 7)));
-		CollectionProducer jvp = matmul(matrix, cp(x)).delta(matrix, ReduceAxis.IN, cp(tangent));
-		CollectionProducer product = matmul(cp(sparse.matrix(tangent)), cp(x));
-		assertReduced(jvp, count, SegmentedWeightedSumComputation.class);
-
-		double[] expected = sparse.product(logical, host(x), 1);
-		for (ComputeRequirement backend : backends()) {
-			assertValues("product over the permuted tangent on " + backend, expected,
-					evaluate(product, backend).toArray(0, sparse.rows));
-			assertValues("permuted tangent on " + backend, expected,
-					evaluate(jvp, backend).toArray(0, sparse.rows));
-		}
-	}
-
-	/**
-	 * Compares the input gradient of a product over a sparse matrix whose entries are stored in
-	 * reverse and read back through a permutation with the transposed product of the logical
-	 * entries, on every available backend.
-	 *
-	 * @param label    the label of the assertion
-	 * @param operand  produces the operand of the product from the sparse matrix
-	 */
-	private void assertPermutedInputGradient(String label,
-											 Function<PackedCollection, Producer<PackedCollection>> operand) {
-		Sparse sparse = fixed();
-		double[] logical = { 2.0, -1.0, 3.0, -4.0, 5.0, 6.0, -7.0, 8.0 };
-		PackedCollection reversed = pack(8.0, -7.0, 6.0, 5.0, -4.0, 3.0, -1.0, 2.0);
-		PackedCollection entries = new PackedCollection(shape(OFFSETS[4]), 0, reversed, 0,
-				SplitIndexTraversalOrdering.of(7, 6, 5, 4, 3, 2, 1, 0));
-		PackedCollection g = pattern(sparse.rows, 2, 9);
-		CollectionProducer input = cp(pattern(sparse.cols, 1, 5));
-		CollectionProducer gradient = matmul(operand.apply(sparse.matrix(entries)), input)
-				.delta(input, ReduceAxis.OUT, cp(g));
-
-		double[] expected = sparse.transposedProduct(logical, host(g), 1);
-		for (ComputeRequirement backend : backends()) {
-			assertValues(label + " on " + backend, expected,
 					evaluate(gradient, backend).toArray(0, sparse.cols));
 		}
 	}
