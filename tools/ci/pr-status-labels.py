@@ -853,8 +853,13 @@ def draft_plan_pr(pr, repo):
     This is ``pr-target-ready-plan.yaml``'s trigger (``pull_request_target`` of a draft
     marked ready, base the default branch) together with ``plan-ready.yaml``'s
     fork guard (the head is a branch in this repository); ``ready_to_launch``
-    rechecks it."""
-    return bool(pr.get("draft")) and plan_candidate_pr(pr, repo)
+    rechecks it.
+
+    Only ``draft is True`` confirms a draft. A missing flag or a value of the
+    wrong type (``"false"``, ``1``) confirms nothing, so it is not a draft plan
+    and ``ready_to_launch`` stays false: the marker never claims an approval
+    could launch a pull request whose draft status GitHub did not report."""
+    return pr.get("draft") is True and plan_candidate_pr(pr, repo)
 
 
 def plan_only(files, config=DEFAULTS):

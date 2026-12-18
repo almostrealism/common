@@ -60,22 +60,24 @@ def pull_request(draft, ref="project/plan-x"):
                      "repo": {"full_name": "owner/repo"}}}
 
 
-def passing_client(detail, files):
-    """A client whose pull request's validate and test runs both passed."""
+def passing_client(detail, files, conclusion="success"):
+    """A client whose pull request's validate and test runs both passed, or
+    both concluded ``conclusion`` when it is given."""
     return FakeClient([
         ("pulls?state=open", [detail]),
         ("pulls/7/files", files),
         ("pulls/7", detail),
         ("actions/workflows/", {"workflow_runs": [{
             "id": 1, "event": "deployment", "status": "completed",
-            "conclusion": "success", "run_attempt": 1,
+            "conclusion": conclusion, "run_attempt": 1,
             "head_branch": detail["head"]["ref"],
             "created_at": "2026-12-15T00:00:00Z",
             "run_started_at": "2026-12-15T00:01:00Z",
             "updated_at": "2026-12-15T00:30:00Z"}]}),
         ("commits/abc/check-runs", {"check_runs": [
-            {"id": 1, "name": "All Checks", "conclusion": "success"},
-            {"id": 2, "name": "Test Checks", "conclusion": "success"}]}),
+            {"id": 1, "name": "All Checks", "conclusion": conclusion},
+            {"id": 2, "name": "Test Checks", "conclusion": conclusion}]}),
+        ("actions/runs/", {"jobs": []}),
         ("commits/abc/statuses", []),
         ("labels", [{"name": name} for name in labels.LABELS]),
     ])
@@ -238,6 +240,53 @@ class DraftMainTest(unittest.TestCase):
             stdout = run_main(client)
             self.assertEqual(added(client), [labels.NEEDS_ATTENTION], draft)
             self.assertIn("did not report whether the PR is a draft", stdout)
+
+    def test_a_failing_plan_with_a_malformed_draft_flag_is_not_ready_to_launch(self):
+        for draft in (None, "false", "true", 1):
+            detail = pull_request(draft=draft)
+            if draft is None:
+                del detail["draft"]
+            client = passing_client(detail,
+                                    [{"filename": "docs/plans/PLAN-x.md",
+                                      "status": "added"}], conclusion="failure")
+            run_main(client)
+            self.assertEqual(added(client), [labels.NEEDS_ATTENTION], draft)
+
+    def test_a_failing_draft_plan_is_still_ready_to_launch(self):
+        client = passing_client(pull_request(draft=True),
+                                [{"filename": "docs/plans/PLAN-x.md",
+                                  "status": "added"}], conclusion="failure")
+        run_main(client)
+        self.assertEqual(sorted(added(client)),
+                         sorted([labels.NEEDS_ATTENTION, labels.READY_TO_LAUNCH]))
+
+
+class DraftPlanPrTest(unittest.TestCase):
+    """``draft_plan_pr`` and ``ready_to_launch`` confirm a draft only from
+    ``draft is True``."""
+
+    PLAN = [{"filename": "docs/plans/PLAN-x.md", "status": "added"}]
+
+    def test_a_confirmed_draft_plan_is_ready_to_launch(self):
+        detail = pull_request(draft=True)
+        self.assertTrue(labels.draft_plan_pr(detail, "owner/repo"))
+        self.assertTrue(labels.ready_to_launch(
+            {"pr": detail, "files": self.PLAN}, "owner/repo"))
+
+    def test_a_malformed_draft_flag_is_never_a_draft_plan(self):
+        for draft in ("false", "true", 1, [True], {"draft": True}):
+            detail = pull_request(draft=draft)
+            self.assertFalse(labels.draft_plan_pr(detail, "owner/repo"), draft)
+            self.assertFalse(labels.ready_to_launch(
+                {"pr": detail, "files": self.PLAN}, "owner/repo"), draft)
+
+    def test_a_missing_or_false_draft_flag_is_never_a_draft_plan(self):
+        missing = pull_request(draft=None)
+        del missing["draft"]
+        for detail in (missing, pull_request(draft=None), pull_request(draft=False)):
+            self.assertFalse(labels.draft_plan_pr(detail, "owner/repo"))
+            self.assertFalse(labels.ready_to_launch(
+                {"pr": detail, "files": self.PLAN}, "owner/repo"))
 
 
 if __name__ == "__main__":
