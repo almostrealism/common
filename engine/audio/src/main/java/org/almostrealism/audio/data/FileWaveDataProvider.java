@@ -146,15 +146,15 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	}
 
 	/**
-	 * Forgets everything this type has cached about the given path: its content
-	 * identifier and any record that a read of it failed. The next provider at
-	 * that path recomputes the MD5 from the file's current bytes and reads the
-	 * file again rather than reporting it corrupt.
+	 * Forgets everything cached about the given path: its content identifier, any
+	 * record that a read of it failed, and its decoded samples. The next provider
+	 * at that path recomputes the MD5 from the file's current bytes and decodes
+	 * the file again rather than reporting it corrupt or reusing old samples.
 	 *
-	 * <p>Both path-keyed caches are otherwise never invalidated, so a path
+	 * <p>These path-keyed caches are otherwise never invalidated, so a path
 	 * rewritten with different content in the same JVM would report its old
-	 * identity, and a valid file written where a malformed one once failed to
-	 * read would be reported unreadable. Code that writes new content to a path a
+	 * identity and samples, and a valid file written where a malformed one once
+	 * failed to read would be reported unreadable. Code that writes new content to a path a
 	 * provider may already have read (sample-pack import placing a file), or that
 	 * probes a temporary file it is about to delete, calls this. It is on this
 	 * type because this type owns the caches.</p>
@@ -165,6 +165,7 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 		if (path == null) return;
 		identifiers.remove(path);
 		corruptFiles.removeIf(path::equals);
+		clearKey(path);
 	}
 
 	/**

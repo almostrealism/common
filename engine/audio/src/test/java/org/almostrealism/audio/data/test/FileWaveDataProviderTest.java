@@ -298,6 +298,38 @@ public class FileWaveDataProviderTest extends TestSuiteBase {
 	}
 
 	/**
+	 * {@link FileWaveDataProvider#forget(String)} evicts the decoded samples cached
+	 * for a path, so a provider that already decoded the file before it was
+	 * rewritten in place decodes the new bytes rather than reusing the old samples.
+	 * The provider is created before the rewrite on purpose: a provider created
+	 * afterwards evicts the cache in its constructor and would not show the defect.
+	 *
+	 * @throws IOException if the fixture cannot be written
+	 */
+	@Test(timeout = 60000)
+	public void forgetEvictsDecodedSamples() throws IOException {
+		File file = File.createTempFile("ar-filewaveprovider-forgetdecoded", ".wav");
+		file.deleteOnExit();
+		Files.copy(writeWav(1, 50).toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+
+		FileWaveDataProvider provider = new FileWaveDataProvider(file);
+		WaveData before = provider.get();
+		Assert.assertEquals(1, before.getChannelCount());
+		Assert.assertEquals(50, before.getFrameCount());
+
+		Files.copy(writeWav(2, 80).toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+		Assert.assertSame("the decoded samples outlive the rewrite until forgotten",
+				before, provider.get());
+
+		FileWaveDataProvider.forget(file.getPath());
+
+		WaveData after = provider.get();
+		Assert.assertNotSame("a forgotten path is decoded again", before, after);
+		Assert.assertEquals(2, after.getChannelCount());
+		Assert.assertEquals(80, after.getFrameCount());
+	}
+
+	/**
 	 * {@link FileWaveDataProvider#forgetFile(File)} forgets a file under both the
 	 * path it was given as and its absolute path, so a file rewritten in place is
 	 * hashed again whichever form a later provider is created with. The file is
