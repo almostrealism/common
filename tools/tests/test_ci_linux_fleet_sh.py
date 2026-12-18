@@ -637,6 +637,143 @@ class ResolvedPathTests(unittest.TestCase):
         self.assertEqual(self.dir + "/d/new\n", self._resolve(self.dir + "/./d/new/", env_path=""))
 
 
+class WithSystemDirsTests(unittest.TestCase):
+    """with_system_dirs keeps the commands runner.sh runs by name on a custom RUNNER_PATH."""
+
+    _DEFAULT = "/home/worker/.local/bin:/usr/lib/jvm/java-17-openjdk-amd64/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+
+    def _with(self, search):
+        result = _bash(_functions("with_system_dirs") + 'with_system_dirs "$1"\n', search)
+        self.assertEqual(0, result.returncode, result.stderr)
+        return result.stdout
+
+    def test_the_default_path_comes_back_unchanged(self):
+        self.assertEqual(self._DEFAULT + "\n", self._with(self._DEFAULT))
+
+    def test_a_path_of_job_tools_alone_gains_every_system_directory_after_them(self):
+        self.assertEqual("/opt/jdk/bin:/opt/maven/bin:/usr/bin:/bin:/usr/sbin:/sbin\n",
+                         self._with("/opt/jdk/bin:/opt/maven/bin"))
+
+    def test_only_the_missing_directories_are_appended(self):
+        self.assertEqual("/sbin:/opt/tools:/bin:/usr/bin:/usr/sbin\n", self._with("/sbin:/opt/tools:/bin"))
+
+    def test_a_directory_that_only_starts_like_a_system_one_does_not_count(self):
+        self.assertEqual("/usr/bin2:/usr/bin/x:/usr/bin:/bin:/usr/sbin:/sbin\n",
+                         self._with("/usr/bin2:/usr/bin/x"))
+
+    def test_an_empty_entry_survives_for_the_entry_check_to_refuse(self):
+        widened = self._with("/opt/jdk/bin:").strip()
+        result = _run_path_entries(widened)
+        self.assertEqual("errors=1\n", result.stdout)
+        self.assertIn("RUNNER_PATH entry ''", result.stderr)
+
+    def test_install_widens_the_runner_path_it_screens_and_renders(self):
+        with open(_LINUX_FLEET) as f:
+            src = f.read()
+        install = src[src.index("cmd_install() {"):src.index("stage_file() {")]
+        assigned = install.index('RUNNER_PATH="$(with_system_dirs \\')
+        self.assertLess(assigned, install.index('local entry\n'))
+        self.assertLess(assigned, install.index('-e "s|@RUNNER_PATH@|${RUNNER_PATH}|g"'))
+
+
+def _array(name):
+    """The words of the bash array NAME assigned in the Linux fleet script."""
+    with open(_LINUX_FLEET) as f:
+        match = re.search(r"^%s=\(([^)]*)\)$" % re.escape(name), f.read(), re.M)
+    if match is None:
+        raise AssertionError("no array %s in %s" % (name, _LINUX_FLEET))
+    return match.group(1).split()
+
+
+class RunnerHelperScreenTests(unittest.TestCase):
+    """The system commands the staged scripts run are required and screened like the job tools."""
+
+    def setUp(self):
+        with open(_LINUX_FLEET) as f:
+            src = f.read()
+        self.install = src[src.index("cmd_install() {"):src.index("stage_file() {")]
+        self.src = src
+
+    def test_the_helpers_include_what_the_runner_and_watcher_run_first(self):
+        helpers = set(_array("RUNNER_HELPERS"))
+        for name in ("dirname", "uname", "sed", "head", "tail", "tar", "rm", "mkdir", "hostname",
+                     "ps", "awk", "tr", "sleep", "renice"):
+            with self.subTest(tool=name):
+                self.assertIn(name, helpers)
+
+    def test_the_helpers_are_looked_up_and_screened_with_the_job_tools(self):
+        lookups = re.findall(r'_ "\$\{REQUIRED_TOOLS\[@\]\}" "\$\{RUNNER_HELPERS\[@\]\}"', self.install)
+        self.assertEqual(2, len(lookups), "both the missing-tool check and the program screen must name them")
+        screen = self.install.index('bad="$(untrusted_program "${RUNNER_USER}" "${program}" sudo)"')
+        self.assertLess(self.install.rindex('"${RUNNER_HELPERS[@]}"'), screen)
+
+    def test_the_program_walk_runs_only_system_tools(self):
+        """untrusted_program runs dirname, basename and readlink as the administrator."""
+        required = set()
+        for call in re.findall(r"^require_system_tools ((?:[^\n]*\\\n)*[^\n]*)$", self.src, re.M):
+            required.update(call.replace("\\\n", " ").split())
+        for name in ("readlink", "dirname", "basename"):
+            with self.subTest(tool=name):
+                self.assertIn(name, required)
+        first_walk = self.src.index('untrusted_program "$(id -un)"')
+        self.assertLess(self.src.index("hostname env sleep readlink"), self.src.index("cmd_install() {"))
+        self.assertLess(self.src.index("hostname env sleep readlink"), first_walk)
+
+
+def _java_home_form(value):
+    """Runs the install's check of the JAVA_HOME an env file sets."""
+    with open(_LINUX_FLEET) as f:
+        src = f.read()
+    match = re.search(r'    case "\$\{ENV_JAVA_HOME\}" in\n.*?\n    esac\n', src, re.S)
+    if match is None:
+        raise AssertionError("no JAVA_HOME form check in %s" % _LINUX_FLEET)
+    body = "f() {\n errors=0\n" + match.group(0) + " echo \"errors=${errors}\"\n}\nf\n"
+    return _bash('ENV_JAVA_HOME="$1"\n' + body, value)
+
+
+class JavaHomeTests(unittest.TestCase):
+    """A JAVA_HOME in the env file names a java runner.sh runs; install holds it to the PATH tools' standard."""
+
+    def test_unset_and_plain_absolute_values_pass(self):
+        for value in ("", "/usr/lib/jvm/java-17-openjdk-amd64", "/opt/jdk-17.0.9+9"):
+            with self.subTest(value=value):
+                self.assertEqual("errors=0\n", _java_home_form(value).stdout)
+
+    def test_relative_and_unusual_values_are_refused(self):
+        for value in ("usr/lib/jvm/jdk", "./jdk", "/opt/my jdk", "/opt/jdk$(id)", "/opt/jdk:x"):
+            with self.subTest(value=value):
+                result = _java_home_form(value)
+                self.assertEqual("errors=1\n", result.stdout)
+                self.assertIn("JAVA_HOME '%s'" % value, result.stderr)
+
+    def test_read_env_reads_it_from_the_env_file(self):
+        directory = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, directory, True)
+        env_file = os.path.join(directory, "runner.env")
+        script = _functions("read_env") + 'RUNNER_HOME=/nonexistent\nread_env "$1"\nprintf "[%s]" "${ENV_JAVA_HOME}"\n'
+        for content, expected in (("JAVA_HOME=/opt/jdk-17\n", "[/opt/jdk-17]"), ("RUNNER_NAME=x\n", "[]")):
+            with self.subTest(content=content):
+                with open(env_file, "w") as f:
+                    f.write(content)
+                result = _bash(script, env_file)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(expected, result.stdout)
+
+    def test_its_java_is_screened_and_version_checked_only_after_the_screens(self):
+        with open(_LINUX_FLEET) as f:
+            src = f.read()
+        install = src[src.index("cmd_install() {"):src.index("stage_file() {")]
+        form = install.index('case "${ENV_JAVA_HOME}" in')
+        appended = install.index('${ENV_JAVA_HOME}/bin/java"')
+        screen = install.index('bad="$(untrusted_program "${RUNNER_USER}" "${program}" sudo)"')
+        gate = install.index('if [ "${errors}" -eq "${screened_errors}" ] && [ -z "${missing}" ]; then')
+        run = install.index('"$1/bin/java" -version')
+        self.assertLess(install.index('local screened_errors="${errors}"'), form)
+        self.assertLess(form, gate)
+        self.assertLess(appended, screen)
+        self.assertLess(gate, run)
+
+
 class GithubStatusTests(unittest.TestCase):
     """github_status with stand-in jq and curl, and untrusted_program stubbed to echo SCREEN."""
 

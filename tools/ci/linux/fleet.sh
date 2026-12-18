@@ -104,6 +104,9 @@ UNIT_BASE="almostrealism-ci-runner"
 ONLINE_TIMEOUT_SECONDS=180
 # The programs runner.sh and the jobs need on the service's PATH.
 REQUIRED_TOOLS=(java mvn curl jq git)
+# The system commands the staged runner.sh and cpu-watcher.sh run by name
+# under that PATH before any job does; install requires and screens them too.
+RUNNER_HELPERS=(dirname uname sed head tail tar rm mkdir hostname id find ls awk ps tr sleep renice)
 
 usage() { sed -n '4,/^$/p' "${SCRIPT_DIR}/$(basename "${BASH_SOURCE[0]}")" | sed 's/^# \{0,1\}//'; }
 
@@ -182,7 +185,7 @@ if [ "$(id -u)" -eq 0 ]; then
     exit 1
 fi
 require_system_tools systemctl journalctl sudo getent stat awk cut head find ls ps \
-    hostname env sleep
+    hostname env sleep readlink
 
 # Every path from here on is absolute; `sudo -u <runner>` keeps the working
 # directory, which the runner account may not be able to enter.
@@ -254,6 +257,8 @@ untrusted_ancestor() {
 # program whose links cannot be followed (a loop, a dangling link) is
 # reported, never passed. Nothing when the program is safe. PRIV is as for
 # untrusted_path. The Linux counterpart of the macOS fleet's untrusted_program.
+# The dirname, basename and readlink its walk runs are held to the system
+# directories by require_system_tools.
 untrusted_program() {
     local owner="$1" path="$2" priv="${3:-}" hops hop bad
     # The script is single-quoted on purpose: the child shell expands it.
@@ -335,7 +340,7 @@ read_env() {
     values="$(env -i HOME="${RUNNER_HOME}" PATH=/usr/bin:/bin /bin/bash -c '
         set -a
         . "$1" >/dev/null
-        for v in GITHUB_PAT GITHUB_OWNER GITHUB_REPO RUNNER_SCOPE RUNNER_NAME RUNNER_DIR RUNNER_WORKDIR RUNNER_LABELS RUNNER_PATH EXPECTED_JDK_MAJOR; do
+        for v in GITHUB_PAT GITHUB_OWNER GITHUB_REPO RUNNER_SCOPE RUNNER_NAME RUNNER_DIR RUNNER_WORKDIR RUNNER_LABELS RUNNER_PATH EXPECTED_JDK_MAJOR JAVA_HOME; do
             eval "x=\${$v-}"
             printf "ENV_%s=%q\n" "$v" "$x"
         done
@@ -460,6 +465,23 @@ jdk_bin_dir() {
     done
 }
 
+# Echoes the search path SEARCH with each system directory it lacks appended,
+# so the commands runner.sh and cpu-watcher.sh run by name (RUNNER_HELPERS)
+# resolve under a custom RUNNER_PATH that lists only the job tools. Appended,
+# not prepended, so a custom entry still comes first for java and mvn; the
+# default RUNNER_PATH, which lists them all, comes back unchanged. The macOS
+# fleet keeps its daemon PATH the same way.
+with_system_dirs() {
+    local search="$1" sysdir
+    for sysdir in /usr/bin /bin /usr/sbin /sbin; do
+        case ":${search}:" in
+            *":${sysdir}:"*) ;;
+            *) search="${search}:${sysdir}" ;;
+        esac
+    done
+    printf '%s\n' "${search}"
+}
+
 # The major version in the first line of `java -version` output (17 from
 # 'openjdk version "17.0.9" 2023-10-17'), or nothing when it names none.
 jdk_major() {
@@ -569,7 +591,8 @@ cmd_install() {
     EXPECTED_JDK_MAJOR="${ENV_EXPECTED_JDK_MAJOR:-17}"
     local jdk_dir
     jdk_dir="$(jdk_bin_dir "${EXPECTED_JDK_MAJOR}")"
-    RUNNER_PATH="${ENV_RUNNER_PATH:-${RUNNER_HOME}/.local/bin${jdk_dir:+:${jdk_dir}}:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin}"
+    RUNNER_PATH="$(with_system_dirs \
+        "${ENV_RUNNER_PATH:-${RUNNER_HOME}/.local/bin${jdk_dir:+:${jdk_dir}}:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin}")"
 
     echo "  Unit:         ${UNIT_NAME}, runs as ${RUNNER_USER}"
     echo "  Config:       ${ENV_FILE}"
@@ -695,7 +718,7 @@ cmd_install() {
     local missing
     missing="$(sudo -u "${RUNNER_USER}" env -i HOME="${RUNNER_HOME}" PATH="${RUNNER_PATH}" /bin/bash -c '
         for c in "$@"; do command -v "$c" >/dev/null 2>&1 || printf "%s " "$c"; done' \
-        _ "${REQUIRED_TOOLS[@]}" 2>/dev/null || true)"
+        _ "${REQUIRED_TOOLS[@]}" "${RUNNER_HELPERS[@]}" 2>/dev/null || true)"
     if [ -n "${missing}" ]; then
         echo "  ✗ not on ${RUNNER_USER}'s service PATH: ${missing}" >&2
         echo "      Install with: sudo apt-get install openjdk-${EXPECTED_JDK_MAJOR}-jdk-headless maven jq curl git" >&2
@@ -722,12 +745,28 @@ cmd_install() {
         fi
     done
 
+    # runner.sh runs the java under a JAVA_HOME the env file sets. It must be a
+    # plain absolute path, counted with the screens, so a relative one never
+    # reaches the version check below unscreened.
+    case "${ENV_JAVA_HOME}" in
+        "") ;;
+        /*[!A-Za-z0-9/._+-]*|[!/]*)
+            echo "  ✗ JAVA_HOME '${ENV_JAVA_HOME}' must be an absolute path of letters, digits and / . _ + -" >&2
+            errors=$((errors + 1))
+            ;;
+    esac
+
     # A trusted directory can still hold a program another account can
     # rewrite, or a link to one elsewhere, so each tool the service will run
     # is screened too: the file and every link on the way to it.
     local programs program
     programs="$(sudo -u "${RUNNER_USER}" env -i HOME="${RUNNER_HOME}" PATH="${RUNNER_PATH}" /bin/bash -c '
-        for c in "$@"; do command -v "$c" 2>/dev/null || true; done' _ "${REQUIRED_TOOLS[@]}" || true)"
+        for c in "$@"; do command -v "$c" 2>/dev/null || true; done' \
+        _ "${REQUIRED_TOOLS[@]}" "${RUNNER_HELPERS[@]}" || true)"
+    # runner.sh runs the java under a JAVA_HOME the env file sets, and Maven
+    # builds every job with it, so that java is screened like the rest.
+    [ -z "${ENV_JAVA_HOME}" ] || programs="${programs}
+${ENV_JAVA_HOME}/bin/java"
     while IFS= read -r program; do
         case "${program}" in
             /*) ;;
@@ -755,6 +794,15 @@ EOF
         else
             echo "  ✗ ${RUNNER_USER}'s service PATH needs JDK ${EXPECTED_JDK_MAJOR} exactly (java -version said: ${version_line})" >&2
             errors=$((errors + 1))
+        fi
+        if [ -n "${ENV_JAVA_HOME}" ]; then
+            version_line="$(sudo -u "${RUNNER_USER}" env -i HOME="${RUNNER_HOME}" PATH="${RUNNER_PATH}" /bin/bash -c \
+                '"$1/bin/java" -version 2>&1 | head -1' _ "${ENV_JAVA_HOME}" 2>/dev/null || true)"
+            if [ "$(jdk_major "${version_line}")" != "${EXPECTED_JDK_MAJOR}" ]; then
+                echo "  ✗ JAVA_HOME ${ENV_JAVA_HOME} must be a JDK ${EXPECTED_JDK_MAJOR}, which runner.sh demands" >&2
+                echo "      (its java -version said: ${version_line}); remove JAVA_HOME from ${ENV_FILE} or fix it." >&2
+                errors=$((errors + 1))
+            fi
         fi
     fi
 
