@@ -559,7 +559,9 @@ nothing running:
   reported the same way.
 - `pr-status-labels.py` holds `ci: ready for review` back as
   `ci: needs attention` while the pull request has an unanswered thread
-  (`review-threads` input, on by default).
+  (`review-threads` input, on by default). A thread opened by CodeRabbit is never
+  unanswered: agents never reply to it, so `review_thread_state.py` and the
+  controller (`ReviewThread.expectsReply()`) both leave it out.
 
 A job whose work was only in a dependent repository leaves the owning checkout
 unchanged, so the phases that review the owning checkout's changes and could

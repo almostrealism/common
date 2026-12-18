@@ -20,9 +20,10 @@ def _fixtures():
         return json.load(handle)
 
 
-def _node(bodies, resolved=False):
+def _node(bodies, resolved=False, author="owner"):
     comments = [{"url": "u%d" % i, "path": "A.java", "body": body,
-                 "createdAt": "2026-12-16T0%d:00:00Z" % i} for i, body in enumerate(bodies)]
+                 "createdAt": "2026-12-16T0%d:00:00Z" % i,
+                 "author": {"login": author}} for i, body in enumerate(bodies)]
     return {"isResolved": resolved,
             "comments": {"totalCount": len(comments), "nodes": comments[:1]},
             "latest": {"nodes": comments[-1:]}}
@@ -50,6 +51,26 @@ class UnansweredTest(unittest.TestCase):
 
     def test_resolved_threads_never_wait(self):
         self.assertEqual([], state.unanswered([_node(["root"], resolved=True)]))
+
+    def test_coderabbit_threads_never_wait(self):
+        self.assertEqual([], state.unanswered([_node(["root"], author="coderabbitai[bot]")]))
+        self.assertEqual([], state.unanswered([_node(["root", "more"], author="CodeRabbitAI")]))
+
+    def test_other_authors_and_deleted_accounts_still_wait(self):
+        reviewer = _node(["root"], author="copilot-pull-request-reviewer")
+        self.assertEqual(1, len(state.unanswered([reviewer])))
+        deleted = _node(["root"])
+        deleted["comments"]["nodes"][0]["author"] = None
+        self.assertEqual(1, len(state.unanswered([deleted])))
+
+    def test_expects_reply(self):
+        self.assertFalse(state.expects_reply("coderabbitai"))
+        self.assertTrue(state.expects_reply("owner"))
+        self.assertTrue(state.expects_reply(None))
+        self.assertTrue(state.expects_reply(""))
+
+    def test_query_selects_the_root_author(self):
+        self.assertIn("author { login }", state.THREADS_QUERY)
 
     def test_pages_are_followed(self):
         pages = [

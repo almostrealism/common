@@ -34,7 +34,7 @@ query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
         pageInfo { hasNextPage endCursor }
         nodes {
           isResolved
-          comments(first: 1) { totalCount nodes { url path body createdAt } }
+          comments(first: 1) { totalCount nodes { url path body createdAt author { login } } }
           latest: comments(last: 1) { nodes { url body createdAt } }
         }
       }
@@ -55,12 +55,22 @@ def is_answered(comment_bodies):
     return AGENT_REPLY_MARKER in (comment_bodies[-1] or "")
 
 
+def expects_reply(author):
+    """Whether a thread whose root comment was written by ``author`` (a login,
+    or None for a deleted account) is one an agent is expected to answer.
+    CodeRabbit's are not: it re-reviews on every comment, so agents are told
+    never to reply to it, and its threads' only remedy is in the code. Mirrors
+    ``io.flowtree.github.ReviewThread.expectsReply()``."""
+    return "coderabbit" not in (author or "").lower()
+
+
 def unanswered(nodes):
     """The unanswered, unresolved threads among GraphQL ``reviewThreads``
     nodes, each as ``{"url", "path", "latest_url", "latest_at"}``: the root
     comment's link and file, and the link and time of the thread's latest
-    comment (its identifier)."""
-    # TODO(review): exclude CodeRabbit-opened threads like ReviewThread.expectsReply(); agents never reply to them.
+    comment (its identifier). A thread opened by an account no agent answers
+    (:func:`expects_reply`) is never waiting, so it can neither hold a pull
+    request out of ``ci: ready for review`` nor restart a pipeline."""
     waiting = []
     for node in nodes:
         if node.get("isResolved"):
@@ -70,6 +80,8 @@ def unanswered(nodes):
         latest = (((node.get("latest") or {}).get("nodes") or [None])[0]) or root
         count = comments.get("totalCount") or 0
         if count == 0:
+            continue
+        if not expects_reply((root.get("author") or {}).get("login")):
             continue
         bodies = [root.get("body")] if count < 2 else [root.get("body"), latest.get("body")]
         if is_answered(bodies):
