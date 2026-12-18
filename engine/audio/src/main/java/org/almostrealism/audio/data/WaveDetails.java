@@ -1385,8 +1385,8 @@ public class WaveDetails implements CodeFeatures, Node {
 	 * re-estimates. Every change to a correction advances its {@linkplain #getKeyCorrectionRevision()
 	 * revision}; when the revisions differ (even if the correction was set and removed again) the stored
 	 * correction, version and revision are kept. When the stored record has another {@link #getHistory()
-	 * history} its revision and version are kept, but for a version this copy freshly estimated while the
-	 * stored correction has not changed since its history began ({@link EstimatedValue#copyCorrectionFrom}).</p>
+	 * history} its revision and version are kept, but for a version this copy freshly estimated while the stored
+	 * revision, which a replacement continues ({@link #startHistory}), is still this copy's ({@link EstimatedValue#copyCorrectionFrom}).</p>
 	 *
 	 * @param stored the record currently held by the store; ignored when {@code null}. When it is this same
 	 *               instance (no store) nothing is carried, but each attribute's fresh estimate still ends
@@ -1411,12 +1411,12 @@ public class WaveDetails implements CodeFeatures, Node {
 	/** Restores the {@link #getHistory() history marker} of a stored record. */
 	public void setHistory(long history) { this.history = history; }
 
-	/** Starts a new history with the given marker, restarting every correction revision at {@code 0}. */
-	public void startHistory(long history) {
+	/** Starts a history with the given marker, continuing each correction revision of {@code replaced} (or none). */
+	public void startHistory(long history, WaveDetails replaced) {
 		this.history = history;
-		instrument.restart();
-		key.restart();
-		tempo.restart();
+		instrument.restart(replaced == null ? 0 : replaced.instrument.revision());
+		key.restart(replaced == null ? 0 : replaced.key.revision());
+		tempo.restart(replaced == null ? 0 : replaced.tempo.revision());
 	}
 
 	/**

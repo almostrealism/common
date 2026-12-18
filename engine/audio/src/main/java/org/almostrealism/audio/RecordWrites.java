@@ -59,7 +59,11 @@ import java.util.function.Predicate;
  * record are always reported in the order they were made and a listener never receives an
  * older record after a newer one; a write a listener itself makes to that record is reported once
  * every listener has heard the write that prompted it. Listeners must therefore return quickly and
- * must not wait on another thread that writes records.</p>
+ * must not wait on another thread that writes records. A listener may write or remove only records
+ * guarded by the lock it is hearing under (always including the record it heard about); any other
+ * write from a listener is refused with an {@link IllegalStateException}, because taking a second
+ * record's lock while the first is held would let two threads, each hearing one record and writing
+ * the other, wait on each other forever.</p>
  *
  * <p>Locks are striped by identifier, so unrelated records rarely contend and the number of
  * lock objects is fixed.</p>
@@ -194,7 +198,7 @@ public final class RecordWrites implements ConsoleFeatures {
 		Objects.requireNonNull(change);
 		if (identifier == null) return null;
 
-		synchronized (lockFor(identifier)) {
+		synchronized (acquire(identifier)) {
 			WaveDetails details = read.apply(identifier);
 			if (details == null) return null;
 
@@ -257,7 +261,7 @@ public final class RecordWrites implements ConsoleFeatures {
 		boolean written = false;
 
 		try {
-			synchronized (lockFor(identifier)) {
+			synchronized (acquire(identifier)) {
 				Long removed = removedAt.get(identifier);
 				if (removed != null && removed > ticket) return false;
 
@@ -285,7 +289,7 @@ public final class RecordWrites implements ConsoleFeatures {
 	 * @param write   writes the record
 	 */
 	public void write(WaveDetails details, Consumer<WaveDetails> write) {
-		synchronized (lockFor(details.getIdentifier())) {
+		synchronized (acquire(details.getIdentifier())) {
 			write.accept(details);
 			written(details);
 		}
@@ -293,26 +297,37 @@ public final class RecordWrites implements ConsoleFeatures {
 
 	/**
 	 * Writes a record that replaces the stored record of its identifier wholesale (an included record),
-	 * rather than one changed from a copy of it: gives it a new {@linkplain WaveDetails#getHistory() history
-	 * marker} and restarts its correction revisions at {@code 0} ({@link WaveDetails#startHistory}) under the
-	 * lock, then {@linkplain #write writes} it. Its correction revisions count changes to a different record, so
-	 * an analysis job holding a copy of the replaced record must not compare its own revisions with them; the
-	 * differing marker makes {@link WaveDetails#copyUserFieldsFrom(WaveDetails)} keep this record's revisions,
-	 * and its estimator versions except those the job freshly estimated while this record's correction has not
-	 * changed (its revision is still {@code 0}).
+	 * rather than one changed from a copy of it: under the lock, reads the record it replaces, gives the
+	 * replacement a new {@linkplain WaveDetails#getHistory() history marker} with its correction revisions
+	 * continuing from the replaced record's ({@link WaveDetails#startHistory}), then {@linkplain #write writes}
+	 * it. The replacement's own revisions count changes to a record built elsewhere, so they are dropped; the
+	 * differing marker makes {@link WaveDetails#copyUserFieldsFrom(WaveDetails)} keep the replacement's
+	 * revisions and estimator versions over an analysis job's copy of the replaced record, except a version
+	 * the job freshly estimated while no correction changed since it read its copy. Continuing the replaced
+	 * record's revisions is what lets a correction removed from the replaced record after the job read it
+	 * still ask for the re-estimation once the replacement has arrived.
 	 *
-	 * @param details the replacing record
-	 * @param write   writes the record
+	 * @param details       the replacing record
+	 * @param readStored    reads the stored record being replaced, or returns {@code null} when there is none
+	 * @param releaseStored releases a record {@code readStored} returned once its revisions are read; it is
+	 *                      never called with {@code details} itself
+	 * @param write         writes the record
 	 */
-	public void replace(WaveDetails details, Consumer<WaveDetails> write) {
+	public void replace(WaveDetails details, Function<String, WaveDetails> readStored,
+						Consumer<WaveDetails> releaseStored, Consumer<WaveDetails> write) {
 		write(details, d -> {
-			long previous = d.getHistory();
-			long next;
-			do {
-				next = ThreadLocalRandom.current().nextLong();
-			} while (next == 0 || next == previous);
+			WaveDetails replaced = readStored.apply(d.getIdentifier());
+			try {
+				long next;
+				do {
+					next = ThreadLocalRandom.current().nextLong();
+				} while (next == 0 || next == d.getHistory() || (replaced != null && next == replaced.getHistory()));
 
-			d.startHistory(next);
+				d.startHistory(next, replaced);
+			} finally {
+				if (replaced != null && replaced != d) releaseStored.accept(replaced);
+			}
+
 			write.accept(d);
 		});
 	}
@@ -330,7 +345,7 @@ public final class RecordWrites implements ConsoleFeatures {
 	public void remove(String identifier, Consumer<String> delete) {
 		if (identifier == null) return;
 
-		synchronized (lockFor(identifier)) {
+		synchronized (acquire(identifier)) {
 			delete.accept(identifier);
 			removedAt.put(identifier, clock.incrementAndGet());
 		}
@@ -351,6 +366,27 @@ public final class RecordWrites implements ConsoleFeatures {
 	}
 
 	/**
+	 * Returns the lock guarding the record with the given identifier, for this thread to write or remove that
+	 * record under, refusing the write when this thread is reporting a write to a listener under another lock
+	 * ({@link RecordWrites class description}).
+	 *
+	 * @param identifier the record's identifier
+	 * @return the lock object
+	 * @throws IllegalStateException when a listener writes a record guarded by another lock than the one it
+	 *                               is hearing under
+	 */
+	private Object acquire(String identifier) {
+		Object lock = lockFor(identifier);
+		Map<Object, Deque<WaveDetails>> queues = reporting.get();
+		if (!queues.isEmpty() && !queues.containsKey(lock)) {
+			throw new IllegalStateException("A record listener may not write " + identifier
+					+ ", which is guarded by another lock than the record it is hearing about");
+		}
+
+		return lock;
+	}
+
+	/**
 	 * Returns the lock guarding the record with the given identifier.
 	 *
 	 * @param identifier the record's identifier
@@ -364,13 +400,12 @@ public final class RecordWrites implements ConsoleFeatures {
 	 * Tells every listener that a record was written; a listener that throws is reported and
 	 * does not stop the others. Called with the record's lock held.
 	 *
-	 * <p>A listener may itself write a record on the notifying thread, and the lock it then takes is
-	 * reentrant. When that write is guarded by a lock this thread is already reporting a write under
-	 * (always so for the same record), it is queued and reported only once every listener has heard
+	 * <p>A listener may itself write a record guarded by the lock being reported under (always so for the
+	 * same record) on the notifying thread, and that reentrant lock lets it in; a write under any other lock
+	 * is refused ({@link #acquire}). The write is queued and reported only once every listener has heard
 	 * the write being reported, so no listener hears the newer write before the older one. The lock
 	 * stays held until the queue is drained, so no other thread's write to those records can come
-	 * between. A write under another lock is reported at once: it is a different record, whose own
-	 * writes it is ordered with by its own lock.</p>
+	 * between.</p>
 	 *
 	 * @param details the written record
 	 */

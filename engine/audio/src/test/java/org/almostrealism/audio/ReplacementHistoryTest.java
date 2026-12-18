@@ -22,6 +22,8 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiPredicate;
 import java.util.function.Function;
 import java.util.function.ToIntFunction;
@@ -30,8 +32,9 @@ import java.util.function.ToIntFunction;
  * Proves that an analysis job's write keeps the estimates it made only while they are still
  * current when the record it read was {@linkplain RecordWrites#replace replaced} meanwhile: a
  * correction set and removed in the replacement's history asks for a re-estimation that the job's
- * earlier estimate must not mask, while an unchanged replacement keeps the job's fresh estimate.
- * Each case runs for the key and for the tempo.
+ * earlier estimate must not mask, and so does a correction removed from the replaced record after the
+ * job read it, while an unchanged replacement keeps the job's fresh estimate. Each case runs for the key
+ * and for the tempo.
  */
 public class ReplacementHistoryTest extends TestSuiteBase {
 	/** The record identifier used throughout. */
@@ -112,6 +115,80 @@ public class ReplacementHistoryTest extends TestSuiteBase {
 	}
 
 	/**
+	 * The key a job estimated is estimated again when a person set and removed the key correction of the
+	 * record the job read before that record was replaced: the removal asked for a re-estimation, and the
+	 * replacement keeps asking for it.
+	 */
+	@Test(timeout = 60000)
+	public void keyInvalidatedBeforeAReplacementIsReEstimated() {
+		assertInvalidationBeforeTheReplacementIsKept(KEY);
+	}
+
+	/** {@link #keyInvalidatedBeforeAReplacementIsReEstimated} for the tempo. */
+	@Test(timeout = 60000)
+	public void tempoInvalidatedBeforeAReplacementIsReEstimated() {
+		assertInvalidationBeforeTheReplacementIsKept(TEMPO);
+	}
+
+	/**
+	 * Merging a record with itself (a library with no store) never rolls back a correction a person makes
+	 * at the same moment: each correction's revision is still in place after it, however the merges
+	 * interleave with the corrections.
+	 *
+	 * @throws Exception if the merging thread fails
+	 */
+	@Test(timeout = 120000)
+	public void selfMergeDoesNotRollBackAConcurrentCorrection() throws Exception {
+		for (Attribute attribute : List.of(KEY, TEMPO)) {
+			WaveDetails shared = new WaveDetails(ID);
+			AtomicBoolean done = new AtomicBoolean();
+			Thread merger = new Thread(() -> {
+				while (!done.get()) shared.copyUserFieldsFrom(shared);
+			});
+			merger.start();
+
+			try {
+				for (int i = 0; i < 20000; i++) {
+					Assert.assertTrue(attribute.correct().test(shared, i % 2 == 0));
+					Assert.assertEquals("a self-merge rolled back the " + attribute.name() + " correction",
+							i + 1, attribute.revision().applyAsInt(shared));
+				}
+			} finally {
+				done.set(true);
+				merger.join();
+			}
+		}
+	}
+
+	/**
+	 * A job estimates the attribute on its copy of the stored record. A person then sets and removes the
+	 * stored record's correction, which clears its version, and a record built elsewhere (never estimated)
+	 * replaces it before the job writes. The job's write must keep the cleared version, and its revision
+	 * must be the replaced record's, not the one the replacement was built with.
+	 *
+	 * @param attribute the attribute under test
+	 */
+	private void assertInvalidationBeforeTheReplacementIsKept(Attribute attribute) {
+		WaveDetails original = new WaveDetails(ID);
+		long ticket = writes.begin();
+		WaveDetails job = estimatedCopy(attribute);
+
+		Assert.assertTrue(attribute.correct().test(original, true));
+		Assert.assertTrue(attribute.correct().test(original, false));
+		WaveDetails replacement = replacementWithPastCorrection(attribute);
+		replace(replacement, original);
+		Assert.assertEquals("the replacement does not continue the replaced record's revision",
+				2, attribute.revision().applyAsInt(replacement));
+
+		Assert.assertTrue(writes.writeAnalysed(job, ticket, id -> replacement, d -> { }, d -> { }));
+		writes.end(ticket);
+
+		Assert.assertEquals("the job's " + attribute.name() + " estimate masked a correction removed before the replacement",
+				"", attribute.version().apply(job));
+		Assert.assertEquals(2, attribute.revision().applyAsInt(job));
+	}
+
+	/**
 	 * A first job estimates the attribute on the shared record and writes it back to itself. A second
 	 * job then holds the same record, makes no estimate of its own, and writes it over a replacement
 	 * that was never estimated. The replacement's cleared version must be kept, because the first
@@ -128,7 +205,7 @@ public class ReplacementHistoryTest extends TestSuiteBase {
 
 		long second = writes.begin();
 		WaveDetails replacement = new WaveDetails(ID);
-		writes.replace(replacement, d -> { });
+		replace(replacement, shared);
 		Assert.assertTrue(writes.writeAnalysed(shared, second, id -> replacement, d -> { }, d -> { }));
 		writes.end(second);
 
@@ -149,7 +226,7 @@ public class ReplacementHistoryTest extends TestSuiteBase {
 		WaveDetails job = estimatedCopy(attribute);
 
 		WaveDetails replacement = replacementWithPastCorrection(attribute);
-		writes.replace(replacement, d -> { });
+		replace(replacement, new WaveDetails(ID));
 		Assert.assertTrue(attribute.correct().test(replacement, true));
 		Assert.assertTrue(attribute.correct().test(replacement, false));
 		Assert.assertEquals("", attribute.version().apply(replacement));
@@ -173,14 +250,25 @@ public class ReplacementHistoryTest extends TestSuiteBase {
 		WaveDetails job = estimatedCopy(attribute);
 
 		WaveDetails replacement = replacementWithPastCorrection(attribute);
-		writes.replace(replacement, d -> { });
-		Assert.assertEquals("a new history restarts the revision", 0, attribute.revision().applyAsInt(replacement));
+		replace(replacement, new WaveDetails(ID));
+		Assert.assertEquals("a new history continues the replaced record's revision, not the replacement's own",
+				0, attribute.revision().applyAsInt(replacement));
 
 		Assert.assertTrue(writes.writeAnalysed(job, ticket, id -> replacement, d -> { }, d -> { }));
 		writes.end(ticket);
 
 		Assert.assertEquals("the job's fresh " + attribute.name() + " estimate was dropped",
 				VERSION, attribute.version().apply(job));
+	}
+
+	/**
+	 * Includes {@code replacement} over {@code replaced} ({@link RecordWrites#replace}).
+	 *
+	 * @param replacement the replacing record
+	 * @param replaced    the stored record it replaces
+	 */
+	private void replace(WaveDetails replacement, WaveDetails replaced) {
+		writes.replace(replacement, id -> replaced, d -> { }, d -> { });
 	}
 
 	/**

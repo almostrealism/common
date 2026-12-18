@@ -259,20 +259,16 @@ public class RecordWritesTest extends TestSuiteBase {
 	/**
 	 * A listener that writes the same record while hearing a write (on the notifying thread, so the
 	 * record's reentrant lock lets it in) does not make a later listener hear the newer write first:
-	 * the nested write is reported once every listener has heard the write that prompted it. A write
-	 * to a record under another lock made from a listener is reported at once.
+	 * the nested write is reported once every listener has heard the write that prompted it.
 	 */
 	@Test(timeout = 60000)
 	public void listenerWriteIsReportedAfterTheWriteItHeard() {
 		records.put(ID, new WaveDetails(ID));
-		String other = otherStripeIdentifier();
-		records.put(other, new WaveDetails(other));
 
 		List<String> heard = new ArrayList<>();
 		writes.addListener(details -> {
 			if (ID.equals(details.getIdentifier()) && details.getRank() == 1.0) {
 				rankCopy(ID, 2.0);
-				rankCopy(other, 3.0);
 				heard.add("first listener done");
 			}
 		});
@@ -280,8 +276,59 @@ public class RecordWritesTest extends TestSuiteBase {
 
 		rankCopy(ID, 1.0);
 
-		Assert.assertEquals(List.of(other + "=3.0", "first listener done", ID + "=1.0", ID + "=2.0"), heard);
+		Assert.assertEquals(List.of("first listener done", ID + "=1.0", ID + "=2.0"), heard);
 		Assert.assertEquals(2.0, records.get(ID).getRank(), 0.0);
+	}
+
+	/**
+	 * A listener may not write or remove a record guarded by another lock than the one it is hearing
+	 * under: holding one record's lock while taking another's would let two threads, each hearing one
+	 * record and writing the other, deadlock. Every kind of write is refused before it changes anything,
+	 * an analysed record refused this way is abandoned, and the listener's other work and the other
+	 * listeners go on.
+	 */
+	@Test(timeout = 60000)
+	public void listenerWriteUnderAnotherLockIsRefused() {
+		records.put(ID, new WaveDetails(ID));
+		String other = otherStripeIdentifier();
+		records.put(other, new WaveDetails(other));
+
+		List<String> heard = new ArrayList<>();
+		List<WaveDetails> abandoned = new ArrayList<>();
+		writes.addListener(details -> {
+			if (!ID.equals(details.getIdentifier())) return;
+
+			WaveDetails analysed = new WaveDetails(other);
+			analysed.setRank(5.0);
+			long ticket = writes.begin();
+			List<Runnable> attempts = List.of(
+					() -> rankCopy(other, 3.0),
+					() -> writes.write(analysed, this::put),
+					() -> writes.writeAnalysed(analysed, ticket, records::get, NO_RELEASE, this::put, abandoned::add),
+					() -> writes.remove(other, records::remove));
+			for (Runnable attempt : attempts) {
+				try {
+					attempt.run();
+					heard.add("written");
+				} catch (IllegalStateException e) {
+					heard.add("refused");
+				}
+			}
+
+			writes.end(ticket);
+		});
+		writes.addListener(details -> heard.add(details.getIdentifier() + "=" + details.getRank()));
+
+		rankCopy(ID, 1.0);
+
+		Assert.assertEquals(List.of("refused", "refused", "refused", "refused", ID + "=1.0"), heard);
+		Assert.assertEquals(List.of(other), abandoned.stream().map(WaveDetails::getIdentifier).toList());
+		Assert.assertNotNull("a refused removal removed the record", records.get(other));
+		Assert.assertNull("a refused write changed the record", records.get(other).getRank());
+		Assert.assertEquals(1.0, records.get(ID).getRank(), 0.0);
+
+		rankCopy(other, 4.0);
+		Assert.assertEquals("a write outside any listener is not refused", 4.0, records.get(other).getRank(), 0.0);
 	}
 
 	/**

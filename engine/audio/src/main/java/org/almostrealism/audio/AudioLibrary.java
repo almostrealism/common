@@ -709,7 +709,8 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * identifiers back to file paths (when the file tree holds the audio files).</p>
 	 *
 	 * <p>The completeness index is updated with the write ({@link #indexed}). The write
-	 * takes the record's lock, starts a new record history ({@link RecordWrites#replace}) and is reported to record listeners.</p>
+	 * takes the record's lock, starts a new record history continuing the replaced record's correction
+	 * revisions ({@link RecordWrites#replace}) and is reported to record listeners.</p>
 	 *
 	 * @param details the WaveDetails to add (must have non-null identifier)
 	 * @throws IllegalArgumentException if details.getIdentifier() is null
@@ -717,7 +718,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	public void include(WaveDetails details) {
 		if (details.getIdentifier() == null) throw new IllegalArgumentException();
 
-		writes.replace(details, d -> {
+		writes.replace(details, ownership::readStored, ownership::releaseRead, d -> {
 			indexed(d, () -> {
 				if (store != null) store.put(d.getIdentifier(), d);
 				else detailsCache.put(d.getIdentifier(), d);

@@ -34,9 +34,9 @@ import java.util.Objects;
  *       estimator saw before it ran;</li>
  *   <li>{@link #copyCorrectionFrom} carries a stored record's correction onto a job's copy, and
  *       also its version and revision when the two revisions differ; when the two copies do not
- *       share one record history (a revision only orders changes within one history) it takes the
- *       stored revision, and the stored version unless the job estimated the attribute itself and
- *       the correction has not changed since the stored history {@linkplain #restart began}.</li>
+ *       share one record history it takes the stored revision, and the stored version unless the job
+ *       estimated the attribute itself and the correction has not changed since the job read its copy
+ *       (a replacement {@linkplain #restart continues} the revision of the record it replaced).</li>
  * </ul>
  *
  * @param <T> the type of the attribute's value
@@ -104,11 +104,17 @@ public final class EstimatedValue<T> {
 	public synchronized void setRevision(int revision) { this.revision = revision; }
 
 	/**
-	 * Starts a new record history for this attribute: the revision restarts at {@code 0}, because
-	 * revisions only order changes within one history, and a revision above {@code 0} then shows that
-	 * the correction changed since the history began ({@link #copyCorrectionFrom}).
+	 * Starts a new record history for this attribute, continuing from the revision of the record it
+	 * replaces. This record's own revision counted changes to a record built elsewhere, which say nothing
+	 * to a job holding a copy of the replaced record; continuing the replaced record's revision instead
+	 * keeps every correction change made since such a job read its copy visible to it
+	 * ({@link #copyCorrectionFrom}), including one made to the replaced record just before the
+	 * replacement, whose removal asked for a re-estimation.
+	 *
+	 * @param replacedRevision the revision of the replaced record's attribute, or {@code 0} when no
+	 *                         record was replaced
 	 */
-	public synchronized void restart() { revision = 0; }
+	public synchronized void restart(int replacedRevision) { revision = replacedRevision; }
 
 	/**
 	 * Assigns the person's correction. Nothing changes, and the revision does not advance, when
@@ -157,23 +163,32 @@ public final class EstimatedValue<T> {
 	 * copy was read, and a removal in between cleared the version this copy may still hold.
 	 *
 	 * <p>When the two do not share one record history (the stored record replaced the one this copy
-	 * was read from), their revisions cannot be compared, so the stored revision is always taken, and
-	 * so is the stored estimator version unless this copy {@linkplain #estimated estimated} the
-	 * attribute itself since it was last merged: a fresh estimate of the same audio is current, while
-	 * a version merely read with the replaced record may be one the replacement's history cleared.
-	 * A fresh estimate is kept only while the stored revision is still {@code 0}: a new history starts
-	 * its revisions at {@code 0} ({@link #restart}), so a non-zero stored revision means the correction
-	 * changed in the replacement's history, possibly after this copy's estimate, and a removal there
-	 * asked for a re-estimation that the fresh estimate must not mask.</p>
+	 * was read from), the stored revision is always taken, and so is the stored estimator version unless
+	 * this copy {@linkplain #estimated estimated} the attribute itself since it was last merged and the
+	 * stored revision is still the one this copy holds: a fresh estimate of the same audio is current,
+	 * while a version merely read with the replaced record may be one the replacement's history cleared.
+	 * A replacement continues the revision of the record it replaced ({@link #restart}), so a stored
+	 * revision other than this copy's means the correction changed after this copy was read, in the
+	 * replaced record's history or the replacement's, and a removal there asked for a re-estimation
+	 * that the fresh estimate must not mask.</p>
 	 *
 	 * <p>{@code stored} may be this same attribute (a library with no store shares one record with its
-	 * jobs); nothing is carried then, and the merge only ends this attribute's fresh estimate.</p>
+	 * jobs); nothing is carried then, and the merge only ends this attribute's fresh estimate, under one
+	 * hold of its lock so a correction made concurrently is never rolled back.</p>
 	 *
 	 * @param stored      the stored record's attribute
 	 * @param sameHistory whether this copy and {@code stored} come from the same record history
 	 *                    (the record was not replaced in between); revisions are only comparable then
 	 */
 	public void copyCorrectionFrom(EstimatedValue<T> stored, boolean sameHistory) {
+		if (stored == this) {
+			synchronized (this) {
+				freshEstimate = false;
+			}
+
+			return;
+		}
+
 		OverridableValue<T> storedValue;
 		String storedVersion;
 		int storedRevision;
@@ -187,7 +202,7 @@ public final class EstimatedValue<T> {
 
 		synchronized (this) {
 			boolean changed = revision != storedRevision || value.isUserSet() != storedValue.isUserSet();
-			boolean keepFresh = freshEstimate && storedRevision == 0;
+			boolean keepFresh = freshEstimate && storedRevision == revision;
 			if (sameHistory ? changed : !keepFresh) estimatorVersion = storedVersion;
 			if (!sameHistory || changed) revision = storedRevision;
 

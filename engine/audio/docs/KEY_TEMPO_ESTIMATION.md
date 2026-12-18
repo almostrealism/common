@@ -266,9 +266,13 @@ it is unchanged (`WaveDetails.setEstimatedKey`, `setEstimatedTempo`), which cove
 store, where the job and the correction share one instance and there is no second copy to compare.
 Revisions only order changes within one record history. `include` replaces a record wholesale with
 one built elsewhere, whose revisions count changes to a different record, so it gives the
-replacement a new history marker (`RecordWrites.replace`, persisted as `history`). When the job's
-copy and the stored record have different markers, the job takes the stored revision and the stored
-estimator version, keeping its own version only for an attribute it freshly estimated itself.
+replacement a new history marker (`RecordWrites.replace`, persisted as `history`) and drops those
+revisions: each continues from the revision of the record it replaces, read under the lock. When the
+job's copy and the stored record have different markers, the job takes the stored revision and the
+stored estimator version, keeping its own version only for an attribute it freshly estimated itself
+while the stored revision is still the one its copy holds. Because the replacement continues the
+replaced record's revisions, a correction removed from the replaced record after the job read it
+still asks for a re-estimation once the replacement has arrived.
 The stored record read for the merge is a store's disposable snapshot, released once its fields are
 carried over; without a store it is the instance cached now, which `include` may have replaced
 while the job ran, so the job merges into it rather than writing over it.
@@ -293,7 +297,10 @@ interleavings.
 Every write is reported to listeners added with `AudioLibrary.addRecordListener`, on the writing
 thread while the record's lock is held, so one record's writes are always reported in the order
 they were made and a caller can show values as they are found instead of waiting for the pass to
-end. Listeners must return quickly. In a store-backed library a record a listener keeps may have
+end. Listeners must return quickly. A listener may write only records guarded by the lock it is
+hearing under (always including the record it heard about); a write or removal of a record under
+another lock is refused with an `IllegalStateException`, since two threads each holding one record's
+lock while taking the other's would deadlock. In a store-backed library a record a listener keeps may have
 had its audio and feature tensors released; its other fields stay readable.
 
 `AudioLibrary.staleAnalysisKinds()` names the analyses (`AnalysisKind`: features, tags, key, tempo)
