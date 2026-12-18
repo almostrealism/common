@@ -582,23 +582,28 @@ public class TraversalPolicy extends CollectionExtent implements Traversable<Tra
 	 * Returns a copy of this policy with the traversal rate for one axis multiplied by the
 	 * given numerator and denominator.
 	 *
-	 * @param axis        the dimension axis to modify
+	 * <p>{@code axis} is an output axis, like the axis of {@link #replaceDimension(int, long)}.
+	 * Rates belong to input axes, so the rate is applied to the input axis that this output
+	 * axis reads; for a permuted policy that is a different axis number.</p>
+	 *
+	 * @param axis        the output dimension axis to modify
 	 * @param numerator   the additional rate numerator to multiply in
 	 * @param denominator the additional rate denominator to multiply in
 	 * @return a new policy with the updated rate
 	 * @throws IllegalArgumentException if the axis is out of bounds
 	 */
 	public TraversalPolicy withRate(int axis, int numerator, long denominator) {
-		if (axis >= dims.length) {
+		if (axis < 0 || axis >= dims.length) {
 			throw new IllegalArgumentException();
 		}
 
+		int inputAxis = dimsOrder[axis];
 		long newNumerator[] = new long[dims.length];
 		long newDenominator[] = new long[dims.length];
 
 		for (int i = 0; i < dims.length; i++) {
-			newNumerator[i] = (i == axis ? numerator : 1) * rateNumeratorLong(i);
-			newDenominator[i] = (i == axis ? denominator : 1) * rateDenominatorLong(i);
+			newNumerator[i] = (i == inputAxis ? numerator : 1) * rateNumeratorLong(i);
+			newDenominator[i] = (i == inputAxis ? denominator : 1) * rateDenominatorLong(i);
 		}
 
 		return new TraversalPolicy(
@@ -611,7 +616,7 @@ public class TraversalPolicy extends CollectionExtent implements Traversable<Tra
 	 * Returns a copy of this policy with the traversal rates set so that the input dimensions
 	 * match the given sizes.
 	 *
-	 * @param dims the desired input dimension sizes
+	 * @param dims the desired input length read by each output axis, in output axis order
 	 * @return a new policy with rates adjusted for the given input dimensions
 	 * @throws IllegalArgumentException if the length of {@code dims} does not match the number of dimensions
 	 */
