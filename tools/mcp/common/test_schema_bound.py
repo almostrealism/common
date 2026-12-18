@@ -667,6 +667,15 @@ class HardenedBoundaryTest(unittest.TestCase):
         with self.assertRaisesRegex(ToolRegistrationError, "subclasses SchemaBoundMCP"):
             Overriding("sub").seal()
 
+    def test_subclass_claiming_to_be_sealed_is_refused_at_seal(self):
+        class Presealed(SchemaBoundMCP):
+            @property
+            def sealed(self):
+                return True
+
+        with self.assertRaisesRegex(ToolRegistrationError, "subclasses SchemaBoundMCP"):
+            Presealed("sub").seal()
+
     def test_callee_reading_the_raw_context_variable_is_refused(self):
         def register():
             @SchemaBoundMCP("test").tool()

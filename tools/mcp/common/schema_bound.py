@@ -811,6 +811,9 @@ class SchemaBoundMCP(FastMCP):
             ToolRegistrationError: When the server's class is not exactly
                 :class:`SchemaBoundMCP` or any tool violates the contract.
         """
+        if type(self) is not SchemaBoundMCP:
+            raise ToolRegistrationError(
+                f"{self.name}: refusing to start, {self._subclass_problem()}")
         if self.sealed:
             return len(self._bound)
         problems = self._surface_problems()
@@ -828,9 +831,7 @@ class SchemaBoundMCP(FastMCP):
         """Return every contract violation of the server as it stands."""
         problems = []
         if type(self) is not SchemaBoundMCP:
-            problems.append(
-                f"{type(self).__qualname__} subclasses SchemaBoundMCP; dispatch may "
-                "not be overridden")
+            problems.append(self._subclass_problem())
         registered = self._tool_manager._tools
         for name in sorted(set(registered) - set(self._bound)):
             problems.append(f"tool {name!r} was registered outside SchemaBoundMCP.add_tool")
@@ -851,6 +852,11 @@ class SchemaBoundMCP(FastMCP):
                     f"the {request_type.__name__} handler was replaced; tools may "
                     "only be served through SchemaBoundMCP")
         return problems
+
+    def _subclass_problem(self) -> str:
+        """Describe why a subclass instance may not be sealed or served."""
+        return (f"{type(self).__qualname__} subclasses SchemaBoundMCP; dispatch may "
+                "not be overridden")
 
     def _seal_problems(self, name: str, bound: BoundTool, tool) -> List[str]:
         """Return the contract violations of one registered tool."""
