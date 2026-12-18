@@ -28,8 +28,10 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -76,13 +78,24 @@ public class BufferedAudioPlayerDestroyTest extends TestSuiteBase {
 	 * counted as leaving. This is the situation a test in a shared JVM meets, where a plain
 	 * block count can fall below the mixer's own blocks.
 	 *
+	 * <p>The collections stay reachable until the baseline has been taken, so their blocks are
+	 * part of it, and the test then waits until the providers have released exactly those
+	 * blocks while the player is alive. The release therefore always falls inside the
+	 * measurement, where a plain block count would drop by one for each of them.</p>
+	 *
 	 * @throws InterruptedException if interrupted while waiting for the collections' release
 	 */
 	@Test(timeout = 60000)
 	public void destroyedPlayerCountIgnoresReleasedGarbage() throws InterruptedException {
+		Set<NativeRef<?>> existing = allocatedBlocks();
+		List<PackedCollection> garbage = new ArrayList<>();
 		for (int i = 0; i < 32; i++) {
-			new PackedCollection(BUFFER_FRAMES);
+			garbage.add(new PackedCollection(BUFFER_FRAMES));
 		}
+
+		Set<NativeRef<?>> garbageBlocks = allocatedBlocks();
+		garbageBlocks.removeAll(existing);
+		Assert.assertEquals("Blocks allocated for the garbage collections", garbage.size(), garbageBlocks.size());
 
 		int beforeMixer = liveBlocks();
 		SampleMixer mixer = new SampleMixer(PLAYERS);
@@ -90,10 +103,16 @@ public class BufferedAudioPlayerDestroyTest extends TestSuiteBase {
 
 		int beforePlayer = liveBlocks();
 		BufferedAudioPlayer player = new BufferedAudioPlayer(PLAYERS, SAMPLE_RATE, BUFFER_FRAMES);
-		for (int i = 0; i < 4; i++) {
+		garbage = null;
+		long deadline = System.currentTimeMillis() + 30000;
+		while (!Collections.disjoint(allocatedBlocks(), garbageBlocks)
+				&& System.currentTimeMillis() < deadline) {
 			System.gc();
-			Thread.sleep(200);
+			Thread.sleep(100);
 		}
+		Assert.assertTrue("The garbage collections were not released during the measurement",
+				Collections.disjoint(allocatedBlocks(), garbageBlocks));
+		Assert.assertNull(garbage);
 		player.destroy();
 		int remaining = liveBlocks() - beforePlayer;
 
@@ -121,6 +140,23 @@ public class BufferedAudioPlayerDestroyTest extends TestSuiteBase {
 	 * @return the number of live blocks allocated since the first call
 	 */
 	private int liveBlocks() {
+		Set<NativeRef<?>> live = allocatedBlocks();
+		if (baseline == null) {
+			baseline = live;
+			return 0;
+		}
+
+		live.removeAll(baseline);
+		return live.size();
+	}
+
+	/**
+	 * Returns the memory blocks currently allocated across the hardware memory providers of
+	 * the local data context, as an identity set of their references.
+	 *
+	 * @return a new, modifiable set of the allocated blocks
+	 */
+	private static Set<NativeRef<?>> allocatedBlocks() {
 		Set<NativeRef<?>> live = Collections.newSetFromMap(new IdentityHashMap<>());
 		for (MemoryProvider<? extends Memory> provider :
 				Hardware.getLocalHardware().getDataContext().getMemoryProviders()) {
@@ -129,12 +165,6 @@ public class BufferedAudioPlayerDestroyTest extends TestSuiteBase {
 			}
 		}
 
-		if (baseline == null) {
-			baseline = live;
-			return 0;
-		}
-
-		live.removeAll(baseline);
-		return live.size();
+		return live;
 	}
 }
