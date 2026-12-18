@@ -123,6 +123,23 @@ public final class AudioFormatFixtures {
 	}
 
 	/**
+	 * Returns an ID3v2.4 tag with a payload of a given size, the payload holding
+	 * false frame syncs so that a scanner which reads into the tag would find
+	 * them.
+	 *
+	 * @param size the payload size in bytes, below 2^28
+	 * @return the tag's 10-byte header followed by its payload
+	 */
+	public static byte[] id3v2(int size) {
+		byte[] header = { 'I', 'D', '3', 4, 0, 0,
+				(byte) ((size >>> 21) & 0x7F), (byte) ((size >>> 14) & 0x7F),
+				(byte) ((size >>> 7) & 0x7F), (byte) (size & 0x7F) };
+		byte[] payload = new byte[size];
+		for (int i = 0; i < size; i += 13) payload[i] = (byte) 0xFF;
+		return join(header, payload);
+	}
+
+	/**
 	 * Concatenates two byte arrays.
 	 *
 	 * @param first  the leading bytes

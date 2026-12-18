@@ -19,15 +19,16 @@ package org.almostrealism.audio.format;
 import java.io.BufferedInputStream;
 import java.io.Closeable;
 import java.io.EOFException;
-import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
-import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
 
 /**
  * Finds the MPEG-1 audio frames in an MP3 file by walking frame headers,
@@ -38,13 +39,18 @@ import java.nio.file.StandardOpenOption;
  * by the end of the file, or by a recognised trailing tag (an ID3v1 tag that
  * ends the file, or an APE tag), which keeps a stray sync pattern inside
  * leftover tag data from being taken as audio while still accepting a file of
- * one frame. From there frames are followed header to header; the walk stops at
- * the first position that is not a consistent frame header (a trailing
- * ID3v1/APE tag, padding or junk) and a final frame cut short by truncation is
- * dropped.</p>
+ * one frame. From there frames are followed header to header. The stream ends
+ * only at the end of the file or at a recognised trailing ID3v1/APE tag, and a
+ * final frame cut short by truncation is dropped. An ID3v2 tag in the middle of
+ * the stream (as concatenated files carry) is skipped by its declared size and
+ * the walk resumes at the next frame consistent with the first, so the audio on
+ * both sides of it is read. Any other position that is not a consistent frame
+ * header, such as a damaged sync word, is reported as an {@link IOException}
+ * rather than taken as the end of the audio, which would silently drop every
+ * frame after it.</p>
  *
  * <p>The file is read through a small sliding window, never held in memory as a
- * whole, and {@link Scan#openFrames()} reopens the file over just the run of
+ * whole, and {@link Scan#openFrames()} reopens the file over just the runs of
  * frames, so decoding an MP3 never retains its compressed bytes beside the
  * decoded samples.</p>
  *
@@ -91,25 +97,32 @@ final class MpegFrameScanner {
 	 */
 	static Scan scan(Path file, String name) throws IOException {
 		try (Window data = new Window(file)) {
-			long length = data.length();
-			long start = skipId3v2(data);
+			long start = Math.max(0, data.id3v2End(0));
 			long first = findFirstFrame(data, start);
 			if (first < 0) throw new IOException("No MPEG-1 audio frames found in " + name);
 
 			int firstHeader = data.header(first);
 			boolean mono = ((firstHeader >>> 6) & 3) == 3;
+			List<Segment> runs = new ArrayList<>();
 			long count = 0;
 			long position = first;
 
-			while (position + 4 <= length) {
-				int h = data.header(position);
-				if (!consistent(firstHeader, h)) break;
+			while (position >= 0) {
+				long runStart = position;
 
-				int frame = frameLength(h);
-				if (position + frame > length) break;
+				while (position + 4 <= data.length()) {
+					int h = data.header(position);
+					if (!consistent(firstHeader, h)) break;
 
-				count++;
-				position += frame;
+					int frame = frameLength(h);
+					if (position + frame > data.length()) break;
+
+					count++;
+					position += frame;
+				}
+
+				if (position > runStart) runs.add(new Segment(runStart, position - runStart));
+				position = nextRun(data, firstHeader, position, name);
 			}
 
 			int layer = layerIndex(firstHeader);
@@ -117,32 +130,70 @@ final class MpegFrameScanner {
 			int samplesPerFrame = layer == 0 ? 384 : 1152;
 
 			if (count == 0) throw new IOException("No complete MPEG-1 audio frame in " + name);
-			return new Scan(sampleRate, mono ? 1 : 2, count * samplesPerFrame,
-					file, first, position - first);
+			return new Scan(sampleRate, mono ? 1 : 2, count * samplesPerFrame, file, runs);
 		}
 	}
 
 	/**
-	 * Returns the offset just past a leading ID3v2 tag, or 0 if there is none.
+	 * Decides what follows a run of frames that ended at a position which does not
+	 * start a complete, consistent frame. The stream ends there if the position is
+	 * the end of the file, a final frame (or header) cut short by truncation, or a
+	 * recognised trailing tag. An embedded ID3v2 tag, as left between the halves
+	 * of concatenated files, is skipped by its declared size and the walk resumes
+	 * at the next frame consistent with the first. Anything else is damage, which
+	 * is reported rather than read as the end of the audio, because ending there
+	 * would silently drop every frame after it.
 	 *
-	 * @param data the file
-	 * @return the offset of the first byte after the tag
-	 * @throws IOException if the file cannot be read
+	 * @param data        the file
+	 * @param firstHeader the first frame's header
+	 * @param position    the offset where the run of frames ended
+	 * @param name        the file name, for messages
+	 * @return the offset at which the next run of frames starts, or -1 if the
+	 *         stream has ended
+	 * @throws IOException if the file cannot be read, or the stream is damaged
+	 *                     at {@code position}
 	 */
-	private static long skipId3v2(Window data) throws IOException {
-		if (data.length() < 10 || !data.matches(0, "ID3")) return 0;
+	private static long nextRun(Window data, int firstHeader, long position, String name) throws IOException {
+		// TODO(review): trailing zero padding, Lyrics3v2 or ID3v1 "TAG+" blocks now reject the whole file; confirm intended
+		if (position + 4 > data.length() || data.isTrailingTag(position)) return -1;
+		if (consistent(firstHeader, data.header(position))) return -1;
 
-		long size = 0;
-		for (int i = 6; i < 10; i++) size = (size << 7) | (data.byteAt(i) & 0x7F);
-		size += 10;
-		if ((data.byteAt(5) & 0x10) != 0) size += 10;
+		long tagEnd = data.id3v2End(position);
+		if (tagEnd < 0) {
+			throw new IOException("damaged MPEG stream at offset " + position + " in " + name);
+		}
 
-		return Math.min(size, data.length());
+		return resync(data, firstHeader, tagEnd);
 	}
 
 	/**
-	 * Finds the first frame: a valid header followed by a consistent header, by
-	 * the end of the data or by a recognised trailing tag.
+	 * Finds where the audio resumes after an embedded tag: the first position at
+	 * or after {@code start} that starts a run of frames consistent with the
+	 * first (see {@link #startsRun(Window, int, long)}) or another ID3v2 tag.
+	 * Bytes before it, such as tag padding left out of the declared size, are not
+	 * audio and are passed over.
+	 *
+	 * @param data        the file
+	 * @param firstHeader the first frame's header
+	 * @param start       the offset just past the tag
+	 * @return the offset where the audio or the next tag starts, or -1 if the file
+	 *         ends, or a trailing tag starts, before any more audio
+	 * @throws IOException if the file cannot be read
+	 */
+	private static long resync(Window data, int firstHeader, long start) throws IOException {
+		// TODO(review): non-zero junk after an embedded tag is skipped silently, and garbage to EOF ends the stream without an error
+		for (long i = start; i + 4 <= data.length(); i++) {
+			if (data.isTrailingTag(i)) return -1;
+			if (data.id3v2End(i) >= 0) return i;
+			if (data.byteAt(i) == 0xFF && startsRun(data, firstHeader, i)) return i;
+		}
+
+		return -1;
+	}
+
+	/**
+	 * Finds the first frame: a valid header that starts a run of frames (see
+	 * {@link #startsRun(Window, int, long)}).
 	 *
 	 * @param data  the file
 	 * @param start the offset to search from
@@ -150,39 +201,37 @@ final class MpegFrameScanner {
 	 * @throws IOException if the file cannot be read
 	 */
 	private static long findFirstFrame(Window data, long start) throws IOException {
-		long length = data.length();
-
-		for (long i = start; i + 4 <= length; i++) {
+		for (long i = start; i + 4 <= data.length(); i++) {
 			if (data.byteAt(i) != 0xFF) continue;
 
 			int h = data.header(i);
-			if (!valid(h)) continue;
-
-			long next = i + frameLength(h);
-			if (next == length) return i;
-			if (next + 4 <= length && consistent(h, data.header(next))) return i;
-			if (isTrailingTag(data, next)) return i;
+			if (valid(h) && startsRun(data, h, i)) return i;
 		}
 
 		return -1;
 	}
 
 	/**
-	 * Returns whether a tag that can only follow the audio starts at a position:
-	 * an ID3v1 tag ({@code TAG}) occupying exactly the last 128 bytes of the
-	 * file, or an APE tag ({@code APETAGEX}) with room for its 32-byte header or
-	 * footer. Both are fixed, recognisable layouts, so a stray sync whose computed
-	 * frame length happens to land on one is very unlikely.
+	 * Returns whether a position starts a run of frames: a header consistent with
+	 * a reference header, followed by another consistent header, by the end of
+	 * the file, by a recognised trailing tag or by an ID3v2 tag. Requiring what
+	 * follows to be recognisable keeps a stray sync pattern inside tag data or
+	 * junk from being taken as audio.
 	 *
-	 * @param data     the file
-	 * @param position the offset just past a candidate frame
-	 * @return true if a recognised trailing tag starts there
+	 * @param data      the file
+	 * @param reference the header the frame must be consistent with
+	 * @param position  the candidate offset, at least 4 bytes before the end
+	 * @return true if a run of frames starts there
 	 * @throws IOException if the file cannot be read
 	 */
-	private static boolean isTrailingTag(Window data, long position) throws IOException {
-		long remaining = data.length() - position;
-		if (remaining == ID3V1_LENGTH && data.matches(position, "TAG")) return true;
-		return remaining >= APE_HEADER_LENGTH && data.matches(position, "APETAGEX");
+	private static boolean startsRun(Window data, int reference, long position) throws IOException {
+		int h = data.header(position);
+		if (!consistent(reference, h)) return false;
+
+		long next = position + frameLength(h);
+		if (next == data.length()) return true;
+		if (next + 4 <= data.length() && consistent(reference, data.header(next))) return true;
+		return data.isTrailingTag(next) || data.id3v2End(next) >= 0;
 	}
 
 	/**
@@ -247,7 +296,9 @@ final class MpegFrameScanner {
 	 * move forward through the file; the buffer is refilled starting a little
 	 * before the requested position, so looking back by up to one frame (as the
 	 * first-frame search does after checking the following header) stays inside
-	 * the buffer.
+	 * the buffer. The window also recognises the tag layouts that can surround
+	 * the audio in the file (ID3v2 before or between runs of frames, ID3v1 and
+	 * APE after them), since that is a question about the file's bytes alone.
 	 */
 	private static final class Window implements Closeable {
 		/** Size of the buffer in bytes. */
@@ -336,6 +387,50 @@ final class MpegFrameScanner {
 		}
 
 		/**
+		 * Returns the offset just past an ID3v2 tag starting at a position, or -1 if
+		 * there is none there: the {@code ID3} identifier, a defined version and a
+		 * synchsafe size (every size byte below {@code 0x80}). A footer, when the
+		 * header flags one, is included. The result never exceeds the file length.
+		 *
+		 * @param position the offset to check
+		 * @return the offset of the first byte after the tag, or -1
+		 * @throws IOException if the file cannot be read
+		 */
+		long id3v2End(long position) throws IOException {
+			if (length - position < 10 || !matches(position, "ID3")) return -1;
+			if (byteAt(position + 3) == 0xFF || byteAt(position + 4) == 0xFF) return -1;
+
+			long size = 0;
+			for (int i = 6; i < 10; i++) {
+				int b = byteAt(position + i);
+				if (b >= 0x80) return -1;
+				size = (size << 7) | b;
+			}
+
+			size += 10;
+			if ((byteAt(position + 5) & 0x10) != 0) size += 10;
+
+			return Math.min(position + size, length);
+		}
+
+		/**
+		 * Returns whether a tag that can only follow the audio starts at a position:
+		 * an ID3v1 tag ({@code TAG}) occupying exactly the last 128 bytes of the
+		 * file, or an APE tag ({@code APETAGEX}) with room for its 32-byte header or
+		 * footer. Both are fixed, recognisable layouts, so a stray sync whose computed
+		 * frame length happens to land on one is very unlikely.
+		 *
+		 * @param position the offset just past a candidate frame
+		 * @return true if a recognised trailing tag starts there
+		 * @throws IOException if the file cannot be read
+		 */
+		boolean isTrailingTag(long position) throws IOException {
+			long remaining = length - position;
+			if (remaining == ID3V1_LENGTH && matches(position, "TAG")) return true;
+			return remaining >= APE_HEADER_LENGTH && matches(position, "APETAGEX");
+		}
+
+		/**
 		 * Refills the buffer around a position.
 		 *
 		 * @param position the offset that must be buffered
@@ -359,6 +454,9 @@ final class MpegFrameScanner {
 		}
 	}
 
+	/** A contiguous run of audio frames in the scanned file. */
+	private record Segment(long offset, long length) { }
+
 	/** The result of a scan. */
 	static final class Scan {
 		/** The stream's sample rate in Hz. */
@@ -373,11 +471,8 @@ final class MpegFrameScanner {
 		/** The scanned file. */
 		private final Path file;
 
-		/** Offset of the first audio frame in {@link #file}. */
-		private final long offset;
-
-		/** Length of the contiguous run of audio frames in {@link #file}. */
-		private final long length;
+		/** The runs of audio frames in {@link #file}, in file order. */
+		private final List<Segment> runs;
 
 		/**
 		 * Creates a scan result.
@@ -386,16 +481,14 @@ final class MpegFrameScanner {
 		 * @param channels     channel count
 		 * @param sampleFrames number of frames the audio frames decode to
 		 * @param file         the scanned file
-		 * @param offset       offset of the first audio frame
-		 * @param length       length of the run of audio frames
+		 * @param runs         the runs of audio frames, in file order
 		 */
-		private Scan(int sampleRate, int channels, long sampleFrames, Path file, long offset, long length) {
+		private Scan(int sampleRate, int channels, long sampleFrames, Path file, List<Segment> runs) {
 			this.sampleRate = sampleRate;
 			this.channels = channels;
 			this.sampleFrames = sampleFrames;
 			this.file = file;
-			this.offset = offset;
-			this.length = length;
+			this.runs = List.copyOf(runs);
 		}
 
 		/**
@@ -420,74 +513,69 @@ final class MpegFrameScanner {
 		long getSampleFrames() { return sampleFrames; }
 
 		/**
-		 * Opens a buffered stream over the audio frames only, without any tags or
-		 * junk around them. The stream reads the file as it is consumed and must
-		 * be closed by the caller.
+		 * Opens a buffered stream over the audio frames only, every run of them back
+		 * to back, without any tags or junk around or between them. The stream
+		 * reads the file as it is consumed and must be closed by the caller.
 		 *
 		 * @return a stream of the frame bytes
 		 * @throws IOException if the file cannot be reopened
 		 */
 		InputStream openFrames() throws IOException {
-			FileChannel channel = FileChannel.open(file, StandardOpenOption.READ);
-			try {
-				channel.position(offset);
-			} catch (IOException e) {
-				channel.close();
-				throw e;
-			}
-
-			return new BufferedInputStream(new Bounded(Channels.newInputStream(channel), length), 1 << 16);
+			return new BufferedInputStream(new Runs(FileChannel.open(file, StandardOpenOption.READ), runs), 1 << 16);
 		}
 	}
 
-	/** A stream that ends after a fixed number of bytes of another stream. */
-	private static final class Bounded extends FilterInputStream {
-		/** Bytes still allowed to be read. */
-		private long remaining;
+	/** A stream of the bytes of several runs of a file, one after another. */
+	private static final class Runs extends InputStream {
+		/** The open file. */
+		private final FileChannel channel;
+
+		/** The runs still to read, in order. */
+		private final Iterator<Segment> remaining;
+
+		/** File offset of the next byte of the current run. */
+		private long position;
+
+		/** File offset just past the current run. */
+		private long end;
 
 		/**
-		 * Wraps a stream.
+		 * Wraps an open file.
 		 *
-		 * @param in     the stream
-		 * @param length the number of bytes to expose
+		 * @param channel the file, closed with this stream
+		 * @param runs    the runs to expose, in order
 		 */
-		private Bounded(InputStream in, long length) {
-			super(in);
-			this.remaining = length;
+		private Runs(FileChannel channel, List<Segment> runs) {
+			this.channel = channel;
+			this.remaining = runs.iterator();
 		}
 
 		@Override
 		public int read() throws IOException {
-			if (remaining <= 0) return -1;
-			int b = super.read();
-			if (b >= 0) remaining--;
-			return b;
+			byte[] one = new byte[1];
+			return read(one, 0, 1) < 0 ? -1 : one[0] & 0xFF;
 		}
 
 		@Override
 		public int read(byte[] b, int off, int len) throws IOException {
 			if (len == 0) return 0;
-			if (remaining <= 0) return -1;
-			int read = super.read(b, off, (int) Math.min(len, remaining));
-			if (read > 0) remaining -= read;
+
+			while (position >= end) {
+				if (!remaining.hasNext()) return -1;
+				Segment run = remaining.next();
+				position = run.offset();
+				end = run.offset() + run.length();
+			}
+
+			int read = channel.read(ByteBuffer.wrap(b, off, (int) Math.min(len, end - position)), position);
+			if (read < 0) throw new EOFException("The file ended inside a run of MPEG frames");
+			position += read;
 			return read;
 		}
 
 		@Override
-		public long skip(long n) throws IOException {
-			long skipped = super.skip(Math.min(n, remaining));
-			remaining -= skipped;
-			return skipped;
-		}
-
-		@Override
-		public int available() throws IOException {
-			return (int) Math.min(super.available(), remaining);
-		}
-
-		@Override
-		public boolean markSupported() {
-			return false;
+		public void close() throws IOException {
+			channel.close();
 		}
 	}
 }
