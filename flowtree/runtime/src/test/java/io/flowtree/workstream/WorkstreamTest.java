@@ -17,6 +17,7 @@
 package io.flowtree.workstream;
 
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.flowtree.github.CiTrigger;
 import io.flowtree.github.GitHubProxyHandler;
 import io.flowtree.github.PullRequest;
@@ -25,6 +26,7 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -221,18 +223,130 @@ public class WorkstreamTest extends TestSuiteBase {
     }
 
     /**
+     * The primary repository builds on its dependents, so its test deployment is
+     * keyed on the heads of the companion pull requests: when only a companion
+     * branch moves, the primary's unchanged head is tested again against the new
+     * companion revision. Each dependent is deployed with no companion key.
+     */
+    @Test(timeout = 15000)
+    public void testSettledCiKeysPrimaryOnCompanionHeads() {
+        RecordingGitHub github = new RecordingGitHub();
+        github.openPrRepos.add("almostrealism/common");
+        github.prHead = "c0ffee";
+        Workstream ws = workstreamOn("https://github.com/acme/app.git");
+        ws.setBaseBranch("master");
+        ws.setSettledCiTrigger(CiTrigger.parse("deployment:test"));
+        ws.setDependentRepos(List.of("https://github.com/almostrealism/common.git"));
+
+        assertEquals(CiTrigger.Outcome.STARTED, ws.startSettledCi(github, "feature/shared"));
+        assertEquals("deploy:almostrealism/common@c0ffee", github.tasks.get("acme/app"));
+        assertTrue("the dependent is deployed", github.deployed.contains("almostrealism/common"));
+        assertNull("the dependent is tested alone", github.tasks.get("almostrealism/common"));
+    }
+
+    /**
+     * When the head of a companion pull request cannot be read, the settlement
+     * fails closed: nothing is deployed, neither the primary nor the dependent,
+     * because a primary keyed without that companion could match an earlier
+     * deployment made against a different companion revision.
+     */
+    @Test(timeout = 15000)
+    public void testSettledCiFailsWhenCompanionHeadIsUnreadable() {
+        RecordingGitHub github = new RecordingGitHub();
+        github.openPrRepos.add("almostrealism/common");
+        github.prHead = null;
+        Workstream ws = workstreamOn("https://github.com/acme/app.git");
+        ws.setBaseBranch("master");
+        ws.setSettledCiTrigger(CiTrigger.parse("deployment:test"));
+        ws.setDependentRepos(List.of("https://github.com/almostrealism/common.git"));
+
+        assertEquals(CiTrigger.Outcome.FAILED, ws.startSettledCi(github, "feature/shared"));
+        assertTrue("nothing is deployed", github.deployed.isEmpty());
+    }
+
+    /**
+     * A configured dependent that is not a GitHub repository URL fails the
+     * settlement closed rather than being dropped: its pull requests cannot be
+     * read, so a primary keyed without it could match an earlier deployment, and
+     * neither the primary nor the readable dependent is deployed.
+     */
+    @Test(timeout = 15000)
+    public void testSettledCiFailsWhenDependentIsNotOnGitHub() {
+        RecordingGitHub github = new RecordingGitHub();
+        github.openPrRepos.add("almostrealism/common");
+        Workstream ws = workstreamOn("https://github.com/acme/app.git");
+        ws.setBaseBranch("master");
+        ws.setSettledCiTrigger(CiTrigger.parse("deployment:test"));
+        ws.setDependentRepos(List.of("https://github.com/almostrealism/common.git",
+                "https://example.com/acme/lib.git"));
+
+        assertEquals(CiTrigger.Outcome.FAILED, ws.startSettledCi(github, "feature/shared"));
+        assertTrue("nothing is deployed", github.deployed.isEmpty());
+    }
+
+    /**
+     * When a dependent's pull requests cannot be listed at all (no token, or
+     * GitHub unreachable), the settlement fails closed rather than treating the
+     * dependent as having no companion pull request: a primary keyed without it
+     * could match an earlier deployment made against an older companion revision.
+     */
+    @Test(timeout = 15000)
+    public void testSettledCiFailsWhenCompanionLookupFails() {
+        RecordingGitHub github = new RecordingGitHub();
+        github.openPrRepos.add("almostrealism/common");
+        github.prLookupFails = true;
+        Workstream ws = workstreamOn("https://github.com/acme/app.git");
+        ws.setBaseBranch("master");
+        ws.setSettledCiTrigger(CiTrigger.parse("deployment:test"));
+        ws.setDependentRepos(List.of("https://github.com/almostrealism/common.git"));
+
+        assertEquals(CiTrigger.Outcome.FAILED, ws.startSettledCi(github, "feature/shared"));
+        assertTrue("nothing is deployed", github.deployed.isEmpty());
+    }
+
+    /**
+     * A dependent whose only pull request on the branch is closed is left out,
+     * like one with none: the primary is deployed with no companion key and the
+     * dependent is not deployed.
+     */
+    @Test(timeout = 15000)
+    public void testSettledCiIgnoresClosedCompanionPullRequest() {
+        RecordingGitHub github = new RecordingGitHub();
+        github.openPrRepos.add("almostrealism/common");
+        github.prState = "closed";
+        Workstream ws = workstreamOn("https://github.com/acme/app.git");
+        ws.setBaseBranch("master");
+        ws.setSettledCiTrigger(CiTrigger.parse("deployment:test"));
+        ws.setDependentRepos(List.of("https://github.com/almostrealism/common.git"));
+
+        assertEquals(CiTrigger.Outcome.STARTED, ws.startSettledCi(github, "feature/shared"));
+        assertTrue("the primary is deployed", github.deployed.contains("acme/app"));
+        assertNull("the primary is keyed on no companion", github.tasks.get("acme/app"));
+        assertFalse("the dependent is not deployed", github.deployed.contains("almostrealism/common"));
+    }
+
+    /**
      * A {@link GitHubProxyHandler} double that answers the reads a settled-CI
      * trigger makes from in-memory state: every organisation has a token, no
      * commit has a prior deployment, and the dependent repositories named in
-     * {@link #openPrRepos} report an open pull request. It records the
+     * {@link #openPrRepos} report a pull request in {@link #prState} (open by
+     * default) while the rest report none. It records the
      * {@code owner/repo} of each deployment it is asked to create in
      * {@link #deployed}, so a test can assert which repositories were triggered.
      */
     private static final class RecordingGitHub extends GitHubProxyHandler {
         /** The {@code owner/repo} of every repository a deployment was created for. */
         private final Set<String> deployed = new HashSet<>();
-        /** The {@code owner/repo} of each repository that reports an open pull request. */
+        /** The {@code owner/repo} of each repository that reports a pull request on the branch. */
         private final Set<String> openPrRepos = new HashSet<>();
+        /** The deployment task each repository was deployed with, by {@code owner/repo}. */
+        private final Map<String, String> tasks = new HashMap<>();
+        /** The head commit every reported pull request carries; {@code null} for none. */
+        private String prHead = "feed42";
+        /** The state the pull request of each repository in {@link #openPrRepos} reports. */
+        private String prState = "open";
+        /** Whether listing a repository's pull requests fails, as without a token or GitHub. */
+        private boolean prLookupFails;
 
         /** Creates a double whose org token resolution and GitHub reads are stubbed. */
         RecordingGitHub() {
@@ -250,21 +364,26 @@ public class WorkstreamTest extends TestSuiteBase {
         }
 
         @Override
-        public boolean hasDeployment(String ownerRepo, String sha, String environment, String token) {
+        public boolean hasDeployment(String ownerRepo, String sha, String environment, String task,
+                                     String token) {
             return false;
         }
 
         @Override
-        public boolean createDeployment(String ownerRepo, String ref, String environment,
+        public boolean createDeployment(String ownerRepo, String ref, String environment, String task,
                                         String description, String token) {
             deployed.add(ownerRepo);
+            tasks.put(ownerRepo, task);
             return true;
         }
 
         @Override
-        public PullRequest findOpenPullRequest(String ownerRepo, String branch) {
-            return openPrRepos.contains(ownerRepo)
-                    ? new PullRequest(JsonNodeFactory.instance.objectNode()) : null;
+        public List<PullRequest> listPullRequestsForBranch(String ownerRepo, String branch) {
+            if (prLookupFails) return null;
+            if (!openPrRepos.contains(ownerRepo)) return List.of();
+            ObjectNode json = JsonNodeFactory.instance.objectNode().put("state", prState);
+            if (prHead != null) json.putObject("head").put("sha", prHead);
+            return List.of(new PullRequest(json));
         }
     }
 }

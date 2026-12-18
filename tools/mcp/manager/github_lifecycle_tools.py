@@ -208,7 +208,7 @@ def _test_run_branch_error(branch: str) -> Optional[str]:
 
     A test-run deployment of a fork-controlled commit would run
     fork-controlled workflow code with the repository's secrets, so
-    .github/CLAUDE.md requires that a test run name a branch and resolve it
+    docs/ci/test-runs.md requires that a test run name a branch and resolve it
     against ``refs/heads`` — never a raw SHA, a pull ref, or a fork head.
 
     Only the forms that can never be a plain branch name are rejected here: a
@@ -252,7 +252,7 @@ def github_start_test_run(
     """Start a CI test run for a branch of the workspace's repository.
 
     A branch's pull request is unmergeable until a test run has passed on its
-    head commit (see .github/CLAUDE.md, "Validate and Test Runs"). A test run is
+    head commit (see docs/ci/test-runs.md, "Validate and Test Runs"). A test run is
     started by creating a ``deployment`` of the branch to the ``test``
     environment. This tool asks the controller to create that deployment through
     its GitHub proxy, which uses the controller's own per-org credential — the

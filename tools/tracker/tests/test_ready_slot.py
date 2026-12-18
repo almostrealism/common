@@ -255,7 +255,7 @@ class MigrationTests(unittest.TestCase):
         self._insert("a1", "ws-1")
         self._insert("a2", "ws-1", stage="backlog")
         migrate.run_migrations(self.conn)
-        self.assertEqual(7, migrate._get_version(self.conn))
+        self.assertEqual(8, migrate._get_version(self.conn))
         self.assertEqual({}, migrate.ready_slot_violations(self.conn))
         with self.assertRaises(sqlite3.IntegrityError):
             self._insert("a3", "ws-1")

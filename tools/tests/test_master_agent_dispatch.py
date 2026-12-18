@@ -199,7 +199,7 @@ class MasterAgentDispatchTests(unittest.TestCase):
                 self.assertGreaterEqual(int(job["env"]["MIN_INTERVAL_DAYS"]), 1)
 
     def test_qa_intervals_match_the_documented_cadence(self):
-        """The per-job intervals are documented in .github/CLAUDE.md and the workflow header.
+        """The per-job intervals are documented in docs/ci/agent-dispatch.md and the workflow header.
 
         A changed interval that is not reflected there leaves the next reader
         planning around a cadence the workflow no longer has; a QA job added
@@ -1319,8 +1319,8 @@ class MasterAgentDispatchTests(unittest.TestCase):
         with no finding, rather than looping or reporting DEGRADED) and no
         REQUIRED_LABELS (it reads tools and writes tracker, needing no Metal).
         Its template is this repository's own, passed by path, and must name the
-        round's reversibility rules so the round never closes or promotes beyond
-        what a person approves."""
+        round's reversibility rules so the round closes only under its evidence
+        gate and never promotes beyond what a person approves."""
         caller = self.jobs["backlog-triage"]
         self.assertEqual("planner", caller["with"]["tracker-capabilities"])
         prompt = caller["with"]["prompt"]
@@ -1342,8 +1342,8 @@ class MasterAgentDispatchTests(unittest.TestCase):
             text = f.read()
         # The reversibility contract the round must state: fold with an artifact
         # and never close, list already-fixed candidates against master, raise
-        # master blockers through the shared fragment, and leave closing and
-        # non-blocking promotion to a person.
+        # master blockers through the shared fragment, and leave any closing
+        # outside the evidence gate, and non-blocking promotion, to a person.
         for phrase in ("tracker_add_artifact", "reversible", "origin/master",
                        "@include raise-master-blocking.txt", "send_message",
                        "What stays with a person", "changes no files"):

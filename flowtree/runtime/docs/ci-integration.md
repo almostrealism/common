@@ -72,7 +72,7 @@ This protects against a branch's edits to *scripts*, not to the *workflow file*:
 branch that edits `verify-completion.yaml` (or its copy of `implement-plan.yaml`) controls every job in the run.
 That is the same exposure `analysis.yaml` has for `pull_request` runs, and is
 covered by the same mitigations — see "No job that runs pull request code holds
-controller credentials" in `.github/CLAUDE.md`.
+controller credentials" in `docs/ci/remediation-jobs.md`.
 
 **Phase 1: Detect Plan** (`detect-plan`)
 
@@ -244,13 +244,44 @@ The push triggers a new CI run. If the fix resolves the failure, the pipeline su
 
 A push to a pull request only starts a *validate* run of "Build and Test".
 The long-running test lanes run in a separate *test* run, which a deployment
-of the branch starts. "Validate and Test Runs" in `.github/CLAUDE.md`
+of the branch starts. "Validate and Test Runs" in `docs/ci/test-runs.md`
 describes that design.
 
 The controller starts the test run when the review loop ends. A workstream's
 `settledCiTrigger` names the CI to start when one of its coding jobs finishes
 successfully with nothing to commit (`JobCompletionEvent.isSuccessWithoutChanges()`).
 That is how the loop ends: the review that finds nothing to fix.
+
+The loop also ends when no review is coming for a pass whose gates passed. A
+remediation pass may set `settleWithoutReview` (CI's `auto-review-submit` does,
+from the validate run's `gates_passed`); when the controller then dispatches no
+review — it refuses the submission because automated jobs are off, or
+`RemediationBudgetGuard` skips it as a settled repeat (`Skip.settled()`: the
+same pass already ran on the head commit and ended without a change to review,
+and no review thread has opened since, which is what happens when only a
+companion branch moved) — `SettledCiHandler` starts the
+settled CI exactly as a settled review would, on the primary repository and on
+every dependent repository with an open pull request on the branch. The answer
+carries the outcome as `settledCi`. The primary repository's deployment is
+keyed on the heads of those companion pull requests as well as its own
+(`CiTrigger.start` with companions, recorded as the deployment task
+`deploy:<owner/repo@sha,...>`), so when only a companion moved the primary's
+unchanged head is tested again against the new companion revision, and a repeat
+for the same pair still starts nothing. With automated jobs off the workstream is
+only resolved, never registered, and a branch that resolves as a dependent
+repository is answered `matchedAsDependentRepo` instead, since its owner's
+submission starts the runs of both. The per-PR cap and an unreadable remediation
+record stop the loop for a person and never settle it, and so does a repeat of a
+pass that is still running or that failed: the remediation record remembers
+whether the last dispatched pass ended without a change to review
+(`RemediationState.isLastPassSettled()`), and only that outcome is a clean
+review. Each dispatch is recorded with an identity when the submit gate decides
+it (`RemediationState.getLastDispatchId()`), the dispatched job is registered
+carrying that identity (`RemediationPass.dispatchId()`), and only the pass of
+the last dispatch can settle the loop. When a new review thread sends a second
+pass for the same commit, the first pass finishing does not settle the loop
+while the second is still running, even when the first pass's job was
+registered after the second's.
 
 A commit whose changed paths all fall under a directory marked `.ftignore` ends
 the loop the same way, even though it is a pushed commit. The job that made it
