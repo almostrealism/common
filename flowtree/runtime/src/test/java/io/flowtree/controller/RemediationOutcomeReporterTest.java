@@ -274,6 +274,72 @@ public class RemediationOutcomeReporterTest extends TestSuiteBase {
     }
 
     /**
+     * A review pass that settled the loop without a change, but whose settled
+     * test run the controller could not start, is reported: no agent is at work
+     * and no test run follows, so the pull request goes to needs attention with
+     * the reason the test run is missing.
+     */
+    @Test(timeout = 30000)
+    public void aSettledPassWhoseTestRunWasRefusedIsReported() {
+        JobCompletionEvent settled = JobCompletionEvent.success("job-1", "Review the branch")
+                .withGitInfo("feature/x", null, List.of(), List.of(), false)
+                .withSettledCiRefused(true);
+        Assert.assertTrue(settled.isSettledCiRefused());
+        Assert.assertFalse(settled.isStoppedWithoutChange());
+        reporter.report(new RemediationPass("job-1", "ws-1", HEAD), settled);
+
+        List<String> statuses = writesTo("statuses/" + HEAD);
+        Assert.assertEquals(1, statuses.size());
+        Assert.assertTrue(statuses.get(0), statuses.get(0).contains("\"state\":\"failure\""));
+        Assert.assertTrue(statuses.get(0), statuses.get(0).contains("the test run could not be started"));
+        List<String> comments = writesTo("issues/5/comments");
+        Assert.assertEquals(1, comments.size());
+        Assert.assertTrue(comments.get(0), comments.get(0).contains("could not start the full test run"));
+        Assert.assertTrue(comments.get(0), comments.get(0).contains("ci: needs attention"));
+    }
+
+    /**
+     * A settled pass whose test run started is not reported, and neither is a
+     * refused start recorded on a pass that did not settle the loop: that pass
+     * pushed a change, so a new pipeline run follows it.
+     */
+    @Test(timeout = 30000)
+    public void aRefusedStartIsReportedOnlyForASettledPass() {
+        JobCompletionEvent started = JobCompletionEvent.success("job-1", "Review the branch")
+                .withGitInfo("feature/x", null, List.of(), List.of(), false)
+                .withSettledCiRefused(false);
+        Assert.assertTrue(started.isSettledWithoutReview());
+        Assert.assertFalse(started.isSettledCiRefused());
+        reporter.report(new RemediationPass("job-1", "ws-1", HEAD), started);
+
+        JobCompletionEvent changed = JobCompletionEvent.success("job-1", "Review the branch")
+                .withGitInfo("feature/x", "fff999", List.of("A.java"), List.of(), true)
+                .withSettledCiRefused(true);
+        Assert.assertFalse(changed.isSettledWithoutReview());
+        Assert.assertFalse("the flag only counts on a settled pass", changed.isSettledCiRefused());
+        reporter.report(new RemediationPass("job-1", "ws-1", HEAD), changed);
+
+        Assert.assertTrue(writesTo("").isEmpty());
+    }
+
+    /**
+     * The outcome phrase and reason of a refused settled start describe the
+     * missing test run, taking precedence over the job's own status and error.
+     */
+    @Test(timeout = 30000)
+    public void aRefusedStartDescribesTheMissingTestRun() {
+        JobCompletionEvent settled = JobCompletionEvent.success("job-1", "Review the branch")
+                .withGitInfo("feature/x", null, List.of(), List.of(), false);
+        Assert.assertEquals("SUCCESS", settled.outcomeLabel());
+        Assert.assertEquals("no reason was given", settled.stopReason());
+
+        settled.withSettledCiRefused(true);
+        Assert.assertEquals("without a change, but the test run could not be started", settled.outcomeLabel());
+        Assert.assertEquals("the controller could not start the full test run of the branch and its "
+                + "companion pull requests", settled.stopReason());
+    }
+
+    /**
      * A failed pass that still committed or pushed changed its branch, so a new
      * pipeline run re-derives the label; nothing is reported for it.
      */
