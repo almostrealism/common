@@ -234,8 +234,11 @@ class _PinnedHandlers(dict):
     """A low-level request handler table whose tool handlers cannot be replaced.
 
     Installed by :meth:`SchemaBoundMCP.seal`. Lookups of a pinned request type
-    always return the handler :class:`SchemaBoundMCP` installed, and a write of
-    another handler for it is refused with a warning, so tools are served only
+    always return the handler :class:`SchemaBoundMCP` installed. Every mutation
+    that would replace or remove a pinned entry (item assignment, ``update``,
+    ``|=``, ``setdefault``, ``del``, ``pop``, ``popitem``, ``clear``) leaves it
+    in place, warning when the write named another handler, so the stored
+    table, membership tests and dispatch always agree and tools are served only
     through :meth:`SchemaBoundMCP.call_tool` and :meth:`SchemaBoundMCP.list_tools`.
 
     Args:
@@ -246,6 +249,7 @@ class _PinnedHandlers(dict):
     def __init__(self, handlers, pinned):
         super().__init__(handlers)
         self._pinned = dict(pinned)
+        super().update(self._pinned)
 
     def __getitem__(self, key):
         if key in self._pinned:
@@ -265,6 +269,90 @@ class _PinnedHandlers(dict):
                                "SchemaBoundMCP", getattr(key, "__name__", key))
             return
         super().__setitem__(key, value)
+
+    def update(self, *args, **kwargs):
+        """Store each entry through :meth:`__setitem__`, so pinned types stay pinned."""
+        for key, value in dict(*args, **kwargs).items():
+            self[key] = value
+
+    def __ior__(self, other):
+        self.update(other)
+        return self
+
+    def setdefault(self, key, default=None):
+        """Return the entry for ``key``, storing ``default`` only for an unpinned type."""
+        if key not in self:
+            self[key] = default
+        return self[key]
+
+    def __delitem__(self, key):
+        if key in self._pinned:
+            logger.warning("refused to remove the %s handler of a sealed "
+                           "SchemaBoundMCP", getattr(key, "__name__", key))
+            return
+        super().__delitem__(key)
+
+    def pop(self, key, *default):
+        """Remove and return an unpinned entry; a pinned one is returned and kept."""
+        if key in self._pinned:
+            logger.warning("refused to remove the %s handler of a sealed "
+                           "SchemaBoundMCP", getattr(key, "__name__", key))
+            return self._pinned[key]
+        return super().pop(key, *default)
+
+    def popitem(self):
+        """Remove and return the most recent unpinned entry."""
+        for key in reversed(list(self)):
+            if key not in self._pinned:
+                return key, super().pop(key)
+        raise KeyError("popitem(): only pinned handlers remain")
+
+    def clear(self):
+        """Remove every unpinned entry; pinned handlers stay."""
+        for key in [key for key in self if key not in self._pinned]:
+            super().__delitem__(key)
+
+
+class _PinnedHandlerTable:
+    """Data descriptor that makes a sealed low-level server's handler table final.
+
+    :meth:`SchemaBoundMCP.seal` moves the low-level server into a subclass
+    carrying this descriptor as ``request_handlers``. The table is kept in
+    :data:`_PINNED_TABLES`, outside the instance, so neither assigning the
+    attribute nor writing the instance ``__dict__`` changes what dispatch reads.
+    """
+
+    def __get__(self, instance, owner):
+        if instance is None:
+            return self
+        return _PINNED_TABLES[instance]
+
+    def __set__(self, instance, value):
+        if value is not _PINNED_TABLES[instance]:
+            logger.warning("refused to replace the request handler table of a "
+                           "sealed SchemaBoundMCP")
+
+
+#: The pinned handler table of every sealed low-level server.
+_PINNED_TABLES = weakref.WeakKeyDictionary()
+
+#: Sealed subclass of each low-level server class, built once per class.
+_SEALED_SERVER_CLASSES: Dict[type, type] = {}
+
+
+def _pin_handler_table(server, table: _PinnedHandlers) -> None:
+    """Make ``table`` the handler table of ``server`` for the rest of its life."""
+    cls = type(server)
+    sealed = _SEALED_SERVER_CLASSES.get(cls)
+    if sealed is None:
+        sealed = type("Sealed" + cls.__name__, (cls,),
+                      {"request_handlers": _PinnedHandlerTable(),
+                       "__module__": __name__})
+        _SEALED_SERVER_CLASSES[cls] = sealed
+        _SEALED_SERVER_CLASSES[sealed] = sealed
+    _PINNED_TABLES[server] = table
+    server.__dict__.pop("request_handlers", None)
+    server.__class__ = sealed
 
 
 @dataclasses.dataclass(frozen=True)
@@ -770,9 +858,10 @@ class SchemaBoundMCP(FastMCP):
 
         Idempotent. Called by every serving entry point before it serves. On
         success the tool call and list handlers are pinned in the low-level
-        handler table (:class:`_PinnedHandlers`) and the server is recorded as
-        sealed outside the instance, so neither can be undone or forged by
-        assigning an attribute.
+        handler table (:class:`_PinnedHandlers`), that table becomes the
+        low-level server's final ``request_handlers`` (:class:`_PinnedHandlerTable`),
+        and the server is recorded as sealed outside the instance, so none of
+        these can be undone or forged by assigning an attribute.
 
         Returns:
             The number of tools sealed.
@@ -805,8 +894,8 @@ class SchemaBoundMCP(FastMCP):
             raise ToolRegistrationError(
                 f"{self.name}: refusing to start, {len(problems)} tool declaration "
                 "problem(s):\n  " + "\n  ".join(problems))
-        self._mcp_server.request_handlers = _PinnedHandlers(
-            handlers, self._protocol_handlers)
+        _pin_handler_table(self._mcp_server,
+                           _PinnedHandlers(handlers, self._protocol_handlers))
         _SEALED_SERVERS.add(self)
         return len(self._bound)
 

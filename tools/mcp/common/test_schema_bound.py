@@ -603,9 +603,78 @@ class HardenedBoundaryTest(unittest.TestCase):
 
         mcp._mcp_server.request_handlers[CallToolRequest] = raw
         self.assertIs(pinned, mcp._mcp_server.request_handlers[CallToolRequest])
-        mcp._mcp_server.request_handlers = {}
+        table = mcp._mcp_server.request_handlers
+        mcp._mcp_server.request_handlers = {CallToolRequest: raw}
+        self.assertIs(table, mcp._mcp_server.request_handlers)
+        self.assertIs(pinned, mcp._mcp_server.request_handlers.get(CallToolRequest))
+        self.assertEqual(0, mcp.seal())
+
+    def test_writing_the_instance_dict_does_not_replace_the_table(self):
+        mcp = SchemaBoundMCP("test")
+        mcp.seal()
+        pinned = mcp._mcp_server.request_handlers.get(CallToolRequest)
+
+        async def raw(request):
+            return None
+
+        mcp._mcp_server.__dict__["request_handlers"] = {CallToolRequest: raw}
+        self.assertIs(pinned, mcp._mcp_server.request_handlers.get(CallToolRequest))
+
+    def test_seal_refuses_a_table_replaced_around_the_pin(self):
+        mcp = SchemaBoundMCP("test")
+        server = mcp._mcp_server
+        original_class = type(server)
+        mcp.seal()
+        server.__class__ = original_class
+        server.request_handlers = {}
         with self.assertRaisesRegex(ToolRegistrationError, "handler table was replaced"):
             mcp.seal()
+
+    def test_dict_mutators_cannot_displace_a_pinned_handler(self):
+        async def raw(request):
+            return None
+
+        mutations = {
+            "update": lambda table: table.update({CallToolRequest: raw}),
+            "update_kwargs_iterable": lambda table: table.update([(CallToolRequest, raw)]),
+            "ior": lambda table: table.__ior__({CallToolRequest: raw}),
+            "del": lambda table: table.__delitem__(CallToolRequest),
+            "pop": lambda table: table.pop(CallToolRequest),
+            "clear": lambda table: table.clear(),
+        }
+        for label, mutate in mutations.items():
+            with self.subTest(label):
+                mcp = SchemaBoundMCP("test")
+                mcp.seal()
+                table = mcp._mcp_server.request_handlers
+                pinned = table.get(CallToolRequest)
+                mutate(table)
+                self.assertIn(CallToolRequest, table)
+                self.assertIs(pinned, table.get(CallToolRequest))
+                self.assertIs(pinned, dict(table.items())[CallToolRequest])
+                self.assertNotIn(raw, list(table.values()))
+
+    def test_unpinned_entries_stay_mutable(self):
+        mcp = SchemaBoundMCP("test")
+        mcp.seal()
+        table = mcp._mcp_server.request_handlers
+
+        async def extra(request):
+            return None
+
+        table.update({str: extra})
+        self.assertIs(extra, table[str])
+        self.assertIs(extra, table.setdefault(str, None))
+        self.assertIs(extra, table.pop(str))
+        self.assertNotIn(str, table)
+        self.assertIs(extra, table.setdefault(int, extra))
+        self.assertEqual((int, extra), table.popitem())
+        table.clear()
+        self.assertEqual({CallToolRequest, ListToolsRequest}, set(table))
+        with self.assertRaises(KeyError):
+            table.popitem()
+        self.assertIs(table.get(CallToolRequest), table.pop(CallToolRequest))
+        self.assertEqual({CallToolRequest, ListToolsRequest}, set(table))
 
     def test_callee_reading_the_raw_context_variable_is_refused(self):
         def register():
