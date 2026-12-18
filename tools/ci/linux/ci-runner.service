@@ -17,6 +17,11 @@
 # root. runner.sh and the env file are the staged copies under STAGE_DIR, so
 # the service does not depend on any checkout, and re-running the install is
 # how it is updated.
+#
+# Environment=RUNNER_WORKDIR records the work directory install resolved (the
+# env file's RUNNER_WORKDIR, else @RUNNER_DIR@/_work), which runner.sh would
+# reach anyway. It is here so that installing another instance can see which
+# work tree this one claims without reading this runner's env file.
 
 [Unit]
 Description=GitHub Actions runner @UNIT_NAME@ (@RUNNER_USER@)
@@ -30,6 +35,7 @@ User=@RUNNER_USER@
 Group=@RUNNER_GROUP@
 Environment=HOME=@RUNNER_HOME@
 Environment=PATH=@RUNNER_PATH@
+Environment=RUNNER_WORKDIR=@WORK_DIR@
 WorkingDirectory=@STAGE_DIR@
 ExecStart=/bin/bash @STAGE_DIR@/bin/runner.sh @STAGE_DIR@/runner.env @RUNNER_DIR@
 Restart=always

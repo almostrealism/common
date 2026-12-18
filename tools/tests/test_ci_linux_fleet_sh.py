@@ -101,6 +101,7 @@ def _rendered():
         "RUNNER_PATH": "/home/worker/.local/bin:/usr/lib/jvm/java-17-openjdk-arm64/bin:/usr/bin:/bin",
         "RUNNER_DIR": "/home/worker/actions-runner-deploy-agent-spark",
         "STAGE_DIR": "/home/worker/ci-runner-deploy-agent-spark",
+        "WORK_DIR": "/srv/work-deploy-agent-spark",
     }
     with open(_TEMPLATE) as f:
         text = f.read()
@@ -155,6 +156,19 @@ class UnitTemplateTests(unittest.TestCase):
         """load_installed reads the runner directory back from that position."""
         exec_start = [v for _, k, v in _directives(_rendered()) if k == "ExecStart"][0]
         self.assertEqual("/home/worker/actions-runner-deploy-agent-spark", exec_start.split()[3])
+
+    def test_the_work_directory_is_recorded_for_the_collision_check(self):
+        """Installing another instance reads this line back to find the work tree this one claims."""
+        environment = [v for _, k, v in _directives(_rendered()) if k == "Environment"]
+        self.assertIn("RUNNER_WORKDIR=/srv/work-deploy-agent-spark", environment)
+
+    def test_install_fills_every_placeholder_the_template_uses(self):
+        with open(_TEMPLATE) as f:
+            used = set(re.findall(r"@([A-Z_]+)@", f.read()))
+        with open(_LINUX_FLEET) as f:
+            filled = set(re.findall(r'-e "s\|@([A-Z_]+)@\|', f.read()))
+        self.assertIn("WORK_DIR", used)
+        self.assertEqual(used, filled)
 
 
 class ShellcheckTests(unittest.TestCase):
@@ -596,7 +610,7 @@ def _claimed_directories(unit_dir, runner_dir, work_dir, installed="almostrealis
     """Runs the install's check that no other installed unit uses this unit's directories."""
     with open(_LINUX_FLEET) as f:
         src = f.read()
-    match = re.search(r"    local other_unit other_dir other_stage claimed mine\n.*?\n    done\n"
+    match = re.search(r"    local other_unit other_dir other_stage other_work claimed mine\n.*?\n    done\n"
                       r"(?=    # systemd runs the service)", src, re.S)
     if match is None:
         raise AssertionError("no claimed directory check in %s" % _LINUX_FLEET)
@@ -614,12 +628,37 @@ class ClaimedDirectoryTests(unittest.TestCase):
         self.units = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.units, True)
 
-    def _unit(self, name, runner_dir, stage_dir=None):
+    def _unit(self, name, runner_dir, stage_dir=None, work_dir=None):
         with open(os.path.join(self.units, name), "w") as f:
             f.write("[Service]\n")
+            f.write("Environment=HOME=/home/r\n")
+            if work_dir is not None:
+                f.write("Environment=RUNNER_WORKDIR=%s\n" % work_dir)
             if stage_dir is not None:
                 f.write("WorkingDirectory=%s\n" % stage_dir)
             f.write("ExecStart=/bin/bash /s/bin/runner.sh /s/runner.env %s\n" % runner_dir)
+
+    def test_a_custom_work_directory_another_unit_records_is_refused(self):
+        """A custom RUNNER_WORKDIR lives outside the other runner's directory, so only its unit names it."""
+        for mine_dir, mine_work in (("/home/r/actions-runner-me", "/srv/work-b"),
+                                    ("/srv/work-b/", "/srv/work-me"),
+                                    ("/home/r/actions-runner-me", "/srv/./work-b")):
+            with self.subTest(runner_dir=mine_dir, work_dir=mine_work):
+                self._unit("almostrealism-ci-runner-b.service", "/home/r/actions-runner-b", work_dir="/srv/work-b")
+                result = _claimed_directories(self.units, mine_dir, mine_work)
+                self.assertEqual("errors=1\n", result.stdout, result.stderr)
+                self.assertIn("as /srv/work-b", result.stderr)
+
+    def test_a_distinct_work_directory_beside_a_recorded_one_passes(self):
+        self._unit("almostrealism-ci-runner-b.service", "/home/r/actions-runner-b", work_dir="/srv/work-b")
+        result = _claimed_directories(self.units, "/home/r/actions-runner-me", "/srv/work-b2")
+        self.assertEqual("errors=0\n", result.stdout, result.stderr)
+
+    def test_a_unit_without_a_recorded_work_directory_still_claims_its_default(self):
+        """Units installed before the work directory was recorded fall back to <runner dir>/_work."""
+        self._unit("almostrealism-ci-runner-b.service", "/home/r/actions-runner-b")
+        result = _claimed_directories(self.units, "/home/r/actions-runner-me", "/home/r/actions-runner-b/_work")
+        self.assertEqual("errors=1\n", result.stdout, result.stderr)
 
     def test_no_other_unit_passes(self):
         result = _claimed_directories(self.units, "/home/r/actions-runner-me", "/home/r/actions-runner-me/_work")

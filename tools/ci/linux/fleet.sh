@@ -577,10 +577,12 @@ cmd_install() {
     # can name the directory of another installed unit. Two runners sharing a
     # runner or work directory share .runner and checkouts, and each install's
     # config.sh --replace takes over the other's registration. The other unit's
-    # work tree is taken as its default, since only its runner reads its env.
+    # work tree is the RUNNER_WORKDIR its unit records; a unit from before that
+    # was recorded also counts as claiming its default, <runner dir>/_work.
     # Neither directory may overlap a stage directory, this unit's or another's,
     # where its jobs could rewrite the staged runner.sh, env file and unit.
-    local other_unit other_dir other_stage claimed mine
+    local other_unit other_dir other_stage other_work claimed mine
+    local -a claims
     for mine in "${RUNNER_DIR}" "${WORK_DIR}"; do
         if paths_overlap "${mine}" "${STAGE_DIR}"; then
             echo "  ✗ ${mine} overlaps this unit's stage directory ${STAGE_DIR}" >&2
@@ -594,14 +596,18 @@ cmd_install() {
         other_stage="$(unit_value WorkingDirectory "${other_unit}")"
         other_dir="$(unit_value ExecStart "${other_unit}" | awk '{print $4}')"
         [ -z "${other_dir}" ] || other_dir="$(realpath -m -- "${other_dir}")"
+        other_work="$(unit_value Environment=RUNNER_WORKDIR "${other_unit}")"
+        claims=()
+        [ -z "${other_dir}" ] || claims=("${other_dir}" "${other_dir}/_work")
+        [ -z "${other_work}" ] || claims+=("$(realpath -m -- "${other_work}")")
         for mine in "${RUNNER_DIR}" "${WORK_DIR}"; do
             if [ -n "${other_stage}" ] && paths_overlap "${mine}" "${other_stage}"; then
                 echo "  ✗ ${mine} overlaps ${other_unit##*/}'s stage directory ${other_stage}; give this" >&2
                 echo "      instance its own RUNNER_DIR and RUNNER_WORKDIR, or unset them for the defaults" >&2
                 errors=$((errors + 1))
             fi
-            [ -n "${other_dir}" ] || continue
-            for claimed in "${other_dir}" "${other_dir}/_work"; do
+            # TODO(review): a recorded RUNNER_WORKDIR is matched by equality only; a directory inside it is not refused.
+            for claimed in ${claims[@]+"${claims[@]}"}; do
                 if [ "$(realpath -m -- "${mine}")" = "${claimed}" ]; then
                     echo "  ✗ ${mine} is already used by ${other_unit##*/} (as ${claimed}); give this" >&2
                     echo "      instance its own RUNNER_DIR and RUNNER_WORKDIR, or unset them for the defaults" >&2
@@ -772,6 +778,7 @@ EOF
         -e "s|@RUNNER_HOME@|${RUNNER_HOME}|g" \
         -e "s|@RUNNER_PATH@|${RUNNER_PATH}|g" \
         -e "s|@RUNNER_DIR@|${RUNNER_DIR}|g" \
+        -e "s|@WORK_DIR@|${WORK_DIR}|g" \
         -e "s|@STAGE_DIR@|${STAGE_DIR}|g" \
         "${TEMPLATE}" | stage_file "${STAGE_DIR}/${UNIT_NAME}.service" 644
 
