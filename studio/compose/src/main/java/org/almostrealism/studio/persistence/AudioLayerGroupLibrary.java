@@ -229,7 +229,10 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 	 *
 	 * <p>The generation and the save count are read <em>before</em> the value is
 	 * worked out, so a change made while it is being worked out leaves it
-	 * marked as older than the change, and it is worked out again.</p>
+	 * marked as older than the change, and it is worked out again. They are read
+	 * once more <em>after</em> it is worked out, and a change seen there means it
+	 * is worked out again before it is returned, so a call still running when a
+	 * save returns does not hand back the value from before that save.</p>
 	 *
 	 * @param <T> the derived type
 	 */
@@ -264,9 +267,17 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 				return cached.value();
 			}
 
-			T value = derive.get();
-			current = new Derived<>(value, generation, saved);
-			return value;
+			while (true) {
+				T value = derive.get();
+				current = new Derived<>(value, generation, saved);
+
+				long generationAfter = library.getIndexGeneration();
+				long savedAfter = saves.get();
+				if (generationAfter == generation && savedAfter == saved) return value;
+
+				generation = generationAfter;
+				saved = savedAfter;
+			}
 		}
 	}
 
