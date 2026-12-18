@@ -57,6 +57,7 @@ from mcp.server.fastmcp.server import Context
 from mcp.server.fastmcp.utilities.func_metadata import func_metadata
 from mcp.server.lowlevel.server import request_ctx
 from mcp.types import CallToolRequest, CallToolResult, ListToolsRequest, TextContent
+from mcp.types import Tool as MCPTool
 
 
 #: Names that reach raw request data when they appear in a tool handler's body:
@@ -196,28 +197,54 @@ def _handler_source_tree(fn: Callable):
     return ast.parse(textwrap.dedent(source))
 
 
+def _code_names(fn: Callable) -> Optional[FrozenSet[str]]:
+    """Return every name ``fn``'s compiled code refers to, or None without code.
+
+    Covers globals, attributes, locals and closure variables of ``fn`` and of
+    every code object nested in it, which is what a body names when its
+    source text cannot be read (a handler compiled from ``python -c``).
+    """
+    code = getattr(fn, "__code__", None)
+    if code is None:
+        return None
+    names = set()
+    for nested in _code_objects(code):
+        names.update(nested.co_names, nested.co_varnames,
+                     nested.co_cellvars, nested.co_freevars)
+    return frozenset(names)
+
+
 def check_raw_channels(fn: Callable) -> None:
     """Refuse a handler whose body names a raw-request channel.
+
+    The handler's source is inspected when it is available; otherwise the
+    names in its compiled code are, so a handler without readable source is
+    checked rather than refused outright.
 
     Args:
         fn: The tool handler.
 
     Raises:
-        ToolRegistrationError: When the handler's source refers to any name or
-            attribute in :data:`RAW_REQUEST_CHANNELS`.
+        ToolRegistrationError: When the handler refers to any name or
+            attribute in :data:`RAW_REQUEST_CHANNELS`, or when neither its
+            source nor its compiled code is available.
     """
     import ast
+    found = set()
     tree = _handler_source_tree(fn)
     if tree is None:
-        raise ToolRegistrationError(
-            f"{_qualified(fn)}: handler source is unavailable, so it cannot be "
-            "checked for raw request reads")
-    found = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Name) and node.id in RAW_REQUEST_CHANNELS:
-            found.add(node.id)
-        elif isinstance(node, ast.Attribute) and node.attr in RAW_REQUEST_CHANNELS:
-            found.add(node.attr)
+        names = _code_names(fn)
+        if names is None:
+            raise ToolRegistrationError(
+                f"{_qualified(fn)}: handler has neither source nor code, so it "
+                "cannot be checked for raw request reads")
+        found.update(names & RAW_REQUEST_CHANNELS)
+    else:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name) and node.id in RAW_REQUEST_CHANNELS:
+                found.add(node.id)
+            elif isinstance(node, ast.Attribute) and node.attr in RAW_REQUEST_CHANNELS:
+                found.add(node.attr)
     if found:
         raise ToolRegistrationError(
             f"{_qualified(fn)}: reads request data through {sorted(found)}; a "
@@ -419,7 +446,6 @@ class SchemaBoundMCP(FastMCP):
             raise ToolRegistrationError(
                 f"{self.name}: refusing to start, {len(problems)} tool declaration "
                 "problem(s):\n  " + "\n  ".join(problems))
-        # TODO(review): list_tools reads _tool_manager, call_tool reads _bound; diverge post-seal.
         self._sealed = True
         return len(self._bound)
 
@@ -495,6 +521,28 @@ class SchemaBoundMCP(FastMCP):
         return super().streamable_http_app()
 
     # -- dispatch -------------------------------------------------------------
+
+    async def list_tools(self) -> List[MCPTool]:
+        """Publish exactly the tools :meth:`call_tool` serves.
+
+        The list is built from the records :meth:`add_tool` kept, not from the
+        tool manager, so a tool written into the manager after sealing is
+        neither advertised nor served, and each published ``inputSchema`` is
+        the registration-time schema whose properties ``call_tool`` keeps.
+        """
+        return [
+            MCPTool(
+                name=bound.name,
+                title=bound.tool.title,
+                description=bound.tool.description,
+                inputSchema=json.loads(json.dumps(bound.schema)),
+                outputSchema=bound.tool.output_schema,
+                annotations=bound.tool.annotations,
+                icons=bound.tool.icons,
+                _meta=bound.tool.meta,
+            )
+            for bound in self._bound.values()
+        ]
 
     async def call_tool(self, name: str, arguments: Dict[str, Any]):
         """Strip ``arguments`` to the schema, run the tool, report what was dropped.

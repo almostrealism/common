@@ -208,6 +208,21 @@ class SealRefusalTest(unittest.TestCase):
         with self.assertRaises(ToolRegistrationError):
             self.mcp.streamable_http_app()
 
+    def test_tool_added_after_seal_is_not_published(self):
+        @self.mcp.tool()
+        def sealed_tool(prompt: str = "") -> dict:
+            return {"prompt": prompt}
+
+        self.mcp.seal()
+
+        def late(prompt: str = "") -> dict:
+            return {"prompt": prompt}
+
+        self.mcp._tool_manager._tools["late"] = Tool.from_function(late)
+        listed = [tool.name for tool in asyncio.run(self.mcp.list_tools())]
+        self.assertIn("sealed_tool", listed)
+        self.assertNotIn("late", listed)
+
     def test_server_process_exits_non_zero(self):
         script = textwrap.dedent(f"""
             import sys
