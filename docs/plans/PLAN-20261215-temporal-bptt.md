@@ -160,8 +160,16 @@ The interface therefore states, in its javadoc, that:
 - `nextState()` depends only on `getState()`, `getDrive()`, the collections of
   `getParameters()` and values that never change during or between runs (for example
   `RatePopulation`'s borrowed row scale and coupling matrix when they are not trained). There is
-  no hidden recurrent state: no second buffer the step updates, no step counter of the system's
-  own, no random state.
+  no hidden recurrent state: no step counter of the system's own, no random state, and no
+  buffer other than `getState()` whose value carries from one step into the next.
+- A **scratch buffer** is allowed: a collection the tick writes in full before it reads it,
+  within the same tick, so that no step reads a value an earlier step left there. The
+  next-state buffer of the tick contract below is the case this permits: `RatePopulation`'s
+  `rateUpdate` assigns every element of `next`, and only the following `rateCopyBack` reads it.
+  `nextState()` itself must not read a scratch buffer, and nothing records or restores one,
+  because its contents before a tick never affect that tick's result. A buffer that a step
+  reads before writing, or writes only in part, is recurrent state and must be packed into
+  `getState()`.
 - If the system is a `Setup` or a `Lifecycle`, its `setup()` and `reset()` may write
   `getState()` (which the boundary inputs of 4.5 and 4.7 then overwrite) but must not change
   `getDrive()`'s meaning, the parameters or anything else `nextState()` reads. A trainer's
@@ -1023,9 +1031,12 @@ None of this filing is done before approval (Q-A).
 - **Q-C. Interface extraction.** Is extracting `TrainableModel` from `CompiledModel` (and
   widening `ModelOptimizer` to it) acceptable, rather than subclassing `CompiledModel`?
 - **Q-D (part of the connectome plan's Q11). Time constants.** Should step 2 make `τ` a
-  device-read collection from the start, as proposed? If `τ` is trained, how is `τ > 0` kept:
-  a log-parameterization inside `RatePopulation` (`τ = exp(ρ)`, with `ρ` the parameter), a
-  floor applied by the update rule, or no constraint plus a small learning rate? The proposal is
+  device-read collection from the start, as proposed? And should the time constant be trainable
+  through `TrajectoryModel` at all? Section 7 offers exactly two shapes: a log-parameterization
+  inside `RatePopulation` (`τ = exp(ρ)`, with `ρ` the parameter), which keeps `τ > 0` for any
+  update, or no trainable time constant. A floor applied by the update rule, or no constraint
+  plus a small learning rate, does not make a raw `τ` safe to expose (below), so neither is a
+  third option. The proposal is
   the log-parameterization, applied only when `τ` is trainable, through a separate constructor.
   That constructor is not specified in section 7, which lists only the scalar constructor and the
   collection constructor taking `τ` directly. If the owner chooses it, section 7 needs a third
