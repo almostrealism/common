@@ -352,6 +352,98 @@ class RequireSystemToolsTests(unittest.TestCase):
         self.assertNotIn("curl", required)
         self.assertNotIn("jq", required)
 
+    def test_a_path_entry_that_only_starts_like_a_system_directory_is_refused(self):
+        """/usr/bin/../.. leads out of the system directories, whatever it starts with."""
+        tool = os.path.join(self.dir, "ar-fleet-admin-tool")
+        with open(tool, "w") as f:
+            f.write("#!/bin/sh\n")
+        os.chmod(tool, 0o755)
+        escape = "/usr/bin/../.." + self.dir
+        result = self._call(self._SYSTEM_PATH + ":" + escape, "ar-fleet-admin-tool")
+        self.assertEqual(1, result.returncode)
+        self.assertEqual("", result.stdout)
+        self.assertIn("ar-fleet-admin-tool resolves to %s/ar-fleet-admin-tool" % escape, result.stderr)
+
+    def test_the_tools_that_pass_are_recorded_for_the_screen(self):
+        script = (_functions("require_system_tools") + 'PATH="$1"\nshift\nrequire_system_tools "$@"\n'
+                  + 'printf "%s\\n" "${SYSTEM_TOOLS[@]}"\n')
+        result = _bash(script, self._SYSTEM_PATH, "sed", "uname")
+        self.assertEqual(0, result.returncode, result.stderr)
+        recorded = result.stdout.split()
+        self.assertEqual(2, len(recorded), recorded)
+        self.assertTrue(recorded[0].endswith("/sed"), recorded)
+        self.assertTrue(recorded[1].endswith("/uname"), recorded)
+        for path in recorded:
+            self.assertIn(os.path.dirname(path), ("/usr/bin", "/bin", "/usr/sbin", "/sbin"))
+
+    def test_uninstall_removes_the_unit_with_a_screened_rm(self):
+        """cmd_uninstall runs rm through sudo, so rm is held to the system directories too."""
+        with open(_LINUX_FLEET) as f:
+            src = f.read()
+        required = set()
+        for call in re.findall(r"^require_system_tools ((?:[^\n]*\\\n)*[^\n]*)$", src, re.M):
+            required.update(call.replace("\\\n", " ").split())
+        self.assertIn("sudo rm -f", _functions("cmd_uninstall"))
+        self.assertIn("rm", required)
+
+    def test_the_system_tools_are_screened_before_any_command_runs(self):
+        with open(_LINUX_FLEET) as f:
+            src = f.read()
+        dispatch = src.index("# ---------- Dispatch ----------")
+        screen = src.index("\nscreen_system_tools\n", dispatch)
+        self.assertLess(screen, src.index('case "${COMMAND}" in\n    install|up', dispatch))
+
+
+class SystemToolScreenTests(unittest.TestCase):
+    """screen_system_tools: a system tool is also judged by every link on the way to it."""
+
+    def setUp(self):
+        if platform.system() != "Linux":
+            self.skipTest("the screen uses GNU stat, and the Linux fleet runs only on Linux")
+        self.dir = os.path.realpath(tempfile.mkdtemp())
+        os.chmod(self.dir, 0o755)
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.helpers = _functions("untrusted_path", "untrusted_target", "untrusted_ancestor",
+                                  "untrusted_program", "screen_system_tools")
+
+    def _screen(self, *tools):
+        script = self.helpers + 'SYSTEM_TOOLS=("$@")\nscreen_system_tools\necho ok\n'
+        return _bash(script, *tools)
+
+    def test_the_system_tools_pass(self):
+        tools = [shutil.which(name, path="/usr/bin:/bin") for name in ("sed", "id", "readlink")]
+        result = self._screen(*tools)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("ok\n", result.stdout)
+
+    def test_no_recorded_tools_pass(self):
+        result = self._screen()
+        self.assertEqual("ok\n", result.stdout, result.stderr)
+
+    def test_a_link_to_a_program_another_account_could_replace_is_refused(self):
+        shared = os.path.join(self.dir, "shared")
+        os.mkdir(shared)
+        os.chmod(shared, 0o777)
+        target = os.path.join(shared, "real")
+        with open(target, "w") as f:
+            f.write("#!/bin/sh\n")
+        os.chmod(target, 0o755)
+        link = os.path.join(self.dir, "tool")
+        os.symlink(target, link)
+        result = self._screen(shutil.which("sed", path="/usr/bin:/bin"), link)
+        self.assertEqual(1, result.returncode)
+        self.assertEqual("", result.stdout)
+        match = re.search(r"ERROR: (.*), on the way to %s," % re.escape(link), result.stderr)
+        self.assertIsNotNone(match, result.stderr)
+        self.assertTrue(shared.startswith(match.group(1)), match.group(1))
+
+    def test_a_dangling_link_is_refused(self):
+        link = os.path.join(self.dir, "dangling")
+        os.symlink(os.path.join(self.dir, "missing"), link)
+        result = self._screen(link)
+        self.assertEqual(1, result.returncode)
+        self.assertIn("%s, on the way to %s" % (link, link), result.stderr)
+
 
 class RunnerPathEntryTests(unittest.TestCase):
     """systemd resolves a relative or empty PATH entry from the stage directory."""

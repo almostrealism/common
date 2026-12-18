@@ -64,19 +64,25 @@ set -euo pipefail
 PATH="/usr/bin:/bin:/usr/sbin:/sbin:${PATH}"
 export PATH
 
-# Exits unless every named command resolves to a program in the system
-# directories PATH starts with. The caller's PATH still follows them, so a
-# command missing from them would be found in a directory nobody screened and
-# run as the administrator; sudo found there would control every privileged
-# step. An exported shell function of the same name, which bash would run in
-# place of the program, does not resolve to a path and is refused too. curl
-# and jq are not held to this: they are screened by untrusted_program instead.
+# Exits unless every named command resolves to a program directly in one of
+# the system directories PATH starts with, and records each in SYSTEM_TOOLS for
+# screen_system_tools. The caller's PATH still follows them, so a command
+# missing from them would be found in a directory nobody screened and run as
+# the administrator; sudo found there would control every privileged step. The
+# match is exact, so an inherited entry such as /usr/bin/../../tmp, which only
+# starts like a system directory, is refused. An exported shell function of
+# the same name, which bash would run in place of the program, does not
+# resolve to a path and is refused too. curl and jq are not held to this: they
+# are screened by untrusted_program instead.
+SYSTEM_TOOLS=()
 require_system_tools() {
     local cmd resolved
     for cmd in "$@"; do
         resolved="$(command -v "${cmd}" 2>/dev/null || true)"
         case "${resolved}" in
-            /usr/bin/*|/bin/*|/usr/sbin/*|/sbin/*) ;;
+            "/usr/bin/${cmd}"|"/bin/${cmd}"|"/usr/sbin/${cmd}"|"/sbin/${cmd}")
+                SYSTEM_TOOLS+=("${resolved}")
+                ;;
             "")
                 echo "ERROR: ${cmd} is not available; this host runner needs it (and systemd)." >&2
                 exit 1
@@ -185,7 +191,7 @@ if [ "$(id -u)" -eq 0 ]; then
     exit 1
 fi
 require_system_tools systemctl journalctl sudo getent stat awk cut head find ls ps \
-    hostname env sleep readlink
+    hostname env sleep readlink rm
 
 # Every path from here on is absolute; `sudo -u <runner>` keeps the working
 # directory, which the runner account may not be able to enter.
@@ -290,6 +296,25 @@ untrusted_program() {
     done <<EOF
 ${hops}
 EOF
+}
+
+# Exits unless every program require_system_tools recorded passes
+# untrusted_program for the administrator. A system directory is trusted, but
+# a link in it can still lead to a file another account could replace, and
+# this script runs that file as the administrator, some of it through sudo.
+# The checks the walk itself runs (stat, ls, cut, id, readlink and the rest)
+# were matched to the system directories before it starts.
+screen_system_tools() {
+    local admin_user tool bad
+    admin_user="$(id -un)"
+    for tool in ${SYSTEM_TOOLS[@]+"${SYSTEM_TOOLS[@]}"}; do
+        bad="$(untrusted_program "${admin_user}" "${tool}")"
+        if [ -n "${bad}" ]; then
+            echo "ERROR: ${bad}, on the way to ${tool}, can be changed by an account other than you" >&2
+            echo "  (${admin_user}) and root, or its links cannot be followed; this script runs it as you." >&2
+            exit 1
+        fi
+    done
 }
 
 # Echoes the `ls -ld` line of the first file under the directory DIR that
@@ -979,6 +1004,9 @@ cmd_logs() {
 }
 
 # ---------- Dispatch ----------
+
+# Before any command runs sudo or a systemd tool.
+screen_system_tools
 
 case "${COMMAND}" in
     install|up) cmd_install ;;
