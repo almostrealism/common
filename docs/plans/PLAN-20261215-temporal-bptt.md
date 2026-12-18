@@ -137,6 +137,14 @@ The parameter names are what a trainer addresses parameters by (4.4) and what ea
 `ParameterUpdate.apply(name, weights, gradient)` receives, so they are part of the contract and
 not merely labels. `RatePopulation`'s are listed in section 7.
 
+The iteration order is part of the contract too, but only for reproducibility. It is the order
+in which `TrajectoryModel` builds its update slots (4.4), the adjoint's accumulators and VJP
+operations, and the compiled update list. No result depends on it, because every update reads a
+finished accumulator (4.4). An implementation returns an unmodifiable, insertion-ordered map
+built once, so repeated calls return the same names in the same order and a caller cannot add
+or remove entries. The map's values are the collections themselves, not copies, because a
+trainer updates them in place.
+
 The contract is that `tick()` must be exactly "assign `nextState()` to a next buffer, then copy
 it back". `RatePopulation` already has this shape, so it builds its tick from `nextState()`
 rather than inlining the expression. The interface does not supply a default `tick()`, because
@@ -632,12 +640,30 @@ r' = d ⊙ r + (1 − d) ⊙ f(g ⊙ s ⊙ (W r) + b + input),     d = exp(−dt
   `compute/CLAUDE.md`'s "the formula is the program". `dt` stays a constructor constant.
   Whether `τ` is trained, and how its positivity is kept, is Q-D. The convexity argument for
   bounded rates needs `0 ≤ d ≤ 1`, which holds for any `τ > 0`.
+- **Broadcast and its gradient.** A one-value `g` or `τ` is used for every unit, so the gradient
+  with respect to it is the *sum* over units of the per-unit gradients, and it has the
+  collection's shape `(1)`, not `(n)`. The broadcast is written in the graph as an explicit
+  repetition of the one value to `n` (`repeat`), not left to an implicit shape-1 operand of the
+  element-wise product. `PackedCollectionRepeat.deltaDependent` has a reduced rule for exactly
+  this: its `OUT`-reduced delta sums the weights of the copies of each element and passes them on
+  to the input. Whether an implicit shape-1 operand of `CollectionProductComputation` reduces the
+  same way has not been checked, so the plan does not rely on it. The same expression is built for
+  1 and `n` values except for that repetition, so the scalar and per-unit populations stay one
+  program (`compute/CLAUDE.md`, "One Request, One Program"). Section 8 checks the summed gradient
+  by finite differences.
 - **Row scale `s`:** unchanged. It stays a borrowed producer for the type-size normalisation,
   and it is not reused as the gain.
 - **Constructors.** The existing scalar constructor keeps its signature and behaviour. It
   allocates *owned* one-element `g` and `τ` collections filled with the given values and a
   zero `b`, and releases them in `destroy()`. A new constructor takes borrowed `g`, `b` and `τ`
-  collections, with the same lifetime rule as `weights`. It validates their sizes the way the
+  collections, with the same lifetime rule as `weights`. Its parameters are, in order,
+  `(weights, rowScale, gain, bias, timeConstant, dt, rMax)`, so the three collections come in the
+  order of `getParameters()` below and the scalars that stay constants keep the scalar
+  constructor's relative order. The arities differ (six against seven), so no call is ambiguous
+  between the two. `gain`, `bias` and `timeConstant` must be non-null; `rowScale` stays optional
+  as today. `dt` and `rMax` are checked exactly as the scalar constructor checks them today
+  (`dt > 0`, `rMax > 0`, else `IllegalArgumentException`), and the scalar constructor keeps its
+  `tau > 0` check before it fills the owned `τ`. It validates the collections' sizes the way the
   existing constructor validates the row scale (`shape(rowScale).getTotalSizeLong() != count`
   throws `IllegalArgumentException`): `g` and `τ` must each hold exactly 1 or `n` values and `b`
   exactly `n`, and any other total size throws an `IllegalArgumentException` naming the
@@ -645,13 +671,24 @@ r' = d ⊙ r + (1 − d) ⊙ f(g ⊙ s ⊙ (W r) + b + input),     d = exp(−dt
   collection would be silently broadcast or would fail only when the step compiles. The check
   reads shapes only. It does not check that `τ` is positive, because that would be a host read of
   a borrowed collection whose values may change after construction (and, if `τ` is trained, every
-  step); keeping `τ` positive is part of Q-D. One code path only: the scalar
+  step); keeping `τ` positive is part of Q-D. What a non-positive `τ` does is therefore a
+  documented precondition on the borrowed collection, not a checked one: `τ < 0` gives `d > 1`,
+  which breaks the convexity bound so the rates can grow without limit, and `τ = 0` makes
+  `−dt/τ` infinite, so its gradient is not finite. The javadoc states that every element of
+  `τ` must stay positive while a compiled step reads it. `g` has no sign constraint, as the
+  scalar gain has none today, and `b` none either. One code path only: the scalar
   constructor does not keep compile-time constants, because two kernels for one request is
   exactly what `compute/CLAUDE.md` forbids.
 - **`DifferentiableTemporal`:** `getState()` is `rates`, `getDrive()` is `input`, and
   `nextState()` is the expression above, which `tick()` now assigns. `getParameters()` returns,
   in this order, `"weights"` → `W`, `"gain"` → `g`, `"bias"` → `b` and `"timeConstant"` → `τ`
-  (names open with Q-B). The row-scale producer is not a parameter.
+  (names open with Q-B). The row-scale producer is not a parameter. The map holds the
+  collections whatever their size, so `"gain"` and `"timeConstant"` map to one-value collections
+  for a population built with the scalar constructor, and the gradients a trainer receives for
+  them have shape `(1)` (the summed gradient described under "Broadcast and its gradient"). If
+  Q-D chooses the log-parameterization, the trained collection is `ρ` and not `τ`. Its key then
+  names `ρ` (for example `"logTimeConstant"`), because a key is what a `ParameterUpdate`
+  receives, and a key naming `τ` over a collection holding `log τ` would mislead every trainer.
 - **Getters.** `getGain()` and `getDecay()` today are public and return `double`s. In this
   repository only `RatePopulationTest` calls them (`CellTypeRateChecks`, `CellTypeRateModelTest`
   and `CellTypeSugarCircuitTest` construct populations but do not call either getter). The
@@ -680,7 +717,14 @@ and `τ`. Readout `h` is the identity on 4 of the 8 units at interval `k = 1` (a
 `T ∈ {10, 100}`, to exercise the injection schedule). The drive is strictly positive, chosen so
 that every pre-activation along the trajectory stays at least a fixed margin above the
 rectifier's kink. The test records the pre-activation and asserts that margin, because a
-central difference across the kink is meaningless. For each horizon `T ∈ {1, 10, 100}`:
+central difference across the kink is meaningless. Every element of `τ` is chosen far above
+`ε`, so it stays positive under the perturbation (the precondition of section 7). The harness
+runs twice: once
+with per-unit `g` and `τ` (`n` values each), and once with one-value `g` and `τ` broadcast to
+all units. The second run checks that the gradient of a broadcast parameter has shape `(1)` and
+is the sum over units (section 7, "Broadcast and its gradient"). The per-unit run alone cannot
+catch a broadcast whose reduced delta returns one unit's gradient, or `n` copies of it. For each
+horizon `T ∈ {1, 10, 100}`:
 
 - **Loss and `G`.** Both come from `MeanSquaredError` (`engine/optimize`), the `LossProvider`
   `ModelOptimizer` uses: `L` is the mean of its `loss(output, target)` terms and `G` is its
@@ -756,7 +800,10 @@ scalar population's rates; a bias of `b` equals driving the scalar population wi
 owned `g`/`b`/`τ` but not borrowed ones. The collection constructor rejects, with
 `IllegalArgumentException` and before allocating anything, a `g` or `τ` whose size is neither 1
 nor `n` (tested with 0, 2 and `n + 1` values at `n = 8`) and a `b` whose size is not `n` (tested
-with 1 and `n + 1` values), one test per parameter. `CellTypeSugarCircuitTest` and
+with 1 and `n + 1` values), one test per parameter. It also rejects a null `g`, `b` or `τ`, and
+a non-positive `dt` or `rMax`, as the scalar constructor does. A one-value `g` and `τ` reproduce
+the scalar population, and `getParameters()` returns the four keys of section 7 in that order
+on every call. `CellTypeSugarCircuitTest` and
 `CellTypeRateModelTest` pass unchanged in their assertions. On the 250-type fixture the
 scalar-constructor rates agree with the pre-change rates to 1e-6 relative (recorded from
 `master` in the same job). `RatePopulation implements DifferentiableTemporal`, and `tick()`
@@ -886,7 +933,13 @@ None of this filing is done before approval (Q-A).
    the finding is reported and the tolerance is not raised.
 4. **Cost of the weight gradient** (4.4). It is disabled by default, and enabling it at 11,751
    types is a deliberate, measured choice (Q-G).
-5. **Host submissions per pass.** Forward and backward each end with a host wait. This is
+5. **Gradients of broadcast parameters.** A one-value `g` or `τ` needs its gradient summed over
+   units (section 7). The plan routes the broadcast through `repeat`, whose reduced rule is
+   documented in `PackedCollectionRepeat`. If that rule's preconditions do not hold for the
+   shape `RatePopulation` builds, `deltaDependent` falls back to the general implementation.
+   That fallback is correct but may form a Jacobian. The broadcast run of the section 8 harness
+   checks the value, and its structural assertion checks the size.
+6. **Host submissions per pass.** Forward and backward each end with a host wait. This is
    negligible per sample, but it serializes samples. Batched replicas would be the remedy, and
    they are out of scope.
 
@@ -908,6 +961,12 @@ None of this filing is done before approval (Q-A).
   a log-parameterization inside `RatePopulation` (`τ = exp(ρ)`, with `ρ` the parameter), a
   floor applied by the update rule, or no constraint plus a small learning rate? The proposal is
   the log-parameterization, applied only when `τ` is trainable, through a separate constructor.
+  That constructor is not specified in section 7, which lists only the scalar constructor and the
+  collection constructor taking `τ` directly. If the owner chooses it, section 7 needs a third
+  constructor (or a flag on the second), and the `getParameters()` key renamed to name `ρ`
+  (section 7). Without it, `τ > 0` stays an unchecked precondition. A trained `τ` that an update
+  drives to zero or below makes the step unbounded or the gradient not finite, with no error
+  raised.
 - **Q-E. Recording phase.** Is `recordBeforeStep` acceptable as a second method, or should
   `record` take a phase argument?
 - **Q-F. One state collection.** Is restricting `DifferentiableTemporal` to a single state
