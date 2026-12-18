@@ -89,6 +89,19 @@ public enum NodeKind {
 		Node create(NodeGroup group, int maxJobs, int maxPeers, NodeConfig config) {
 			return new ColimaNode(group, maxJobs, maxPeers, config);
 		}
+	},
+
+	/**
+	 * A Node that runs each job as another account of the host, through an
+	 * {@link AccountNode}. The job runs on the host itself, with its platform and GPU,
+	 * so this kind describes the host and takes the host's labels as {@link #NATIVE}
+	 * does.
+	 */
+	ACCOUNT("account") {
+		@Override
+		Node create(NodeGroup group, int maxJobs, int maxPeers, NodeConfig config) {
+			return new AccountNode(group, maxJobs, maxPeers, config);
+		}
 	};
 
 	/** The {@code nodes.<i>.kind} value that selects this constant. */

@@ -189,6 +189,16 @@ hide a review the later run dispatched. A test run that then fails while
 automated jobs are off has its fix refused like any other submission, so it
 reads ``ci: needs attention``, never ``ci: auto-fix``.
 
+Unanswered review threads. A pull request is never ``ci: ready for review``
+while one of its unresolved review threads is waiting for an answer — no
+thread is answered until an agent reply ending with the reply marker follows it,
+whoever wrote the thread, since agents post under the owner's own login
+(``review_thread_state.py``). ``hold_for_review_threads`` reads them only for a
+pull request about to be reported ready and reports it ``ci: needs attention``
+with the threads as the reason instead (and when they cannot be read, says
+so). Before this, an owner's comment could sit unaddressed for days beside
+``ci: ready for review``. ``Config.review_threads`` turns the check off.
+
 An unknown mergeability (``mergeability_unknown``) is never reported as
 ``ci: ready for review``: ``gather`` re-reads the pull request a few times while
 GitHub computes it, and if it is still unknown, ``derive`` keeps an earlier
@@ -237,6 +247,10 @@ _spec = importlib.util.spec_from_file_location(
     "collect_observed_flakes", os.path.join(_HERE, "collect-observed-flakes.py"))
 flakes = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(flakes)
+_threads_spec = importlib.util.spec_from_file_location(
+    "review_thread_state", os.path.join(_HERE, "review_thread_state.py"))
+review_threads = importlib.util.module_from_spec(_threads_spec)
+_threads_spec.loader.exec_module(review_threads)
 
 WORKFLOW_FILE = "analysis.yaml"
 VALIDATE_EVENT = "pull_request"
@@ -453,6 +467,10 @@ class Config:
     # because no review was coming. Read with cap_status, like the three above.
     settled_status: str = SETTLED_STATUS
     submit_grace_minutes: int = SUBMIT_GRACE_MINUTES
+    # Whether a pull request that would read ci: ready for review is first
+    # checked for unanswered review threads (see "Unanswered review threads"
+    # in the module docstring). It needs only pull-requests read.
+    review_threads: bool = True
 
     def remediation_statuses(self):
         """The commit-status contexts that record what became of a remediation
@@ -1006,6 +1024,15 @@ class StatusClient(flakes.GitHubClient):
                 return items
             page += 1
 
+    def graphql(self, query, variables):
+        """Post one GraphQL query and return its parsed answer."""
+        request = urllib.request.Request(
+            "%s/graphql" % self.api, method="POST",
+            data=json.dumps({"query": query, "variables": variables}).encode("utf-8"))
+        request.add_header("Authorization", "Bearer %s" % self.token)
+        request.add_header("Content-Type", "application/json")
+        return json.loads(flakes.read_with_retry(request).decode("utf-8"))
+
     def send(self, method, path, body=None):
         """A write request to a repository-relative path."""
         url = "%s/repos/%s/%s" % (self.api, self.repo, path)
@@ -1245,6 +1272,26 @@ def gather(client, pr, config=DEFAULTS, sleep=time.sleep):
     return facts
 
 
+def hold_for_review_threads(client, pr, state, config=DEFAULTS):
+    """``state`` (``(label, since, reason)`` from ``derive``), unless it is
+    ``ci: ready for review`` and the pull request has a review thread still
+    waiting for an answer, which reads ``ci: needs attention`` naming the
+    threads. Threads that cannot be read are not taken for "none waiting":
+    that reads ``ci: needs attention`` too, until a later call reads them."""
+    label, since, _ = state
+    if label != READY or not config.review_threads:
+        return state
+    waiting = review_threads.read_unanswered(client.graphql, client.repo, pr["number"])
+    if waiting is None:
+        return NEEDS_ATTENTION, since, \
+            "both runs passed, but the review threads could not be read"
+    if waiting:
+        newest_at = max((t.get("latest_at") or "" for t in waiting), default="")
+        return NEEDS_ATTENTION, newest_at or since, \
+            "both runs passed, but " + review_threads.describe(waiting)
+    return state
+
+
 def ensure_labels(client):
     """Create any ``ci: `` label the repository does not have yet."""
     existing = {label["name"] for label in client.get_all("labels")}
@@ -1288,7 +1335,8 @@ def main(argv=None):
     for pr in open_pulls(client, args.branch):
         try:
             facts = gather(client, pr, config)
-            label, since, reason = derive(facts, now, config)
+            label, since, reason = hold_for_review_threads(
+                client, pr, derive(facts, now, config), config)
             ready = ready_to_launch(facts, client.repo, config)
             plan = plan_only(facts.get("files"), config)
             # An implementation launched on an approved plan replaces the plan

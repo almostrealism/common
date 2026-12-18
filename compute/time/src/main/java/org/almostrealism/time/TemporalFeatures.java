@@ -436,6 +436,14 @@ public interface TemporalFeatures extends SpectrogramFeatures {
 	 *
 	 * <p>Creates a Hamming-windowed sinc filter for the specified cutoff frequency.</p>
 	 *
+	 * <p>The window is the {@link #hammingWindow(int)} computation rather than an inline
+	 * cosine expression. It depends only on the tap, not on the cutoff, so as its own
+	 * computation it is evaluated once into a {@code [filterOrder + 1]} buffer that the
+	 * coefficient expression reads. Inlined, a per-sample (time-varying) filter that fuses
+	 * these coefficients into its convolution loop recomputed the cosine for every tap of
+	 * every output sample, which was about a third of the batched pattern renderer's
+	 * per-tick filter cost on CPU.</p>
+	 *
 	 * @param cutoff Producer providing cutoff frequency in Hz
 	 * @param sampleRate Sample rate in Hz
 	 * @param filterOrder Filter order (number of coefficients - 1)
@@ -460,10 +468,7 @@ public interface TemporalFeatures extends SpectrogramFeatures {
 				sin(k.multiply(normalizedCutoff)).divide(k);
 		coeff = equals(index, c(center), normalizedCutoff, coeff);
 
-		CollectionProducer alt =
-				c(0.54).subtract(c(0.46)
-						.multiply(cos(c(2).multiply(PI).multiply(index).divide(filterOrder))));
-		return coeff.multiply(alt).consolidate();
+		return coeff.multiply(hammingWindow(filterOrder + 1)).consolidate();
 	}
 
 	/**

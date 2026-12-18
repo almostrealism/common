@@ -16,7 +16,9 @@ name: "Companion Sync (reusable)"
 # `companion-sync` status (which the labeller's `companion-status` reads, so it
 # cannot keep `ci: ready for review` from older companion code), and re-runs
 # its newest validate run, whose review settles into the test runs of both pull
-# requests. See tools/ci/companion-sync.py for every guard and tools/ci/README.md,
+# requests. A review thread left on either pull request after the newest run
+# started (and not yet answered by an agent) restarts it the same way, so the
+# restarted review pass addresses it (input `review-threads`). See tools/ci/companion-sync.py for every guard and tools/ci/README.md,
 # "Pull request pairs".
 #
 # The owning pipeline must record which companion commits each run built
@@ -102,6 +104,11 @@ on:
         required: false
         default: ""
         type: string
+      review-threads:
+        description: "Also restart a pull request when it, or one of its companion pull requests, has an unanswered review thread newer than its newest run, so a review pass addresses it. Needs pull-requests read on both repositories"
+        required: false
+        default: true
+        type: boolean
       dry-run:
         description: "Report what would be restarted without changing anything"
         required: false
@@ -143,6 +150,7 @@ jobs:
           TEST_EVENT: ${{ inputs.test-event }}
           RECORD_STATUS: ${{ inputs.record-status }}
           SYNC_STATUS: ${{ inputs.sync-status }}
+          REVIEW_THREADS: ${{ inputs.review-threads }}
           BRANCH: ${{ inputs.branch }}
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.FLOWTREE_CF_ACCESS_CLIENT_SECRET }}
           DRY_RUN: ${{ inputs.dry-run }}

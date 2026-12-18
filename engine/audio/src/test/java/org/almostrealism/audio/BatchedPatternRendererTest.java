@@ -221,6 +221,44 @@ public class BatchedPatternRendererTest extends TestSuiteBase implements Tempora
 	}
 
 	/**
+	 * {@link BatchedPatternRenderer#prepareSssSources(int)} and
+	 * {@link BatchedPatternRenderer#preparePercSources(int)} are refused before their dispatch
+	 * has built the bound buffers. Once built, they return exactly the bound buffers the
+	 * dispatch reads, with every element zeroed. That includes rows an earlier, larger dispatch
+	 * wrote, which a later preparation for fewer notes must still clear.
+	 */
+	@Test(timeout = 120000)
+	public void prepareSourcesRequiresDispatchAndZeroesBoundSources() {
+		BatchedPatternRenderer renderer = new BatchedPatternRenderer(
+				N, SOURCE_LENGTH, TARGET_LENGTH, SAMPLE_RATE, FILTER_ORDER);
+
+		try {
+			assertRefused(IllegalStateException.class, () -> renderer.prepareSssSources(1));
+			assertRefused(IllegalStateException.class, () -> renderer.preparePercSources(1));
+
+			renderer.sssDispatch(LAYERS);
+			fillNonZero(renderer.getSssSources());
+			PackedCollection[] sss = renderer.prepareSssSources(N);
+			Assert.assertArrayEquals("prepared sss buffers must be the bound buffers",
+					renderer.getSssSources(), sss);
+			assertAllZero("sss first preparation", sss);
+
+			fillNonZero(sss);
+			assertAllZero("sss fewer notes", renderer.prepareSssSources(1));
+			assertRefused(IllegalArgumentException.class, () -> renderer.prepareSssSources(N + 1));
+
+			renderer.percDispatch(LAYERS, false);
+			fillNonZero(renderer.getPercSources());
+			PackedCollection[] perc = renderer.preparePercSources(N / 2);
+			Assert.assertArrayEquals("prepared percussion buffers must be the bound buffers",
+					renderer.getPercSources(), perc);
+			assertAllZero("perc first preparation", perc);
+		} finally {
+			renderer.destroy();
+		}
+	}
+
+	/**
 	 * A dispatch requested into the renderer's window ({@link BatchedPatternRenderer#requestPercWindow})
 	 * delivers the same window as evaluating it on its own. The window belongs to the renderer:
 	 * every request writes the same {@code [targetLength]} buffer, destroying the renderer releases
@@ -456,6 +494,24 @@ public class BatchedPatternRendererTest extends TestSuiteBase implements Tempora
 						0.0, data[i], 0.0);
 			}
 		}
+	}
+
+	/**
+	 * Asserts that running the given action throws an exception of the given type.
+	 *
+	 * @param expected the exception type the action must throw
+	 * @param action   the action expected to be refused
+	 */
+	private void assertRefused(Class<? extends RuntimeException> expected, Runnable action) {
+		try {
+			action.run();
+		} catch (RuntimeException e) {
+			Assert.assertTrue("expected " + expected.getSimpleName() + " but got " + e,
+					expected.isInstance(e));
+			return;
+		}
+
+		Assert.fail("expected " + expected.getSimpleName() + " but nothing was thrown");
 	}
 
 }

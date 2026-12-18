@@ -106,73 +106,113 @@ public class JobOutput implements Externalizable, ConsoleFeatures {
 
     /**
      * Encodes this JobOutput as a string for transmission.
-     * Uses {@link #ENTRY_SEPARATOR} to delimit fields.
+     * Uses {@link #ENTRY_SEPARATOR} to delimit fields. A subtype that carries fields of
+     * its own contributes them through {@link #encodeExtension()}, as one segment placed
+     * between the timestamp and the output; a plain JobOutput has no such segment, so its
+     * encoding is unchanged.
      *
      * @return the encoded string representation
      * @see #decode(String)
      */
     public String encode() {
+		String extension = encodeExtension();
 		return this.getClass().getName() + ENTRY_SEPARATOR +
 				this.taskId + ENTRY_SEPARATOR +
 				this.user + ENTRY_SEPARATOR +
 				this.passwd + ENTRY_SEPARATOR +
 				this.time + ENTRY_SEPARATOR +
+				(extension == null ? "" : extension + ENTRY_SEPARATOR) +
 				this.getOutput();
     }
 
+	/**
+	 * Returns the encoding of the fields a subtype adds to this output, or {@code null}
+	 * when the type adds none. The segment must not contain {@link #ENTRY_SEPARATOR} or a
+	 * line break. A subtype that overrides this must return a non-{@code null} value for
+	 * every instance, including one built by its no-argument constructor, because
+	 * {@link #decode(String)} asks a fresh instance whether the segment is present.
+	 *
+	 * @return the encoded subtype fields, or {@code null} for none.
+	 * @see #decodeExtension(String)
+	 */
+	protected String encodeExtension() {
+		return null;
+	}
+
+	/**
+	 * Restores the fields a subtype adds from the segment {@link #encodeExtension()}
+	 * produced. A plain JobOutput has no such fields, so this does nothing.
+	 *
+	 * @param extension the encoded subtype fields.
+	 */
+	protected void decodeExtension(String extension) {
+	}
+
     /**
-     * Decodes a string representation back into a JobOutput instance.
+     * Decodes a string representation back into a JobOutput instance. The output is the
+     * remainder of the string after the leading fields, so it may contain separators and
+     * line breaks.
      *
      * @param data the encoded string from {@link #encode()}
      * @return the decoded JobOutput, or null if decoding fails
      * @see #encode()
      */
     public static JobOutput decode(String data) {
-		int index = data.indexOf(ENTRY_SEPARATOR);
-		String className = data.substring(0, index);
-		
 		JobOutput j = null;
-		
+
 		try {
-			j = (JobOutput) Class.forName(className).newInstance();
-			
-			boolean end = false;
-			
-			i: for (int i = 0; !end && i <= 4; i++) {
-				data = data.substring(index + ENTRY_SEPARATOR.length());
-				index = data.indexOf(ENTRY_SEPARATOR);
-				
-				if (data.charAt(index + ENTRY_SEPARATOR.length()) == '/') index = data.indexOf(ENTRY_SEPARATOR, index + ENTRY_SEPARATOR.length());
-				
-				String s = null;
-				
-				if (index < 0) {
-					s = data;
-					end = true;
-				} else {
-					s = data.substring(0, index);
-				}
-				
+			int index = data.indexOf(ENTRY_SEPARATOR);
+			String className = data.substring(0, index);
+			j = (JobOutput) Class.forName(className).getDeclaredConstructor().newInstance();
+
+			String rest = data.substring(index + ENTRY_SEPARATOR.length());
+			for (int i = 0; rest != null && i < 4; i++) {
+				int end = fieldEnd(rest, i < 3);
+				String s = end < 0 ? rest : rest.substring(0, end);
+				rest = end < 0 ? null : rest.substring(end + ENTRY_SEPARATOR.length());
+
 				if (i == 0)
 					j.setTaskId(s);
 				else if (i == 1)
 					j.setUser(s);
 				else if (i == 2)
 					j.setPassword(s);
-				else if (i == 3)
-					j.setTime(Long.parseLong(s));
-				else if (i == 4)
-					j.setOutput(data);
 				else
-					break i;
+					j.setTime(Long.parseLong(s));
 			}
+
+			if (rest != null && j.encodeExtension() != null) {
+				int end = rest.indexOf(ENTRY_SEPARATOR);
+				j.decodeExtension(end < 0 ? rest : rest.substring(0, end));
+				rest = end < 0 ? null : rest.substring(end + ENTRY_SEPARATOR.length());
+			}
+
+			if (rest != null) j.setOutput(rest);
 		} catch (Exception e) {
 			Console.root().println("JobOutput.decode: " + e);
 			Console.root().warn(e.getMessage(), e);
 		}
-		
+
 		return j;
     }
+
+	/**
+	 * Locates the separator that ends the leading field of {@code data}. For the task,
+	 * user and password fields a separator directly followed by {@code '/'} is treated as
+	 * part of the value (as in a URL), so the field extends to the next separator.
+	 *
+	 * @param data        the remaining encoded text.
+	 * @param allowSlash  whether a separator followed by {@code '/'} belongs to the value.
+	 * @return the index of the ending separator, or {@code -1} if the field runs to the end.
+	 */
+	private static int fieldEnd(String data, boolean allowSlash) {
+		int index = data.indexOf(ENTRY_SEPARATOR);
+		int next = index + ENTRY_SEPARATOR.length();
+		if (allowSlash && index >= 0 && next < data.length() && data.charAt(next) == '/') {
+			index = data.indexOf(ENTRY_SEPARATOR, next);
+		}
+		return index;
+	}
     
 	/**
 	 * This method writes three UTF strings: the username, password, and output data
