@@ -68,8 +68,9 @@ public record ReviewThread(boolean resolved, int commentCount, String path, int 
      * Reads one {@code reviewThreads} node selected with {@link #NODE_FIELDS}.
      * A node that does not carry everything the thread's state depends on — a
      * boolean {@code isResolved}, its comments as an array whose first entry is
-     * an object whenever the thread has a comment, and the latest comment
-     * whenever it has a reply — cannot be told apart from an answered or
+     * an object with a link ({@code url}) whenever the thread has a comment, and
+     * the latest comment, with its link, whenever it has a reply — cannot be
+     * identified, or told apart from an answered or
      * resolved thread, so it is reported unreadable rather than guessed at. An
      * absent {@code totalCount} is taken as the number of comment nodes read.
      *
@@ -88,14 +89,29 @@ public record ReviewThread(boolean resolved, int commentCount, String path, int 
             return new ReviewThread(node.path("isResolved").booleanValue(), 0, "", 0, null, "", "", null, "");
         }
         JsonNode root = nodes.path(0);
-        if (!root.isObject()) return null;
+        if (!root.isObject() || !hasLink(root)) return null;
         JsonNode latest = node.path("latest").path("nodes").path(0);
-        if (count > 1 && !latest.isObject()) return null;
+        if (count > 1 && !(latest.isObject() && hasLink(latest))) return null;
         if (!latest.isObject()) latest = root;
+        String latestUrl = hasLink(latest) ? latest.path("url").textValue() : root.path("url").textValue();
         return new ReviewThread(node.path("isResolved").booleanValue(), count,
-                root.path("path").asText(""), root.path("line").asInt(0), root.path("url").asText(null),
+                root.path("path").asText(""), root.path("line").asInt(0), root.path("url").textValue(),
                 root.path("author").path("login").asText(""), root.path("body").asText(""),
-                latest.path("url").asText(root.path("url").asText(null)), latest.path("body").asText(""));
+                latestUrl, latest.path("body").asText(""));
+    }
+
+    /**
+     * Returns whether a comment node carries a non-blank textual {@code url}.
+     * A thread is identified by its root comment's link and its activity by its
+     * latest comment's, so a comment without one would let the thread drop out
+     * of both silently.
+     *
+     * @param comment a comment node
+     * @return {@code true} when the comment has a link
+     */
+    private static boolean hasLink(JsonNode comment) {
+        JsonNode url = comment.path("url");
+        return url.isTextual() && !url.textValue().isBlank();
     }
 
     /**

@@ -89,6 +89,29 @@ class UnansweredTest(unittest.TestCase):
         for node in (unresolved_unknown, bad_count, negative, rootless, None):
             self.assertIsNone(state.unanswered([node]))
 
+    def test_comments_without_a_link_are_unreadable(self):
+        for bad in (None, "", "  ", 7):
+            root_without = _node(["root"])
+            root_without["comments"]["nodes"][0]["url"] = bad
+            self.assertIsNone(state.read_thread(root_without), repr(bad))
+            self.assertIsNone(state.unanswered([root_without]), repr(bad))
+            reply_without = _node(["root", "reply"])
+            reply_without["latest"]["nodes"][0]["url"] = bad
+            self.assertIsNone(state.unanswered([reply_without]), repr(bad))
+        no_key = _node(["root"])
+        del no_key["comments"]["nodes"][0]["url"]
+        self.assertIsNone(state.unanswered([no_key]))
+
+    def test_single_comment_latest_without_a_link_uses_the_root(self):
+        node = _node(["root"])
+        node["latest"]["nodes"] = [{"body": "root"}]
+        self.assertEqual("u0", state.unanswered([node])[0]["latest_url"])
+
+    def test_has_link(self):
+        self.assertTrue(state.has_link({"url": "u"}))
+        for comment in (None, {}, {"url": None}, {"url": ""}, {"url": " "}, {"url": 1}, "u"):
+            self.assertFalse(state.has_link(comment), repr(comment))
+
     def test_missing_total_count_is_the_node_count(self):
         node = _node(["root"])
         del node["comments"]["totalCount"]

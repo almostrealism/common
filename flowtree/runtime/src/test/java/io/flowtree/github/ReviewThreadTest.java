@@ -136,6 +136,50 @@ public class ReviewThreadTest extends TestSuiteBase {
     }
 
     /**
+     * A thread whose root comment, or whose latest reply, has no link cannot be
+     * identified, so it is unreadable rather than silently dropped from the
+     * unanswered and activity sets; a single-comment thread whose latest node
+     * lacks a link falls back to its root's.
+     */
+    @Test(timeout = 10000)
+    public void aCommentWithoutALinkMakesTheThreadUnreadable() throws Exception {
+        String[] unreadable = {
+                "{\"isResolved\":false,\"comments\":{\"totalCount\":1,\"nodes\":[{\"body\":\"x\"}]}}",
+                "{\"isResolved\":false,\"comments\":{\"totalCount\":1,\"nodes\":[{\"url\":\" \",\"body\":\"x\"}]}}",
+                "{\"isResolved\":false,\"comments\":{\"totalCount\":1,\"nodes\":[{\"url\":7,\"body\":\"x\"}]}}",
+                "{\"isResolved\":false,\"comments\":{\"totalCount\":2,\"nodes\":[{\"url\":\"root\"}]},"
+                        + "\"latest\":{\"nodes\":[{\"body\":\"reply\"}]}}",
+                "{\"isResolved\":false,\"comments\":{\"totalCount\":2,\"nodes\":[{\"url\":\"root\"}]},"
+                        + "\"latest\":{\"nodes\":[{\"url\":null,\"body\":\"reply\"}]}}"
+        };
+        for (String json : unreadable) {
+            assertNull(json, ReviewThread.from(MAPPER.readTree(json)));
+        }
+
+        ReviewThread single = ReviewThread.from(MAPPER.readTree(
+                "{\"isResolved\":false,\"comments\":{\"totalCount\":1,\"nodes\":[{\"url\":\"root\",\"body\":\"x\"}]},"
+                        + "\"latest\":{\"nodes\":[{\"body\":\"x\"}]}}"));
+        assertNotNull(single);
+        assertEquals("root", single.latestUrl());
+        assertEquals(Set.of("root"), single.activityIdentifiers());
+    }
+
+    /**
+     * A listing that holds a thread without a link is incomplete, so a
+     * companion with such a thread is never treated as clean.
+     */
+    @Test(timeout = 10000)
+    public void aListingWithALinklessThreadIsIncomplete() throws Exception {
+        ReviewThreadListing listing = ReviewThreadListing.from(MAPPER.readTree(
+                "{\"data\":{\"repository\":{\"pullRequest\":{\"reviewThreads\":{"
+                + "\"pageInfo\":{\"hasNextPage\":false},\"nodes\":["
+                + "{\"isResolved\":false,\"comments\":{\"totalCount\":1,\"nodes\":[{\"body\":\"open\"}]}}"
+                + "]}}}}}"));
+        assertFalse(listing.complete());
+        assertTrue(listing.unanswered().isEmpty());
+    }
+
+    /**
      * A latest comment that quotes the marker mid-text is not an agent reply,
      * so the thread keeps waiting; a reply ending with the marker followed only
      * by whitespace is one.

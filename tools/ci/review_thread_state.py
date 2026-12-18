@@ -70,8 +70,9 @@ def read_thread(node):
     """``(resolved, count, root, latest)`` for one ``reviewThreads`` node, or
     None when the node does not carry everything the thread's state depends
     on: a boolean ``isResolved``, its comments as a list whose first entry is
-    an object whenever the thread has a comment, and the latest comment
-    whenever it has a reply. Such a node cannot be told apart from an answered
+    an object with a link (:func:`has_link`) whenever the thread has a comment,
+    and the latest comment, with its link, whenever it has a reply. Such a node
+    cannot be identified, or told apart from an answered
     or resolved thread, so it is never guessed at; in particular a reply-bearing
     thread whose latest comment is missing is not read as its root. An absent
     ``totalCount`` is taken as the number of comment nodes read. Mirrors
@@ -88,14 +89,24 @@ def read_thread(node):
     if count == 0:
         return node["isResolved"], 0, {}, {}
     root = nodes[0] if nodes else None
-    if not isinstance(root, dict):
+    if not has_link(root):
         return None
     latest_connection = node.get("latest")
     latest_nodes = latest_connection.get("nodes") if isinstance(latest_connection, dict) else None
     latest = latest_nodes[0] if isinstance(latest_nodes, list) and latest_nodes else None
-    if count > 1 and not isinstance(latest, dict):
+    if count > 1 and not has_link(latest):
         return None
     return node["isResolved"], count, root, latest if isinstance(latest, dict) else root
+
+
+def has_link(comment):
+    """Whether ``comment`` is a comment object with a non-blank string
+    ``url``. A thread is identified by its root comment's link and its
+    activity by its latest comment's, so a comment without one would let the
+    thread drop out of both silently. Mirrors
+    ``io.flowtree.github.ReviewThread.hasLink()``."""
+    return (isinstance(comment, dict) and isinstance(comment.get("url"), str)
+            and bool(comment["url"].strip()))
 
 
 def unanswered(nodes):

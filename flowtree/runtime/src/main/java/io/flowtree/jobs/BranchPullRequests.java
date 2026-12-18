@@ -382,8 +382,7 @@ public class BranchPullRequests implements ConsoleFeatures {
             for (JsonNode node : threads) {
                 ReviewThread thread = ReviewThread.from(node);
                 if (thread == null || !thread.isWaiting() || !thread.expectsReply()) continue;
-                found.add(new UnansweredThread(pr, thread.path(),
-                        thread.url() == null ? pr.url() : thread.url()));
+                found.add(new UnansweredThread(pr, thread.path(), thread.url()));
             }
         }
         unanswered = Collections.unmodifiableList(found);
