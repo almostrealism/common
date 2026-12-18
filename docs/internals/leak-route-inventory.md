@@ -38,14 +38,19 @@ images and packages), **G9** (Slack posts), **G10** (GitHub-side enforcement),
 > The G2 and G3 rows that this changed are marked *Superseded* in place; the
 > other rows have not been re-verified against the guard.
 
-## The one detector today
+## The in-session detector (pre-guard snapshot)
 
-A single matcher exists: `.claude/hooks/lib/private_url_check.py`, run by the
+*Historical:* when this inventory was written, a single matcher existed. That is
+no longer true: the server-side detectors named in the status note above are
+also active. This section still describes the in-session matcher correctly, but
+its claims about server-side coverage were true only then.
+
+The in-session matcher is `.claude/hooks/lib/private_url_check.py`, run by the
 `PreToolUse` hook `.claude/hooks/block-private-url.sh` (and the opencode
 adapter `.opencode/plugins/block-private-url.ts`). It flags a `claude.ai` page,
 a bare `session_<id>`, or a URL whose host is a lab machine.
 
-Two facts about it shape every row below:
+Two facts about it shaped every row below when it was written:
 
 1. **It is in-session only.** Two in-session surfaces apply `private_url_check`:
    the `PreToolUse` hook above, and the ar-commit MCP server
@@ -220,8 +225,9 @@ ids) with the corpus case that reproduces it.
    `PUBLISHING_MENTION` never fires for `git push`. An agent can
    `git push origin HEAD:refs/heads/<session-id>` and publish a private id into
    GitHub refs and the PR head ref with no in-session block. G3 names "branch
-   names" for the *server-side harness*, but the in-session Bash hook — the only
-   thing that exists today — has no branch-name coverage at all. Corpus:
+   names" for the *server-side harness*, but the in-session Bash hook has no
+   branch-name coverage at all, and the server-side detectors added since do
+   not scan pushed branch names either (see the G3 note above). Corpus:
    `placement_branch`, `placement_refspec` (surface `branch_name`).
    Location: `.claude/hooks/lib/private_url_check.py` (`GIT_PUBLISHING`,
    `PUBLISHING_MENTION`, `_publishing_commands`).
