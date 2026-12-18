@@ -275,7 +275,7 @@ device counter.
 adjoint's own state guarantees it: the sweep ends with the state collection at `r_0` (below),
 and the system is borrowed (4.5), so any other runner over it may have moved it since the
 forward. Relying on "the forward ran last" would make a second backward after one forward wrong,
-which `CompiledModel` permits (its `backward` reads only buffers its forward wrote). The forward
+which `CompiledModel` permits (its backward reads the inputs its forward recorded). The forward
 therefore also records the final state, as an after-step recording of `cp(getState())` at
 interval `T` with capacity 1 (its one sample, after step `T`, is `r_T`), and the adjoint runner
 gets a boundary input at interval `T`, registered *before* the readout injection, that writes
@@ -284,6 +284,16 @@ due inputs in registration order, so the injection at `m = 0` reads `r_T` whatev
 the system in between. It costs `n` values. Under checkpointing (4.7) the first replay already
 leaves `r_T` in the state before the inputs run, so the restore writes the same value again;
 it is kept so that both paths share one adjoint.
+
+The restore covers the state only, not the parameters. Every VJP in steps 2–3 and the injection
+reads `θ` at its current value, and the update list (4.4) runs at the end of each backward. So a
+second backward after one forward reproduces the first's gradients only when the first's updates
+left `θ` unchanged (a disabled or capturing update, as in section 8). After a real update it
+pairs the old trajectory with the new `θ`, which is not the gradient of any loss. `CompiledModel`
+behaves the same way: `DefaultGradientPropagation` forms both the input delta and the weight
+gradients over the weight producers, which also read current values. `ModelOptimizer` issues
+one backward per forward, so training never reaches this case. Whether to document it, snapshot
+`θ`, or reject the call is Q-S.
 
 **Readout contract.** The injection evaluates `h` and its delta at whatever the collections `h`
 reads hold *during the adjoint sweep*, and the sweep restores only `getState()` and
@@ -951,14 +961,16 @@ left the state at `r_0`. Two consecutive backward passes are given two *distinct
 collections (not one collection overwritten), and the second pass's gradients equal those of
 the second `G` on a fresh model, which shows the once-compiled injection reads the owned
 loss-gradient buffer rather than the first call's collection (4.5). This test issues the two
-backward passes after **one** forward, as `CompiledModel` permits, and uses the non-linear
-readout of step 3, so it also checks the final-state restore of 4.3: the first sweep leaves the
-state at `r_0`, and with an identity readout `h.delta` does not depend on the state, so a missing
-restore would pass unnoticed. A second case runs a separate `SimulationRunner` over the borrowed
-system between the forward and the backward, and the gradients are unchanged. A `G` of the wrong
-shape is rejected. The state-completeness contract of 4.1 is tested with a system whose `Setup` and
-`Lifecycle` hooks overwrite its state: readouts and gradients equal those of the same system
-without the hooks. The ownership table of 4.5 is tested: after `TrajectoryModel.destroy()` the
+backward passes after **one** forward, as `CompiledModel` permits, with every slot holding the
+capturing `ParameterUpdate` of section 8 (so the first pass leaves `θ` unchanged; see the
+final-state restore in 4.3), and uses the non-linear readout of step 3, so it also checks the
+final-state restore of 4.3: the first sweep leaves the state at `r_0`, and with an identity
+readout `h.delta` does not depend on the state, so a missing restore would pass unnoticed. A
+second case runs a separate `SimulationRunner` over the borrowed system between the forward and
+the backward, and the gradients are unchanged. A `G` of the wrong shape is rejected. The
+state-completeness contract of 4.1 is tested with a system whose `Setup` and `Lifecycle` hooks
+overwrite its state: readouts and gradients equal those of the same system without the hooks.
+The ownership table of 4.5 is tested: after `TrajectoryModel.destroy()` the
 system's state, drive and parameter collections and the caller's drive, initial-state and `G`
 collections are still usable (a fresh `SimulationRunner` over the same system runs and reads
 them), while the model-owned buffers are released. `destroy()` is called once before any backward
@@ -1162,8 +1174,14 @@ None of this filing is done before approval (Q-A).
   collection still held `r_T` when a backward began, which holds only when that backward
   directly follows its forward; the first sweep leaves `r_0` there. 4.3 now records `r_T` and
   restores it before the first injection (`n` values), so a second backward after one forward,
-  which `CompiledModel` permits, gives the same gradients. The alternative is to keep no final
+  which `CompiledModel` permits, gives the same gradients **provided the first backward's
+  updates left the parameters unchanged**. The restore does not snapshot `θ`: after a real
+  update the second sweep pairs the old trajectory with the new `θ` (final-state restore, 4.3),
+  as a repeated `CompiledModel` backward does today. The alternatives are (a) keep no final
   state and have `submitBackward` reject (with `IllegalStateException`) a call not preceded by
-  its own `submitForward`, which saves the `n` values but gives `TrajectoryModel` a usage rule
-  `CompiledModel` does not have, and still breaks if another runner moves the borrowed system in
-  between. Is the restore acceptable?
+  its own `submitForward`, which saves the `n` values and also excludes the stale-`θ` case, but
+  gives `TrajectoryModel` a usage rule `CompiledModel` does not have, and (b) snapshot every
+  parameter on each forward and have the VJPs read the snapshot, which makes a repeated backward
+  exact but costs a copy of every enabled parameter per sample (`n²` values for `W`) and VJPs
+  bound to the copies instead of `getParameters()`. Is the restore, with the parameter caveat
+  documented on the class, acceptable?
