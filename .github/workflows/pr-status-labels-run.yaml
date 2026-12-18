@@ -157,6 +157,11 @@ on:
         required: false
         default: false
         type: boolean
+      review-threads:
+        description: "Whether a pull request that would read ci: ready for review is first checked for review threads still waiting for an answer, reading ci: needs attention while one is. Needs only pull-requests read"
+        required: false
+        default: true
+        type: boolean
       plans-dir:
         description: "Directory new plan documents are added under, for the ready-to-launch marker; empty disables the marker"
         required: false
@@ -218,6 +223,7 @@ jobs:
           MAX_ATTEMPTS: ${{ inputs.max-attempts }}
           RETRY_DECISION_MINUTES: ${{ inputs.retry-decision-minutes }}
           EXPECT_TEST_RUN: ${{ inputs.expect-test-run }}
+          REVIEW_THREADS: ${{ inputs.review-threads }}
           PLANS_DIR: ${{ inputs.plans-dir }}
           DOCS_DIR: ${{ inputs.docs-dir }}
           PLAN_EXCLUDE_PATTERN: ${{ inputs.plan-exclude-pattern }}

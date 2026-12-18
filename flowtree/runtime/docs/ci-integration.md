@@ -258,8 +258,7 @@ from the validate run's `gates_passed`); when the controller then dispatches no
 review — it refuses the submission because automated jobs are off, or
 `RemediationBudgetGuard` skips it as a settled repeat (`Skip.settled()`: the
 same pass already ran on the head commit and ended without a change to review,
-and no review thread has opened since, which is what happens when only a
-companion branch moved) — `SettledCiHandler` starts the
+and nothing in its review activity is new) — `SettledCiHandler` starts the
 settled CI exactly as a settled review would, on the primary repository and on
 every dependent repository with an open pull request on the branch. The answer
 carries the outcome as `settledCi`. The primary repository's deployment is
@@ -282,6 +281,31 @@ the last dispatch can settle the loop. When a new review thread sends a second
 pass for the same commit, the first pass finishing does not settle the loop
 while the second is still running, even when the first pass's job was
 registered after the second's.
+
+The review activity a pass runs against (`ReviewActivity`, read through
+`PullRequestEscalation.reviewActivity`) covers the branch's companion pull
+requests too: for the owning pull request and each open pull request on the
+branch in the workstream's dependent repositories it records the unresolved
+review threads, the latest comment of every thread still waiting for an agent's
+answer, and each companion's head commit. A companion-only push, or a new
+comment on any of those threads, is new activity, so the pass dispatches instead
+of settling against content no pass has seen. Whether a thread is answered is
+read from the reply marker every agent reply ends with
+(`ReviewThread.AGENT_REPLY_MARKER`), never from a login, since agents post
+through the owner's account. A settled repeat while any thread is still waiting
+is not a clean review — the pass that changed nothing left it unanswered — so
+`RemediationStateStore` decides `UNANSWERED_THREADS` and the guard skips it
+without settling, naming the threads, which the pull request reports as
+`ci: needs attention`.
+
+A pass that ends without a commit and does not settle the loop is reported on
+its pull request by `RemediationOutcomeReporter` (a failing
+`remediation-outcome` status and a comment): one that ended `BLOCKED`,
+`FAILED` or `DEGRADED` (`JobCompletionEvent.isStoppedWithoutChange()`), and one
+that settled the loop while the settled CI could not be started
+(`JobCompletionEvent.isSettledCiRefused()`, set by `StatusEventHandler` from the
+`SettledCiHandler` outcome). Every pass therefore ends in a commit, in the test
+runs starting, or in `ci: needs attention`.
 
 A commit whose changed paths all fall under a directory marked `.ftignore` ends
 the loop the same way, even though it is a pushed commit. The job that made it

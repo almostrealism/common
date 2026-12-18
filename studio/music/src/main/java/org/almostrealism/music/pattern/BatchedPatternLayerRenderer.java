@@ -80,13 +80,21 @@ import java.util.function.Consumer;
  *
  * <p>The compiled batched kernel is fixed-shape at construction time. To share
  * one kernel across ticks, note counts are ceiling-rounded to one of
- * {@link #BUCKETS} = {@code {64, 128, 256, 512}} and per-dispatch source
- * lengths are rounded up to {@link #SOURCE_BUCKET}, so every tick reuses the
- * same compiled renderer (cached JVM-wide per resulting shape, so scenes and
+ * {@link #BUCKETS} = {@code {4, 16, 64, 128, 256, 512}} and per-dispatch source
+ * lengths are rounded up by {@link #sourceBucketFor(int)}, so every tick reuses one
+ * of a few compiled renderers (cached JVM-wide per resulting shape, so scenes and
  * genomes share renderers rather than each compiling and holding its own).
  * Variable-N within a bucket is handled by padding unused rows with silent
  * (zero) inputs so they contribute nothing to the accumulate-reduce kernel's
  * output.</p>
+ *
+ * <p>The rounding is kept close to what a dispatch needs, because every bound buffer is
+ * read in full by every dispatch. A streaming render dispatches one buffer of about a
+ * thousand frames at a time, usually for one or two notes, and each note's source row
+ * then needs only a little more than the window. Rounding such a dispatch up to 64 rows
+ * of 16384 frames bound about 700 times more source memory than it read; where host
+ * kernels and the accelerator do not share memory, every dispatch copies its bound buffers
+ * to the device, so that excess, not the kernel, set the cost of each dispatch.</p>
  *
  * <h2>Gather and envelopes</h2>
  *
@@ -109,14 +117,18 @@ public final class BatchedPatternLayerRenderer implements PatternFeatures, Destr
 	 * with variable N. Each tick's note count is ceiling-rounded to the next
 	 * bucket and the unused rows pad with silent (zero) inputs.
 	 */
-	public static final int[] BUCKETS = {64, 128, 256, 512};
+	public static final int[] BUCKETS = {4, 16, 64, 128, 256, 512};
 
 	/**
-	 * Granularity to which the per-dispatch source length is rounded up so a small
-	 * set of compiled kernels is shared across windows whose source requirements
-	 * differ only slightly.
+	 * Granularity to which a per-dispatch source length above it is rounded up, so a
+	 * small set of compiled kernels is shared across windows whose source requirements
+	 * differ only slightly. A source length at or below it is rounded up to a power of
+	 * two instead (see {@link #sourceBucketFor(int)}).
 	 */
 	public static final int SOURCE_BUCKET = 16384;
+
+	/** Smallest per-dispatch source length, so that the shortest windows share one shape. */
+	public static final int MIN_SOURCE_LENGTH = 1024;
 
 	/**
 	 * Maximum per-dispatch render window in frames. A render call wider than this is
@@ -236,6 +248,21 @@ public final class BatchedPatternLayerRenderer implements PatternFeatures, Destr
 	/** Cumulative note-generation + per-note gather time (ns): {@code getNoteDestinations}. */
 	public static final AtomicLong gatherNanos = new AtomicLong();
 
+	/**
+	 * Cumulative source frames bound by the batched dispatches: for each dispatch, its
+	 * bucket's rows times its compiled source length times the source layers. Every dispatch
+	 * reads, and on a backend that does not share memory with the host also copies, this many
+	 * source frames, whatever its notes need.
+	 */
+	public static final AtomicLong boundSourceFrames = new AtomicLong();
+
+	/**
+	 * Cumulative source frames the batched dispatches' notes need: for each dispatch, its
+	 * notes times the longest source window any of them reads times the source layers. The
+	 * ratio of {@link #boundSourceFrames} to this is how much a dispatch binds beyond its work.
+	 */
+	public static final AtomicLong requiredSourceFrames = new AtomicLong();
+
 	/** Resets the dispatch instrumentation counters. */
 	public static void resetCounters() {
 		batchedDispatchCount.set(0);
@@ -243,6 +270,8 @@ public final class BatchedPatternLayerRenderer implements PatternFeatures, Destr
 		marshalNanos.set(0);
 		evalNanos.set(0);
 		gatherNanos.set(0);
+		boundSourceFrames.set(0);
+		requiredSourceFrames.set(0);
 	}
 
 	/** Finite placeholder note duration (seconds) for silent padded batch rows. */
@@ -288,6 +317,40 @@ public final class BatchedPatternLayerRenderer implements PatternFeatures, Destr
 	/** Returns the largest note count a single batched dispatch can hold. */
 	public static int maxBucket() {
 		return BUCKETS[BUCKETS.length - 1];
+	}
+
+	/**
+	 * Returns the per-note source length a dispatch whose notes read at most {@code required}
+	 * raw frames is compiled for: the smallest power of two that holds them, but not less than
+	 * {@link #MIN_SOURCE_LENGTH}, up to {@link #SOURCE_BUCKET}, and the next multiple of
+	 * {@link #SOURCE_BUCKET} beyond it. Powers of two keep the number of distinct shapes
+	 * logarithmic in the source length while never binding more than twice the frames read,
+	 * and the multiples keep long sources from doubling.
+	 *
+	 * @param required the most raw frames any note of the dispatch reads
+	 * @return the source length of the renderer shape
+	 * @throws IllegalArgumentException if {@code required} is negative, or so large that
+	 *                                  rounding it up exceeds the {@code int} range
+	 */
+	public static int sourceBucketFor(int required) {
+		// Tracker follow-up: "Confirm finer batched renderer shapes do not raise per-genome compile time on CUDA/CL"
+		if (required < 0) {
+			throw new IllegalArgumentException("Source length must not be negative");
+		}
+
+		if (required > SOURCE_BUCKET) {
+			long rounded = ((required + (long) SOURCE_BUCKET - 1) / SOURCE_BUCKET) * SOURCE_BUCKET;
+			if (rounded > Integer.MAX_VALUE) {
+				throw new IllegalArgumentException("Source length " + required
+						+ " cannot be rounded to a multiple of " + SOURCE_BUCKET);
+			}
+
+			return (int) rounded;
+		}
+
+		int length = MIN_SOURCE_LENGTH;
+		while (length < required) length <<= 1;
+		return length;
 	}
 
 	/**
@@ -533,19 +596,23 @@ public final class BatchedPatternLayerRenderer implements PatternFeatures, Destr
 								int windowWidth, PackedCollection destination, int destBaseOffset) {
 		batchedDispatchCount.incrementAndGet();
 
-		// A channel is homogeneous (all melodic OR all percussion), so the first note's
-		// kind classifies the whole window; percussion takes the strict-subset path.
-		if (!notes.get(0).getBatchedInputs().isMelodic()) {
-			dispatchWindowPercussion(notes, windowStart, windowWidth, destination, destBaseOffset);
-			return;
-		}
-
 		int count = notes.size();
 		int bucketN = bucketFor(count);
 		int layers = BatchedNoteInputs.LAYERS;
 		int startFrame = windowStart;
 		int targetLength = windowWidth;
-		int sourceLength = sourceLengthFor(notes, count, layers, startFrame, targetLength);
+		int required = requiredSourceLength(notes, count, layers, startFrame, targetLength);
+		int sourceLength = sourceBucketFor(required);
+		boundSourceFrames.addAndGet((long) bucketN * sourceLength * layers);
+		requiredSourceFrames.addAndGet((long) count * required * layers);
+
+		// A channel is homogeneous (all melodic OR all percussion), so the first note's
+		// kind classifies the whole window; percussion takes the strict-subset path.
+		if (!notes.get(0).getBatchedInputs().isMelodic()) {
+			dispatchWindowPercussion(notes, windowStart, windowWidth, bucketN, sourceLength,
+					destination, destBaseOffset);
+			return;
+		}
 
 		dispatchOn(bucketN, sourceLength, targetLength, renderer -> {
 			renderer.sssDispatch(layers);
@@ -633,19 +700,19 @@ public final class BatchedPatternLayerRenderer implements PatternFeatures, Destr
 	 * @param notes          the notes overlapping this sub-window (size {@code >= 1})
 	 * @param windowStart    the sub-window's absolute start frame
 	 * @param windowWidth    the sub-window's frame count (per-note row length)
+	 * @param bucketN        the note-count bucket of the dispatch (see {@link #bucketFor(int)})
+	 * @param sourceLength   the per-note source length of the dispatch (see {@link #sourceBucketFor(int)})
 	 * @param destination    the per-tick destination buffer to accumulate into
 	 * @param destBaseOffset the frame offset into {@code destination} for this sub-window
 	 */
 	private void dispatchWindowPercussion(List<RenderedNoteAudio> notes, int windowStart,
-										  int windowWidth, PackedCollection destination, int destBaseOffset) {
+										  int windowWidth, int bucketN, int sourceLength,
+										  PackedCollection destination, int destBaseOffset) {
 		int count = notes.size();
-		int bucketN = bucketFor(count);
 		int layers = BatchedNoteInputs.LAYERS;
 		int startFrame = windowStart;
 		int targetLength = windowWidth;
 		boolean wet = notes.get(0).getBatchedInputs().isWet();
-
-		int sourceLength = sourceLengthFor(notes, count, layers, startFrame, targetLength);
 
 		// The renderer is JVM-shared (see rendererCache), so its bound input buffers
 		// and output are exclusive to one dispatch at a time: dispatchOn holds the
@@ -713,8 +780,8 @@ public final class BatchedPatternLayerRenderer implements PatternFeatures, Destr
 	}
 
 	/**
-	 * Computes the per-note source-row length for one dispatch: large enough to hold
-	 * the raw-source frames any note's resample reads this window. The kernel reads raw
+	 * Computes the per-note source-row length one dispatch needs: the most raw-source
+	 * frames any note's resample reads this window. The kernel reads raw
 	 * source position {@code (samplingOffset + sampleIdx) * ratio}, and each row holds the
 	 * note's source only from {@link BatchedNoteInputs#sourceStart(int, int)} up to
 	 * {@link BatchedNoteInputs#sourceEnd(int, int, int)}, so the length follows from the
@@ -722,18 +789,18 @@ public final class BatchedPatternLayerRenderer implements PatternFeatures, Destr
 	 * that held the source from frame 0 grew with every window of a long note, and each
 	 * new length was another renderer shape with its own buffers and compiled kernels.
 	 * Reads past a note's actual raw length land in the cleared (zero) tail of the row.
-	 * The result is rounded up to {@link #SOURCE_BUCKET} so kernels are shared across
-	 * similar windows.
+	 * The dispatch rounds the result up by {@link #sourceBucketFor(int)} so kernels are shared
+	 * across similar windows.
 	 *
 	 * @param notes        the notes being dispatched
 	 * @param count        the number of real (non-padded) notes
 	 * @param layers       the source layers per note
 	 * @param startFrame   the window's absolute start frame
 	 * @param targetLength the per-note row length (window width)
-	 * @return the source-bucketed per-note source length
+	 * @return the most raw frames any note of the dispatch reads, before rounding
 	 */
-	private static int sourceLengthFor(List<RenderedNoteAudio> notes, int count, int layers,
-									   int startFrame, int targetLength) {
+	private static int requiredSourceLength(List<RenderedNoteAudio> notes, int count, int layers,
+											int startFrame, int targetLength) {
 		int required = targetLength + 1;
 		for (int row = 0; row < count; row++) {
 			int samplingOffset = Math.max(0, startFrame - notes.get(row).getOffset());
@@ -743,7 +810,7 @@ public final class BatchedPatternLayerRenderer implements PatternFeatures, Destr
 				required = Math.max(required, read);
 			}
 		}
-		return ((required + SOURCE_BUCKET - 1) / SOURCE_BUCKET) * SOURCE_BUCKET;
+		return required;
 	}
 
 

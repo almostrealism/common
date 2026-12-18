@@ -78,7 +78,7 @@ class TestGithubPrReplyRequest(unittest.TestCase):
 
         self.assertEqual({"ok": True, "id": 200, "in_reply_to_id": 100}, result)
         self.assertEqual(
-            ("POST", "/repos/owner/repo/pulls/7/comments/100/replies", {"body": "Fixed."}),
+            ("POST", "/repos/owner/repo/pulls/7/comments/100/replies", {"body": "Fixed.\n\n" + review_threads.AGENT_REPLY_MARKER}),
             proxy.requests[-1])
         self.assertEqual(
             [r for r in proxy.requests if r[0] == "POST"], [proxy.requests[-1]],
@@ -101,7 +101,7 @@ class TestGithubPrReplyRequest(unittest.TestCase):
         self.assertEqual(
             [("GET", "/repos/owner/repo/pulls/comments/150", None),
              ("GET", "/repos/owner/repo/pulls/comments/100", None),
-             ("POST", "/repos/owner/repo/pulls/7/comments/100/replies", {"body": "Done."})],
+             ("POST", "/repos/owner/repo/pulls/7/comments/100/replies", {"body": "Done.\n\n" + review_threads.AGENT_REPLY_MARKER})],
             proxy.requests)
 
     def test_reply_chain_is_followed_to_its_root(self, *_):
@@ -170,10 +170,14 @@ class TestGithubPrReplyRequest(unittest.TestCase):
 
 
 def _node(comment_id, user, created, reply_to=None):
-    """A GraphQL review-thread comment node."""
+    """A GraphQL review-thread comment node. A comment by ``agent-account``
+    is an agent reply, so it ends with the marker ``github_pr_reply`` adds."""
+    body = f"comment {comment_id}"
+    if user == "agent-account":
+        body = review_threads.with_marker(body)
     return {
         "databaseId": comment_id, "path": "A.java", "line": 10, "originalLine": 10,
-        "body": f"comment {comment_id}", "author": {"login": user},
+        "body": body, "author": {"login": user},
         "createdAt": created,
         "replyTo": {"databaseId": reply_to} if reply_to else None,
     }
@@ -331,6 +335,86 @@ class TestReviewThreadState(unittest.TestCase):
         self.assertFalse(root["thread_answered"])
         self.assertEqual(3, ids[0])
         self.assertEqual(1, ids[-1])
+
+
+_CASES_PATH = os.path.join(_MANAGER_DIR, "..", "..", "ci", "testdata",
+                           "review-thread-cases.json")
+
+
+@patch.object(server, "_resolve_github_repo",
+              return_value=("owner", "repo", "feature/x", None))
+class TestAnsweredByMarker(unittest.TestCase):
+    """A thread is answered by the agent reply marker, never by the login:
+    agents post through the owner's account, so an owner comment must not read
+    as answered."""
+
+    def setUp(self):
+        _grant_all_scopes()
+
+    def test_marker_matches_the_shared_fixture(self, *_):
+        with open(_CASES_PATH, encoding="utf-8") as handle:
+            cases = json.load(handle)
+        self.assertEqual(cases["marker"], review_threads.AGENT_REPLY_MARKER)
+
+    def test_every_shared_case(self, *_):
+        with open(_CASES_PATH, encoding="utf-8") as handle:
+            cases = json.load(handle)["cases"]
+        for case in cases:
+            bodies = [c["body"] for c in case["comments"]]
+            self.assertEqual(case["answered"], review_threads.is_answered(bodies),
+                             msg=case["name"])
+
+    @patch.object(server, "_github_graphql_request")
+    def test_owner_root_with_no_reply_is_unanswered(self, mock_gql, *_):
+        mock_gql.return_value = _response(
+            [_thread(False, [_node(10, "owner", "2026-12-16T00:00:00Z")])], viewer="owner")
+
+        root = server.github_pr_review_comments(pr_number=7)["comments"][0]
+
+        self.assertEqual("owner", root["thread_last_author"])
+        self.assertFalse(root["thread_answered"])
+
+    @patch.object(server, "_github_graphql_request")
+    def test_owner_reply_without_marker_is_unanswered(self, mock_gql, *_):
+        mock_gql.return_value = _response([_thread(False, [
+            _node(10, "owner", "2026-12-16T00:00:00Z"),
+            _node(11, "owner", "2026-12-16T01:00:00Z", reply_to=10),
+        ])], viewer="owner")
+
+        root = next(c for c in server.github_pr_review_comments(pr_number=7)["comments"]
+                    if c["id"] == 10)
+
+        self.assertFalse(root["thread_answered"])
+
+    @patch.object(server, "_github_graphql_request")
+    def test_comment_quoting_the_marker_is_unanswered(self, mock_gql, *_):
+        follow_up = _node(11, "owner", "2026-12-16T01:00:00Z", reply_to=10)
+        follow_up["body"] = ("Why does %s show up here? Still broken."
+                             % review_threads.AGENT_REPLY_MARKER)
+        mock_gql.return_value = _response([_thread(False, [
+            _node(10, "owner", "2026-12-16T00:00:00Z"), follow_up])], viewer="owner")
+
+        root = next(c for c in server.github_pr_review_comments(pr_number=7)["comments"]
+                    if c["id"] == 10)
+
+        self.assertFalse(root["thread_answered"])
+
+    @patch.object(server, "_github_graphql_request")
+    def test_marked_reply_under_the_owner_login_is_answered(self, mock_gql, *_):
+        reply = _node(11, "owner", "2026-12-16T01:00:00Z", reply_to=10)
+        reply["body"] = review_threads.with_marker("Renamed.")
+        mock_gql.return_value = _response([_thread(False, [
+            _node(10, "owner", "2026-12-16T00:00:00Z"), reply])], viewer="owner")
+
+        root = next(c for c in server.github_pr_review_comments(pr_number=7)["comments"]
+                    if c["id"] == 10)
+
+        self.assertTrue(root["thread_answered"])
+
+    def test_marker_is_added_once(self, *_):
+        once = review_threads.with_marker("Fixed.")
+        self.assertEqual(once, review_threads.with_marker(once))
+        self.assertTrue(once.endswith(review_threads.AGENT_REPLY_MARKER))
 
 
 class TestNewestWithRoots(unittest.TestCase):
