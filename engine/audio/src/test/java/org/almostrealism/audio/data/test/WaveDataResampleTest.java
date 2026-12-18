@@ -158,6 +158,41 @@ public class WaveDataResampleTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * A resampled frame count beyond {@link Integer#MAX_VALUE} is refused rather than
+	 * wrapping to a negative count that would be clamped to a single frame: 2048 frames at
+	 * 1 Hz become 2<sup>31</sup> frames at 2<sup>20</sup> Hz. The largest count that fits
+	 * is still returned.
+	 */
+	@Test(timeout = 60000)
+	public void frameCountsBeyondTheIntRangeAreRejected() {
+		int rate = WaveData.MAX_RESAMPLE_PERIOD;
+		assertRefused(() -> WaveData.resampledFrameCount(2048, 1, rate),
+				"Resampling 2048 frames from 1 to " + rate + " Hz produces 2147483648 frames, above 2147483647");
+		Assert.assertEquals(2047 * rate, WaveData.resampledFrameCount(2047, 1, rate));
+
+		try (PackedCollection samples = new PackedCollection(2048)) {
+			assertRefused(() -> mono(samples, 1).resample(0, rate),
+					"Resampling 2048 frames from 1 to " + rate + " Hz produces 2147483648 frames, above 2147483647");
+		}
+	}
+
+	/**
+	 * A frame count that fits in an {@code int} but whose position table, rounded up to
+	 * whole periods, does not is refused: 6143 frames at 3 Hz become 2147134123 frames at
+	 * 2<sup>20</sup> Hz, which needs 2048 periods of 2<sup>20</sup> entries.
+	 */
+	@Test(timeout = 60000)
+	public void positionTablesBeyondTheIntRangeAreRejected() {
+		int rate = WaveData.MAX_RESAMPLE_PERIOD;
+		Assert.assertEquals(2147134123, WaveData.resampledFrameCount(6143, 3, rate));
+
+		try (PackedCollection samples = new PackedCollection(6143)) {
+			assertRefused(() -> mono(samples, 3).resample(0, rate),
+					"Resampling to 2147134123 frames needs a position table of 2147483648 entries, above 2147483647");
+		}
+	}
+
 	/** A clip too short to keep a frame at the lower rate still keeps one. */
 	@Test(timeout = 60000)
 	public void aClipTooShortToKeepAFrameKeepsOne() {

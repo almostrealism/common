@@ -398,14 +398,22 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	 * @param fromRate the source sample rate in Hz
 	 * @param toRate   the target sample rate in Hz
 	 * @return the resampled frame count, at least one
-	 * @throws IllegalArgumentException if either sample rate is not positive
+	 * @throws IllegalArgumentException if either sample rate is not positive, or if the
+	 *                                  resampled count exceeds {@link Integer#MAX_VALUE}
 	 */
 	public static int resampledFrameCount(int frames, int fromRate, int toRate) {
 		if (fromRate <= 0 || toRate <= 0) {
 			throw new IllegalArgumentException("Sample rates must be positive");
 		}
 		if (fromRate == toRate) return Math.max(1, frames);
-		return Math.max(1, (int) Math.round(frames * (double) toRate / fromRate));
+
+		long count = Math.round(frames * (double) toRate / fromRate);
+		if (count > Integer.MAX_VALUE) {
+			throw new IllegalArgumentException("Resampling " + frames + " frames from " + fromRate
+					+ " to " + toRate + " Hz produces " + count + " frames, above " + Integer.MAX_VALUE);
+		}
+
+		return Math.max(1, (int) count);
 	}
 
 	/**
@@ -451,9 +459,11 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	 * @param channel    channel index
 	 * @param sampleRate the desired sample rate in Hz
 	 * @return mono audio for the channel at {@code sampleRate}
-	 * @throws IllegalArgumentException if either sample rate is not positive, or if the target
+	 * @throws IllegalArgumentException if either sample rate is not positive, if the target
 	 *                                  rate divided by the greatest common divisor of the two
-	 *                                  rates exceeds {@link #MAX_RESAMPLE_PERIOD}
+	 *                                  rates exceeds {@link #MAX_RESAMPLE_PERIOD}, or if the
+	 *                                  resampled frame count, or that count rounded up to whole
+	 *                                  periods, exceeds {@link Integer#MAX_VALUE}
 	 */
 	public WaveData resample(int channel, int sampleRate) {
 		if (this.sampleRate <= 0 || sampleRate <= 0) {
@@ -473,7 +483,13 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 					+ " Hz needs a period of " + period + " frames, above " + MAX_RESAMPLE_PERIOD);
 		}
 
-		int periods = (length + period - 1) / period;
+		long paddedLength = ((long) length + period - 1) / period * period;
+		if (paddedLength > Integer.MAX_VALUE) {
+			throw new IllegalArgumentException("Resampling to " + length + " frames needs a position table of "
+					+ paddedLength + " entries, above " + Integer.MAX_VALUE);
+		}
+
+		int periods = (int) (paddedLength / period);
 
 		int whole = advance / period;
 		int step = advance % period;
