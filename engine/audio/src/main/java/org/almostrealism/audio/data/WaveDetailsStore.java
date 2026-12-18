@@ -77,6 +77,10 @@ public interface WaveDetailsStore extends Closeable {
 	 * Store a {@link WaveDetails} record with an embedding vector for
 	 * nearest neighbor indexing.
 	 *
+	 * <p>The caller keeps ownership of {@code embeddingVector}: an implementation
+	 * that indexes it must copy its values before returning, so the caller may
+	 * release the vector as soon as this method returns.</p>
+	 *
 	 * @param identifier      the content identifier
 	 * @param details         the details to store
 	 * @param embeddingVector the embedding vector for similarity search
@@ -86,6 +90,8 @@ public interface WaveDetailsStore extends Closeable {
 	/**
 	 * Stores a record with the mean-pooled embedding of {@code modelId}'s features when it has
 	 * them, so it joins the nearest-neighbour index under that model, and without one otherwise.
+	 * The pooled embedding is a temporary this method owns; it is released once the store has
+	 * taken its copy (see {@link #put(String, WaveDetails, PackedCollection)}).
 	 *
 	 * @param identifier the content identifier
 	 * @param details    the record to store
@@ -100,7 +106,11 @@ public interface WaveDetailsStore extends Closeable {
 
 		// The store indexes the vector under the active model; make it the model the vector was pooled from
 		if (modelId != null) details.setActiveModelIdentifier(modelId);
-		put(identifier, details, embedding);
+		try {
+			put(identifier, details, embedding);
+		} finally {
+			embedding.destroy();
+		}
 	}
 
 	/**
