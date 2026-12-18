@@ -284,7 +284,12 @@ untrusted_ancestor() {
 # resolves to. A trusted directory can still hold a writable program, or a
 # link to one elsewhere, so screening the search path alone is not enough. A
 # program whose links cannot be followed (a loop, a dangling link) is
-# reported, never passed. Nothing when the program is safe. PRIV is as for
+# reported, never passed, and so is one whose path, any directory it resolves
+# through or any link target on the way holds a newline: the hops are passed
+# back one per line, so such a name would split into paths that were never
+# the ones screened. Command substitution also drops a target's trailing
+# newline, so each link must resolve to the same file (-ef) as the target the
+# walk read from it. Nothing when the program is safe. PRIV is as for
 # untrusted_path. The Linux counterpart of the macOS fleet's untrusted_program.
 # The dirname, basename and readlink its walk runs are held to the system
 # directories by require_system_tools.
@@ -293,9 +298,13 @@ untrusted_program() {
     # The script is single-quoted on purpose: the child shell expands it.
     # shellcheck disable=SC2016
     hops="$(${priv} /bin/sh -c '
-        p=$1 n=0
+        p=$1 n=0 nl="
+"
         while :; do
-            d=$(cd -P "$(dirname "$p")" 2>/dev/null && pwd -P) || exit 1
+            case "$p" in *"$nl"*) exit 1 ;; esac
+            d=$(cd -P "$(dirname "$p")" 2>/dev/null && pwd -P && echo .) || exit 1
+            d=${d%.} && d=${d%"$nl"}
+            case "$d" in *"$nl"*) exit 1 ;; esac
             c="${d%/}/$(basename "$p")"
             echo "$c"
             [ "$c" = "$p" ] || echo "$p"
@@ -308,6 +317,7 @@ untrusted_program() {
                 /*) p=$t ;;
                 *) p="${d%/}/$t" ;;
             esac
+            [ "$c" -ef "$p" ] || exit 1
         done
         [ -e "$p" ] || exit 1' _ "${path}")" || { echo "${path}"; return 0; }
     while IFS= read -r hop; do
