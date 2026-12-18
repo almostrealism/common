@@ -40,6 +40,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -389,6 +390,50 @@ public class AudioLayerGroupLibraryTest extends TestSuiteBase {
 					ctx.library.indexedFileFor(firstId));
 			Assert.assertNotNull("The new content must be analysed under its own identifier",
 					ctx.library.get(secondId));
+		} finally {
+			ctx.close();
+		}
+	}
+
+	/**
+	 * A target path that already exists is identified by the bytes it holds now,
+	 * not by an identity cached for an earlier file at that path. The path held
+	 * take A (and its identity was read), was then overwritten with take B, and
+	 * this save wants A at the same path: the collision check must see B, refuse
+	 * the save and leave B untouched, rather than accepting the stale A and
+	 * recording B's audio under A's reference.
+	 */
+	@Test(timeout = 180000)
+	public void overwrittenTargetIsCheckedByItsCurrentContent() throws Exception {
+		File takeA = stagingWav("take-a", 261.0);
+		String idA = identifier(takeA);
+		File takeB = stagingWav("take-b", 392.0);
+		String idB = identifier(takeB);
+		Assert.assertNotEquals("The two takes must differ", idA, idB);
+
+		File target = new File(stagingDir.toFile(), "placed/take.wav");
+		Files.createDirectories(target.getParentFile().toPath());
+
+		Files.copy(takeA.toPath(), target.toPath());
+		Assert.assertEquals("The path first holds take A", idA, identifier(target));
+		Files.copy(takeB.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+		byte[] before = Files.readAllBytes(target.toPath());
+		Assert.assertEquals("The path now holds take B", idB, DigestUtils.md5Hex(before));
+
+		Audio.AudioLayerGroup group = Audio.AudioLayerGroup.newBuilder()
+				.setKey("overwritten-take")
+				.addLayers(audioLayer("take", idA))
+				.build();
+
+		Ctx ctx = open();
+		try {
+			Optional<String> key = ctx.coordinator.includeGroup(group,
+					byLayerId(Map.of("take", takeA)), layer -> target);
+			Assert.assertTrue("The save must fail: the path holds take B, not take A", key.isEmpty());
+			Assert.assertArrayEquals("Take B must be left untouched",
+					before, Files.readAllBytes(target.toPath()));
+			Assert.assertFalse("Take A must not be recorded", ctx.store.containsKey(idA));
+			Assert.assertNull("No group should be stored", ctx.groupStore.get(group.getKey()));
 		} finally {
 			ctx.close();
 		}

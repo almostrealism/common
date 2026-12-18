@@ -727,6 +727,14 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 			target = targetSource == null ? null : targetSource.apply(layer);
 			if (target == null) target = new File(libraryRoot, md5 + ".wav");
 
+			/* The path may have held other bytes earlier in this JVM (a
+			   rolled-back save, a file the user since deleted, or one since
+			   overwritten), and the identity cached for it would then name that
+			   content: the collision check below would accept the wrong file,
+			   and the indexing and analysis after it would record the wrong
+			   one. Forgetting it first makes both read the bytes there now. */
+			FileWaveDataProvider.forgetFile(target);
+
 			if (target.exists()) {
 				String existing = identifierOf(target);
 				if (!md5.equals(existing)) {
@@ -736,12 +744,6 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 			} else {
 				copyWav(source, target);
 				wavsWritten.add(target);
-
-				/* The path may have held other bytes earlier in this JVM (a
-				   rolled-back save, or a file the user since deleted), and the
-				   identity cached for it would then name that content, so the
-				   indexing and analysis below would record the wrong one. */
-				FileWaveDataProvider.forgetFile(target);
 			}
 		}
 
