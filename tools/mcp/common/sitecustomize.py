@@ -13,22 +13,30 @@ It does not import the MCP SDK itself: most processes never load it. Instead
 :class:`SchemaBoundLaunchGate` waits on ``sys.meta_path`` for the FastMCP server
 module and, once that module has executed, wraps each of ``FastMCP``'s serving
 entry points (:data:`SERVING_ENTRY_POINTS`). A wrapped entry point raises
-:class:`UnboundServerError` unless the instance's class carries the
-``__schema_bound__`` marker that ``SchemaBoundMCP`` declares and the server has
-been sealed, so a server module built on plain FastMCP exits non-zero instead
-of serving.
+:class:`UnboundServerError` unless the instance is a ``SchemaBoundMCP`` from the
+``schema_bound`` module beside this file and is in that module's registry of
+sealed servers, so a server module built on plain FastMCP exits non-zero instead
+of serving. Class attributes such as ``__schema_bound__`` or ``sealed`` are not
+trusted: any class can declare them. The wrapper does not expose the original
+entry point as ``__wrapped__``.
 
 A ``sitecustomize`` this module shadows (one in the virtualenv, say) is not
 run; the MCP virtualenvs in this repository do not have one.
 """
 
-import functools
 import importlib.abc
 import importlib.machinery
+import os
 import sys
 
 #: The SDK module that defines ``FastMCP``.
 GATED_MODULE = "mcp.server.fastmcp.server"
+
+#: The shared module whose ``SchemaBoundMCP`` class and sealed-server registry
+#: the gate trusts: the one in this directory, and no other.
+SCHEMA_BOUND_MODULE = "schema_bound"
+SCHEMA_BOUND_PATH = os.path.realpath(
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "schema_bound.py"))
 
 #: The ``FastMCP`` methods that start serving or build a serving app.
 SERVING_ENTRY_POINTS = (
@@ -48,20 +56,35 @@ class UnboundServerError(RuntimeError):
 def require_schema_bound(server) -> None:
     """Refuse ``server`` unless it is a sealed ``SchemaBoundMCP``.
 
+    The class is checked against the ``SchemaBoundMCP`` of the ``schema_bound``
+    module loaded from this directory, and sealing against that module's
+    registry of sealed servers, so neither can be claimed by declaring an
+    attribute.
+
     Args:
         server: The FastMCP instance about to serve.
 
     Raises:
-        UnboundServerError: When the server's class is not schema-bound or the
-            server has not been sealed.
+        UnboundServerError: When the server is not a ``SchemaBoundMCP`` from the
+            shared module, or that module has not recorded it as sealed.
     """
-    if not getattr(type(server), "__schema_bound__", False):
+    module = _shared_schema_bound_module()
+    if module is None or not isinstance(server, module.SchemaBoundMCP):
         raise UnboundServerError(
             f"{type(server).__module__}.{type(server).__qualname__} is not a "
             "SchemaBoundMCP; every MCP server in this repository builds its tools "
             "on tools/mcp/common/schema_bound.py")
-    if getattr(server, "sealed", False) is not True:
+    if server not in module._SEALED_SERVERS:
         raise UnboundServerError(f"{server.name}: refusing to serve before seal()")
+
+
+def _shared_schema_bound_module():
+    """Return the loaded ``schema_bound`` module when it is the one beside this file."""
+    module = sys.modules.get(SCHEMA_BOUND_MODULE)
+    location = getattr(module, "__file__", None)
+    if not location or os.path.realpath(location) != SCHEMA_BOUND_PATH:
+        return None
+    return module
 
 
 def gate_fastmcp(fastmcp_class) -> None:
@@ -78,21 +101,30 @@ def gate_fastmcp(fastmcp_class) -> None:
 
 
 def _gated(original):
-    """Return ``original`` behind :func:`require_schema_bound`."""
+    """Return ``original`` behind :func:`require_schema_bound`.
+
+    The wrapper copies the original's name and documentation but, unlike
+    ``functools.wraps``, sets no ``__wrapped__`` that would hand the ungated
+    entry point back to a caller.
+    """
     if _is_coroutine_function(original):
-        @functools.wraps(original)
         async def gated_async(self, *args, **kwargs):
             require_schema_bound(self)
             return await original(self, *args, **kwargs)
-        gated_async.__schema_bound_gate__ = True
-        return gated_async
+        return _named_like(gated_async, original)
 
-    @functools.wraps(original)
     def gated(self, *args, **kwargs):
         require_schema_bound(self)
         return original(self, *args, **kwargs)
-    gated.__schema_bound_gate__ = True
-    return gated
+    return _named_like(gated, original)
+
+
+def _named_like(wrapper, original):
+    """Give ``wrapper`` the identity of ``original`` and mark it as gated."""
+    for attribute in ("__module__", "__name__", "__qualname__", "__doc__"):
+        setattr(wrapper, attribute, getattr(original, attribute, None))
+    wrapper.__schema_bound_gate__ = True
+    return wrapper
 
 
 def _is_coroutine_function(fn) -> bool:
