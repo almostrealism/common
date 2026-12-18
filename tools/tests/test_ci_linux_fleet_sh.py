@@ -86,6 +86,64 @@ class LinuxArgumentGuardTests(unittest.TestCase):
         self.assertIn("this is the Linux host runner", result.stderr)
 
 
+class BootstrapTests(unittest.TestCase):
+    """What runs before screen_system_tools: bash builtins only, so nothing unscreened runs."""
+
+    def _help(self, cwd, script):
+        result = subprocess.run(["bash", script, "--help"], cwd=cwd, capture_output=True,
+                                text=True, timeout=30)
+        self.assertEqual(0, result.returncode, result.stderr)
+        return result.stdout.splitlines()
+
+    def _check_help(self, lines):
+        self.assertTrue(lines[0].startswith("─── Install, start, stop"), lines[0])
+        self.assertIn("  tools/bin/fleet linux install   [--instance NAME] [--user worker] [--env FILE]", lines)
+        self.assertEqual("also removes the unit, and leaves the stage and runner directories in place.",
+                         lines[-1])
+        self.assertIn("", lines)
+        for line in lines:
+            with self.subTest(line=line):
+                self.assertFalse(line.startswith("#"), line)
+        self.assertFalse(any("PATH is anchored" in line for line in lines))
+
+    def test_help_from_a_bare_script_name(self):
+        """bash fleet.sh, run from its own directory, gives BASH_SOURCE no slash to cut at."""
+        self._check_help(self._help(os.path.dirname(_LINUX_FLEET), os.path.basename(_LINUX_FLEET)))
+
+    def test_help_from_a_relative_path(self):
+        self._check_help(self._help(_REPO_ROOT, os.path.relpath(_LINUX_FLEET, _REPO_ROOT)))
+
+    def test_help_from_an_absolute_path_elsewhere(self):
+        self._check_help(self._help("/", _LINUX_FLEET))
+
+    def test_no_program_runs_before_the_screen(self):
+        with open(_LINUX_FLEET) as f:
+            src = f.read()
+        top = src[:src.index("# ---------- Helpers ----------")]
+        top = re.sub(r"^require_system_tools\(\) \{\n.*?^\}\n", "", top, flags=re.M | re.S)
+        top = re.sub(r"^require_system_tools (?:[^\n]*\\\n)*[^\n]*\n", "", top, flags=re.M)
+        code = "\n".join(line for line in top.splitlines()
+                         if not line.lstrip().startswith("#") and not re.match(r"[A-Z_]+=\(", line))
+        self.assertEqual({"cd"}, set(re.findall(r"\$\((\w+)", code)),
+                         "only cd may run in a command substitution before the screen")
+        for name in ("dirname", "basename", "sed", "uname", "id", "head", "cut"):
+            with self.subTest(tool=name):
+                self.assertIsNone(re.search(r"(^|[\s;|(&])%s\s" % name, code), name)
+        self.assertIn('case "${OSTYPE:-}" in', code)
+        self.assertIn('if [ "${EUID}" -eq 0 ]; then', code)
+
+    def test_the_tools_the_script_still_runs_are_screened(self):
+        """sed and id run after the screen, and the program walk runs dirname and basename."""
+        with open(_LINUX_FLEET) as f:
+            src = f.read()
+        required = set()
+        for call in re.findall(r"^require_system_tools ((?:[^\n]*\\\n)*[^\n]*)$", src, re.M):
+            required.update(call.replace("\\\n", " ").split())
+        for name in ("dirname", "basename", "sed", "id"):
+            with self.subTest(tool=name):
+                self.assertIn(name, required)
+
+
 def _allowed(name):
     with open(_REGISTER) as f:
         match = re.search(rf'^{name}="([^"]*)"', f.read(), re.MULTILINE)

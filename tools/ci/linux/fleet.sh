@@ -96,9 +96,16 @@ require_system_tools() {
     done
 }
 
-require_system_tools dirname basename sed uname id
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Until screen_system_tools has run, only bash builtins do anything: the paths,
+# the help text and the Linux and root checks below run no program, so none
+# runs before it has been screened.
+SCRIPT_PATH="${BASH_SOURCE[0]}"
+case "${SCRIPT_PATH}" in
+    */*) ;;
+    *) SCRIPT_PATH="./${SCRIPT_PATH}" ;;
+esac
+SCRIPT_DIR="$(cd "${SCRIPT_PATH%/*}/" && pwd)"
+SCRIPT_FILE="${SCRIPT_DIR}/${SCRIPT_PATH##*/}"
 CHECKOUT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
 REGISTER_SCRIPT="${CHECKOUT}/flowtree/runtime/agent/linux/register-unit.sh"
 RUNNER_SCRIPT="${CHECKOUT}/tools/ci/macos/runner.sh"
@@ -114,7 +121,20 @@ REQUIRED_TOOLS=(java mvn curl jq git)
 # under that PATH before any job does; install requires and screens them too.
 RUNNER_HELPERS=(dirname uname sed head tail tar rm mkdir hostname id find ls awk ps tr sleep renice)
 
-usage() { sed -n '4,/^$/p' "${SCRIPT_DIR}/$(basename "${BASH_SOURCE[0]}")" | sed 's/^# \{0,1\}//'; }
+# Prints the header comment, from line 4 to the first empty line, without
+# each line's leading "# ".
+usage() {
+    local line n=0
+    while IFS= read -r line; do
+        n=$((n + 1))
+        [ "${n}" -ge 4 ] || continue
+        [ -n "${line}" ] || break
+        case "${line}" in
+            "#"*) line="${line#\#}"; line="${line# }" ;;
+        esac
+        printf '%s\n' "${line}"
+    done < "${SCRIPT_FILE}"
+}
 
 COMMAND="${1:-}"
 case "${COMMAND}" in
@@ -182,16 +202,19 @@ else
     ENV_FILE="${SCRIPT_DIR}/.env"
 fi
 
-if [ "$(uname -s)" != "Linux" ]; then
-    echo "ERROR: this is the Linux host runner; on macOS use: tools/bin/fleet macos ${COMMAND}" >&2
-    exit 1
-fi
-if [ "$(id -u)" -eq 0 ]; then
+case "${OSTYPE:-}" in
+    linux*) ;;
+    *)
+        echo "ERROR: this is the Linux host runner; on macOS use: tools/bin/fleet macos ${COMMAND}" >&2
+        exit 1
+        ;;
+esac
+if [ "${EUID}" -eq 0 ]; then
     echo "ERROR: run this as an administrator, not as root; it calls sudo where it needs to." >&2
     exit 1
 fi
 require_system_tools systemctl journalctl sudo getent stat awk cut head find ls ps \
-    hostname env sleep readlink rm
+    hostname env sleep readlink rm dirname basename sed id
 
 # Every path from here on is absolute; `sudo -u <runner>` keeps the working
 # directory, which the runner account may not be able to enter.
@@ -1005,7 +1028,8 @@ cmd_logs() {
 
 # ---------- Dispatch ----------
 
-# Before any command runs sudo or a systemd tool.
+# Before any command runs sudo or a systemd tool. Only the screen's own checks
+# have run a program before this point.
 screen_system_tools
 
 case "${COMMAND}" in
