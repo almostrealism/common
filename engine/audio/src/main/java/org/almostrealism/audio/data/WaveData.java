@@ -35,8 +35,13 @@ import org.almostrealism.graph.temporal.WaveCell;
 import org.almostrealism.graph.temporal.WaveCellData;
 import org.almostrealism.io.Console;
 
+import org.apache.commons.codec.binary.Hex;
+import org.apache.commons.codec.digest.DigestUtils;
+
 import java.io.File;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
@@ -114,6 +119,9 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 
 	/** When true, emits warnings for unusual conditions such as null wave data. */
 	public static boolean enableWarnings = false;
+
+	/** Number of samples read from the host at a time by {@link #digest()}. */
+	private static final int DIGEST_BLOCK = 1 << 16;
 
 	/** Compiled magnitude computation applied to FFT output to obtain real-valued spectrum. */
 	private static final Evaluable<PackedCollection> magnitude;
@@ -266,6 +274,35 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 		}
 
 		return getData().getShape().length(1);
+	}
+
+	/**
+	 * Returns a digest of this audio as it sounds: its channel count, frame count,
+	 * sample rate and every sample value. Two files that decode to the same audio
+	 * have the same digest however their bytes differ (other metadata chunks, a
+	 * different container), which the content identifier of a file, a hash of its
+	 * bytes, cannot tell. The samples are read from the host in blocks, so the
+	 * digest never holds a second copy of the whole recording.
+	 *
+	 * @return the SHA-256 digest of the decoded audio, as lower-case hexadecimal
+	 */
+	public String digest() {
+		MessageDigest digest = DigestUtils.getSha256Digest();
+		int total = getData().getMemLength();
+		digest.update(ByteBuffer.allocate(3 * Integer.BYTES)
+				.putInt(getChannelCount()).putInt(getFrameCount()).putInt(getSampleRate()).array());
+
+		ByteBuffer block = ByteBuffer.allocate(DIGEST_BLOCK * Double.BYTES);
+		for (int offset = 0; offset < total; offset += DIGEST_BLOCK) {
+			block.clear();
+			for (double sample : getData().toArray(offset, Math.min(DIGEST_BLOCK, total - offset))) {
+				block.putDouble(sample);
+			}
+
+			digest.update(block.array(), 0, block.position());
+		}
+
+		return Hex.encodeHexString(digest.digest());
 	}
 
 	/**

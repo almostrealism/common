@@ -41,7 +41,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * Group-aware companion to {@link AudioLibrary}: stores {@link Audio.AudioLayerGroup}s
@@ -76,17 +78,15 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 	/** Directory into which member WAVs are copied, content-addressed as {@code <md5>.wav}. */
 	private final File libraryRoot;
 
-	/** Canonical paths the saved groups claim, as of {@link #claimedGeneration}. */
-	private Set<String> claimedPaths;
+	/** How many groups have been saved through this coordinator. */
+	private final AtomicLong saves = new AtomicLong();
 
-	/** Index generation {@link #claimedPaths} was worked out from. */
-	private long claimedGeneration = -1;
+	/** Canonical paths the saved groups claim. */
+	private final Derivation<Set<String>> claimedPaths = new Derivation<>(this::workOutClaimedPaths);
 
-	/** Captured pitch by canonical path, as of {@link #pitchGeneration}. */
-	private Map<String, KeyPosition<?>> capturedPitches;
-
-	/** Index generation {@link #capturedPitches} was worked out from. */
-	private long pitchGeneration = -1;
+	/** Captured pitch by canonical path. */
+	private final Derivation<Map<String, KeyPosition<?>>> capturedPitches =
+			new Derivation<>(this::workOutCapturedPitches);
 
 	/**
 	 * Creates a coordinator over the given library and group store.
@@ -165,7 +165,9 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 	 * reason: this is asked while the tree is being built. A library that has
 	 * not been indexed claims nothing, so nothing is hidden — the tree shows
 	 * what it showed before rather than losing rows it cannot yet justify
-	 * losing.</p>
+	 * losing. The members of a group saved through {@link #includeGroup} are
+	 * the exception: the save indexes them, so they are claimed from the
+	 * moment it returns rather than from the next refresh.</p>
 	 *
 	 * <p>Reported as canonical paths, which is the form the index holds and so
 	 * the form a caller can compare against without asking the filesystem
@@ -178,11 +180,11 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 	 * @return the claimed files, by canonical path
 	 */
 	public Set<String> claimedPaths() {
-		if (library == null) return Set.of();
+		return library == null ? Set.of() : claimedPaths.get();
+	}
 
-		Set<String> cached = derived(claimedPaths, claimedGeneration);
-		if (cached != null) return cached;
-
+	/** Works out {@link #claimedPaths()} from the index and the stored groups. */
+	private Set<String> workOutClaimedPaths() {
 		Set<String> claimed = new HashSet<>();
 
 		for (Audio.AudioLayerGroup group : allGroups()) {
@@ -192,9 +194,7 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 			}
 		}
 
-		claimedGeneration = library.getIndexGeneration();
-		claimedPaths = Collections.unmodifiableSet(claimed);
-		return claimedPaths;
+		return Collections.unmodifiableSet(claimed);
 	}
 
 	/**
@@ -213,24 +213,72 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 	}
 
 	/**
-	 * Returns a derived value if it is still current, or {@code null} if it
-	 * must be worked out again.
+	 * A value worked out from the library's index and the saved groups, kept
+	 * until either changes.
 	 *
 	 * <p>Anything derived from the library's index is only as good as the index
 	 * it was derived from, and the index is rebuilt whenever the library is
 	 * refreshed. Holding a derivation until told to drop it does not work here:
-	 * what would have to do the telling is the thing that saved a group, which
-	 * has no reason to know that anything was derived. Comparing generations
-	 * asks the index instead, which always knows.</p>
+	 * what changes the index has no reason to know that anything was derived
+	 * from it. Comparing generations asks the index instead, which always
+	 * knows. The groups are the other input, and those change only through
+	 * {@link #includeGroup}, which counts its saves; a save that reuses members
+	 * already in the library leaves the index exactly as it was, so the
+	 * generation alone would keep a derivation that knows nothing of the new
+	 * group.</p>
 	 *
-	 * @param value      the derived value, or {@code null} if never worked out
-	 * @param generation the index generation it was derived from
-	 * @param <T>        the derived type
-	 * @return the value if still current, otherwise {@code null}
+	 * <p>The generation and the save count are read <em>before</em> the value is
+	 * worked out, so a change made while it is being worked out leaves it
+	 * marked as older than the change, and it is worked out again.</p>
+	 *
+	 * @param <T> the derived type
 	 */
-	private <T> T derived(T value, long generation) {
-		return value != null && generation == library.getIndexGeneration() ? value : null;
+	private final class Derivation<T> {
+		/** Works the value out. */
+		private final Supplier<T> derive;
+
+		/** The value with what it was worked out from, or {@code null} if never worked out. */
+		private volatile Derived<T> current;
+
+		/**
+		 * Creates a derivation that works its value out with {@code derive}.
+		 *
+		 * @param derive works the value out
+		 */
+		Derivation(Supplier<T> derive) {
+			this.derive = derive;
+		}
+
+		/**
+		 * Returns the value, working it out again if the index or the groups
+		 * have changed since it was last worked out.
+		 *
+		 * @return the current value
+		 */
+		T get() {
+			long generation = library.getIndexGeneration();
+			long saved = saves.get();
+
+			Derived<T> cached = current;
+			if (cached != null && cached.generation() == generation && cached.saves() == saved) {
+				return cached.value();
+			}
+
+			T value = derive.get();
+			current = new Derived<>(value, generation, saved);
+			return value;
+		}
 	}
+
+	/**
+	 * A derived value and what it was worked out from.
+	 *
+	 * @param value      the value
+	 * @param generation the index generation it was worked out from
+	 * @param saves      the number of saves it was worked out after
+	 * @param <T>        the derived type
+	 */
+	private record Derived<T>(T value, long generation, long saves) { }
 
 	/**
 	 * Returns a group standing for a file that no saved group claims.
@@ -350,11 +398,11 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 	 * @return the captured pitch of each file that has one, by canonical path
 	 */
 	public Map<String, KeyPosition<?>> capturedPitches() {
-		if (library == null) return Map.of();
+		return library == null ? Map.of() : capturedPitches.get();
+	}
 
-		Map<String, KeyPosition<?>> cached = derived(capturedPitches, pitchGeneration);
-		if (cached != null) return cached;
-
+	/** Works out {@link #capturedPitches()} from the index and the stored groups. */
+	private Map<String, KeyPosition<?>> workOutCapturedPitches() {
 		Map<String, KeyPosition<?>> pitches = new HashMap<>();
 
 		for (Audio.AudioLayerGroup group : allGroups()) {
@@ -373,9 +421,7 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 			}
 		}
 
-		pitchGeneration = library.getIndexGeneration();
-		capturedPitches = Collections.unmodifiableMap(pitches);
-		return capturedPitches;
+		return Collections.unmodifiableMap(pitches);
 	}
 
 	/**
@@ -581,7 +627,14 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 	 *
 	 * <p>A member already present in the library is reused where it lies and is
 	 * not copied again, so {@code targetSource} is consulted only for members
-	 * being added.</p>
+	 * being added. Two members of one group with identical audio are one
+	 * sound, and are written once.</p>
+	 *
+	 * <p>Every member is indexed as it is stored, so the group claims its
+	 * members (see {@link #claimedPaths()}) as soon as this returns, without
+	 * waiting for the library to be refreshed. A member written by a save that
+	 * is then rolled back stays recorded in the index, but the index never
+	 * resolves to a file that is gone.</p>
 	 *
 	 * @param group        the staged group to save
 	 * @param wavSource    resolves the source WAV file for an audio layer
@@ -623,6 +676,7 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 
 			Audio.AudioLayerGroup slimGroup = slim.build();
 			groupStore.put(slimGroup);
+			saves.incrementAndGet();
 			return Optional.of(slimGroup.getKey());
 		} catch (Exception e) {
 			warn("Failed to save group " + group.getKey() + " (" + e.getMessage() + "); rolling back");
@@ -684,6 +738,14 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 				wavsWritten.add(target);
 			}
 		}
+
+		/* Indexed now rather than at the next refresh. Until it is, the
+		   member is invisible to everything that reads the index: the group
+		   claims no file, so the member also shows as a loose row; and a
+		   later member of this same save with identical audio finds nothing
+		   to reuse, and is written again under its own name as an unclaimed
+		   copy. */
+		library.indexFile(target);
 
 		// Route through the existing single-sample analysis path so the member
 		// lands in the main details store with its similarity embedding.

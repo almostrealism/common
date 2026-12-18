@@ -36,13 +36,17 @@ import org.junit.Test;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Stream;
 
@@ -301,13 +305,15 @@ public class AudioLayerGroupLibraryTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A group claims nothing until the library it reads through is indexed.
+	 * A group read back from the store claims nothing until the library it reads
+	 * through is indexed.
 	 *
 	 * <p>Claims are resolved through the identifier index, which is what lets
 	 * them be asked for while a tree is being built without that question
 	 * re-entering the build. The cost is that the answer is empty until the
 	 * index exists, and a caller that asks too early is told — accurately — that
-	 * nothing is claimed.</p>
+	 * nothing is claimed. (A group saved in this session is different: the save
+	 * indexes its members as it writes them.)</p>
 	 *
 	 * <p>This is a live ordering hazard rather than a theoretical one, because
 	 * the walk that builds the index is the walk that builds the tree: anything
@@ -328,13 +334,19 @@ public class AudioLayerGroupLibraryTest extends TestSuiteBase {
 				.addLayers(audioLayer("layerA", id))
 				.build();
 
-		Ctx ctx = open();
+		Ctx saving = open();
 
 		try {
 			Assert.assertTrue("Group save should succeed",
-					ctx.coordinator.includeGroup(group, byLayerId(Map.of("layerA", wav)))
+					saving.coordinator.includeGroup(group, byLayerId(Map.of("layerA", wav)))
 							.isPresent());
+		} finally {
+			saving.close();
+		}
 
+		Ctx ctx = open();
+
+		try {
 			Assert.assertTrue("An unindexed library claims nothing",
 					ctx.coordinator.claimedPaths().isEmpty());
 
@@ -344,6 +356,212 @@ public class AudioLayerGroupLibraryTest extends TestSuiteBase {
 					ctx.coordinator.claimedPaths().isEmpty());
 		} finally {
 			ctx.close();
+		}
+	}
+
+	/**
+	 * Every file a saved capture writes is claimed once the library has been
+	 * refreshed, even when the claims were worked out (and cached) before the
+	 * save.
+	 *
+	 * <p>Mirrors what Rings does when a capture is added to the library: each
+	 * member is written to a readable name chosen the way Rings chooses it
+	 * ({@link #availableFile}), and the library is then refreshed. A member
+	 * that is not claimed gets a loose row of its own in the library tree as
+	 * well as its row under the group.</p>
+	 */
+	@Test(timeout = 180000)
+	public void captureMembersAreClaimedAfterRefresh() throws Exception {
+		Ctx ctx = new Ctx(true);
+
+		try {
+			ctx.rescan();
+			Assert.assertTrue("Nothing is claimed before any group is saved",
+					ctx.coordinator.claimedPaths().isEmpty());
+
+			saveCapture(ctx, captureSources("Synth", "C3", 130.8, "D#3", 155.6,
+					"G3", 196.0, "A#3", 233.1));
+			ctx.rescan();
+
+			assertEveryLibraryFileClaimed(ctx, 4);
+		} finally {
+			ctx.close();
+		}
+	}
+
+	/**
+	 * Every file a saved capture writes is claimed as soon as the save returns,
+	 * without waiting for the library to be refreshed.
+	 *
+	 * <p>A library tree can be filtered again at any moment — a search does
+	 * exactly that — and the refresh that would re-index the library runs
+	 * later, on another thread. Anything shown in that window must already
+	 * know which files the new group claims.</p>
+	 */
+	@Test(timeout = 180000)
+	public void captureMembersAreClaimedWhenTheSaveReturns() throws Exception {
+		Ctx ctx = new Ctx(true);
+
+		try {
+			ctx.rescan();
+			Assert.assertTrue("Nothing is claimed before any group is saved",
+					ctx.coordinator.claimedPaths().isEmpty());
+
+			saveCapture(ctx, captureSources("Synth", "C3", 130.8, "A#3", 233.1));
+
+			assertEveryLibraryFileClaimed(ctx, 2);
+		} finally {
+			ctx.close();
+		}
+	}
+
+	/**
+	 * Members whose content is already in the library are referenced where they
+	 * lie, so the save leaves no second copy of them to show as loose rows; and
+	 * the copies they reference are claimed as soon as the save returns,
+	 * although reusing them changes nothing in the library's index.
+	 */
+	@Test(timeout = 180000)
+	public void captureMembersAlreadyInTheLibraryAreNotCopiedAgain() throws Exception {
+		Map<String, File> sources = captureSources("Synth", "C3", 130.8, "A#3", 233.1);
+		Path imported = Files.createDirectories(libraryRoot.resolve("Imports"));
+		Files.copy(sources.get("Synth C3").toPath(), imported.resolve("take 6.wav"));
+		Files.copy(sources.get("Synth A#3").toPath(), imported.resolve("take 7.wav"));
+
+		Ctx ctx = new Ctx(true);
+
+		try {
+			ctx.rescan();
+			ctx.coordinator.claimedPaths();
+
+			saveCapture(ctx, sources);
+			assertEveryLibraryFileClaimed(ctx, 2);
+
+			ctx.rescan();
+			assertEveryLibraryFileClaimed(ctx, 2);
+		} finally {
+			ctx.close();
+		}
+	}
+
+	/**
+	 * Two members of one capture that rendered identical audio are one sound,
+	 * so the save writes it once and leaves no unclaimed copy behind.
+	 */
+	@Test(timeout = 180000)
+	public void identicalCaptureMembersLeaveNoUnclaimedCopy() throws Exception {
+		Map<String, File> sources = captureSources("Synth", "C3", 130.8, "A#3", 233.1);
+		File repeat = stagingDir.resolve("Synth A3.wav").toFile();
+		Files.copy(sources.get("Synth A#3").toPath(), repeat.toPath());
+		sources.put("Synth A3", repeat);
+
+		Ctx ctx = new Ctx(true);
+
+		try {
+			ctx.rescan();
+			ctx.coordinator.claimedPaths();
+
+			saveCapture(ctx, sources);
+			assertEveryLibraryFileClaimed(ctx, 2);
+
+			ctx.rescan();
+
+			assertEveryLibraryFileClaimed(ctx, 2);
+		} finally {
+			ctx.close();
+		}
+	}
+
+	/**
+	 * Writes one staged WAV per note of a capture and returns them by member
+	 * name ({@code "<instrument> <note>"}), the way Rings names capture members.
+	 *
+	 * @param instrument     the capture's name
+	 * @param notesAndPitches alternating note names and frequencies in Hz
+	 * @return the staged WAVs, by member name, in note order
+	 * @throws IOException if a WAV cannot be written
+	 */
+	private Map<String, File> captureSources(String instrument, Object... notesAndPitches)
+			throws IOException {
+		Map<String, File> sources = new LinkedHashMap<>();
+		for (int i = 0; i < notesAndPitches.length; i += 2) {
+			String member = instrument + " " + notesAndPitches[i];
+			sources.put(member, stagingWav(member, (Double) notesAndPitches[i + 1]));
+		}
+		return sources;
+	}
+
+	/**
+	 * Saves a capture as Rings does: one audio layer per member, keyed by the
+	 * member's name, each written to the library file {@link #availableFile}
+	 * picks for that name.
+	 *
+	 * @param ctx     the open library
+	 * @param sources the staged WAVs, by member name
+	 */
+	private void saveCapture(Ctx ctx, Map<String, File> sources) {
+		Audio.AudioLayerGroup.Builder group = Audio.AudioLayerGroup.newBuilder().setKey("Synth");
+		sources.forEach((member, wav) -> group.addLayers(audioLayer(member, identifier(wav))));
+
+		Optional<String> key = ctx.coordinator.includeGroup(group.build(), byLayerId(sources),
+				layer -> availableFile(layer.getLayerId() + ".wav"));
+		Assert.assertTrue("Capture save should succeed", key.isPresent());
+	}
+
+	/**
+	 * Returns the first unused file in the library root for a name, adding
+	 * {@code _0}, {@code _1}, ... before the extension while the name is taken
+	 * — the policy of Rings' {@code AudioLibraryUI.getAvailableFile}.
+	 *
+	 * @param fileName the requested file name, with extension
+	 * @return a file in the library root that does not yet exist
+	 */
+	private File availableFile(String fileName) {
+		int dot = fileName.lastIndexOf('.');
+		String stem = dot < 0 ? fileName : fileName.substring(0, dot);
+		String suffix = dot < 0 ? "" : fileName.substring(dot);
+
+		Path target = libraryRoot.resolve(fileName);
+		for (int j = 0; Files.exists(target); j++) {
+			target = libraryRoot.resolve(stem + "_" + j + suffix);
+		}
+
+		return target.toFile();
+	}
+
+	/**
+	 * Asserts the library root holds the expected number of audio files and
+	 * that the saved groups claim every one of them, comparing canonical paths
+	 * of the files a directory listing finds — the form a library tree asks
+	 * about.
+	 *
+	 * @param ctx      the open library
+	 * @param expected how many audio files the library root should hold
+	 * @throws IOException if the library root cannot be listed
+	 */
+	private void assertEveryLibraryFileClaimed(Ctx ctx, int expected) throws IOException {
+		List<String> listed;
+		try (Stream<Path> walk = Files.walk(libraryRoot)) {
+			listed = walk.filter(Files::isRegularFile)
+					.filter(p -> p.toString().endsWith(".wav"))
+					.map(p -> {
+						try {
+							return p.toFile().getCanonicalPath();
+						} catch (IOException e) {
+							throw new UncheckedIOException(e);
+						}
+					})
+					.sorted().toList();
+		}
+
+		Set<String> claimed = ctx.coordinator.claimedPaths();
+		log("Library files: " + listed);
+		log("Claimed: " + claimed);
+
+		Assert.assertEquals("Library files " + listed, expected, listed.size());
+		for (String path : listed) {
+			Assert.assertTrue(path + " is not claimed by any group, so it would also show"
+					+ " as a loose row; claimed: " + claimed, claimed.contains(path));
 		}
 	}
 
@@ -385,11 +603,29 @@ public class AudioLayerGroupLibraryTest extends TestSuiteBase {
 		/** The group-save coordinator under test. */
 		final AudioLayerGroupLibrary coordinator;
 
-		/** Opens fresh store, library, group store, and coordinator instances. */
+		/** The library's file tree, when it is one that keeps its listing; otherwise {@code null}. */
+		final ListedRoot listedRoot;
+
+		/**
+		 * Opens fresh store, library, group store, and coordinator instances over
+		 * a file tree that lists the library root afresh on every walk.
+		 */
 		Ctx() {
+			this(false);
+		}
+
+		/**
+		 * Opens fresh store, library, group store, and coordinator instances.
+		 *
+		 * @param keepListing whether the library's file tree keeps its listing of
+		 *                    the root until {@link #rescan() rescanned}, as the
+		 *                    library tree in Rings does
+		 */
+		Ctx(boolean keepListing) {
 			this.store = new ProtobufWaveDetailsStore(storeDir.toFile());
-			this.library = new AudioLibrary(
-					new FileWaveDataProviderNode(libraryRoot.toFile()), SAMPLE_RATE, store);
+			this.listedRoot = keepListing ? new ListedRoot(libraryRoot.toFile()) : null;
+			this.library = new AudioLibrary(keepListing ? listedRoot
+					: new FileWaveDataProviderNode(libraryRoot.toFile()), SAMPLE_RATE, store);
 			this.library.getWaveDetailsFactory()
 					.setFeatureProvider(new LogSpectrumFeatureProvider(
 						DiskStoreAudioLibraryTest.FEATURE_FRAMES,
@@ -398,11 +634,51 @@ public class AudioLayerGroupLibraryTest extends TestSuiteBase {
 			this.coordinator = new AudioLayerGroupLibrary(library, groupStore, libraryRoot.toFile());
 		}
 
+		/**
+		 * Lists the library again and refreshes it, which re-indexes it — what
+		 * Rings does once a capture has been added to the library.
+		 */
+		void rescan() {
+			if (listedRoot != null) listedRoot.reset();
+			library.refresh();
+		}
+
 		/** Stops the library and closes both stores. */
 		void close() {
 			library.stop();
 			store.close();
 			groupStore.close();
+		}
+	}
+
+	/**
+	 * A library root that keeps its listing until {@link #reset() reset}, so a
+	 * walk of the library does not see files written since, as with the library
+	 * tree in Rings. Only the root's own listing is kept; that is where a
+	 * capture's members are written.
+	 */
+	private static final class ListedRoot extends FileWaveDataProviderNode {
+		/** The listing of the root, or {@code null} until it is next asked for. */
+		private Collection<FileWaveDataProviderNode> listing;
+
+		/**
+		 * Creates a root over the given directory.
+		 *
+		 * @param root the library directory
+		 */
+		ListedRoot(File root) {
+			super(root);
+		}
+
+		@Override
+		public synchronized Collection<FileWaveDataProviderNode> getChildren() {
+			if (listing == null) listing = super.getChildren();
+			return listing;
+		}
+
+		/** Discards the listing, so the next walk lists the directory again. */
+		synchronized void reset() {
+			listing = null;
 		}
 	}
 

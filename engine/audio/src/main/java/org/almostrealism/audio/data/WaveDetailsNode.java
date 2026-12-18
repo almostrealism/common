@@ -18,8 +18,11 @@ package org.almostrealism.audio.data;
 
 import io.almostrealism.relation.Tree;
 import org.almostrealism.audio.AudioLibrary;
+import org.almostrealism.io.ConsoleFeatures;
+import org.almostrealism.io.SystemUtils;
 
 import java.io.File;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -29,6 +32,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 /**
@@ -48,7 +52,10 @@ import java.util.stream.Collectors;
  * <p>
  * Within one node's children each file appears once, and a sound saved under
  * several paths (which gives it several content identifiers, and so several
- * records) is listed once, under the first of its paths to rank.
+ * records) is listed once, under the first of its paths to rank. Two files
+ * with the same name are the same sound when they score the same, or when they
+ * decode to the same audio (see {@link WaveData#digest()}); two different
+ * sounds that share a name are both listed.
  * <p>
  * Similarity scores are computed by
  * {@link AudioLibrary#getNearestSimilarities(WaveDetails, int, Set)}, which scores
@@ -68,7 +75,7 @@ import java.util.stream.Collectors;
  * @see WaveDetails
  * @see Tree
  */
-public class WaveDetailsNode implements Tree<WaveDetailsNode> {
+public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 	/**
 	 * Comparator for sorting similarity scores in descending order.
 	 * Higher similarity values appear first.
@@ -87,6 +94,24 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode> {
 	 * same name to be taken as the same sound.
 	 */
 	private static final double SAME_SOUND_TOLERANCE = 1e-5;
+
+	/** The digest recorded for a file that cannot be decoded, which matches no other. */
+	private static final String UNREADABLE = "";
+
+	/**
+	 * Digests of decoded audio, by content identifier. Only files sharing a name
+	 * with another file in a column are ever decoded, so this holds an entry for
+	 * a small part of a library at most.
+	 */
+	private static final Map<String, String> audioDigests = new ConcurrentHashMap<>();
+
+	/**
+	 * When set, every candidate child that is dropped, or kept under a file name
+	 * already listed in its column, is logged with its content identifier, path
+	 * and score. Read from {@code AR_EXPLORE_VERBOSE} ({@code enabled} or
+	 * {@code disabled}); off by default.
+	 */
+	public static boolean enableVerbose = SystemUtils.isEnabled("AR_EXPLORE_VERBOSE").orElse(false);
 
 	/**
 	 * The audio library containing all available samples and similarity data.
@@ -250,7 +275,7 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode> {
 		PathResolver paths = new PathResolver();
 		Set<String> listedPaths = new HashSet<>();
 		List<ListedSound> listedSounds = new ArrayList<>();
-		if (resourcePath != null) listedSounds.add(ListedSound.of(resourcePath, 1.0));
+		if (resourcePath != null) listedSounds.add(ListedSound.of(details.getIdentifier(), resourcePath, 1.0));
 
 		List<WaveDetailsNode> nodes = new ArrayList<>();
 		for (Map.Entry<String, Double> entry : similarities.entrySet().stream().sorted(comparator).toList()) {
@@ -258,15 +283,34 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode> {
 			if (excluded.contains(entry.getKey())) continue;
 
 			String path = paths.pathFor(entry.getKey());
-			if (path == null || !listedPaths.add(path)) continue;
+			if (path == null) {
+				logCandidate("Dropped (no file)", entry.getKey(), null, entry.getValue());
+				continue;
+			} else if (!listedPaths.add(path)) {
+				logCandidate("Dropped (path already listed)", entry.getKey(), path, entry.getValue());
+				continue;
+			}
 
 			// The same sound saved under another path has its own identifier, and
 			// so its own record, but it is the same file as far as the user can tell
-			ListedSound sound = ListedSound.of(path, entry.getValue());
-			if (listedSounds.stream().anyMatch(sound::sameAs)) continue;
+			ListedSound sound = ListedSound.of(entry.getKey(), path, entry.getValue());
+			List<ListedSound> sameName = listedSounds.stream().filter(sound::sameName).toList();
+			ListedSound same = sameName.stream().filter(listed -> sameSound(sound, listed)).findFirst().orElse(null);
+			if (same != null) {
+				logCandidate("Dropped (same sound as " + same.path() + ")", entry.getKey(), path, entry.getValue());
+				continue;
+			}
 
 			WaveDetails d = library.get(entry.getKey());
-			if (d == null) continue;
+			if (d == null) {
+				logCandidate("Dropped (no details)", entry.getKey(), path, entry.getValue());
+				continue;
+			}
+
+			if (!sameName.isEmpty()) {
+				logCandidate("Kept (name already listed at " + sameName.get(0).path() + ")",
+						entry.getKey(), path, entry.getValue());
+			}
 
 			listedSounds.add(sound);
 			nodes.add(new WaveDetailsNode(library, d, path, childLimit, null));
@@ -320,34 +364,100 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode> {
 	}
 
 	/**
-	 * A sound already listed in a column, identified as the user sees it: by
-	 * its file name, together with its similarity to the column's query. Two
-	 * records with the same name and the same similarity hold the same audio
-	 * (identical features give identical scores), however their bytes differ.
+	 * Returns whether two listed sounds with the same file name are the same
+	 * sound. They are when their similarity to the column's query is the same
+	 * (identical features give identical scores), or when they decode to the same
+	 * audio: the same sound saved with different bytes (other metadata chunks, a
+	 * re-save) can come out with slightly different features, and so a slightly
+	 * different score, while two different sounds that happen to share a name
+	 * never decode to the same samples.
 	 *
-	 * @param name       the file name
+	 * @param sound  the candidate
+	 * @param listed a sound already listed with the same name
+	 * @return true if both are the same sound
+	 */
+	private boolean sameSound(ListedSound sound, ListedSound listed) {
+		if (Math.abs(sound.similarity() - listed.similarity()) < SAME_SOUND_TOLERANCE) return true;
+
+		String digest = audioDigest(sound);
+		return !digest.isEmpty() && digest.equals(audioDigest(listed));
+	}
+
+	/**
+	 * Returns the {@link WaveData#digest() digest of the decoded audio} of the
+	 * given sound, decoding its file the first time the sound's content
+	 * identifier is asked for and answering from {@link #audioDigests} after
+	 * that. A content identifier names the file's bytes, so the audio it decodes
+	 * to never changes.
+	 *
+	 * @param sound the sound
+	 * @return the digest, or an empty string if the file cannot be decoded
+	 */
+	private String audioDigest(ListedSound sound) {
+		if (sound.identifier() == null) return UNREADABLE;
+
+		return audioDigests.computeIfAbsent(sound.identifier(), id -> {
+			WaveData data = null;
+
+			try {
+				data = WaveData.load(new File(sound.path()));
+				return data == null ? UNREADABLE : data.digest();
+			} catch (IOException | RuntimeException e) {
+				warn("Could not decode " + sound.path() + " to compare it with a file of the same name", e);
+				return UNREADABLE;
+			} finally {
+				if (data != null) data.destroy();
+			}
+		});
+	}
+
+	/**
+	 * Logs, when {@link #enableVerbose} is set, what became of a candidate child
+	 * that was dropped, or kept under a name already listed in the column.
+	 *
+	 * @param outcome    what became of the candidate
+	 * @param identifier its content identifier
+	 * @param path       its file path, or {@code null} if it has none
+	 * @param similarity its similarity to this node
+	 */
+	private void logCandidate(String outcome, String identifier, String path, double similarity) {
+		if (enableVerbose) {
+			log(outcome + ": " + identifier + " at " + path + " (score " + similarity + ")");
+		}
+	}
+
+	/**
+	 * A sound already listed in a column, identified as the user sees it: by
+	 * its file name, together with its similarity to the column's query, its
+	 * content identifier and the file it was listed from.
+	 *
+	 * @param identifier the content identifier, or {@code null} if unknown
+	 * @param path       the file path
+	 * @param name       the lower-cased file name
 	 * @param similarity the similarity to the column's query
 	 */
-	private record ListedSound(String name, double similarity) {
+	private record ListedSound(String identifier, String path, String name, double similarity) {
 		/**
 		 * Creates the entry for the file at the given path.
 		 *
+		 * @param identifier the content identifier
 		 * @param path       the file path
 		 * @param similarity the similarity to the column's query
 		 * @return the entry
 		 */
-		static ListedSound of(String path, double similarity) {
-			return new ListedSound(new File(path).getName().toLowerCase(Locale.ROOT), similarity);
+		static ListedSound of(String identifier, String path, double similarity) {
+			return new ListedSound(identifier, path,
+					new File(path).getName().toLowerCase(Locale.ROOT), similarity);
 		}
 
 		/**
-		 * Returns whether this and the given entry are the same sound.
+		 * Returns whether this and the given entry have the same file name.
 		 *
 		 * @param other the other entry
-		 * @return true if both have the same name and the same similarity
+		 * @return true if both have the same name, ignoring case
 		 */
-		boolean sameAs(ListedSound other) {
-			return name.equals(other.name) && Math.abs(similarity - other.similarity) < SAME_SOUND_TOLERANCE;
+		boolean sameName(ListedSound other) {
+			return name.equals(other.name);
 		}
 	}
 
