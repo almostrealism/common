@@ -33,8 +33,9 @@ Shape of the result:
 - **`ar-mcp-framework`**, a named JPMS module. It contains the protocol (JSON-RPC 2.0, MCP
   lifecycle, `tools/list`, `tools/call`), the stdio and streamable-HTTP transports, and
   authentication (the `armt_tmp_` HMAC tokens and the static token file). It exports only an
-  API package with annotations, `Caller`, result and failure types, a launcher entry point,
-  and the `TemporaryTokens` codec (whose export is open, [Q17](#8-open-questions-for-the-owner)).
+  API package with annotations, `Caller`, result and failure types, and a launcher entry
+  point. The `TemporaryTokens` codec stays unexported: the framework mints ar-manager's
+  upstream tokens itself ([Q17](#8-open-questions-for-the-owner)).
   Transport, protocol, binding and auth internals are in non-exported, non-opened packages.
   Tool code cannot name them at compile time and cannot reach them by reflection.
 - **`ar-mcp-testing`**, a harness that drives a server through its real transport in a child
@@ -107,9 +108,14 @@ modules do not leave when the servers do; see [§5.6](#56-retiring-the-python-se
 ### 1.3 Authentication today
 
 - **Token format.** `armt_tmp_{b64url(HMAC-SHA256(payload))}:{b64url(payload)}`, with payload
-  `{workstreamId}:{jobId}:{expiryEpochSeconds}`, base64url without padding, 12-hour TTL.
+  `{workstreamId}:{jobId}:{expiryEpochSeconds}`, base64url without padding. Job tokens
+  minted by the controller have a 12-hour TTL.
 - **Minting** is done by `SecretsRequestHandler.generateTemporaryToken`, called from
   `FlowTreeApiEndpoint.handleSubmit`, `SlackListener` and `CompletionListenerFanout`.
+  ar-manager mints too: `auth.py::_mint_temp_token(workstream_id, job_id="ar-manager",
+  ttl_seconds=60)`, called with only a workstream id by `workspace_secret_list_names` and
+  `workspace_secret_render_file` in `workspace_tools.py`, so those tokens name the job
+  `ar-manager` and live 60 seconds.
 - **Shared secret.** `AR_MANAGER_SHARED_SECRET_FILE`, then `AR_MANAGER_SHARED_SECRET`, on both
   sides.
 - **Verification in ar-manager.** `auth.py::_validate_temp_token` gives every temp token
@@ -310,8 +316,9 @@ module org.almostrealism.mcp {
     exports org.almostrealism.mcp.api;        // annotations, ToolArguments, ToolHandler,
                                               // Caller, ForwardingCredential, UpstreamClient,
                                               // ToolFailure, StringValue, results
-    exports org.almostrealism.mcp.tokens;     // TemporaryTokens (§5.3); see the note below
     exports org.almostrealism.mcp.launch;     // McpServerDefinition (SPI), Launcher.main
+
+    // Not exported: org.almostrealism.mcp.tokens (TemporaryTokens, §5.3); see the note below
 
     uses org.almostrealism.mcp.launch.McpServerDefinition;
     // No `opens`. Internal packages: .protocol, .transport.stdio, .transport.http,
@@ -337,22 +344,28 @@ Consequences:
   current request. The handler is invoked with exactly `(A arguments, Caller caller)`.
 
 **Where `TemporaryTokens` lives.** §5.3 makes `TemporaryTokens` the one token codec, used by
-the controller and ar-manager. Earlier drafts listed neither it nor its package in the
-exports. Two facts settle where it goes:
+the controller and ar-manager. It lives in its own package, `org.almostrealism.mcp.tokens`,
+which the block above does not export to server modules:
 
 - The controller (`flowtree/runtime`) runs on the class path. There the framework jar is part
   of the unnamed module and its `module-info` is ignored, so the controller needs no export.
   It can see the internal packages too, which costs nothing because the controller never
   hosts tool code.
-- ar-manager is a named module on the module path. Its tools mint workstream-scoped tokens
-  (§2.3, the `workspace_secret_*` tools), so its tool code needs an exported minting API.
-  A qualified export (`exports ... to org.almostrealism.mcp.manager`) would limit it to
-  ar-manager. An unqualified export also hands the API to every other server module.
+- ar-manager is a named module on the module path, and its tools mint workstream-scoped tokens
+  today (§1.3, the `workspace_secret_*` tools). Following the recommendation of
+  [Q17](#8-open-questions-for-the-owner), the framework mints them instead: the exported API
+  offers a method that takes a workstream id and returns a `ForwardingCredential`, using the
+  shared secret from the server's `AuthConfiguration`. A server launched without a shared
+  secret gets a launch-time failure if it declares a tool that needs one. Tool code never
+  holds the secret or a token string.
+  <!-- TODO(review): name the exported type/package of the minting method (pin it in ApiSurfaceTest) and how a tool declares it needs the shared secret. -->
 
-<!-- TODO(review): the unqualified tokens export here and "(framework, exported)" in §5.3 contradict Q17's recommendation that TemporaryTokens stay unexported to server modules; reconcile once Q17 is answered. -->
-The block above exports a separate `tokens` package so that the decision is visible. Whether
-tool code should hold the shared secret and mint tokens itself at all is
-[Q17](#8-open-questions-for-the-owner).
+
+If the owner answers Q17 the other way, the smallest change is a qualified export,
+`exports org.almostrealism.mcp.tokens to org.almostrealism.mcp.manager;`, with the shared
+secret passed to ar-manager as launch configuration. An unqualified export would hand the
+codec, and with it the means to mint a token for any workstream and job, to every server
+module, and is not proposed.
 
 **Caller identity** is computed at the boundary by the framework's own authenticator and
 passed as a typed value:
@@ -419,12 +432,13 @@ token when the tool forwards it. The tool receives the forwarding credential as 
 **HTTP callers get no forwarding handle**: `bearer()` is empty whenever `verification` is
 `VERIFIED`. ar-manager does not forward the caller's token to the controller today, and the
 Java port keeps it that way. It authenticates upstream with credentials it holds itself:
-where a controller endpoint needs a workstream-scoped `armt_tmp_` token, it mints a short-lived
-one with the shared secret (as `server._mint_temp_token` does today, in
-`workspace_secret_list_names` and `workspace_secret_render_file`), now through
-`TemporaryTokens`. Forwarding a verified caller's bearer would let tool code replay a client
-credential against a service the caller never addressed, so the framework offers no way to do
-it. A server's own upstream credentials (the shared secret, the tracker token) are launch
+where a controller endpoint needs a workstream-scoped `armt_tmp_` token, a short-lived one is
+minted with the shared secret (as `server._mint_temp_token` does today, in
+`workspace_secret_list_names` and `workspace_secret_render_file`). In the Java port the
+framework mints it through `TemporaryTokens` and hands the tool a `ForwardingCredential`
+(see "Where `TemporaryTokens` lives" above). Forwarding a verified caller's bearer would let
+tool code replay a client credential against a service the caller never addressed, so the
+framework offers no way to do it. A server's own upstream credentials (the shared secret, the tracker token) are launch
 configuration, never request data.
 
 **Scope checks** are declarative (`@McpTool(scopes = ...)`) and enforced by the dispatcher
@@ -773,7 +787,8 @@ class extending the harness base.
 
 ### 5.3 Authentication and token compatibility
 
-- **`TemporaryTokens`** (framework, exported) mints and verifies the exact current format:
+- **`TemporaryTokens`** (framework, package `org.almostrealism.mcp.tokens`, not exported to
+  server modules; see §2.3 and Q17) mints and verifies the exact current format:
   HMAC-SHA256, base64url without padding, payload `ws:job:expiry`, constant-time comparison,
   the same shared-secret file and environment fallbacks.
   - `SecretsRequestHandler.generateTemporaryToken` and `extractWorkstreamIdFromTempToken`
@@ -1015,7 +1030,8 @@ class.
   - `TemporaryTokens`;
   - the static token file;
   - `Caller` construction;
-  - `ForwardingCredential` and `UpstreamClient` (§2.3);
+  - `ForwardingCredential` and `UpstreamClient` (§2.3), including the framework method that
+    mints a workstream-scoped `ForwardingCredential` (§2.3, Q17);
   - declarative scope enforcement;
   - `SecretsRequestHandler` delegating to `TemporaryTokens`.
 - **Tests:**
@@ -1259,12 +1275,13 @@ with Stage 7 once Stage 3 has merged, giving a critical path of about 20-24 week
     (GraphQL through the GitHub proxy, long-polling `await_message`, inference streaming).
 17. **Who mints ar-manager's upstream tokens.** Today `workspace_tools.py` calls
     `server._mint_temp_token(workstream_id)`, so tool code holds the shared secret and gets
-    the token as a string. Ported as is, `TemporaryTokens` is exported to ar-manager (§2.3,
-    "Where `TemporaryTokens` lives") and the shared secret is handed to tool code as launch
-    configuration. That tool code could then mint a token for any workstream and job. The
-    alternative keeps the secret inside the framework: a framework method takes a
-    workstream id and returns a `ForwardingCredential`, which only `UpstreamClient`
-    accepts, and `TemporaryTokens` stays unexported to server modules. It is stricter. It
-    also widens `UpstreamClient` to ar-manager's controller calls, which ties this question
-    to Q16. Recommendation: the framework mints, because it applies §2.3's
-    opaque-credential rule to the one credential that is worth most.
+    the token as a string (job id `ar-manager`, 60-second TTL, §1.3). Ported as is,
+    `TemporaryTokens` would be exported to ar-manager (qualified, §2.3) and the shared secret
+    handed to tool code as launch configuration. That tool code could then mint a token for
+    any workstream and any job id, with any TTL. The alternative, which §2.3 and §5.3 are
+    written against, keeps the secret inside the framework: a framework method takes a
+    workstream id and returns a `ForwardingCredential` (job id and TTL fixed by the
+    framework), which only `UpstreamClient` accepts, and `TemporaryTokens` stays unexported
+    to server modules. It is stricter. It also widens `UpstreamClient` to ar-manager's
+    controller calls, which ties this question to Q16. Recommendation: the framework mints,
+    because it applies §2.3's opaque-credential rule to the one credential that is worth most.
