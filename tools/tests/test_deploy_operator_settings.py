@@ -213,8 +213,15 @@ class AgentHostListCheckTest(_DeployWorkflow):
 
     def test_several_valid_hosts_pass(self):
         result = self._run('[{"server":"spark","os":"linux","account":"flowtree"},'
-                           '{"server":"studio.lan","os":"macos","account":"_worker"}]')
+                           '{"server":"studio-2","os":"macos","account":"_worker"}]')
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_server_no_deploy_agent_runner_can_be_installed_for_is_refused(self):
+        """The fleet installers take only lower-case letters, digits and '-' in --instance."""
+        for server in ('"studio.lan"', '"Spark"', '"spark_2"'):
+            with self.subTest(server=server):
+                hosts = '[{"server":%s,"os":"linux","account":"flowtree"}]' % server
+                self.assertEqual(self._run(hosts).returncode, 1)
 
     def test_a_server_listed_twice_is_refused(self):
         result = self._run('[{"server":"spark","os":"linux","account":"flowtree"},'

@@ -267,7 +267,8 @@ runner_role_write_env() {
 # The variable is created when the repository has none. Fails (status 1, the
 # reason on stderr) when GitHub refuses the token or the variable, with this
 # entry added, is not such an array: every entry an object holding exactly
-# those three strings, server and account plain names and os macos or linux,
+# those three strings, server in the fleet scripts' --instance grammar
+# (lower-case letters, digits and '-'), account a plain name and os macos or linux,
 # since each becomes a runner label and a deploy check, and no server listed
 # twice, which the deploy preflight refuses. The host is then not
 # deployed to until the entry is added.
@@ -278,25 +279,38 @@ runner_role_write_env() {
 # (RUNNER_ROLE_HOSTS_SETTLE seconds when set), by a fresh read, and the update
 # is repeated until that read lists this host; a POST answered 409, the
 # variable created by another host meanwhile, is retried the same way. When
-# the entry still is not there after RUNNER_ROLE_HOSTS_ATTEMPTS writes the
-# install fails rather than leave the host silently out of every deploy.
+# the entry still is not there after RUNNER_ROLE_HOSTS_ATTEMPTS writes, each
+# confirmed by the read that follows it (the last by a read that writes
+# nothing), the install fails rather than leave the host silently out of
+# every deploy.
 runner_role_publish_host() {
     local repository="$1" pat="$2" server="$3" os_label="$4" account="$5"
-    local curl jq sleep api attempt written=0
+    local curl jq sleep api attempt attempts written=0 read_only=false
     curl="$(runner_role_program curl "to list this host for deploys")" || return 1
     jq="$(runner_role_program jq "to list this host for deploys")" || return 1
     sleep="$(runner_role_program sleep "to list this host for deploys")" || return 1
     api="https://api.github.com/repos/${repository}/actions/variables"
-    # TODO(review): the last attempt's write is never read back, so a write that succeeded still fails the install.
-    for (( attempt = 1; attempt <= ${RUNNER_ROLE_HOSTS_ATTEMPTS:-5}; attempt++ )); do
+    attempts="${RUNNER_ROLE_HOSTS_ATTEMPTS:-5}"
+    for (( attempt = 1; ; attempt++ )); do
+        if [ "${attempt}" -gt "${attempts}" ]; then
+            read_only=true
+        fi
         runner_role_update_hosts || return 1
         if [ "${written}" = listed ]; then
             return 0
         fi
+        if [ "${read_only}" = true ]; then
+            break
+        fi
         "${sleep}" "${RUNNER_ROLE_HOSTS_SETTLE:-$(( 2 + RANDOM % 4 ))}"
     done
-    echo "ERROR: ${server} was written to ${repository}'s FLOWTREE_AGENT_HOSTS ${written} time(s), and each" >&2
-    echo "  time another install replaced the variable before it could be read back. The runner itself" >&2
+    if [ "${written}" = 0 ]; then
+        echo "ERROR: ${server} could not be written to ${repository}'s FLOWTREE_AGENT_HOSTS: each of ${attempts}" >&2
+        echo "  attempt(s) to create the variable lost to another install creating it first. The runner itself" >&2
+    else
+        echo "ERROR: ${server} was written to ${repository}'s FLOWTREE_AGENT_HOSTS ${written} time(s), and each" >&2
+        echo "  time another install replaced the variable before it could be read back. The runner itself" >&2
+    fi
     echo "  is installed and online; run this install again once the other installs have finished." >&2
     return 1
 }
@@ -304,8 +318,10 @@ runner_role_publish_host() {
 # One read-and-update of FLOWTREE_AGENT_HOSTS for runner_role_publish_host,
 # whose locals it uses. Sets written to "listed" when the read already lists
 # SERVER as wanted, and otherwise writes the updated list and counts the write
-# in written. A 409 on POST, the variable created by another install since the
-# read, writes nothing and is left for the next attempt. Fails (status 1, the
+# in written. With read_only true it only reads: the confirmation of the last
+# write, which writes nothing more. A 409 on POST, the variable created by
+# another install since the read, writes nothing and is left for the next
+# attempt. Fails (status 1, the
 # reason on stderr) on a refused read or write, or a variable that is not a
 # host list.
 runner_role_update_hosts() {
@@ -335,7 +351,7 @@ runner_role_update_hosts() {
     if ! updated="$(printf '%s' "${current}" | "${jq}" -c --arg s "${server}" --arg o "${os_label}" --arg a "${account}" '
             def hosts: if type == "array" and all(.[];
                     type == "object" and (keys | sort) == ["account", "os", "server"]
-                    and (.server | type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._-]*$"))
+                    and (.server | type == "string" and test("^[a-z0-9][a-z0-9-]*$"))
                     and (.account | type == "string" and test("^[a-z_][a-z0-9._-]*$") and . != "root")
                     and (.os == "macos" or .os == "linux"))
                     and (map(.server) | length) == (map(.server) | unique | length)
@@ -357,6 +373,9 @@ runner_role_update_hosts() {
             echo "  ✓ ${server} added to FLOWTREE_AGENT_HOSTS; every deploy now installs the host Server here"
         fi
         written=listed
+        return 0
+    fi
+    if [ "${read_only}" = true ]; then
         return 0
     fi
     # shellcheck disable=SC2016

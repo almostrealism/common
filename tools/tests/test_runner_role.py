@@ -659,9 +659,40 @@ class RolePublishHostTests(unittest.TestCase):
         result, requests = self._publish(
             "404", write_status="201", rival='{"value": "[%s]"}' % xl, attempts="1")
         self.assertEqual(1, result.returncode)
-        self.assertEqual(["GET", "POST"], [r[0] for r in requests])
+        self.assertEqual(["GET", "POST", "GET"], [r[0] for r in requests])
         self.assertIn("written to o/r's FLOWTREE_AGENT_HOSTS 1 time(s)", result.stderr)
         self.assertIn("run this install again", result.stderr)
+
+    def test_the_last_allowed_write_is_read_back_before_failing(self):
+        """A write on the final attempt that took is confirmed by a read that writes nothing more."""
+        result, requests = self._publish("404", write_status="201", attempts="1")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(["GET", "POST", "GET"], [r[0] for r in requests])
+        self.assertIn("spark added", result.stdout)
+
+    def test_attempts_bound_the_writes_not_the_reads(self):
+        """No write ever takes: ATTEMPTS writes, each followed by a read, and no more."""
+        result, requests = self._publish("404", write_status="409", attempts="2")
+        self.assertEqual(1, result.returncode)
+        self.assertEqual(["GET", "POST", "GET", "POST", "GET"], [r[0] for r in requests])
+        self.assertIn("each of 2", result.stderr)
+
+    def test_every_creation_lost_to_another_install_says_so(self):
+        """A POST answered 409 writes nothing, so the error does not claim a write."""
+        result, requests = self._publish("404", write_status="409", attempts="1")
+        self.assertEqual(1, result.returncode)
+        self.assertEqual(["GET", "POST", "GET"], [r[0] for r in requests])
+        self.assertIn("lost to another install creating it first", result.stderr)
+        self.assertNotIn("0 time(s)", result.stderr)
+
+    def test_a_server_no_deploy_agent_runner_can_be_installed_for_is_not_written(self):
+        """The deploy preflight refuses a server outside the --instance grammar, so the writer does too."""
+        for server in ("studio.lan", "Spark"):
+            result, requests = self._publish(
+                "404", write_status="201",
+                call="runner_role_publish_host o/r tok %s linux flowtree" % server)
+            self.assertEqual(1, result.returncode, server)
+            self.assertEqual(1, len(requests), server)
 
     def test_a_409_on_patch_is_refused(self):
         """Only a POST can lose a creation race; a PATCH answered 409 is a refusal."""

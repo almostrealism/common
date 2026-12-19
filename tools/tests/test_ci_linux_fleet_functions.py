@@ -480,12 +480,40 @@ class ProgramWalkNewlineTests(unittest.TestCase):
 
 
 class JdkMajorTests(unittest.TestCase):
-    """jdk_major reads the major version from the first line of ``java -version``."""
+    """jdk_major reads the major version from the `` version "..."`` line of ``java -version``."""
+
+    NOTICE = 'Picked up _JAVA_OPTIONS: -Xmx2g\n'
 
     def _major(self, line):
         result = _bash(_functions("jdk_major") + 'jdk_major "$1"\n', line)
         self.assertEqual(0, result.returncode, result.stderr)
         return result.stdout.strip()
+
+    def _version_line(self, output):
+        result = _bash(_functions("jdk_version_line") + 'jdk_version_line "$1"\n', output)
+        self.assertEqual(0, result.returncode, result.stderr)
+        return result.stdout
+
+    def test_a_jvm_notice_before_the_banner_is_skipped(self):
+        """A host with _JAVA_OPTIONS set prints a notice first; the JDK is still read."""
+        output = self.NOTICE + 'openjdk version "17.0.9" 2023-10-17\nOpenJDK Runtime Environment\n'
+        self.assertEqual("17", self._major(output))
+
+    def test_only_the_first_version_line_is_read(self):
+        output = 'openjdk version "17.0.9" 2023-10-17\nother version "21" 2023\n'
+        self.assertEqual("17", self._major(output))
+
+    def test_a_quoted_number_outside_a_version_line_is_not_read(self):
+        self.assertEqual("", self._major('Picked up JDK_JAVA_OPTIONS: "-Dx=21"\nno banner'))
+
+    def test_the_version_line_is_reported_past_a_notice(self):
+        output = self.NOTICE + 'openjdk version "11.0.2" 2019-01-15\n'
+        self.assertEqual('openjdk version "11.0.2" 2019-01-15\n', self._version_line(output))
+
+    def test_output_naming_no_version_reports_its_first_line(self):
+        self.assertEqual("bash: java: command not found\n",
+                         self._version_line("bash: java: command not found\nsecond line"))
+        self.assertEqual("\n", self._version_line(""))
 
     def test_an_openjdk_banner(self):
         self.assertEqual("17", self._major('openjdk version "17.0.9" 2023-10-17'))

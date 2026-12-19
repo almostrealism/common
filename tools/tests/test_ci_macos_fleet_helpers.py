@@ -1097,13 +1097,15 @@ class JavaHomeScreenTests(unittest.TestCase):
         self.ran = os.path.join(self.root, "ran")
         self.screened = os.path.join(self.root, "screened")
 
-    def _jdk(self, version):
+    def _jdk(self, version, notice=""):
         home = os.path.join(self.root, "jdk")
         os.makedirs(os.path.join(home, "bin"))
         java = os.path.join(home, "bin", "java")
         with open(java, "w") as f:
-            f.write('#!/bin/sh\necho ran >> "%s"\necho \'openjdk version "%s" 2024-01-16\' >&2\n'
-                    % (self.ran, version))
+            f.write('#!/bin/sh\necho ran >> "%s"\n' % self.ran)
+            if notice:
+                f.write("echo '%s' >&2\n" % notice)
+            f.write('echo \'openjdk version "%s" 2024-01-16\' >&2\n' % version)
         os.chmod(java, 0o755)
         return home, java
 
@@ -1155,6 +1157,18 @@ class JavaHomeScreenTests(unittest.TestCase):
         self.assertEqual("errors=1\n", result.stdout)
         self.assertIn("JAVA_HOME %s must be a JDK 17" % home, result.stderr)
         self.assertIn('openjdk version "21.0.2"', result.stderr)
+
+    def test_a_jvm_notice_before_the_banner_does_not_refuse_the_jdk(self):
+        """With _JAVA_OPTIONS set, java prints a notice first; runner.sh skips it, so the preflight does too."""
+        home, java = self._jdk("17.0.10", notice="Picked up _JAVA_OPTIONS: -Xmx2g")
+        result, screened = self._screen(home)
+        self.assertEqual("errors=0\n", result.stdout, result.stderr)
+
+    def test_a_refusal_past_a_notice_reports_the_version_line(self):
+        home, java = self._jdk("21.0.2", notice="Picked up _JAVA_OPTIONS: -Xmx2g")
+        result, screened = self._screen(home)
+        self.assertEqual("errors=1\n", result.stdout)
+        self.assertIn('(its java -version said: openjdk version "21.0.2"', result.stderr)
 
     def test_an_untrusted_java_is_refused_and_never_run(self):
         home, java = self._jdk("17.0.10")

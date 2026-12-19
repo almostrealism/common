@@ -102,8 +102,10 @@ jobs:
       # rebuilt the stack, and a leg with a malformed entry fails only when it
       # runs. Refuse here instead, before anything is touched. Each entry must
       # have the shape runner_role_publish_host (tools/ci/runner-role.sh)
-      # writes: exactly server, os (macos or linux) and account, the account in
-      # the fleet scripts' --user grammar and never root. No server may be
+      # writes: exactly server, os (macos or linux) and account, the server in
+      # the fleet scripts' --instance grammar (lower-case letters, digits and
+      # '-'), since only such a deploy-agent-<server> runner can be installed,
+      # the account in their --user grammar and never root. No server may be
       # listed twice: each leg targets the ar-deploy-agent-<server> label.
       - name: Require an agent host to deploy to
         if: env.DEPLOY_AGENTS == 'true'
@@ -116,7 +118,7 @@ jobs:
           def valid(h):
               return (isinstance(h, dict) and sorted(h) == ["account", "os", "server"]
                       and isinstance(h["server"], str)
-                      and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", h["server"]) is not None
+                      and re.fullmatch(r"[a-z0-9][a-z0-9-]*", h["server"]) is not None
                       and isinstance(h["account"], str)
                       and re.fullmatch(r"[a-z_][a-z0-9._-]*", h["account"]) is not None
                       and h["account"] != "root"

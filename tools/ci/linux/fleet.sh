@@ -657,10 +657,19 @@ with_system_dirs() {
     printf '%s\n' "${search}"
 }
 
-# The major version in the first line of `java -version` output (17 from
-# 'openjdk version "17.0.9" 2023-10-17'), or nothing when it names none.
+# The ` version "..."` line of `java -version` OUTPUT, or its first line when
+# none names a version. A JVM prints notices such as "Picked up
+# _JAVA_OPTIONS: ..." before that line, so the first line is not read blindly.
+jdk_version_line() {
+    local line
+    line="$(printf '%s\n' "$1" | sed -n '/ version "/{p;q;}')"
+    printf '%s\n' "${line:-${1%%$'\n'*}}"
+}
+
+# The major version in the ` version "..."` line of `java -version` OUTPUT (17
+# from 'openjdk version "17.0.9" 2023-10-17'), or nothing when it names none.
 jdk_major() {
-    printf '%s\n' "$1" | sed -n '1s/.*"\([0-9][0-9]*\).*/\1/p'
+    printf '%s\n' "$1" | sed -n '/ version "/{s/.* version "\([0-9][0-9]*\).*/\1/p;q;}'
 }
 
 # Waits for GitHub to list the runner online, so a successful install means a
@@ -995,19 +1004,21 @@ EOF
     # RUNNER_PATH, so it waits until every tool was found and every directory
     # and program on the way to them passed the screens above.
     if [ "${errors}" -eq "${screened_errors}" ] && [ -z "${missing}" ]; then
-        local version_line
-        version_line="$(sudo -u "${RUNNER_USER}" env -i HOME="${RUNNER_HOME}" PATH="${RUNNER_PATH}" /bin/bash -c \
-            'java -version 2>&1 | head -1' 2>/dev/null || true)"
-        if [ "$(jdk_major "${version_line}")" = "${EXPECTED_JDK_MAJOR}" ]; then
+        local version_output version_line
+        version_output="$(sudo -u "${RUNNER_USER}" env -i HOME="${RUNNER_HOME}" PATH="${RUNNER_PATH}" /bin/bash -c \
+            'java -version 2>&1' 2>/dev/null || true)"
+        version_line="$(jdk_version_line "${version_output}")"
+        if [ "$(jdk_major "${version_output}")" = "${EXPECTED_JDK_MAJOR}" ]; then
             echo "  ✓ ${REQUIRED_TOOLS[*]} found for ${RUNNER_USER} (JDK ${EXPECTED_JDK_MAJOR})"
         else
             echo "  ✗ ${RUNNER_USER}'s service PATH needs JDK ${EXPECTED_JDK_MAJOR} exactly (java -version said: ${version_line})" >&2
             errors=$((errors + 1))
         fi
         if [ -n "${ENV_JAVA_HOME}" ]; then
-            version_line="$(sudo -u "${RUNNER_USER}" env -i HOME="${RUNNER_HOME}" PATH="${RUNNER_PATH}" /bin/bash -c \
-                '"$1/bin/java" -version 2>&1 | head -1' _ "${ENV_JAVA_HOME}" 2>/dev/null || true)"
-            if [ "$(jdk_major "${version_line}")" != "${EXPECTED_JDK_MAJOR}" ]; then
+            version_output="$(sudo -u "${RUNNER_USER}" env -i HOME="${RUNNER_HOME}" PATH="${RUNNER_PATH}" /bin/bash -c \
+                '"$1/bin/java" -version 2>&1' _ "${ENV_JAVA_HOME}" 2>/dev/null || true)"
+            version_line="$(jdk_version_line "${version_output}")"
+            if [ "$(jdk_major "${version_output}")" != "${EXPECTED_JDK_MAJOR}" ]; then
                 echo "  ✗ JAVA_HOME ${ENV_JAVA_HOME} must be a JDK ${EXPECTED_JDK_MAJOR}, which runner.sh demands" >&2
                 echo "      (its java -version said: ${version_line}); remove JAVA_HOME from ${ENV_FILE} or fix it." >&2
                 errors=$((errors + 1))

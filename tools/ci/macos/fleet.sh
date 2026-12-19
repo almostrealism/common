@@ -971,8 +971,10 @@ EOF
     if [ -n "${ENV_JAVA_HOME}" ] && [ "${java_home_ok}" = true ] && [ "${errors}" -eq "${java_home_errors}" ]; then
         local java_home_version java_home_major
         java_home_version="$(sudo -u "${RUNNER_USER}" env -i HOME="${RUNNER_HOME}" PATH="${RUNNER_PATH}" /bin/bash -c \
-            '"$1/bin/java" -version 2>&1 | /usr/bin/head -1' _ "${ENV_JAVA_HOME}" 2>/dev/null || true)"
-        java_home_major="$(printf '%s\n' "${java_home_version}" | sed -n '1s/.*"\([0-9][0-9]*\).*/\1/p')"
+            '"$1/bin/java" -version 2>&1' _ "${ENV_JAVA_HOME}" 2>/dev/null || true)"
+        # The ` version "..."` line, not the first: a JVM notice such as "Picked up _JAVA_OPTIONS" can precede it.
+        java_home_version="$(printf '%s\n' "${java_home_version}" | sed -n -e '/ version "/{p;q;}' -e '1h' -e '${g;p;}')"
+        java_home_major="$(printf '%s\n' "${java_home_version}" | sed -n 's/.* version "\([0-9][0-9]*\).*/\1/p')"
         if [ "${java_home_major}" != "${EXPECTED_JDK_MAJOR}" ]; then
             echo "  ✗ JAVA_HOME ${ENV_JAVA_HOME} must be a JDK ${EXPECTED_JDK_MAJOR}, which runner.sh demands" >&2
             echo "      (its java -version said: ${java_home_version}); remove JAVA_HOME from ${ENV_FILE} or fix it." >&2

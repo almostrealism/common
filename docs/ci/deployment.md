@@ -230,7 +230,8 @@ of a host's deploy-agent runner adds the host once the runner is online
 (`runner_role_publish_instance` in `tools/ci/runner-role.sh`), so adding a
 machine never edits this workflow. GitHub has no conditional write of a
 variable, so hosts installed at the same time could overwrite each other's
-entries; the install therefore reads the variable back after each write and
+entries; the install therefore reads the variable back after each write
+(the last allowed write too, by a read that writes nothing more) and
 repeats the update until its host is listed, and fails loudly if it never is. A Linux machine joins with one command,
 `tools/bin/fleet linux host` (see `tools/ci/linux/README.md`); a Mac with
 `tools/bin/fleet macos install --instance deploy-agent-<server>` once its
@@ -241,8 +242,9 @@ native macOS agent").
 decision, and shares the `production` environment (one approval covers every
 job). When `DEPLOY_AGENTS` is true, `deploy` refuses to start unless
 `FLOWTREE_AGENT_HOSTS` is a non-empty JSON array whose every entry has
-exactly the shape `runner_role_publish_host` writes — a `server` that can name
-a runner label, an `os` of `macos` or `linux`, and an `account` the fleet
+exactly the shape `runner_role_publish_host` writes — a `server` the fleet
+installers' `--instance` would accept (lowercase letters, digits and `-`), so
+a `deploy-agent-<server>` runner can exist for it, an `os` of `macos` or `linux`, and an `account` the fleet
 installers' `--user` would accept (lowercase, never `root`),
 with no `server` listed twice, since each leg runs on its server's
 `ar-deploy-agent-<server>` label and a repeated server would reinstall one
