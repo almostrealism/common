@@ -9,7 +9,9 @@ file-length cap.
 Split from ``workstream_tools`` for length; the conventions are the same.
 """
 
-from typing import Optional
+from typing import Annotated, Optional
+
+from pydantic import Field
 
 import server
 from server import mcp
@@ -46,6 +48,15 @@ def _agent_dispatched_labels(raw_pr: dict) -> tuple:
     agent = [name for name in labels if name in AGENT_DISPATCHED_PR_LABELS]
     return labels, agent
 
+
+#: The ``queue_behind_inflight`` parameter type. Its description is carried in
+#: the schema property itself, because clients truncate this tool's long
+#: description well before the docstring's entry for it.
+QueueBehindInflight = Annotated[bool, Field(description=(
+    "Submit even when the target branch already has an in-flight, pending "
+    "(SUBMITTED or LOST) or CI-dispatched job, which is refused by default "
+    "because two jobs on one branch collide. It does not wait or reorder; it "
+    "submits now. Default false."))]
 
 @mcp.tool()
 def workstream_submit_task(
@@ -90,19 +101,9 @@ def workstream_submit_task(
     allow_commit_language: bool = False,
     collaborative: bool = False,
     self_notify: bool = False,
-    # Removed legacy config parameters (model / effort / default_runner /
-    # runners). Declared without type hints so they stay out of the tool's
-    # declared parameter schema while still being captured here for a clear
-    # rejection error — see _reject_removed_config_params. They keep their
-    # original positions so an existing positional call still binds to them,
-    # which is why any genuinely new parameter is appended after them.
-    model="",
-    effort="",
-    default_runner="",
-    runners="",
     inactivity_timeout_seconds: Optional[int] = None,
     allow_pr_instruction: bool = False,
-    queue_behind_inflight: bool = False,
+    queue_behind_inflight: QueueBehindInflight = False,
 ) -> dict:
     """Submit a coding task to a FlowTree agent.
 
@@ -622,10 +623,6 @@ def workstream_submit_task(
     if err:
         return err
     err = server._check_length(post_completion_command, "post_completion_command", server.MAX_PROMPT_LEN)
-    if err:
-        return err
-    err = server._reject_removed_config_params(
-        model=model, effort=effort, default_runner=default_runner, runners=runners)
     if err:
         return err
     # Test-execution-limits validation -- no bypass flag exists for any of

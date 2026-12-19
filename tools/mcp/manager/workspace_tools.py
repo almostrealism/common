@@ -42,11 +42,6 @@ def workspace_update_config(
     new_id: str = "",
     slack_team_id: str = server._WORKSPACE_UNSET,
     slack_workspace_id: str = "",
-    # Removed legacy config parameters — see server._reject_removed_config_params.
-    # Untyped so they stay out of the declared tool schema while still being
-    # captured here for a clear rejection error.
-    default_runner="",
-    runners="",
 ) -> dict:
     """Update workspace-level configuration on a workspace entry.
 
@@ -151,10 +146,6 @@ def workspace_update_config(
                 "Pass workspace_id (the operator-chosen workspace ID)",
             ],
         }
-    err = server._reject_removed_config_params(
-        default_runner=default_runner, runners=runners)
-    if err:
-        return err
     slack_team_id_provided = slack_team_id != server._WORKSPACE_UNSET
     if not slack_team_id_provided:
         slack_team_id = ""

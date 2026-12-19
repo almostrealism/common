@@ -17,6 +17,7 @@
 package io.flowtree.jobs;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
@@ -35,6 +36,7 @@ import java.util.TreeSet;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -152,6 +154,46 @@ public class McpConfigBuilderTest extends TestSuiteBase {
 			String config = builder.buildMcpConfig();
 			assertNotNull(config);
 			assertTrue("Config should contain my-server", config.contains("my-server"));
+		} finally {
+			Files.walk(tempDir)
+					.sorted(Comparator.reverseOrder())
+					.forEach(p -> {
+						try { Files.deleteIfExists(p); } catch (IOException ignored) { }
+					});
+		}
+	}
+
+	/**
+	 * Verifies that the {@code env} a project's {@code .mcp.json} declares for a
+	 * server is carried into the generated MCP config, so the server starts with
+	 * the {@code PYTHONPATH} that puts the schema-bound launch gate in front of it.
+	 */
+	@Test(timeout = 30000)
+	public void projectServerEnvironmentIsCarriedIntoTheConfig() throws IOException {
+		Path tempDir = Files.createTempDirectory("mcp_config_env_test_");
+		try {
+			Files.writeString(tempDir.resolve(".mcp.json"), String.join("\n",
+					"{",
+					"  \"mcpServers\": {",
+					"    \"gated\": {",
+					"      \"command\": \"python3\",",
+					"      \"args\": [\"tools/mcp/gated/server.py\"],",
+					"      \"env\": {\"PYTHONPATH\": \"tools/mcp/common\"}",
+					"    },",
+					"    \"plain\": {",
+					"      \"command\": \"python3\",",
+					"      \"args\": [\"tools/mcp/plain/server.py\"]",
+					"    }",
+					"  }",
+					"}"
+			), StandardCharsets.UTF_8);
+
+			McpConfigBuilder builder = new McpConfigBuilder();
+			builder.setWorkingDirectory(tempDir);
+
+			JsonNode servers = new ObjectMapper().readTree(builder.buildMcpConfig()).get("mcpServers");
+			assertEquals("tools/mcp/common", servers.get("gated").get("env").get("PYTHONPATH").asText());
+			assertNull("A server that declares no environment gets none", servers.get("plain").get("env"));
 		} finally {
 			Files.walk(tempDir)
 					.sorted(Comparator.reverseOrder())

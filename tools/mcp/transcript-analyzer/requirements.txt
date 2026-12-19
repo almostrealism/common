@@ -1,2 +1,5 @@
-# Transcript Analyzer MCP Server
-# No additional dependencies beyond the standard library and FastMCP
+# Held below 2.0.0: the 2.x SDK drops the 1.x server API this server
+# imports (mcp.server.fastmcp / mcp.server.Server). Raising the bound
+# requires migrating the server to the 2.x API first. The floor is the first
+# release with every API tools/mcp/common/schema_bound.py uses.
+mcp>=1.23.0,<2

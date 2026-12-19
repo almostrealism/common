@@ -187,7 +187,7 @@ print(f"ar-manager: AR_MANAGER_SHARED_SECRET={'<set>' if SHARED_SECRET else '<no
 # ---------------------------------------------------------------------------
 
 from auth import (
-    _request_scopes,
+    CALLER_CONTEXT, _request_scopes,
     _request_token_label,
     _request_workstream_id,
     _request_job_id,
@@ -320,9 +320,9 @@ github_api.configure(
 # memory workstream:98600d20-225d-488c-ad3b-cfa4a1e547aa for the full analysis.
 # ---------------------------------------------------------------------------
 
-from mcp.server.fastmcp import FastMCP
+from schema_bound import SchemaBoundMCP
 
-mcp = FastMCP("ar-manager")
+mcp = SchemaBoundMCP("ar-manager", caller_context=CALLER_CONTEXT)
 
 
 # -- Tier 1: Universal tools -----------------------------------------------

@@ -19,41 +19,21 @@ _DIR = os.path.dirname(os.path.abspath(__file__))
 
 
 def _stub_mcp_imports():
-    """The ar-docs server.py imports `mcp.server`, `mcp.types`, and
-    `mcp.server.stdio` eagerly at module load. None of those are needed
-    to test the indexing logic; stub them so the import succeeds in a
-    plain Python environment."""
-    mcp = types.ModuleType("mcp")
-    mcp_server = types.ModuleType("mcp.server")
+    """The ar-docs server.py builds its tools on ``schema_bound.SchemaBoundMCP``,
+    which needs the ``mcp`` package. None of that is needed to test the
+    indexing logic; stub the registration so the import succeeds in a plain
+    Python environment."""
+    schema_bound = types.ModuleType("schema_bound")
 
-    class _Server:
+    class _SchemaBoundMCP:
         def __init__(self, *a, **kw):
             pass
 
-        def list_tools(self):
+        def tool(self, *a, **kw):
             return lambda f: f
 
-        def call_tool(self):
-            return lambda f: f
-
-    mcp_server.Server = _Server
-    mcp_types = types.ModuleType("mcp.types")
-
-    class _TextContent:
-        def __init__(self, **kw):
-            self.__dict__.update(kw)
-
-    class _Tool:
-        pass
-
-    mcp_types.TextContent = _TextContent
-    mcp_types.Tool = _Tool
-    mcp_stdio = types.ModuleType("mcp.server.stdio")
-    mcp_stdio.stdio_server = lambda: None
-    sys.modules.setdefault("mcp", mcp)
-    sys.modules.setdefault("mcp.server", mcp_server)
-    sys.modules.setdefault("mcp.types", mcp_types)
-    sys.modules.setdefault("mcp.server.stdio", mcp_stdio)
+    schema_bound.SchemaBoundMCP = _SchemaBoundMCP
+    sys.modules.setdefault("schema_bound", schema_bound)
 
 
 _stub_mcp_imports()

@@ -20,30 +20,45 @@ from auth import (
     RateLimitMiddleware,
 )
 from config import RATE_LIMIT
+from schema_bound import ToolRegistrationError
 from server import mcp
 
 
 def _verify_tool_surface():
-    """Exit unless every classified tool is registered.
+    """Exit unless the tool surface is complete, classified and schema-bound.
 
     A startup path that runs before ``server.py``'s trailing tool-module
     imports would advertise a fraction of the tools and look healthy doing
     it: ``/_health`` answers 200 from a static handler that cannot see the
-    registry.
+    registry. Sealing the server refuses any tool whose handler and schema
+    disagree or that reads request data around its declared parameters (see
+    ``common/schema_bound.py``), and a registered tool that is neither granted
+    nor excluded is refused too, so the classification lists cannot drift from
+    the registry.
     """
-    missing = tool_capabilities.unregistered(mcp._tool_manager._tools)
-    if missing:
-        shown = ", ".join(missing[:10])
-        if len(missing) > 10:
-            shown += f", and {len(missing) - 10} more"
-        print(
-            f"ar-manager: FATAL: {len(missing)} tool(s) were never registered "
-            f"({shown}). Refusing to serve a partial tool surface.",
-            file=sys.stderr,
-        )
+    try:
+        count = mcp.seal()
+    except ToolRegistrationError as exc:
+        print(f"ar-manager: FATAL: {exc}", file=sys.stderr)
         sys.exit(1)
-    print(f"ar-manager: {len(mcp._tool_manager._tools)} tools registered",
-          file=sys.stderr)
+    registered = mcp.bound_tool_names()
+    missing = tool_capabilities.unregistered(registered)
+    unclassified = tool_capabilities.unclassified(registered)
+    for problem, names, refusal in (
+            ("were never registered", missing, "a partial tool surface"),
+            ("are registered but in neither GRANTED_TOOLS nor EXCLUDED_TOOLS",
+             unclassified, "an unclassified tool surface")):
+        if names:
+            shown = ", ".join(names[:10])
+            if len(names) > 10:
+                shown += f", and {len(names) - 10} more"
+            print(
+                f"ar-manager: FATAL: {len(names)} tool(s) {problem} "
+                f"({shown}). Refusing to serve {refusal}.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+    print(f"ar-manager: {count} tools registered", file=sys.stderr)
 
 
 def main():
