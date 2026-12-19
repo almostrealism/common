@@ -157,7 +157,7 @@ public class SmallReductionFusionTests extends TestSuiteBase {
 
 	/**
 	 * Optimizing the similarity graph of two {@code (100, 40, 1)} tensors leaves one kernel to
-	 * run for each evaluation, and evaluating the optimized graph repeatedly is no slower, beyond measurement noise,
+	 * run for each evaluation, as many as the graph that skips the optimizer runs, and evaluating the optimized graph repeatedly is no slower, beyond measurement noise,
 	 * than evaluating the graph that skips the optimizer. With the small-work rule disabled the
 	 * optimizer isolates the sum and the product under it, which runs three kernels; that
 	 * configuration is measured as well and its cost is logged for comparison.
@@ -213,6 +213,8 @@ public class SmallReductionFusionTests extends TestSuiteBase {
 				" isolated=" + isolatedRuns + " evaluations=" + PROFILED_EVALUATIONS);
 		Assert.assertEquals("Kernels run by the optimized similarity graph",
 				PROFILED_EVALUATIONS, optimizedRuns);
+		Assert.assertEquals("Kernels run by the unoptimized similarity graph",
+				PROFILED_EVALUATIONS, explicitRuns);
 		Assert.assertEquals("Kernels run with the small-work rule disabled",
 				3L * PROFILED_EVALUATIONS, isolatedRuns);
 
@@ -232,7 +234,6 @@ public class SmallReductionFusionTests extends TestSuiteBase {
 				" explicit=" + String.format("%.4f", explicitNanos / (iterations * 1e6)) +
 				" isolated=" + String.format("%.4f", isolatedNanos / (iterations * 1e6)));
 
-		// TODO(review): confirm the wall-clock ratio is stable on shared CI runners and non-Metal backends
 		Assert.assertTrue("Optimized evaluation (" + optimizedNanos + " ns) is slower than " +
 						"the unoptimized evaluation (" + explicitNanos + " ns) beyond noise",
 				optimizedNanos <= explicitNanos * 1.5);
