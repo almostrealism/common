@@ -12,6 +12,17 @@ tracker: [a51e22b8-dac4-4318-8d38-de51c2a04637]
 > yet on this branch; it adds a `SampleOrigin` overload and changes no existing
 > signature, so it can land once that migration merges.
 >
+> **Update — phase 4 implemented (2026-12-12).** The companion-store plan added
+> `importInto(library, destination, SampleOrigin source, ArchiveLimits)`. Each extracted
+> and already-present entry has its origin (the given source, with the archive's base
+> name as pack name when the source names none) recorded through
+> `AudioLibrary.recordOrigin` before analysis is queued; an entry whose origin cannot be
+> recorded is reported in `PackImportReport.unrecorded()` and not analysed, so the caller
+> treats it as failed and retries. One change from §11: a record
+> keeps **every** origin rather than the first one only (`WaveDetails.getOrigins()`), so
+> the same sound in two packs is found under either; tested by
+> `SamplePackArchiveOriginTest`.
+>
 > **Update — general-purpose archive layer.** Following review, the content-neutral
 > ZIP reading and safe-extraction engine was extracted out of `engine/audio` into a
 > general layer, `org.almostrealism.io.archive` in `ar-io`: `Archive` (catalogue read

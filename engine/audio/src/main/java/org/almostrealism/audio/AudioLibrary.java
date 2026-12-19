@@ -23,6 +23,7 @@ import org.almostrealism.audio.data.FileWaveDataProviderNode;
 import org.almostrealism.audio.data.ContentGroups;
 import org.almostrealism.audio.data.ContentIndex;
 import org.almostrealism.audio.data.FileWaveDataProviderTree;
+import org.almostrealism.audio.data.SampleOrigin;
 import org.almostrealism.audio.data.WaveDataProvider;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.WaveDetailsFactory;
@@ -215,6 +216,9 @@ public class AudioLibrary implements ConsoleFeatures {
 	/** Prototype index when there is no backing store; the store holds it otherwise. */
 	private volatile PrototypeIndexData prototypeIndex;
 
+	/** Records origins under the record lock and holds those recorded before their record exists. */
+	private final LibraryRecordChanges changes;
+
 	/**
 	 * Creates an AudioLibrary rooted at the given directory.
 	 *
@@ -258,11 +262,13 @@ public class AudioLibrary implements ConsoleFeatures {
 		this.ownership = new RecordOwnership(store, detailsCache::get);
 		this.factory = new WaveDetailsFactory(sampleRate);
 		this.jobs = new WaveDetailsJobQueue(HIGH_PRIORITY);
+		this.changes = new LibraryRecordChanges(store, writes, this::updateIf, ownership::releaseRead);
 
 		if (store != null) {
 			String[] validated = store.getValidatedAnalysisVersions();
 			completeIdentifiers.restore(store.allIdentifiers(),
 					TagValidationKeys.validationKey(validated[0], validated[1], validated[2], validated[3]));
+			changes.restorePendingOrigins();
 		}
 
 		start();
@@ -392,18 +398,14 @@ public class AudioLibrary implements ConsoleFeatures {
 		return writes.update(identifier, this::resolveDetails, change, this::store, ownership::releaseRead);
 	}
 
-	/** Writes a job's record ({@link RecordWrites#writeAnalysed}), {@link RecordOwnership#abandon abandoning} it unless written. */
+	/** Writes a job's record ({@link RecordWrites#writeAnalysed}) with its pending origins, {@link RecordOwnership#abandon abandoning} it unless written. */
 	private boolean persistAnalysed(WaveDetails details, long ticket, boolean persistent, boolean created) {
-		return writes.writeAnalysed(details, ticket, ownership::readStored,
-				ownership::releaseRead, d -> { if (persistent) d.setPersistent(true); store(d); },
+		return writes.writeAnalysed(details, ticket, ownership::readStored, ownership::releaseRead,
+				d -> { if (persistent) d.setPersistent(true); changes.writeWithPendingOrigins(d, this::store); },
 				d -> ownership.abandon(d, created));
 	}
 
-	/**
-	 * Returns the WaveDetailsFactory used to compute audio analysis for each file.
-	 *
-	 * @return the WaveDetailsFactory
-	 */
+	/** Returns the WaveDetailsFactory used to compute audio analysis for each file. */
 	public WaveDetailsFactory getWaveDetailsFactory() { return factory; }
 
 	/**
@@ -434,18 +436,10 @@ public class AudioLibrary implements ConsoleFeatures {
 		return Collections.unmodifiableSet(persistentIdentifiers);
 	}
 
-	/**
-	 * Returns how many analysis jobs have been submitted to the background worker.
-	 *
-	 * @return the total number of submitted jobs
-	 */
+	/** Returns how many analysis jobs have been submitted to the background worker. */
 	public int getTotalJobs() { return jobs.getTotalJobs(); }
 
-	/**
-	 * Returns how many analysis jobs are waiting to run on the background worker.
-	 *
-	 * @return the number of pending jobs
-	 */
+	/** Returns how many analysis jobs are waiting to run on the background worker. */
 	public int getPendingJobs() { return jobs.getPendingJobs(); }
 
 	/**
@@ -1099,6 +1093,22 @@ public class AudioLibrary implements ConsoleFeatures {
 		completeIdentifiers.write(id, isComplete(details), put, () -> ownership.testStored(id, this::isComplete));
 	}
 
+	/** Records where a file's content (typically the library's copy) came from; see {@link #recordOrigin(String, SampleOrigin)}. */
+	public boolean recordOrigin(File file, SampleOrigin origin) {
+		if (file == null || origin == null) return false;
+		return recordOrigin(new FileWaveDataProvider(file).getIdentifier(), origin);
+	}
+
+	/** Records where content came from, held pending until its record exists; see {@link LibraryRecordChanges#recordOrigin}. */
+	public boolean recordOrigin(String identifier, SampleOrigin origin) {
+		return changes.recordOrigin(identifier, origin);
+	}
+
+	/** Returns the origins recorded for content that has no record yet, in the order recorded. */
+	public List<SampleOrigin> getPendingOrigins(String identifier) {
+		return changes.pendingOrigins(identifier);
+	}
+
 	/**
 	 * Computes a mean-pooled embedding vector from the current model's feature
 	 * data of the given {@link WaveDetails}. Returns {@code null} if the details
@@ -1316,11 +1326,7 @@ public class AudioLibrary implements ConsoleFeatures {
 		return jobs.submit(job);
 	}
 
-	/**
-	 * Returns the current analysis progress as a value between 0.0 (no work done) and 1.0 (complete).
-	 *
-	 * @return the progress fraction
-	 */
+	/** Returns the current analysis progress as a value between 0.0 (no work done) and 1.0 (complete). */
 	public double getProgress() { return jobs.getProgress(); }
 
 	/**
@@ -1352,7 +1358,7 @@ public class AudioLibrary implements ConsoleFeatures {
 		try {
 			return jobs.stop(timeout);
 		} finally {
-			if (store != null) store.flush();
+			changes.releaseAppliedPendingOrigins(() -> { if (store != null) store.flush(); });
 		}
 	}
 

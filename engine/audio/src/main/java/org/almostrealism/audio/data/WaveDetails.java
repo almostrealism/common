@@ -27,6 +27,7 @@ import org.almostrealism.io.Console;
 
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -185,8 +186,8 @@ public class WaveDetails implements CodeFeatures, Node {
 	/** Tempo: computed and user slots, estimator version and correction revision. */
 	private final EstimatedValue<Tempo> tempo = new EstimatedValue<>();
 
-	/** Where this sample came from, as recorded by the importer; {@code null} when unknown. */
-	private SampleOrigin origin;
+	/** Every place this sample's content came from, as recorded by the importer; empty when unknown. */
+	private final SampleOrigins origins = new SampleOrigins();
 
 	/** Creates a WaveDetails with no identifier and unknown sample rate. */
 	public WaveDetails() {
@@ -1378,8 +1379,8 @@ public class WaveDetails implements CodeFeatures, Node {
 	 * and since changed by analysis can be written back without discarding a correction made in the
 	 * meantime. This is the one place the person-owned fields are declared: the {@link #getRank() rank},
 	 * the {@link #isPersistent() persistent} flag (a writer that itself asks for persistence sets it after
-	 * this merge) and the corrections (values and nones) of the instrument, key and tempo. Computed slots
-	 * stay as they are on this record.
+	 * this merge), the corrections (values and nones) of the instrument, key and tempo, and the origins
+	 * (the stored list, exactly). Computed slots stay as they are on this record.
 	 *
 	 * <p>Each estimator version travels with its correction, whose removal clears it so the next pass
 	 * re-estimates. Every change to a correction advances its {@linkplain #getKeyCorrectionRevision()
@@ -1404,6 +1405,7 @@ public class WaveDetails implements CodeFeatures, Node {
 		instrument.copyCorrectionFrom(stored.instrument, sameHistory, keepFreshEstimates);
 		key.copyCorrectionFrom(stored.key, sameHistory, keepFreshEstimates);
 		tempo.copyCorrectionFrom(stored.tempo, sameHistory, keepFreshEstimates);
+		origins.setAll(stored.origins);
 	}
 
 	/** Returns the persisted marker shared by the copies of one record history; {@code 0} until replaced. */
@@ -1472,26 +1474,23 @@ public class WaveDetails implements CodeFeatures, Node {
 	 */
 	public void setTempoEstimatorVersion(String version) { tempo.setEstimatorVersion(version); }
 
-	/**
-	 * Returns whether an origin has been recorded for this sample.
-	 *
-	 * @return true if an origin is present
-	 */
-	public boolean hasOrigin() { return origin != null; }
+	/** Returns whether an origin has been recorded for this sample. */
+	public boolean hasOrigin() { return origins.first() != null; }
 
-	/**
-	 * Returns where this sample came from, as recorded by the importer.
-	 *
-	 * @return the origin, or {@code null} when none was recorded
-	 */
-	public SampleOrigin getOrigin() { return origin; }
+	/** Returns where this sample came from (the first origin recorded), or {@code null} when none was. */
+	public SampleOrigin getOrigin() { return origins.first(); }
 
-	/**
-	 * Records where this sample came from, exactly as provided.
-	 *
-	 * @param origin the origin, or {@code null} to clear it
-	 */
-	public void setOrigin(SampleOrigin origin) { this.origin = origin; }
+	/** Replaces every origin of this sample with the given one, exactly as provided; {@code null} clears them all. */
+	public void setOrigin(SampleOrigin origin) { origins.set(origin); }
+
+	/** Returns every place this sample's content was obtained from, the first ({@link #getOrigin()}) first. */
+	public List<SampleOrigin> getOrigins() { return origins.all(); }
+
+	/** Records one more place this sample's content came from, unless an equal one is recorded; returns whether it was added. */
+	public boolean addOrigin(SampleOrigin added) { return origins.add(added); }
+
+	/** Adds each origin {@code other} (may be {@code null}) has and this lacks, in order; person-owned, so never dropped. */
+	public boolean copyOriginsFrom(WaveDetails other) { return other != null && other != this && origins.addAll(other.origins); }
 
 	/**
 	 * Returns the number of frames in the given PackedCollection (first dimension).
