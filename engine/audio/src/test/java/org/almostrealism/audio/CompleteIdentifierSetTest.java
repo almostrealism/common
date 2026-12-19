@@ -298,4 +298,28 @@ public class CompleteIdentifierSetTest extends TestSuiteBase {
 		Assert.assertFalse("remove(null) removes nothing", set.remove(null));
 		Assert.assertTrue("the set is unchanged by null operations", set.isEmpty());
 	}
+
+	/**
+	 * When a write fails and reading whether the stored record is complete fails too, the write's
+	 * failure is the one thrown, carrying the read's failure as a suppressed exception, and the
+	 * identifier stays removed because the record left in place is not known to be complete.
+	 */
+	@Test(timeout = 60000)
+	public void failedCompletenessReadIsSuppressedByTheWriteFailure() {
+		CompleteIdentifierSet set = new CompleteIdentifierSet();
+		set.add("x");
+
+		IllegalStateException writeFailure = new IllegalStateException("write failed");
+		IllegalArgumentException readFailure = new IllegalArgumentException("read failed");
+
+		try {
+			set.write("x", false, () -> { throw writeFailure; }, () -> { throw readFailure; });
+			Assert.fail("the write's failure was swallowed");
+		} catch (RuntimeException thrown) {
+			Assert.assertSame("the read's failure replaced the write's", writeFailure, thrown);
+			Assert.assertArrayEquals(new Throwable[] { readFailure }, thrown.getSuppressed());
+		}
+
+		Assert.assertFalse("an identifier whose record is not known to be complete was kept", set.contains("x"));
+	}
 }

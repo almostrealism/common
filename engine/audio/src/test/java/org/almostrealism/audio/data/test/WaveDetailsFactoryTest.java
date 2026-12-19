@@ -16,6 +16,7 @@
 
 package org.almostrealism.audio.data.test;
 
+import org.almostrealism.audio.AnalysisKind;
 import org.almostrealism.audio.analysis.KeyEstimator;
 import org.almostrealism.audio.analysis.TempoEstimator;
 import org.almostrealism.audio.data.FileWaveDataProvider;
@@ -396,6 +397,57 @@ public class WaveDetailsFactoryTest extends TestSuiteBase {
 		Assert.assertEquals("A user tempo was overwritten", userTempo, details.getTempo());
 		Assert.assertEquals("A user-set field was estimated", "", details.getKeyEstimatorVersion());
 		Assert.assertEquals("A user-set field was estimated", "", details.getTempoEstimatorVersion());
+	}
+
+	/**
+	 * {@link WaveDetailsFactory#currentVersion} reports each analysis kind's configured version, and
+	 * {@code null} for every kind that is not configured.
+	 */
+	@Test(timeout = 120000)
+	public void currentVersionPerAnalysisKind() {
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		for (AnalysisKind kind : AnalysisKind.values()) {
+			Assert.assertNull(kind + " reported a version while unconfigured", factory.currentVersion(kind));
+		}
+
+		factory.setKeyEstimator(new KeyEstimator(SAMPLE_RATE));
+		Assert.assertEquals(KeyEstimator.VERSION, factory.currentVersion(AnalysisKind.KEY));
+		Assert.assertNull(factory.currentVersion(AnalysisKind.TEMPO));
+
+		factory.setTempoEstimator(new TempoEstimator(SAMPLE_RATE));
+		Assert.assertEquals(TempoEstimator.VERSION, factory.currentVersion(AnalysisKind.TEMPO));
+		Assert.assertEquals(factory.currentModelIdentifier(), factory.currentVersion(AnalysisKind.FEATURES));
+		Assert.assertEquals(factory.currentTagVersionString(), factory.currentVersion(AnalysisKind.TAGS));
+	}
+
+	/**
+	 * A person saying a sample has no key and no tempo is a user value too: the analysis pass leaves
+	 * both unestimated, so the "none" stays and no estimator version is recorded.
+	 */
+	@Test(timeout = 120000)
+	public void userNoneSuppressesEstimation() {
+		WaveDetails details = triadDetails();
+		details.setKeyOverrideNone();
+		details.setTempoOverrideNone();
+
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		factory.setKeyEstimator(new KeyEstimator(SAMPLE_RATE));
+		factory.setTempoEstimator(new TempoEstimator(SAMPLE_RATE));
+		factory.forExisting(details);
+
+		Assert.assertNull("A user-none key was replaced by an estimate", details.getKey());
+		Assert.assertNull("A user-none tempo was replaced by an estimate", details.getTempo());
+		Assert.assertNull("A user-none key was estimated", details.getComputedKey());
+		Assert.assertTrue(details.isKeyOverrideNone());
+		Assert.assertTrue(details.isTempoOverrideNone());
+		Assert.assertEquals("A user-none field was estimated", "", details.getKeyEstimatorVersion());
+		Assert.assertEquals("A user-none field was estimated", "", details.getTempoEstimatorVersion());
+
+		details.setKeyOverride(null);
+		Assert.assertFalse("Removing the correction left the key user-set", details.isKeyUserSet());
+		factory.forExisting(details);
+		Assert.assertEquals("Removing a user-none key did not re-enable estimation",
+				KeyEstimator.VERSION, details.getKeyEstimatorVersion());
 	}
 
 	/**
