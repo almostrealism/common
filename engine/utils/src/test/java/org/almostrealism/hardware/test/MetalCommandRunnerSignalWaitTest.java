@@ -28,6 +28,7 @@ import org.almostrealism.hardware.metal.MetalCommandRunner;
 import org.almostrealism.hardware.metal.MetalComputeContext;
 import org.almostrealism.hardware.metal.MetalSemaphore;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Rule;
 import org.junit.Test;
 
 import java.util.concurrent.TimeUnit;
@@ -50,7 +51,9 @@ import static org.junit.Assert.assertNull;
  * <p>Every test runs on a runner of its own over a command queue of its own, created after the
  * polling window has been set, since a runner reads the window when it is created. The window is
  * generous so that the GPU always signals within it, which makes the expected path
- * deterministic.</p>
+ * deterministic. For the same reason every test runs with the quiet delay lengthened by
+ * {@link QuietCommitPin}: a buffer committed by the quiet delay before its wait begins can be
+ * drained by its completed handler first, leaving the wait nothing to settle by the signal.</p>
  *
  * <p>A host that cannot read the timeline's value (see {@link MTLEvent#isSignalReadable()}) is
  * a supported configuration in which a runner never polls: there every scenario verifies that
@@ -58,6 +61,10 @@ import static org.junit.Assert.assertNull;
  * failures reported exactly as with polling, and no wait counted as settled by a signal.</p>
  */
 public class MetalCommandRunnerSignalWaitTest extends TestSuiteBase {
+	/** Keeps each buffer open until its wait closes it (see the class documentation). */
+	@Rule
+	public final QuietCommitPin quietCommit = new QuietCommitPin();
+
 	/** A polling window far longer than an empty command buffer takes to reach the GPU and run. */
 	private static final int WINDOW_MICROS = 1_000_000;
 

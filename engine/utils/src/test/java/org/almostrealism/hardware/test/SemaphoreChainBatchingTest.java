@@ -40,6 +40,7 @@ import org.almostrealism.hardware.metal.MetalCommandRunner;
 import org.almostrealism.hardware.metal.MetalComputeContext;
 import org.almostrealism.hardware.metal.MetalSemaphore;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Rule;
 import org.junit.Test;
 
 import java.util.ArrayList;
@@ -69,11 +70,14 @@ import static org.junit.Assert.assertNull;
  *   native consumer.</li>
  * </ul>
  *
- * <p>Every test that asserts a commit count lengthens the quiet delay with
- * {@link SubmissionStream#overrideQuietCommit(int)} for the duration of the test, so a scheduler
- * stall between two statements cannot quiet-commit the open command buffer and add a commit.</p>
+ * <p>Every test runs with the quiet delay lengthened by {@link QuietCommitPin}, so a scheduler
+ * stall between two statements cannot quiet-commit the open command buffer, which would add a
+ * commit or split dispatches a test expects to share a buffer.</p>
  */
 public class SemaphoreChainBatchingTest extends TestSuiteBase {
+	/** Keeps the open command buffer open until a test closes it (see the class documentation). */
+	@Rule
+	public final QuietCommitPin quietCommit = new QuietCommitPin();
 
 	/**
 	 * Chains three Metal copy kernels via explicit {@link Submittable#submit(Semaphore)} and
