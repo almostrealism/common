@@ -307,7 +307,8 @@ public class ContentIndex implements ContentGroups {
 		 * file) is always returned.
 		 *
 		 * @param providers the providers to record
-		 * @param analysed  whether an identifier's content has already been analysed
+		 * @param analysed  whether an identifier's content has already been analysed; never
+		 *                  given {@code null}
 		 * @param <P>       the provider type
 		 * @return the providers whose content is not yet analysed, one per identifier
 		 */
@@ -316,7 +317,7 @@ public class ContentIndex implements ContentGroups {
 			Set<String> queued = new HashSet<>();
 			providers.forEach(provider -> {
 				String identifier = record(provider);
-				if (!analysed.test(identifier) && (identifier == null || queued.add(identifier))) pending.add(provider);
+				if (identifier == null || (!analysed.test(identifier) && queued.add(identifier))) pending.add(provider);
 			});
 			return pending;
 		}
