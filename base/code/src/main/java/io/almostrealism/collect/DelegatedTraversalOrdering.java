@@ -21,6 +21,8 @@ import io.almostrealism.expression.BooleanConstant;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.relation.Delegated;
 
+import java.util.Objects;
+import java.util.Optional;
 import java.util.OptionalInt;
 
 /**
@@ -32,10 +34,10 @@ import java.util.OptionalInt;
  */
 public class DelegatedTraversalOrdering implements TraversalOrdering, Delegated<TraversalOrdering> {
 	/** The first ordering to apply. */
-	private TraversalOrdering order;
+	private final TraversalOrdering order;
 
 	/** The second ordering to apply after the first. */
-	private TraversalOrdering delegate;
+	private final TraversalOrdering delegate;
 
 	/**
 	 * Creates a composed ordering that applies {@code order} and then {@code delegate}.
@@ -105,6 +107,19 @@ public class DelegatedTraversalOrdering implements TraversalOrdering, Delegated<
 		return getDelegate().getLength();
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The first ordering maps each logical element of the matrix to a position that the
+	 * second ordering then maps to memory. The transpose reads the same elements, so it is the
+	 * transpose of the first ordering followed by the same second ordering. When the first
+	 * ordering cannot describe its transpose, neither can the composition.</p>
+	 */
+	@Override
+	public Optional<TraversalOrdering> transpose(int rows, int cols) {
+		return order.transpose(rows, cols).map(t -> t.compose(getDelegate()));
+	}
+
 	/** {@inheritDoc} Binds both of the composed orderings. */
 	@Override
 	public TraversalOrdering bind(ArgumentProvider provider) {
@@ -130,5 +145,29 @@ public class DelegatedTraversalOrdering implements TraversalOrdering, Delegated<
 		String first = order.signature();
 		String second = getDelegate().signature();
 		return first == null || second == null ? null : "(" + first + ")->(" + second + ")";
+	}
+
+	/**
+	 * Returns {@code true} if the other object is a {@link DelegatedTraversalOrdering} composing
+	 * equal orderings in the same order, so that a composition built again for the same layout
+	 * (as a view's ordering is, each time a view of the same region is created) is equal to the
+	 * first.
+	 *
+	 * @param obj the object to compare with
+	 * @return {@code true} if both compositions apply equal orderings in the same order
+	 */
+	@Override
+	public boolean equals(Object obj) {
+		if (obj == this) return true;
+		if (!(obj instanceof DelegatedTraversalOrdering)) return false;
+
+		DelegatedTraversalOrdering other = (DelegatedTraversalOrdering) obj;
+		return order.equals(other.order) && getDelegate().equals(other.getDelegate());
+	}
+
+	/** {@inheritDoc} Consistent with {@link #equals(Object)}. */
+	@Override
+	public int hashCode() {
+		return Objects.hash(order, getDelegate());
 	}
 }

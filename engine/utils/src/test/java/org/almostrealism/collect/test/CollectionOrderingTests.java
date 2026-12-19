@@ -395,19 +395,16 @@ public class CollectionOrderingTests extends TestSuiteBase {
 	}
 
 	/**
-	 * A provider over a collection whose outer {@link io.almostrealism.collect.TraversalPolicy} is
-	 * regular, but which inherits a {@link ExplicitIndexTraversalOrdering} from its delegate, is
-	 * refused by
+	 * A provider over a view created with no ordering of its own, which inherits a
+	 * {@link ExplicitIndexTraversalOrdering} from its delegate, is refused by
 	 * {@link org.almostrealism.collect.computations.CollectionProvider#into(Object)} just as an
 	 * explicitly ordered shape is, rather than flat-copying the backing memory and silently dropping
 	 * the ordering.
 	 *
-	 * <p>Here {@link org.almostrealism.collect.PackedCollection#getShape()} reports a regular shape —
-	 * so {@link io.almostrealism.collect.TraversalPolicy#isRegular()} is {@code true} and the shape
-	 * alone would admit the flat copy — while
-	 * {@link org.almostrealism.hardware.MemoryData#getMemOrdering()} composes the delegate's ordering,
-	 * so logical reads still apply it. The guard must inspect the memory ordering, not only the
-	 * shape.</p>
+	 * <p>The view's {@link org.almostrealism.collect.PackedCollection#getShape() shape} carries the
+	 * ordering it inherits, which is also its
+	 * {@link org.almostrealism.hardware.MemoryData#getMemOrdering() memory ordering}, so the shape is
+	 * not regular and logical reads apply the ordering.</p>
 	 */
 	@Test(timeout = 10000)
 	public void inheritedOrderingIntoPlainDestinationIsRefused() {
@@ -418,7 +415,7 @@ public class CollectionOrderingTests extends TestSuiteBase {
 			PackedCollection ordered = new PackedCollection(shape(4), 0, values, 0, order);
 			PackedCollection view = new PackedCollection(shape(4), 0, ordered, 0);
 
-			assertTrue("the view's outer shape should be regular", view.getShape().isRegular());
+			assertFalse("the view's shape should carry the ordering it inherits", view.getShape().isRegular());
 			assertNotNull("the view should inherit the delegate's memory ordering", view.getMemOrdering());
 			assertTrue("the destination should be regular", destination.getShape().isRegular());
 
@@ -541,9 +538,10 @@ public class CollectionOrderingTests extends TestSuiteBase {
 	}
 
 	/**
-	 * A regular provider is refused when the destination's outer shape is regular but it inherits an
-	 * {@link ExplicitIndexTraversalOrdering} from its delegate, because its logical reads still apply
-	 * the ordering through {@link org.almostrealism.hardware.MemoryData#getMemOrdering()}.
+	 * A regular provider is refused when the destination, created with no ordering of its own,
+	 * inherits an {@link ExplicitIndexTraversalOrdering} from its delegate: its shape carries that
+	 * ordering, and its logical reads apply it through
+	 * {@link org.almostrealism.hardware.MemoryData#getMemOrdering()}.
 	 */
 	@Test(timeout = 10000)
 	public void plainSourceIntoInheritedOrderingDestinationIsRefused() {
@@ -554,7 +552,7 @@ public class CollectionOrderingTests extends TestSuiteBase {
 			PackedCollection ordered = new PackedCollection(shape(4), 0, destinationValues, 0, order);
 			PackedCollection destination = new PackedCollection(shape(4), 0, ordered, 0);
 
-			assertTrue("the destination's outer shape should be regular", destination.getShape().isRegular());
+			assertFalse("the destination's shape should carry the ordering it inherits", destination.getShape().isRegular());
 			assertNotNull("the destination should inherit the delegate's ordering", destination.getMemOrdering());
 
 			try {

@@ -20,6 +20,8 @@ import io.almostrealism.code.Memory;
 import io.almostrealism.code.MemoryProvider;
 import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalOrdering;
+import io.almostrealism.expression.BooleanConstant;
+import io.almostrealism.expression.Conditional;
 import io.almostrealism.expression.DoubleConstant;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.sequence.Index;
@@ -87,19 +89,24 @@ import java.util.stream.IntStream;
  * <h2>Memory Layout and Ordering</h2>
  *
  * <h3>Direct vs Ordered Access</h3>
- * <p>When {@link #getDelegateOrdering()} returns null, memory is accessed directly:</p>
+ * <p>When {@link #getMemOrdering()} returns null, memory is accessed directly:</p>
  * <pre>{@code
  * // Direct access: value at logical index i is at memory[offset + i]
  * double value = memData.toDouble(i);  // Direct memory[offset + i]
  * }</pre>
  *
- * <p>With a {@link TraversalOrdering}, logical indices map to physical memory locations:</p>
+ * <p>With a {@link TraversalOrdering}, logical indices map to positions in memory:</p>
  * <pre>{@code
- * // Ordered access: logical index i maps through ordering
+ * // Ordered access: element i is stored at getOffset() + getMemOrdering().indexOf(i)
  * TraversalOrdering order = ...;  // e.g., column-major for row-major data
  * memData.setDelegate(baseData, 0, order);
  * double value = memData.toDouble(i);  // Maps i through ordering
  * }</pre>
+ *
+ * <p>The {@link #getMemOrdering() memory ordering} is the one and only description of how this
+ * data is laid out in its memory. It is never resolved by walking the delegation chain: an
+ * implementation that is a view of ordered data includes what it inherits from its delegate in
+ * its own ordering when the view is created.</p>
  *
  * <h3>Delegation Chains</h3>
  * <p>{@link MemoryData} objects can delegate to other {@link MemoryData} objects, forming
@@ -399,7 +406,7 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	 *                                       {@code target} is not {@code null} and this data
 	 *                                       is already a view of other memory, or if this data
 	 *                                       reads its memory through a
-	 *                                       {@link #getDelegateOrdering() delegate ordering},
+	 *                                       {@link #getMemOrdering() memory ordering},
 	 *                                       which a move would discard
 	 */
 	default void relocate(MemoryData target, int offset) {
@@ -429,16 +436,22 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	/**
 	 * Returns a view of the region this data describes, bound to the given {@link Memory}
 	 * rather than to whatever memory backs this data when the view is used. The view has this
-	 * data's offset, length and atomic length within that memory; see {@link #detachedView()}
-	 * for how its lifetime relates to the memory's.
+	 * data's offset, length and atomic length within that memory, and this data's
+	 * {@link #getMemOrdering() memory ordering}, so it reads each element where this data does;
+	 * see {@link #detachedView()} for how its lifetime relates to the memory's.
+	 *
+	 * <p>The memory the view is bound to spans the backing memory of this data's root: its
+	 * {@link #getDelegatedLength() delegated length} when the root is itself laid out by an
+	 * ordering, and its length otherwise.</p>
 	 *
 	 * @param mem the memory to bind the view to, which must be memory this data's root describes
 	 * @return a view of this data's region within {@code mem}
 	 */
 	default MemoryData detachedView(Memory mem) {
 		MemoryData root = getRootDelegate();
-		Bytes storage = new BytesView(mem, root.getOffset() + root.getMemLength());
-		return new Bytes(getMemLength(), getAtomicMemLength(), storage, getOffset());
+		int rootLength = root.getMemOrdering() == null ? root.getMemLength() : root.getDelegatedLength();
+		Bytes storage = new BytesView(mem, root.getOffset() + rootLength);
+		return new Bytes(getMemLength(), getAtomicMemLength(), storage, getOffset(), getMemOrdering());
 	}
 
 	/**
@@ -489,9 +502,18 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	 * buffer's current position; {@code getMemLength()} elements are consumed.
 	 * All values reach the backing memory in a single transfer.</p>
 	 *
+	 * <p>Data with a {@link #getMemOrdering() memory ordering} is refused: its logical elements
+	 * are not its memory in order, and an ordering may leave elements without any memory to
+	 * receive a value.</p>
+	 *
 	 * @param b Buffer containing serialized double values
+	 * @throws UnsupportedOperationException if this data has a memory ordering
 	 */
 	default void read(ByteBuffer b) {
+		if (getMemOrdering() != null) {
+			throw new UnsupportedOperationException("Serialized values cannot be read into ordered MemoryData");
+		}
+
 		double values[] = new double[getMemLength()];
 		b.asDoubleBuffer().get(values);
 		getMem().set(getOffset(), values);
@@ -536,25 +558,34 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	/**
 	 * Serializes this memory data to a byte array.
 	 *
-	 * <p>Converts all double values to bytes (8 bytes per element). The returned array
-	 * will contain {@code getMemLength() * 8} bytes.</p>
+	 * <p>Converts all double values to bytes (8 bytes per element, big-endian). The returned
+	 * array will contain {@code getMemLength() * 8} bytes. The values are the logical elements
+	 * in order, as {@link #toArray()} returns them, so data with a
+	 * {@link #getMemOrdering() memory ordering} is written as it reads rather than as it is
+	 * laid out in memory.</p>
 	 *
 	 * @return Byte array containing serialized data
 	 */
 	default byte[] persist() {
-		return getMem().getBytes(getOffset(), getMemLength()).array();
+		if (getMemOrdering() == null) {
+			return getMem().getBytes(getOffset(), getMemLength()).array();
+		}
+
+		ByteBuffer bytes = ByteBuffer.allocate(Double.BYTES * getMemLength());
+		bytes.asDoubleBuffer().put(toArray());
+		return bytes.array();
 	}
 
 	/**
 	 * Writes this memory data to an output stream.
 	 *
-	 * <p>Serializes all double values to bytes (8 bytes per element) and writes to the stream.</p>
+	 * <p>Writes the bytes {@link #persist()} returns to the stream.</p>
 	 *
 	 * @param out Output stream to write to
 	 * @throws IOException If writing to the stream fails
 	 */
 	default void persist(OutputStream out) throws IOException {
-		out.write(getMem().getBytes(getOffset(), getMemLength()).array());
+		out.write(persist());
 	}
 
 	/**
@@ -606,16 +637,16 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	/**
 	 * Returns the delegated length accounting for {@link TraversalOrdering}.
 	 *
-	 * <p>When a delegate ordering is set, this returns the ordering's length if specified,
-	 * otherwise falls back to {@link #getMemLength()}.</p>
+	 * <p>When a {@link #getMemOrdering() memory ordering} is set, this returns the ordering's
+	 * length if specified, otherwise falls back to {@link #getMemLength()}.</p>
 	 *
 	 * @return The delegated length
 	 */
 	default int getDelegatedLength() {
-		if (getDelegateOrdering() == null) {
+		if (getMemOrdering() == null) {
 			return getMemLength();
 		} else {
-			return getDelegateOrdering().getLength().orElse(getMemLength());
+			return getMemOrdering().getLength().orElse(getMemLength());
 		}
 	}
 
@@ -666,28 +697,52 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	int getDelegateOffset();
 
 	/**
-	 * Returns the {@link TraversalOrdering} for mapping logical indices to physical memory.
+	 * Returns the {@link TraversalOrdering} through which this data is laid out in its memory:
+	 * logical element {@code i} is stored at {@code getOffset() + getMemOrdering().indexOf(i)},
+	 * and is absent (reads as zero) when that position is negative.
 	 *
-	 * @return The ordering, or null for direct access
+	 * <p>This is the only ordering of the data. A view of data that is itself ordered includes
+	 * the ordering it inherits in this one when the view is created (see
+	 * {@link #getViewOrdering(TraversalOrdering, int, long)}), so it is never necessary to consult the
+	 * delegate to find where an element is stored.</p>
+	 *
+	 * @return The ordering, or null if element {@code i} is stored at {@code getOffset() + i}
 	 */
-	TraversalOrdering getDelegateOrdering();
+	TraversalOrdering getMemOrdering();
 
 	/**
-	 * Returns the composed memory ordering through the delegation chain.
+	 * Returns the ordering of a view of this data whose elements start at logical element
+	 * {@code offset} of this data and are read through {@code order} of their own: the view's
+	 * element {@code i} is element {@code offset + order.indexOf(i)} of this data, which is stored
+	 * where this data's {@link #getMemOrdering() memory ordering} says. When this data has no
+	 * memory ordering its logical elements are its memory in order, the view needs nothing from
+	 * it, and the ordering of the view is {@code order} alone (with the offset counted in memory,
+	 * as {@link #getOffset()} does).
 	 *
-	 * <p>If this instance and its delegates have orderings, they are composed together
-	 * to produce a single ordering that maps logical indices through all delegation levels.</p>
+	 * <p>A view of ordered data reads only its logical elements, so the elements of this data the
+	 * view reaches, {@code offset} plus the {@link TraversalOrdering#getLength() length} of
+	 * {@code order} (or {@code count} when it has no length), must lie within
+	 * {@link #getMemLength()}.</p>
 	 *
-	 * @return The composed ordering, or null if no ordering is applied
+	 * @param order  the view's own ordering, or {@code null}
+	 * @param offset the logical element of this data at which the view starts
+	 * @param count  the number of logical elements of the view
+	 * @return the ordering of the view, or {@code null} if it has none
+	 * @throws HardwareException if this data is ordered and the view reaches beyond its logical
+	 *                           elements, as a view of any data that reaches beyond it is rejected
 	 */
-	default TraversalOrdering getMemOrdering() {
-		if (getDelegate() == null) {
-			return getDelegateOrdering();
-		} else if (getDelegateOrdering() == null) {
-			return getDelegate().getMemOrdering();
-		} else {
-			return getDelegateOrdering().compose(getDelegate().getMemOrdering());
+	default TraversalOrdering getViewOrdering(TraversalOrdering order, int offset, long count) {
+		TraversalOrdering layout = getMemOrdering();
+		if (layout == null) return order;
+
+		long required = order == null || order.getLength().isEmpty() ? count : order.getLength().getAsInt();
+		if (offset < 0 || offset + required > getMemLength()) {
+			throw new HardwareException("A view of " + required + " elements at " + offset +
+					" extends beyond the " + getMemLength() + " elements of its delegate");
 		}
+
+		TraversalOrdering inherited = layout.from(offset);
+		return order == null ? inherited : order.compose(inherited);
 	}
 
 	/**
@@ -760,36 +815,31 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	/**
 	 * Returns the double value at the specified index.
 	 *
-	 * <p>If a {@link TraversalOrdering} is set, the logical index is mapped through the ordering
-	 * to find the physical memory location. Returns 0.0 for out-of-bounds negative indices. When no
-	 * ordering is set, a positive index at or beyond {@link #getMemLength()} is out of range and is
-	 * rejected, matching {@link #toArray(int, int)}.</p>
+	 * <p>A negative index reads as 0.0, and an index at or beyond {@link #getMemLength()} is out
+	 * of range and is rejected, matching {@link #toArray(int, int)}. Both are decided before a
+	 * {@link TraversalOrdering} is applied: the ordering of a view of ordered data starts with a
+	 * shift into its delegate, which would otherwise map such an index to a stored element
+	 * outside the view. Within range, the index is mapped through the ordering, if any, to find
+	 * where the element is stored, and an element the ordering leaves absent reads as 0.0.</p>
 	 *
 	 * @param index The logical index
 	 * @return The double value at that index
-	 * @throws IllegalArgumentException If no ordering is set and {@code index} is at or beyond the length of this data
+	 * @throws IllegalArgumentException If {@code index} is at or beyond the length of this data
 	 */
 	default double toDouble(int index) {
-		if (getMemOrdering() == null) {
-			if (index < 0) return 0.0;
-			if (index >= getMemLength()) {
-				throw new IllegalArgumentException("Array extends beyond the length of this MemoryData");
-			}
-
-			return getMem().toDouble(getOffset() + index);
-		} else if (getDelegate() == null) {
-			index = getMemOrdering().indexOf(index);
-			if (index < 0) return 0.0;
-
-			return getMem().toDouble(getOffset() + index);
-		} else {
-			if (getDelegateOrdering() != null) {
-				index = getDelegateOrdering().indexOf(index);
-				if (index < 0) return 0.0;
-			}
-
-			return getDelegate().toDouble(getDelegateOffset() + index);
+		if (index < 0) return 0.0;
+		if (index >= getMemLength()) {
+			throw new IllegalArgumentException("Array extends beyond the length of this MemoryData");
 		}
+
+		if (getMemOrdering() == null) {
+			return getMem().toDouble(getOffset() + index);
+		}
+
+		index = getMemOrdering().indexOf(index);
+		if (index < 0) return 0.0;
+
+		return getMem().toDouble(getOffset() + index);
 	}
 
 	/**
@@ -912,38 +962,44 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Membership agrees with {@link #toDouble(int)}: when a {@link #getMemOrdering() memory
-	 * ordering} is applied, an index is a member when the ordering gives it a physical position
-	 * (an absent element reads as zero); otherwise every index within {@link #getMemLength()}
-	 * is a member.</p>
+	 * <p>Membership agrees with {@link #toDouble(int)}: an index is a member when it lies within
+	 * {@link #getMemLength()} and, when a {@link #getMemOrdering() memory ordering} is applied,
+	 * the ordering also gives it a position in memory (an absent element reads as zero). The
+	 * range is part of the condition even with an ordering, since the shift that starts the
+	 * ordering of a view would give an index outside the view a position. The ordering is
+	 * consulted only for an index within the range, since a lookup table cannot be read outside
+	 * its range: an index known to be out of range is not looked up at all, and otherwise the two
+	 * are joined by a {@link Conditional}, not a conjunction, whose operands are all evaluated.</p>
 	 */
 	@Override
 	default Expression<Boolean> containsIndex(Expression<Integer> index) {
+		Expression<Boolean> inRange = index.greaterThanOrEqual(0).and(index.lessThan(getMemLength()));
 		TraversalOrdering order = getMemOrdering();
-		if (order != null) return order.containsIndex(index);
+		if (order == null || !inRange.booleanValue().orElse(true)) return inRange;
 
-		return index.greaterThanOrEqual(0).and(index.lessThan(getMemLength()));
+		return Conditional.of(inRange, order.containsIndex(index), new BooleanConstant(false));
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The value is read as {@link #toDouble(int)} reads it, through the
+	 * {@link #getMemOrdering() memory ordering} when there is one, so an absent element is
+	 * zero and a constant read of this data agrees with {@link #containsIndex(Expression)}.</p>
+	 */
 	@Override
 	default Expression<Double> getValueAt(Expression pos) {
 		int i = pos.intValue().orElseThrow(UnsupportedOperationException::new);
 
-		if (i > getMemLength()) {
+		if (i >= getMemLength()) {
 			throw new IllegalArgumentException(i + " is out of bounds for MemoryData of length " + getMemLength());
 		}
 
 		if (getMem() == null) {
 			throw new UnsupportedOperationException();
-		} else if (getMem().getProvider().getNumberSize() == 8) {
-			double out[] = new double[1];
-			getMem(i, out, 0, 1);
-			return new DoubleConstant(out[0]);
-		} else {
-			float out[] = new float[1];
-			getMem(i, out, 0, 1);
-			return new DoubleConstant((double) out[0]);
 		}
+
+		return new DoubleConstant(toDouble(i));
 	}
 
 	@Override

@@ -18,8 +18,11 @@ package org.almostrealism.collect.test;
 
 import io.almostrealism.code.ArgumentProvider;
 import io.almostrealism.code.ComputationBase;
+import io.almostrealism.code.Memory;
+import io.almostrealism.code.MemoryProvider;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.collect.CollectionVariable;
+import io.almostrealism.collect.DefaultTraversalOrdering;
 import io.almostrealism.collect.DelegatedTraversalOrdering;
 import io.almostrealism.collect.IndexSet;
 import io.almostrealism.collect.RepeatTraversalOrdering;
@@ -27,25 +30,39 @@ import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalOrdering;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.expression.BooleanConstant;
+import io.almostrealism.expression.Conditional;
 import io.almostrealism.expression.DoubleConstant;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.IntegerConstant;
+import io.almostrealism.kernel.KernelIndex;
 import io.almostrealism.profile.OperationProfileNode;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.uml.Signature;
 import org.almostrealism.collect.CollectionProducer;
+import org.almostrealism.collect.CompressedRowTraversalOrdering;
 import org.almostrealism.collect.ExplicitIndexTraversalOrdering;
 import org.almostrealism.collect.IndexMaskTraversalOrdering;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.collect.SplitIndexTraversalOrdering;
 import org.almostrealism.collect.computations.CollectionProviderProducer;
 import org.almostrealism.hardware.Hardware;
+import org.almostrealism.hardware.HardwareException;
+import org.almostrealism.hardware.MemoryData;
+import org.almostrealism.hardware.mem.AbstractMemoryProvider;
+import org.almostrealism.hardware.mem.Bytes;
+import org.almostrealism.hardware.mem.Heap;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -447,5 +464,763 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 		assertFalse(unbounded.containsIndex(-1).orElseThrow());
 		assertTrue(unbounded.containsIndex(0).orElseThrow());
 		assertTrue(unbounded.containsIndex(Integer.MAX_VALUE).orElseThrow());
+	}
+
+	/**
+	 * Asserts that the given collection is laid out by the ordering of its shape alone: that
+	 * ordering is its memory ordering, element {@code i} is stored in memory at
+	 * {@code getOffset() + order.indexOf(i)} (or is absent and zero), and the host reads it there.
+	 *
+	 * @param expected the expected logical values
+	 * @param data     the collection
+	 */
+	protected void assertLaidOutByShape(double[] expected, PackedCollection data) {
+		TraversalOrdering order = data.getShape().getOrder();
+		assertNotNull("the shape should carry the layout", order);
+		assertTrue("the memory ordering should be the shape's ordering", data.getMemOrdering() == order);
+
+		for (int i = 0; i < expected.length; i++) {
+			int position = order.indexOf(i);
+			double stored = position < 0 ? 0.0 : data.getMem().toDouble(data.getOffset() + position);
+			assertEquals("element " + i + " in memory", expected[i], stored);
+			assertEquals("element " + i + " on the host", expected[i], data.toDouble(i));
+		}
+	}
+
+	/**
+	 * A reshape of an ordered collection, with no ordering of its own, is laid out as the
+	 * collection is: its shape carries the collection's ordering, and a kernel reading it gives
+	 * the values the host reads.
+	 */
+	@Test(timeout = 60000)
+	public void reshapedOrderedViewCarriesTheLayout() {
+		PackedCollection compact = compact();
+		PackedCollection view = compact.reshape(shape(4));
+		PackedCollection mask = mask().reshape(shape(4));
+		PackedCollection permutation = permutation().reshape(shape(2, 2));
+
+		assertTrue("the view should carry the collection's ordering",
+				view.getShape().getOrder() == compact.getShape().getOrder());
+		assertLaidOutByShape(new double[] { 2.0, 0.0, 0.0, 3.0 }, view);
+		assertLaidOutByShape(new double[] { 2.0, 0.0, 0.0, 3.0 }, mask);
+		assertLaidOutByShape(new double[] { 30.0, 10.0, 40.0, 20.0 }, permutation);
+
+		assertEvaluatesTo(new double[] { 4.0, 0.0, 0.0, 6.0 }, () -> c(2).multiply(cp(view)));
+		assertEvaluatesTo(new double[] { 4.0, 0.0, 0.0, 6.0 }, () -> c(2).multiply(cp(mask)));
+		assertEvaluatesTo(new double[] { 60.0, 20.0, 80.0, 40.0 }, () -> c(2).multiply(cp(permutation)));
+	}
+
+	/**
+	 * A view starting part way into an ordered collection counts its start in the collection's
+	 * logical elements: the start is part of the view's ordering, and the view reads memory from
+	 * where the collection does. A view of such a view counts its start in the first view's
+	 * elements. The host and a kernel read the same values.
+	 */
+	@Test(timeout = 60000)
+	public void offsetViewCountsLogicalElements() {
+		PackedCollection permutation = permutation();
+		PackedCollection tail = new PackedCollection(shape(2), 0, permutation, 2);
+		PackedCollection middle = permutation.range(shape(3), 1);
+		PackedCollection nested = middle.range(shape(2), 1);
+
+		assertEquals("the start is not a memory position", permutation.getOffset(), tail.getOffset());
+		assertLaidOutByShape(new double[] { 40.0, 20.0 }, tail);
+		assertLaidOutByShape(new double[] { 10.0, 40.0, 20.0 }, middle);
+		assertLaidOutByShape(new double[] { 40.0, 20.0 }, nested);
+
+		assertEvaluatesTo(new double[] { 80.0, 40.0 }, () -> c(2).multiply(cp(tail)));
+		assertEvaluatesTo(new double[] { 20.0, 80.0, 40.0 }, () -> c(2).multiply(cp(middle)));
+		assertEvaluatesTo(new double[] { 80.0, 40.0 }, () -> c(2).multiply(cp(nested)));
+	}
+
+	/**
+	 * Views at different starts into a repeated collection read their own elements, in kernels
+	 * that are not reused for each other: the start is part of each view's ordering and of its
+	 * signature.
+	 */
+	@Test(timeout = 60000)
+	public void viewsOfRepeatedCollectionAtDifferentStarts() {
+		PackedCollection root = pack(2.0, 3.0, 1.0);
+		PackedCollection repeated = new PackedCollection(shape(4, 3), 1, root, 0, new RepeatTraversalOrdering(3));
+		PackedCollection aligned = new PackedCollection(shape(2, 3), 1, repeated, 3);
+		PackedCollection shifted = new PackedCollection(shape(2, 3), 1, repeated, 4);
+
+		assertLaidOutByShape(new double[] { 2.0, 3.0, 1.0, 2.0, 3.0, 1.0 }, aligned);
+		assertLaidOutByShape(new double[] { 3.0, 1.0, 2.0, 3.0, 1.0, 2.0 }, shifted);
+		assertNotNull(Signature.of(cp(aligned)));
+		assertFalse("views at different starts should not share a kernel",
+				Signature.of(cp(aligned)).equals(Signature.of(cp(shifted))));
+
+		assertEvaluatesTo(new double[] { 4.0, 6.0, 2.0, 4.0, 6.0, 2.0 }, () -> c(2).multiply(cp(aligned)));
+		assertEvaluatesTo(new double[] { 6.0, 2.0, 4.0, 6.0, 2.0, 4.0 }, () -> c(2).multiply(cp(shifted)));
+	}
+
+	/**
+	 * A write goes where the host reads: through the layout of the collection written to. Writing
+	 * an element that the layout leaves absent is refused, since no memory holds it.
+	 */
+	@Test(timeout = 60000)
+	public void writesGoThroughTheLayout() {
+		PackedCollection values = pack(10.0, 20.0, 30.0, 40.0);
+		PackedCollection permutation = ordered(shape(4), values, new ExplicitIndexTraversalOrdering(pack(2, 0, 3, 1)));
+		PackedCollection tail = new PackedCollection(shape(2), 0, permutation, 2);
+
+		tail.setMem(0, 99.0);
+		assertEquals(99.0, tail.toDouble(0));
+		assertEquals(99.0, permutation.toDouble(2));
+		assertEquals("logical element 2 is stored at position 3", 99.0, values.toDouble(3));
+
+		permutation.set(0, 1.0, 2.0, 3.0, 4.0);
+		assertEquals(3.0, permutation.toDouble(2));
+		assertEquals(2.0, values.toDouble(0));
+		assertEquals(4.0, values.toDouble(1));
+		assertEquals(1.0, values.toDouble(2));
+		assertEquals(3.0, values.toDouble(3));
+
+		PackedCollection compact = compact();
+		PackedCollection whole = new PackedCollection(shape(4), 0, compact, 0);
+		whole.setMem(3, 7.0);
+		assertEquals(7.0, compact.toDouble(3));
+
+		try {
+			whole.setMem(1, 5.0);
+			Assert.fail("an absent element has no memory to write");
+		} catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("absent"));
+		}
+	}
+
+	/**
+	 * A view of an ordered collection may not reach beyond its logical elements, and a collection
+	 * whose layout was fixed when it was created cannot later be moved onto an ordered collection.
+	 */
+	@Test(timeout = 60000)
+	public void orderedViewsAreBoundedAndFixed() {
+		PackedCollection permutation = permutation();
+
+		try {
+			new PackedCollection(shape(3), 0, permutation, 2);
+			Assert.fail("a view of three elements at 2 reaches beyond the four elements of its delegate");
+		} catch (HardwareException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("beyond the 4 elements"));
+		}
+
+		PackedCollection plain = new PackedCollection(shape(2));
+		try {
+			plain.setDelegate(permutation, 0);
+			Assert.fail("the layout of a collection is fixed when it is created");
+		} catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("fixed"));
+		}
+	}
+
+	/**
+	 * Filling a view of an ordered collection writes only the view's own stored elements, through
+	 * the layout: the other elements of the collection it views are left untouched, and an element
+	 * the layout leaves absent stays absent.
+	 */
+	@Test(timeout = 60000)
+	public void fillOfViewWritesOnlyItsOwnElements() {
+		PackedCollection values = pack(10.0, 20.0, 30.0, 40.0);
+		PackedCollection permutation = ordered(shape(4), values, new ExplicitIndexTraversalOrdering(pack(2, 0, 3, 1)));
+		PackedCollection tail = permutation.range(shape(2), 2);
+
+		tail.fill(1.0, 2.0);
+		assertLaidOutByShape(new double[] { 1.0, 2.0 }, tail);
+		assertLaidOutByShape(new double[] { 30.0, 10.0, 1.0, 2.0 }, permutation);
+		assertEquals(10.0, values.toDouble(0));
+		assertEquals("logical element 3 is stored at position 1", 2.0, values.toDouble(1));
+		assertEquals(30.0, values.toDouble(2));
+		assertEquals("logical element 2 is stored at position 3", 1.0, values.toDouble(3));
+
+		PackedCollection compact = compact();
+		PackedCollection whole = new PackedCollection(shape(4), 0, compact, 0);
+		whole.fill(5.0);
+		assertLaidOutByShape(new double[] { 5.0, 0.0, 0.0, 5.0 }, compact);
+	}
+
+	/**
+	 * Copying an ordered collection, or a view at an offset into one, gives a collection that reads
+	 * the same elements and owns its own memory: the copy takes the layout's backing memory, not as
+	 * many leading positions as there are logical elements.
+	 */
+	@Test(timeout = 60000)
+	public void copyOfOrderedViewReadsTheSameElements() {
+		PackedCollection values = pack(10.0, 20.0, 30.0, 40.0);
+		PackedCollection permutation = ordered(shape(4), values, new ExplicitIndexTraversalOrdering(pack(2, 0, 3, 1)));
+		PackedCollection tail = permutation.range(shape(2), 2);
+
+		PackedCollection tailCopy = new PackedCollection(tail);
+		assertLaidOutByShape(new double[] { 40.0, 20.0 }, tailCopy);
+		assertLaidOutByShape(new double[] { 30.0, 10.0, 40.0, 20.0 }, new PackedCollection(permutation));
+
+		tailCopy.setMem(0, 7.0);
+		assertEquals(7.0, tailCopy.toDouble(0));
+		assertLaidOutByShape(new double[] { 30.0, 10.0, 40.0, 20.0 }, permutation);
+		assertEquals(40.0, values.toDouble(3));
+
+		PackedCollection compactCopy = new PackedCollection(compact());
+		assertLaidOutByShape(new double[] { 2.0, 0.0, 0.0, 3.0 }, compactCopy);
+		assertEquals("only the stored entries are allocated", 2, compactCopy.getDelegatedLength());
+	}
+
+	/**
+	 * The entries extracted from an ordered collection are its logical entries, read and written
+	 * through its layout, as {@link PackedCollection#get(int)} would give them.
+	 */
+	@Test(timeout = 60000)
+	public void extractedEntriesOfOrderedCollection() {
+		PackedCollection values = pack(10.0, 20.0, 30.0, 40.0);
+		PackedCollection matrix = ordered(shape(2, 2), values, new ExplicitIndexTraversalOrdering(pack(2, 0, 3, 1)));
+
+		List<PackedCollection> entries = matrix.extract(PackedCollection::new).collect(Collectors.toList());
+		assertEquals(2, entries.size());
+		assertEquals(30.0, entries.get(0).toDouble(0));
+		assertEquals(10.0, entries.get(0).toDouble(1));
+		assertEquals(40.0, entries.get(1).toDouble(0));
+		assertEquals(20.0, entries.get(1).toDouble(1));
+		assertTrue(entries.get(1).hasSameElements(matrix.get(1)));
+
+		entries.get(1).setMem(1, 7.0);
+		assertEquals(7.0, matrix.toDouble(3));
+		assertEquals("logical element 3 is stored at position 1", 7.0, values.toDouble(1));
+	}
+
+	/**
+	 * A collection whose ordering stores fewer elements than it has, allocated on a heap (as the
+	 * subclasses that take their memory from {@link Heap#getDefault()} are), is created with its
+	 * stored memory zeroed rather than refused for writing absent elements.
+	 */
+	@Test(timeout = 60000)
+	public void compactCollectionAllocatedOnHeap() {
+		PackedCollection table = pack(0, -1, -1, 1);
+		Heap heap = new Heap(1024);
+
+		try {
+			PackedCollection compact = heap.use(() ->
+					new PackedCollection(shape(2, 2), 1, null, 0, new ExplicitIndexTraversalOrdering(table)) {
+						@Override
+						public Heap getDefaultDelegate() { return Heap.getDefault(); }
+					});
+			assertNotNull("the collection should be allocated on the heap", compact.getDelegate());
+			assertLaidOutByShape(new double[] { 0.0, 0.0, 0.0, 0.0 }, compact);
+
+			compact.setMem(3, 3.0);
+			assertLaidOutByShape(new double[] { 0.0, 0.0, 0.0, 3.0 }, compact);
+		} finally {
+			heap.destroy();
+		}
+	}
+
+	/**
+	 * Moving a collection onto memory with an explicit layout gives it that layout, and a move
+	 * that is refused (here, at an offset beyond the memory) leaves the collection exactly as it
+	 * was: its layout, its backing length and its memory. The same holds for data that keeps its
+	 * ordering outside a shape.
+	 */
+	@Test(timeout = 60000)
+	public void refusedDelegationKeepsTheLayout() {
+		PackedCollection values = pack(10.0, 20.0, 30.0, 40.0);
+		TraversalOrdering swap = new ExplicitIndexTraversalOrdering(pack(1, 0));
+
+		PackedCollection moved = new PackedCollection(shape(2));
+		moved.setDelegate(values, 1, swap);
+		assertEquals(swap, moved.getMemOrdering());
+		assertEquals("element 0 is stored at position 1 from offset 1", 30.0, moved.toDouble(0));
+		assertEquals(20.0, moved.toDouble(1));
+
+		PackedCollection refused = pack(1.0, 2.0);
+		try {
+			refused.setDelegate(values, 10, swap);
+			Assert.fail("an offset beyond the memory of the delegate is refused");
+		} catch (HardwareException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("out of bounds"));
+		}
+
+		Assert.assertNull(refused.getMemOrdering());
+		Assert.assertNull(refused.getShape().getOrder());
+		Assert.assertNull(refused.getDelegate());
+		assertEquals(2, refused.getDelegatedLength());
+		assertTrue(Arrays.equals(new double[] { 1.0, 2.0 }, refused.toArray()));
+
+		Bytes bytes = new Bytes(2);
+		try {
+			bytes.setDelegate(values, 10, swap);
+			Assert.fail("an offset beyond the memory of the delegate is refused");
+		} catch (HardwareException expected) {
+			Assert.assertNull(bytes.getMemOrdering());
+			Assert.assertNull(bytes.getDelegate());
+		}
+	}
+
+	/**
+	 * A view of ordered data is serialized as it reads, its logical elements in order, not as
+	 * the memory it views is laid out; serialized values cannot be read back into ordered data,
+	 * which is left unchanged.
+	 */
+	@Test(timeout = 60000)
+	public void serializationOfOrderedViewIsLogical() throws IOException {
+		PackedCollection values = pack(10.0, 20.0, 30.0, 40.0);
+		PackedCollection permutation = ordered(shape(4), values, new ExplicitIndexTraversalOrdering(pack(2, 0, 3, 1)));
+		PackedCollection tail = permutation.range(shape(2), 2);
+
+		double[] persisted = new double[2];
+		ByteBuffer.wrap(tail.persist()).asDoubleBuffer().get(persisted);
+		assertEquals(40.0, persisted[0]);
+		assertEquals(20.0, persisted[1]);
+
+		ByteArrayOutputStream out = new ByteArrayOutputStream();
+		permutation.persist(out);
+		double[] streamed = new double[4];
+		ByteBuffer.wrap(out.toByteArray()).asDoubleBuffer().get(streamed);
+		assertTrue(Arrays.toString(streamed), Arrays.equals(new double[] { 30.0, 10.0, 40.0, 20.0 }, streamed));
+
+		PackedCollection plain = new PackedCollection(shape(2));
+		plain.read(tail.persist());
+		assertTrue(Arrays.equals(new double[] { 40.0, 20.0 }, plain.toArray()));
+
+		try {
+			tail.read(plain.persist());
+			Assert.fail("serialized values cannot be read into ordered data");
+		} catch (UnsupportedOperationException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("ordered"));
+		}
+
+		assertTrue(Arrays.equals(new double[] { 10.0, 20.0, 30.0, 40.0 }, values.toArray()));
+	}
+
+	/**
+	 * A constant read of ordered data as a {@link TraversableExpression} gives the logical
+	 * element the host reads, not the value at that position of its memory: through a
+	 * permutation, through a view part way into it, and as zero for an element a compact
+	 * layout leaves absent.
+	 */
+	@Test(timeout = 10000)
+	public void constantValueOfOrderedDataFollowsTheLayout() {
+		PackedCollection permutation = permutation();
+		PackedCollection tail = permutation.range(shape(2), 2);
+		PackedCollection compact = compact();
+		PackedCollection plain = pack(10.0, 20.0, 30.0);
+
+		double[] expected = { 30.0, 10.0, 40.0, 20.0 };
+		for (int i = 0; i < expected.length; i++) {
+			assertEquals("element " + i, expected[i],
+					permutation.getValueAt(new IntegerConstant(i)).doubleValue().getAsDouble());
+		}
+
+		assertEquals(40.0, tail.getValueAt(new IntegerConstant(0)).doubleValue().getAsDouble());
+		assertEquals(20.0, tail.getValueAt(new IntegerConstant(1)).doubleValue().getAsDouble());
+		assertEquals(2.0, compact.getValueAt(new IntegerConstant(0)).doubleValue().getAsDouble());
+		assertEquals("an absent element is zero", 0.0,
+				compact.getValueAt(new IntegerConstant(1)).doubleValue().getAsDouble());
+		assertEquals(3.0, compact.getValueAt(new IntegerConstant(3)).doubleValue().getAsDouble());
+		assertEquals(20.0, plain.getValueAt(new IntegerConstant(1)).doubleValue().getAsDouble());
+	}
+
+	/**
+	 * A constant read at the length of ordered data is past its last element and is refused,
+	 * rather than read through the ordering, which may map that position to a stored element.
+	 */
+	@Test(timeout = 10000)
+	public void constantValueAtLengthOfOrderedDataIsRefused() {
+		PackedCollection root = pack(2.0, 3.0, 1.0);
+		PackedCollection repeated = new PackedCollection(shape(6), 0, root, 0, new RepeatTraversalOrdering(3));
+		assertEquals(1.0, repeated.getValueAt(new IntegerConstant(5)).doubleValue().getAsDouble());
+
+		try {
+			repeated.getValueAt(new IntegerConstant(6));
+			Assert.fail("position 6 is past the six elements of the data");
+		} catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("out of bounds"));
+		}
+	}
+
+	/**
+	 * Data read through an ordering that starts part way into ordered memory reads and contains
+	 * only its own elements: the shift that starts its ordering would give the index before it
+	 * and the index at its length stored elements outside it, so both are decided before the
+	 * ordering is applied. This holds for memory read through such an ordering directly, and for
+	 * the membership of a view of an ordered collection.
+	 */
+	@Test(timeout = 10000)
+	public void readsOutsideAnOrderedViewAreBounded() {
+		PackedCollection values = pack(10.0, 20.0, 30.0, 40.0);
+		Bytes shifted = new Bytes(2);
+		shifted.setDelegate(values, 0, new ExplicitIndexTraversalOrdering(pack(2, 0, 3, 1)).from(2));
+
+		assertEquals(2, shifted.getMemLength());
+		assertEquals(40.0, shifted.toDouble(0));
+		assertEquals(20.0, shifted.toDouble(1));
+		assertEquals("the index before the data is not one of its elements", 0.0, shifted.toDouble(-1));
+
+		try {
+			shifted.toDouble(2);
+			Assert.fail("index 2 is past the two elements of the data");
+		} catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("beyond the length"));
+		}
+
+		assertFalse(shifted.containsIndex(-1).orElseThrow());
+		assertTrue(shifted.containsIndex(1).orElseThrow());
+		assertFalse(shifted.containsIndex(2).orElseThrow());
+
+		PackedCollection permutation = permutation();
+		PackedCollection tail = permutation.range(shape(2), 2);
+		PackedCollection middle = permutation.range(shape(2), 1);
+
+		assertFalse(tail.containsIndex(-1).orElseThrow());
+		assertTrue(tail.containsIndex(0).orElseThrow());
+		assertTrue(tail.containsIndex(1).orElseThrow());
+		assertFalse(tail.containsIndex(2).orElseThrow());
+		assertFalse(middle.containsIndex(2).orElseThrow());
+		assertTrue("the collection itself still contains the element after the view",
+				permutation.containsIndex(3).orElseThrow());
+	}
+
+	/**
+	 * The ordering of the elements of an ordering from an offset on maps each index as the
+	 * original maps the index that many places later, and addresses the same memory, so it has
+	 * the same length; from offset zero it is the original ordering.
+	 */
+	@Test(timeout = 10000)
+	public void orderingFromOffsetAddressesTheSameMemory() {
+		TraversalOrdering table = new ExplicitIndexTraversalOrdering(pack(2, 0, 3, 1));
+		TraversalOrdering tail = table.from(2);
+
+		assertTrue(table.from(0) == table);
+		assertEquals(table.getLength(), tail.getLength());
+		assertEquals(3, tail.indexOf(0));
+		assertEquals(1, tail.indexOf(1));
+		assertEquals(tail, table.from(2));
+		assertFalse(tail.equals(table.from(1)));
+
+		try {
+			table.from(-1);
+			Assert.fail("a view cannot start before the first element");
+		} catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("negative"));
+		}
+	}
+
+	/**
+	 * A collection that keeps the memory it was allocated with cannot be given a layout that
+	 * addresses more elements than that memory holds, and the refusal leaves it unchanged; a
+	 * layout within that memory is accepted.
+	 */
+	@Test(timeout = 10000)
+	public void layoutBeyondOwnMemoryIsRefused() {
+		PackedCollection owned = pack(1.0, 2.0);
+
+		try {
+			owned.setDelegate(null, 0, new DefaultTraversalOrdering(4));
+			Assert.fail("a layout of four elements does not fit in memory of two");
+		} catch (HardwareException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("exceeds the 2 elements"));
+		}
+
+		Assert.assertNull(owned.getMemOrdering());
+		assertEquals(2, owned.getDelegatedLength());
+		assertTrue(Arrays.equals(new double[] { 1.0, 2.0 }, owned.toArray()));
+
+		TraversalOrdering swap = new ExplicitIndexTraversalOrdering(pack(1, 0));
+		owned.setDelegate(null, 0, swap);
+		assertEquals(swap, owned.getMemOrdering());
+		assertEquals(2.0, owned.toDouble(0));
+		assertEquals(1.0, owned.toDouble(1));
+	}
+
+	/**
+	 * A layout of owned memory is bounded from the offset it starts at: a layout that fits the
+	 * memory only from its start is refused at a later offset, as is a negative offset, and
+	 * either refusal leaves the layout and offset as they were.
+	 */
+	@Test(timeout = 10000)
+	public void layoutBeyondOwnMemoryAtOffsetIsRefused() {
+		PackedCollection owned = pack(1.0, 2.0);
+
+		for (int offset : new int[] { 1, -1 }) {
+			try {
+				owned.setDelegate(null, offset, new DefaultTraversalOrdering(2));
+				Assert.fail("a layout of two elements at " + offset + " does not fit in memory of two");
+			} catch (HardwareException expected) {
+				assertTrue(expected.getMessage(), expected.getMessage().contains("exceeds the 2 elements"));
+			}
+
+			Assert.assertNull(owned.getMemOrdering());
+			assertEquals(0, owned.getOffset());
+			assertTrue(Arrays.equals(new double[] { 1.0, 2.0 }, owned.toArray()));
+		}
+
+		TraversalOrdering single = new ExplicitIndexTraversalOrdering(pack(0, -1));
+		owned.setDelegate(null, 1, single);
+		assertEquals(1, owned.getOffset());
+		assertEquals(2.0, owned.toDouble(0));
+		assertEquals(0.0, owned.toDouble(1));
+	}
+
+	/**
+	 * A collection over ordered data that is itself a view at a non-zero offset of its memory
+	 * reads that memory from where the data reads it, through the data's ordering, both on the
+	 * host and in a kernel, and so does a view of it from a later logical element.
+	 */
+	@Test(timeout = 60000)
+	public void collectionOverOffsetOrderedDataReadsFromItsOffset() {
+		PackedCollection buffer = pack(1.0, 2.0, 3.0, 10.0, 20.0, 30.0, 40.0);
+		Bytes data = new Bytes(4, 1, buffer, 3, new ExplicitIndexTraversalOrdering(pack(2, 0, 3, 1)));
+		assertTrue(Arrays.equals(new double[] { 30.0, 10.0, 40.0, 20.0 }, data.toArray()));
+
+		PackedCollection whole = new PackedCollection(shape(4), 0, data, 0);
+		assertEquals(3, whole.getOffset());
+		assertTrue(Arrays.equals(new double[] { 30.0, 10.0, 40.0, 20.0 }, whole.toArray()));
+		assertEvaluatesTo(new double[] { 60.0, 20.0, 80.0, 40.0 }, () -> c(2).multiply(cp(whole)));
+
+		PackedCollection tail = new PackedCollection(shape(2), 0, data, 2);
+		assertEquals(3, tail.getOffset());
+		assertTrue(Arrays.equals(new double[] { 40.0, 20.0 }, tail.toArray()));
+		assertEvaluatesTo(new double[] { 80.0, 40.0 }, () -> c(2).multiply(cp(tail)));
+	}
+
+	/**
+	 * Owned memory given a shorter layout is still deallocated with the length it was allocated
+	 * with, by destruction and by reassignment, and so is each version of it cached on another
+	 * provider; a layout up to that length remains acceptable after a shorter one.
+	 */
+	@Test(timeout = 10000)
+	public void shorterLayoutDeallocatesTheAllocatedLength() {
+		RecordingProvider first = new RecordingProvider();
+		Bytes owned = new Bytes(first.allocate(4), 4, true) { };
+
+		owned.setDelegate(null, 0, new DefaultTraversalOrdering(2));
+		assertEquals(2, owned.getDelegatedLength());
+		owned.setDelegate(null, 0, new DefaultTraversalOrdering(4));
+		assertEquals(4, owned.getDelegatedLength());
+		owned.setDelegate(null, 0, new DefaultTraversalOrdering(2));
+
+		owned.destroy();
+		Assert.assertEquals(List.of(4), first.deallocated);
+
+		RecordingProvider original = new RecordingProvider();
+		RecordingProvider other = new RecordingProvider();
+		Bytes versioned = new Bytes(original.allocate(4), 4, true) { };
+		versioned.setDelegate(null, 0, new DefaultTraversalOrdering(2));
+
+		versioned.reallocate(other);
+		Assert.assertEquals(List.of(2), other.allocated);
+		versioned.reallocate(original);
+		Assert.assertEquals("the cached version is reused rather than allocated again",
+				List.of(4), original.allocated);
+
+		versioned.destroy();
+		Assert.assertEquals(List.of(4), original.deallocated);
+		Assert.assertEquals(List.of(2), other.deallocated);
+	}
+
+	/**
+	 * A version cached on a provider while the layout was shorter is not reused once the layout
+	 * has grown back beyond its length: it is deallocated with the length it was allocated with,
+	 * and memory of the current length is allocated in its place and holds every element. A
+	 * cached version long enough for the current layout is still reused.
+	 */
+	@Test(timeout = 10000)
+	public void undersizedCachedVersionIsNotReused() {
+		RecordingProvider original = new RecordingProvider();
+		RecordingProvider other = new RecordingProvider();
+		Memory initial = original.allocate(4);
+		original.setMem(initial, 0, new double[] { 1.0, 2.0, 3.0, 4.0 }, 0, 4);
+		Bytes data = new Bytes(initial, 4, true) { };
+
+		data.setDelegate(null, 0, new DefaultTraversalOrdering(2));
+		data.reallocate(other);
+		data.reallocate(original);
+		Assert.assertEquals(List.of(2), other.allocated);
+		Assert.assertEquals(List.of(4), original.allocated);
+
+		data.setDelegate(null, 0, new DefaultTraversalOrdering(4));
+		data.reallocate(other);
+		Assert.assertEquals("the undersized version is released at its own length",
+				List.of(2), other.deallocated);
+		Assert.assertEquals("memory of the current length replaces it", List.of(2, 4), other.allocated);
+		assertEquals(4, ((ArrayMemory) data.getMem()).data().length);
+		assertTrue(Arrays.equals(new double[] { 1.0, 2.0, 3.0, 4.0 }, data.toArray()));
+
+		data.reallocate(original);
+		Assert.assertEquals("the cached version of four elements is reused", List.of(4), original.allocated);
+		assertTrue(Arrays.equals(new double[] { 1.0, 2.0, 3.0, 4.0 }, data.toArray()));
+
+		data.destroy();
+		Assert.assertEquals(List.of(4), original.deallocated);
+		Assert.assertEquals(List.of(2, 4), other.deallocated);
+	}
+
+	/**
+	 * A detached view of ordered data keeps its ordering, so it reads the same logical elements
+	 * as the data it was taken from, for the root and for a view part way into it; a detached
+	 * view of unordered data has no ordering and reads the same region of memory.
+	 */
+	@Test(timeout = 10000)
+	public void detachedViewKeepsTheOrdering() {
+		PackedCollection permutation = permutation();
+		MemoryData detachedRoot = permutation.detachedView();
+		assertEquals(permutation.getMemOrdering(), detachedRoot.getMemOrdering());
+		assertTrue(Arrays.equals(new double[] { 30.0, 10.0, 40.0, 20.0 }, detachedRoot.toArray()));
+
+		PackedCollection view = permutation.range(shape(2), 2);
+		MemoryData detachedView = view.detachedView();
+		assertEquals(view.getMemOrdering(), detachedView.getMemOrdering());
+		assertEquals(2, detachedView.getMemLength());
+		assertTrue(Arrays.equals(new double[] { 40.0, 20.0 }, detachedView.toArray()));
+		assertEquals(permutation.getMem(), detachedView.getMem());
+
+		PackedCollection plain = pack(1.0, 2.0, 3.0, 4.0).range(shape(2), 1);
+		MemoryData detachedPlain = plain.detachedView();
+		Assert.assertNull(detachedPlain.getMemOrdering());
+		assertEquals(plain.getOffset(), detachedPlain.getOffset());
+		assertTrue(Arrays.equals(new double[] { 2.0, 3.0 }, detachedPlain.toArray()));
+	}
+
+	/**
+	 * The membership of an ordered view at an index that is not a constant consults the
+	 * ordering only when the index lies within the view, through a conditional rather than a
+	 * conjunction, whose operands would all be evaluated; a constant index out of range is not
+	 * looked up at all, and one within it is the membership the ordering gives.
+	 */
+	@Test(timeout = 10000)
+	public void membershipOfOrderedViewGuardsTheLookup() {
+		PackedCollection values = pack(10.0, 20.0, 30.0, 40.0);
+		Bytes view = new Bytes(2);
+		view.setDelegate(values, 0, new DefaultTraversalOrdering(4).from(2));
+
+		Expression<Boolean> member = view.containsIndex(new KernelIndex().withLimit(4));
+		assertTrue(member.getClass().getSimpleName(), member instanceof Conditional);
+		assertEquals(Boolean.class, member.getType());
+		assertFalse(member.getChildren().get(2).booleanValue().orElseThrow());
+		assertFalse("the range of a kernel index is not known", member.getChildren().get(0).booleanValue().isPresent());
+
+		assertTrue(view.containsIndex(new IntegerConstant(5)) instanceof BooleanConstant);
+		assertFalse(view.containsIndex(new IntegerConstant(5)).booleanValue().orElseThrow());
+		assertTrue(view.containsIndex(new IntegerConstant(1)).booleanValue().orElseThrow());
+
+		Bytes shifted = new Bytes(2);
+		shifted.setDelegate(values, 0, new ExplicitIndexTraversalOrdering(pack(2, 0, 3, 1)).from(2));
+		assertFalse("the lookup table is not read past the view",
+				shifted.containsIndex(new IntegerConstant(2)).booleanValue().orElseThrow());
+	}
+
+	/**
+	 * Memory backed by an array, allocated by a provider that records the length of every
+	 * allocation and deallocation it is asked for.
+	 */
+	private static class RecordingProvider extends AbstractMemoryProvider<Memory> {
+		/** The length of each allocation, in order. */
+		private final List<Integer> allocated = new ArrayList<>();
+		/** The length passed to each deallocation, in order. */
+		private final List<Integer> deallocated = new ArrayList<>();
+
+		@Override
+		public String getName() { return "RECORDING"; }
+
+		@Override
+		public int getNumberSize() { return Double.BYTES; }
+
+		@Override
+		public Memory allocate(int size) {
+			allocated.add(size);
+			return new ArrayMemory(this, new double[size]);
+		}
+
+		@Override
+		public void deallocate(int size, Memory mem) { deallocated.add(size); }
+
+		@Override
+		public void getMem(Memory mem, int sOffset, double[] out, int oOffset, int length) {
+			System.arraycopy(((ArrayMemory) mem).data, sOffset, out, oOffset, length);
+		}
+
+		@Override
+		public void setMem(Memory mem, int offset, double[] source, int srcOffset, int length) {
+			System.arraycopy(source, srcOffset, ((ArrayMemory) mem).data, offset, length);
+		}
+
+		@Override
+		public void setMem(Memory mem, int offset, Memory source, int srcOffset, int length) {
+			setMem(mem, offset, source.toArray(srcOffset, length), 0, length);
+		}
+	}
+
+	/**
+	 * Memory held in a {@code double[]} by a {@link RecordingProvider}.
+	 *
+	 * @param provider the provider that allocated it
+	 * @param data     the values
+	 */
+	private record ArrayMemory(MemoryProvider provider, double[] data) implements Memory {
+		@Override
+		public MemoryProvider getProvider() { return provider; }
+	}
+
+	/**
+	 * Unordered data is serialized as its memory, big-endian, exactly as the bytes its memory
+	 * gives, including for a view part way into other memory.
+	 */
+	@Test(timeout = 10000)
+	public void serializationOfUnorderedDataIsItsMemory() {
+		PackedCollection values = pack(10.0, 20.0, 30.0, 40.0);
+		PackedCollection view = values.range(shape(2), 1);
+
+		byte[] expected = values.getMem().getBytes(view.getOffset(), 2).array();
+		assertTrue(Arrays.equals(expected, view.persist()));
+
+		double[] persisted = new double[2];
+		ByteBuffer.wrap(view.persist()).asDoubleBuffer().get(persisted);
+		assertEquals(20.0, persisted[0]);
+		assertEquals(30.0, persisted[1]);
+	}
+
+	/**
+	 * Views of the same elements of an ordered collection, created separately, have the same
+	 * elements, since their orderings are equal; a view at another start does not.
+	 */
+	@Test(timeout = 10000)
+	public void separatelyCreatedViewsHaveTheSameElements() {
+		PackedCollection permutation = permutation();
+		PackedCollection first = new PackedCollection(shape(2), 0, permutation, 2);
+		PackedCollection second = permutation.range(shape(2), 2);
+		PackedCollection other = permutation.range(shape(2), 1);
+
+		assertTrue(first.hasSameElements(second));
+		assertFalse(first.hasSameElements(other));
+	}
+
+	/**
+	 * A sparse matrix whose entries are themselves stored through an ordering (in reverse, read
+	 * back through a permutation) has a single layout composing both, and it equals the same
+	 * matrix stored directly: on the host, through its transpose, and in a product of its
+	 * transpose. The transpose of the composed layout is the transpose of the sparse ordering
+	 * followed by the ordering of the entries.
+	 */
+	@Test(timeout = 60000)
+	public void sparseMatrixOverOrderedEntries() {
+		int[] offsets = { 0, 2, 2, 7, 8 };
+		int[] columns = { 3, 0, 0, 1, 2, 3, 4, 2 };
+		PackedCollection direct = new PackedCollection(shape(4, 6), 0,
+				pack(2.0, -1.0, 3.0, -4.0, 5.0, 6.0, -7.0, 8.0), 0,
+				CompressedRowTraversalOrdering.of(6, offsets, columns));
+		PackedCollection entries = new PackedCollection(shape(8), 0,
+				pack(8.0, -7.0, 6.0, 5.0, -4.0, 3.0, -1.0, 2.0), 0,
+				SplitIndexTraversalOrdering.of(7, 6, 5, 4, 3, 2, 1, 0));
+		PackedCollection nested = new PackedCollection(shape(4, 6), 0, entries, 0,
+				CompressedRowTraversalOrdering.of(6, offsets, columns));
+
+		assertEquals(Arrays.toString(direct.toArray()), Arrays.toString(nested.toArray()));
+		assertTrue("the transpose should be described structurally",
+				nested.getShape().getOrder().transpose(4, 6).isPresent());
+
+		PackedCollection directTranspose = cp(direct).transpose().evaluate();
+		PackedCollection nestedTranspose = cp(nested).transpose().evaluate();
+		assertEquals(Arrays.toString(directTranspose.toArray()), Arrays.toString(nestedTranspose.toArray()));
+
+		PackedCollection x = pack(1.0, 2.0, 3.0, 4.0);
+		double[] expected = matmul(cp(direct).transpose(), cp(x)).evaluate().toArray();
+		assertEvaluatesTo(expected, () -> matmul(cp(nested).transpose(), cp(x)));
 	}
 }
