@@ -1053,6 +1053,11 @@ unscoped/superadmin token.
 
 - Timing-safe token comparison (`hmac.compare_digest`)
 - Per-client rate limiting (60 req/min sliding window)
+- Tools withheld from agent jobs that change shared state (workspace and
+  controller configuration, archiving and deleting workstreams, host-side secret
+  rendering, tracker deletions and project or release changes) refuse a job's
+  token on the server too, not only through the harness allowlist
+  (`_require_person` in `auth.py`)
 - Input length validation on all parameters
 - Path traversal protection on `project_commit_plan`
 - Audit logging with token labels
