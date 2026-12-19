@@ -14,7 +14,7 @@ if _MANAGER_DIR not in sys.path:
     sys.path.insert(0, _MANAGER_DIR)
 
 from manager_test_support import (  # noqa: E402
-    server, _grant_scopes, _grant_all_scopes,
+    server, _grant_scopes, _grant_all_scopes, _no_review_threads,
 )
 
 
@@ -23,6 +23,7 @@ class TestGithubPrLabels(unittest.TestCase):
 
     def setUp(self):
         _grant_all_scopes()
+        _no_review_threads(self)
 
     def _make_pr(self, number=42, draft=False, state="open", labels=None,
                  sha="abc123", ref="feature/x"):
@@ -125,6 +126,36 @@ class TestGithubPrLabels(unittest.TestCase):
     @patch.object(server, "_resolve_github_repo",
                   return_value=("owner", "repo", "feature/x", None))
     @patch.object(server, "_github_request")
+    def test_unreported_draft_is_none_not_false(self, mock_gh, _):
+        """A draft flag GitHub did not report as a boolean is returned as
+        None, never coerced to False, so it agrees with the blocked
+        merge_readiness derived from the same payload."""
+        for draft in (None, "false", 0):
+            mock_gh.return_value = self._make_pr(draft=draft)
+            result = server.github_pr_labels(pr_number=42)
+            self.assertTrue(result["ok"], draft)
+            self.assertIsNone(result["draft"], draft)
+            self.assertEqual(result["merge_readiness"], "blocked", draft)
+
+    @patch.object(server, "_resolve_github_repo",
+                  return_value=("owner", "repo", "feature/x", None))
+    @patch.object(server, "_github_request")
+    def test_malformed_labels_do_not_raise_and_block(self, mock_gh, _):
+        """A labels field that is not a list of objects is reported as no
+        label details rather than raising, and blocks merge readiness."""
+        for labels in ("ci: needs attention", {"name": "x"}, ["x"]):
+            mock_gh.return_value = self._make_pr(labels=labels)
+            result = server.github_pr_labels(pr_number=42)
+            self.assertTrue(result["ok"], labels)
+            self.assertEqual(result["label_details"], [], labels)
+            self.assertEqual(result["merge_readiness"], "blocked", labels)
+            self.assertIn("the labels of this PR could not be read, so the "
+                          "labeller's stage cannot be confirmed",
+                          result["merge_blockers"], labels)
+
+    @patch.object(server, "_resolve_github_repo",
+                  return_value=("owner", "repo", "feature/x", None))
+    @patch.object(server, "_github_request")
     def test_empty_labels(self, mock_gh, _):
         mock_gh.return_value = self._make_pr(labels=[])
         result = server.github_pr_labels(pr_number=42)
@@ -138,10 +169,13 @@ class TestGithubPrLabels(unittest.TestCase):
     def test_lookup_pr_by_branch_when_number_omitted(self, mock_gh, _):
         # When pr_number is omitted the open PR is found from the branch via
         # the list endpoint, whose PR objects also carry labels and draft.
-        mock_gh.return_value = [self._make_pr(number=7, draft=True, labels=[
+        # The listed PR is then fetched by number for its detail fields.
+        listed = self._make_pr(number=7, draft=True, labels=[
             {"name": "wip", "color": "fbca04", "description": None},
-        ])]
+        ])
+        mock_gh.side_effect = [[listed], listed]
         result = server.github_pr_labels()
+        mock_gh.assert_called_with("GET", "/repos/owner/repo/pulls/7")
         self.assertTrue(result["ok"])
         self.assertEqual(result["pr_number"], 7)
         self.assertTrue(result["draft"])

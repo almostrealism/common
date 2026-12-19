@@ -47,7 +47,10 @@ restart's ``sync=`` key covers the new threads' latest-comment links as well
 as the companion commits, so each new comment restarts the pipeline once. The
 restarted review is not a repeat for the controller, whose dedupe key holds
 the companions' heads and unanswered threads too, so a review pass is sent
-and addresses the threads in the dependent checkout.
+and addresses the threads in the dependent checkout. While the temporary
+``REVIEW_THREADS_ACCEPT_ANY_REPLY`` switch is exactly ``true``
+(``review_thread_state.accepts_any_reply``), any reply answers a thread; the
+run logs a warning saying so.
 
 Guards, each recorded as a skip reason in the summary (``restart`` takes an
 injected GitHub reader for each repository so they are unit-tested without the
@@ -117,7 +120,16 @@ SYNC_KEY_LENGTH = 16
 class Repository(conflict.GitHub):
     """The GitHub calls made on one repository, owning or companion: the
     conflict dispatcher's reader plus the few reads and writes this script
-    adds. Isolated so ``restart`` can run against fakes."""
+    adds. Isolated so ``restart`` can run against fakes.
+
+    Every argument but ``accept_any_reply`` (``repo``, ``token``, ``api``) is
+    forwarded to ``conflict.GitHub`` unchanged. The keyword-only
+    ``accept_any_reply`` is the temporary any-reply switch
+    (``review_thread_state.accepts_any_reply``) its thread reads apply."""
+
+    def __init__(self, *args, accept_any_reply=False, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.accept_any_reply = accept_any_reply
 
     def branch_head(self, branch):
         """The head commit SHA of ``branch``, or None when the branch does not
@@ -178,7 +190,8 @@ class Repository(conflict.GitHub):
             if not pulls:
                 return []
             number = pulls[0].get("number")
-        return threads.read_unanswered(self.graphql, self.repo, number)
+        return threads.read_unanswered(self.graphql, self.repo, number,
+                                       self.accept_any_reply)
 
 
 def parse_record(description):
@@ -430,9 +443,16 @@ def main(argv=None):
         "branch": os.environ.get("BRANCH", ""),
         "run_url": run_url,
     }
+    any_reply = threads.accepts_any_reply(
+        os.environ.get(threads.ACCEPT_ANY_REPLY_VARIABLE))
+    if any_reply:
+        print("::warning::Any reply answers a review thread: the review-thread "
+              "marker check is disabled by %s" % threads.ACCEPT_ANY_REPLY_VARIABLE)
     companion_token = os.environ.get("COMPANION_TOKEN") or token
-    owner = Repository(repo, token)
-    companions = {name: Repository(name, companion_token) for name in names}
+    owner = Repository(repo, token, accept_any_reply=any_reply)
+    companions = {name: Repository(name, companion_token,
+                                   accept_any_reply=any_reply)
+                  for name in names}
     summary = restart(owner, companions, config, dry_run=args.dry_run)
 
     for branch in summary["restarted"]:

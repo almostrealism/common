@@ -19,6 +19,17 @@ The same rule is implemented by ``tools/mcp/manager/review_threads.py`` and
 ``testdata/review-thread-cases.json`` (``test_review_thread_state.py``), so
 they cannot drift.
 
+The temporary switch ``REVIEW_THREADS_ACCEPT_ANY_REPLY`` (a GitHub Actions
+configuration variable the CI workflows pass to their scripts as an environment
+variable of the same name) relaxes that rule while agent replies do not carry
+the marker yet: when it is exactly ``true`` (:func:`accepts_any_reply`) any
+reply after the root comment answers a thread, whoever wrote it and whatever it
+ends with. Resolved threads and threads no agent answers (:func:`expects_reply`)
+are unaffected, and a single-comment thread is still never answered. Unset,
+empty or any other value keeps the marker rule. The switch exists only until
+the controller deploy that ships the marker, after which the variable is
+deleted.
+
 Each unanswered thread is identified by the link of its latest comment, so a
 new comment on a thread that was already waiting counts as new activity, while
 the same thread read twice is the same identifier.
@@ -45,15 +56,28 @@ query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
 
 MAX_PAGES = 20
 
+ACCEPT_ANY_REPLY_VARIABLE = "REVIEW_THREADS_ACCEPT_ANY_REPLY"
 
-def is_answered(comment_bodies):
+
+def accepts_any_reply(value):
+    """Whether ``value``, the setting of :data:`ACCEPT_ANY_REPLY_VARIABLE`
+    (None when unset), turns the temporary any-reply rule on: only the exact
+    string ``true`` does. Anything else, including ``TRUE`` or `` true``, keeps
+    the marker rule, so the switch is never on by accident."""
+    return value == "true"
+
+
+def is_answered(comment_bodies, accept_any_reply=False):
     """Whether a thread whose comments, root first, have these bodies has been
     answered by an agent: it has a reply after its root and its latest comment,
     trailing whitespace aside, ends with :data:`AGENT_REPLY_MARKER` as every
     agent reply does. A comment that merely quotes the marker is not an answer.
-    A single-comment thread never is."""
+    A single-comment thread never is. With ``accept_any_reply`` (the temporary
+    switch, :func:`accepts_any_reply`) any reply after the root answers it."""
     if len(comment_bodies) < 2:
         return False
+    if accept_any_reply:
+        return True
     return (comment_bodies[-1] or "").rstrip().endswith(AGENT_REPLY_MARKER)
 
 
@@ -109,7 +133,7 @@ def has_link(comment):
             and bool(comment["url"].strip()))
 
 
-def unanswered(nodes):
+def unanswered(nodes, accept_any_reply=False):
     """The unanswered, unresolved threads among GraphQL ``reviewThreads``
     nodes, each as ``{"url", "path", "latest_url", "latest_at"}``: the root
     comment's link and file, and the link and time of the thread's latest
@@ -117,7 +141,8 @@ def unanswered(nodes):
     (:func:`read_thread`), so a partial read never looks like valid feedback.
     A thread opened by an account no agent answers (:func:`expects_reply`) is
     never waiting, so it can neither hold a pull request out of
-    ``ci: ready for review`` nor restart a pipeline."""
+    ``ci: ready for review`` nor restart a pipeline. ``accept_any_reply`` is
+    passed to :func:`is_answered`."""
     waiting = []
     for node in nodes:
         thread = read_thread(node)
@@ -129,7 +154,7 @@ def unanswered(nodes):
         if not expects_reply((root.get("author") or {}).get("login")):
             continue
         bodies = [root.get("body")] if count < 2 else [root.get("body"), latest.get("body")]
-        if is_answered(bodies):
+        if is_answered(bodies, accept_any_reply):
             continue
         waiting.append({"url": root.get("url"), "path": root.get("path"),
                         "latest_url": latest.get("url") or root.get("url"),
@@ -137,13 +162,14 @@ def unanswered(nodes):
     return waiting
 
 
-def read_unanswered(graphql, ownerrepo, number):
+def read_unanswered(graphql, ownerrepo, number, accept_any_reply=False):
     """Every unanswered thread of pull request ``number`` of ``owner/name``,
     following the connection's pages, or None when they cannot all be read —
     a failed or partial read is never mistaken for "nothing waiting".
 
     ``graphql(query, variables)`` posts one query and returns the parsed
-    answer (a dict), so callers inject their own client."""
+    answer (a dict), so callers inject their own client. ``accept_any_reply``
+    is passed to :func:`is_answered`."""
     owner, _, name = ownerrepo.partition("/")
     nodes = []
     cursor = None
@@ -159,7 +185,7 @@ def read_unanswered(graphql, ownerrepo, number):
         nodes.extend(threads["nodes"])
         page = threads.get("pageInfo") or {}
         if page.get("hasNextPage") is False:
-            return unanswered(nodes)
+            return unanswered(nodes, accept_any_reply)
         if page.get("hasNextPage") is not True or not page.get("endCursor"):
             return None
         cursor = page["endCursor"]
