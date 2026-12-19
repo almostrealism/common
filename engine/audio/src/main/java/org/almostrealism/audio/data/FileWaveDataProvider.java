@@ -80,10 +80,22 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	private static final Map<String, String> identifiers = new ConcurrentHashMap<>();
 
 	/**
+	 * How many times each path has been {@link #forget(String) forgotten}. A
+	 * provider's cached {@link #header} is per instance, so it cannot be evicted
+	 * the way the shared caches are; instead each provider records the count its
+	 * header was read under and reads the header again once the count has moved,
+	 * so its metadata is invalidated together with the shared decoded samples.
+	 */
+	private static final Map<String, Long> generations = new ConcurrentHashMap<>();
+
+	/**
 	 * Cached stream properties (sample rate, frame count, channel count); lazily
 	 * probed from the file header without decoding samples.
 	 */
 	private AudioFileHeader header;
+
+	/** The {@link #generations} count for this path when {@link #header} was read. */
+	private long headerGeneration;
 
 	/** Filesystem path to the audio file. */
 	private String resourcePath;
@@ -132,6 +144,7 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	public void setResourcePath(String resourcePath) {
 		clearKey(resourcePath);
 		this.resourcePath = resourcePath;
+		this.header = null;
 	}
 
 	@Override
@@ -147,9 +160,12 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 
 	/**
 	 * Forgets everything cached about the given path: its content identifier, any
-	 * record that a read of it failed, and its decoded samples. The next provider
-	 * at that path recomputes the MD5 from the file's current bytes and decodes
-	 * the file again rather than reporting it corrupt or reusing old samples.
+	 * record that a read of it failed, its decoded samples, and the header every
+	 * provider for that path has cached. Any provider at that path, including one
+	 * created before this call, recomputes the MD5 from the file's current bytes,
+	 * reads its header again and decodes the file again rather than reporting it
+	 * corrupt or reusing old metadata or samples, so its metadata and samples
+	 * always describe the same bytes.
 	 *
 	 * <p>These path-keyed caches are otherwise never invalidated, so a path
 	 * rewritten with different content in the same JVM would report its old
@@ -165,6 +181,7 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 		if (path == null) return;
 		identifiers.remove(path);
 		corruptFiles.removeIf(path::equals);
+		generations.merge(path, 1L, Long::sum);
 		clearKey(path);
 	}
 
@@ -232,18 +249,28 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	/**
 	 * Returns the file's stream properties, probing the header (without decoding
 	 * samples) on first use with the decoder the file's extension selects, and
-	 * caching the result. A file that cannot be probed is recorded as corrupt.
+	 * caching the result. The cached header is read again once the path has been
+	 * {@link #forget(String) forgotten} since it was read. The count is taken
+	 * before the probe, so a forget racing the probe leaves the result stale and
+	 * the next call reads it again. A file that cannot be probed is recorded as
+	 * corrupt.
 	 *
 	 * @return the header
 	 * @throws RuntimeException wrapping the {@link IOException} if the header
 	 *                          cannot be read, after marking the file corrupt
 	 */
 	private AudioFileHeader header() {
-		if (header == null) {
-			header = readTracking(() -> AudioFileType.readHeader(new File(resourcePath)));
+		// TODO(review): header and headerGeneration are separate non-volatile fields; consider one volatile holder
+		long generation = generations.getOrDefault(resourcePath, 0L);
+		AudioFileHeader current = header;
+
+		if (current == null || headerGeneration != generation) {
+			current = readTracking(() -> AudioFileType.readHeader(new File(resourcePath)));
+			header = current;
+			headerGeneration = generation;
 		}
 
-		return header;
+		return current;
 	}
 
 	/**

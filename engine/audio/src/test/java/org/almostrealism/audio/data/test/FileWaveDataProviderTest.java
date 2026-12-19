@@ -57,10 +57,24 @@ public class FileWaveDataProviderTest extends TestSuiteBase {
 	 * @throws IOException if the file cannot be written
 	 */
 	private File writeWav(int channels, int frames) throws IOException {
+		return writeWav(channels, frames, SAMPLE_RATE);
+	}
+
+	/**
+	 * Writes a silent signed-16-bit WAV fixture at the given sample rate to a
+	 * temporary file.
+	 *
+	 * @param channels   number of channels to write
+	 * @param frames     number of frames to write
+	 * @param sampleRate sample rate to declare in the header
+	 * @return the temporary file, scheduled for deletion on JVM exit
+	 * @throws IOException if the file cannot be written
+	 */
+	private File writeWav(int channels, int frames, long sampleRate) throws IOException {
 		File file = File.createTempFile("ar-filewaveprovider-test", ".wav");
 		file.deleteOnExit();
 
-		try (WavFile wav = WavFile.newWavFile(file, channels, frames, 16, SAMPLE_RATE)) {
+		try (WavFile wav = WavFile.newWavFile(file, channels, frames, 16, sampleRate)) {
 			wav.writeFrames(new double[channels][frames]);
 		}
 
@@ -327,6 +341,46 @@ public class FileWaveDataProviderTest extends TestSuiteBase {
 		Assert.assertNotSame("a forgotten path is decoded again", before, after);
 		Assert.assertEquals(2, after.getChannelCount());
 		Assert.assertEquals(80, after.getFrameCount());
+	}
+
+	/**
+	 * {@link FileWaveDataProvider#forget(String)} invalidates a provider's header
+	 * together with its decoded samples. A provider that read both before its file
+	 * was rewritten with a different channel count, sample rate and length reports
+	 * the new metadata after the path is forgotten, consistent with what
+	 * {@link FileWaveDataProvider#get()} then decodes, rather than pairing the old
+	 * header with the new samples.
+	 *
+	 * @throws IOException if the fixture cannot be written
+	 */
+	@Test(timeout = 60000)
+	public void forgetInvalidatesHeaderWithDecodedSamples() throws IOException {
+		File file = File.createTempFile("ar-filewaveprovider-forgetheader", ".wav");
+		file.deleteOnExit();
+		Files.copy(writeWav(1, 50, 44100).toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+
+		FileWaveDataProvider provider = new FileWaveDataProvider(file);
+		Assert.assertEquals(1, provider.getChannelCount());
+		Assert.assertEquals(44100, provider.getSampleRate());
+		Assert.assertEquals(50L, provider.getCountLong());
+		Assert.assertEquals(1, provider.get().getChannelCount());
+
+		Files.copy(writeWav(2, 96, 48000).toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+		FileWaveDataProvider.forgetFile(file);
+
+		WaveData after = provider.get();
+		Assert.assertEquals(2, after.getChannelCount());
+		Assert.assertEquals(96, after.getFrameCount());
+		Assert.assertEquals(48000, after.getSampleRate());
+
+		Assert.assertEquals("channel count agrees with the decoded samples",
+				after.getChannelCount(), provider.getChannelCount());
+		Assert.assertEquals("sample rate agrees with the decoded samples",
+				after.getSampleRate(), provider.getSampleRate());
+		Assert.assertEquals("frame count agrees with the decoded samples",
+				(long) after.getFrameCount(), provider.getCountLong());
+		Assert.assertEquals("duration reflects the rewritten file",
+				96.0 / 48000.0, provider.getDuration(), 1e-9);
 	}
 
 	/**

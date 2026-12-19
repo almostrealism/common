@@ -729,6 +729,12 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 	 * single-sample path, so it lands in the main details store with its
 	 * similarity embedding.
 	 *
+	 * <p>A file the index did not already record under the member's identifier
+	 * is an addition of this save, whether the save wrote it or found it already
+	 * on disk, so rollback forgets its index entry. A file the save wrote is
+	 * always forgotten, even if a stale entry already named its path, since
+	 * rollback deletes it.
+	 *
 	 * @param layer        the audio layer to store
 	 * @param wavSource    per-layer source WAV resolver
 	 * @param targetSource per-layer destination resolver, or {@code null} to
@@ -778,11 +784,7 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 			}
 		}
 
-		// Index now so later members of this save can reuse it. A file the index
-		// did not already record under md5 is an addition of this save, whether
-		// the save wrote it or found it already on disk, and rollback forgets it.
-		// A file the save wrote is always forgotten, even if a stale entry already
-		// named its path, since rollback deletes it.
+		// Index now so later members can reuse it; record it for rollback to forget
 		if (added.wavsWritten.contains(target) || !indexedAs(md5, target)) added.filesIndexed.add(target);
 		library.indexFile(target);
 
