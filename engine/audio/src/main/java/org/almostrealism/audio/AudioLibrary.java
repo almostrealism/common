@@ -646,6 +646,23 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
+	 * Forgets a file that has been deleted or moved since it was indexed, so the index
+	 * stops recording it now rather than at the next full {@link #refresh()}. This is
+	 * the undo of {@link #indexFile(File)} for a caller that removes a file it added.
+	 *
+	 * <p>The content identity {@link FileWaveDataProvider} cached for the path is
+	 * forgotten too, so a file later written at the same path is identified by its
+	 * own bytes rather than by those of the file that was removed.</p>
+	 *
+	 * @param file the file to forget; {@code null} forgets nothing
+	 */
+	public void forgetFile(File file) {
+		if (file == null) return;
+		FileWaveDataProvider.forgetFile(file);
+		fileIndex.forget(file);
+	}
+
+	/**
 	 * Discards the identifier index, returning {@link #fileFor} to searching
 	 * the tree for every lookup.
 	 */

@@ -33,6 +33,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * A wave data provider that loads audio from files on the filesystem, in any
@@ -80,10 +81,24 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	private static final Map<String, String> identifiers = new ConcurrentHashMap<>();
 
 	/**
-	 * Cached stream properties (sample rate, frame count, channel count); lazily
-	 * probed from the file header without decoding samples.
+	 * Advanced by every {@link #forget(String)}, whatever the path. A provider's
+	 * cached header is per instance, so it cannot be evicted the way the shared
+	 * caches are; instead each provider records the epoch its header was read
+	 * under and reads the header again once the epoch has moved. A forget of any
+	 * path therefore costs every provider one extra header probe, but nothing is
+	 * retained per forgotten path, so this state stays one counter however many
+	 * paths are forgotten over the life of the JVM.
 	 */
-	private AudioFileHeader header;
+	private static final AtomicLong forgetEpoch = new AtomicLong();
+
+	/**
+	 * Cached stream properties (sample rate, frame count, channel count) paired
+	 * with the {@link #forgetEpoch} they were read under; lazily probed from the
+	 * file header without decoding samples. The pair is one immutable object held
+	 * in one volatile field, so a reader always sees a header together with the
+	 * epoch it was actually read under.
+	 */
+	private volatile CachedHeader header;
 
 	/** Filesystem path to the audio file. */
 	private String resourcePath;
@@ -132,6 +147,7 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	public void setResourcePath(String resourcePath) {
 		clearKey(resourcePath);
 		this.resourcePath = resourcePath;
+		this.header = null;
 	}
 
 	@Override
@@ -146,15 +162,18 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	}
 
 	/**
-	 * Forgets everything this type has cached about the given path: its content
-	 * identifier and any record that a read of it failed. The next provider at
-	 * that path recomputes the MD5 from the file's current bytes and reads the
-	 * file again rather than reporting it corrupt.
+	 * Forgets everything cached about the given path: its content identifier, any
+	 * record that a read of it failed, its decoded samples, and the header every
+	 * provider for that path has cached. Any provider at that path, including one
+	 * created before this call, recomputes the MD5 from the file's current bytes,
+	 * reads its header again and decodes the file again rather than reporting it
+	 * corrupt or reusing old metadata or samples, so its metadata and samples
+	 * always describe the same bytes.
 	 *
-	 * <p>Both path-keyed caches are otherwise never invalidated, so a path
+	 * <p>These path-keyed caches are otherwise never invalidated, so a path
 	 * rewritten with different content in the same JVM would report its old
-	 * identity, and a valid file written where a malformed one once failed to
-	 * read would be reported unreadable. Code that writes new content to a path a
+	 * identity and samples, and a valid file written where a malformed one once
+	 * failed to read would be reported unreadable. Code that writes new content to a path a
 	 * provider may already have read (sample-pack import placing a file), or that
 	 * probes a temporary file it is about to delete, calls this. It is on this
 	 * type because this type owns the caches.</p>
@@ -165,6 +184,25 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 		if (path == null) return;
 		identifiers.remove(path);
 		corruptFiles.removeIf(path::equals);
+		forgetEpoch.incrementAndGet();
+		clearKey(path);
+	}
+
+	/**
+	 * Forgets everything this type has cached about a file, under both the path
+	 * it was given as and its absolute path. The caches are keyed by the path
+	 * string a provider was created with, and callers reach the same file through
+	 * either form ({@code new FileWaveDataProvider(file)} uses
+	 * {@link File#getPath()}, analysis by path usually the absolute one), so
+	 * forgetting only one form can leave the other reporting the old content.
+	 *
+	 * @param file the file to forget; a null file is ignored
+	 * @see #forget(String)
+	 */
+	public static void forgetFile(File file) {
+		if (file == null) return;
+		forget(file.getPath());
+		forget(file.getAbsolutePath());
 	}
 
 	/**
@@ -214,19 +252,46 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	/**
 	 * Returns the file's stream properties, probing the header (without decoding
 	 * samples) on first use with the decoder the file's extension selects, and
-	 * caching the result. A file that cannot be probed is recorded as corrupt.
+	 * caching the result. The cached header is read again once any path has been
+	 * {@link #forget(String) forgotten} since it was read. The epoch is taken
+	 * before the probe and published with the header in one write, so a forget
+	 * racing the probe leaves the published pair stale and the next call reads it
+	 * again. A file that cannot be probed is recorded as corrupt.
 	 *
 	 * @return the header
 	 * @throws RuntimeException wrapping the {@link IOException} if the header
 	 *                          cannot be read, after marking the file corrupt
 	 */
 	private AudioFileHeader header() {
-		if (header == null) {
-			header = readTracking(() -> AudioFileType.readHeader(new File(resourcePath)));
+		long epoch = forgetEpoch.get();
+		CachedHeader current = header;
+
+		if (current == null || current.epoch() != epoch) {
+			AudioFileHeader probed = readTracking(() -> AudioFileType.readHeader(new File(resourcePath)));
+			headerProbed();
+			current = new CachedHeader(probed, epoch);
+			header = current;
 		}
 
-		return header;
+		return current.header();
 	}
+
+	/**
+	 * Called after this provider has probed its file's header and before it
+	 * publishes the result. Does nothing; it exists so a test can run a
+	 * {@link #forget(String)} at exactly this point and check that the header
+	 * published afterwards is treated as stale.
+	 */
+	protected void headerProbed() { }
+
+	/**
+	 * A probed header and the {@link #forgetEpoch} it was read under, published
+	 * together so neither can be observed without the other.
+	 *
+	 * @param header the probed stream properties
+	 * @param epoch  the forget epoch read before the probe
+	 */
+	private record CachedHeader(AudioFileHeader header, long epoch) { }
 
 	/**
 	 * Loads the audio file and returns its audio data.
