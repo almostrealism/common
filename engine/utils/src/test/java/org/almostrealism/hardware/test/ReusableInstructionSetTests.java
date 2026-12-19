@@ -21,6 +21,8 @@ import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.scope.ScopeSettings;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.AcceleratedComputationOperation;
+import org.almostrealism.hardware.computations.HardwareEvaluable;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
@@ -64,6 +66,13 @@ public class ReusableInstructionSetTests extends TestSuiteBase {
 	 * that depends on that setting, so the destroy must find the entry it actually stored rather than
 	 * recomputing the key; otherwise the GPU contexts refused the destroy and every later eviction of
 	 * such an instruction set failed the compilation that triggered it.
+	 *
+	 * <p>The instruction set manager of the compiled operation is destroyed directly before the
+	 * {@link HardwareEvaluable}, because the evaluable releases its kernel through a
+	 * {@link org.almostrealism.hardware.ctx.ContextSpecific} that logs and discards a failure, which
+	 * would let a refused destroy pass unnoticed. The defect lives
+	 * in the CUDA and Metal compute contexts, so the test only detects it when one of them compiles the
+	 * kernel (for example with {@code AR_HARDWARE_DRIVER=mtl}).</p>
 	 */
 	@Test(timeout = 30000)
 	public void destroyAfterReuseSettingChanges() {
@@ -88,6 +97,9 @@ public class ReusableInstructionSetTests extends TestSuiteBase {
 			ScopeSettings.enableInstructionSetReuse = reuse;
 		}
 
+		AcceleratedComputationOperation<?> operation = (AcceleratedComputationOperation<?>)
+				((HardwareEvaluable<PackedCollection>) ev).getKernel().getValue();
+		operation.getInstructionSetManager().destroy();
 		((Destroyable) ev).destroy();
 
 		PackedCollection out = add(cp(a), cp(b)).get().evaluate();
