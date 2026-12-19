@@ -274,6 +274,57 @@ public class Mp3StreamContinuityTest extends TestSuiteBase {
 	}
 
 	/**
+	 * An APE tag written without a header (as APEv1 always is, and APEv2 may be)
+	 * ends the stream when the size its footer declares reaches back exactly to the
+	 * end of the last frame, whether the item area starts with a zero byte or not,
+	 * and whether the tag ends the file or precedes an ID3v1 tag. A footer whose
+	 * declared size does not reach back to the last frame is damage.
+	 *
+	 * @throws IOException if a fixture cannot be written or read
+	 */
+	@Test(timeout = 60000)
+	public void footerOnlyApeTagEndsTheStream() throws IOException {
+		Path dir = Files.createTempDirectory("ape-footer-mp3");
+		byte[] mp3 = Files.readAllBytes(file(STEREO_MP3).toPath());
+		long single = AudioFileType.readHeader(file(STEREO_MP3)).getFrameCount();
+
+		byte[] items = new byte[40];
+		Arrays.fill(items, (byte) 'x');
+		byte[] zeroLed = new byte[40];
+		zeroLed[4] = 'x';
+
+		byte[][] tails = {
+				join(items, apeHeader(40, false)),
+				join(zeroLed, apeHeader(40, false)),
+				join(join(items, apeHeader(40, false)), id3v1()) };
+		for (int i = 0; i < tails.length; i++) {
+			File f = write(dir, "ape-footer-" + i + ".mp3", join(mp3, tails[i]));
+			Assert.assertEquals(f.getName(), single, AudioFileType.readHeader(f).getFrameCount());
+			Assert.assertEquals(f.getName(), single, WaveData.load(f).getFrameCount());
+		}
+
+		assertDamaged(write(dir, "ape-footer-short.mp3", join(mp3, join(items, apeHeader(30, false)))));
+		assertDamaged(write(dir, "ape-footer-long.mp3", join(mp3, join(items, apeHeader(50, false)))));
+		assertDamaged(write(dir, "ape-footer-between-runs.mp3",
+				join(join(join(mp3, items), apeHeader(40, false)), mp3)));
+	}
+
+	/**
+	 * An APE tag header cut short by the end of the file after the last frame is
+	 * reported as damage at its offset, not as a read past the end of the file.
+	 *
+	 * @throws IOException if a fixture cannot be written
+	 */
+	@Test(timeout = 60000)
+	public void truncatedApeHeaderIsDamage() throws IOException {
+		Path dir = Files.createTempDirectory("truncated-ape-mp3");
+		byte[] mp3 = Files.readAllBytes(file(STEREO_MP3).toPath());
+
+		byte[] truncated = Arrays.copyOf(apeHeader(0, true), 20);
+		assertDamaged(write(dir, "ape-header-truncated.mp3", join(mp3, truncated)));
+	}
+
+	/**
 	 * An ID3v2 tag after the audio whose declared size runs past the end of the
 	 * file is a truncated tag, which is reported as damage rather than accepted as
 	 * a trailer with the malformed tail silently discarded.

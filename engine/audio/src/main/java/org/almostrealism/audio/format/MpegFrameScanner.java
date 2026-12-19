@@ -172,6 +172,8 @@ final class MpegFrameScanner {
 		boolean afterTag = false;
 
 		while (true) {
+			if (data.isTrailingTag(position)) return -1;
+
 			long p = data.skipZeros(position);
 			if (p == data.length() || data.isTrailingTag(p)) return -1;
 
@@ -449,25 +451,58 @@ final class MpegFrameScanner {
 		}
 
 		/**
-		 * Returns whether an APE tag that ends the file starts at a position: an
-		 * {@code APETAGEX} header whose declared size (items and footer) ends at the
-		 * end of the file or where a final ID3v1 tag starts. A footer may start
-		 * there only when the tag holds no items, so it is the whole tag.
+		 * Returns whether an APE tag that ends the file starts at a position, the tag
+		 * ending at the end of the file or where a final ID3v1 tag starts. Either an
+		 * {@code APETAGEX} header starts there whose declared size (items and footer)
+		 * reaches that end, or, since APEv2 makes the header optional (and APEv1 has
+		 * none), the footer at that end declares a size that reaches back exactly to
+		 * the position.
 		 *
 		 * @param position the offset just past a candidate frame
 		 * @return true if a terminal APE tag starts there
 		 * @throws IOException if the file cannot be read
 		 */
 		boolean isApeTag(long position) throws IOException {
-			// TODO(review): a header-less APEv2 tag with items (footer at EOF) is not recognised, so it is now damage.
-			if (length - position < APE_HEADER_LENGTH || !matches(position, "APETAGEX")) return false;
+			if (isApeHeader(position)) {
+				long end = position + APE_HEADER_LENGTH + littleEndian(position + 12);
+				return end == length || (end == length - ID3V1_LENGTH && matches(end, "TAG"));
+			}
 
-			long size = littleEndian(position + 12);
-			boolean header = (littleEndian(position + 20) & APE_IS_HEADER) != 0;
-			if (!header && size != APE_HEADER_LENGTH) return false;
+			if (apeFooterStart(length) == position) return true;
+			return length >= ID3V1_LENGTH && matches(length - ID3V1_LENGTH, "TAG")
+					&& apeFooterStart(length - ID3V1_LENGTH) == position;
+		}
 
-			long end = position + (header ? APE_HEADER_LENGTH : 0) + size;
-			return end == length || (end == length - ID3V1_LENGTH && matches(end, "TAG"));
+		/**
+		 * Returns whether an APE tag header ({@code APETAGEX} with the header flag
+		 * set) starts at a position.
+		 *
+		 * @param position the offset to check
+		 * @return true if an APE tag header starts there
+		 * @throws IOException if the file cannot be read
+		 */
+		boolean isApeHeader(long position) throws IOException {
+			return length - position >= APE_HEADER_LENGTH && matches(position, "APETAGEX")
+					&& (littleEndian(position + 20) & APE_IS_HEADER) != 0;
+		}
+
+		/**
+		 * Returns where the item area of an APE tag starts, given where the tag
+		 * ends, read from the footer that occupies its last 32 bytes. The footer's
+		 * declared size covers the items and the footer, but not a header.
+		 *
+		 * @param end the offset just past the candidate footer
+		 * @return the offset of the tag's first item (or of its footer, when it has
+		 *         no items), or -1 if no APE footer ends there
+		 * @throws IOException if the file cannot be read
+		 */
+		long apeFooterStart(long end) throws IOException {
+			long footer = end - APE_HEADER_LENGTH;
+			if (footer < 0 || !matches(footer, "APETAGEX")) return -1;
+			if ((littleEndian(footer + 20) & APE_IS_HEADER) != 0) return -1;
+
+			long size = littleEndian(footer + 12);
+			return size < APE_HEADER_LENGTH || size > end ? -1 : end - size;
 		}
 
 		/**
