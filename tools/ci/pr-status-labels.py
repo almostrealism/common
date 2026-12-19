@@ -1435,7 +1435,7 @@ def main(argv=None):
                 client, pr, derive(facts, now, config), config)
             ready = ready_to_launch(facts, client.repo, config)
             plan = plan_only(facts.get("files"), config)
-            draft = facts["pr"].get("draft")
+            draft = facts.get("pr", pr).get("draft")
             if not isinstance(draft, bool) and label == READY:
                 reason = "GitHub did not report whether the PR is a draft"
             # An implementation launched on an approved plan replaces the plan

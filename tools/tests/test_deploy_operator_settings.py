@@ -28,6 +28,7 @@ silently drop it.
 """
 
 import os
+import subprocess
 import unittest
 
 import yaml
@@ -162,6 +163,107 @@ class DeploySafetyPropertiesPreservedTest(_DeployWorkflow):
     def test_the_deploy_still_ships_master(self):
         checkout = self._step("Checkout master")
         self.assertEqual(checkout["with"]["ref"], "master")
+
+
+class AgentHostListCheckTest(_DeployWorkflow):
+    """``deploy`` refuses an agent deploy with no host to deploy to before it
+    quiesces or rebuilds anything. GitHub rejects an empty or unparseable
+    ``deploy-agent`` matrix only after ``deploy`` has run, so without this
+    check the controller is replaced and the agent deploy then errors."""
+
+    STEP = "Require an agent host to deploy to"
+
+    def _run(self, hosts):
+        step = self._step(self.STEP)
+        env = dict(os.environ)
+        env.pop("FLOWTREE_AGENT_HOSTS", None)
+        if hosts is not None:
+            env["FLOWTREE_AGENT_HOSTS"] = hosts
+        return subprocess.run(["bash", "-c", step["run"]], env=env,
+                              capture_output=True, text=True, timeout=30)
+
+    def test_runs_only_for_an_agent_deploy_and_reads_the_variable(self):
+        step = self._step(self.STEP)
+        self.assertEqual(step["if"], "env.DEPLOY_AGENTS == 'true'")
+        self.assertEqual(step["env"]["FLOWTREE_AGENT_HOSTS"], "${{ vars.FLOWTREE_AGENT_HOSTS }}")
+
+    def test_runs_before_intake_is_closed(self):
+        names = [s.get("name") for s in self.deploy_steps]
+        self.assertLess(names.index(self.STEP), names.index("Stop accepting new agent jobs"))
+
+    def test_a_listed_host_passes(self):
+        result = self._run('[{"server":"spark","os":"linux","account":"flowtree"}]')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_an_empty_list_is_refused(self):
+        result = self._run("[]")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("redeploy_agents=false", result.stderr)
+
+    def test_an_unset_variable_is_refused(self):
+        self.assertEqual(self._run(None).returncode, 1)
+        self.assertEqual(self._run("").returncode, 1)
+
+    def test_malformed_json_is_refused(self):
+        self.assertEqual(self._run('[{"server":').returncode, 1)
+
+    def test_a_json_value_that_is_not_a_list_is_refused(self):
+        self.assertEqual(self._run('{"server":"spark"}').returncode, 1)
+        self.assertEqual(self._run('"spark"').returncode, 1)
+
+    def test_several_valid_hosts_pass(self):
+        result = self._run('[{"server":"spark","os":"linux","account":"flowtree"},'
+                           '{"server":"studio-2","os":"macos","account":"_worker"}]')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_server_no_deploy_agent_runner_can_be_installed_for_is_refused(self):
+        """The fleet installers take only lower-case letters, digits and '-' in --instance."""
+        for server in ('"studio.lan"', '"Spark"', '"spark_2"'):
+            with self.subTest(server=server):
+                hosts = '[{"server":%s,"os":"linux","account":"flowtree"}]' % server
+                self.assertEqual(self._run(hosts).returncode, 1)
+
+    def test_a_server_listed_twice_is_refused(self):
+        result = self._run('[{"server":"spark","os":"linux","account":"flowtree"},'
+                           '{"server":"spark","os":"linux","account":"other"}]')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no server listed twice", result.stderr)
+
+    def test_an_entry_that_is_not_an_object_is_refused(self):
+        self.assertEqual(self._run("[1]").returncode, 1)
+        self.assertEqual(self._run('["spark"]').returncode, 1)
+        self.assertEqual(self._run("[null]").returncode, 1)
+
+    def test_one_bad_entry_among_good_ones_is_refused(self):
+        result = self._run('[{"server":"spark","os":"linux","account":"flowtree"}, 1]')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("redeploy_agents=false", result.stderr)
+
+    def test_an_entry_missing_or_adding_a_field_is_refused(self):
+        self.assertEqual(self._run('[{"server":"spark","os":"linux"}]').returncode, 1)
+        self.assertEqual(self._run('[{"server":"spark","os":"linux","account":"f","x":1}]').returncode, 1)
+
+    def test_an_unknown_os_is_refused(self):
+        self.assertEqual(self._run('[{"server":"spark","os":"windows","account":"f"}]').returncode, 1)
+        self.assertEqual(self._run('[{"server":"spark","os":null,"account":"f"}]').returncode, 1)
+
+    def test_a_server_that_cannot_name_a_runner_label_is_refused(self):
+        for server in ('""', '"-spark"', '"spark host"', '"spark,x"', "7", '"spark\\n"'):
+            with self.subTest(server=server):
+                hosts = '[{"server":%s,"os":"linux","account":"flowtree"}]' % server
+                self.assertEqual(self._run(hosts).returncode, 1)
+
+    def test_an_account_that_is_not_a_plain_name_is_refused(self):
+        for account in ('""', '"-x"', '"a b"', '"../root"', "[]"):
+            with self.subTest(account=account):
+                hosts = '[{"server":"spark","os":"linux","account":%s}]' % account
+                self.assertEqual(self._run(hosts).returncode, 1)
+
+    def test_an_account_the_fleet_installers_reject_is_refused(self):
+        for account in ('"root"', '"Flowtree"', '"7runner"', '"flow+tree"'):
+            with self.subTest(account=account):
+                hosts = '[{"server":"spark","os":"linux","account":%s}]' % account
+                self.assertEqual(self._run(hosts).returncode, 1)
 
 
 if __name__ == "__main__":
