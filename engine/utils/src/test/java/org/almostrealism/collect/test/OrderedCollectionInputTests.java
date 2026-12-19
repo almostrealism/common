@@ -757,6 +757,70 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 	}
 
 	/**
+	 * A constant read of ordered data as a {@link TraversableExpression} gives the logical
+	 * element the host reads, not the value at that position of its memory: through a
+	 * permutation, through a view part way into it, and as zero for an element a compact
+	 * layout leaves absent.
+	 */
+	@Test(timeout = 10000)
+	public void constantValueOfOrderedDataFollowsTheLayout() {
+		PackedCollection permutation = permutation();
+		PackedCollection tail = permutation.range(shape(2), 2);
+		PackedCollection compact = compact();
+		PackedCollection plain = pack(10.0, 20.0, 30.0);
+
+		double[] expected = { 30.0, 10.0, 40.0, 20.0 };
+		for (int i = 0; i < expected.length; i++) {
+			assertEquals("element " + i, expected[i],
+					permutation.getValueAt(new IntegerConstant(i)).doubleValue().getAsDouble());
+		}
+
+		assertEquals(40.0, tail.getValueAt(new IntegerConstant(0)).doubleValue().getAsDouble());
+		assertEquals(20.0, tail.getValueAt(new IntegerConstant(1)).doubleValue().getAsDouble());
+		assertEquals(2.0, compact.getValueAt(new IntegerConstant(0)).doubleValue().getAsDouble());
+		assertEquals("an absent element is zero", 0.0,
+				compact.getValueAt(new IntegerConstant(1)).doubleValue().getAsDouble());
+		assertEquals(3.0, compact.getValueAt(new IntegerConstant(3)).doubleValue().getAsDouble());
+		assertEquals(20.0, plain.getValueAt(new IntegerConstant(1)).doubleValue().getAsDouble());
+	}
+
+	/**
+	 * A constant read at the length of ordered data is past its last element and is refused,
+	 * rather than read through the ordering, which may map that position to a stored element.
+	 */
+	@Test(timeout = 10000)
+	public void constantValueAtLengthOfOrderedDataIsRefused() {
+		PackedCollection root = pack(2.0, 3.0, 1.0);
+		PackedCollection repeated = new PackedCollection(shape(6), 0, root, 0, new RepeatTraversalOrdering(3));
+		assertEquals(1.0, repeated.getValueAt(new IntegerConstant(5)).doubleValue().getAsDouble());
+
+		try {
+			repeated.getValueAt(new IntegerConstant(6));
+			Assert.fail("position 6 is past the six elements of the data");
+		} catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("out of bounds"));
+		}
+	}
+
+	/**
+	 * Unordered data is serialized as its memory, big-endian, exactly as the bytes its memory
+	 * gives, including for a view part way into other memory.
+	 */
+	@Test(timeout = 10000)
+	public void serializationOfUnorderedDataIsItsMemory() {
+		PackedCollection values = pack(10.0, 20.0, 30.0, 40.0);
+		PackedCollection view = values.range(shape(2), 1);
+
+		byte[] expected = values.getMem().getBytes(view.getOffset(), 2).array();
+		assertTrue(Arrays.equals(expected, view.persist()));
+
+		double[] persisted = new double[2];
+		ByteBuffer.wrap(view.persist()).asDoubleBuffer().get(persisted);
+		assertEquals(20.0, persisted[0]);
+		assertEquals(30.0, persisted[1]);
+	}
+
+	/**
 	 * Views of the same elements of an ordered collection, created separately, have the same
 	 * elements, since their orderings are equal; a view at another start does not.
 	 */

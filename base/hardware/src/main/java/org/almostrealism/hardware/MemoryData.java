@@ -560,6 +560,10 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	 * @return Byte array containing serialized data
 	 */
 	default byte[] persist() {
+		if (getMemOrdering() == null) {
+			return getMem().getBytes(getOffset(), getMemLength()).array();
+		}
+
 		ByteBuffer bytes = ByteBuffer.allocate(Double.BYTES * getMemLength());
 		bytes.asDoubleBuffer().put(toArray());
 		return bytes.array();
@@ -962,25 +966,26 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 		return index.greaterThanOrEqual(0).and(index.lessThan(getMemLength()));
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The value is read as {@link #toDouble(int)} reads it, through the
+	 * {@link #getMemOrdering() memory ordering} when there is one, so an absent element is
+	 * zero and a constant read of this data agrees with {@link #containsIndex(Expression)}.</p>
+	 */
 	@Override
 	default Expression<Double> getValueAt(Expression pos) {
 		int i = pos.intValue().orElseThrow(UnsupportedOperationException::new);
 
-		if (i > getMemLength()) {
+		if (i >= getMemLength()) {
 			throw new IllegalArgumentException(i + " is out of bounds for MemoryData of length " + getMemLength());
 		}
 
 		if (getMem() == null) {
 			throw new UnsupportedOperationException();
-		} else if (getMem().getProvider().getNumberSize() == 8) {
-			double out[] = new double[1];
-			getMem(i, out, 0, 1);
-			return new DoubleConstant(out[0]);
-		} else {
-			float out[] = new float[1];
-			getMem(i, out, 0, 1);
-			return new DoubleConstant((double) out[0]);
 		}
+
+		return new DoubleConstant(toDouble(i));
 	}
 
 	@Override
