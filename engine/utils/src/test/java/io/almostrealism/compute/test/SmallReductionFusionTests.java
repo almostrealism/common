@@ -27,6 +27,7 @@ import io.almostrealism.compute.ParallelismTargetOptimization;
 import io.almostrealism.compute.Process;
 import io.almostrealism.compute.ProcessContext;
 import io.almostrealism.profile.OperationProfileNode;
+import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.computations.LoopedWeightedSumComputation;
 import org.almostrealism.collect.CollectionProducer;
@@ -41,6 +42,7 @@ import org.junit.Test;
 import java.io.IOException;
 import java.lang.ref.WeakReference;
 import java.util.List;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
@@ -54,6 +56,9 @@ import java.util.stream.Collectors;
  * isolation wrapper carries.</p>
  */
 public class SmallReductionFusionTests extends TestSuiteBase {
+
+	/** Number of evaluations of each compiled graph that a profile records. */
+	private static final int PROFILED_EVALUATIONS = 100;
 
 	/**
 	 * Builds the per-comparison cosine similarity graph of two {@code (frames, bins, 1)}
@@ -148,6 +153,126 @@ public class SmallReductionFusionTests extends TestSuiteBase {
 
 		PackedCollection explicit = similarity(a, b).evaluateExplicit();
 		assertEquals(explicit, optimized);
+	}
+
+	/**
+	 * Optimizing the similarity graph of two {@code (100, 40, 1)} tensors leaves one kernel to
+	 * run for each evaluation, and evaluating the optimized graph repeatedly is no slower, beyond measurement noise,
+	 * than evaluating the graph that skips the optimizer. With the small-work rule disabled the
+	 * optimizer isolates the sum and the product under it, which runs three kernels; that
+	 * configuration is measured as well and its cost is logged for comparison.
+	 *
+	 * <p>Each configuration is evaluated {@link #PROFILED_EVALUATIONS} times under its own
+	 * {@link OperationProfileNode}, and the kernels it runs for each evaluation are counted with
+	 * {@link OperationProfileNode#getRunCount()}, which is independent of the backend and of
+	 * whether the kernel was already compiled by an earlier test. The profiles are saved to
+	 * {@code target/test-profiles/similarityOptimized.xml},
+	 * {@code target/test-profiles/similarityExplicit.xml} and
+	 * {@code target/test-profiles/similarityIsolated.xml}. Each configuration is timed over
+	 * several interleaved rounds and the fastest round is compared, so that contention from
+	 * other work on the host affects the configurations alike. On one Apple silicon host with
+	 * Metal the fused configurations measured about 0.18 to 0.25 ms per evaluation, varying by
+	 * about 12% between runs, and the three-kernel configuration about 0.48 to 0.55 ms, so the
+	 * optimized evaluation may exceed the unoptimized one by half before the test fails, well
+	 * below the cost of the three-kernel structure.</p>
+	 *
+	 * @throws IOException if a profile cannot be saved
+	 */
+	@Test(timeout = 300000)
+	public void optimizedSimilarityIsOneKernelAndNoSlower() throws IOException {
+		PackedCollection a = new PackedCollection(shape(100, 40, 1)).randFill();
+		PackedCollection b = new PackedCollection(shape(100, 40, 1)).randFill();
+
+		OperationProfileNode optimizedProfile = new OperationProfileNode("similarityOptimized");
+		OperationProfileNode explicitProfile = new OperationProfileNode("similarityExplicit");
+		OperationProfileNode isolatedProfile = new OperationProfileNode("similarityIsolated");
+
+		Evaluable<? extends PackedCollection> optimized =
+				compile(optimizedProfile, Process.optimized(similarity(a, b)));
+		Evaluable<? extends PackedCollection> explicit =
+				compile(explicitProfile, similarity(a, b));
+
+		long workLimit = ParallelismSettings.fusionWorkLimit;
+		Evaluable<? extends PackedCollection> isolated;
+
+		try {
+			ParallelismSettings.fusionWorkLimit = 0;
+			isolated = compile(isolatedProfile, Process.optimized(similarity(a, b)));
+		} finally {
+			ParallelismSettings.fusionWorkLimit = workLimit;
+		}
+
+		optimizedProfile.save("target/test-profiles/similarityOptimized.xml");
+		explicitProfile.save("target/test-profiles/similarityExplicit.xml");
+		isolatedProfile.save("target/test-profiles/similarityIsolated.xml");
+
+		long optimizedRuns = optimizedProfile.getRunCount();
+		long explicitRuns = explicitProfile.getRunCount();
+		long isolatedRuns = isolatedProfile.getRunCount();
+		log("kernelRuns optimized=" + optimizedRuns + " explicit=" + explicitRuns +
+				" isolated=" + isolatedRuns + " evaluations=" + PROFILED_EVALUATIONS);
+		Assert.assertEquals("Kernels run by the optimized similarity graph",
+				PROFILED_EVALUATIONS, optimizedRuns);
+		Assert.assertEquals("Kernels run with the small-work rule disabled",
+				3L * PROFILED_EVALUATIONS, isolatedRuns);
+
+		int rounds = 5;
+		int iterations = 500;
+		long optimizedNanos = Long.MAX_VALUE;
+		long explicitNanos = Long.MAX_VALUE;
+		long isolatedNanos = Long.MAX_VALUE;
+
+		for (int r = 0; r < rounds; r++) {
+			optimizedNanos = Math.min(optimizedNanos, time(optimized, iterations));
+			explicitNanos = Math.min(explicitNanos, time(explicit, iterations));
+			isolatedNanos = Math.min(isolatedNanos, time(isolated, iterations));
+		}
+
+		log("msPerEval optimized=" + String.format("%.4f", optimizedNanos / (iterations * 1e6)) +
+				" explicit=" + String.format("%.4f", explicitNanos / (iterations * 1e6)) +
+				" isolated=" + String.format("%.4f", isolatedNanos / (iterations * 1e6)));
+
+		// TODO(review): confirm the wall-clock ratio is stable on shared CI runners and non-Metal backends
+		Assert.assertTrue("Optimized evaluation (" + optimizedNanos + " ns) is slower than " +
+						"the unoptimized evaluation (" + explicitNanos + " ns) beyond noise",
+				optimizedNanos <= explicitNanos * 1.5);
+	}
+
+	/**
+	 * Compiles the given graph while recording its compilation in a profile, and evaluates it
+	 * {@link #PROFILED_EVALUATIONS} times under the same profile, so that the profile records
+	 * every kernel run and the run time of each compiled kernel.
+	 *
+	 * @param profile the profile that records the compiled kernels
+	 * @param graph   the graph to compile
+	 * @return the compiled graph
+	 */
+	private Evaluable<? extends PackedCollection> compile(OperationProfileNode profile,
+														  Supplier<Evaluable<? extends PackedCollection>> graph) {
+		Hardware.getLocalHardware().assignProfile(profile);
+
+		try {
+			Evaluable<? extends PackedCollection> evaluable = graph.get();
+			time(evaluable, PROFILED_EVALUATIONS);
+			return evaluable;
+		} finally {
+			Hardware.getLocalHardware().assignProfile(null);
+		}
+	}
+
+	/**
+	 * Measures the time of evaluating a compiled graph repeatedly.
+	 *
+	 * @param evaluable  the compiled graph
+	 * @param iterations the number of evaluations
+	 * @return the elapsed time of all evaluations, in nanoseconds
+	 */
+	private long time(Evaluable<? extends PackedCollection> evaluable, int iterations) {
+		long start = System.nanoTime();
+		for (int i = 0; i < iterations; i++) {
+			evaluable.evaluate();
+		}
+		return System.nanoTime() - start;
 	}
 
 	/**
