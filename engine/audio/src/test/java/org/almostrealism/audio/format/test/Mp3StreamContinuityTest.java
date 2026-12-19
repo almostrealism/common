@@ -161,6 +161,39 @@ public class Mp3StreamContinuityTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Leading junk is still skipped, but a damaged sync on the second frame after
+	 * that junk is reported rather than letting the first-frame search pass over
+	 * the real first frame and start at the intact run after the damage. A
+	 * stray sync in the junk whose frame ends more than one frame before the
+	 * audio is still taken as junk.
+	 *
+	 * @throws IOException if a fixture cannot be written or read
+	 */
+	@Test(timeout = 60000)
+	public void damagedSecondFrameAfterJunkIsRejected() throws IOException {
+		Path dir = Files.createTempDirectory("junk-damaged-mp3");
+		byte[] mp3 = Files.readAllBytes(file(STEREO_MP3).toPath());
+		long single = AudioFileType.readHeader(file(STEREO_MP3)).getFrameCount();
+
+		byte[] junk = new byte[37];
+		Arrays.fill(junk, (byte) 'J');
+
+		byte[] strayJunk = new byte[3000];
+		Arrays.fill(strayJunk, (byte) 'J');
+		System.arraycopy(mp3, 0, strayJunk, 100, 4);
+
+		for (byte[] lead : new byte[][] { junk, strayJunk }) {
+			File clean = write(dir, "junk-" + lead.length + ".mp3", join(lead, mp3));
+			Assert.assertEquals(clean.getName(), single, AudioFileType.readHeader(clean).getFrameCount());
+			Assert.assertEquals(clean.getName(), single, WaveData.load(clean).getFrameCount());
+		}
+
+		byte[] damaged = join(junk, mp3);
+		damaged[junk.length + SECOND_FRAME] = 0x00;
+		assertDamaged(write(dir, "junk-second-damaged.mp3", damaged));
+	}
+
+	/**
 	 * After an embedded ID3v2 tag only zero padding may precede the next run of
 	 * frames: junk before it, a damaged first frame after the tag, or garbage
 	 * running to the end of the file are all reported as damage rather than

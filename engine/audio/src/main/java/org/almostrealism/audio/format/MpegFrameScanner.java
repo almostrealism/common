@@ -39,7 +39,10 @@ import java.util.List;
  * that, the first frame is the first position whose header is valid and is
  * followed by another valid, consistent header, by the end of the file, or by a
  * recognised tag, which keeps a stray sync pattern inside leading junk from
- * being taken as audio while still accepting a file of one frame. From there
+ * being taken as audio while still accepting a file of one frame. A consistent
+ * frame that ends no more than one frame before that position is taken as the
+ * first frame instead, since only a damaged header after it kept it from
+ * qualifying, and the walk then reports that damage. From there
  * frames are followed header to header. The stream ends only at the end of the
  * file, at zero padding running to the end of the file, or at a recognised
  * trailing tag (ID3v1, optionally preceded by an extended {@code TAG+} or a
@@ -81,6 +84,9 @@ final class MpegFrameScanner {
 
 	/** Bits of a header that must match between frames of one stream: sync, version, layer and rate. */
 	private static final int CONSISTENT_BITS = 0xFFFE0C00;
+
+	/** Length in bytes of the longest MPEG-1 frame (layer II at 384 kbit/s and 32 kHz, padded). */
+	private static final int MAX_FRAME_LENGTH = 1729;
 
 	/** Length in bytes of an ID3v1 tag, which always ends the file. */
 	private static final int ID3V1_LENGTH = 128;
@@ -210,10 +216,41 @@ final class MpegFrameScanner {
 			if (data.byteAt(i) != 0xFF) continue;
 
 			int h = data.header(i);
-			if (valid(h) && startsRun(data, h, i)) return i;
+			if (valid(h) && startsRun(data, h, i)) return precedingFrame(data, start, i);
 		}
 
 		return -1;
+	}
+
+	/**
+	 * Returns where the audio starts, given the first run of frames found after
+	 * leading junk. When a header consistent with that run starts a frame that
+	 * ends at most one frame before the run, the frame between them is damaged
+	 * rather than the earlier frame being junk: that frame failed to start a run
+	 * only because the header after it is damaged. Starting there lets the walk
+	 * report the damage, where starting at the later run would silently drop the
+	 * frames before it. A header whose frame ends further back is left as junk.
+	 *
+	 * @param data  the file
+	 * @param start the offset just past any leading ID3v2 tag
+	 * @param run   the offset of the first frame of the run that was found
+	 * @return the offset of the earliest such frame, or {@code run} if there is none
+	 * @throws IOException if the file cannot be read
+	 */
+	private static long precedingFrame(Window data, long start, long run) throws IOException {
+		int reference = data.header(run);
+
+		for (long j = Math.max(start, run - 2L * MAX_FRAME_LENGTH); j < run; j++) {
+			if (data.byteAt(j) != 0xFF) continue;
+
+			int h = data.header(j);
+			if (!consistent(reference, h)) continue;
+
+			long end = j + frameLength(h);
+			if (end <= run && run - end < MAX_FRAME_LENGTH) return j;
+		}
+
+		return run;
 	}
 
 	/**
@@ -299,9 +336,9 @@ final class MpegFrameScanner {
 	/**
 	 * Random access to the bytes of a file through a fixed-size buffer. Reads
 	 * move forward through the file; the buffer is refilled starting a little
-	 * before the requested position, so looking back by up to one frame (as the
-	 * first-frame search does after checking the following header) stays inside
-	 * the buffer. The window also recognises the tag layouts that can surround
+	 * before the requested position, so looking back by up to two frames (as the
+	 * first-frame search does after checking the following header, and when it
+	 * looks for a frame just before the first run) stays inside the buffer. The window also recognises the tag layouts that can surround
 	 * the audio in the file (ID3v2 before or between runs of frames, ID3v1 and
 	 * APE after them), since that is a question about the file's bytes alone.
 	 */
