@@ -198,6 +198,11 @@ public class AudioLibrary implements ConsoleFeatures {
 	/** Decides who releases a record a write rejected or did not need ({@link RecordOwnership}). */
 	private final RecordOwnership ownership;
 
+	/** Test hook {@link #publish} runs under a record's lock after flagging it persistent, before indexing it. */
+	volatile Consumer<String> persistenceMarkHook;
+	/** Returns the per-record write coordinator, for tests. */
+	RecordWrites recordWrites() { return writes; }
+
 	/**
 	 * The most recent {@link CompletableFuture} returned by {@link #refresh()}.
 	 * Used by {@link #awaitRefresh()} to allow callers to wait until all queued
@@ -263,27 +268,16 @@ public class AudioLibrary implements ConsoleFeatures {
 		start();
 	}
 
-	/**
-	 * Starts the background analysis executor if it is not already running.
-	 */
+	/** Starts the background analysis executor if it is not already running. */
 	public void start() { jobs.start(); }
 
-	/**
-	 * Returns true if background analysis is paused (priority threshold at HIGH_PRIORITY or higher).
-	 *
-	 * @return true if paused
-	 */
+	/** Returns true if background analysis is paused (priority threshold at HIGH_PRIORITY or higher). */
 	public boolean isPaused() { return jobs.isPaused(); }
 
-	/**
-	 * Pauses background analysis by setting the priority threshold to HIGH_PRIORITY,
-	 * which blocks all standard and background jobs.
-	 */
+	/** Pauses background analysis by setting the priority threshold to HIGH_PRIORITY, blocking standard and background jobs. */
 	public void pause() { jobs.pause(); }
 
-	/**
-	 * Resumes all suspended background analysis tasks.
-	 */
+	/** Resumes all suspended background analysis tasks. */
 	public void resume() { jobs.resume(); }
 
 	/**
@@ -322,27 +316,13 @@ public class AudioLibrary implements ConsoleFeatures {
 		else this.prototypeIndex = prototypeIndex;
 	}
 
-	/**
-	 * Returns the file provider tree that this library is rooted in.
-	 *
-	 * @return the file provider tree
-	 */
-	public FileWaveDataProviderTree<? extends Supplier<FileWaveDataProvider>> getRoot() {
-		return root;
-	}
+	/** Returns the file provider tree that this library is rooted in. */
+	public FileWaveDataProviderTree<? extends Supplier<FileWaveDataProvider>> getRoot() { return root; }
 
-	/**
-	 * Returns the target sample rate for audio analysis.
-	 *
-	 * @return the sample rate in Hz
-	 */
+	/** Returns the target sample rate for audio analysis, in Hz. */
 	public int getSampleRate() { return sampleRate; }
 
-	/**
-	 * Returns the progress listener, or null if none is set.
-	 *
-	 * @return the progress listener
-	 */
+	/** Returns the progress listener, or null if none is set. */
 	public DoubleConsumer getProgressListener() { return progressListener; }
 
 	/**
@@ -354,11 +334,7 @@ public class AudioLibrary implements ConsoleFeatures {
 		this.progressListener = progressListener;
 	}
 
-	/**
-	 * Returns the error listener, or null if none is set.
-	 *
-	 * @return the error listener
-	 */
+	/** Returns the error listener, or null if none is set. */
 	public Consumer<Exception> getErrorListener() { return errorListener; }
 
 	/**
@@ -944,9 +920,14 @@ public class AudioLibrary implements ConsoleFeatures {
 
 		WaveDetails existing = resolveDetails(id);
 		if (existing != null) {
-			existing.setPersistent(persistent || existing.isPersistent());
-			if (existing.isPersistent()) persistentIdentifiers.add(id);
-			return CompletableFuture.completedFuture(existing);
+			// Mark or re-index persistence under the record's lock, which cleanup's removal holds (publish);
+			// a record removed before that lock was taken is analysed again. Flag only a store snapshot here.
+			boolean index = (persistent && !existing.isPersistent()) || (existing.isPersistent() && !persistentIdentifiers.contains(id));
+			if (!index || publish(id, persistent)) {
+				if (persistent && store != null) existing.setPersistent(true);
+				return CompletableFuture.completedFuture(existing);
+			}
+			ownership.releaseRead(existing);
 		}
 
 		return submitJob(provider, persistent, priority).getFuture();
@@ -1011,14 +992,24 @@ public class AudioLibrary implements ConsoleFeatures {
 		}
 	}
 
-	/** Indexes a complete record no job wrote, under its lock, from the current record; writes a persistence asked for. */
-	private void publish(String identifier, boolean persistent) {
+	/**
+	 * Indexes a complete record no job wrote, under its lock (which {@link #cleanup}'s removal holds), from the
+	 * current record; writes a persistence asked for. Returns whether a record was stored when the lock was taken.
+	 */
+	private boolean publish(String identifier, boolean persistent) {
+		boolean[] found = { false };
 		ownership.releaseRead(updateIf(identifier, current -> {
-			if (persistent && !current.isPersistent()) { current.setPersistent(true); return true; }
+			found[0] = true;
+			if (persistent && !current.isPersistent()) {
+				current.setPersistent(true);
+				Optional.ofNullable(persistenceMarkHook).ifPresent(hook -> hook.accept(identifier));
+				return true;
+			}
 			if (isComplete(current)) completeIdentifiers.add(identifier);
 			indexPersistence(current);
 			return false;
 		}));
+		return found[0];
 	}
 
 	/**
@@ -1573,8 +1564,8 @@ public class AudioLibrary implements ConsoleFeatures {
 				.filter(id -> preserve == null || !preserve.test(id))
 				.toList();
 
-		// Remove the rest under each record's lock, with a tombstone (RecordWrites#removeIf), unless a
-		// write made it persistent since the scan: such a write indexes it under this same lock
+		// Remove the rest under each record's lock, with a tombstone (RecordWrites#removeIf), unless made persistent
+		// since the scan: every add to persistentIdentifiers (store, include, publish) holds this same lock
 		toRemove.forEach(id -> writes.removeIf(id, removed -> {
 			if (persistentIdentifiers.contains(removed)) return false;
 			completeIdentifiers.remove(removed);
