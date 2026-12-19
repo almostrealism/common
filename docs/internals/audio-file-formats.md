@@ -76,15 +76,17 @@ total is zero (streamed encodes) is counted by decoding it.
 
 **MP3.** `MpegFrameScanner` skips a leading ID3v2 tag, takes a valid header right
 after it (past any zero padding) as the first frame, and otherwise searches for
-the first frame (a valid header followed by a consistent header, the end of the
-data or a tag), then follows frame headers. When that search passes over a
+the first frame (a valid header followed by a consistent header, or by zero
+padding, possibly none, that runs to the end of the data or to a tag), then
+follows frame headers. A run of frames after an embedded tag must start the same
+way, so a run of one frame followed by padding is read like a longer one. When that search passes over a
 consistent frame that ends at most one frame before the run it finds, that frame
 is the first one, so a damaged header after it is reported rather than dropping
 the frames before the damage. The stream ends only at the end of
 the file, at zero padding that runs to the end, or at a trailing tag — ID3v1
 (optionally preceded by an extended `TAG+` or a Lyrics3 block), an APE tag that
 ends the file (or ends where ID3v1 starts), found either from its header's
-declared size or, for a tag written without a header, from its footer's, or a complete ID3v2
+declared size (which covers at least the 32-byte footer) or, for a tag written without a header, from its footer's, or a complete ID3v2
 tag appended after the last frame — and a final frame cut short by truncation is
 dropped. A tag whose declared size runs past the end of the file is damage. An ID3v2 tag in the middle of the stream (concatenated files) is
 skipped by its declared size, along with zero padding after it, and the walk

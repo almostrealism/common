@@ -409,6 +409,64 @@ public class Mp3StreamContinuityTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A run of a single frame followed by zero padding is read like a longer run:
+	 * after an embedded ID3v2 tag, with the padding running to the end of the file
+	 * or to an ID3v1 tag, and after leading junk. A single frame followed by
+	 * padding and then more audio is still damage, since only tags may follow
+	 * that padding.
+	 *
+	 * @throws IOException if a fixture cannot be written or read
+	 */
+	@Test(timeout = 60000)
+	public void paddedSingleFrameRunIsRead() throws IOException {
+		Path dir = Files.createTempDirectory("padded-single-mp3");
+		byte[] mp3 = Files.readAllBytes(file(STEREO_MP3).toPath());
+		long single = AudioFileType.readHeader(file(STEREO_MP3)).getFrameCount();
+		Assert.assertEquals((byte) 0xFF, mp3[SECOND_FRAME]);
+		byte[] frame = Arrays.copyOf(mp3, SECOND_FRAME);
+
+		byte[] junk = new byte[37];
+		Arrays.fill(junk, (byte) 'J');
+
+		File afterTag = write(dir, "after-tag.mp3", join(join(mp3, id3v2(100)), join(frame, new byte[300])));
+		Assert.assertEquals(single + 1152, AudioFileType.readHeader(afterTag).getFrameCount());
+		Assert.assertEquals(single + 1152, WaveData.load(afterTag).getFrameCount());
+
+		File beforeId3v1 = write(dir, "before-id3v1.mp3",
+				join(join(mp3, id3v2(100)), join(join(frame, new byte[300]), id3v1())));
+		Assert.assertEquals(single + 1152, AudioFileType.readHeader(beforeId3v1).getFrameCount());
+
+		File afterJunk = write(dir, "after-junk.mp3", join(junk, join(frame, new byte[300])));
+		Assert.assertEquals(1152, AudioFileType.readHeader(afterJunk).getFrameCount());
+		Assert.assertEquals(1152, WaveData.load(afterJunk).getFrameCount());
+
+		assertDamaged(write(dir, "padding-then-audio.mp3",
+				join(join(mp3, id3v2(100)), join(join(frame, new byte[300]), mp3))));
+	}
+
+	/**
+	 * An APE tag header that declares a size smaller than the 32-byte footer every
+	 * tag with a header must carry is malformed, so it does not end the stream even
+	 * when that size happens to reach the end of the file; it is damage.
+	 *
+	 * @throws IOException if a fixture cannot be written
+	 */
+	@Test(timeout = 60000)
+	public void undersizedApeHeaderIsDamage() throws IOException {
+		Path dir = Files.createTempDirectory("undersized-ape-mp3");
+		byte[] mp3 = Files.readAllBytes(file(STEREO_MP3).toPath());
+
+		byte[] empty = apeHeader(0, true);
+		empty[12] = 0;
+
+		byte[] partial = apeHeader(0, true);
+		partial[12] = 16;
+
+		assertDamaged(write(dir, "ape-size-0.mp3", join(mp3, empty)));
+		assertDamaged(write(dir, "ape-size-16.mp3", join(mp3, join(partial, new byte[16]))));
+	}
+
+	/**
 	 * Asserts that every read of a file reports it as damaged.
 	 *
 	 * @param damaged the file

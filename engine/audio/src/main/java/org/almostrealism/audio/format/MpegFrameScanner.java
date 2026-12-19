@@ -37,8 +37,8 @@ import java.util.List;
  * <p>A leading ID3v2 tag is skipped. A valid header right after it (or at
  * the start of the file), past any zero padding, is the first frame. Failing
  * that, the first frame is the first position whose header is valid and is
- * followed by another valid, consistent header, by the end of the file, or by a
- * recognised tag, which keeps a stray sync pattern inside leading junk from
+ * followed by another valid, consistent header, or by zero padding (possibly
+ * none) running to the end of the file or to a recognised tag, which keeps a stray sync pattern inside leading junk from
  * being taken as audio while still accepting a file of one frame. A consistent
  * frame that ends no more than one frame before that position is taken as the
  * first frame instead, since only a damaged header after it kept it from
@@ -255,10 +255,13 @@ final class MpegFrameScanner {
 
 	/**
 	 * Returns whether a position starts a run of frames: a header consistent with
-	 * a reference header, followed by another consistent header, by the end of
-	 * the file, by a recognised trailing tag or by an ID3v2 tag. Requiring what
-	 * follows to be recognisable keeps a stray sync pattern inside tag data or
-	 * junk from being taken as audio.
+	 * a reference header, followed by another consistent header, or by what may end
+	 * a run in {@link #nextRun(Window, int, long, String)}: a recognised trailing
+	 * tag, or zero padding (possibly none) running to the end of the file, to a
+	 * recognised trailing tag or to an ID3v2 tag. Accepting the same endings keeps
+	 * a run of one frame followed by padding readable wherever a longer run would
+	 * be. Requiring what follows to be recognisable keeps a stray sync pattern
+	 * inside tag data or junk from being taken as audio.
 	 *
 	 * @param data      the file
 	 * @param reference the header the frame must be consistent with
@@ -271,9 +274,11 @@ final class MpegFrameScanner {
 		if (!consistent(reference, h)) return false;
 
 		long next = position + frameLength(h);
-		if (next == data.length()) return true;
 		if (next + 4 <= data.length() && consistent(reference, data.header(next))) return true;
-		return data.isTrailingTag(next) || data.id3v2End(next) >= 0;
+		if (data.isTrailingTag(next)) return true;
+
+		long p = data.skipZeros(next);
+		return p == data.length() || data.isTrailingTag(p) || data.id3v2End(p) >= 0;
 	}
 
 	/**
@@ -490,8 +495,8 @@ final class MpegFrameScanner {
 		/**
 		 * Returns whether an APE tag that ends the file starts at a position, the tag
 		 * ending at the end of the file or where a final ID3v1 tag starts. Either an
-		 * {@code APETAGEX} header starts there whose declared size (items and footer)
-		 * reaches that end, or, since APEv2 makes the header optional (and APEv1 has
+		 * {@code APETAGEX} header starts there whose declared size (items and footer,
+		 * so at least the 32 bytes of the footer) reaches that end, or, since APEv2 makes the header optional (and APEv1 has
 		 * none), the footer at that end declares a size that reaches back exactly to
 		 * the position.
 		 *
@@ -501,7 +506,10 @@ final class MpegFrameScanner {
 		 */
 		boolean isApeTag(long position) throws IOException {
 			if (isApeHeader(position)) {
-				long end = position + APE_HEADER_LENGTH + littleEndian(position + 12);
+				long size = littleEndian(position + 12);
+				if (size < APE_HEADER_LENGTH) return false;
+
+				long end = position + APE_HEADER_LENGTH + size;
 				return end == length || (end == length - ID3V1_LENGTH && matches(end, "TAG"));
 			}
 
