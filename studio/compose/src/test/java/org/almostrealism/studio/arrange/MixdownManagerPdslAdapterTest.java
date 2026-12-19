@@ -322,12 +322,17 @@ public class MixdownManagerPdslAdapterTest extends TestSuiteBase implements Cell
 	 * {@link ScopeSettings#enableInstructionSetReuse} setting, which cannot change while it runs,
 	 * so it is the number of compilations an evaluation under that setting actually pays for.</p>
 	 *
+	 * <p>With reuse on (the default), structurally identical per-channel kernels share one
+	 * compilation, so this count catches per-channel kernels that differ but not a graph that
+	 * repeats an identical subgraph per channel. Covering that case needs either a lane with reuse
+	 * off or an oracle that does not depend on the instruction cache, and is tracked as follow-up
+	 * work in the project tracker.</p>
+	 *
 	 * @param channels the fixture's channel count
 	 * @return the number of kernel compilations the evaluation caused
 	 */
 	private long coefficientBankCompilations(int channels) {
 		buildFixture(channels);
-		// TODO(review): with reuse on, identical per-channel kernels share one compile, so the count cannot show their growth
 		Hardware.getLocalHardware().getComputer().evictAllInstructions();
 		long before = HardwareOperator.cpuCompileCount + HardwareOperator.gpuCompileCount;
 		for (String key : new String[] { "efx_filter_coeffs", "wet_hp_coeffs", "wet_filter_coeffs" }) {
