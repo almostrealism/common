@@ -23,6 +23,9 @@ set -euo pipefail
 #   linux   a runner on the Linux host itself, under systemd, for work that
 #           acts on the host (tools/ci/linux/fleet.sh)
 #           also: install | uninstall | start | stop | restart  [--instance NAME]
+#           and:  host — make this machine a FlowTree agent host, start to
+#                 finish: account, tools, Nodes, deploy runner, first install
+#                 (tools/ci/linux/host.sh)
 #
 # A runner role needs no env file: install writes it from the instance name
 # and asks for the GitHub token. The deploy-agent runner of a host, on macOS
@@ -54,7 +57,15 @@ usage() { sed -n '4,/^$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 PLATFORM="${1:-}"
 case "${PLATFORM}" in
     ""|-h|--help|help) usage; exit 0 ;;
-    macos|rocm|cuda|linux) shift; exec "${CI_DIR}/${PLATFORM}/fleet.sh" "$@" ;;
+    linux)
+        shift
+        if [ "${1:-}" = host ]; then
+            shift
+            exec "${CI_DIR}/linux/host.sh" "$@"
+        fi
+        exec "${CI_DIR}/linux/fleet.sh" "$@"
+        ;;
+    macos|rocm|cuda) shift; exec "${CI_DIR}/${PLATFORM}/fleet.sh" "$@" ;;
     *)
         echo "Unknown platform: ${PLATFORM}" >&2
         echo >&2

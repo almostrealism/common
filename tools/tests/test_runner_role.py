@@ -526,5 +526,129 @@ class RoleEnvIgnoreTests(unittest.TestCase):
         self.assertFalse(self._ignored("tools/ci/linux/.env.example"))
 
 
+_FAKE_GITHUB = """#!/bin/sh
+cat > /dev/null
+method=GET data="" url=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -X) method="$2"; shift ;;
+        -d) data="$2"; shift ;;
+        -H|-o|-w|--config) shift ;;
+        -*) ;;
+        *) url="$1" ;;
+    esac
+    shift
+done
+printf '%s %s %s\\n' "$method" "$url" "$data" >> "$GITHUB_LOG"
+if [ "$method" = GET ]; then
+    printf '%s\\n%s' "$GET_BODY" "$GET_STATUS"
+else
+    printf '%s' "$WRITE_STATUS"
+fi
+"""
+
+
+class RolePublishHostTests(unittest.TestCase):
+    """A deploy-agent install lists its host in FLOWTREE_AGENT_HOSTS, which deploys read.
+
+    GitHub is a stand-in curl that logs each request and answers from the
+    environment; jq is the real one, since it decides what the variable holds.
+    """
+
+    def _publish(self, get_status, get_body="", write_status="204",
+                 call="runner_role_publish_host o/r tok spark linux flowtree"):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        curl = os.path.join(tmp, "curl")
+        with open(curl, "w") as f:
+            f.write(_FAKE_GITHUB)
+        os.chmod(curl, 0o755)
+        log = os.path.join(tmp, "log")
+        result = _bash("untrusted_program() { :; }; " + call, env={
+            "PATH": tmp + os.pathsep + os.environ["PATH"], "GITHUB_LOG": log,
+            "GET_STATUS": get_status, "GET_BODY": get_body, "WRITE_STATUS": write_status})
+        requests = []
+        if os.path.exists(log):
+            with open(log) as f:
+                requests = [line.split(" ", 2) for line in f.read().splitlines()]
+        return result, requests
+
+    @staticmethod
+    def _hosts(request):
+        import json
+        return json.loads(json.loads(request[2])["value"])
+
+    def test_a_repository_without_the_variable_gets_one(self):
+        result, requests = self._publish("404", write_status="201")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(2, len(requests))
+        method, url = requests[1][0], requests[1][1]
+        self.assertEqual("POST", method)
+        self.assertEqual("https://api.github.com/repos/o/r/actions/variables", url)
+        self.assertEqual([{"server": "spark", "os": "linux", "account": "flowtree"}],
+                         self._hosts(requests[1]))
+
+    def test_a_new_host_is_added_beside_the_others_in_server_order(self):
+        body = '{"value": "[{\\"server\\":\\"xl\\",\\"os\\":\\"macos\\",\\"account\\":\\"worker\\"}]"}'
+        result, requests = self._publish("200", body)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("PATCH", requests[1][0])
+        self.assertEqual("https://api.github.com/repos/o/r/actions/variables/FLOWTREE_AGENT_HOSTS",
+                         requests[1][1])
+        self.assertEqual(["spark", "xl"], [h["server"] for h in self._hosts(requests[1])])
+
+    def test_a_reinstalled_host_replaces_its_own_entry(self):
+        body = '{"value": "[{\\"server\\":\\"spark\\",\\"os\\":\\"linux\\",\\"account\\":\\"worker\\"}]"}'
+        result, requests = self._publish("200", body)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual([{"server": "spark", "os": "linux", "account": "flowtree"}],
+                         self._hosts(requests[1]))
+
+    def test_a_host_already_listed_writes_nothing(self):
+        body = '{"value": "[{\\"server\\":\\"spark\\",\\"os\\":\\"linux\\",\\"account\\":\\"flowtree\\"}]"}'
+        result, requests = self._publish("200", body)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(1, len(requests))
+        self.assertIn("spark is listed", result.stdout)
+
+    def test_a_variable_that_is_not_a_host_list_is_left_alone(self):
+        result, requests = self._publish("200", '{"value": "mac-studio-xl"}')
+        self.assertEqual(1, result.returncode)
+        self.assertEqual(1, len(requests))
+        self.assertIn("not a JSON array of hosts", result.stderr)
+
+    def test_a_token_without_variable_access_says_what_it_needs(self):
+        result, requests = self._publish("403")
+        self.assertEqual(1, result.returncode)
+        self.assertEqual(1, len(requests))
+        self.assertIn("Variables read/write", result.stderr)
+
+    def test_a_refused_write_fails_the_install(self):
+        result, requests = self._publish("404", write_status="403")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("deploys do not reach it", result.stderr)
+
+    def test_only_a_deploy_agent_instance_is_published(self):
+        result, requests = self._publish(
+            "404", write_status="201",
+            call="runner_role_publish_instance 2 linux o/r tok flowtree")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual([], requests)
+        result, requests = self._publish(
+            "404", write_status="201",
+            call="runner_role_publish_instance deploy-agent-spark macos o/r tok worker")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual([{"server": "spark", "os": "macos", "account": "worker"}],
+                         self._hosts(requests[1]))
+
+    def test_both_fleets_publish_after_the_runner_is_online(self):
+        for fleet in ("linux", "macos"):
+            with self.subTest(fleet=fleet):
+                with open(os.path.join(_REPO_ROOT, "tools", "ci", fleet, "fleet.sh")) as f:
+                    src = f.read()
+                online = src.index("    wait_online\n    runner_role_publish_instance")
+                self.assertIn('runner_role_publish_instance "${INSTANCE}" %s ' % fleet, src[online:])
+
+
 if __name__ == "__main__":
     unittest.main()

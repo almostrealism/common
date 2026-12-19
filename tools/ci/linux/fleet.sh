@@ -299,7 +299,7 @@ untrusted_program() {
     local owner="$1" path="$2" priv="${3:-}" hops hop bad
     # The script is single-quoted on purpose: the child shell expands it.
     # shellcheck disable=SC2016
-    hops="$(${priv} /bin/sh -c '
+    hops="$(${priv} /bin/bash -c '
         p=$1 n=0 nl="
 "
         while :; do
@@ -333,6 +333,33 @@ ${hops}
 EOF
 }
 
+# Exits unless each program untrusted_program's walk and the checks it calls
+# run (id, dirname, basename, readlink, stat, ls and cut), and /bin/bash, the
+# shell that runs the walk, is a regular file (not a
+# link) sitting directly in a system directory, judged by bash builtins alone:
+# the walk cannot vouch for the programs it runs to do the vouching, so a link
+# there, which could lead anywhere, is refused before any of them runs. A
+# regular file in a system directory can only be replaced by root; the walk
+# then screens each of them again like every other recorded tool.
+screen_walk_tools() {
+    local tool path dir
+    for tool in id dirname basename readlink stat ls cut /bin/bash; do
+        path="$(command -v "${tool}" 2>/dev/null || true)"
+        dir=""
+        if [ -n "${path}" ] && [ -f "${path}" ] && [ ! -L "${path}" ]; then
+            dir="$(cd -P -- "${path%/*}" 2>/dev/null && pwd -P)" || dir=""
+        fi
+        case "${dir}" in
+            /usr/bin|/bin|/usr/sbin|/sbin) ;;
+            *)
+                echo "ERROR: ${path:-${tool}} is not a regular file directly in /usr/bin, /bin, /usr/sbin or /sbin;" >&2
+                echo "  this script runs it to screen every other program, so it must not be a link." >&2
+                exit 1
+                ;;
+        esac
+    done
+}
+
 # Exits unless every program require_system_tools recorded passes
 # untrusted_program for the administrator. A system directory is trusted, but
 # a link in it can still lead to a file another account could replace, and
@@ -341,6 +368,7 @@ EOF
 # were matched to the system directories before it starts.
 screen_system_tools() {
     local admin_user tool bad
+    screen_walk_tools
     admin_user="$(id -un)"
     for tool in ${SYSTEM_TOOLS[@]+"${SYSTEM_TOOLS[@]}"}; do
         bad="$(untrusted_program "${admin_user}" "${tool}")"
@@ -751,6 +779,8 @@ cmd_install() {
         other_stage="$(unit_value WorkingDirectory "${other_unit}")"
         other_dir="$(unit_value ExecStart "${other_unit}" | awk '{print $4}')"
         other_work="$(unit_value Environment=RUNNER_WORKDIR "${other_unit}")"
+        # A unit from before RUNNER_WORKDIR was recorded still uses the default.
+        [ -n "${other_work}" ] || [ -z "${other_dir}" ] || other_work="${other_dir}/_work"
         claims=()
         [ -z "${other_dir}" ] || claims=("${other_dir}")
         [ -z "${other_work}" ] || claims+=("${other_work}")
@@ -989,6 +1019,8 @@ EOF
 
     sudo "${REGISTER_SCRIPT}" "${UNIT_NAME}" "${STAGE_DIR}/${UNIT_NAME}.service"
     wait_online
+    runner_role_publish_instance "${INSTANCE}" linux "${ENV_GITHUB_OWNER}/${ENV_GITHUB_REPO}" \
+        "${ENV_GITHUB_PAT}" "${RUNNER_USER}" || exit 1
 
     echo ""
     echo "Done. Check on it with: tools/bin/fleet linux status${INSTANCE:+ --instance ${INSTANCE}}"

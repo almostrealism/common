@@ -11,8 +11,11 @@
 #   deploy-agent            on a host; <server> defaults to the short host name
 #
 # Its labels are self-hosted,<os>,ar-deploy-agent,ar-deploy-agent-<server>:
-# the generic one for the workflow jobs that target "the" agent host of an
-# OS, the per-server one for jobs that must reach one machine.
+# the generic one for a job any agent host may run (the post-deploy canary),
+# the per-server one for the deploy leg that must reach this machine. Once the
+# runner is online the install lists the server in the repository variable
+# FLOWTREE_AGENT_HOSTS (runner_role_publish_instance), which is how the
+# deploy workflow learns of the host.
 #
 # Functions only; nothing runs at source time. The sourcing fleet provides
 # untrusted_program OWNER PATH, which echoes where an account other than root
@@ -196,7 +199,7 @@ runner_role_read_pat() {
             "https://api.github.com/repos/${repository}/actions/runners/registration-token" 2>/dev/null || true)"
     if [ "${status}" != "201" ]; then
         echo "ERROR: GitHub refused the token for ${repository}'s runners (HTTP ${status:-no response})." >&2
-        echo "  It needs the repo scope (classic), or Administration read/write on ${repository} (fine-grained)." >&2
+        echo "  It needs the repo scope (classic), or Administration and Variables read/write on ${repository} (fine-grained)." >&2
         return 1
     fi
 }
@@ -251,4 +254,93 @@ runner_role_write_env() {
         return 1
     fi
     echo "  Wrote ${file} (mode 600) for the ${instance} role."
+}
+
+# Lists SERVER in the FLOWTREE_AGENT_HOSTS variable of REPOSITORY, which the
+# Deploy Controller Stack workflow reads to deploy the FlowTree host Server to
+# every agent host: a JSON array of {"server", "os", "account"} entries, one
+# per host, kept sorted by server. OS_LABEL (macos, linux) picks the installer
+# and ACCOUNT is the account the deploy-agent runner runs as, which the deploy
+# checks before installing. An entry for SERVER is replaced, so re-running an
+# install that changed the account is enough. PAT is the runner role's token;
+# it goes to curl through a config file on stdin, as everywhere in this file.
+# The variable is created when the repository has none. Fails (status 1, the
+# reason on stderr) when GitHub refuses the token or the variable holds
+# something other than such an array; the host is then not deployed to until
+# the entry is added.
+runner_role_publish_host() {
+    local repository="$1" pat="$2" server="$3" os_label="$4" account="$5"
+    local curl jq api response status current updated method url body
+    curl="$(runner_role_program curl "to list this host for deploys")" || return 1
+    jq="$(runner_role_program jq "to list this host for deploys")" || return 1
+    api="https://api.github.com/repos/${repository}/actions/variables"
+    response="$(printf 'header = "Authorization: token %s"\n' "${pat}" \
+        | "${curl}" -sS --config - -w '\n%{http_code}' \
+            -H "Accept: application/vnd.github+json" "${api}/FLOWTREE_AGENT_HOSTS" 2>/dev/null || true)"
+    status="${response##*$'\n'}"
+    case "${status}" in
+        200)
+            current="$(printf '%s' "${response%$'\n'*}" | "${jq}" -r '.value')" || current=""
+            method=PATCH
+            url="${api}/FLOWTREE_AGENT_HOSTS"
+            ;;
+        404)
+            current="[]"
+            method=POST
+            url="${api}"
+            ;;
+        *)
+            runner_role_hosts_refused "${repository}" "${status}"
+            return 1
+            ;;
+    esac
+    # The filter is single-quoted on purpose: $s, $o and $a are jq variables.
+    # shellcheck disable=SC2016
+    if ! updated="$(printf '%s' "${current}" | "${jq}" -c --arg s "${server}" --arg o "${os_label}" --arg a "${account}" '
+            if type == "array" then . else error("not an array") end
+            | map(select(.server != $s)) + [{server: $s, os: $o, account: $a}]
+            | sort_by(.server)' 2>/dev/null)"; then
+        echo "ERROR: ${repository}'s FLOWTREE_AGENT_HOSTS variable is not a JSON array of hosts:" >&2
+        echo "  ${current}" >&2
+        echo "  Fix or delete it (Settings -> Secrets and variables -> Actions -> Variables), then run this again." >&2
+        return 1
+    fi
+    if [ "${method}" = PATCH ] && [ "$(printf '%s' "${current}" | "${jq}" -c 'sort_by(.server)' 2>/dev/null)" = "${updated}" ]; then
+        echo "  ✓ ${server} is listed in FLOWTREE_AGENT_HOSTS"
+        return 0
+    fi
+    # shellcheck disable=SC2016
+    body="$("${jq}" -cn --arg v "${updated}" '{name: "FLOWTREE_AGENT_HOSTS", value: $v}')"
+    status="$(printf 'header = "Authorization: token %s"\n' "${pat}" \
+        | "${curl}" -sS -o /dev/null -w '%{http_code}' --config - -X "${method}" \
+            -H "Accept: application/vnd.github+json" -d "${body}" "${url}" 2>/dev/null || true)"
+    case "${status}" in
+        201|204)
+            echo "  ✓ ${server} added to FLOWTREE_AGENT_HOSTS; every deploy now installs the host Server here"
+            ;;
+        *)
+            runner_role_hosts_refused "${repository}" "${status}"
+            return 1
+            ;;
+    esac
+}
+
+# Explains a refused read or write of FLOWTREE_AGENT_HOSTS with HTTP STATUS.
+runner_role_hosts_refused() {
+    echo "ERROR: GitHub refused to update ${1}'s FLOWTREE_AGENT_HOSTS variable (HTTP ${2:-no response})." >&2
+    echo "  The token needs the repo scope (classic), or Variables read/write on ${1} (fine-grained)," >&2
+    echo "  besides the runner permission. The runner itself is installed and online; until this host" >&2
+    echo "  is listed there, deploys do not reach it. Grant the permission and run this install again." >&2
+}
+
+# After a runner INSTANCE is installed and online: when it is a deploy-agent
+# role, lists its server in FLOWTREE_AGENT_HOSTS (runner_role_publish_host),
+# so the next deploy installs the host Server there with no edit to the
+# workflow. Any other instance deploys nothing and is left out (status 0).
+# OS_LABEL, REPOSITORY, PAT and ACCOUNT are as for runner_role_publish_host.
+runner_role_publish_instance() {
+    local instance="$1" os_label="$2" repository="$3" pat="$4" account="$5" server
+    runner_role_instance "${instance}" || return 0
+    server="$(runner_role_server "${instance}")" || return 1
+    runner_role_publish_host "${repository}" "${pat}" "${server}" "${os_label}" "${account}"
 }

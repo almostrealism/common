@@ -10,16 +10,69 @@ It is the Linux counterpart of the macOS runner (`../macos`), and shares its
 `runner.sh` wrapper. It is written for Ubuntu (an AMD AI Halo machine) and
 the Ubuntu-based NVIDIA DGX OS (DGX Spark), x86_64 and aarch64.
 
-## The deploy-agent runner: one command
+## Adding a machine to the agent fleet: one command
 
 From a checkout you own, as an administrator (an account with sudo, not
 root):
 
 ```bash
-tools/bin/fleet linux install --instance deploy-agent-<server>
+tools/bin/fleet linux host
 ```
 
-`<server>` names this agent host. That is all of it:
+When it returns, the machine runs a FlowTree host Server connected to the
+controller, and every deploy of the `Deploy Controller Stack` workflow
+reinstalls it there. Nothing else is done on the machine, then or later.
+`tools/ci/linux/host.sh` does, in order:
+
+1. Creates the service account, `flowtree` (`--user` for another), when it
+   does not exist.
+2. Installs what that account needs: JDK 17, jq, Maven (the version the CI
+   image builds with, from Apache, when the distribution's is older than 3.9),
+   and the claude CLI under the account's own npm prefix. When the machine
+   gets container Nodes, the account joins the `docker` group.
+3. Detects the CPUs, memory, NVIDIA GPU and Docker, proposes a number of
+   Nodes, and writes `~flowtree/flowtree-agent/nodes.properties` and
+   `agent.env`. A host Node on a GPU machine needs no configuration: the
+   Server labels it `gpu=cuda` itself (`gpu=metal` on a Mac), so a job that
+   requires `gpu:cuda` lands only there.
+4. Installs the deploy-agent runner as that account (the next section), which
+   also lists the machine in the repository variable `FLOWTREE_AGENT_HOSTS`.
+   The deploy workflow installs to every host on that list, so adding a
+   machine never edits the workflow.
+5. Builds the host Server as the account from a clone of the repository,
+   registers its systemd unit (the one step that needs root, run from your
+   checkout, never the account's), and waits until it is connected.
+
+It asks for four things, each of which can be given up front so that a
+machine can be added unattended with `--yes`:
+
+| Asked for | Instead |
+|---|---|
+| the controller's address | `--controller mac-studio` (or `FLOWTREE_ROOT_HOST`) |
+| the Nodes to run, with a proposal | `--host-nodes N --container-nodes M` |
+| the Claude token for the agent | `--token-file FILE` (or `CLAUDE_CODE_OAUTH_TOKEN`) |
+| the GitHub token for the runner | `GITHUB_PAT` |
+
+The GitHub token needs the `repo` scope (classic), or Administration and
+Variables read/write on the repository (fine-grained): the first to register
+the runner, the second to list the host for deploys.
+
+Re-running it is safe: it keeps the files it wrote (`--reconfigure` writes
+them again), updates the runner, and leaves a running host Server to the
+deploy workflow, which drains the controller before it restarts one.
+
+To take a machine out of the fleet, uninstall its runner (below) and remove
+its entry from `FLOWTREE_AGENT_HOSTS` (Settings → Secrets and variables →
+Actions → Variables); a listed host whose runner is offline holds up the
+deploy legs behind it.
+
+## The deploy-agent runner on its own
+
+`tools/bin/fleet linux host` runs this; it is also a command of its own:
+
+```bash
+tools/bin/fleet linux install --instance deploy-agent-<server> --user flowtree
+```
 
 - `deploy-agent-<server>` is a runner role (`tools/ci/runner-role.sh`). The
   install asks for a GitHub token (or reads `GITHUB_PAT` from the
@@ -29,25 +82,25 @@ tools/bin/fleet linux install --instance deploy-agent-<server>
   `self-hosted,linux,ar-deploy-agent,ar-deploy-agent-<server>`, and the
   repository the checkout was cloned from. Re-running the install reuses the
   file; delete it to be asked for a new token.
-- The agent jobs in `.github/workflows/deploy.yaml` ask for
-  `[self-hosted, macos, ar-deploy-agent]` and install the native macOS agent,
-  so this runner registers and stays online but takes none of them. It runs
-  only a job that asks for `[self-hosted, linux, ar-deploy-agent]`.
-- The runner runs as `worker` (pass `--user` for another account), the
-  account the FlowTree host Server runs as, because the deploy job writes
-  that account's install directory and restarts its process.
+- Once the runner is online, the install adds
+  `{"server": "<server>", "os": "linux", "account": "<user>"}` to
+  `FLOWTREE_AGENT_HOSTS`. The `deploy-agent` job of
+  `.github/workflows/deploy.yaml` runs once per entry, on the runner labelled
+  `ar-deploy-agent-<server>`, and installs the host Server with
+  `flowtree/runtime/agent/<os>/install.sh`.
+- The runner runs as the account the FlowTree host Server runs as (`--user`;
+  the default is `worker`, for the hosts set up before `flowtree` was the
+  convention), because the deploy job writes that account's install directory
+  and restarts its process.
 - The install checks everything before it changes anything, stages the
-  runner under `~worker/ci-runner-deploy-agent-<server>`, registers the
+  runner under `~<user>/ci-runner-deploy-agent-<server>`, registers the
   system unit `almostrealism-ci-runner-deploy-agent-<server>` through
   `flowtree/runtime/agent/linux/register-unit.sh`, and returns once GitHub
   lists the runner online.
 
-The runner account needs JDK 17 (exactly), Maven, curl, jq and git. The
-install finds a JDK under `/usr/lib/jvm` by itself and says what is missing:
-
-```bash
-sudo apt-get install openjdk-17-jdk-headless maven jq curl git
-```
+The runner account needs JDK 17 (exactly), Maven, curl, jq and git, which
+`fleet linux host` installs. On its own, the install finds a JDK under
+`/usr/lib/jvm` by itself and says what is missing.
 
 ## Everyday commands
 

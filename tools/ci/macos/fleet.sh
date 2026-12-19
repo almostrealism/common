@@ -1438,6 +1438,8 @@ EOF
     sudo launchctl enable "system/${LABEL}"
     sudo "${REGISTER_SCRIPT}" "${LABEL}" "${STAGE_DIR}/${LABEL}.plist"
     wait_online
+    runner_role_publish_instance "${INSTANCE}" macos "${ENV_GITHUB_OWNER}/${ENV_GITHUB_REPO}" \
+        "${ENV_GITHUB_PAT}" "${RUNNER_USER}" || exit 1
 
     # ── Monitor ──
     if [ "${MONITOR}" = true ]; then

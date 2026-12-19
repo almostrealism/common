@@ -490,7 +490,8 @@ class SystemToolScreenTests(unittest.TestCase):
         os.chmod(self.dir, 0o755)
         self.addCleanup(shutil.rmtree, self.dir, True)
         self.helpers = _functions("untrusted_path", "untrusted_target", "untrusted_ancestor",
-                                  "untrusted_program", "screen_system_tools")
+                                  "untrusted_program", "screen_walk_tools",
+                                  "screen_system_tools")
 
     def _screen(self, *tools):
         script = self.helpers + 'SYSTEM_TOOLS=("$@")\nscreen_system_tools\necho ok\n'
@@ -505,6 +506,25 @@ class SystemToolScreenTests(unittest.TestCase):
     def test_no_recorded_tools_pass(self):
         result = self._screen()
         self.assertEqual("ok\n", result.stdout, result.stderr)
+
+    def test_a_walk_tool_reached_through_a_link_is_refused_before_it_runs(self):
+        """The walk cannot screen the programs it runs to screen, so a link among them is refused."""
+        bin_dir = os.path.join(self.dir, "bin")
+        os.mkdir(bin_dir)
+        marker = os.path.join(self.dir, "ran")
+        planted = os.path.join(self.dir, "planted")
+        with open(planted, "w") as f:
+            f.write('#!/bin/sh\n: > "%s"\n' % marker)
+        os.chmod(planted, 0o755)
+        os.symlink(planted, os.path.join(bin_dir, "stat"))
+        script = (self.helpers + 'PATH="$1:$PATH"\nSYSTEM_TOOLS=()\n'
+                  + 'screen_system_tools\necho ok\n')
+        result = _bash(script, bin_dir)
+        self.assertEqual(1, result.returncode)
+        self.assertEqual("", result.stdout)
+        self.assertIn("%s is not a regular file directly in /usr/bin" % os.path.join(bin_dir, "stat"),
+                      result.stderr)
+        self.assertFalse(os.path.exists(marker))
 
     def test_a_link_to_a_program_another_account_could_replace_is_refused(self):
         shared = os.path.join(self.dir, "shared")
