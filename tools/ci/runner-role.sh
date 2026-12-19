@@ -19,7 +19,8 @@
 # or OWNER could change the program at PATH and nothing when none can;
 # runner_role_program uses it to screen git, curl, hostname, tr and the file
 # tools that write the token before any of them runs, and
-# runner_role_repository to screen the checkout's git config before reading it.
+# runner_role_repository to screen the checkout's .git, git directory and
+# config before git follows or reads them.
 
 # Echoes the absolute path of the program NAME found on PATH once
 # untrusted_program finds no account other than root and you that could
@@ -42,6 +43,20 @@ runner_role_program() {
         return 1
     fi
     printf '%s\n' "${path}"
+}
+
+# Returns 0 when untrusted_program finds no account other than root and you
+# that could change PATH, a piece of the checkout's git metadata that
+# runner_role_repository follows to the origin. Otherwise says why on stderr
+# and returns 1, so nothing is read through it.
+runner_role_trusted_metadata() {
+    local bad
+    bad="$(untrusted_program "$(id -un)" "$1")"
+    if [ -n "${bad}" ]; then
+        echo "ERROR: ${bad}, on the way to $1, can be changed by an account other than you and root;" >&2
+        echo "  it decides the repository the GitHub token is sent to, so it is not read." >&2
+        return 1
+    fi
 }
 
 # Whether INSTANCE names a role (status 0) or not (status 1), from the name
@@ -79,25 +94,35 @@ runner_role_server() {
 # untrusted_program like the programs are: an account that could rewrite it
 # could send the token to a repository of its own. The origin is then read
 # from that file alone, without the includes or global settings that
-# `git remote get-url` would also consult. Fails (status 1, nothing printed)
-# when git is missing or not trusted, or the config file is not.
+# `git remote get-url` would also consult. git finds that file by following
+# the checkout's .git (a directory, or in a worktree a file naming its git
+# directory) and the git directory's commondir file, so each of those is
+# screened before git is asked to follow it: an account that could replace
+# one could point the lookup at a config file of its choosing. Only CHECKOUT's
+# own .git counts; a repository found above it is never consulted. Fails
+# (status 1, nothing printed) when git is missing or not trusted, or anything
+# on the way to the config file is not.
 runner_role_repository() {
-    local git common config url="" slug bad
+    local git dot gitdir common config url="" slug
     git="$(runner_role_program git "to read the checkout's origin")" || return 1
-    common="$("${git}" -C "$1" rev-parse --git-common-dir 2>/dev/null || true)"
-    if [ -n "${common}" ]; then
+    dot="${1%/}/.git"
+    if [ -e "${dot}" ] || [ -L "${dot}" ]; then
+        runner_role_trusted_metadata "${dot}" || return 1
+        gitdir="$("${git}" -C "$1" rev-parse --absolute-git-dir 2>/dev/null || true)"
+        common="$("${git}" -C "$1" rev-parse --git-common-dir 2>/dev/null || true)"
+    fi
+    if [ -n "${gitdir:-}" ] && [ -n "${common:-}" ]; then
+        runner_role_trusted_metadata "${gitdir}" || return 1
+        if [ -e "${gitdir}/commondir" ] || [ -L "${gitdir}/commondir" ]; then
+            runner_role_trusted_metadata "${gitdir}/commondir" || return 1
+        fi
         case "${common}" in
             /*) ;;
             *) common="$1/${common}" ;;
         esac
         config="${common%/}/config"
         if [ -f "${config}" ]; then
-            bad="$(untrusted_program "$(id -un)" "${config}")"
-            if [ -n "${bad}" ]; then
-                echo "ERROR: ${bad}, on the way to ${config}, can be changed by an account other than you and root;" >&2
-                echo "  it names the repository the GitHub token is sent to, so it is not read." >&2
-                return 1
-            fi
+            runner_role_trusted_metadata "${config}" || return 1
             url="$("${git}" config --file "${config}" --get remote.origin.url 2>/dev/null || true)"
         fi
     fi

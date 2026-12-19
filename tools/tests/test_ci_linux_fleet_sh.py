@@ -1069,6 +1069,61 @@ class RunnerHelperScreenTests(unittest.TestCase):
         self.assertLess(self.src.index("hostname env sleep readlink"), first_walk)
 
 
+def _program_screen(runner_path, screened_log):
+    """Runs the install's program screen for java with sudo run in place and untrusted_program logging each path."""
+    with open(_LINUX_FLEET) as f:
+        src = f.read()
+    match = re.search(r"    local programs program\n.*?\nEOF\n", src, re.S)
+    if match is None:
+        raise AssertionError("no program screen in %s" % _LINUX_FLEET)
+    stubs = ('sudo() { shift 2; "$@"; }\n'
+             'untrusted_program() { printf "%s\\0" "$2" >> "${SCREENED_LOG}"; }\n')
+    body = ("f() {\n errors=0\n REQUIRED_TOOLS=(java)\n RUNNER_HELPERS=()\n ENV_JAVA_HOME=\n"
+            " RUNNER_USER=me\n RUNNER_HOME=/nonexistent\n"
+            + match.group(0) + " echo \"errors=${errors}\"\n}\nf\n")
+    return _bash('RUNNER_PATH="$1"\nSCREENED_LOG="$2"\n' + stubs + body, runner_path, screened_log)
+
+
+class ProgramScreenTransportTests(unittest.TestCase):
+    """The programs found on the service PATH reach untrusted_program whole, or are refused."""
+
+    def _screen(self, directory_name):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        directory = os.path.join(root, directory_name)
+        os.mkdir(directory)
+        java = os.path.join(directory, "java")
+        with open(java, "w") as f:
+            f.write("#!/bin/sh\n")
+        os.chmod(java, 0o755)
+        log = os.path.join(root, "screened")
+        result = _program_screen(directory, log)
+        screened = []
+        if os.path.exists(log):
+            with open(log) as f:
+                screened = [p for p in f.read().split("\0") if p]
+        return result, java, screened
+
+    def test_a_plain_path_is_screened_whole(self):
+        result, java, screened = self._screen("bin")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("errors=0\n", result.stdout)
+        self.assertEqual([java], screened)
+
+    def test_a_path_holding_a_newline_is_refused_not_split(self):
+        result, java, screened = self._screen("a\nb")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("errors=1\n", result.stdout)
+        self.assertIn("the path to java on me's service PATH holds a newline", result.stderr)
+        self.assertEqual([], screened)
+
+    def test_a_directory_ending_in_a_newline_is_refused(self):
+        result, java, screened = self._screen("bin\n")
+        self.assertEqual("errors=1\n", result.stdout)
+        self.assertIn("holds a newline", result.stderr)
+        self.assertEqual([], screened)
+
+
 def _java_home_form(value):
     """Runs the install's check of the JAVA_HOME an env file sets."""
     with open(_LINUX_FLEET) as f:

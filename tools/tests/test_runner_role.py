@@ -179,16 +179,79 @@ class RoleRepositoryTests(unittest.TestCase):
     def _git(self, *args):
         subprocess.run(["git", *args], check=True, timeout=30, capture_output=True)
 
-    def _screened(self, checkout, screen):
-        """runner_role_repository with untrusted_program logging each path and echoing SCREEN for a config file."""
+    def _screened(self, checkout, screen, pattern="*/config"):
+        """runner_role_repository with untrusted_program logging each path and echoing SCREEN for one matching PATTERN."""
         log = os.path.join(checkout, "..", os.path.basename(checkout) + ".screened")
         result = _bash(f'untrusted_program() {{ printf "%s\\n" "$2" >> "{log}"; '
-                       f'case "$2" in */config) printf "%s" "{screen}" ;; esac; }}; '
+                       f'case "$2" in {pattern}) printf "%s" "{screen}" ;; esac; }}; '
                        f'runner_role_repository "{checkout}"')
-        with open(log) as f:
-            screened = f.read().splitlines()
-        os.remove(log)
+        screened = []
+        if os.path.exists(log):
+            with open(log) as f:
+                screened = f.read().splitlines()
+            os.remove(log)
         return result, screened
+
+    def test_an_untrusted_dot_git_is_never_followed(self):
+        """Another account that could replace .git could point git at a config file of its choosing."""
+        with tempfile.TemporaryDirectory() as tmp:
+            checkout = os.path.join(tmp, "checkout")
+            self._git("init", "-q", checkout)
+            self._git("-C", checkout, "remote", "add", "origin", "git@github.com:someone/thing.git")
+            result, screened = self._screened(checkout, "/opt/shared", pattern="*/.git")
+            self.assertEqual(1, result.returncode)
+            self.assertEqual("", result.stdout)
+            self.assertIn("/opt/shared, on the way to %s/.git," % checkout, result.stderr)
+            self.assertIn("it decides the repository the GitHub token is sent to", result.stderr)
+            self.assertEqual("%s/.git" % checkout, screened[-1])
+            self.assertNotIn("%s/.git/config" % checkout, screened)
+
+    def test_an_untrusted_commondir_is_never_followed(self):
+        """A worktree's commondir names the directory whose config is read, so it is screened first."""
+        with tempfile.TemporaryDirectory() as tmp:
+            main, tree = self._worktree(tmp)
+            result, screened = self._screened(tree, "/opt/shared", pattern="*/commondir")
+            self.assertEqual(1, result.returncode)
+            self.assertEqual("", result.stdout)
+            self.assertIn("/opt/shared, on the way to", result.stderr)
+            self.assertTrue(screened[-1].endswith("/commondir"), screened)
+            self.assertFalse(any(path.endswith("/config") for path in screened), screened)
+
+    def test_a_worktree_screens_each_pointer_on_the_way_to_the_config(self):
+        """The worktree's .git file, the git directory it names and that directory's commondir."""
+        with tempfile.TemporaryDirectory() as tmp:
+            main, tree = self._worktree(tmp)
+            result, screened = self._screened(tree, "")
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual("someone/thing\n", result.stdout)
+            gitdir = os.path.realpath(os.path.join(main, ".git", "worktrees", "tree"))
+            self.assertEqual(["%s/.git" % tree, gitdir, gitdir + "/commondir"],
+                             [screened[1], os.path.realpath(screened[2]), os.path.realpath(screened[3])])
+            self.assertEqual(os.path.realpath(os.path.join(main, ".git", "config")),
+                             os.path.realpath(screened[-1]))
+
+    def test_a_repository_above_the_checkout_is_not_consulted(self):
+        """Only the checkout's own .git counts; git would otherwise find an enclosing repository's config."""
+        with tempfile.TemporaryDirectory() as tmp:
+            self._git("init", "-q", tmp)
+            self._git("-C", tmp, "remote", "add", "origin", "git@github.com:someone/outer.git")
+            checkout = os.path.join(tmp, "checkout")
+            os.mkdir(checkout)
+            result, screened = self._screened(checkout, "")
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual("almostrealism/common\n", result.stdout)
+            self.assertFalse(any(path.endswith("/config") for path in screened), screened)
+
+    def _worktree(self, tmp):
+        """A repository with an origin and a linked worktree of it; returns both paths."""
+        main = os.path.join(tmp, "main")
+        tree = os.path.join(tmp, "tree")
+        self._git("init", "-q", main)
+        self._git("-C", main, "remote", "add", "origin", "git@github.com:someone/thing.git")
+        self._git("-C", main, "-c", "user.name=t", "-c", "user.email=t@example.com",
+                  "commit", "-q", "--allow-empty", "-m", "start")
+        self._git("-C", main, "worktree", "add", "-q", tree)
+        return main, tree
 
     def test_a_config_another_account_could_rewrite_is_never_read(self):
         """The origin names where the token goes, so an untrusted config fails rather than falling back."""

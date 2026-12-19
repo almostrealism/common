@@ -837,10 +837,18 @@ cmd_install() {
 
     # A trusted directory can still hold a program another account can
     # rewrite, or a link to one elsewhere, so each tool the service will run
-    # is screened too: the file and every link on the way to it.
+    # is screened too: the file and every link on the way to it. The paths come
+    # back one per line, so one holding a newline comes back as "!NAME" and is
+    # refused rather than split into records that were never the path found.
     local programs program
     programs="$(sudo -u "${RUNNER_USER}" env -i HOME="${RUNNER_HOME}" PATH="${RUNNER_PATH}" /bin/bash -c '
-        for c in "$@"; do command -v "$c" 2>/dev/null || true; done' \
+        nl="
+"
+        for c in "$@"; do
+            p="$(command -v "$c" 2>/dev/null && echo .)" || continue
+            p="${p%.}" && p="${p%"$nl"}"
+            case "$p" in *"$nl"*) printf "!%s\n" "$c" ;; *) printf "%s\n" "$p" ;; esac
+        done' \
         _ "${REQUIRED_TOOLS[@]}" "${RUNNER_HELPERS[@]}" || true)"
     # runner.sh runs the java under a JAVA_HOME the env file sets, and Maven
     # builds every job with it, so that java is screened like the rest.
@@ -849,6 +857,11 @@ ${ENV_JAVA_HOME}/bin/java"
     while IFS= read -r program; do
         case "${program}" in
             /*) ;;
+            !*)
+                echo "  ✗ the path to ${program#!} on ${RUNNER_USER}'s service PATH holds a newline, so it cannot be screened" >&2
+                errors=$((errors + 1))
+                continue
+                ;;
             *) continue ;;
         esac
         bad="$(untrusted_program "${RUNNER_USER}" "${program}" sudo)"
