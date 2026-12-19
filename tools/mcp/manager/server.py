@@ -208,6 +208,7 @@ from auth import (
     _validate_temp_token,
     _mint_temp_token,
     _require_scope,
+    _require_person,
     _audit,
     _check_length,
     _check_short_strings,
@@ -418,6 +419,8 @@ def controller_update_config(
         Dictionary with the current ``acceptAutomatedJobs`` setting.
     """
     _require_scope("write")
+    _require_person("controller_update_config", "it changes whether the"
+                    " controller accepts automated jobs for every workspace.")
     # Global controller config is superadmin-only: workspace-scoped tokens
     # cannot flip this switch because its effect is global across workspaces.
     if _get_workspace_scopes():
@@ -440,12 +443,6 @@ def controller_update_config(
         "Use controller_health to check controller status",
     ])
     return result
-
-
-
-
-
-
 
 
 # Phase configuration parsing, validation, and clearing semantics are in
