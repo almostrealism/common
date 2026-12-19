@@ -41,9 +41,9 @@ import java.util.concurrent.TimeUnit;
  * public final QuietCommitPin quietCommit = new QuietCommitPin();
  * }</pre>
  *
- * <p>The override nests with any a test makes itself through
- * {@link SubmissionStream#overrideQuietCommit(int)}, since the rule's is created before and
- * destroyed after the test's.</p>
+ * <p>A test may still make its own override through
+ * {@link SubmissionStream#overrideQuietCommit(int)}. The two overrides nest correctly: the
+ * rule's override is created before the test's and destroyed after it.</p>
  */
 public class QuietCommitPin extends ExternalResource {
 	/** The quiet delay held while a test runs, far longer than any test that declares the rule. */
