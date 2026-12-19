@@ -142,8 +142,17 @@ fi
 # different major on purpose.
 EXPECTED_JDK_MAJOR="${EXPECTED_JDK_MAJOR:-17}"
 
-JAVA_VERSION_RAW="$(java -version 2>&1 | head -1)"
-JAVA_MAJOR="$(echo "${JAVA_VERSION_RAW}" | sed -n 's/.*"\([0-9][0-9]*\).*/\1/p')"
+# Reads the major from the ` version "..."` line, not the first line, which is the
+# `Picked up _JAVA_OPTIONS:` notice on runners that set that variable.
+java_version_line() {
+    { "$1" -version 2>&1 || true; } | awk '/ version "/ && !found { print; found = 1 }'
+}
+java_major() {
+    java_version_line "$1" | sed -n 's/.* version "\([0-9][0-9]*\).*/\1/p'
+}
+
+JAVA_VERSION_RAW="$(java_version_line java)"
+JAVA_MAJOR="$(java_major java)"
 
 if [ -z "${JAVA_MAJOR}" ] || [ "${JAVA_MAJOR}" != "${EXPECTED_JDK_MAJOR}" ]; then
     echo "ERROR: JDK ${EXPECTED_JDK_MAJOR} required (exact major version). Found: ${JAVA_VERSION_RAW}"
@@ -155,7 +164,7 @@ fi
 # Maven runs on the JDK JAVA_HOME names, and Homebrew's mvn falls back to the
 # newest Homebrew openjdk when it is unset, so pin it to the JDK checked above.
 JAVA_HOME="${JAVA_HOME:-$(java -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java\.home = //p')}"
-JAVA_HOME_MAJOR="$("${JAVA_HOME}/bin/java" -version 2>&1 | head -1 | sed -n 's/.*"\([0-9][0-9]*\).*/\1/p')"
+JAVA_HOME_MAJOR="$(java_major "${JAVA_HOME}/bin/java")"
 if [ -z "${JAVA_HOME}" ] || [ "${JAVA_HOME_MAJOR}" != "${EXPECTED_JDK_MAJOR}" ]; then
     echo "ERROR: JAVA_HOME (${JAVA_HOME:-unset}) is not a JDK ${EXPECTED_JDK_MAJOR}; Maven would build with it."
     echo "  Remove JAVA_HOME from the env file, or point it at a JDK ${EXPECTED_JDK_MAJOR}."

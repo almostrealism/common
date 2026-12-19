@@ -507,6 +507,17 @@ def _runner_java_home_block():
     return match.group(0)
 
 
+def _runner_java_version_functions():
+    """runner.sh's java_version_line and java_major, which the JAVA_HOME block calls."""
+    with open(_RUNNER) as f:
+        text = f.read()
+    match = re.search(r"^java_version_line\(\) \{.*?^java_major\(\) \{.*?^\}$", text,
+                      re.MULTILINE | re.DOTALL)
+    if match is None:
+        raise AssertionError("runner.sh no longer defines java_version_line and java_major")
+    return match.group(0)
+
+
 class RunnerJavaHomeTest(unittest.TestCase):
     """runner.sh must hand every job a JAVA_HOME naming the JDK it checked.
     Homebrew's mvn ignores the java on PATH and, with JAVA_HOME unset, runs on
@@ -514,15 +525,18 @@ class RunnerJavaHomeTest(unittest.TestCase):
     message but `Compilation failure`. These run the block against stand-in
     JDK homes, so no real JDK is needed."""
 
-    def _jdk(self, root, name, major):
-        """A stand-in JDK home whose java reports MAJOR and its own home."""
+    def _jdk(self, root, name, major, notice=""):
+        """A stand-in JDK home whose java reports MAJOR and its own home, after
+        NOTICE when one is given (as a JVM prints `Picked up _JAVA_OPTIONS:`)."""
         home = os.path.join(root, name)
         os.makedirs(os.path.join(home, "bin"))
         java = os.path.join(home, "bin", "java")
         with open(java, "w") as f:
             f.write("#!/bin/sh\n"
+                    "[ -n '%s' ] && echo '%s' >&2\n"
                     "[ \"$1\" = -XshowSettings:properties ] && echo '    java.home = %s' >&2\n"
-                    "echo 'openjdk version \"%s.0.1\" 2026-01-01' >&2\n" % (home, major))
+                    "echo 'openjdk version \"%s.0.1\" 2026-01-01' >&2\n"
+                    % (notice, notice, home, major))
         os.chmod(java, 0o755)
         return home
 
@@ -531,7 +545,8 @@ class RunnerJavaHomeTest(unittest.TestCase):
                "EXPECTED_JDK_MAJOR": "17"}
         if java_home is not None:
             env["JAVA_HOME"] = java_home
-        script = _runner_java_home_block() + '\nprintf "%s" "$JAVA_HOME"\n'
+        script = ("set -euo pipefail\n" + _runner_java_version_functions() + "\n"
+                  + _runner_java_home_block() + '\nprintf "%s" "$JAVA_HOME"\n')
         return subprocess.run(["/bin/bash", "-c", script], env=env,
                               capture_output=True, text=True, timeout=30)
 
@@ -555,6 +570,25 @@ class RunnerJavaHomeTest(unittest.TestCase):
             on_path = self._jdk(root, "path17", "17")
             newer = self._jdk(root, "jdk27", "27")
             result = self._run(on_path, java_home=newer)
+            self.assertEqual(1, result.returncode)
+            self.assertIn("is not a JDK 17", result.stdout)
+
+    def test_a_java_options_notice_before_the_version_is_skipped(self):
+        """With _JAVA_OPTIONS set the JVM's first line is the `Picked up` notice;
+        the major must come from the `version \"` line, so the JDK is accepted."""
+        notice = 'Picked up _JAVA_OPTIONS: -Xmx4g -Dbuild.id="9"'
+        with tempfile.TemporaryDirectory() as root:
+            jdk17 = self._jdk(root, "jdk17", "17", notice=notice)
+            result = self._run(jdk17)
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+            self.assertEqual(jdk17, result.stdout)
+
+    def test_a_missing_java_home_java_is_reported_not_aborted(self):
+        """A JAVA_HOME with no java must reach the error message, not end the
+        script silently through set -e and pipefail."""
+        with tempfile.TemporaryDirectory() as root:
+            on_path = self._jdk(root, "path17", "17")
+            result = self._run(on_path, java_home=os.path.join(root, "nowhere"))
             self.assertEqual(1, result.returncode)
             self.assertIn("is not a JDK 17", result.stdout)
 
