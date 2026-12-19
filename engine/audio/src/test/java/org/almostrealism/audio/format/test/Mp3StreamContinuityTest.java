@@ -348,6 +348,34 @@ public class Mp3StreamContinuityTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A file whose frame headers are all intact but whose audio payload cannot be
+	 * decoded keeps a header that reads, since the header read only walks frame
+	 * headers, yet fails validation, which decodes every frame, and fails decoding.
+	 * The first frame's side information points its audio data 511 bytes back,
+	 * before the start of the stream, where no bit reservoir exists. The intact
+	 * file validates to the same frame count its header reports.
+	 *
+	 * @throws IOException if a fixture cannot be written or read
+	 */
+	@Test(timeout = 60000)
+	public void undecodablePayloadFailsValidation() throws IOException {
+		Path dir = Files.createTempDirectory("payload-mp3");
+		byte[] mp3 = Files.readAllBytes(file(STEREO_MP3).toPath());
+		long single = AudioFileType.readHeader(file(STEREO_MP3)).getFrameCount();
+		Assert.assertEquals(single, AudioFileType.MP3.validateAs(file(STEREO_MP3)).getFrameCount());
+
+		Assert.assertEquals("fixture frames carry no CRC", 1, mp3[1] & 1);
+		byte[] payload = mp3.clone();
+		payload[4] = (byte) 0xFF;
+		payload[5] |= (byte) 0x80;
+
+		File damaged = write(dir, "payload.mp3", payload);
+		Assert.assertEquals(single, AudioFileType.readHeader(damaged).getFrameCount());
+		assertFails("payload validation", IOException.class, () -> AudioFileType.MP3.validateAs(damaged));
+		assertFails("payload decode", IOException.class, () -> WaveData.load(damaged));
+	}
+
+	/**
 	 * Asserts that every read of a file reports it as damaged.
 	 *
 	 * @param damaged the file
