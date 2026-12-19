@@ -640,7 +640,10 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 		Assert.assertEquals(new WaveData(first, TEST_SAMPLE_RATE).signature(),
 				new WaveData(second, TEST_SAMPLE_RATE).signature());
 
-		second.setMem(last, second.toDouble(last) + 0.5);
+		// The sine wave's amplitude is DEFAULT_AMPLITUDE (0.5), so no sample of it is
+		// ever 1.0: writing that literal changes the last sample and nothing else.
+		Assert.assertTrue(Math.abs(second.toDouble(last)) < 1.0);
+		second.setMem(last, 1.0);
 		Assert.assertNotEquals(new WaveData(first, TEST_SAMPLE_RATE).signature(),
 				new WaveData(second, TEST_SAMPLE_RATE).signature());
 	}
