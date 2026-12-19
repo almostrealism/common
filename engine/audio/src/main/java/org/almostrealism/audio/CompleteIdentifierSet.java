@@ -23,6 +23,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 
 /**
@@ -75,6 +76,55 @@ final class CompleteIdentifierSet extends AbstractSet<String> {
 
 	@Override
 	public boolean remove(Object o) { return o != null && identifiers.remove(o); }
+
+	/**
+	 * Runs {@code put}, a write of one record, keeping this set in step with it: an incomplete
+	 * record leaves the set before it is written (so a concurrent reader never trusts it while it is
+	 * replaced) and a complete one joins it after (so it is visible once written). When {@code put}
+	 * fails the record it was to replace stays in place, so the identifier is kept in the set exactly
+	 * when {@code storedComplete} reports that record complete; a failed write therefore never drops
+	 * an unchanged complete record. The caller holds the record's write lock throughout.
+	 *
+	 * @param identifier     the record's identifier
+	 * @param complete       whether the record being written is complete
+	 * @param put            writes the record
+	 * @param storedComplete reports whether the record stored for the identifier is complete
+	 */
+	void write(String identifier, boolean complete, Runnable put, BooleanSupplier storedComplete) {
+		if (!complete) remove(identifier);
+
+		try {
+			put.run();
+		} catch (Throwable failure) {
+			restoreAfterFailedWrite(identifier, storedComplete, failure);
+			throw failure;
+		}
+
+		if (complete) add(identifier);
+	}
+
+	/**
+	 * Keeps the identifier of a record whose write failed exactly when the record left in place is
+	 * complete. When asking whether it is complete fails too, the identifier stays removed (a record
+	 * not known to be complete is never trusted) and that failure is added to the write's failure as
+	 * a suppressed exception, so the write's own failure is the one the caller sees.
+	 *
+	 * @param identifier     the record's identifier
+	 * @param storedComplete reports whether the record stored for the identifier is complete
+	 * @param failure        the write's failure
+	 */
+	private void restoreAfterFailedWrite(String identifier, BooleanSupplier storedComplete, Throwable failure) {
+		boolean keep;
+		try {
+			keep = storedComplete.getAsBoolean();
+		} catch (Throwable readFailure) {
+			failure.addSuppressed(readFailure);
+			keep = false;
+		}
+
+		if (keep) add(identifier);
+		else remove(identifier);
+	}
 
 	/**
 	 * Seeds this set from a store's persisted state when a library is opened over
