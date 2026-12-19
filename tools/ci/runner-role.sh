@@ -303,7 +303,7 @@ runner_role_publish_host() {
             def hosts: if type == "array" and all(.[];
                     type == "object" and (keys | sort) == ["account", "os", "server"]
                     and (.server | type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._-]*$"))
-                    and (.account | type == "string" and test("^[A-Za-z0-9_][A-Za-z0-9._-]*$"))
+                    and (.account | type == "string" and test("^[a-z_][a-z0-9._-]*$") and . != "root")
                     and (.os == "macos" or .os == "linux"))
                     and (map(.server) | length) == (map(.server) | unique | length)
                 then . else error("not an array of hosts") end;

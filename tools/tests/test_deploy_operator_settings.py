@@ -252,6 +252,12 @@ class AgentHostListCheckTest(_DeployWorkflow):
                 hosts = '[{"server":"spark","os":"linux","account":%s}]' % account
                 self.assertEqual(self._run(hosts).returncode, 1)
 
+    def test_an_account_the_fleet_installers_reject_is_refused(self):
+        for account in ('"root"', '"Flowtree"', '"7runner"', '"flow+tree"'):
+            with self.subTest(account=account):
+                hosts = '[{"server":"spark","os":"linux","account":%s}]' % account
+                self.assertEqual(self._run(hosts).returncode, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

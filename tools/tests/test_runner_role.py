@@ -643,6 +643,15 @@ class RolePublishHostTests(unittest.TestCase):
         self.assertEqual(1, result.returncode)
         self.assertEqual(1, len(requests))
 
+    def test_a_root_or_uppercase_account_is_not_written(self):
+        """The deploy preflight refuses an account the fleet installers reject, so the writer does too."""
+        for account in ("root", "Flowtree"):
+            result, requests = self._publish(
+                "404", write_status="201",
+                call="runner_role_publish_host o/r tok spark linux " + account)
+            self.assertEqual(1, result.returncode, account)
+            self.assertEqual(1, len(requests), account)
+
     def test_a_token_without_variable_access_says_what_it_needs(self):
         result, requests = self._publish("403")
         self.assertEqual(1, result.returncode)
