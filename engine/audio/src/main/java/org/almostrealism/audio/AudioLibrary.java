@@ -42,7 +42,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -567,12 +566,15 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * @see WaveDataProvider#getIdentifier()
 	 */
 	public WaveDataProvider find(String identifier) {
-		return root.children()
-				.map(Supplier::get)
-				.filter(Objects::nonNull)
+		return providers()
 				.filter(f -> Objects.equals(identifier, f.getIdentifier()))
 				.findFirst()
 				.orElse(null);
+	}
+
+	/** Returns a provider for each file in the tree, skipping any the tree could not provide. */
+	private Stream<FileWaveDataProvider> providers() {
+		return root.children().map(Supplier::get).filter(Objects::nonNull);
 	}
 
 	/**
@@ -626,7 +628,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 */
 	public int indexFiles() {
 		ContentIndex.Builder index = fileIndex.builder();
-		root.children().map(Supplier::get).filter(Objects::nonNull).forEach(index::record);
+		providers().forEach(index::record);
 		return index.install();
 	}
 
@@ -1473,21 +1475,9 @@ public class AudioLibrary implements ConsoleFeatures {
 
 			CompletableFuture<Void> future = new CompletableFuture<>();
 
-			// Indexed here rather than by a walk of its own: this walk already
-			// visits every provider and asks each for its identifier.
+			// Indexed here rather than by a walk of its own: this walk already visits every provider
 			ContentIndex.Builder index = fileIndex.builder();
-			List<WaveDataProvider> recompute = new ArrayList<>();
-			// Content under several paths is queued once, so "n of N" counts items; unreadable files (null id) each count.
-			Set<String> queued = new HashSet<>();
-
-			root.children().forEach(f -> {
-				FileWaveDataProvider provider = f.get();
-				if (provider == null) return;
-
-				String identifier = index.record(provider);
-				if (!completeIdentifiers.contains(identifier) && (identifier == null || queued.add(identifier))) recompute.add(provider);
-			});
-
+			List<WaveDataProvider> recompute = new ArrayList<>(index.recordPending(providers(), completeIdentifiers::contains));
 			index.install();
 
 			// A stale record with no file is recomputed from stored data only when it
@@ -1567,8 +1557,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 */
 	public void cleanup(Predicate<String> preserve) {
 		// Identify current library files
-		Set<String> activeIds = root.children()
-				.map(Supplier::get).filter(Objects::nonNull)
+		Set<String> activeIds = providers()
 				.map(WaveDataProvider::getIdentifier).filter(Objects::nonNull)
 				.collect(Collectors.toSet());
 
