@@ -69,6 +69,7 @@ relative to the repository root.
 
 from __future__ import annotations
 
+import itertools
 import os
 import re
 import sys
@@ -203,20 +204,41 @@ def _normalize(source: str) -> str:
     return os.path.normpath(source)
 
 
+def _relative_anchor(*sources: str) -> str:
+    """An absolute stand-in for the compose directory of *sources*.
+
+    Each normalised relative source climbs at most its count of leading
+    ``..`` components; the anchor is one level deeper than the largest climb,
+    so no source resolves above the filesystem root and the anchor's
+    component names cannot coincide with a real directory name in a source.
+    """
+    climb = max(
+        len(list(itertools.takewhile(lambda part: part == os.pardir,
+                                     source.split(os.sep))))
+        for source in sources)
+    return os.sep + os.sep.join(
+        "\0compose-ancestor-%d" % level for level in range(climb + 1))
+
+
 def paths_overlap(a: str, b: str) -> bool:
     """True when bind sources *a* and *b* are the same or nested.
 
     Either being an ancestor of the other constitutes overlap: if agent A can
     write ``/data`` and agent B mounts ``/data/sub``, A can deposit a file for
-    B to read. The filesystem root is an ancestor of every absolute path, and
-    the compose directory (``.``) is an ancestor of every relative path that
-    does not climb out of it with ``..``. An absolute and a relative source are
-    never compared as nested.
+    B to read. The filesystem root is an ancestor of every absolute path.
+
+    Two relative sources are both resolved against the compose directory, so
+    ``.`` contains ``./data``, and ``..`` contains ``.`` and ``data``. Their
+    position is compared under a synthetic anchor deep enough for every
+    ``..`` they climb; the compose directory's own name is unknown, so
+    ``../elsewhere`` is never taken to be the compose directory. An absolute
+    and a relative source are never compared as nested.
     """
     na, nb = _normalize(a), _normalize(b)
-    for outer, inner in ((na, nb), (nb, na)):
-        if outer == os.curdir and not os.path.isabs(inner):
-            return inner.split(os.sep)[0] != os.pardir
+    if not os.path.isabs(na) and not os.path.isabs(nb):
+        anchor = _relative_anchor(na, nb)
+        na = os.path.normpath(os.path.join(anchor, na))
+        nb = os.path.normpath(os.path.join(anchor, nb))
     try:
         common = os.path.commonpath([na, nb])
     except ValueError:
