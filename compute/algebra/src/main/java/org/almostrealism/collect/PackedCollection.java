@@ -1101,8 +1101,9 @@ public class PackedCollection extends MemoryDataAdapter
 	 * view, unless it {@link TraversalPolicy#readsSameMembers reads the members} this
 	 * collection's ordering reads (the same ordering, or the transpose of a sparse matrix). Such an
 	 * ordering is a complete layout of this collection's memory rather than an ordering of its
-	 * logical elements, so the result reads that memory through it directly (see
-	 * {@link #getLayoutMemory()}).</p>
+	 * logical elements, so the result reads that memory through it directly: it is a view of
+	 * this collection's delegate at the same offset when that delegate has no memory ordering,
+	 * and otherwise of the {@link #getLayoutMemory() layout memory} of this collection.</p>
 	 */
 	@Override
 	public PackedCollection reshape(TraversalPolicy shape) {
@@ -1113,7 +1114,10 @@ public class PackedCollection extends MemoryDataAdapter
 			return this;
 		}
 
-		MemoryData target = getShape().readsSameMembers(shape) ? getLayoutMemory() : this;
+		boolean physical = getShape().readsSameMembers(shape);
+		boolean plainDelegate = getDelegate() != null && getDelegate().getMemOrdering() == null;
+		MemoryData target = !physical ? this : plainDelegate ? getDelegate() : getLayoutMemory();
+		int offset = physical && plainDelegate ? getDelegateOffset() : 0;
 		int axis = shape.getTraversalAxis();
 
 		if (axis == 1) {
@@ -1121,11 +1125,11 @@ public class PackedCollection extends MemoryDataAdapter
 					delegateSpec ->
 							new PackedCollection(shape.subset(1), 0,
 									delegateSpec.getDelegate(), delegateSpec.getOffset()),
-					target, 0);
+					target, offset);
 		}
 
 		// Other axes have no member supply yet; tracked as "provide a member supply for traversal axes other than 1"
-		return new PackedCollection(shape, axis, target, 0);
+		return new PackedCollection(shape, axis, target, offset);
 	}
 
 	/**
