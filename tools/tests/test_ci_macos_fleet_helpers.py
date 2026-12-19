@@ -366,6 +366,86 @@ admin_members() { echo "${FIXTURE_ADMINS}"; }'''
                 self.assertEqual("", result.stdout)
 
 
+class ProgramWalkNewlineTests(unittest.TestCase):
+    """``untrusted_program`` refuses a newline anywhere on its walk.
+
+    The walk passes its hops back one per line, so a newline in a name would
+    split it into paths that were never the ones screened, and the runner
+    roles hand the GitHub token to a program this screen passed.
+    ``untrusted_ancestor`` is stubbed to pass every hop and log it, so each
+    case shows what the walk itself does on any OS: only the refusal can make
+    it report anything.
+    """
+
+    def setUp(self):
+        self.dir = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.log = os.path.join(self.dir, "hops.log")
+
+    def _call(self, path):
+        stub = 'untrusted_ancestor() {\n printf "%s\\0" "$2" >> "$LOG"\n}\n'
+        script = (stub + _functions("untrusted_program")
+                  + '\nLOG="$2"\nuntrusted_program "$(id -un)" "$1"\n')
+        result = subprocess.run(["bash", "-c", "set -euo pipefail\n" + script, "_", path, self.log],
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(0, result.returncode, result.stderr)
+        return result.stdout
+
+    def _hops(self):
+        if not os.path.exists(self.log):
+            return []
+        with open(self.log) as f:
+            return [hop for hop in f.read().split("\0") if hop]
+
+    def _program(self, name, directory=None):
+        path = os.path.join(directory or self.dir, name)
+        with open(path, "w") as f:
+            f.write("#!/bin/sh\n")
+        os.chmod(path, 0o777)
+        return path
+
+    def test_a_plain_program_and_its_link_pass_with_every_hop_screened(self):
+        target = self._program("real")
+        link = os.path.join(self.dir, "tool")
+        os.symlink("real", link)
+        self.assertEqual("", self._call(link))
+        self.assertEqual([link, target], self._hops())
+
+    def test_a_program_with_a_newline_inside_its_name_is_reported(self):
+        path = self._program("tool\nwith-newline")
+        self.assertEqual(path + "\n", self._call(path))
+        self.assertEqual([], self._hops())
+
+    def test_a_program_whose_name_ends_in_a_newline_is_reported(self):
+        self._program("tool")
+        path = self._program("tool\n")
+        self.assertEqual(path + "\n", self._call(path))
+        self.assertEqual([], self._hops())
+
+    def test_a_program_in_a_directory_with_a_newline_in_its_name_is_reported(self):
+        directory = os.path.join(self.dir, "bin\n")
+        os.mkdir(directory)
+        path = self._program("tool", directory)
+        self.assertEqual(path + "\n", self._call(path))
+        self.assertEqual([], self._hops())
+
+    def test_a_link_to_a_target_ending_in_a_newline_is_reported_not_read_as_its_neighbour(self):
+        """readlink's output loses a trailing newline; the walk must not then screen the file without it."""
+        self._program("real")
+        self._program("real\n")
+        link = os.path.join(self.dir, "tool")
+        os.symlink("real\n", link)
+        self.assertEqual(link + "\n", self._call(link))
+        self.assertEqual([], self._hops())
+
+    def test_a_link_to_a_target_with_a_newline_inside_it_is_reported(self):
+        self._program("evil\nname")
+        link = os.path.join(self.dir, "tool")
+        os.symlink(os.path.join(self.dir, "evil\nname"), link)
+        self.assertEqual(link + "\n", self._call(link))
+        self.assertEqual([], self._hops())
+
+
 class AclWriteGrantTests(unittest.TestCase):
     """Runs ``acl_write_grant`` against canned ``ls -lde`` output, so the macOS
     ACL parsing is exercised on any host. A shell function shadows ``ls`` to
