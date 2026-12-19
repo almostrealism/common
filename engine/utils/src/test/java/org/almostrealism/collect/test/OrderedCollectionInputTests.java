@@ -50,6 +50,7 @@ import org.almostrealism.collect.SplitIndexTraversalOrdering;
 import org.almostrealism.collect.computations.CollectionProviderProducer;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.HardwareException;
+import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.mem.AbstractMemoryProvider;
 import org.almostrealism.hardware.mem.Bytes;
 import org.almostrealism.hardware.mem.Heap;
@@ -936,6 +937,69 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 		versioned.destroy();
 		Assert.assertEquals(List.of(4), original.deallocated);
 		Assert.assertEquals(List.of(2), other.deallocated);
+	}
+
+	/**
+	 * A version cached on a provider while the layout was shorter is not reused once the layout
+	 * has grown back beyond its length: it is deallocated with the length it was allocated with,
+	 * and memory of the current length is allocated in its place and holds every element. A
+	 * cached version long enough for the current layout is still reused.
+	 */
+	@Test(timeout = 10000)
+	public void undersizedCachedVersionIsNotReused() {
+		RecordingProvider original = new RecordingProvider();
+		RecordingProvider other = new RecordingProvider();
+		Memory initial = original.allocate(4);
+		original.setMem(initial, 0, new double[] { 1.0, 2.0, 3.0, 4.0 }, 0, 4);
+		Bytes data = new Bytes(initial, 4, true) { };
+
+		data.setDelegate(null, 0, new DefaultTraversalOrdering(2));
+		data.reallocate(other);
+		data.reallocate(original);
+		Assert.assertEquals(List.of(2), other.allocated);
+		Assert.assertEquals(List.of(4), original.allocated);
+
+		data.setDelegate(null, 0, new DefaultTraversalOrdering(4));
+		data.reallocate(other);
+		Assert.assertEquals("the undersized version is released at its own length",
+				List.of(2), other.deallocated);
+		Assert.assertEquals("memory of the current length replaces it", List.of(2, 4), other.allocated);
+		assertEquals(4, ((ArrayMemory) data.getMem()).data().length);
+		assertTrue(Arrays.equals(new double[] { 1.0, 2.0, 3.0, 4.0 }, data.toArray()));
+
+		data.reallocate(original);
+		Assert.assertEquals("the cached version of four elements is reused", List.of(4), original.allocated);
+		assertTrue(Arrays.equals(new double[] { 1.0, 2.0, 3.0, 4.0 }, data.toArray()));
+
+		data.destroy();
+		Assert.assertEquals(List.of(4), original.deallocated);
+		Assert.assertEquals(List.of(2, 4), other.deallocated);
+	}
+
+	/**
+	 * A detached view of ordered data keeps its ordering, so it reads the same logical elements
+	 * as the data it was taken from, for the root and for a view part way into it; a detached
+	 * view of unordered data has no ordering and reads the same region of memory.
+	 */
+	@Test(timeout = 10000)
+	public void detachedViewKeepsTheOrdering() {
+		PackedCollection permutation = permutation();
+		MemoryData detachedRoot = permutation.detachedView();
+		assertEquals(permutation.getMemOrdering(), detachedRoot.getMemOrdering());
+		assertTrue(Arrays.equals(new double[] { 30.0, 10.0, 40.0, 20.0 }, detachedRoot.toArray()));
+
+		PackedCollection view = permutation.range(shape(2), 2);
+		MemoryData detachedView = view.detachedView();
+		assertEquals(view.getMemOrdering(), detachedView.getMemOrdering());
+		assertEquals(2, detachedView.getMemLength());
+		assertTrue(Arrays.equals(new double[] { 40.0, 20.0 }, detachedView.toArray()));
+		assertEquals(permutation.getMem(), detachedView.getMem());
+
+		PackedCollection plain = pack(1.0, 2.0, 3.0, 4.0).range(shape(2), 1);
+		MemoryData detachedPlain = plain.detachedView();
+		Assert.assertNull(detachedPlain.getMemOrdering());
+		assertEquals(plain.getOffset(), detachedPlain.getOffset());
+		assertTrue(Arrays.equals(new double[] { 2.0, 3.0 }, detachedPlain.toArray()));
 	}
 
 	/**

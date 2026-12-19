@@ -436,16 +436,22 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	/**
 	 * Returns a view of the region this data describes, bound to the given {@link Memory}
 	 * rather than to whatever memory backs this data when the view is used. The view has this
-	 * data's offset, length and atomic length within that memory; see {@link #detachedView()}
-	 * for how its lifetime relates to the memory's.
+	 * data's offset, length and atomic length within that memory, and this data's
+	 * {@link #getMemOrdering() memory ordering}, so it reads each element where this data does;
+	 * see {@link #detachedView()} for how its lifetime relates to the memory's.
+	 *
+	 * <p>The memory the view is bound to spans the backing memory of this data's root: its
+	 * {@link #getDelegatedLength() delegated length} when the root is itself laid out by an
+	 * ordering, and its length otherwise.</p>
 	 *
 	 * @param mem the memory to bind the view to, which must be memory this data's root describes
 	 * @return a view of this data's region within {@code mem}
 	 */
 	default MemoryData detachedView(Memory mem) {
 		MemoryData root = getRootDelegate();
-		Bytes storage = new BytesView(mem, root.getOffset() + root.getMemLength());
-		return new Bytes(getMemLength(), getAtomicMemLength(), storage, getOffset());
+		int rootLength = root.getMemOrdering() == null ? root.getMemLength() : root.getDelegatedLength();
+		Bytes storage = new BytesView(mem, root.getOffset() + rootLength);
+		return new Bytes(getMemLength(), getAtomicMemLength(), storage, getOffset(), getMemOrdering());
 	}
 
 	/**

@@ -586,15 +586,30 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 		return MemoryData.super.containsIndex(index);
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>A version of this data cached on {@code provider} is reused when it can hold the
+	 * current layout. A cached version allocated for a shorter layout than the current one
+	 * (the layout grew back after the version was cached) is deallocated instead, and new
+	 * memory of the current length is allocated on {@code provider}.</p>
+	 */
 	@Override
 	public void reallocate(MemoryProvider<?> provider) {
 		if (getOffset() != 0) {
 			throw new HardwareException("Cannot reallocate memory with non-zero offset");
-		} if (memVersions == null || !memVersions.containsKey(provider)) {
+		}
+
+		Allocation cached = memVersions == null ? null : memVersions.remove(provider);
+
+		if (cached != null && cached.length() < getDelegatedLength()) {
+			cached.memory().getProvider().deallocate(cached.length(), cached.memory());
+			cached = null;
+		}
+
+		if (cached == null) {
 			MemoryData.super.reallocate(provider);
 		} else {
-			Allocation cached = memVersions.remove(provider);
-			// TODO(review): a layout grown back up to memLength can exceed cached.length(), overrunning the cached version
 			cached.memory().getProvider().setMem(cached.memory(), 0, this.mem, 0, getDelegatedLength());
 			replaceMemory(cached.memory(), cached.length());
 		}
