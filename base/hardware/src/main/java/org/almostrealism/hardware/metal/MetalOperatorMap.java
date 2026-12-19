@@ -18,12 +18,7 @@ package org.almostrealism.hardware.metal;
 
 import io.almostrealism.code.InstructionSet;
 import io.almostrealism.profile.OperationMetadata;
-import org.almostrealism.io.ConsoleFeatures;
-
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
+import org.almostrealism.hardware.HardwareOperatorMap;
 
 /**
  * {@link InstructionSet} that maps kernel names to thread-local {@link MetalOperator} instances.
@@ -46,18 +41,9 @@ import java.util.Map;
  * @see MetalProgram
  * @see InstructionSet
  */
-public class MetalOperatorMap implements InstructionSet, ConsoleFeatures {
+public class MetalOperatorMap extends HardwareOperatorMap<MetalProgram, MetalOperator> {
 	/** The compute context providing the Metal device and command runner for kernel execution. */
-	private MetalComputeContext context;
-	/** The name of the kernel function this instruction set was compiled for. */
-	private final String name;
-	/** The compiled Metal program (MSL) containing the kernel function used by all operators in this map. */
-	private MetalProgram prog;
-
-	/** Thread-local map from function name to operator, one per thread to avoid contention. */
-	private ThreadLocal<Map<String, MetalOperator>> operators;
-	/** Master list of all operators ever created by this instruction set, used for cleanup. */
-	private List<MetalOperator> allOperators;
+	private final MetalComputeContext context;
 
 	/**
 	 * Creates a Metal operator map and compiles the Metal Shading Language source.
@@ -68,28 +54,24 @@ public class MetalOperatorMap implements InstructionSet, ConsoleFeatures {
 	 * @param src Metal Shading Language source code
 	 * @param laneCount The lanes the kernel assigns to each work item (see
 	 *                  {@link io.almostrealism.scope.Scope#getLaneCount()}), the number the
-	 *                  source was rendered for, at least 1
+	 *                  source was rendered for, at least 1; recorded by the
+	 *                  {@link MetalProgram} (see {@link MetalProgram#getLaneCount()})
 	 */
 	public MetalOperatorMap(MetalComputeContext ctx, OperationMetadata metadata, String func, String src,
 							int laneCount) {
+		super(func, new MetalProgram(ctx, metadata, func, src, laneCount));
 		this.context = ctx;
-		this.name = func;
-		this.operators = new ThreadLocal<>();
-		this.allOperators = new ArrayList<>();
-		init(metadata, func, src, laneCount);
+		init(metadata, src);
 	}
 
 	/**
-	 * Initializes and compiles the Metal program.
+	 * Compiles the Metal program.
 	 *
 	 * @param metadata Operation metadata
-	 * @param func Kernel function name
 	 * @param src Metal Shading Language source code
-	 * @param laneCount The lanes the kernel assigns to each work item, recorded by the
-	 *                  {@link MetalProgram} (see {@link MetalProgram#getLaneCount()})
 	 * @throws RuntimeException if compilation fails
 	 */
-	protected void init(OperationMetadata metadata, String func, String src, int laneCount) {
+	protected void init(OperationMetadata metadata, String src) {
 		if (MetalOperator.enableLog) {
 			log("MetalOperatorMap: init " + metadata.getDisplayName());
 		}
@@ -99,12 +81,10 @@ public class MetalOperatorMap implements InstructionSet, ConsoleFeatures {
 			log(src);
 		}
 
-		prog = new MetalProgram(context, metadata, func, src, laneCount);
-
 		RuntimeException ex = null;
 
 		try {
-			prog.compile();
+			getProgram().compile();
 		} catch (RuntimeException e) {
 			ex = e;
 		}
@@ -119,75 +99,32 @@ public class MetalOperatorMap implements InstructionSet, ConsoleFeatures {
 	}
 
 	/**
-	 * Returns a thread-local {@link MetalOperator} for the specified kernel and argument count.
+	 * Creates a {@link MetalOperator} for the specified kernel and argument count. Each
+	 * thread gets its own operator instance, cached per thread by {@link #get(String, int)}.
 	 *
-	 * <p>Each thread gets its own operator instance for thread-safe execution. Operators
-	 * are cached per thread.</p>
-	 *
+	 * @param program The compiled program
 	 * @param key Operator key (typically the kernel name)
 	 * @param argCount Number of buffer arguments expected by the kernel
-	 * @return Thread-local {@link MetalOperator} instance
+	 * @return the new {@link MetalOperator}
 	 */
 	@Override
-	public MetalOperator get(String key, int argCount) {
-		Map<String, MetalOperator> ops = operators.get();
-
-		if (ops == null) {
-			ops = new HashMap<>();
-			operators.set(ops);
-		}
-
-		if (!ops.containsKey(key)) {
-			MetalOperator op = new MetalOperator(context, prog, key, argCount);
-			ops.put(key, op);
-			allOperators.add(op);
-		}
-
-		return ops.get(key);
+	protected MetalOperator createOperator(MetalProgram program, String key, int argCount) {
+		return new MetalOperator(context, program, key, argCount);
 	}
 
 	/**
-	 * Checks if this operator map has been destroyed.
+	 * Releases the compute pipeline state of an operator.
 	 *
-	 * @return True if {@link #destroy()} has been called
+	 * @see MetalOperator#destroy()
 	 */
 	@Override
-	public boolean isDestroyed() {
-		return operators == null;
+	protected void destroyOperator(MetalOperator operator) {
+		operator.destroy();
 	}
 
-	/**
-	 * Release the {@link MetalProgram} and the {@link ThreadLocal}
-	 * that stores the {@link MetalOperator}s, destroying all
-	 * {@link MetalOperator}s in the process.
-	 *
-	 * @see  MetalProgram#destroy()
-	 * @see  MetalOperator#destroy()
-	 */
+	/** Removes this instruction set from the context's cache. */
 	@Override
-	public synchronized void destroy() {
-		boolean released = prog != null;
-
-		if (released) {
-			prog.destroy();
-			prog = null;
-		}
-
-		if (operators != null) {
-			operators.remove();
-			operators = null;
-		}
-
-		if (allOperators != null) {
-			allOperators.forEach(MetalOperator::destroy);
-			allOperators = null;
-		}
-
-		if (released) {
-			context.destroyed(this);
-		}
+	protected void destroyed() {
+		context.destroyed(this);
 	}
-
-	/** Returns the name of the kernel function this instruction set was compiled for. */
-	public String getName() { return name; }
 }

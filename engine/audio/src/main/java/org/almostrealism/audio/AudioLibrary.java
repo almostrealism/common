@@ -259,11 +259,7 @@ public class AudioLibrary implements ConsoleFeatures {
 		this.factory = new WaveDetailsFactory(sampleRate);
 		this.jobs = new WaveDetailsJobQueue(HIGH_PRIORITY);
 
-		if (store != null) {
-			String[] validated = store.getValidatedAnalysisVersions();
-			completeIdentifiers.restore(store.allIdentifiers(),
-					TagValidationKeys.validationKey(validated[0], validated[1], validated[2], validated[3]));
-		}
+		if (store != null) completeIdentifiers.restore(store);
 
 		start();
 	}
@@ -1509,8 +1505,11 @@ public class AudioLibrary implements ConsoleFeatures {
 			// The validated model is recorded only once these recompute jobs drain,
 			// so an interrupted run rescans on the next launch instead of trusting it.
 			WaveDetailsJob last = new WaveDetailsJob(this::processJob, null, false, -1.0);
-			last.getFuture().thenRun(() ->
-					recordValidatedModel(modelId, tagVersion, keyVersion, tempoVersion, validationKey)).whenComplete((v, e) -> {
+			last.getFuture().thenRun(() -> {
+				if (store != null) {
+					completeIdentifiers.recordValidated(store, modelId, tagVersion, keyVersion, tempoVersion, validationKey);
+				}
+			}).whenComplete((v, e) -> {
 				if (e == null) future.complete(null);
 				else future.completeExceptionally(e);
 			});
@@ -1519,32 +1518,6 @@ public class AudioLibrary implements ConsoleFeatures {
 			return future;
 		} finally {
 			reportProgress();
-		}
-	}
-
-	/**
-	 * Records the feature model and tag version this library's store was validated
-	 * against, so a same-model, same-vocabulary relaunch can skip re-reading every
-	 * stored record. Invoked once a {@link #refresh()} has fully drained.
-	 *
-	 * <p>The marker is recorded only when {@link #completeIdentifiers} vouches for every
-	 * stored identifier under the combined {@code validationKey}. A stale record that
-	 * could not be recomputed, or a refresh that drains after a newer one revalidated the
-	 * set for another key, vouches for nothing; the marker is then cleared so the next
-	 * launch rescans. The store flushes and tests this atomically with its writes (see
-	 * {@link WaveDetailsStore#setValidatedModel(String, String, java.util.function.Predicate)}).</p>
-	 *
-	 * @param modelId       the feature model validated against, or {@code null}
-	 * @param tagVersion    the tag version validated against, or {@code null}
-	 * @param keyVersion    the key-estimator version validated against, or {@code null}
-	 * @param tempoVersion  the tempo-estimator version validated against, or {@code null}
-	 * @param validationKey the combined key the completeness set was revalidated under
-	 */
-	private void recordValidatedModel(String modelId, String tagVersion, String keyVersion,
-									  String tempoVersion, String validationKey) {
-		if (store != null) {
-			store.setValidatedModel(modelId, tagVersion, keyVersion, tempoVersion,
-					ids -> completeIdentifiers.covers(validationKey, ids));
 		}
 	}
 
