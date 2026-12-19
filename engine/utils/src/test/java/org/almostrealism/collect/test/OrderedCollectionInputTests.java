@@ -640,6 +640,31 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 	}
 
 	/**
+	 * Copying an ordered collection, or a view at an offset into one, gives a collection that reads
+	 * the same elements and owns its own memory: the copy takes the layout's backing memory, not as
+	 * many leading positions as there are logical elements.
+	 */
+	@Test(timeout = 60000)
+	public void copyOfOrderedViewReadsTheSameElements() {
+		PackedCollection values = pack(10.0, 20.0, 30.0, 40.0);
+		PackedCollection permutation = ordered(shape(4), values, new ExplicitIndexTraversalOrdering(pack(2, 0, 3, 1)));
+		PackedCollection tail = permutation.range(shape(2), 2);
+
+		PackedCollection tailCopy = new PackedCollection(tail);
+		assertLaidOutByShape(new double[] { 40.0, 20.0 }, tailCopy);
+		assertLaidOutByShape(new double[] { 30.0, 10.0, 40.0, 20.0 }, new PackedCollection(permutation));
+
+		tailCopy.setMem(0, 7.0);
+		assertEquals(7.0, tailCopy.toDouble(0));
+		assertLaidOutByShape(new double[] { 30.0, 10.0, 40.0, 20.0 }, permutation);
+		assertEquals(40.0, values.toDouble(3));
+
+		PackedCollection compactCopy = new PackedCollection(compact());
+		assertLaidOutByShape(new double[] { 2.0, 0.0, 0.0, 3.0 }, compactCopy);
+		assertEquals("only the stored entries are allocated", 2, compactCopy.getDelegatedLength());
+	}
+
+	/**
 	 * The entries extracted from an ordered collection are its logical entries, read and written
 	 * through its layout, as {@link PackedCollection#get(int)} would give them.
 	 */

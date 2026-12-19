@@ -270,11 +270,16 @@ public class PackedCollection extends MemoryDataAdapter
 	/**
 	 * Creates a deep copy of the given collection, copying all data via hardware-accelerated memory copy.
 	 *
+	 * <p>The copy has the shape, and so the layout, of {@code src}, and receives the
+	 * {@link #getDelegatedLength() backing memory} that layout reads, which for an ordered
+	 * collection or a view of one is not the same as its number of logical elements.</p>
+	 *
 	 * @param src the source collection to copy
 	 */
 	public PackedCollection(PackedCollection src) {
 		this(src.getShape(), src.getShape().getTraversalAxis(), src.supply);
-		new MemoryDataCopy("PackedCollection constructor", src, this).get().run();
+		new MemoryDataCopy("PackedCollection constructor",
+				() -> src, () -> this, src.getDelegatedLength()).get().run();
 	}
 
 	/**
@@ -671,9 +676,10 @@ public class PackedCollection extends MemoryDataAdapter
 	 * arithmetic. Anything larger is a tensor, where zeroing is a kernel's
 	 * worth of work and the report is worth making.</p>
 	 *
-	 * <p>The elements filled are those of the backing memory, so a collection read through an
-	 * ordering that stores only some of its elements (a compact or sparse collection) is filled
-	 * entry by entry, in the order the ordering stores them, through the regular collection of
+	 * <p>The elements filled are those of the backing memory, so a collection that defines its own
+	 * ordering, over memory it owns or over plain memory it views (a compact or sparse collection,
+	 * whose logical size may exceed what can be iterated), is filled entry by entry, in the order
+	 * the ordering stores them, through the regular collection of
 	 * its {@link #getLayoutMemory() memory}. A view of data that has a memory ordering fills only
 	 * its own logical elements that are stored, element {@code i} with {@code value[i]} (cycling),
 	 * and leaves the rest of the data it views untouched.</p>
