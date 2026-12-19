@@ -39,6 +39,11 @@ name: "PR Status Labels"
 # equivalent. It runs from the default branch and executes no pull request
 # code: it checks out the default branch's tools/ci and only reads the API and
 # writes labels.
+#
+# The temporary REVIEW_THREADS_ACCEPT_ANY_REPLY configuration variable needs
+# nothing here: the reusable workflow reads `vars`, which in a called workflow
+# is this (the caller) repository's, organization variables included. See
+# "PR Status Labels" in .github/CLAUDE.md.
 
 on:
   workflow_run:

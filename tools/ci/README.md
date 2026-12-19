@@ -516,6 +516,33 @@ latest comment makes the whole read fail rather than count as waiting. The rule 
 shared by the MCP server, `review_thread_state.py` and the controller's
 `ReviewThread`, all tested against `testdata/review-thread-cases.json`.
 
+**Temporary switch: `REVIEW_THREADS_ACCEPT_ANY_REPLY`.** Agent replies carry
+the marker only once the controller stack that ships it is deployed; until then
+every answered thread reads as waiting. The GitHub Actions configuration
+variable `REVIEW_THREADS_ACCEPT_ANY_REPLY` relaxes the rule for the CI scripts
+only (`pr-status-labels.py` and `companion-sync.py`, through
+`review_thread_state.accepts_any_reply`):
+
+- exactly `true`: a thread is answered when it has any reply after its root
+  comment, whoever wrote it and whatever it ends with. Resolved threads and
+  CodeRabbit-root threads behave as always, and a single-comment thread is
+  never answered;
+- unset, empty or any other value (`TRUE`, `yes`, ` true`): the marker rule
+  above, unchanged.
+
+While it is on, `pr-status-labels.py` appends "(review-thread marker check
+disabled by REVIEW_THREADS_ACCEPT_ANY_REPLY)" to every pull request's reason,
+writes it at the top of the step summary and logs a warning; `companion-sync.py`
+logs a warning. The MCP reply tool and the controller's `ReviewThread` ignore
+it. `pr-status-labels-run.yaml` and `companion-sync-run.yaml` read it as
+`${{ vars.REVIEW_THREADS_ACCEPT_ANY_REPLY }}`; in a called workflow `vars` is
+the calling repository's, so a caller picks it up without any change to its
+own workflow. Set it as a repository variable (Settings → Secrets and
+variables → Actions → Variables) for one repository, or as an organization
+variable to cover every repository of the organization at once. It is
+temporary: the owner sets it before the controller deploy and deletes it after
+the deploy that ships the marker.
+
 **The repeat check covers the pair.** The controller's dedupe key for a
 remediation pass (`ReviewActivity`) holds the owning pull request's unresolved
 threads, the latest comment of each thread still waiting for an answer, and,
