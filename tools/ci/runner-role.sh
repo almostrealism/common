@@ -13,8 +13,8 @@
 # Its labels are self-hosted,<os>,ar-deploy-agent,ar-deploy-agent-<server>:
 # the generic one for a job any agent host may run (the post-deploy canary),
 # the per-server one for the deploy leg that must reach this machine. Once the
-# runner is online the install lists the server in the repository variable
-# FLOWTREE_AGENT_HOSTS (runner_role_publish_instance), which is how the
+# runner is online the install lists the server in its own repository
+# variable, FLOWTREE_AGENT_HOST_<SERVER> (runner_role_publish_instance), which is how the
 # deploy workflow learns of the host.
 #
 # Functions only; nothing runs at source time. The sourcing fleet provides
@@ -256,40 +256,48 @@ runner_role_write_env() {
     echo "  Wrote ${file} (mode 600) for the ${instance} role."
 }
 
-# Lists SERVER in the FLOWTREE_AGENT_HOSTS variable of REPOSITORY, which the
-# Deploy Controller Stack workflow reads to deploy the FlowTree host Server to
-# every agent host: a JSON array of {"server", "os", "account"} entries, one
-# per host, kept sorted by server. OS_LABEL (macos, linux) picks the installer
-# and ACCOUNT is the account the deploy-agent runner runs as, which the deploy
-# checks before installing. An entry for SERVER is replaced, so re-running an
-# install that changed the account is enough. PAT is the runner role's token;
-# it goes to curl through a config file on stdin, as everywhere in this file.
-# The variable is created when the repository has none. Fails (status 1, the
-# reason on stderr) when GitHub refuses the token or the variable, with this
-# entry added, is not such an array: every entry an object holding exactly
-# those three strings, server in the fleet scripts' --instance grammar
-# (lower-case letters, digits and '-'), account a plain name and os macos or linux,
-# since each becomes a runner label and a deploy check, and no server listed
-# twice, which the deploy preflight refuses. The host is then not
-# deployed to until the entry is added.
+# Echoes the name of the repository variable that lists SERVER for deploys:
+# FLOWTREE_AGENT_HOST_ and the server upper-cased, '-' becoming '_'. The
+# server grammar has no '_', so no two servers share a variable.
+runner_role_host_variable() {
+    local server="${1//-/_}"
+    printf 'FLOWTREE_AGENT_HOST_%s\n' "$(printf '%s' "${server}" | LC_ALL=C tr '[:lower:]' '[:upper:]')"
+}
+
+# Lists SERVER for the Deploy Controller Stack workflow, which deploys the
+# FlowTree host Server to every agent host, by writing REPOSITORY's variable
+# runner_role_host_variable names for it: the JSON object {"server", "os",
+# "account"}. The workflow gathers every such variable into its deploy-agent
+# matrix. OS_LABEL (macos, linux) picks the installer and ACCOUNT is the
+# account the deploy-agent runner runs as, which the deploy checks before
+# installing; re-running an install that changed the account replaces the
+# entry. PAT is the runner role's token; it goes to curl through a config file
+# on stdin, as everywhere in this file. Fails (status 1, the reason on stderr)
+# when GitHub refuses the token, when the entry would not be one the deploy
+# accepts (server in the fleet scripts' --instance grammar, account a plain
+# name other than root, os macos or linux: each becomes a runner label and a
+# deploy check), or when the variable already holds something other than an
+# entry for SERVER, which is left for an administrator to fix or delete.
 #
-# GitHub offers no conditional write of a variable, so two hosts installed at
-# once can each read the list and write it back without the other's entry.
-# Every write is therefore followed, after a settle delay with jitter
-# (RUNNER_ROLE_HOSTS_SETTLE seconds when set), by a fresh read, and the update
-# is repeated until that read lists this host; a POST answered 409, the
-# variable created by another host meanwhile, is retried the same way. When
-# the entry still is not there after RUNNER_ROLE_HOSTS_ATTEMPTS writes, each
-# confirmed by the read that follows it (the last by a read that writes
-# nothing), the install fails rather than leave the host silently out of
-# every deploy.
+# Each host writes only its own variable. GitHub offers no conditional write
+# of a variable, so hosts sharing one list could each read it and write it
+# back without the other's entry; with a variable per host, installs of
+# different hosts never write the same one. A write is still followed, after
+# a settle delay with jitter (RUNNER_ROLE_HOSTS_SETTLE seconds when set), by a
+# fresh read, and repeated until that read holds this entry, which covers two
+# installs of the same host at once: a POST answered 409 (the variable
+# created meanwhile) is retried the same way. When the entry still is not
+# there after RUNNER_ROLE_HOSTS_ATTEMPTS writes, each confirmed by the read
+# that follows it (the last by a read that writes nothing), the install fails
+# rather than leave the host silently out of every deploy.
 runner_role_publish_host() {
     local repository="$1" pat="$2" server="$3" os_label="$4" account="$5"
-    local curl jq sleep api attempt attempts written=0 read_only=false
+    local curl jq sleep api name attempt attempts written=0 read_only=false
     curl="$(runner_role_program curl "to list this host for deploys")" || return 1
     jq="$(runner_role_program jq "to list this host for deploys")" || return 1
     sleep="$(runner_role_program sleep "to list this host for deploys")" || return 1
     api="https://api.github.com/repos/${repository}/actions/variables"
+    name="$(runner_role_host_variable "${server}")"
     attempts="${RUNNER_ROLE_HOSTS_ATTEMPTS:-5}"
     for (( attempt = 1; ; attempt++ )); do
         if [ "${attempt}" -gt "${attempts}" ]; then
@@ -305,72 +313,70 @@ runner_role_publish_host() {
         "${sleep}" "${RUNNER_ROLE_HOSTS_SETTLE:-$(( 2 + RANDOM % 4 ))}"
     done
     if [ "${written}" = 0 ]; then
-        echo "ERROR: ${server} could not be written to ${repository}'s FLOWTREE_AGENT_HOSTS: each of ${attempts}" >&2
+        echo "ERROR: ${server} could not be written to ${repository}'s ${name}: each of ${attempts}" >&2
         echo "  attempt(s) to create the variable lost to another install creating it first. The runner itself" >&2
     else
-        echo "ERROR: ${server} was written to ${repository}'s FLOWTREE_AGENT_HOSTS ${written} time(s), and each" >&2
+        echo "ERROR: ${server} was written to ${repository}'s ${name} ${written} time(s), and each" >&2
         echo "  time another install replaced the variable before it could be read back. The runner itself" >&2
     fi
     echo "  is installed and online; run this install again once the other installs have finished." >&2
     return 1
 }
 
-# One read-and-update of FLOWTREE_AGENT_HOSTS for runner_role_publish_host,
-# whose locals it uses. Sets written to "listed" when the read already lists
-# SERVER as wanted, and otherwise writes the updated list and counts the write
-# in written. With read_only true it only reads: the confirmation of the last
-# write, which writes nothing more. A 409 on POST, the variable created by
-# another install since the read, writes nothing and is left for the next
-# attempt. Fails (status 1, the
-# reason on stderr) on a refused read or write, or a variable that is not a
-# host list.
+# One read-and-update of this host's variable for runner_role_publish_host,
+# whose locals it uses. Sets written to "listed" when the read already holds
+# the entry wanted, and otherwise writes it and counts the write in written.
+# With read_only true it only reads: the confirmation of the last write,
+# which writes nothing more. A 409 on POST, the variable created by another
+# install since the read, writes nothing and is left for the next attempt.
+# Fails (status 1, the reason on stderr) on a refused read or write, an entry
+# the deploy would refuse, or a variable that is not an entry for SERVER.
 runner_role_update_hosts() {
-    local response status current updated method url body
+    local response status current entry method url body
+    local host='if type == "object" and (keys | sort) == ["account", "os", "server"]
+            and (.server | type == "string" and test("^[a-z0-9][a-z0-9-]*$"))
+            and (.account | type == "string" and test("^[a-z_][a-z0-9._-]*$") and . != "root")
+            and (.os == "macos" or .os == "linux") then . else error("not a host") end'
+    if ! entry="$("${jq}" -cnS --arg s "${server}" --arg o "${os_label}" --arg a "${account}" \
+            "{server: \$s, os: \$o, account: \$a} | ${host}" 2>/dev/null)"; then
+        echo "ERROR: ${server} (${os_label}, ${account}) is not an agent host the deploy accepts: the server" >&2
+        echo "  must be lower-case letters, digits and '-', the os macos or linux, and the account a plain" >&2
+        echo "  name other than root." >&2
+        return 1
+    fi
     response="$(printf 'header = "Authorization: token %s"\n' "${pat}" \
         | "${curl}" -sS --config - -w '\n%{http_code}' \
-            -H "Accept: application/vnd.github+json" "${api}/FLOWTREE_AGENT_HOSTS" 2>/dev/null || true)"
+            -H "Accept: application/vnd.github+json" "${api}/${name}" 2>/dev/null || true)"
     status="${response##*$'\n'}"
     case "${status}" in
         200)
             current="$(printf '%s' "${response%$'\n'*}" | "${jq}" -r '.value')" || current=""
+            if ! current="$(printf '%s' "${current}" | "${jq}" -cS --arg s "${server}" \
+                    "${host} | if .server == \$s then . else error(\"another server\") end" 2>/dev/null)" \
+                    || [ -z "${current}" ]; then
+                echo "ERROR: ${repository}'s ${name} variable is not an agent host entry for ${server}," >&2
+                echo "  {\"server\": \"${server}\", \"os\": macos or linux, \"account\"}." >&2
+                echo "  Fix or delete it (Settings -> Secrets and variables -> Actions -> Variables), then run this again." >&2
+                return 1
+            fi
             method=PATCH
-            url="${api}/FLOWTREE_AGENT_HOSTS"
+            url="${api}/${name}"
             ;;
         404)
-            current="[]"
+            current=""
             method=POST
             url="${api}"
             ;;
         *)
-            runner_role_hosts_refused "${repository}" "${status}"
+            runner_role_hosts_refused "${repository}" "${name}" "${status}"
             return 1
             ;;
     esac
-    # The filter is single-quoted on purpose: $s, $o and $a are jq variables.
-    # shellcheck disable=SC2016
-    if ! updated="$(printf '%s' "${current}" | "${jq}" -c --arg s "${server}" --arg o "${os_label}" --arg a "${account}" '
-            def hosts: if type == "array" and all(.[];
-                    type == "object" and (keys | sort) == ["account", "os", "server"]
-                    and (.server | type == "string" and test("^[a-z0-9][a-z0-9-]*$"))
-                    and (.account | type == "string" and test("^[a-z_][a-z0-9._-]*$") and . != "root")
-                    and (.os == "macos" or .os == "linux"))
-                    and (map(.server) | length) == (map(.server) | unique | length)
-                then . else error("not an array of hosts") end;
-            hosts
-            | map(select(.server != $s)) + [{server: $s, os: $o, account: $a}]
-            | sort_by(.server) | hosts' 2>/dev/null)"; then
-        echo "ERROR: ${repository}'s FLOWTREE_AGENT_HOSTS variable, with ${server} (${os_label}, ${account})" >&2
-        echo "  added, is not a JSON array of hosts, each {\"server\", \"os\": macos or linux, \"account\"}" >&2
-        echo "  and no server listed twice:" >&2
-        echo "  ${current}" >&2
-        echo "  Fix or delete it (Settings -> Secrets and variables -> Actions -> Variables), then run this again." >&2
-        return 1
-    fi
-    if [ "${method}" = PATCH ] && [ "$(printf '%s' "${current}" | "${jq}" -c 'sort_by(.server)' 2>/dev/null)" = "${updated}" ]; then
+    if [ "${current}" = "${entry}" ]; then
         if [ "${written}" = 0 ]; then
-            echo "  ✓ ${server} is listed in FLOWTREE_AGENT_HOSTS"
+            echo "  ✓ ${server} is listed for deploys (${name})"
         else
-            echo "  ✓ ${server} added to FLOWTREE_AGENT_HOSTS; every deploy now installs the host Server here"
+            echo "  ✓ ${server} added for deploys (${name}); every deploy now installs the host Server here"
         fi
         written=listed
         return 0
@@ -379,7 +385,7 @@ runner_role_update_hosts() {
         return 0
     fi
     # shellcheck disable=SC2016
-    body="$("${jq}" -cn --arg v "${updated}" '{name: "FLOWTREE_AGENT_HOSTS", value: $v}')"
+    body="$("${jq}" -cn --arg n "${name}" --arg v "${entry}" '{name: $n, value: $v}')"
     status="$(printf 'header = "Authorization: token %s"\n' "${pat}" \
         | "${curl}" -sS -o /dev/null -w '%{http_code}' --config - -X "${method}" \
             -H "Accept: application/vnd.github+json" -d "${body}" "${url}" 2>/dev/null || true)"
@@ -389,27 +395,27 @@ runner_role_update_hosts() {
             ;;
         409)
             if [ "${method}" != POST ]; then
-                runner_role_hosts_refused "${repository}" "${status}"
+                runner_role_hosts_refused "${repository}" "${name}" "${status}"
                 return 1
             fi
             ;;
         *)
-            runner_role_hosts_refused "${repository}" "${status}"
+            runner_role_hosts_refused "${repository}" "${name}" "${status}"
             return 1
             ;;
     esac
 }
 
-# Explains a refused read or write of FLOWTREE_AGENT_HOSTS with HTTP STATUS.
+# Explains a refused read or write of REPOSITORY's variable NAME with HTTP STATUS.
 runner_role_hosts_refused() {
-    echo "ERROR: GitHub refused to update ${1}'s FLOWTREE_AGENT_HOSTS variable (HTTP ${2:-no response})." >&2
+    echo "ERROR: GitHub refused to update ${1}'s ${2} variable (HTTP ${3:-no response})." >&2
     echo "  The token needs the repo scope (classic), or Variables read/write on ${1} (fine-grained)," >&2
     echo "  besides the runner permission. The runner itself is installed and online; until this host" >&2
     echo "  is listed there, deploys do not reach it. Grant the permission and run this install again." >&2
 }
 
 # After a runner INSTANCE is installed and online: when it is a deploy-agent
-# role, lists its server in FLOWTREE_AGENT_HOSTS (runner_role_publish_host),
+# role, lists its server for deploys (runner_role_publish_host),
 # so the next deploy installs the host Server there with no edit to the
 # workflow. Any other instance deploys nothing and is left out (status 0).
 # OS_LABEL, REPOSITORY, PAT and ACCOUNT are as for runner_role_publish_host.

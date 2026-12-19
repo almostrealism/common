@@ -27,8 +27,10 @@ hold both ends of that wiring in place so a later edit to either file cannot
 silently drop it.
 """
 
+import json
 import os
 import subprocess
+import tempfile
 import unittest
 
 import yaml
@@ -166,37 +168,63 @@ class DeploySafetyPropertiesPreservedTest(_DeployWorkflow):
 
 
 class AgentHostListCheckTest(_DeployWorkflow):
-    """``deploy`` refuses an agent deploy with no host to deploy to before it
-    quiesces or rebuilds anything. GitHub rejects an empty or unparseable
-    ``deploy-agent`` matrix only after ``deploy`` has run, so without this
-    check the controller is replaced and the agent deploy then errors."""
+    """``deploy`` gathers the agent hosts, one ``FLOWTREE_AGENT_HOST_<SERVER>``
+    repository variable each, into the ``deploy-agent`` matrix, and refuses an
+    agent deploy with no valid host before it quiesces or rebuilds anything.
+    GitHub rejects an empty or unparseable matrix only after ``deploy`` has
+    run, so without this check the controller is replaced and the agent deploy
+    then errors."""
 
-    STEP = "Require an agent host to deploy to"
+    STEP = "Collect the agent hosts to deploy to"
+    SPARK = '{"server":"spark","os":"linux","account":"flowtree"}'
 
-    def _run(self, hosts):
+    def _run(self, variables):
+        """Runs the step with ``variables`` (a mapping of repository variable
+        names to their values, or the raw ``toJSON(vars)`` text when a string)
+        and returns the result, with the hosts it wrote as ``hosts``."""
         step = self._step(self.STEP)
         env = dict(os.environ)
-        env.pop("FLOWTREE_AGENT_HOSTS", None)
-        if hosts is not None:
-            env["FLOWTREE_AGENT_HOSTS"] = hosts
-        return subprocess.run(["bash", "-c", step["run"]], env=env,
-                              capture_output=True, text=True, timeout=30)
+        env.pop("REPOSITORY_VARIABLES", None)
+        if variables is not None:
+            env["REPOSITORY_VARIABLES"] = (variables if isinstance(variables, str)
+                                           else json.dumps(dict({"OTHER_SETTING": "x"}, **variables)))
+        with tempfile.NamedTemporaryFile("r", suffix=".out") as out:
+            env["GITHUB_OUTPUT"] = out.name
+            result = subprocess.run(["bash", "-c", step["run"]], env=env,
+                                    capture_output=True, text=True, timeout=30)
+            written = out.read()
+        result.hosts = (json.loads(written.split("=", 1)[1])
+                        if written.startswith("hosts=") else None)
+        return result
+
+    def _one(self, value, server="spark"):
+        """Runs the step with the single host variable of ``server`` set to ``value``."""
+        return self._run({"FLOWTREE_AGENT_HOST_" + server.upper().replace("-", "_"): value})
 
     def test_runs_only_for_an_agent_deploy_and_reads_the_variable(self):
         step = self._step(self.STEP)
         self.assertEqual(step["if"], "env.DEPLOY_AGENTS == 'true'")
-        self.assertEqual(step["env"]["FLOWTREE_AGENT_HOSTS"], "${{ vars.FLOWTREE_AGENT_HOSTS }}")
+        self.assertEqual(step["env"]["REPOSITORY_VARIABLES"], "${{ toJSON(vars) }}")
+
+    def test_the_matrix_is_the_hosts_this_step_collects(self):
+        jobs = self.doc["jobs"]
+        self.assertEqual("${{ steps.hosts.outputs.hosts }}", jobs["deploy"]["outputs"]["agent_hosts"])
+        self.assertEqual("hosts", self._step(self.STEP)["id"])
+        self.assertEqual("${{ fromJSON(needs.deploy.outputs.agent_hosts || '[]') }}",
+                         jobs["deploy-agent"]["strategy"]["matrix"]["host"])
 
     def test_runs_before_intake_is_closed(self):
         names = [s.get("name") for s in self.deploy_steps]
         self.assertLess(names.index(self.STEP), names.index("Stop accepting new agent jobs"))
 
     def test_a_listed_host_passes(self):
-        result = self._run('[{"server":"spark","os":"linux","account":"flowtree"}]')
+        result = self._one(self.SPARK)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([json.loads(self.SPARK)], result.hosts)
 
     def test_an_empty_list_is_refused(self):
-        result = self._run("[]")
+        """No FLOWTREE_AGENT_HOST_ variable among the repository's variables."""
+        result = self._run({})
         self.assertEqual(result.returncode, 1)
         self.assertIn("redeploy_agents=false", result.stderr)
 
@@ -205,65 +233,71 @@ class AgentHostListCheckTest(_DeployWorkflow):
         self.assertEqual(self._run("").returncode, 1)
 
     def test_malformed_json_is_refused(self):
-        self.assertEqual(self._run('[{"server":').returncode, 1)
+        self.assertEqual(self._one('{"server":').returncode, 1)
 
     def test_a_json_value_that_is_not_a_list_is_refused(self):
-        self.assertEqual(self._run('{"server":"spark"}').returncode, 1)
-        self.assertEqual(self._run('"spark"').returncode, 1)
+        """A host variable holds one object; any other JSON value is refused."""
+        self.assertEqual(self._one('[' + self.SPARK + ']').returncode, 1)
+        self.assertEqual(self._one('"spark"').returncode, 1)
 
     def test_several_valid_hosts_pass(self):
-        result = self._run('[{"server":"spark","os":"linux","account":"flowtree"},'
-                           '{"server":"studio-2","os":"macos","account":"_worker"}]')
+        result = self._run({"FLOWTREE_AGENT_HOST_STUDIO_2": '{"server":"studio-2","os":"macos","account":"_worker"}',
+                            "FLOWTREE_AGENT_HOST_SPARK": self.SPARK})
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(["spark", "studio-2"], [h["server"] for h in result.hosts])
 
     def test_a_server_no_deploy_agent_runner_can_be_installed_for_is_refused(self):
         """The fleet installers take only lower-case letters, digits and '-' in --instance."""
-        for server in ('"studio.lan"', '"Spark"', '"spark_2"'):
+        for server in ("studio.lan", "Spark", "spark_2"):
             with self.subTest(server=server):
-                hosts = '[{"server":%s,"os":"linux","account":"flowtree"}]' % server
-                self.assertEqual(self._run(hosts).returncode, 1)
+                value = '{"server":"%s","os":"linux","account":"flowtree"}' % server
+                self.assertEqual(self._one(value, server).returncode, 1)
 
     def test_a_server_listed_twice_is_refused(self):
-        result = self._run('[{"server":"spark","os":"linux","account":"flowtree"},'
-                           '{"server":"spark","os":"linux","account":"other"}]')
+        """A variable whose name is not its own server's could list a server twice."""
+        result = self._run({"FLOWTREE_AGENT_HOST_SPARK": self.SPARK,
+                            "FLOWTREE_AGENT_HOST_OTHER": '{"server":"spark","os":"linux","account":"other"}'})
         self.assertEqual(result.returncode, 1)
-        self.assertIn("no server listed twice", result.stderr)
+        self.assertIn("for that server", result.stderr)
+
+    def test_a_variable_named_for_another_server_is_refused(self):
+        self.assertEqual(self._one(self.SPARK, "studio").returncode, 1)
 
     def test_an_entry_that_is_not_an_object_is_refused(self):
-        self.assertEqual(self._run("[1]").returncode, 1)
-        self.assertEqual(self._run('["spark"]').returncode, 1)
-        self.assertEqual(self._run("[null]").returncode, 1)
+        self.assertEqual(self._one("1").returncode, 1)
+        self.assertEqual(self._one('"spark"').returncode, 1)
+        self.assertEqual(self._one("null").returncode, 1)
 
     def test_one_bad_entry_among_good_ones_is_refused(self):
-        result = self._run('[{"server":"spark","os":"linux","account":"flowtree"}, 1]')
+        result = self._run({"FLOWTREE_AGENT_HOST_SPARK": self.SPARK, "FLOWTREE_AGENT_HOST_X": "1"})
         self.assertEqual(result.returncode, 1)
         self.assertIn("redeploy_agents=false", result.stderr)
 
     def test_an_entry_missing_or_adding_a_field_is_refused(self):
-        self.assertEqual(self._run('[{"server":"spark","os":"linux"}]').returncode, 1)
-        self.assertEqual(self._run('[{"server":"spark","os":"linux","account":"f","x":1}]').returncode, 1)
+        self.assertEqual(self._one('{"server":"spark","os":"linux"}').returncode, 1)
+        self.assertEqual(self._one('{"server":"spark","os":"linux","account":"f","x":1}').returncode, 1)
 
     def test_an_unknown_os_is_refused(self):
-        self.assertEqual(self._run('[{"server":"spark","os":"windows","account":"f"}]').returncode, 1)
-        self.assertEqual(self._run('[{"server":"spark","os":null,"account":"f"}]').returncode, 1)
+        self.assertEqual(self._one('{"server":"spark","os":"windows","account":"f"}').returncode, 1)
+        self.assertEqual(self._one('{"server":"spark","os":null,"account":"f"}').returncode, 1)
 
     def test_a_server_that_cannot_name_a_runner_label_is_refused(self):
         for server in ('""', '"-spark"', '"spark host"', '"spark,x"', "7", '"spark\\n"'):
             with self.subTest(server=server):
-                hosts = '[{"server":%s,"os":"linux","account":"flowtree"}]' % server
-                self.assertEqual(self._run(hosts).returncode, 1)
+                value = '{"server":%s,"os":"linux","account":"flowtree"}' % server
+                self.assertEqual(self._one(value).returncode, 1)
 
     def test_an_account_that_is_not_a_plain_name_is_refused(self):
         for account in ('""', '"-x"', '"a b"', '"../root"', "[]"):
             with self.subTest(account=account):
-                hosts = '[{"server":"spark","os":"linux","account":%s}]' % account
-                self.assertEqual(self._run(hosts).returncode, 1)
+                value = '{"server":"spark","os":"linux","account":%s}' % account
+                self.assertEqual(self._one(value).returncode, 1)
 
     def test_an_account_the_fleet_installers_reject_is_refused(self):
         for account in ('"root"', '"Flowtree"', '"7runner"', '"flow+tree"'):
             with self.subTest(account=account):
-                hosts = '[{"server":"spark","os":"linux","account":%s}]' % account
-                self.assertEqual(self._run(hosts).returncode, 1)
+                value = '{"server":"spark","os":"linux","account":%s}' % account
+                self.assertEqual(self._one(value).returncode, 1)
 
 
 if __name__ == "__main__":

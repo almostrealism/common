@@ -22,8 +22,9 @@ set -euo pipefail
 #      Server labels a Node that runs on a GPU machine itself (gpu=cuda).
 #   4. Installs the account's deploy-agent runner (tools/ci/linux/fleet.sh
 #      install --instance deploy-agent-<server>), which registers it with
-#      GitHub and lists the machine in FLOWTREE_AGENT_HOSTS, the list of hosts
-#      every deploy installs to.
+#      GitHub and lists the machine for deploys in its own repository
+#      variable, FLOWTREE_AGENT_HOST_<SERVER>; every deploy installs to each
+#      host so listed.
 #   5. Builds and installs the host Server as the account from a clone of the
 #      repository, registers its systemd unit (the step that needs root), and
 #      waits until it is connected to the controller.
@@ -169,30 +170,22 @@ changeable_by_others() {
     done
 }
 
-# Root runs REGISTER_SCRIPT from this checkout, so it is screened before the
-# machine is changed at all.
-if [ ! -f "${REGISTER_SCRIPT}" ]; then
-    echo "ERROR: ${REGISTER_SCRIPT} is missing; is this a complete checkout?" >&2
-    exit 1
-fi
-UNTRUSTED="$(changeable_by_others "${REGISTER_SCRIPT}")"
-if [ -n "${UNTRUSTED}" ]; then
-    echo "ERROR: ${UNTRUSTED}, on the path to ${REGISTER_SCRIPT}, can be changed by an account" >&2
-    echo "  other than you and root, and root runs that script; run this from a checkout only you and root can write." >&2
-    exit 1
-fi
-# MAVEN_DOCKERFILE names the Maven release root installs under /opt, so it is
-# screened the same way before it is read.
-if [ ! -f "${MAVEN_DOCKERFILE}" ]; then
-    echo "ERROR: ${MAVEN_DOCKERFILE} is missing; is this a complete checkout?" >&2
-    exit 1
-fi
-UNTRUSTED="$(changeable_by_others "${MAVEN_DOCKERFILE}")"
-if [ -n "${UNTRUSTED}" ]; then
-    echo "ERROR: ${UNTRUSTED}, on the path to ${MAVEN_DOCKERFILE}, can be changed by an account" >&2
-    echo "  other than you and root, and it chooses what root installs; run this from a checkout only you and root can write." >&2
-    exit 1
-fi
+# Root runs REGISTER_SCRIPT, MAVEN_DOCKERFILE chooses what root installs, and
+# fleet.sh (with the files it loads) acts as root through you, so each is screened
+# before the machine is changed at all.
+for TRUSTED_FILE in "${REGISTER_SCRIPT}" "${MAVEN_DOCKERFILE}" "${SCRIPT_DIR}/fleet.sh" \
+        "${CHECKOUT}/tools/ci/runner-role.sh" "${CHECKOUT}/tools/ci/macos/runner.sh"; do
+    if [ ! -f "${TRUSTED_FILE}" ]; then
+        echo "ERROR: ${TRUSTED_FILE} is missing; is this a complete checkout?" >&2
+        exit 1
+    fi
+    UNTRUSTED="$(changeable_by_others "${TRUSTED_FILE}")"
+    if [ -n "${UNTRUSTED}" ]; then
+        echo "ERROR: ${UNTRUSTED}, on the path to ${TRUSTED_FILE}, can be changed by an account" >&2
+        echo "  other than you and root, and this setup runs it with root's authority; run this from a checkout only you and root can write." >&2
+        exit 1
+    fi
+done
 
 case "${SERVICE_USER}" in
     ""|root|*[!a-z0-9_-]*|[!a-z_]*)

@@ -221,18 +221,22 @@ host's own runner.** Every agent host runs one FlowTree host Server — a JVM
 under launchd on macOS, under systemd on Linux — with host Nodes (which run
 jobs with the host's GPU: Metal, or CUDA) and container Nodes that start one
 worker container per job. `deploy-agent` is the whole agent deploy: a matrix
-over the repository variable `FLOWTREE_AGENT_HOSTS`, a JSON array of
-`{"server", "os", "account"}` entries, whose leg for each host runs on the
+over the agent hosts, one repository variable per host,
+`FLOWTREE_AGENT_HOST_<SERVER>` (the server upper-cased, `-` becoming `_`),
+holding `{"server", "os", "account"}`, which `deploy` gathers into the matrix.
+Its leg for each host runs on the
 runner labelled `ar-deploy-agent-<server>` and runs
 `flowtree/runtime/agent/<os>/install.sh`, which rebuilds the JARs and the
-worker image and restarts the Server. Nobody edits the variable: the install
-of a host's deploy-agent runner adds the host once the runner is online
-(`runner_role_publish_instance` in `tools/ci/runner-role.sh`), so adding a
-machine never edits this workflow. GitHub has no conditional write of a
-variable, so hosts installed at the same time could overwrite each other's
-entries; the install therefore reads the variable back after each write
-(the last allowed write too, by a read that writes nothing more) and
-repeats the update until its host is listed, and fails loudly if it never is. A Linux machine joins with one command,
+worker image and restarts the Server. Nobody writes the variables by hand:
+the install of a host's deploy-agent runner writes its host's variable once
+the runner is online (`runner_role_publish_instance` in
+`tools/ci/runner-role.sh`), so adding a machine never edits this workflow.
+GitHub has no conditional write of a variable, which is why each host has a
+variable of its own: hosts installed at the same time never write the same
+one, so none can drop another's entry, as a shared list updated by read and
+write back could. The install still reads its variable back after each write
+and repeats the write until it holds the entry, which covers two installs of
+the same host at once. A Linux machine joins with one command,
 `tools/bin/fleet linux host` (see `tools/ci/linux/README.md`); a Mac with
 `tools/bin/fleet macos install --instance deploy-agent-<server>` once its
 account and Colima are set up (see `tools/ci/macos/README.md`, "Deploying the
@@ -240,15 +244,16 @@ native macOS agent").
 
 `deploy-agent` `needs: deploy`, is gated on the same `DEPLOY_AGENTS`
 decision, and shares the `production` environment (one approval covers every
-job). When `DEPLOY_AGENTS` is true, `deploy` refuses to start unless
-`FLOWTREE_AGENT_HOSTS` is a non-empty JSON array whose every entry has
+job). When `DEPLOY_AGENTS` is true, `deploy` refuses to start unless at
+least one `FLOWTREE_AGENT_HOST_<SERVER>` variable exists and every one holds
 exactly the shape `runner_role_publish_host` writes — a `server` the fleet
 installers' `--instance` would accept (lowercase letters, digits and `-`), so
 a `deploy-agent-<server>` runner can exist for it, an `os` of `macos` or `linux`, and an `account` the fleet
 installers' `--user` would accept (lowercase, never `root`),
-with no `server` listed twice, since each leg runs on its server's
-`ar-deploy-agent-<server>` label and a repeated server would reinstall one
-host twice ("Require an agent host to deploy to", before intake is closed): GitHub
+and the variable named for that `server`, so no server is listed twice,
+since each leg runs on its server's `ar-deploy-agent-<server>` label and a
+repeated server would reinstall one host twice ("Collect the agent hosts to
+deploy to", before intake is closed): GitHub
 rejects an empty or unparseable matrix, and a malformed entry fails its leg,
 only after `deploy` has rebuilt the stack, and an operator with no host
 listed yet deploys the stack alone with `redeploy_agents=false`. Each leg brackets its install with its own quiesce, drain, `--confirm`

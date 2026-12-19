@@ -36,7 +36,8 @@ reinstalls it there. Nothing else is done on the machine, then or later.
    Server labels it `gpu=cuda` itself (`gpu=metal` on a Mac), so a job that
    requires `gpu:cuda` lands only there.
 4. Installs the deploy-agent runner as that account (the next section), which
-   also lists the machine in the repository variable `FLOWTREE_AGENT_HOSTS`.
+   also lists the machine in its own repository variable,
+   `FLOWTREE_AGENT_HOST_<SERVER>`.
    The deploy workflow installs to every host on that list, so adding a
    machine never edits the workflow.
 5. Builds the host Server as the account from a clone of the repository,
@@ -62,7 +63,7 @@ them again), updates the runner, and leaves a running host Server to the
 deploy workflow, which drains the controller before it restarts one.
 
 To take a machine out of the fleet, uninstall its runner (below) and remove
-its entry from `FLOWTREE_AGENT_HOSTS` (Settings → Secrets and variables →
+its `FLOWTREE_AGENT_HOST_<SERVER>` variable (Settings → Secrets and variables →
 Actions → Variables); a listed host whose runner is offline holds up the
 deploy legs behind it.
 
@@ -83,8 +84,8 @@ tools/bin/fleet linux install --instance deploy-agent-<server> --user flowtree
   repository the checkout was cloned from. Re-running the install reuses the
   file; delete it to be asked for a new token.
 - Once the runner is online, the install adds
-  `{"server": "<server>", "os": "linux", "account": "<user>"}` to
-  `FLOWTREE_AGENT_HOSTS`. The `deploy-agent` job of
+  `{"server": "<server>", "os": "linux", "account": "<user>"}` as
+  `FLOWTREE_AGENT_HOST_<SERVER>` (the server upper-cased, `-` becoming `_`). The `deploy-agent` job of
   `.github/workflows/deploy.yaml` runs once per entry, on the runner labelled
   `ar-deploy-agent-<server>`, and installs the host Server with
   `flowtree/runtime/agent/<os>/install.sh`.

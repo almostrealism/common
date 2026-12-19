@@ -140,11 +140,21 @@ class SetupOrderTests(unittest.TestCase):
         self.assertIn('"${MAVEN_URL}.sha512"', src)
         self.assertLess(src.index("sha512sum"), src.index("sudo tar -xzf"))
 
+    @staticmethod
+    def _screen_of(src, path):
+        """Where the screen loop that covers PATH starts; fails when no screened list names it."""
+        loop = src.index("for TRUSTED_FILE in ")
+        listed = src[loop:src.index("; do", loop)]
+        if path not in listed:
+            raise AssertionError("%s is not in the screened files: %s" % (path, listed))
+        src.index('UNTRUSTED="$(changeable_by_others "${TRUSTED_FILE}")"', loop)
+        return loop
+
     def test_the_registration_script_is_screened_before_the_machine_is_changed(self):
         """Root runs register-unit.sh, so its path is screened before any sudo step."""
         src = _source()
         definition = src.index("changeable_by_others() {")
-        screen = src.index('UNTRUSTED="$(changeable_by_others "${REGISTER_SCRIPT}")"')
+        screen = self._screen_of(src, '"${REGISTER_SCRIPT}"')
         self.assertLess(screen, src.index("sudo", definition))
         self.assertNotIn("sudo", src[src.index("\n", definition):screen])
         self.assertLess(screen, src.index('sudo "${REGISTER_SCRIPT}"'))
@@ -153,10 +163,20 @@ class SetupOrderTests(unittest.TestCase):
         """MAVEN_DOCKERFILE chooses the release root installs under /opt, so it is screened too."""
         src = _source()
         definition = src.index("changeable_by_others() {")
-        screen = src.index('UNTRUSTED="$(changeable_by_others "${MAVEN_DOCKERFILE}")"')
+        screen = self._screen_of(src, '"${MAVEN_DOCKERFILE}"')
         self.assertLess(screen, src.index("sudo", definition))
         self.assertNotIn("sudo", src[src.index("\n", definition):screen])
         self.assertLess(screen, src.index('sed -n \'s/^ARG MAVEN_VERSION=//p\''))
+
+    def test_the_runner_install_and_what_it_loads_are_screened_before_they_run(self):
+        """fleet.sh calls sudo as the administrator, so it and the files it sources are screened."""
+        src = _source()
+        for path in ('"${SCRIPT_DIR}/fleet.sh"', '"${CHECKOUT}/tools/ci/runner-role.sh"',
+                     '"${CHECKOUT}/tools/ci/macos/runner.sh"'):
+            with self.subTest(path=path):
+                screen = self._screen_of(src, path)
+                self.assertLess(screen, src.index('"${SCRIPT_DIR}/fleet.sh" install'))
+                self.assertLess(screen, src.index('"${SCRIPT_DIR}/fleet.sh" repository'))
 
     def test_only_a_plain_maven_version_reaches_the_root_install(self):
         """The version becomes a path under /opt that root extracts into and chowns."""

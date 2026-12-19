@@ -31,8 +31,8 @@ name: "Deploy Controller Stack"
 # which is not the Docker account and must not be. The agent itself is a
 # LaunchDaemon or systemd unit an administrator registers once; the job needs
 # no privilege. A host joins with one command (tools/ci/linux/README.md and
-# tools/ci/macos/README.md), which registers its runner and lists it in the
-# FLOWTREE_AGENT_HOSTS variable this workflow reads.
+# tools/ci/macos/README.md), which registers its runner and lists it in its
+# own FLOWTREE_AGENT_HOST_<SERVER> variable, which this workflow reads.
 #
 # Manual only: dispatch this workflow deliberately when you intend to deploy.
 
@@ -71,6 +71,8 @@ jobs:
     runs-on: [self-hosted, macos, ar-deploy]
     # Approval gate. Configure under: Settings -> Environments -> production
     environment: production
+    outputs:
+      agent_hosts: ${{ steps.hosts.outputs.hosts }}
     permissions:
       contents: read
       # Reads the rehearsal result of the commit being deployed.
@@ -97,37 +99,44 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 tools/ci/require_rehearsed_commit.py "$(git rev-parse HEAD)"
 
-      # deploy-agent is a matrix over FLOWTREE_AGENT_HOSTS, and GitHub refuses
-      # a matrix with no hosts (or one it cannot parse) only after this job has
-      # rebuilt the stack, and a leg with a malformed entry fails only when it
-      # runs. Refuse here instead, before anything is touched. Each entry must
-      # have the shape runner_role_publish_host (tools/ci/runner-role.sh)
-      # writes: exactly server, os (macos or linux) and account, the server in
-      # the fleet scripts' --instance grammar (lower-case letters, digits and
-      # '-'), since only such a deploy-agent-<server> runner can be installed,
-      # the account in their --user grammar and never root. No server may be
-      # listed twice: each leg targets the ar-deploy-agent-<server> label.
-      - name: Require an agent host to deploy to
+      # deploy-agent is a matrix over the agent hosts, one repository variable
+      # per host: FLOWTREE_AGENT_HOST_<SERVER>, written by the install of that
+      # host's deploy-agent runner (runner_role_publish_host in
+      # tools/ci/runner-role.sh). This step gathers them into the matrix, and
+      # refuses here, before anything is touched, rather than after the stack
+      # is rebuilt, when there are none or one is malformed. Each must be
+      # exactly server, os (macos or linux) and account, the server in the
+      # fleet scripts' --instance grammar and matching the variable's name,
+      # the account in their --user grammar and never root.
+      - name: Collect the agent hosts to deploy to
+        id: hosts
         if: env.DEPLOY_AGENTS == 'true'
         env:
-          FLOWTREE_AGENT_HOSTS: ${{ vars.FLOWTREE_AGENT_HOSTS }}
+          REPOSITORY_VARIABLES: ${{ toJSON(vars) }}
         run: |
           if ! python3 - 2>/dev/null <<'PY'
           import json, os, re, sys
-          hosts = json.loads(os.environ["FLOWTREE_AGENT_HOSTS"])
-          def valid(h):
+          prefix = "FLOWTREE_AGENT_HOST_"
+          found = {k: v for k, v in json.loads(os.environ["REPOSITORY_VARIABLES"]).items()
+                   if k.upper().startswith(prefix)}
+          def valid(name, h):
               return (isinstance(h, dict) and sorted(h) == ["account", "os", "server"]
                       and isinstance(h["server"], str)
                       and re.fullmatch(r"[a-z0-9][a-z0-9-]*", h["server"]) is not None
+                      and name.upper() == prefix + h["server"].upper().replace("-", "_")
                       and isinstance(h["account"], str)
                       and re.fullmatch(r"[a-z_][a-z0-9._-]*", h["account"]) is not None
                       and h["account"] != "root"
                       and h["os"] in ("macos", "linux"))
-          ok = isinstance(hosts, list) and hosts and all(valid(h) for h in hosts)
-          sys.exit(0 if ok and len({h["server"] for h in hosts}) == len(hosts) else 1)
+          hosts = [json.loads(v) for v in found.values()]
+          if not hosts or not all(valid(n, h) for n, h in zip(found, hosts)):
+              sys.exit(1)
+          hosts.sort(key=lambda h: h["server"])
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write("hosts=" + json.dumps(hosts, separators=(",", ":")) + "\n")
           PY
           then
-            echo "::error::FLOWTREE_AGENT_HOSTS is not a non-empty JSON array of agent hosts, each {\"server\", \"os\": macos or linux, \"account\"} with no server listed twice, so deploy-agent cannot reinstall them. Install a host's deploy-agent runner (tools/ci/linux/README.md, tools/ci/macos/README.md), which lists the host, fix or delete the variable, or dispatch with redeploy_agents=false to deploy the controller stack alone." >&2
+            echo "::error::No agent host is listed, or a FLOWTREE_AGENT_HOST_<SERVER> variable is not {\"server\", \"os\": macos or linux, \"account\"} for that server, so deploy-agent cannot reinstall them. Install a host's deploy-agent runner (tools/ci/linux/README.md, tools/ci/macos/README.md), which lists the host, fix or delete the variable, or dispatch with redeploy_agents=false to deploy the controller stack alone." >&2
             exit 1
           fi
 
@@ -329,8 +338,9 @@ jobs:
   # install.sh rebuilds the JARs and the worker image and restarts the host
   # Server, so no one restarts an agent by hand after a deploy or reboot.
   #
-  # The hosts come from the FLOWTREE_AGENT_HOSTS repository variable, a JSON
-  # array of {"server", "os", "account"} entries. Nobody edits it by hand: the
+  # The hosts come from the FLOWTREE_AGENT_HOST_<SERVER> repository variables,
+  # one {"server", "os", "account"} object per host, which `deploy` gathers
+  # (its "Collect the agent hosts" step). Nobody writes them by hand: the
   # install of a host's deploy-agent runner (`tools/bin/fleet <macos|linux>
   # install --instance deploy-agent-<server>`, or `tools/bin/fleet linux host`,
   # which runs it) adds the host once its runner is online. Adding a machine
@@ -361,7 +371,7 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        host: ${{ fromJSON(vars.FLOWTREE_AGENT_HOSTS || '[]') }}
+        host: ${{ fromJSON(needs.deploy.outputs.agent_hosts || '[]') }}
     runs-on: [self-hosted, ar-deploy-agent, "ar-deploy-agent-${{ matrix.host.server }}"]
     # Same approval gate as the container deploy. Approving the run
     # approves every job that waits on it; there is no second prompt.
@@ -439,7 +449,7 @@ jobs:
           ACCOUNT="$(id -un)"
           echo "::notice::Installing the native agent as ${ACCOUNT} on $(hostname)"
           if [ "${ACCOUNT}" != "${EXPECTED_AGENT_ACCOUNT}" ]; then
-            echo "::error::This runner is registered as '${ACCOUNT}', not '${EXPECTED_AGENT_ACCOUNT}', the account FLOWTREE_AGENT_HOSTS records for this host. Installing here would stage the agent in the wrong account's home, and that account cannot restart the agent's process. Re-run the host's deploy-agent runner install to correct the record." >&2
+            echo "::error::This runner is registered as '${ACCOUNT}', not '${EXPECTED_AGENT_ACCOUNT}', the account this host's FLOWTREE_AGENT_HOST_<SERVER> variable records. Installing here would stage the agent in the wrong account's home, and that account cannot restart the agent's process. Re-run the host's deploy-agent runner install to correct the record." >&2
             exit 1
           fi
 
@@ -458,7 +468,7 @@ jobs:
           case "${AGENT_OS}" in
             macos|linux) ;;
             *)
-              echo "::error::FLOWTREE_AGENT_HOSTS names os '${AGENT_OS}' for this host; it must be macos or linux." >&2
+              echo "::error::This host's FLOWTREE_AGENT_HOST_<SERVER> variable names os '${AGENT_OS}' for this host; it must be macos or linux." >&2
               exit 1
               ;;
           esac
