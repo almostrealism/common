@@ -22,7 +22,6 @@ import io.almostrealism.lang.LanguageOperations;
 import io.almostrealism.lang.ScopeEncoder;
 import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.scope.Scope;
-import io.almostrealism.scope.ScopeSettings;
 import io.almostrealism.streams.Semaphore;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.MemoryData;
@@ -65,7 +64,7 @@ public class CudaComputeContext extends AbstractComputeContext<CudaDataContext> 
 	/** The maximum number of blocks in a grid, for the device. */
 	private final int maxGridSize;
 
-	/** Compiled instruction sets, by signature or name. */
+	/** Compiled instruction sets, by scope name. */
 	private Map<String, CudaOperatorMap> instructionSets;
 
 	/**
@@ -93,15 +92,10 @@ public class CudaComputeContext extends AbstractComputeContext<CudaDataContext> 
 
 	@Override
 	public synchronized InstructionSet deliver(Scope scope) {
-		String key = instructionSetKey(scope.getName(), scope.signature());
+		String key = scope.getName();
 
 		if (instructionSets.containsKey(key)) {
-			if (ScopeSettings.enableInstructionSetReuse) {
-				warn("Compiling instruction set " + scope.getName() + " with duplicate signature");
-			} else {
-				warn("Recompiling instruction set " + scope.getName());
-			}
-
+			warn("Recompiling instruction set " + key);
 			instructionSets.get(key).destroy();
 		}
 
@@ -175,9 +169,9 @@ public class CudaComputeContext extends AbstractComputeContext<CudaDataContext> 
 	/**
 	 * Removes a destroyed instruction set from the cache.
 	 *
-	 * <p>The entry is found by identity rather than by recomputing its key, because the key
-	 * {@link #deliver(Scope)} stored it under depends on
-	 * {@link ScopeSettings#enableInstructionSetReuse} at that moment, which may have changed since.</p>
+	 * <p>The entry is found by identity rather than by its scope name, so that destroying an
+	 * instruction set that {@link #deliver(Scope)} has already replaced with a recompilation of the
+	 * same scope cannot remove the replacement.</p>
 	 *
 	 * @param instructions the destroyed instruction set
 	 * @throws IllegalArgumentException if the instruction set is not cached

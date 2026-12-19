@@ -111,8 +111,8 @@ public class HardwareOperatorMapTest extends TestSuiteBase {
 		TestMap(String name, TestProgram program) { super(name, program); }
 
 		@Override
-		protected TestOperator createOperator(TestProgram program, String key, int argCount) {
-			return new TestOperator(program, key, argCount);
+		protected TestOperator createOperator(String key, int argCount) {
+			return new TestOperator(getProgram(), key, argCount);
 		}
 
 		@Override
@@ -233,8 +233,8 @@ public class HardwareOperatorMapTest extends TestSuiteBase {
 		HardwareOperatorMap<TestProgram, TestOperator> map =
 				new HardwareOperatorMap<>("kernel", new TestProgram()) {
 					@Override
-					protected TestOperator createOperator(TestProgram program, String key, int argCount) {
-						return new TestOperator(program, key, argCount);
+					protected TestOperator createOperator(String key, int argCount) {
+						return new TestOperator(getProgram(), key, argCount);
 					}
 
 					@Override

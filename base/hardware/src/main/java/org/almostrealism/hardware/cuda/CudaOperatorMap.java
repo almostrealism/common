@@ -55,8 +55,8 @@ public class CudaOperatorMap extends HardwareOperatorMap<CudaProgram, CudaOperat
 	}
 
 	@Override
-	protected CudaOperator createOperator(CudaProgram program, String key, int argCount) {
-		return new CudaOperator(context, program, key, argCount);
+	protected CudaOperator createOperator(String key, int argCount) {
+		return new CudaOperator(context, getProgram(), key, argCount);
 	}
 
 	/** Removes this instruction set from the context's cache. */

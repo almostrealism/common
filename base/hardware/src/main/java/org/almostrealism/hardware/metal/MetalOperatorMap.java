@@ -102,14 +102,13 @@ public class MetalOperatorMap extends HardwareOperatorMap<MetalProgram, MetalOpe
 	 * Creates a {@link MetalOperator} for the specified kernel and argument count. Each
 	 * thread gets its own operator instance, cached per thread by {@link #get(String, int)}.
 	 *
-	 * @param program The compiled program
 	 * @param key Operator key (typically the kernel name)
 	 * @param argCount Number of buffer arguments expected by the kernel
 	 * @return the new {@link MetalOperator}
 	 */
 	@Override
-	protected MetalOperator createOperator(MetalProgram program, String key, int argCount) {
-		return new MetalOperator(context, program, key, argCount);
+	protected MetalOperator createOperator(String key, int argCount) {
+		return new MetalOperator(context, getProgram(), key, argCount);
 	}
 
 	/**

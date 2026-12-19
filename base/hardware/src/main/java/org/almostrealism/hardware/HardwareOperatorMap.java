@@ -89,7 +89,7 @@ public abstract class HardwareOperatorMap<P extends Destroyable, O extends Hardw
 
 		O op = ops.get(key);
 		if (op == null) {
-			op = createOperator(prog, key, argCount);
+			op = createOperator(key, argCount);
 			ops.put(key, op);
 			allOperators.add(op);
 		}
@@ -98,14 +98,13 @@ public abstract class HardwareOperatorMap<P extends Destroyable, O extends Hardw
 	}
 
 	/**
-	 * Creates an operator dispatching the given program.
+	 * Creates an operator dispatching this map's {@link #getProgram() program}.
 	 *
-	 * @param program  the compiled program
 	 * @param key      the operator key
 	 * @param argCount the number of arguments the kernel expects
 	 * @return the new operator
 	 */
-	protected abstract O createOperator(P program, String key, int argCount);
+	protected abstract O createOperator(String key, int argCount);
 
 	/**
 	 * Releases the resources of an operator when this map is destroyed. Does nothing by
