@@ -7,7 +7,11 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.stream.Stream;
 
 /**
  * Tests for Qwen3Tokenizer.
@@ -239,6 +243,39 @@ public class Qwen3TokenizerTest extends TestSuiteBase {
 		}
 
 		log("Through Tokenizer supertype, '" + text + "' -> " + ids.length + " tokens");
+	}
+
+	/**
+	 * Loads a minimal Hugging Face checkpoint whose {@code added_tokens_decoder} holds one token
+	 * flagged {@code special} and one that is not, and checks that both encode to their own ids
+	 * but only the special one is omitted when decoding, as the reference decoder does.
+	 *
+	 * @throws IOException if the checkpoint files cannot be written or read
+	 */
+	@Test(timeout = 5000)
+	public void checkpointSpecialAddedTokensOmittedWhenDecoding() throws IOException {
+		Path directory = Files.createTempDirectory("qwen3-tokenizer");
+		try {
+			Files.writeString(directory.resolve("vocab.json"), "{\"a\": 0, \"b\": 1}");
+			Files.writeString(directory.resolve("merges.txt"), "#version: 0.2\n");
+			Files.writeString(directory.resolve("tokenizer_config.json"),
+					"{\"added_tokens_decoder\": {"
+							+ "\"2\": {\"content\": \"<|im_start|>\", \"special\": true},"
+							+ "\"3\": {\"content\": \"<|note|>\", \"special\": false}}}");
+
+			Qwen3Tokenizer tokenizer = Qwen3Tokenizer.fromCheckpoint(directory.toString());
+			Assert.assertArrayEquals(new int[] { 2, 0, 3, 1 },
+					tokenizer.encode("<|im_start|>a<|note|>b", false, false));
+			Assert.assertEquals("a<|note|>b", tokenizer.decode(new int[] { 2, 0, 3, 1 }));
+		} finally {
+			try (Stream<Path> files = Files.list(directory)) {
+				for (Path file : files.toList()) {
+					Files.delete(file);
+				}
+			}
+
+			Files.delete(directory);
+		}
 	}
 
 	/**
