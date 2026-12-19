@@ -33,6 +33,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * A wave data provider that loads audio from files on the filesystem, in any
@@ -80,22 +81,24 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	private static final Map<String, String> identifiers = new ConcurrentHashMap<>();
 
 	/**
-	 * How many times each path has been {@link #forget(String) forgotten}. A
-	 * provider's cached {@link #header} is per instance, so it cannot be evicted
-	 * the way the shared caches are; instead each provider records the count its
-	 * header was read under and reads the header again once the count has moved,
-	 * so its metadata is invalidated together with the shared decoded samples.
+	 * Advanced by every {@link #forget(String)}, whatever the path. A provider's
+	 * cached header is per instance, so it cannot be evicted the way the shared
+	 * caches are; instead each provider records the epoch its header was read
+	 * under and reads the header again once the epoch has moved. A forget of any
+	 * path therefore costs every provider one extra header probe, but nothing is
+	 * retained per forgotten path, so this state stays one counter however many
+	 * paths are forgotten over the life of the JVM.
 	 */
-	private static final Map<String, Long> generations = new ConcurrentHashMap<>();
+	private static final AtomicLong forgetEpoch = new AtomicLong();
 
 	/**
-	 * Cached stream properties (sample rate, frame count, channel count); lazily
-	 * probed from the file header without decoding samples.
+	 * Cached stream properties (sample rate, frame count, channel count) paired
+	 * with the {@link #forgetEpoch} they were read under; lazily probed from the
+	 * file header without decoding samples. The pair is one immutable object held
+	 * in one volatile field, so a reader always sees a header together with the
+	 * epoch it was actually read under.
 	 */
-	private AudioFileHeader header;
-
-	/** The {@link #generations} count for this path when {@link #header} was read. */
-	private long headerGeneration;
+	private volatile CachedHeader header;
 
 	/** Filesystem path to the audio file. */
 	private String resourcePath;
@@ -181,7 +184,7 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 		if (path == null) return;
 		identifiers.remove(path);
 		corruptFiles.removeIf(path::equals);
-		generations.merge(path, 1L, Long::sum);
+		forgetEpoch.incrementAndGet();
 		clearKey(path);
 	}
 
@@ -249,29 +252,46 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	/**
 	 * Returns the file's stream properties, probing the header (without decoding
 	 * samples) on first use with the decoder the file's extension selects, and
-	 * caching the result. The cached header is read again once the path has been
-	 * {@link #forget(String) forgotten} since it was read. The count is taken
-	 * before the probe, so a forget racing the probe leaves the result stale and
-	 * the next call reads it again. A file that cannot be probed is recorded as
-	 * corrupt.
+	 * caching the result. The cached header is read again once any path has been
+	 * {@link #forget(String) forgotten} since it was read. The epoch is taken
+	 * before the probe and published with the header in one write, so a forget
+	 * racing the probe leaves the published pair stale and the next call reads it
+	 * again. A file that cannot be probed is recorded as corrupt.
 	 *
 	 * @return the header
 	 * @throws RuntimeException wrapping the {@link IOException} if the header
 	 *                          cannot be read, after marking the file corrupt
 	 */
 	private AudioFileHeader header() {
-		// TODO(review): header and headerGeneration are separate non-volatile fields; consider one volatile holder
-		long generation = generations.getOrDefault(resourcePath, 0L);
-		AudioFileHeader current = header;
+		long epoch = forgetEpoch.get();
+		CachedHeader current = header;
 
-		if (current == null || headerGeneration != generation) {
-			current = readTracking(() -> AudioFileType.readHeader(new File(resourcePath)));
+		if (current == null || current.epoch() != epoch) {
+			AudioFileHeader probed = readTracking(() -> AudioFileType.readHeader(new File(resourcePath)));
+			headerProbed();
+			current = new CachedHeader(probed, epoch);
 			header = current;
-			headerGeneration = generation;
 		}
 
-		return current;
+		return current.header();
 	}
+
+	/**
+	 * Called after this provider has probed its file's header and before it
+	 * publishes the result. Does nothing; it exists so a test can run a
+	 * {@link #forget(String)} at exactly this point and check that the header
+	 * published afterwards is treated as stale.
+	 */
+	protected void headerProbed() { }
+
+	/**
+	 * A probed header and the {@link #forgetEpoch} it was read under, published
+	 * together so neither can be observed without the other.
+	 *
+	 * @param header the probed stream properties
+	 * @param epoch  the forget epoch read before the probe
+	 */
+	private record CachedHeader(AudioFileHeader header, long epoch) { }
 
 	/**
 	 * Loads the audio file and returns its audio data.

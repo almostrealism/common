@@ -28,9 +28,14 @@ import org.apache.commons.codec.digest.DigestUtils;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.util.Collection;
+import java.util.Map;
 
 /**
  * Behavioral tests for {@link FileWaveDataProvider}'s lazily loaded header
@@ -419,6 +424,127 @@ public class FileWaveDataProviderTest extends TestSuiteBase {
 				newId, new FileWaveDataProvider(relative).getIdentifier());
 		Assert.assertEquals("the absolute path form is hashed again",
 				newId, new FileWaveDataProvider(relative.getAbsolutePath()).getIdentifier());
+	}
+
+	/**
+	 * {@link FileWaveDataProvider#forget(String)} retains nothing per forgotten
+	 * path: forgetting 10,000 distinct paths leaves every static map and
+	 * collection {@link FileWaveDataProvider} declares no larger than before, and
+	 * none of them holds any of the forgotten paths. A per-path record of forgets
+	 * would grow by one entry per path for the life of the JVM.
+	 *
+	 * @throws IllegalAccessException if a static field cannot be read
+	 */
+	@Test(timeout = 60000)
+	public void forgetRetainsNothingPerPath() throws IllegalAccessException {
+		String prefix = "ar-filewaveprovider-forget-bounded-" + System.nanoTime() + "-";
+		int before = retainedStaticEntries();
+
+		for (int i = 0; i < 10_000; i++) {
+			FileWaveDataProvider.forget(prefix + i);
+		}
+
+		Assert.assertTrue("forgetting distinct paths must not grow retained state",
+				retainedStaticEntries() <= before);
+
+		for (Field field : FileWaveDataProvider.class.getDeclaredFields()) {
+			if (!Modifier.isStatic(field.getModifiers())) continue;
+			field.setAccessible(true);
+			Object value = field.get(null);
+			Collection<?> entries = value instanceof Map ? ((Map<?, ?>) value).keySet()
+					: value instanceof Collection ? (Collection<?>) value : null;
+			if (entries == null) continue;
+			synchronized (entries) {
+				for (Object entry : entries) {
+					Assert.assertFalse(field.getName() + " retains a forgotten path",
+							String.valueOf(entry).startsWith(prefix));
+				}
+			}
+		}
+	}
+
+	/**
+	 * Counts the entries held by every static map and collection
+	 * {@link FileWaveDataProvider} declares.
+	 *
+	 * @return the total number of entries
+	 * @throws IllegalAccessException if a static field cannot be read
+	 */
+	private static int retainedStaticEntries() throws IllegalAccessException {
+		int total = 0;
+		for (Field field : FileWaveDataProvider.class.getDeclaredFields()) {
+			if (!Modifier.isStatic(field.getModifiers())) continue;
+			field.setAccessible(true);
+			Object value = field.get(null);
+			if (value instanceof Map) total += ((Map<?, ?>) value).size();
+			else if (value instanceof Collection) total += ((Collection<?>) value).size();
+		}
+		return total;
+	}
+
+	/**
+	 * A {@link FileWaveDataProvider#forget(String)} that lands after a provider
+	 * has probed its header but before it publishes it leaves the published header
+	 * stale: the next metadata call probes the file again and reports the rewritten
+	 * file's metadata. The race is reproduced deterministically by rewriting and
+	 * forgetting the file from {@link FileWaveDataProvider#headerProbed()} on the
+	 * first probe only.
+	 *
+	 * @throws IOException if the fixture cannot be written
+	 */
+	@Test(timeout = 60000)
+	public void forgetBetweenProbeAndPublishForcesReread() throws IOException {
+		File file = File.createTempFile("ar-filewaveprovider-forgetrace", ".wav");
+		file.deleteOnExit();
+		Files.copy(writeWav(1, 50, 44100).toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+		File rewrite = writeWav(2, 96, 48000);
+
+		ProbeHookProvider provider = new ProbeHookProvider(file, () -> {
+			try {
+				Files.copy(rewrite.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+			} catch (IOException e) {
+				throw new UncheckedIOException(e);
+			}
+			FileWaveDataProvider.forgetFile(file);
+		});
+
+		Assert.assertEquals("the racing call returns what it probed", 1, provider.getChannelCount());
+		Assert.assertEquals(1, provider.probes);
+
+		Assert.assertEquals("the next call reads the header again", 2, provider.getChannelCount());
+		Assert.assertEquals(2, provider.probes);
+		Assert.assertEquals(48000, provider.getSampleRate());
+		Assert.assertEquals(96L, provider.getCountLong());
+		Assert.assertEquals("no further forget, so the header stays cached", 2, provider.probes);
+	}
+
+	/**
+	 * Counts header probes and runs an action from the first one, between the
+	 * probe and the publish of its result.
+	 */
+	private static class ProbeHookProvider extends FileWaveDataProvider {
+		/** The action to run from the first probe only. */
+		private final Runnable onFirstProbe;
+
+		/** How many times the header has been probed. */
+		int probes;
+
+		/**
+		 * Creates a provider for the given file.
+		 *
+		 * @param file         the file to wrap
+		 * @param onFirstProbe the action to run between the first probe and its publish
+		 */
+		ProbeHookProvider(File file, Runnable onFirstProbe) {
+			super(file);
+			this.onFirstProbe = onFirstProbe;
+		}
+
+		/** Counts the probe and, on the first one, runs the action. */
+		@Override
+		protected void headerProbed() {
+			if (++probes == 1) onFirstProbe.run();
+		}
 	}
 
 	/**
