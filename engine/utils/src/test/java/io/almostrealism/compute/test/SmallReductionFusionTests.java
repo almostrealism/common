@@ -249,8 +249,8 @@ public class SmallReductionFusionTests extends TestSuiteBase {
 	 * @param graph   the graph to compile
 	 * @return the compiled graph
 	 */
-	private Evaluable<? extends PackedCollection> compile(OperationProfileNode profile,
-														  Supplier<Evaluable<? extends PackedCollection>> graph) {
+	private static Evaluable<? extends PackedCollection> compile(OperationProfileNode profile,
+																 Supplier<Evaluable<? extends PackedCollection>> graph) {
 		Hardware.getLocalHardware().assignProfile(profile);
 
 		try {
@@ -270,7 +270,7 @@ public class SmallReductionFusionTests extends TestSuiteBase {
 	 * @param iterations the number of evaluations
 	 * @return the elapsed time of all evaluations, in nanoseconds
 	 */
-	private long time(Evaluable<? extends PackedCollection> evaluable, int iterations) {
+	private static long time(Evaluable<? extends PackedCollection> evaluable, int iterations) {
 		long start = System.nanoTime();
 		for (int i = 0; i < iterations; i++) {
 			evaluable.evaluate().destroy();
