@@ -335,6 +335,106 @@ public class AudioLayerGroupLibraryTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A save that fails after its members are indexed takes back exactly the
+	 * index entries it added, and no others.
+	 *
+	 * <p>The library already holds a claimed member, and the group store already
+	 * holds a group whose member's file was lost. That file is then put back into
+	 * the library folder without the library indexing it. A save is made of a
+	 * group reusing the claimed member, naming the put-back file as the target of
+	 * its own copy of that content, and adding one new member; the group store
+	 * refuses to write it, so the save fails only after all three members have
+	 * been indexed. Indexing the put-back file was this save's doing, so once it
+	 * fails the file must not stay claimed by the older group; the claimed member
+	 * was indexed before, so it must stay claimed.</p>
+	 */
+	@Test(timeout = 180000)
+	public void failedSaveForgetsOnlyTheFilesItFirstIndexed() throws Exception {
+		File kept = stagingWav("kept", 220.0);
+		String keptId = identifier(kept);
+		File returned = stagingWav("returned", 330.0);
+		String returnedId = identifier(returned);
+		File fresh = stagingWav("fresh", 550.0);
+		String freshId = identifier(fresh);
+
+		Audio.AudioLayerGroup lost = Audio.AudioLayerGroup.newBuilder()
+				.setKey("lost-member")
+				.addLayers(Audio.AudioLayer.newBuilder()
+						.setLayerId("returned")
+						.setAudioRef(returnedId))
+				.build();
+
+		Audio.AudioLayerGroup failing = Audio.AudioLayerGroup.newBuilder()
+				.setKey("refused")
+				.addLayers(audioLayer("kept", keptId))
+				.addLayers(audioLayer("returned", returnedId))
+				.addLayers(audioLayer("fresh", freshId))
+				.build();
+
+		File keptFile = new File(libraryRoot.toFile(), "kept.wav");
+		File returnedFile = new File(libraryRoot.toFile(), "returned.wav");
+		File freshFile = new File(libraryRoot.toFile(), "fresh.wav");
+
+		Ctx ctx = new Ctx(true, failing.getKey());
+
+		try {
+			Optional<String> keptKey = ctx.coordinator.includeGroup(
+					Audio.AudioLayerGroup.newBuilder()
+							.setKey("kept-group")
+							.addLayers(audioLayer("kept", keptId))
+							.build(),
+					byLayerId(Map.of("kept", kept)), layer -> keptFile);
+			Assert.assertTrue("The first group should save", keptKey.isPresent());
+			ctx.groupStore.put(lost);
+			ctx.rescan();
+
+			// Put back after the rescan, so the library has not indexed it
+			Files.copy(returned.toPath(), returnedFile.toPath());
+			Assert.assertNull("The put-back file starts unindexed",
+					ctx.library.indexedFileFor(returnedId));
+
+			Set<String> claimedBefore = ctx.coordinator.claimedPaths();
+			Assert.assertEquals("Only the saved member is claimed before the failed save",
+					Set.of(keptFile.getCanonicalPath()), claimedBefore);
+
+			Map<String, File> targets = Map.of("kept", keptFile,
+					"returned", returnedFile, "fresh", freshFile);
+			Optional<String> key = ctx.coordinator.includeGroup(failing,
+					byLayerId(Map.of("kept", kept, "returned", returned, "fresh", fresh)),
+					layer -> targets.get(layer.getLayerId()));
+			Assert.assertTrue("The save must fail when the group store refuses it", key.isEmpty());
+			Assert.assertNull("No group should be stored", ctx.groupStore.get(failing.getKey()));
+
+			Set<String> claimed = ctx.coordinator.claimedPaths();
+			Assert.assertEquals("A failed save must leave exactly the claims there were before it",
+					claimedBefore, claimed);
+			Assert.assertFalse("The file the failed save first indexed must not stay claimed",
+					claimed.contains(returnedFile.getCanonicalPath()));
+			Assert.assertNull("The file the failed save first indexed must be forgotten",
+					ctx.library.indexedFileFor(returnedId));
+			Assert.assertTrue("The put-back file was not written by the save and must remain",
+					returnedFile.isFile());
+
+			Assert.assertFalse("The member the failed save wrote must be deleted", freshFile.exists());
+			Assert.assertNull("The member the failed save wrote must be forgotten",
+					ctx.library.indexedFileFor(freshId));
+			Assert.assertFalse("The member the failed save analysed must leave the store",
+					ctx.store.containsKey(freshId));
+
+			File keptResolved = ctx.library.indexedFileFor(keptId);
+			Assert.assertNotNull("The member indexed before the save must stay indexed", keptResolved);
+			Assert.assertEquals("The member indexed before the save must resolve as before",
+					keptFile.getCanonicalFile(), keptResolved.getCanonicalFile());
+			Assert.assertTrue("The member indexed before the save must stay claimed",
+					claimed.contains(keptFile.getCanonicalPath()));
+			Assert.assertTrue("The member analysed before the save must stay in the store",
+					ctx.store.containsKey(keptId));
+		} finally {
+			ctx.close();
+		}
+	}
+
+	/**
 	 * A path a rolled-back save wrote, indexed and analysed, then deleted, can be
 	 * written again by a later save with different audio. The content identity
 	 * cached for that path must not outlive the file it described: the later
@@ -830,6 +930,20 @@ public class AudioLayerGroupLibraryTest extends TestSuiteBase {
 		 *                    library tree in Rings does
 		 */
 		Ctx(boolean keepListing) {
+			this(keepListing, null);
+		}
+
+		/**
+		 * Opens fresh store, library, group store, and coordinator instances,
+		 * with a group store that refuses to write the group with the given key.
+		 *
+		 * @param keepListing whether the library's file tree keeps its listing of
+		 *                    the root until {@link #rescan() rescanned}
+		 * @param refusedKey  the key of a group whose write fails, so a save of it
+		 *                    fails after every member has been stored and indexed;
+		 *                    {@code null} refuses nothing
+		 */
+		Ctx(boolean keepListing, String refusedKey) {
 			this.store = new ProtobufWaveDetailsStore(storeDir.toFile());
 			this.listedRoot = keepListing ? new ListedRoot(libraryRoot.toFile()) : null;
 			this.library = new AudioLibrary(keepListing ? listedRoot
@@ -838,7 +952,16 @@ public class AudioLayerGroupLibraryTest extends TestSuiteBase {
 					.setFeatureProvider(new LogSpectrumFeatureProvider(
 						DiskStoreAudioLibraryTest.FEATURE_FRAMES,
 						DiskStoreAudioLibraryTest.FEATURE_BINS, SAMPLE_RATE, SAMPLE_DURATION));
-			this.groupStore = new ProtobufLayerGroupStore(groupDir.toFile());
+			this.groupStore = new ProtobufLayerGroupStore(groupDir.toFile()) {
+				@Override
+				public void put(Audio.AudioLayerGroup group) {
+					if (group.getKey().equals(refusedKey)) {
+						throw new IllegalStateException("Refusing to write " + refusedKey);
+					}
+
+					super.put(group);
+				}
+			};
 			this.coordinator = new AudioLayerGroupLibrary(library, groupStore, libraryRoot.toFile());
 		}
 

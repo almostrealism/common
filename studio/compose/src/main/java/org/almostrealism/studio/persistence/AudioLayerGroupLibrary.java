@@ -651,9 +651,11 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 	 *
 	 * <p>Every member is indexed as it is stored, so the group claims its
 	 * members (see {@link #claimedPaths()}) as soon as this returns, without
-	 * waiting for the library to be refreshed. A member written by a save that
-	 * is then rolled back is deleted and forgotten by the index again, so a
-	 * failed save leaves no entry behind for a file it removed.</p>
+	 * waiting for the library to be refreshed. A save that is then rolled back
+	 * deletes the members it wrote and makes the index forget every file it was
+	 * the first to index, including a member that was already on disk at its
+	 * target, so a failed save leaves no file claimed that was not claimed
+	 * before it; files the index recorded before the save stay indexed.</p>
 	 *
 	 * @param group        the staged group to save
 	 * @param wavSource    resolves the source WAV file for an audio layer
@@ -671,8 +673,7 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 			return Optional.empty();
 		}
 
-		List<File> wavsWritten = new ArrayList<>();
-		List<String> idsAdded = new ArrayList<>();
+		Additions added = new Additions();
 		Audio.AudioLayerGroup.Builder slim = group.toBuilder();
 
 		try {
@@ -688,8 +689,7 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 				Audio.AudioLayer layer = group.getLayers(i);
 				if (!layer.hasAudio()) continue;
 
-				String md5 = stripAndStoreLayer(layer, wavSource, targetSource,
-						wavsWritten, idsAdded);
+				String md5 = stripAndStoreLayer(layer, wavSource, targetSource, added);
 				slim.setLayers(i, layer.toBuilder().setAudioRef(md5).build());
 			}
 
@@ -699,15 +699,16 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 			return Optional.of(slimGroup.getKey());
 		} catch (Exception e) {
 			warn("Failed to save group " + group.getKey() + " (" + e.getMessage() + "); rolling back");
-			rollback(wavsWritten, idsAdded);
+			added.rollback();
 			return Optional.empty();
 		}
 	}
 
 	/**
 	 * Materialises a single audio layer into the main details store and returns
-	 * its MD5 identifier. Records newly-written WAVs and newly-added store ids
-	 * into the supplied rollback accumulators.
+	 * its MD5 identifier. Records the WAVs it writes, the store ids it adds and
+	 * the files it newly indexes into {@code added}, so a failed save can undo
+	 * exactly those.
 	 *
 	 * <p>A member already in the library is referenced where it lies: the content
 	 * is identical by construction, and copying it again under a second name would
@@ -732,8 +733,7 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 	 * @param wavSource    per-layer source WAV resolver
 	 * @param targetSource per-layer destination resolver, or {@code null} to
 	 *                     write to {@code <libraryRoot>/<md5>.wav}
-	 * @param wavsWritten  accumulator for WAVs created by this call
-	 * @param idsAdded     accumulator for store ids added by this call
+	 * @param added        what this save has added so far, for rollback
 	 * @return the member's MD5 identifier (its {@code audio_ref})
 	 * @throws GroupSaveException if the source WAV is missing, a different file
 	 *         already occupies the target name, the copy fails, or analysis fails
@@ -741,7 +741,7 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 	private String stripAndStoreLayer(Audio.AudioLayer layer,
 									  Function<Audio.AudioLayer, File> wavSource,
 									  Function<Audio.AudioLayer, File> targetSource,
-									  List<File> wavsWritten, List<String> idsAdded) {
+									  Additions added) {
 		File source = wavSource == null ? null : wavSource.apply(layer);
 		if (source == null || !source.isFile()) {
 			throw new GroupSaveException("No source WAV for audio layer " + layer.getLayerId());
@@ -774,18 +774,23 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 				}
 			} else {
 				copyWav(source, target);
-				wavsWritten.add(target);
+				added.wavsWritten.add(target);
 			}
 		}
 
-		// Index now so later members of this save can reuse it
+		// Index now so later members of this save can reuse it. A file the index
+		// did not already record under md5 is an addition of this save, whether
+		// the save wrote it or found it already on disk, and rollback forgets it.
+		// A file the save wrote is always forgotten, even if a stale entry already
+		// named its path, since rollback deletes it.
+		if (added.wavsWritten.contains(target) || !indexedAs(md5, target)) added.filesIndexed.add(target);
 		library.indexFile(target);
 
 		WaveDetails details = library.getDetailsForFileAwait(target.getAbsolutePath(), true);
 		if (details == null) {
 			throw new GroupSaveException("Analysis failed for audio layer " + layer.getLayerId());
 		}
-		if (!storeHadBefore) idsAdded.add(md5);
+		if (!storeHadBefore) added.idsAdded.add(md5);
 
 		return md5;
 	}
@@ -833,27 +838,76 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 	}
 
 	/**
-	 * Undoes the WAVs and index entries added during a failed
-	 * {@link #includeGroup}. Details-store entries are removed first so a
-	 * partially written store does not reference a since-deleted WAV, and each
-	 * WAV this save wrote is forgotten by the file index once it is deleted.
-	 * A member that was already in the library before the save stays indexed,
-	 * because its file stays.
+	 * Returns whether the library's file index already records {@code file} as
+	 * holding {@code md5}, comparing canonical paths so a file named two ways is
+	 * one file.
+	 *
+	 * @param md5  the content identifier
+	 * @param file the file
+	 * @return whether the index records the file under that identifier
 	 */
-	private void rollback(List<File> wavsWritten, List<String> idsAdded) {
-		for (String id : idsAdded) {
-			try {
-				library.remove(id);
-			} catch (Exception e) {
-				warn("Rollback: could not remove index entry " + id + " (" + e.getMessage() + ")");
+	private boolean indexedAs(String md5, File file) {
+		String path = canonicalPath(file);
+		if (path == null) return false;
+
+		return library.getContentGroups().filesFor(md5).stream()
+				.map(this::canonicalPath)
+				.anyMatch(path::equals);
+	}
+
+	/**
+	 * What one {@link #includeGroup} call has added to the library so far, so
+	 * that a failed save can take back exactly that and nothing that was there
+	 * before it.
+	 */
+	private final class Additions {
+		/** WAVs this save wrote. */
+		private final List<File> wavsWritten = new ArrayList<>();
+		/** Details-store ids this save added. */
+		private final List<String> idsAdded = new ArrayList<>();
+		/**
+		 * Files this save indexed that the index did not already record under
+		 * their content: every file it wrote, and any file already on disk that
+		 * it was the first to index.
+		 */
+		private final List<File> filesIndexed = new ArrayList<>();
+
+		/**
+		 * Undoes everything this save added. Details-store entries are removed
+		 * first so a partially written store does not reference a since-deleted
+		 * WAV; each WAV this save wrote is then deleted; and every file this save
+		 * newly indexed is forgotten by the file index, whether or not it was
+		 * deleted. A file left on disk is then unknown to the index again, exactly
+		 * as before the save, so no stored group that names its content claims it
+		 * because of a save that did not happen. A file the index already
+		 * recorded under its content before the save stays indexed.
+		 *
+		 * <p>Forgetting a file drops it from every identifier. Before the save it
+		 * was recorded under none that matched its content; an entry under a
+		 * different identifier would have named content the file no longer
+		 * holds, which the save's indexing corrected and which is not restored.</p>
+		 */
+		void rollback() {
+			for (String id : idsAdded) {
+				try {
+					library.remove(id);
+				} catch (Exception e) {
+					warn("Rollback: could not remove index entry " + id + " (" + e.getMessage() + ")");
+				}
 			}
-		}
-		for (File wav : wavsWritten) {
-			try {
-				Files.deleteIfExists(wav.toPath());
-				library.forgetFile(wav);
-			} catch (Exception e) {
-				warn("Rollback: could not delete " + wav + " (" + e.getMessage() + ")");
+			for (File wav : wavsWritten) {
+				try {
+					Files.deleteIfExists(wav.toPath());
+				} catch (Exception e) {
+					warn("Rollback: could not delete " + wav + " (" + e.getMessage() + ")");
+				}
+			}
+			for (File file : filesIndexed) {
+				try {
+					library.forgetFile(file);
+				} catch (Exception e) {
+					warn("Rollback: could not forget " + file + " (" + e.getMessage() + ")");
+				}
 			}
 		}
 	}
