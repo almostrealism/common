@@ -283,12 +283,13 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	 * nothing.</p>
 	 *
 	 * <p>Data that keeps the memory it already has (a {@code null} delegate) cannot be given a
-	 * layout that addresses more elements than that memory, which is not reallocated. A shorter
-	 * layout is accepted, and the memory is still deallocated with the length it was allocated
-	 * with.</p>
+	 * layout that, from {@code offset}, addresses more elements than that memory, which is not
+	 * reallocated, nor a negative offset into it. A shorter layout is accepted, and the memory is
+	 * still deallocated with the length it was allocated with.</p>
 	 *
 	 * @throws HardwareException if this data has memory of its own, {@code m} is {@code null},
-	 *                           and {@code order} addresses more elements than that memory
+	 *                           and {@code offset} is negative or {@code order} addresses more
+	 *                           elements from {@code offset} than that memory
 	 */
 	@Override
 	public void setDelegate(MemoryData m, int offset, TraversalOrdering order) {
@@ -298,9 +299,9 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 
 		try {
 			checkDelegate(m, offset);
-			if (m == null && allocated >= 0 && getDelegatedLength() > allocated) {
-				throw new HardwareException("A layout of " + getDelegatedLength() +
-						" elements exceeds the " + allocated + " elements of the memory of this data");
+			if (m == null && allocated >= 0 && (offset < 0 || (long) offset + getDelegatedLength() > allocated)) {
+				throw new HardwareException("A layout of " + getDelegatedLength() + " elements at " +
+						offset + " exceeds the " + allocated + " elements of the memory of this data");
 			}
 		} catch (RuntimeException e) {
 			if (order != previous) setLayout(previous);

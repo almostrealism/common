@@ -905,6 +905,57 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 	}
 
 	/**
+	 * A layout of owned memory is bounded from the offset it starts at: a layout that fits the
+	 * memory only from its start is refused at a later offset, as is a negative offset, and
+	 * either refusal leaves the layout and offset as they were.
+	 */
+	@Test(timeout = 10000)
+	public void layoutBeyondOwnMemoryAtOffsetIsRefused() {
+		PackedCollection owned = pack(1.0, 2.0);
+
+		for (int offset : new int[] { 1, -1 }) {
+			try {
+				owned.setDelegate(null, offset, new DefaultTraversalOrdering(2));
+				Assert.fail("a layout of two elements at " + offset + " does not fit in memory of two");
+			} catch (HardwareException expected) {
+				assertTrue(expected.getMessage(), expected.getMessage().contains("exceeds the 2 elements"));
+			}
+
+			Assert.assertNull(owned.getMemOrdering());
+			assertEquals(0, owned.getOffset());
+			assertTrue(Arrays.equals(new double[] { 1.0, 2.0 }, owned.toArray()));
+		}
+
+		TraversalOrdering single = new ExplicitIndexTraversalOrdering(pack(0, -1));
+		owned.setDelegate(null, 1, single);
+		assertEquals(1, owned.getOffset());
+		assertEquals(2.0, owned.toDouble(0));
+		assertEquals(0.0, owned.toDouble(1));
+	}
+
+	/**
+	 * A collection over ordered data that is itself a view at a non-zero offset of its memory
+	 * reads that memory from where the data reads it, through the data's ordering, both on the
+	 * host and in a kernel, and so does a view of it from a later logical element.
+	 */
+	@Test(timeout = 60000)
+	public void collectionOverOffsetOrderedDataReadsFromItsOffset() {
+		PackedCollection buffer = pack(1.0, 2.0, 3.0, 10.0, 20.0, 30.0, 40.0);
+		Bytes data = new Bytes(4, 1, buffer, 3, new ExplicitIndexTraversalOrdering(pack(2, 0, 3, 1)));
+		assertTrue(Arrays.equals(new double[] { 30.0, 10.0, 40.0, 20.0 }, data.toArray()));
+
+		PackedCollection whole = new PackedCollection(shape(4), 0, data, 0);
+		assertEquals(3, whole.getOffset());
+		assertTrue(Arrays.equals(new double[] { 30.0, 10.0, 40.0, 20.0 }, whole.toArray()));
+		assertEvaluatesTo(new double[] { 60.0, 20.0, 80.0, 40.0 }, () -> c(2).multiply(cp(whole)));
+
+		PackedCollection tail = new PackedCollection(shape(2), 0, data, 2);
+		assertEquals(3, tail.getOffset());
+		assertTrue(Arrays.equals(new double[] { 40.0, 20.0 }, tail.toArray()));
+		assertEvaluatesTo(new double[] { 80.0, 40.0 }, () -> c(2).multiply(cp(tail)));
+	}
+
+	/**
 	 * Owned memory given a shorter layout is still deallocated with the length it was allocated
 	 * with, by destruction and by reassignment, and so is each version of it cached on another
 	 * provider; a layout up to that length remains acceptable after a shorter one.
