@@ -17,6 +17,7 @@
 package org.almostrealism.ml;
 
 import io.almostrealism.collect.TraversalPolicy;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.junit.Test;
 
@@ -147,6 +148,50 @@ public class TransformerResamplingShapeTest extends SAMEResamplingTestBase {
 		PackedCollection probs = eval(softmaxLastAxis(cp(scores)));
 		assertRowSoftmax(scores, probs, 2, 4);
 		assertEquals(0.25, probs.valueAt(1, 2), 1e-6);
+	}
+
+	/**
+	 * The Jacobian of {@link TransformerResamplingFeatures#softmaxLastAxis} on a rank-1 input must be
+	 * the softmax Jacobian {@code p_i (delta_ij - p_j)}, so the row maximum held constant by the stable
+	 * formulation contributes no gradient.
+	 */
+	@Test(timeout = 120000)
+	public void softmaxRank1Jacobian() {
+		assertSoftmaxJacobian(new PackedCollection(shape(5)).randnFill(), 1, 5);
+	}
+
+	/**
+	 * The Jacobian of {@link TransformerResamplingFeatures#softmaxLastAxis} on a rank-2 input must be
+	 * block diagonal: each row's softmax Jacobian, and zero between different rows.
+	 */
+	@Test(timeout = 120000)
+	public void softmaxRank2Jacobian() {
+		assertSoftmaxJacobian(new PackedCollection(shape(2, 3)).randnFill(), 2, 3);
+	}
+
+	/**
+	 * Asserts that the Jacobian of {@code softmaxLastAxis(scores)} with respect to {@code scores}
+	 * is, for every pair of elements in the same row, {@code p_i (delta_ij - p_j)}, and zero for
+	 * every pair in different rows.
+	 *
+	 * @param scores the logits, of any shape whose last axis has {@code cols} elements
+	 * @param rows   the number of rows
+	 * @param cols   the length of each row
+	 */
+	protected void assertSoftmaxJacobian(PackedCollection scores, int rows, int cols) {
+		CollectionProducer in = cp(scores);
+		double[] probs = softmaxLastAxis(in).evaluate().toArray();
+		double[] jacobian = softmaxLastAxis(in).delta(in).evaluate().toArray();
+		int n = rows * cols;
+		assertEquals(n * n, jacobian.length);
+
+		for (int i = 0; i < n; i++) {
+			for (int j = 0; j < n; j++) {
+				double expected = i / cols != j / cols ? 0.0
+						: probs[i] * ((i == j ? 1.0 : 0.0) - probs[j]);
+				assertEquals(expected, jacobian[i * n + j], 1e-6);
+			}
+		}
 	}
 
 	/**
