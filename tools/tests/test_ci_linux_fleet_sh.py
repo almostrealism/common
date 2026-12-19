@@ -490,8 +490,8 @@ class SystemToolScreenTests(unittest.TestCase):
         os.chmod(self.dir, 0o755)
         self.addCleanup(shutil.rmtree, self.dir, True)
         self.helpers = _functions("untrusted_path", "untrusted_target", "untrusted_ancestor",
-                                  "untrusted_program", "screen_walk_tools",
-                                  "screen_system_tools")
+                                  "untrusted_program", "system_regular_file", "root_only_chain",
+                                  "screen_walk_tools", "screen_system_tools")
 
     def _screen(self, *tools):
         script = self.helpers + 'SYSTEM_TOOLS=("$@")\nscreen_system_tools\necho ok\n'
@@ -549,6 +549,34 @@ class SystemToolScreenTests(unittest.TestCase):
         result = self._screen(link)
         self.assertEqual(1, result.returncode)
         self.assertIn("%s, on the way to %s" % (link, link), result.stderr)
+
+
+    def _chain(self, path):
+        script = self.helpers + 'root_only_chain "$(system_regular_file perl)" "$1" && echo ok\n'
+        return _bash(script, path)
+
+    def test_a_link_only_root_can_redirect_passes_the_chain(self):
+        """Some distributions ship coreutils as links to one program; such a link is accepted."""
+        if not os.path.islink("/bin/sh"):
+            self.skipTest("/bin/sh is not a link on this host")
+        result = self._chain("/bin/sh")
+        self.assertEqual("ok\n", result.stdout, result.stderr)
+
+    def test_a_link_into_a_directory_root_does_not_own_fails_the_chain(self):
+        target = os.path.join(self.dir, "real")
+        with open(target, "w") as f:
+            f.write("#!/bin/sh\n")
+        os.chmod(target, 0o755)
+        link = os.path.join(self.dir, "tool")
+        os.symlink(target, link)
+        result = self._chain(link)
+        self.assertEqual(1, result.returncode)
+        self.assertEqual("", result.stdout)
+
+    def test_a_dangling_link_fails_the_chain(self):
+        result = self._chain("/usr/bin/" + os.path.basename(self.dir) + "-missing")
+        self.assertEqual(1, result.returncode)
+        self.assertEqual("", result.stdout)
 
 
 class RunnerPathEntryTests(unittest.TestCase):

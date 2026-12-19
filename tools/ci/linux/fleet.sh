@@ -333,30 +333,87 @@ ${hops}
 EOF
 }
 
+# Prints the path of a regular file (not a link) that sits directly in
+# /usr/bin, /bin, /usr/sbin or /sbin and that PATH resolves TOOL to, judged by
+# bash builtins alone; nothing, with status 1, otherwise. Only root can
+# replace such a file.
+system_regular_file() {
+    local path dir
+    path="$(command -v "$1" 2>/dev/null || true)"
+    [ -n "${path}" ] && [ -f "${path}" ] && [ ! -L "${path}" ] || return 1
+    dir="$(cd -P -- "${path%/*}" 2>/dev/null && pwd -P)" || return 1
+    case "${dir}" in
+        /usr/bin|/bin|/usr/sbin|/sbin) echo "${path}" ;;
+        *) return 1 ;;
+    esac
+}
+
+# Succeeds when every component on the way to PATH, through each link it
+# meets, is owned by root, and every directory and file among them is
+# writable by root alone, so that only root can redirect or replace what PATH
+# leads to; the walk runs in PERL, which needs nothing else to read links.
+root_only_chain() {
+    local perl="$1" path="$2"
+    # The script is single-quoted on purpose: perl reads it, not the shell.
+    # shellcheck disable=SC2016
+    PERL5LIB="" PERL5OPT="" "${perl}" -e '
+        my ($p, $n, $cur) = ($ARGV[0], 0, "");
+        sub safe { my @s = lstat $_[0] or exit 1; exit 1 if $s[4] != 0 || (!-l _ && ($s[2] & 022)); }
+        sub parts { return grep { length && $_ ne "." } split m{/}, $_[0]; }
+        exit 1 unless $p =~ m{^/};
+        safe("/");
+        my @todo = parts($p);
+        while (@todo) {
+            my $c = shift @todo;
+            if ($c eq "..") { $cur =~ s{/[^/]*\z}{}; next; }
+            my $q = "$cur/$c";
+            safe($q);
+            if (-l _) {
+                exit 1 if ++$n > 40;
+                my $t = readlink $q;
+                exit 1 unless defined $t;
+                $cur = "" if $t =~ m{^/};
+                unshift @todo, parts($t);
+            } else {
+                $cur = $q;
+            }
+        }
+        exit((-f $cur && !-l $cur) ? 0 : 1);' "${path}"
+}
+
 # Exits unless each program untrusted_program's walk and the checks it calls
 # run (id, dirname, basename, readlink, stat, ls and cut), and /bin/bash, the
-# shell that runs the walk, is a regular file (not a
-# link) sitting directly in a system directory, judged by bash builtins alone:
-# the walk cannot vouch for the programs it runs to do the vouching, so a link
-# there, which could lead anywhere, is refused before any of them runs. A
-# regular file in a system directory can only be replaced by root; the walk
-# then screens each of them again like every other recorded tool.
+# shell that runs the walk, sits directly in a system directory, judged
+# without running any of them: the walk cannot vouch for the programs it runs
+# to do the vouching. Each must be a regular file there, or a link there whose
+# whole chain only root can change (root_only_chain, run by a perl that is
+# itself a regular file in a system directory), as the coreutils of some
+# distributions are links to one shared program. A link that could lead
+# anywhere is refused before any of them runs; the walk then screens each of
+# them again like every other recorded tool.
 screen_walk_tools() {
-    local tool path dir
+    local tool path dir perl
     for tool in id dirname basename readlink stat ls cut /bin/bash; do
+        system_regular_file "${tool}" >/dev/null && continue
         path="$(command -v "${tool}" 2>/dev/null || true)"
         dir=""
-        if [ -n "${path}" ] && [ -f "${path}" ] && [ ! -L "${path}" ]; then
+        if [ -n "${path}" ] && [ -L "${path}" ]; then
             dir="$(cd -P -- "${path%/*}" 2>/dev/null && pwd -P)" || dir=""
         fi
         case "${dir}" in
-            /usr/bin|/bin|/usr/sbin|/sbin) ;;
-            *)
-                echo "ERROR: ${path:-${tool}} is not a regular file directly in /usr/bin, /bin, /usr/sbin or /sbin;" >&2
-                echo "  this script runs it to screen every other program, so it must not be a link." >&2
+            /usr/bin|/bin|/usr/sbin|/sbin)
+                perl="$(system_regular_file perl)" || perl=""
+                if [ -n "${perl}" ] && root_only_chain "${perl}" "${path}"; then
+                    continue
+                fi
+                echo "ERROR: ${path} is a link in ${dir} that an account other than root could redirect," >&2
+                echo "  or no perl in a system directory can follow it; this script runs it to screen every other program." >&2
                 exit 1
                 ;;
         esac
+        echo "ERROR: ${path:-${tool}} is not a regular file directly in /usr/bin, /bin, /usr/sbin or /sbin," >&2
+        echo "  nor a link there; this script runs it to screen every other program." >&2
+        exit 1
     done
 }
 

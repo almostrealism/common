@@ -458,10 +458,14 @@ fi
 # The first run builds, stages everything and stops because the unit is not
 # registered. Registering it is the one step that needs root; it runs from
 # this checkout, which the service account cannot change, never from SOURCE.
+# The installer renders the unit only after a successful build and staging,
+# so a unit left by an earlier run is removed first: the file existing then
+# proves this run got that far, whatever the installer's status says.
 INSTALLER="${SOURCE}/flowtree/runtime/agent/linux/install.sh"
 if [ "$(systemctl show -p LoadState --value "${AGENT_UNIT}.service" 2>/dev/null)" != loaded ]; then
-    as_service /bin/bash "${INSTALLER}" || true
     RENDERED="${AGENT_HOME}/conf/${AGENT_UNIT}.service"
+    as_service /bin/rm -f "${RENDERED}"
+    as_service /bin/bash "${INSTALLER}" || true
     if ! sudo test -f "${RENDERED}"; then
         echo "ERROR: the install did not get as far as rendering ${RENDERED}; see its output above." >&2
         exit 1

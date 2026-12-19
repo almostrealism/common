@@ -265,9 +265,11 @@ runner_role_write_env() {
 # install that changed the account is enough. PAT is the runner role's token;
 # it goes to curl through a config file on stdin, as everywhere in this file.
 # The variable is created when the repository has none. Fails (status 1, the
-# reason on stderr) when GitHub refuses the token or the variable holds
-# something other than such an array; the host is then not deployed to until
-# the entry is added.
+# reason on stderr) when GitHub refuses the token or the variable, with this
+# entry added, is not such an array: every entry an object holding exactly
+# those three strings, server and account plain names and os macos or linux,
+# since each becomes a runner label and a deploy check. The host is then not
+# deployed to until the entry is added.
 runner_role_publish_host() {
     local repository="$1" pat="$2" server="$3" os_label="$4" account="$5"
     local curl jq api response status current updated method url body
@@ -297,10 +299,17 @@ runner_role_publish_host() {
     # The filter is single-quoted on purpose: $s, $o and $a are jq variables.
     # shellcheck disable=SC2016
     if ! updated="$(printf '%s' "${current}" | "${jq}" -c --arg s "${server}" --arg o "${os_label}" --arg a "${account}" '
-            if type == "array" then . else error("not an array") end
+            def hosts: if type == "array" and all(.[];
+                    type == "object" and (keys | sort) == ["account", "os", "server"]
+                    and (.server | type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._-]*$"))
+                    and (.account | type == "string" and test("^[A-Za-z0-9_][A-Za-z0-9._-]*$"))
+                    and (.os == "macos" or .os == "linux"))
+                then . else error("not an array of hosts") end;
+            hosts
             | map(select(.server != $s)) + [{server: $s, os: $o, account: $a}]
-            | sort_by(.server)' 2>/dev/null)"; then
-        echo "ERROR: ${repository}'s FLOWTREE_AGENT_HOSTS variable is not a JSON array of hosts:" >&2
+            | sort_by(.server) | hosts' 2>/dev/null)"; then
+        echo "ERROR: ${repository}'s FLOWTREE_AGENT_HOSTS variable, with ${server} (${os_label}, ${account})" >&2
+        echo "  added, is not a JSON array of hosts, each {\"server\", \"os\": macos or linux, \"account\"}:" >&2
         echo "  ${current}" >&2
         echo "  Fix or delete it (Settings -> Secrets and variables -> Actions -> Variables), then run this again." >&2
         return 1

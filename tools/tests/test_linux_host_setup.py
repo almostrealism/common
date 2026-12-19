@@ -74,6 +74,14 @@ class SetupOrderTests(unittest.TestCase):
         self.assertNotIn('sudo "${SOURCE}', src)
         self.assertNotIn('sudo /bin/bash "${INSTALLER}"', src)
 
+    def test_a_unit_left_by_an_earlier_run_is_removed_before_the_installer_runs(self):
+        """Only a unit this run rendered proves its build succeeded, so a stale one is removed first."""
+        src = _source()
+        remove = src.index('as_service /bin/rm -f "${RENDERED}"')
+        self.assertLess(src.index('RENDERED="${AGENT_HOME}/conf/${AGENT_UNIT}.service"'), remove)
+        self.assertLess(remove, src.index('as_service /bin/bash "${INSTALLER}" || true'))
+        self.assertLess(remove, src.index('if ! sudo test -f "${RENDERED}"; then'))
+
     def test_the_host_server_is_built_as_the_service_account(self):
         src = _source()
         for line in re.findall(r'^.*"\$\{INSTALLER\}".*$', src, re.M):

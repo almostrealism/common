@@ -617,6 +617,24 @@ class RolePublishHostTests(unittest.TestCase):
         self.assertEqual(1, len(requests))
         self.assertIn("not a JSON array of hosts", result.stderr)
 
+    def test_an_array_with_a_malformed_entry_is_left_alone(self):
+        """The deploy matrix reads server, os and account from every entry, so each is checked."""
+        for entry in ('1', '{\\"server\\":\\"xl\\"}',
+                      '{\\"server\\":\\"xl\\",\\"os\\":\\"windows\\",\\"account\\":\\"worker\\"}',
+                      '{\\"server\\":\\"x l\\",\\"os\\":\\"macos\\",\\"account\\":\\"worker\\"}',
+                      '{\\"server\\":\\"xl\\",\\"os\\":\\"macos\\",\\"account\\":1}'):
+            result, requests = self._publish("200", '{"value": "[%s]"}' % entry)
+            self.assertEqual(1, result.returncode, entry)
+            self.assertEqual(1, len(requests), entry)
+            self.assertIn("not a JSON array of hosts", result.stderr, entry)
+
+    def test_a_host_whose_own_entry_would_be_malformed_is_not_written(self):
+        result, requests = self._publish(
+            "404", write_status="201",
+            call="runner_role_publish_host o/r tok spark solaris flowtree")
+        self.assertEqual(1, result.returncode)
+        self.assertEqual(1, len(requests))
+
     def test_a_token_without_variable_access_says_what_it_needs(self):
         result, requests = self._publish("403")
         self.assertEqual(1, result.returncode)
