@@ -93,19 +93,22 @@ public class DynamicWaveDataProvider extends WaveDataProviderAdapter implements 
 	 * Creates a provider that carries a stored record through analysis when no file backs it.
 	 * A record holding audio supplies that audio. A record holding only frequency data (a drawing,
 	 * for example) gets a metadata-only provider, because {@link WaveDetailsFactory#forExisting}
-	 * synthesizes audio from frequency magnitudes.
+	 * synthesizes audio from frequency magnitudes. The provider takes the identifier the record was
+	 * looked up under, not the record's own identifier field, so a record whose field is missing or
+	 * differs still yields a provider keyed by the requested identifier.
 	 *
-	 * @param details the stored record, or {@code null}
+	 * @param identifier the identifier the record was looked up under
+	 * @param details    the stored record, or {@code null}
 	 * @return a provider for the record, or {@code null} when it holds neither audio nor frequency data
 	 */
-	public static DynamicWaveDataProvider forStoredDetails(WaveDetails details) {
+	public static DynamicWaveDataProvider forStoredDetails(String identifier, WaveDetails details) {
 		if (details == null) return null;
 		if (details.getData() != null) {
-			return new DynamicWaveDataProvider(details.getIdentifier(), details.getWaveData());
+			return new DynamicWaveDataProvider(identifier, details.getWaveData());
 		}
 
 		if (details.getFreqData() != null) {
-			return new DynamicWaveDataProvider(details.getIdentifier(), details.getSampleRate());
+			return new DynamicWaveDataProvider(identifier, details.getSampleRate());
 		}
 
 		return null;

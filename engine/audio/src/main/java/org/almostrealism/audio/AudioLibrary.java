@@ -889,7 +889,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 *
 	 * <p>Checks the file tree first (for file-backed samples), then falls
 	 * back to the stored {@link WaveDetails}, carried by
-	 * {@link DynamicWaveDataProvider#forStoredDetails(WaveDetails)} when it
+	 * {@link DynamicWaveDataProvider#forStoredDetails(String, WaveDetails)} when it
 	 * holds audio or frequency data.</p>
 	 *
 	 * @param identifier the content identifier
@@ -897,7 +897,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 */
 	protected WaveDataProvider resolveProvider(String identifier) {
 		WaveDataProvider provider = find(identifier);
-		return provider != null ? provider : DynamicWaveDataProvider.forStoredDetails(resolveDetails(identifier));
+		return provider != null ? provider : DynamicWaveDataProvider.forStoredDetails(identifier, resolveDetails(identifier));
 	}
 
 	/**
