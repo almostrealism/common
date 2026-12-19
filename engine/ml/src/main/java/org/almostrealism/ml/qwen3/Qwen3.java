@@ -328,7 +328,10 @@ public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 	 * looks up each token's embedding row as the model's input.
 	 *
 	 * <p>The position and compiled transformer created here belong to this instance, which
-	 * releases them in {@link #destroy()}.</p>
+	 * releases them in {@link #destroy()}. If building or compiling the transformer fails, they
+	 * are released here before the failure is rethrown, because a constructor that fails leaves
+	 * no instance for a caller to destroy; a failure to release them is attached to it as
+	 * suppressed.</p>
 	 *
 	 * @param profile Operation profile for performance tracking
 	 * @param requirements Compute requirements for hardware acceleration
@@ -340,18 +343,32 @@ public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 		// Placeholder for the index of the current step (position in sequence)
 		this.position = new PackedCollection(1);
 
-		Map<String, Object> args = new HashMap<>();
-		args.put("settings", config.toPdslSettings());
-		args.put("position", p(position));
+		try {
+			Map<String, Object> args = new HashMap<>();
+			args.put("settings", config.toPdslSettings());
+			args.put("position", p(position));
 
-		PdslLoader loader = new PdslLoader();
-		Model transformer = loader.buildModel(loader.parseResource("/pdsl/" + modelName + ".pdsl"),
-				modelName, shape(1, config.dim), stateDict, args, requirements);
+			PdslLoader loader = new PdslLoader();
+			Model transformer = loader.buildModel(loader.parseResource("/pdsl/" + modelName + ".pdsl"),
+					modelName, shape(1, config.dim), stateDict, args, requirements);
 
-		// Compile the transformer and store for testing
-		this.compiledModel = transformer.compile(false, profile);
+			// Compile the transformer and store for testing
+			this.compiledModel = transformer.compile(false, profile);
 
-		return AutoregressiveModel.of(compiledModel, position, this::embedding);
+			return AutoregressiveModel.of(compiledModel, position, this::embedding);
+		} catch (RuntimeException e) {
+			try {
+				Destroyable.releaseAll(List.<Runnable>of(
+						() -> Destroyable.destroy(compiledModel),
+						() -> Destroyable.destroy(position)));
+			} catch (RuntimeException | Error cleanup) {
+				e.addSuppressed(cleanup);
+			}
+
+			compiledModel = null;
+			position = null;
+			throw e;
+		}
 	}
 
 	/**
