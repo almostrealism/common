@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+# Copyright 2026 Michael Murray
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#    http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""Tests for ``tools/ci/linux/host.sh``, reached as ``tools/bin/fleet linux host``.
+
+The script changes a whole machine (accounts, packages, a systemd unit), so
+these tests run only what it does before it touches anything: the dispatch,
+the help text and the refusal of arguments it cannot use. The steps that do
+change the machine are covered by running it on a real host.
+"""
+
+import os
+import platform
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+_FLEET = os.path.join(_REPO_ROOT, "tools", "bin", "fleet")
+_HOST = os.path.join(_REPO_ROOT, "tools", "ci", "linux", "host.sh")
+
+
+def _fleet(*args):
+    return subprocess.run([_FLEET, *args], capture_output=True, text=True, timeout=30)
+
+
+def _source():
+    with open(_HOST) as handle:
+        return handle.read()
+
+
+class DispatchTests(unittest.TestCase):
+
+    def test_fleet_linux_host_reaches_the_host_setup(self):
+        result = _fleet("linux", "host", "--help")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("Make this Linux machine a FlowTree agent host", result.stdout)
+
+    def test_other_linux_commands_still_reach_the_runner_fleet(self):
+        result = _fleet("linux", "--help")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("Install, start, stop, and inspect a Linux host runner", result.stdout)
+
+    def test_an_unknown_argument_is_refused_before_anything_runs(self):
+        result = _fleet("linux", "host", "--bogus")
+        self.assertEqual(2, result.returncode)
+        self.assertIn("unknown argument '--bogus'", result.stderr)
+
+    def test_the_script_is_executable(self):
+        self.assertTrue(os.access(_HOST, os.X_OK))
+
+
+class SetupOrderTests(unittest.TestCase):
+    """The order of the setup is what makes one command enough."""
+
+    def test_the_runner_install_is_the_deploy_agent_role_of_this_server(self):
+        self.assertIn('"${SCRIPT_DIR}/fleet.sh" install --instance "deploy-agent-${SERVER}" '
+                      '--user "${SERVICE_USER}"', _source())
+
+    def test_root_only_runs_the_unit_registration_from_this_checkout(self):
+        src = _source()
+        self.assertIn('REGISTER_SCRIPT="${CHECKOUT}/flowtree/runtime/agent/linux/register-unit.sh"', src)
+        self.assertIn('sudo "${REGISTER_SCRIPT}" "${AGENT_UNIT}" "${RENDERED}"', src)
+        self.assertNotIn('sudo "${SOURCE}', src)
+        self.assertNotIn('sudo /bin/bash "${INSTALLER}"', src)
+
+    def test_a_unit_left_by_an_earlier_run_is_removed_before_the_installer_runs(self):
+        """Only a unit this run rendered proves its build succeeded, so a stale one is removed first."""
+        src = _source()
+        remove = src.index('as_service /bin/rm -f "${RENDERED}"')
+        self.assertLess(src.index('RENDERED="${AGENT_HOME}/conf/${AGENT_UNIT}.service"'), remove)
+        self.assertLess(remove, src.index('as_service /bin/bash "${INSTALLER}" || true'))
+        self.assertLess(remove, src.index('if ! sudo test -f "${RENDERED}"; then'))
+
+    def test_the_host_server_is_built_as_the_service_account(self):
+        src = _source()
+        for line in re.findall(r'^.*"\$\{INSTALLER\}".*$', src, re.M):
+            if "INSTALLER=" in line:
+                continue
+            self.assertIn("as_service /bin/bash", line)
+
+    def test_a_running_host_server_is_left_to_the_deploy_workflow(self):
+        src = _source()
+        running = src.index('= active ]; then')
+        self.assertLess(running, src.index('INSTALLER="${SOURCE}'))
+        self.assertIn("exit 0", src[running:src.index('REPOSITORY=')])
+
+    def test_the_source_clone_is_never_reused(self):
+        """A job can rewrite a clone left by an earlier run, so it is removed and recloned."""
+        src = _source()
+        start = src.index('SOURCE="${AGENT_HOME}/source"')
+        block = src[start:src.index('INSTALLER="${SOURCE}')]
+        remove = block.index('as_service /bin/rm -rf "${SOURCE}"')
+        clone = block.index("git clone")
+        self.assertLess(remove, clone)
+        self.assertNotIn("fetch", block)
+        self.assertNotIn('git -C "${SOURCE}"', src)
+        self.assertNotRegex(block, r"(?m)^\s*(if|else)\b")
+
+    def test_the_source_is_cloned_from_the_checked_origin_without_global_config(self):
+        src = _source()
+        block = src[src.index('SOURCE="${AGENT_HOME}/source"'):src.index('INSTALLER="${SOURCE}')]
+        self.assertIn('as_service GIT_CONFIG_GLOBAL=/dev/null git clone', block)
+        self.assertIn('"https://github.com/${REPOSITORY}.git" "${SOURCE}"', block)
+        self.assertLess(src.index('REPOSITORY="$("${SCRIPT_DIR}/fleet.sh" repository)"'), src.index(block))
+
+    def test_the_origin_is_read_only_through_screened_git_metadata(self):
+        """Another account that could rewrite the checkout's .git/config could pick what is cloned and run."""
+        src = _source()
+        self.assertNotIn("remote.origin.url", src)
+        self.assertNotIn('git -C "${CHECKOUT}"', src)
+        with open(os.path.join(_REPO_ROOT, "tools", "ci", "linux", "fleet.sh")) as handle:
+            fleet = handle.read()
+        command = fleet[fleet.index("cmd_repository() {"):]
+        command = command[:command.index("\n}\n")]
+        self.assertIn("load_role_lib", command)
+        self.assertIn('runner_role_repository "${CHECKOUT}" || exit 1', command)
+        self.assertIn("    repository) cmd_repository ;;", fleet)
+
+    def test_maven_comes_from_the_version_the_ci_image_builds_with(self):
+        self.assertIn('sed -n \'s/^ARG MAVEN_VERSION=//p\' "${MAVEN_DOCKERFILE}"', _source())
+        with open(os.path.join(_REPO_ROOT, "tools", "ci", "docker", "Dockerfile")) as handle:
+            self.assertRegex(handle.read(), r"(?m)^ARG MAVEN_VERSION=\d")
+
+    def test_the_maven_download_is_checked_against_its_published_checksum(self):
+        src = _source()
+        self.assertIn('"${MAVEN_URL}.sha512"', src)
+        self.assertLess(src.index("sha512sum"), src.index("sudo tar -xzf"))
+
+    def test_the_registration_script_is_screened_before_the_machine_is_changed(self):
+        """Root runs register-unit.sh, so its path is screened before any sudo step."""
+        src = _source()
+        definition = src.index("changeable_by_others() {")
+        screen = src.index('UNTRUSTED="$(changeable_by_others "${REGISTER_SCRIPT}")"')
+        self.assertLess(screen, src.index("sudo", definition))
+        self.assertNotIn("sudo", src[src.index("\n", definition):screen])
+        self.assertLess(screen, src.index('sudo "${REGISTER_SCRIPT}"'))
+
+    def test_the_maven_dockerfile_is_screened_before_the_machine_is_changed(self):
+        """MAVEN_DOCKERFILE chooses the release root installs under /opt, so it is screened too."""
+        src = _source()
+        definition = src.index("changeable_by_others() {")
+        screen = src.index('UNTRUSTED="$(changeable_by_others "${MAVEN_DOCKERFILE}")"')
+        self.assertLess(screen, src.index("sudo", definition))
+        self.assertNotIn("sudo", src[src.index("\n", definition):screen])
+        self.assertLess(screen, src.index('sed -n \'s/^ARG MAVEN_VERSION=//p\''))
+
+    def test_only_a_plain_maven_version_reaches_the_root_install(self):
+        """The version becomes a path under /opt that root extracts into and chowns."""
+        src = _source()
+        check = src.index('=~ ^[0-9]+\\.[0-9]+\\.[0-9]+$ ]]')
+        self.assertLess(src.index('sed -n \'s/^ARG MAVEN_VERSION=//p\''), check)
+        self.assertLess(check, src.index("sudo tar -xzf"))
+
+
+def _changeable_by_others(path):
+    """Runs host.sh's changeable_by_others on PATH and returns what it reports."""
+    match = re.search(r"^changeable_by_others\(\) \{\n.*?^\}\n", _source(), re.M | re.S)
+    if match is None:
+        raise AssertionError("no changeable_by_others in %s" % _HOST)
+    result = subprocess.run(["bash", "-c", "set -euo pipefail\n" + match.group(0) + 'changeable_by_others "$1"\n',
+                             "_", path], capture_output=True, text=True, timeout=30)
+    if result.returncode != 0:
+        raise AssertionError(result.stderr)
+    return result.stdout.strip()
+
+
+class RegisterScriptScreenTests(unittest.TestCase):
+    """changeable_by_others: what root runs from the checkout only root and the administrator can change."""
+
+    def setUp(self):
+        if platform.system() != "Linux":
+            self.skipTest("the check uses GNU stat, and the host setup runs only on Linux")
+        # /tmp is world-writable, so the scratch tree goes under the home directory.
+        self.dir = os.path.realpath(tempfile.mkdtemp(dir=os.path.expanduser("~")))
+        os.chmod(self.dir, 0o755)
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        bad = _changeable_by_others(self.dir)
+        if bad:
+            self.skipTest("the scratch directory's own ancestors fail the check here: %s" % bad)
+
+    def _script(self, parent, mode=0o755):
+        path = os.path.join(parent, "register-unit.sh")
+        with open(path, "w") as handle:
+            handle.write("#!/bin/bash\n")
+        os.chmod(path, mode)
+        return path
+
+    def test_a_script_only_the_administrator_and_root_can_change_passes(self):
+        self.assertEqual("", _changeable_by_others(self._script(self.dir)))
+
+    def test_root_alone_passes(self):
+        self.assertEqual("", _changeable_by_others("/"))
+
+    def test_a_group_writable_script_is_reported(self):
+        path = self._script(self.dir, 0o775)
+        self.assertEqual(path, _changeable_by_others(path))
+
+    def test_a_world_writable_directory_on_the_way_is_reported(self):
+        shared = os.path.join(self.dir, "shared")
+        os.mkdir(shared)
+        os.chmod(shared, 0o777)
+        inner = os.path.join(shared, "checkout")
+        os.mkdir(inner)
+        self.assertEqual(shared, _changeable_by_others(self._script(inner)))
+
+    def test_a_symlink_on_the_way_is_reported(self):
+        real = os.path.join(self.dir, "real")
+        os.mkdir(real)
+        self._script(real)
+        link = os.path.join(self.dir, "link")
+        os.symlink(real, link)
+        self.assertEqual(link, _changeable_by_others(os.path.join(link, "register-unit.sh")))
+
+    def test_a_checkout_under_a_world_writable_directory_is_reported(self):
+        if not os.stat("/tmp").st_mode & 0o002:
+            self.skipTest("/tmp is not world-writable on this host")
+        self.assertEqual("/tmp", _changeable_by_others("/tmp/checkout/register-unit.sh"))
+
+    def test_a_missing_script_is_reported_rather_than_passed(self):
+        missing = os.path.join(self.dir, "register-unit.sh")
+        self.assertEqual(missing, _changeable_by_others(missing))
+
+
+if __name__ == "__main__":
+    unittest.main()

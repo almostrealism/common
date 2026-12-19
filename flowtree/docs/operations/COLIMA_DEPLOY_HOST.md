@@ -7,7 +7,7 @@ Placeholders: `<personal-user>` is the personal macOS account that owned Docker
 Desktop and the stack; `<service-user>` is the dedicated service account that
 owns the controller stack's Colima daemon; `<agent-user>` is the account the
 agent host Server runs as (`worker` by default, the account the
-`deploy-macos-agent` job installs for); `<deploy-host>` is the deploy machine.
+`deploy-agent` job installs for); `<deploy-host>` is the deploy machine.
 
 ## The target layout
 
