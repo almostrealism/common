@@ -70,9 +70,10 @@ import static org.junit.Assert.assertNull;
  *   native consumer.</li>
  * </ul>
  *
- * <p>Every test runs with the quiet delay lengthened by {@link QuietCommitPin}, so a scheduler
- * stall between two statements cannot quiet-commit the open command buffer, which would add a
- * commit or split dispatches a test expects to share a buffer.</p>
+ * <p>Every test that asserts a commit count, like every other test here, runs with the quiet
+ * delay lengthened by {@link QuietCommitPin}, so a scheduler stall between two statements cannot
+ * quiet-commit the open command buffer, which would add a commit or split dispatches a test
+ * expects to share a buffer.</p>
  */
 public class SemaphoreChainBatchingTest extends TestSuiteBase {
 	/** Keeps the open command buffer open until a test closes it (see the class documentation). */
