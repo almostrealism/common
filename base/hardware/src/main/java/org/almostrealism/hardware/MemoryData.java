@@ -20,6 +20,8 @@ import io.almostrealism.code.Memory;
 import io.almostrealism.code.MemoryProvider;
 import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalOrdering;
+import io.almostrealism.expression.BooleanConstant;
+import io.almostrealism.expression.Conditional;
 import io.almostrealism.expression.DoubleConstant;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.sequence.Index;
@@ -958,9 +960,10 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	 * {@link #getMemLength()} and, when a {@link #getMemOrdering() memory ordering} is applied,
 	 * the ordering also gives it a position in memory (an absent element reads as zero). The
 	 * range is part of the condition even with an ordering, since the shift that starts the
-	 * ordering of a view would give an index outside the view a position. An index known to be
-	 * out of range is not looked up in the ordering at all, since a lookup table cannot be read
-	 * there.</p>
+	 * ordering of a view would give an index outside the view a position. The ordering is
+	 * consulted only for an index within the range, since a lookup table cannot be read outside
+	 * its range: an index known to be out of range is not looked up at all, and otherwise the two
+	 * are joined by a {@link Conditional}, not a conjunction, whose operands are all evaluated.</p>
 	 */
 	@Override
 	default Expression<Boolean> containsIndex(Expression<Integer> index) {
@@ -968,7 +971,7 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 		TraversalOrdering order = getMemOrdering();
 		if (order == null || !inRange.booleanValue().orElse(true)) return inRange;
 
-		return inRange.and(order.containsIndex(index));
+		return Conditional.of(inRange, order.containsIndex(index), new BooleanConstant(false));
 	}
 
 	/**

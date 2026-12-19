@@ -18,6 +18,8 @@ package org.almostrealism.collect.test;
 
 import io.almostrealism.code.ArgumentProvider;
 import io.almostrealism.code.ComputationBase;
+import io.almostrealism.code.Memory;
+import io.almostrealism.code.MemoryProvider;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.collect.CollectionVariable;
 import io.almostrealism.collect.DefaultTraversalOrdering;
@@ -28,9 +30,12 @@ import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalOrdering;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.expression.BooleanConstant;
+import io.almostrealism.expression.Conditional;
 import io.almostrealism.expression.DoubleConstant;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.IntegerConstant;
+import io.almostrealism.kernel.KernelIndex;
 import io.almostrealism.profile.OperationProfileNode;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
@@ -45,6 +50,7 @@ import org.almostrealism.collect.SplitIndexTraversalOrdering;
 import org.almostrealism.collect.computations.CollectionProviderProducer;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.HardwareException;
+import org.almostrealism.hardware.mem.AbstractMemoryProvider;
 import org.almostrealism.hardware.mem.Bytes;
 import org.almostrealism.hardware.mem.Heap;
 import org.almostrealism.util.TestSuiteBase;
@@ -895,6 +901,121 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 		assertEquals(swap, owned.getMemOrdering());
 		assertEquals(2.0, owned.toDouble(0));
 		assertEquals(1.0, owned.toDouble(1));
+	}
+
+	/**
+	 * Owned memory given a shorter layout is still deallocated with the length it was allocated
+	 * with, by destruction and by reassignment, and so is each version of it cached on another
+	 * provider; a layout up to that length remains acceptable after a shorter one.
+	 */
+	@Test(timeout = 10000)
+	public void shorterLayoutDeallocatesTheAllocatedLength() {
+		RecordingProvider first = new RecordingProvider();
+		Bytes owned = new Bytes(first.allocate(4), 4, true) { };
+
+		owned.setDelegate(null, 0, new DefaultTraversalOrdering(2));
+		assertEquals(2, owned.getDelegatedLength());
+		owned.setDelegate(null, 0, new DefaultTraversalOrdering(4));
+		assertEquals(4, owned.getDelegatedLength());
+		owned.setDelegate(null, 0, new DefaultTraversalOrdering(2));
+
+		owned.destroy();
+		Assert.assertEquals(List.of(4), first.deallocated);
+
+		RecordingProvider original = new RecordingProvider();
+		RecordingProvider other = new RecordingProvider();
+		Bytes versioned = new Bytes(original.allocate(4), 4, true) { };
+		versioned.setDelegate(null, 0, new DefaultTraversalOrdering(2));
+
+		versioned.reallocate(other);
+		Assert.assertEquals(List.of(2), other.allocated);
+		versioned.reallocate(original);
+		Assert.assertEquals("the cached version is reused rather than allocated again",
+				List.of(4), original.allocated);
+
+		versioned.destroy();
+		Assert.assertEquals(List.of(4), original.deallocated);
+		Assert.assertEquals(List.of(2), other.deallocated);
+	}
+
+	/**
+	 * The membership of an ordered view at an index that is not a constant consults the
+	 * ordering only when the index lies within the view, through a conditional rather than a
+	 * conjunction, whose operands would all be evaluated; a constant index out of range is not
+	 * looked up at all, and one within it is the membership the ordering gives.
+	 */
+	@Test(timeout = 10000)
+	public void membershipOfOrderedViewGuardsTheLookup() {
+		PackedCollection values = pack(10.0, 20.0, 30.0, 40.0);
+		Bytes view = new Bytes(2);
+		view.setDelegate(values, 0, new DefaultTraversalOrdering(4).from(2));
+
+		Expression<Boolean> member = view.containsIndex(new KernelIndex().withLimit(4));
+		assertTrue(member.getClass().getSimpleName(), member instanceof Conditional);
+		assertEquals(Boolean.class, member.getType());
+		assertFalse(member.getChildren().get(2).booleanValue().orElseThrow());
+		assertFalse("the range of a kernel index is not known", member.getChildren().get(0).booleanValue().isPresent());
+
+		assertTrue(view.containsIndex(new IntegerConstant(5)) instanceof BooleanConstant);
+		assertFalse(view.containsIndex(new IntegerConstant(5)).booleanValue().orElseThrow());
+		assertTrue(view.containsIndex(new IntegerConstant(1)).booleanValue().orElseThrow());
+
+		Bytes shifted = new Bytes(2);
+		shifted.setDelegate(values, 0, new ExplicitIndexTraversalOrdering(pack(2, 0, 3, 1)).from(2));
+		assertFalse("the lookup table is not read past the view",
+				shifted.containsIndex(new IntegerConstant(2)).booleanValue().orElseThrow());
+	}
+
+	/**
+	 * Memory backed by an array, allocated by a provider that records the length of every
+	 * allocation and deallocation it is asked for.
+	 */
+	private static class RecordingProvider extends AbstractMemoryProvider<Memory> {
+		/** The length of each allocation, in order. */
+		private final List<Integer> allocated = new ArrayList<>();
+		/** The length passed to each deallocation, in order. */
+		private final List<Integer> deallocated = new ArrayList<>();
+
+		@Override
+		public String getName() { return "RECORDING"; }
+
+		@Override
+		public int getNumberSize() { return Double.BYTES; }
+
+		@Override
+		public Memory allocate(int size) {
+			allocated.add(size);
+			return new ArrayMemory(this, new double[size]);
+		}
+
+		@Override
+		public void deallocate(int size, Memory mem) { deallocated.add(size); }
+
+		@Override
+		public void getMem(Memory mem, int sOffset, double[] out, int oOffset, int length) {
+			System.arraycopy(((ArrayMemory) mem).data, sOffset, out, oOffset, length);
+		}
+
+		@Override
+		public void setMem(Memory mem, int offset, double[] source, int srcOffset, int length) {
+			System.arraycopy(source, srcOffset, ((ArrayMemory) mem).data, offset, length);
+		}
+
+		@Override
+		public void setMem(Memory mem, int offset, Memory source, int srcOffset, int length) {
+			setMem(mem, offset, source.toArray(srcOffset, length), 0, length);
+		}
+	}
+
+	/**
+	 * Memory held in a {@code double[]} by a {@link RecordingProvider}.
+	 *
+	 * @param provider the provider that allocated it
+	 * @param data     the values
+	 */
+	private record ArrayMemory(MemoryProvider provider, double[] data) implements Memory {
+		@Override
+		public MemoryProvider getProvider() { return provider; }
 	}
 
 	/**

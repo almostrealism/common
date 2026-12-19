@@ -176,8 +176,13 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	 * allocated or was handed, false for memory it only borrows from another owner.
 	 */
 	private boolean memOwned;
-	/** Per-provider cached copies of this memory, keyed by provider. */
-	private Map<MemoryProvider, Memory> memVersions;
+	/**
+	 * The number of elements {@link #mem} was allocated with, recorded when it becomes this
+	 * data's memory; a later, shorter layout does not change it, so it is what is deallocated.
+	 */
+	private int memLength;
+	/** Per-provider cached copies of this memory, keyed by provider, each with its allocated length. */
+	private Map<MemoryProvider, Allocation> memVersions;
 
 	/** Delegate memory data that owns the backing storage for this adapter. */
 	private MemoryData delegateMem;
@@ -234,8 +239,21 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	 *              false when the memory's lifetime is managed by another owner
 	 */
 	protected void init(Memory mem, boolean owned) {
+		init(mem, owned, getDelegatedLength());
+	}
+
+	/**
+	 * Initializes this adapter with backing memory of a known allocated length, the length
+	 * every later deallocation of that memory passes to its provider.
+	 *
+	 * @param mem    The pre-allocated memory to use as backing storage
+	 * @param owned  Whether this data becomes responsible for deallocating {@code mem}
+	 * @param length The number of elements {@code mem} was allocated with
+	 */
+	private void init(Memory mem, boolean owned, int length) {
 		this.mem = mem;
 		this.memOwned = owned;
+		this.memLength = length;
 	}
 
 	@Override
@@ -265,7 +283,9 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	 * nothing.</p>
 	 *
 	 * <p>Data that keeps the memory it already has (a {@code null} delegate) cannot be given a
-	 * layout that addresses more elements than that memory, which is not reallocated.</p>
+	 * layout that addresses more elements than that memory, which is not reallocated. A shorter
+	 * layout is accepted, and the memory is still deallocated with the length it was allocated
+	 * with.</p>
 	 *
 	 * @throws HardwareException if this data has memory of its own, {@code m} is {@code null},
 	 *                           and {@code order} addresses more elements than that memory
@@ -273,8 +293,7 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	@Override
 	public void setDelegate(MemoryData m, int offset, TraversalOrdering order) {
 		TraversalOrdering previous = getMemOrdering();
-		// TODO(review): a shorter layout on owned memory makes later deallocate calls pass the shorter length
-		int allocated = getDelegate() == null && mem != null ? getDelegatedLength() : -1;
+		int allocated = getDelegate() == null && mem != null ? memLength : -1;
 		if (order != previous) setLayout(order);
 
 		try {
@@ -574,10 +593,10 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 		} if (memVersions == null || !memVersions.containsKey(provider)) {
 			MemoryData.super.reallocate(provider);
 		} else {
-			Memory mem = memVersions.get(provider);
-			mem.getProvider().setMem(mem, 0, this.mem, 0, getDelegatedLength());
-			reassign(mem);
-			memVersions.remove(provider);
+			Allocation cached = memVersions.remove(provider);
+			// TODO(review): a layout grown back up to memLength can exceed cached.length(), overrunning the cached version
+			cached.memory().getProvider().setMem(cached.memory(), 0, this.mem, 0, getDelegatedLength());
+			replaceMemory(cached.memory(), cached.length());
 		}
 	}
 
@@ -595,7 +614,7 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	public boolean ownsMemory(Memory mem) {
 		if (mem == null) return false;
 		if (mem == this.mem) return memOwned;
-		return memVersions != null && memVersions.containsValue(mem);
+		return memVersions != null && memVersions.values().stream().anyMatch(v -> v.memory() == mem);
 	}
 
 	/**
@@ -609,25 +628,33 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	 */
 	@Override
 	public void reassign(Memory mem) {
+		replaceMemory(mem, getDelegatedLength());
+	}
+
+	/**
+	 * Replaces the backing memory with {@code mem}, allocated with {@code length} elements,
+	 * as {@link #reassign(Memory)} describes.
+	 *
+	 * @param mem    the new backing memory
+	 * @param length the number of elements {@code mem} was allocated with
+	 */
+	private void replaceMemory(Memory mem, int length) {
 		if (delegateMem != null || mem == null) {
 			throw new HardwareException("Only root memory can be reassigned");
 		}
 
-		if (!memOwned) {
-			init(mem);
-			return;
+		if (memOwned) {
+			if (enableMemVersions && memVersions == null)
+				memVersions = new HashMap<>();
+
+			if (memVersions == null) {
+				this.mem.getProvider().deallocate(memLength, this.mem);
+			} else {
+				memVersions.put(this.mem.getProvider(), new Allocation(this.mem, memLength));
+			}
 		}
 
-		if (enableMemVersions && memVersions == null)
-			memVersions = new HashMap<>();
-
-		if (memVersions == null) {
-			this.mem.getProvider().deallocate(getDelegatedLength(), this.mem);
-		} else {
-			memVersions.put(this.mem.getProvider(), this.mem);
-		}
-
-		init(mem);
+		init(mem, true, length);
 	}
 
 	@Override
@@ -721,20 +748,22 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 
 	/**
 	 * Deallocates the memory this data holds directly, when it owns it, and every version of
-	 * it cached on other providers, leaving no memory reserved by this data itself.
+	 * it cached on other providers, leaving no memory reserved by this data itself. Each is
+	 * deallocated with the length it was allocated with, whatever the current layout.
 	 */
 	private void releaseMemory() {
 		if (mem != null) {
-			if (memOwned) mem.getProvider().deallocate(getDelegatedLength(), mem);
+			if (memOwned) mem.getProvider().deallocate(memLength, mem);
 			mem = null;
 			memOwned = false;
+			memLength = 0;
 		}
 
 		if (memVersions != null) {
-			Map<MemoryProvider, Memory> versions = memVersions;
+			Map<MemoryProvider, Allocation> versions = memVersions;
 			memVersions = null;
-			for (Memory cached : versions.values()) {
-				cached.getProvider().deallocate(getDelegatedLength(), cached);
+			for (Allocation cached : versions.values()) {
+				cached.memory().getProvider().deallocate(cached.length(), cached.memory());
 			}
 			versions.clear();
 		}
@@ -753,4 +782,12 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 
 	@Override
 	public Console console() { return Hardware.console; }
+
+	/**
+	 * Memory this data owns together with the number of elements it was allocated with.
+	 *
+	 * @param memory the allocated memory
+	 * @param length the number of elements it was allocated with
+	 */
+	private record Allocation(Memory memory, int length) { }
 }
