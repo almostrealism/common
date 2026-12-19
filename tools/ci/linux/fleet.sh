@@ -391,10 +391,10 @@ root_only_chain() {
 # distributions are links to one shared program. A link that could lead
 # anywhere is refused before any of them runs; the walk then screens each of
 # them again like every other recorded tool. That perl is held to the same
-# bootstrap rule as the walk tools, and is recorded in SYSTEM_TOOLS when it
-# runs so that the walk screens it too.
+# bootstrap rule as the walk tools, and is recorded in SYSTEM_TOOLS once, the
+# first time it runs, so that the walk screens it too.
 screen_walk_tools() {
-    local tool path dir perl
+    local tool path dir perl recorded=""
     for tool in id dirname basename readlink stat ls cut /bin/bash; do
         system_regular_file "${tool}" >/dev/null && continue
         path="$(command -v "${tool}" 2>/dev/null || true)"
@@ -406,7 +406,10 @@ screen_walk_tools() {
             /usr/bin|/bin|/usr/sbin|/sbin)
                 perl="$(system_regular_file perl)" || perl=""
                 if [ -n "${perl}" ] && root_only_chain "${perl}" "${path}"; then
-                    SYSTEM_TOOLS+=("${perl}")
+                    if [ -z "${recorded}" ]; then
+                        SYSTEM_TOOLS+=("${perl}")
+                        recorded="${perl}"
+                    fi
                     continue
                 fi
                 echo "ERROR: ${path} is a link in ${dir} that an account other than root could redirect," >&2

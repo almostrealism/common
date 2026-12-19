@@ -588,6 +588,28 @@ class SystemToolScreenTests(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual([perl], result.stdout.splitlines())
 
+    def test_the_perl_is_recorded_once_when_every_walk_tool_is_a_link(self):
+        """Distributions whose coreutils are all links to one program still record the perl once."""
+        link = None
+        for directory in ("/usr/bin", "/bin"):
+            for name in sorted(os.listdir(directory)):
+                if os.path.islink(os.path.join(directory, name)):
+                    link = os.path.join(directory, name)
+                    break
+            if link is not None:
+                break
+        if link is None:
+            self.skipTest("no link in a system directory on this host")
+        script = (self.helpers
+                  + 'system_regular_file() { [ "$1" = perl ] && echo /usr/bin/perl; }\n'
+                  + 'root_only_chain() { return 0; }\n'
+                  + 'command() { if [ "$1" = -v ]; then echo "$LINK"; '
+                  + 'else builtin command "$@"; fi; }\n'
+                  + 'LINK="$1"\nSYSTEM_TOOLS=()\nscreen_walk_tools\nprintf "%s\\n" "${SYSTEM_TOOLS[@]}"\n')
+        result = _bash(script, link)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(["/usr/bin/perl"], result.stdout.splitlines())
+
     def test_no_perl_is_recorded_when_every_walk_tool_is_a_regular_file(self):
         for name in ("id", "dirname", "basename", "readlink", "stat", "ls", "cut", "bash"):
             path = shutil.which(name, path="/usr/bin:/bin")
