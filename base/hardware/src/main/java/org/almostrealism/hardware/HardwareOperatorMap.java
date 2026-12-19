@@ -41,7 +41,6 @@ import java.util.Map;
  */
 public abstract class HardwareOperatorMap<P extends Destroyable, O extends HardwareOperator>
 		implements InstructionSet, ConsoleFeatures {
-	// TODO(review): migrate CLOperatorMap onto this base and release the program when a subclass compile fails
 	/** The name of the kernel the program was compiled for. */
 	private final String name;
 
