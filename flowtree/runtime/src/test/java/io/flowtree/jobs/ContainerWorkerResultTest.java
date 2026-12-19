@@ -16,55 +16,82 @@
 
 package io.flowtree.jobs;
 
+import org.almostrealism.io.JobOutput;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
 /**
- * Exercises the worker-to-host framing on {@link ContainerWorkerResult}: a result
- * survives the {@code encodeLine}/{@code parseLine} round-trip even when its output
- * spans multiple lines, a heartbeat is recognised, and ordinary agent logging is not
- * mistaken for either.
+ * Exercises the worker-to-host framing on {@link ContainerWorkerResult}: whatever
+ * {@link JobOutput} a job emits — a plain one or a {@link CodingAgentJobOutput} —
+ * survives the {@code encodeLine}/{@code parseLine} round-trip with its type and every
+ * field intact even when its text spans multiple lines, a heartbeat is recognised, and
+ * ordinary agent logging is not mistaken for either.
  *
  * @author  Michael Murray
  */
 public class ContainerWorkerResultTest extends TestSuiteBase {
 
-	/** A result survives the framed-line round-trip with every field intact. */
+	/** A plain job output survives the framed-line round-trip with every field intact. */
 	@Test(timeout = 10000)
 	public void resultSurvivesLineRoundTrip() {
-		ContainerWorkerResult original = new ContainerWorkerResult(7, "session-xyz",
-				"line one\nline two\nline three");
-
-		ContainerWorkerResult restored = ContainerWorkerResult.parseLine(original.encodeLine());
-
-		Assert.assertNotNull("the framed line must parse back to a result", restored);
-		Assert.assertEquals(7, restored.agentExitCode());
-		Assert.assertEquals("session-xyz", restored.sessionId());
-		Assert.assertEquals("line one\nline two\nline three", restored.output());
-	}
-
-	/** The prompt survives the round-trip and is restored onto the job output. */
-	@Test(timeout = 10000)
-	public void promptSurvivesRoundTripIntoJobOutput() {
-		CodingAgentJobOutput emitted = new CodingAgentJobOutput("task-1", "fix\nthe build",
-				"done", "session-1", 4);
+		JobOutput emitted = new JobOutput("task-7", "user-a", "secret",
+				"line one\nline two::with a separator\nline three");
+		emitted.setTime(1234L);
 
 		ContainerWorkerResult restored = ContainerWorkerResult.parseLine(
-				ContainerWorkerResult.of(emitted).encodeLine());
-		CodingAgentJobOutput output = restored.toJobOutput("task-1");
+				new ContainerWorkerResult(emitted).encodeLine());
 
+		Assert.assertNotNull("the framed line must parse back to a result", restored);
+		JobOutput output = restored.jobOutput();
+		Assert.assertEquals("a plain output is restored as a plain output",
+				JobOutput.class, output.getClass());
+		Assert.assertEquals("task-7", output.getTaskId());
+		Assert.assertEquals("user-a", output.getUser());
+		Assert.assertEquals("secret", output.getPassword());
+		Assert.assertEquals(1234L, output.getTime());
+		Assert.assertEquals("line one\nline two::with a separator\nline three", output.getOutput());
+	}
+
+	/** A coding-agent output keeps its type, prompt, session id and exit code. */
+	@Test(timeout = 10000)
+	public void promptSurvivesRoundTripIntoJobOutput() {
+		CodingAgentJobOutput emitted = new CodingAgentJobOutput("task-1", "fix\nthe::build",
+				"done\nand pushed", "session-1", 4);
+
+		ContainerWorkerResult restored = ContainerWorkerResult.parseLine(
+				new ContainerWorkerResult(emitted).encodeLine());
+
+		Assert.assertNotNull("the framed line must parse back to a result", restored);
+		Assert.assertTrue("a coding-agent output is restored as a coding-agent output",
+				restored.jobOutput() instanceof CodingAgentJobOutput);
+		CodingAgentJobOutput output = (CodingAgentJobOutput) restored.jobOutput();
 		Assert.assertEquals("task-1", output.getTaskId());
-		Assert.assertEquals("fix\nthe build", output.getPrompt());
-		Assert.assertEquals("done", output.getOutput());
+		Assert.assertEquals("fix\nthe::build", output.getPrompt());
+		Assert.assertEquals("done\nand pushed", output.getOutput());
 		Assert.assertEquals("session-1", output.getSessionId());
 		Assert.assertEquals(4, output.getExitCode());
+	}
+
+	/** A coding-agent output with no session id or prompt restores them as absent. */
+	@Test(timeout = 10000)
+	public void absentCodingAgentFieldsRemainAbsent() {
+		CodingAgentJobOutput emitted = new CodingAgentJobOutput("task-2", null, "", null, -1);
+
+		CodingAgentJobOutput output = (CodingAgentJobOutput) JobOutput.decode(emitted.encode());
+
+		Assert.assertNull("an absent prompt stays absent", output.getPrompt());
+		Assert.assertNull("an absent session id stays absent", output.getSessionId());
+		Assert.assertEquals(-1, output.getExitCode());
+		Assert.assertEquals("", output.getOutput());
+		Assert.assertEquals("task-2", output.getTaskId());
 	}
 
 	/** The framed result line is a single line, so a multi-line transcript cannot split it. */
 	@Test(timeout = 10000)
 	public void resultLineIsSingleLine() {
-		String line = new ContainerWorkerResult(0, "s", "a\nb\nc").encodeLine();
+		String line = new ContainerWorkerResult(
+				new CodingAgentJobOutput("t", "p\nq", "a\nb\nc", "s", 0)).encodeLine();
 
 		Assert.assertFalse("the framed result must occupy exactly one line",
 				line.contains("\n"));
@@ -86,5 +113,18 @@ public class ContainerWorkerResultTest extends TestSuiteBase {
 
 		Assert.assertFalse(ContainerWorkerResult.isHeartbeat(log));
 		Assert.assertNull(ContainerWorkerResult.parseLine(log));
+	}
+
+	/**
+	 * A log line that spells out the marker words without the leading control character
+	 * is neither a heartbeat nor a result.
+	 */
+	@Test(timeout = 10000)
+	public void bareMarkerWordsAreNeither() {
+		String framed = new ContainerWorkerResult(
+				new JobOutput("task-3", "", "", "text")).encodeLine();
+
+		Assert.assertFalse(ContainerWorkerResult.isHeartbeat("flowtree-worker-heartbeat"));
+		Assert.assertNull(ContainerWorkerResult.parseLine(framed.substring(1)));
 	}
 }

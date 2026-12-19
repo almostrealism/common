@@ -35,6 +35,23 @@ For every open pull request of the calling (owning) repository it:
    the review agent, and when the review settles the controller starts the test
    runs of both pull requests, as after any push.
 
+New review feedback restarts the pipeline the same way. A review thread left
+on a companion pull request (or on the owning one) after the newest run
+started changes nothing on the owning repository either, so no review pass
+would ever address it and the pair sat in ``ci: auto-review`` until someone
+launched a fix by hand. With ``review_threads`` on (``REVIEW_THREADS``, on
+unless set to ``false``) a thread that is unanswered (``review_thread_state``:
+only an agent reply ending with the reply marker answers it, never the login)
+and whose latest comment is newer than that run counts as movement: the
+restart's ``sync=`` key covers the new threads' latest-comment links as well
+as the companion commits, so each new comment restarts the pipeline once. The
+restarted review is not a repeat for the controller, whose dedupe key holds
+the companions' heads and unanswered threads too, so a review pass is sent
+and addresses the threads in the dependent checkout. While the temporary
+``REVIEW_THREADS_ACCEPT_ANY_REPLY`` switch is exactly ``true``
+(``review_thread_state.accepts_any_reply``), any reply answers a thread; the
+run logs a warning saying so.
+
 Guards, each recorded as a skip reason in the summary (``restart`` takes an
 injected GitHub reader for each repository so they are unit-tested without the
 network, ``test_companion_sync.py``):
@@ -64,10 +81,12 @@ repository with no controller, never restarts anything).
 import argparse
 import hashlib
 import importlib.util
+import json
 import os
 import sys
 import urllib.error
 import urllib.parse
+import urllib.request
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _spec = importlib.util.spec_from_file_location(
@@ -79,6 +98,7 @@ _labels_spec = importlib.util.spec_from_file_location(
     "pr_status_labels", os.path.join(_HERE, "pr-status-labels.py"))
 labels = importlib.util.module_from_spec(_labels_spec)
 _labels_spec.loader.exec_module(labels)
+threads = labels.review_threads
 
 # The commit status the owning pipeline sets on its head commit listing the
 # companion commits a run built against ("owner/name@sha ...").
@@ -100,7 +120,16 @@ SYNC_KEY_LENGTH = 16
 class Repository(conflict.GitHub):
     """The GitHub calls made on one repository, owning or companion: the
     conflict dispatcher's reader plus the few reads and writes this script
-    adds. Isolated so ``restart`` can run against fakes."""
+    adds. Isolated so ``restart`` can run against fakes.
+
+    Every argument but ``accept_any_reply`` (``repo``, ``token``, ``api``) is
+    forwarded to ``conflict.GitHub`` unchanged. The keyword-only
+    ``accept_any_reply`` is the temporary any-reply switch
+    (``review_thread_state.accepts_any_reply``) its thread reads apply."""
+
+    def __init__(self, *args, accept_any_reply=False, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.accept_any_reply = accept_any_reply
 
     def branch_head(self, branch):
         """The head commit SHA of ``branch``, or None when the branch does not
@@ -137,6 +166,33 @@ class Repository(conflict.GitHub):
         """Re-run every job of workflow run ``run_id`` as a new attempt."""
         self._request("actions/runs/%d/rerun" % run_id, method="POST")
 
+    def graphql(self, query, variables):
+        """Post one GraphQL query and return its parsed answer."""
+        request = urllib.request.Request(
+            "%s/graphql" % self.api, method="POST",
+            data=json.dumps({"query": query, "variables": variables}).encode("utf-8"))
+        if self.token:
+            request.add_header("Authorization", "Bearer %s" % self.token)
+        request.add_header("Content-Type", "application/json")
+        return json.loads(conflict.flakes.read_with_retry(request).decode("utf-8"))
+
+    def unanswered_threads(self, branch, number=None):
+        """The unanswered review threads (``review_thread_state.unanswered``)
+        of the open pull request of ``branch`` — pull request ``number`` when
+        it is known — an empty list when the branch has no open pull request,
+        or None when they cannot all be read."""
+        if number is None:
+            owner = self.repo.split("/")[0]
+            pulls = self._request("pulls?state=open&head=%s"
+                                  % urllib.parse.quote("%s:%s" % (owner, branch), safe=""))
+            if not isinstance(pulls, list):
+                return None
+            if not pulls:
+                return []
+            number = pulls[0].get("number")
+        return threads.read_unanswered(self.graphql, self.repo, number,
+                                       self.accept_any_reply)
+
 
 def parse_record(description):
     """The ``{owner/name: sha}`` a record status's description lists. Tokens
@@ -155,21 +211,60 @@ def format_commits(commits):
     return " ".join("%s@%s" % (name, commits[name]) for name in sorted(commits))
 
 
-def sync_key(commits):
-    """A fixed-length digest of the companion commit set ``commits``. The
-    ``sync_status`` description is cut to 140 characters, too short to list
-    three or more companions in full, so the restart guard compares this key
-    rather than the listed commits."""
-    digest = hashlib.sha256(format_commits(commits).encode("utf-8"))
+def sync_key(commits, waiting=()):
+    """A fixed-length digest of the companion commit set ``commits`` and of
+    the new unanswered review threads ``waiting`` (each identified by its
+    latest comment's link). The ``sync_status`` description is cut to 140
+    characters, too short to list three or more companions in full, so the
+    restart guard compares this key rather than the listed commits. With no
+    thread the key is the commits' alone, as it always was."""
+    text = format_commits(commits)
+    links = sorted(thread.get("latest_url") or "" for thread in waiting)
+    if links:
+        text += " threads=" + ",".join(links)
+    digest = hashlib.sha256(text.encode("utf-8"))
     return digest.hexdigest()[:SYNC_KEY_LENGTH]
 
 
-def marker_description(commits):
-    """The ``sync_status`` description for a restart made for ``commits``: the
-    ``sync=<key>`` token first, so it survives truncation, then the commits
-    for a person reading the status."""
-    return "%s%s Restarted: %s" % (SYNC_KEY_PREFIX, sync_key(commits),
-                                   format_commits(commits))
+def marker_description(commits, waiting=()):
+    """The ``sync_status`` description for a restart made for ``commits`` and
+    the new unanswered threads ``waiting``: the ``sync=<key>`` token first, so
+    it survives truncation, then what moved for a person reading the status."""
+    return "%s%s Restarted: %s" % (SYNC_KEY_PREFIX, sync_key(commits, waiting),
+                                   describe_change(commits, waiting))
+
+
+def describe_change(commits, waiting=()):
+    """What a restart is for, for a person: the moved companion commits, then
+    how many new unanswered review threads there are."""
+    parts = []
+    if commits:
+        parts.append(format_commits(commits))
+    if waiting:
+        parts.append("%d new unanswered review thread(s)" % len(waiting))
+    return "; ".join(parts)
+
+
+def new_threads(owner, companions_by_repo, pr, branch, since, log):
+    """The unanswered review threads of the owning pull request and of each
+    companion pull request on ``branch`` whose latest comment is newer than
+    ``since`` (the newest run's start): feedback no review pass has seen yet.
+    A pull request whose threads cannot be read contributes none and is
+    logged; it is read again on the next round."""
+    cutoff = labels.parse_time(since)
+    found = []
+    readers = [(owner, pr.get("number"))] + [
+        (reader, None) for reader in companions_by_repo.values()]
+    for reader, number in readers:
+        waiting = reader.unanswered_threads(branch, number)
+        if waiting is None:
+            log("::notice::Could not read the review threads of %s on %s"
+                % (reader.repo, branch))
+            continue
+        found.extend(thread for thread in waiting
+                     if cutoff is None
+                     or (labels.parse_time(thread.get("latest_at")) or cutoff) > cutoff)
+    return found
 
 
 def marked_key(description):
@@ -275,14 +370,16 @@ def _restart_one(owner, companions_by_repo, config, pr, branch, skip, summary,
     moved = moved_companions(
         companions, record, last_start,
         lambda name, commit: companions_by_repo[name].commit_date(commit))
-    if not moved:
+    waiting = new_threads(owner, companions_by_repo, pr, branch, last_start, log) \
+        if config.get("review_threads") else []
+    if not moved and not waiting:
         skip(branch, "current")
         return
 
-    commits = format_commits(moved)
+    commits = describe_change(moved, waiting)
     sync = labels.newest_status(statuses, config["sync_status"])
     already_marked = sync is not None \
-        and marked_key(sync.get("description")) == sync_key(moved)
+        and marked_key(sync.get("description")) == sync_key(moved, waiting)
     if already_marked and not labels.started_before(validate,
                                                     sync.get("created_at")):
         skip(branch, "already-restarted")
@@ -298,7 +395,7 @@ def _restart_one(owner, companions_by_repo, config, pr, branch, skip, summary,
         return
     if not already_marked:
         owner.set_status(sha, config["sync_status"], "success",
-                         marker_description(moved), config.get("run_url", ""))
+                         marker_description(moved, waiting), config.get("run_url", ""))
     for run in tests:
         if run.get("status") != "completed":
             owner.cancel_run(run["id"])
@@ -337,6 +434,7 @@ def main(argv=None):
             os.environ.get("GITHUB_SERVER_URL", "https://github.com"),
             os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_RUN_ID"])
     config = {
+        "review_threads": os.environ.get("REVIEW_THREADS", "true").strip().lower() != "false",
         "workflow_file": workflow_file,
         "validate_event": os.environ.get("VALIDATE_EVENT") or "pull_request",
         "test_event": os.environ.get("TEST_EVENT") or "deployment",
@@ -345,9 +443,16 @@ def main(argv=None):
         "branch": os.environ.get("BRANCH", ""),
         "run_url": run_url,
     }
+    any_reply = threads.accepts_any_reply(
+        os.environ.get(threads.ACCEPT_ANY_REPLY_VARIABLE))
+    if any_reply:
+        print("::warning::Any reply answers a review thread: the review-thread "
+              "marker check is disabled by %s" % threads.ACCEPT_ANY_REPLY_VARIABLE)
     companion_token = os.environ.get("COMPANION_TOKEN") or token
-    owner = Repository(repo, token)
-    companions = {name: Repository(name, companion_token) for name in names}
+    owner = Repository(repo, token, accept_any_reply=any_reply)
+    companions = {name: Repository(name, companion_token,
+                                   accept_any_reply=any_reply)
+                  for name in names}
     summary = restart(owner, companions, config, dry_run=args.dry_run)
 
     for branch in summary["restarted"]:

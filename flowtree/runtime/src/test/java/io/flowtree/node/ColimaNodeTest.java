@@ -16,7 +16,6 @@
 
 package io.flowtree.node;
 
-import io.flowtree.jobs.CodingAgentJobWorker;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -50,7 +49,6 @@ public class ColimaNodeTest extends TestSuiteBase {
 	/** A minimal container request the context tests inspect the resulting invocation of. */
 	private static ContainerRequest contextRequest() {
 		return new ContainerRequest.Builder("flowtree-job-ctx", "flowtree/agent:test")
-				.command(List.of("java", CodingAgentJobWorker.class.getName()))
 				.encodedJob("payload")
 				.build();
 	}
@@ -83,8 +81,10 @@ public class ColimaNodeTest extends TestSuiteBase {
 				request.encodedJob());
 		Assert.assertEquals("the worker image comes from the config", "flowtree/agent:test",
 				request.image());
-		Assert.assertTrue("the container runs the worker main",
-				request.command().contains(CodingAgentJobWorker.class.getName()));
+		List<String> run = new DockerCliContainerLauncher(ColimaNode.DEFAULT_CONTEXT)
+				.runCommand(request);
+		Assert.assertFalse("the container runs the image's own entrypoint, which is the worker",
+				run.contains("--entrypoint"));
 	}
 
 	/**

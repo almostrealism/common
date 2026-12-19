@@ -17,10 +17,9 @@
 package io.flowtree.jobs;
 
 import org.almostrealism.io.ConsoleFeatures;
+import org.almostrealism.io.HostFingerprint;
 
 import java.io.IOException;
-import java.net.InetAddress;
-import java.net.UnknownHostException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.file.Files;
@@ -100,7 +99,7 @@ class WorkspaceLock implements ConsoleFeatures {
             Path lockFile = lockDir.resolve(repoName + ".lock");
             channel = FileChannel.open(lockFile,
                     StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-            String host = hostname();
+            String host = HostFingerprint.hostname();
             // TODO(review): bracket-label log pattern "[host] ..." violates BracketLabelInLog checkstyle rule;
             //   rewrite as log("Acquiring workspace lock=" + lockFile + " host=" + host + " job=" + taskId + ...)
             log("[" + host + "] Acquiring workspace lock: " + lockFile
@@ -123,7 +122,7 @@ class WorkspaceLock implements ConsoleFeatures {
             try {
                 lock.release();
                 // TODO(review): same BracketLabelInLog violation — rewrite without "[hostname]" prefix
-                log("[" + hostname() + "] Workspace lock released (job=" + taskId + ")");
+                log("[" + HostFingerprint.hostname() + "] Workspace lock released (job=" + taskId + ")");
             } catch (IOException e) {
                 warn("Failed to release workspace lock: " + e.getMessage());
             }
@@ -136,15 +135,6 @@ class WorkspaceLock implements ConsoleFeatures {
                 warn("Failed to close workspace lock channel: " + e.getMessage());
             }
             channel = null;
-        }
-    }
-
-    /** Returns the local hostname for log diagnostics, or {@code "unknown"} on failure. */
-    private static String hostname() {
-        try {
-            return InetAddress.getLocalHost().getHostName();
-        } catch (UnknownHostException e) {
-            return "unknown";
         }
     }
 }

@@ -18,11 +18,14 @@ package io.flowtree.controller;
 
 import io.flowtree.github.PullRequestEscalation;
 
+import java.util.List;
+
 /**
  * Builds the body of the per-PR cap-reached ping {@link RemediationBudgetGuard}
  * posts when auto-dispatch stops: a short statement that the cap was reached,
  * followed by the PR's unresolved review threads and the TODO lines the branch
- * added, each with a link, so the person the loop hands off to knows exactly
+ * added, each with a link, and the unresolved threads of the branch's companion
+ * pull requests in the workstream's dependent repositories, so the person the loop hands off to knows exactly
  * what is still outstanding.
  *
  * <p>The PR facts are looked up through an injected {@link Lookup} — in
@@ -37,7 +40,7 @@ import io.flowtree.github.PullRequestEscalation;
  */
 public final class RemediationEscalation {
 
-    /** Resolves the PR facts to list for a workstream's (repoUrl, branch). */
+    /** Resolves the PR facts to list for a workstream's (repoUrl, branch, dependent repositories). */
     @FunctionalInterface
     public interface Lookup {
         /**
@@ -45,10 +48,12 @@ public final class RemediationEscalation {
          *
          * @param repoUrl the repository URL
          * @param branch  the workstream's branch (the PR head)
+         * @param dependentRepos the workstream's dependent repositories, whose
+         *                       open pull requests on {@code branch} are companions
          * @return the facts, never {@code null}; {@link PullRequestEscalation#NONE}
          *         when none could be resolved
          */
-        PullRequestEscalation lookup(String repoUrl, String branch);
+        PullRequestEscalation lookup(String repoUrl, String branch, List<String> dependentRepos);
     }
 
     /** The PR-facts lookup. */
@@ -68,12 +73,13 @@ public final class RemediationEscalation {
      *
      * @param repoUrl the repository URL the workstream names; may be {@code null}
      * @param branch  the workstream's branch (the PR head); may be {@code null}
+     * @param dependentRepos the workstream's dependent repositories; may be {@code null}
      * @param budget  the per-PR cap that was reached
      * @return the ping body (Markdown)
      */
-    public String compose(String repoUrl, String branch, int budget) {
+    public String compose(String repoUrl, String branch, List<String> dependentRepos, int budget) {
         StringBuilder message = new StringBuilder(RemediationBudgetGuard.capReachedMessage(budget));
-        pullRequest(repoUrl, branch).appendTo(message);
+        pullRequest(repoUrl, branch, dependentRepos).appendTo(message);
         return message.toString();
     }
 
@@ -82,11 +88,13 @@ public final class RemediationEscalation {
      *
      * @param repoUrl the repository URL the workstream names; may be {@code null}
      * @param branch  the workstream's branch (the PR head); may be {@code null}
+     * @param dependentRepos the workstream's dependent repositories; may be {@code null}
      * @return the pull request facts; {@link PullRequestEscalation#NONE} when none
      *         could be resolved
      */
-    public PullRequestEscalation pullRequest(String repoUrl, String branch) {
-        PullRequestEscalation pr = lookup.lookup(repoUrl, branch);
+    public PullRequestEscalation pullRequest(String repoUrl, String branch, List<String> dependentRepos) {
+        PullRequestEscalation pr = lookup.lookup(repoUrl, branch,
+                dependentRepos == null ? List.of() : dependentRepos);
         return pr == null ? PullRequestEscalation.NONE : pr;
     }
 }

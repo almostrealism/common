@@ -143,8 +143,8 @@ resolved issues). Requires `security_events: write` permission on the PAT.
 | `github_pr_review_comments` | github | Get review thread comments on a PR (unresolved by default; pass `include_resolved=true` for resolved threads too) |
 | `github_pr_conversation` | github | Get the issue-style conversation comments on a PR |
 | `github_pr_reply` | github | Reply to a PR review thread |
-| `github_pr_check_status` | github | Get CI/check status for a PR head commit |
-| `github_pr_labels` | github | Read a PR's labels, draft status and merge state (merged, merged_at, base_branch) by number (read-only) |
+| `github_pr_check_status` | github | Get CI/check status for a PR head commit, with the derived `merge_readiness` (draft, labels, head CI, unresolved threads, companion PRs) |
+| `github_pr_labels` | github | Read a PR's labels, draft status, merge state (merged, merged_at, base_branch) and derived `merge_readiness` by number (read-only). `draft` is `null` when GitHub did not report it as a boolean. `ready_to_merge` needs an open (`state` exactly `open`), non-draft PR with readable labels carrying a `ci:` stage from the labeller (none reads as `ci_in_progress`), fully readable passing CI on the head, GitHub mergeability computed, reported mergeable and neither conflicted, branch-protection blocked nor `unstable`, and no unresolved thread or blocking stage on it or a companion PR; every page of check runs is read (a listing short of its reported total, a null or negative `total_count`, a run with no readable status or conclusion, or an unreadable workflow-runs answer, is incomplete) and only the newest attempt of each check counts, an incomplete review-thread answer reads as unreadable, and a dependent repository the caller's scope leaves unread, or a `dependentRepos` that is not a list of strings, blocks (`merge_readiness.py`) |
 | `github_list_workflow_runs` | github | Search GitHub Actions workflow runs (by workflow/branch/event/status) |
 | `github_workflow_run_status` | github | Get a workflow run's jobs and failed steps by run id. Reads the latest attempt by default; optional `attempt` (1-based) reads an earlier one through `runs/{id}/attempts/{n}/jobs`. Reports `attempt` (the one read) and `attempts` (how many the run has) |
 | `github_job_logs` | github | Read a workflow job's log (tail, optionally filtered by `grep`) |
@@ -177,14 +177,22 @@ Review threads are handled in `review_threads.py`. Each comment returned by
 to, or `null` on a thread's root, and `thread_root_id`: the id of its thread's
 root, the id to pass to `github_pr_reply`. Each root comment also carries its thread's
 state: `thread_comment_count`, `thread_last_author` and `thread_answered`.
-`thread_answered` is `true` when the latest comment is from the agent account
-(`agent_login`, the account the controller's GitHub token authenticates as)
-and `false` when a reviewer spoke last. A thread is read as its root plus its
+`thread_answered` is `true` only when the thread has a reply after its root
+and its latest comment ends with the agent reply marker
+(`review_threads.AGENT_REPLY_MARKER`, a hidden HTML comment `github_pr_reply`
+appends to every reply), and `false` otherwise, so a single-comment thread is
+never answered. It is never decided by the login: agents post through the
+owner's account, so `agent_login` (the account the controller's GitHub token
+authenticates as) is also the login of the owner's own review comments. The
+same rule is implemented in `tools/ci/review_thread_state.py` and
+`io.flowtree.github.ReviewThread`, all three driven by
+`tools/ci/testdata/review-thread-cases.json`. A thread is read as its root plus its
 newest 50 comments, so a long thread never loses either. Across companion
 repositories, each `prs` entry carries its own `agent_login` (repositories in
 different orgs can use different tokens), and the top-level `agent_login` is
 present only when they agree. `github_pr_reply` always posts through
-GitHub's reply endpoint (`POST /pulls/{n}/comments/{root}/replies`, body only),
+GitHub's reply endpoint (`POST /pulls/{n}/comments/{root}/replies`, the body
+followed by the marker),
 so the answer is nested in the reviewer's thread. It follows a reply's
 `in_reply_to_id` chain to the thread root first, and reports an error if GitHub
 returns a comment outside that thread.

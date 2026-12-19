@@ -29,6 +29,32 @@ Read the one covering the job or workflow you are changing before you edit it.
 `.github/CI_ARCHITECTURE.md` describes the pipeline's design and history, and
 `tools/ci/README.md` describes each script under `tools/ci/`.
 
+### PR Status Labels: the `REVIEW_THREADS_ACCEPT_ANY_REPLY` variable
+
+`PR Status Labels` (`pr-status-labels.yaml` → `pr-status-labels-run.yaml` →
+`tools/ci/pr-status-labels.py`) holds a pull request out of
+`ci: ready for review` while a review thread is unanswered, and a thread is
+answered only when its latest comment ends with the agent reply marker
+(`tools/ci/review_thread_state.py`). The GitHub Actions configuration variable
+`REVIEW_THREADS_ACCEPT_ANY_REPLY` is a **temporary** switch for the window
+before the controller deploy that makes agent replies carry the marker:
+
+- exactly `true`: any reply after a thread's root comment answers it
+  (resolved and CodeRabbit-root threads are unchanged; a thread with only its
+  root comment is still waiting). Every pull request's printed reason and the
+  step summary then say "(review-thread marker check disabled by
+  REVIEW_THREADS_ACCEPT_ANY_REPLY)", so it is never on silently;
+- unset, empty or anything else: the marker rule.
+
+The reusable workflows (`pr-status-labels-run.yaml`, `companion-sync-run.yaml`)
+read it as `${{ vars.REVIEW_THREADS_ACCEPT_ANY_REPLY }}` and pass it to the
+script as an environment variable of the same name. In a called workflow `vars`
+is the caller repository's, so no caller workflow needs editing. A repository
+variable covers one repository; an organization-level variable covers every
+repository in the organization. The owner deletes the variable after the
+controller deploy that ships the marker. See "Pull request pairs" in
+`tools/ci/README.md`.
+
 ---
 
 
@@ -128,8 +154,8 @@ The `changes` job detects which top-level directories changed and sets flags:
 | `evals_changed`    | any file under the ar-manager Dockerfile's docs-stage COPY roots (`docs/`, `CLAUDE.md`, `base/`, `compute/`, `domain/`, `engine/`, `extern/`, `studio/`, `flowtree/`, `tools/`, `.github/`, `.claude/`, `scripts/`) | `python-evals` |
 | `agent_protection_changed` | `tools/ci/agent-protection/` | `python-tests` (the branch-check shell suites) |
 | `infra_classifier_changed` | `tools/ci/infra-failure.sh`, `tools/ci/rerun-flaky-tests.sh`, `tools/ci/github-api.sh`, `tools/tests/test-infra-classification.sh`, `tools/tests/test-github-api-retry.sh`, `.github/workflows/analysis.yaml` (its auto-review wiring is the classifier's other half) | `python-tests` (the classifier shell suite, the `gh api` retry-helper shell suite, and the `test_remediation_job_exclusivity.py` wiring tests) |
-| `host_install_changed` | `flowtree/runtime/agent/linux/`, `flowtree/runtime/agent/host/` | `python-tests` (`test_linux_host_install.py`'s `ScriptHygieneTests` shellcheck lint of the host install scripts) |
-| `agent_isolation_changed` | agent compose/entrypoint + isolation validator (+ `analysis.yaml`) | `agent-volume-isolation` |
+| `host_install_changed` | `flowtree/runtime/agent/linux/`, `flowtree/runtime/agent/host/`, `flowtree/runtime/agent/macos/install.sh`, `flowtree/runtime/agent/entrypoint.sh`, `flowtree/runtime/rebuild.sh` | `python-tests` (`test_linux_host_install.py`'s `ScriptHygieneTests` shellcheck lint of those scripts; `test_shellcheck_in_ci.py` keeps the flag and the lint list equal) |
+| `agent_isolation_changed` | agent compose/entrypoint, `DockerNode.java`, `DockerCliContainerLauncher.java` + isolation validator (+ `analysis.yaml`) | `agent-volume-isolation` |
 | `images_changed`   | Dockerfiles, `.dockerignore`, compose, `tools/mcp/`, `tools/tracker/`, `docs/`, `CLAUDE.md` | `docker-build` |
 
 **No flag exists for `flowtree/` or `tools/` Java code.**

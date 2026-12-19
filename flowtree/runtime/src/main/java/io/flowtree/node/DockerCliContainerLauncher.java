@@ -16,20 +16,12 @@
 
 package io.flowtree.node;
 
-import org.almostrealism.io.ConsoleFeatures;
-
-import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStreamReader;
-import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
 
 /**
  * The production {@link ContainerLauncher}: it drives the {@code docker} command-line
@@ -37,13 +29,18 @@ import java.util.concurrent.ExecutionException;
  * Docker Engine socket. This keeps the host Server free of a client-library
  * dependency and of raw root-equivalent socket access.
  *
- * <p>{@link #launch(ContainerRequest)} runs {@code docker run --rm -i}, feeds the
- * encoded job to the container's standard input on a separate thread, and streams its
- * combined output.
- * The first element of {@link ContainerRequest#command()} is passed as
- * {@code --entrypoint} and the rest as its arguments, so the request's command runs
- * in place of the image's own entrypoint — the agent image's entrypoint starts a
- * Server, which a container Node must never run.</p>
+ * <p>{@link #launch(ContainerRequest)} runs {@code docker run --rm -i --init}; the
+ * {@link ProcessContainerLauncher} it extends feeds the encoded job to the container's
+ * standard input on a separate thread and streams its combined output. The container runs the image's own entrypoint, which for the
+ * agent image runs one {@code CodingAgentJobWorker} and exits, so the image's startup
+ * checks (the writable-mount guard among them) run for every job. {@code --init} puts
+ * an init process at PID 1, so the agent's orphaned helper processes are reaped
+ * rather than accumulating as zombies under the worker JVM.</p>
+ *
+ * <p>Environment values are never written into the {@code docker} argument list, where
+ * any account on the host could read them from the process table: each variable is
+ * named with a bare {@code -e NAME}, and its value is placed in the environment of the
+ * {@code docker} process, from which the CLI copies it into the container.</p>
  *
  * <p>When a {@linkplain #DockerCliContainerLauncher(String) context} is configured,
  * every invocation carries a {@code docker --context <name>} global flag, so the
@@ -58,7 +55,7 @@ import java.util.concurrent.ExecutionException;
  * @see DockerNode
  * @see ColimaNode
  */
-public class DockerCliContainerLauncher implements ContainerLauncher, ConsoleFeatures {
+public class DockerCliContainerLauncher extends ProcessContainerLauncher {
 
 	/** The {@code docker} executable name, resolved from the runtime's PATH. */
 	private static final String DOCKER = "docker";
@@ -88,74 +85,24 @@ public class DockerCliContainerLauncher implements ContainerLauncher, ConsoleFea
 		this.context = context;
 	}
 
-	@Override
-	public ContainerSession launch(ContainerRequest request) throws IOException {
-		prepareTranscriptDirectory(request);
-
-		ProcessBuilder builder = new ProcessBuilder(runCommand(request));
-		builder.redirectErrorStream(true);
-		Process process = builder.start();
-
-		CompletableFuture<Void> delivered = feedInput(request, process.getOutputStream(),
-				() -> kill(request.name()));
-		return new ProcessContainerSession(request.name(), process, delivered);
-	}
-
-	/**
-	 * Writes the encoded job to the container's standard input on a thread of its own and
-	 * then closes the stream, so {@link #launch(ContainerRequest)} returns at once and
-	 * the caller's silence guard covers the input phase too. Writing synchronously would
-	 * let a container that never reads its input — or a payload larger than the pipe
-	 * while the runtime is busy writing pull progress nobody is yet reading — block the
-	 * launch before any guard is running.
-	 *
-	 * <p>A failure to deliver the whole payload means the container cannot be running
-	 * the job it was given, so the container is removed through {@code onFailure} and
-	 * the returned future completes exceptionally; the session reports that from
-	 * {@link ContainerSession#awaitExit()} rather than an exit status that could be
-	 * zero.</p>
-	 *
-	 * @param request    the container being started, whose encoded job is written.
-	 * @param stdin      the container process's standard input.
-	 * @param onFailure  run when the payload could not be delivered, to remove the container.
-	 * @return  a future completed once the payload is written and the stream closed.
-	 */
-	CompletableFuture<Void> feedInput(ContainerRequest request, OutputStream stdin,
-			Runnable onFailure) {
-		CompletableFuture<Void> delivered = new CompletableFuture<>();
-		byte[] payload = request.encodedJob().getBytes(StandardCharsets.UTF_8);
-
-		Thread feeder = new Thread(() -> {
-			try (OutputStream out = stdin) {
-				out.write(payload);
-			} catch (IOException e) {
-				warn("Could not feed the encoded job to container " + request.name(), e);
-				onFailure.run();
-				delivered.completeExceptionally(e);
-				return;
-			}
-			delivered.complete(null);
-		}, "DockerCli Input " + request.name());
-		feeder.setDaemon(true);
-		feeder.start();
-		return delivered;
-	}
-
 	/**
 	 * Returns the {@code docker run} invocation for a request: the container name,
-	 * resource limits, environment, read-only mounts and the single writable transcript
-	 * mount, then the request's command with its first element as the entrypoint.
+	 * resource limits, the names of the environment variables (whose values travel in
+	 * the {@code docker} process's own environment), read-only mounts and the single
+	 * writable transcript mount, then the image, whose own entrypoint the container runs.
 	 * It is an instance method because the invocation is this launcher's translation
 	 * of a runtime-neutral request into its own CLI.
 	 *
 	 * @param request  the container to start.
 	 * @return  the full command line, starting with the {@code docker} executable.
 	 */
+	@Override
 	List<String> runCommand(ContainerRequest request) {
 		List<String> command = dockerCommand();
 		command.add("run");
 		command.add("--rm");
 		command.add("-i");
+		command.add("--init");
 		command.add("--name");
 		command.add(request.name());
 
@@ -168,9 +115,9 @@ public class DockerCliContainerLauncher implements ContainerLauncher, ConsoleFea
 			command.add(request.memory());
 		}
 
-		for (Map.Entry<String, String> e : request.env().entrySet()) {
+		for (String name : request.env().keySet()) {
 			command.add("-e");
-			command.add(e.getKey() + "=" + e.getValue());
+			command.add(name);
 		}
 		for (Map.Entry<String, String> m : request.readOnlyMounts().entrySet()) {
 			command.add("-v");
@@ -181,16 +128,7 @@ public class DockerCliContainerLauncher implements ContainerLauncher, ConsoleFea
 			command.add(request.transcriptHostDir() + ":" + request.transcriptMountPath());
 		}
 
-		List<String> containerCommand = request.command();
-		if (!containerCommand.isEmpty()) {
-			command.add("--entrypoint");
-			command.add(containerCommand.get(0));
-		}
-
 		command.add(request.image());
-		if (containerCommand.size() > 1) {
-			command.addAll(containerCommand.subList(1, containerCommand.size()));
-		}
 		return command;
 	}
 
@@ -218,7 +156,11 @@ public class DockerCliContainerLauncher implements ContainerLauncher, ConsoleFea
 	 * started. Docker would otherwise create the missing bind-mount source itself, as
 	 * {@code root}, leaving it unwritable by the image's non-root {@code agent} user and
 	 * losing the transcript. Creating it here — as the host Server's own user, matching
-	 * what the agent start scripts do — keeps it writable by the worker.
+	 * what the agent start scripts do — keeps it writable by the worker wherever the
+	 * daemon maps the bind's ownership to the container user (Colima, Docker Desktop) or
+	 * the host Server's uid equals the image's {@code agent} uid. On a native Linux daemon
+	 * with a different uid the directory stays unwritable to the worker; the transcript
+	 * writer then logs a warning and the job itself still runs and reports normally.
 	 *
 	 * @param request  the container to start.
 	 * @throws IOException  if the directory cannot be created.
@@ -227,6 +169,18 @@ public class DockerCliContainerLauncher implements ContainerLauncher, ConsoleFea
 		if (request.transcriptHostDir() != null) {
 			Files.createDirectories(Path.of(request.transcriptHostDir()));
 		}
+	}
+
+	/**
+	 * Creates the request's transcript directory before {@code docker run} binds it.
+	 *
+	 * @param request  the container to start.
+	 * @throws IOException  if the directory cannot be created.
+	 * @see #prepareTranscriptDirectory(ContainerRequest)
+	 */
+	@Override
+	void prepare(ContainerRequest request) throws IOException {
+		prepareTranscriptDirectory(request);
 	}
 
 	/**
@@ -239,78 +193,12 @@ public class DockerCliContainerLauncher implements ContainerLauncher, ConsoleFea
 	 * @param containerName  the container to remove.
 	 * @return  the full command line, starting with the {@code docker} executable.
 	 */
+	@Override
 	List<String> killCommand(String containerName) {
 		List<String> command = dockerCommand();
 		command.add("rm");
 		command.add("-f");
 		command.add(containerName);
 		return command;
-	}
-
-	@Override
-	public void kill(String containerName) {
-		try {
-			Process process = new ProcessBuilder(killCommand(containerName))
-					.redirectErrorStream(true).start();
-			process.waitFor();
-		} catch (IOException e) {
-			warn("Could not remove container " + containerName, e);
-		} catch (InterruptedException e) {
-			Thread.currentThread().interrupt();
-		}
-	}
-
-	/**
-	 * A {@link ContainerSession} backed by the {@code docker run} {@link Process}.
-	 */
-	private static final class ProcessContainerSession implements ContainerSession {
-
-		/** The container name, for cancellation. */
-		private final String name;
-
-		/** The {@code docker run} process. */
-		private final Process process;
-
-		/** The process's combined output, read line by line. */
-		private final BufferedReader output;
-
-		/** Completed once the encoded job has been written to the container's input. */
-		private final CompletableFuture<Void> delivered;
-
-		/**
-		 * @param name       the container name, for cancellation.
-		 * @param process    the running {@code docker run} process.
-		 * @param delivered  completed once the encoded job reached the container's input.
-		 */
-		private ProcessContainerSession(String name, Process process,
-				CompletableFuture<Void> delivered) {
-			this.name = name;
-			this.process = process;
-			this.delivered = delivered;
-			this.output = new BufferedReader(new InputStreamReader(
-					process.getInputStream(), StandardCharsets.UTF_8));
-		}
-
-		@Override
-		public BufferedReader output() {
-			return output;
-		}
-
-		@Override
-		public int awaitExit() throws InterruptedException, IOException {
-			int exit = process.waitFor();
-			try {
-				delivered.get();
-			} catch (ExecutionException e) {
-				throw new IOException("The encoded job was not delivered to container "
-						+ name, e.getCause());
-			}
-			return exit;
-		}
-
-		@Override
-		public String name() {
-			return name;
-		}
 	}
 }

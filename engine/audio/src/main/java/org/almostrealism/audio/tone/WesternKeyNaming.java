@@ -72,4 +72,22 @@ public class WesternKeyNaming implements KeyNaming {
 		if (shape == null || shape.name() == null) return tonic;
 		return tonic + " " + shape.name();
 	}
+
+	/**
+	 * Returns the conventional abbreviation of a Western key: the tonic alone for a
+	 * major key (and, as in {@link #name(MusicalKey)}, for a key whose scale is
+	 * unknown or unnamed), the tonic followed by {@code m} for a natural-minor key
+	 * ({@code "F#m"}), and the full name for any other named mode.
+	 *
+	 * @param key the key to name
+	 * @return the compact display name of the key
+	 */
+	@Override
+	public String shortName(MusicalKey key) {
+		String tonic = noteName(key.system(), key.tonicClass());
+		ScaleShape shape = key.scaleShape();
+		if (shape == null || shape.name() == null || shape.equals(WesternScales.majorShape())) return tonic;
+		if (shape.equals(WesternScales.minorShape())) return tonic + "m";
+		return name(key);
+	}
 }

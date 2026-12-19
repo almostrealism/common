@@ -41,6 +41,7 @@ import static org.almostrealism.audio.format.test.AudioFormatFixtures.STEREO_AIF
 import static org.almostrealism.audio.format.test.AudioFormatFixtures.STEREO_FLAC;
 import static org.almostrealism.audio.format.test.AudioFormatFixtures.STEREO_MP3;
 import static org.almostrealism.audio.format.test.AudioFormatFixtures.STEREO_WAV;
+import static org.almostrealism.audio.format.test.AudioFormatFixtures.ape;
 import static org.almostrealism.audio.format.test.AudioFormatFixtures.assertFails;
 import static org.almostrealism.audio.format.test.AudioFormatFixtures.channel;
 import static org.almostrealism.audio.format.test.AudioFormatFixtures.join;
@@ -237,10 +238,7 @@ public class AudioFileProbeTest extends TestSuiteBase {
 		Assert.assertEquals((byte) 0xFF, mp3[frameLength]);
 		byte[] frame = Arrays.copyOf(mp3, frameLength);
 
-		byte[] ape = new byte[64];
-		System.arraycopy("APETAGEX".getBytes(StandardCharsets.US_ASCII), 0, ape, 0, 8);
-
-		for (byte[] tail : List.of(id3v1(), ape)) {
+		for (byte[] tail : List.of(id3v1(), ape(0))) {
 			File f = write(dir, "single-" + tail.length + ".mp3", join(frame, tail));
 			Assert.assertEquals(f.getName(), 1152, AudioFileType.readHeader(f).getFrameCount());
 			Assert.assertEquals(f.getName(), 1152, WaveData.load(f).getFrameCount());
