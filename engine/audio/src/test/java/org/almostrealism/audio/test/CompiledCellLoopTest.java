@@ -16,13 +16,20 @@
 
 package org.almostrealism.audio.test;
 
+import io.almostrealism.collect.TraversableExpression;
+import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.expression.Expression;
+import io.almostrealism.kernel.DefaultKernelStructureContext;
 import org.almostrealism.audio.CellFeatures;
 import org.almostrealism.audio.CellList;
 import org.almostrealism.audio.WaveOutput;
 import org.almostrealism.audio.computations.DefaultEnvelopeComputation;
 import org.almostrealism.audio.sources.SineWaveCell;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.collect.computations.ReshapeProducer;
+import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.computations.Loop;
+import org.almostrealism.hardware.mem.MemoryDataArgumentMap;
 import org.junit.Assert;
 import org.junit.Test;
 import org.almostrealism.util.TestSuiteBase;
@@ -111,5 +118,70 @@ public class CompiledCellLoopTest extends TestSuiteBase implements CellFeatures 
 		for (int i = 0; i < FRAMES; i++) {
 			Assert.assertEquals("frame " + i, expected[i], actual[i], TOLERANCE);
 		}
+	}
+
+	/**
+	 * Prepares the given reshape for a fresh kernel, as compiling a kernel that reads it does.
+	 *
+	 * @param reshape the reshape to prepare
+	 */
+	private static void prepare(ReshapeProducer reshape) {
+		MemoryDataArgumentMap arguments = MemoryDataArgumentMap.create(
+				Hardware.getLocalHardware().getComputeContext(), null);
+		reshape.prepareScope(arguments, new DefaultKernelStructureContext());
+	}
+
+	/**
+	 * A reshape of a computation that has no inline expression, such as the envelope, is
+	 * read from memory until it is prepared for a kernel. Once prepared it is traversable and
+	 * reads the computation's output variable at the same flat index, so that the computation
+	 * is computed in the kernel that reads it. Resetting its arguments returns it to the
+	 * unprepared state.
+	 */
+	@Test(timeout = 60000)
+	public void reshapeOfComputationReadsOutputVariableOnlyWhilePrepared() {
+		DefaultEnvelopeComputation envelope = new DefaultEnvelopeComputation(cp(pack(0.5)));
+		ReshapeProducer reshape = new ReshapeProducer(new TraversalPolicy(1).traverse(1), envelope);
+
+		Assert.assertFalse("an unprepared reshape of a computation must not be traversable",
+				reshape.isTraversable());
+		Assert.assertNull("an unprepared reshape of a computation has no inline value",
+				reshape.getValueAt(e(0)));
+
+		prepare(reshape);
+
+		Assert.assertTrue("a prepared reshape of a computation must be traversable",
+				reshape.isTraversable());
+		Expression<Double> expected =
+				((TraversableExpression<Double>) envelope.getOutputVariable()).getValueAt(e(0));
+		Assert.assertEquals("the reshape must read the computation's output variable",
+				expected, reshape.getValueAt(e(0)));
+
+		reshape.resetArguments();
+
+		Assert.assertFalse("a reset reshape of a computation must not be traversable",
+				reshape.isTraversable());
+		Assert.assertNull("a reset reshape of a computation has no inline value",
+				reshape.getValueAt(e(0)));
+	}
+
+	/**
+	 * A reshape of a traversable computation keeps reading the computation's own expression
+	 * after preparation; it does not substitute the computation's output variable.
+	 */
+	@Test(timeout = 60000)
+	public void reshapeOfTraversableComputationKeepsInlineValue() {
+		PackedCollection input = pack(1.0, 2.0, 3.0);
+		ReshapeProducer reshape = new ReshapeProducer(new TraversalPolicy(3).traverse(1),
+				cp(input).add(1.0));
+		Assert.assertTrue(reshape.isTraversable());
+
+		prepare(reshape);
+
+		Assert.assertTrue(reshape.isTraversable());
+		Expression<Double> value = reshape.getValueAt(e(1));
+		Assert.assertNotNull(value);
+		Assert.assertFalse("a traversable computation must not be read through its output variable",
+				value.isVariableReference());
 	}
 }

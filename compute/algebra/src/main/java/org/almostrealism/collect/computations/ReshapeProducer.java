@@ -576,6 +576,16 @@ public class ReshapeProducer
 	 * output variable is retained, so that {@link #getValueAt(Expression)} can read the
 	 * computation's result within the kernel being prepared.</p>
 	 *
+	 * <p>As a consequence, {@link #isTraversable()} depends on preparation state: the same
+	 * reshape reports not traversable before preparation and after
+	 * {@link #resetArguments(Set)}, and traversable while prepared. This applies to every
+	 * reshape of such a computation, not only to the bodies of compiled loops, so the
+	 * computation's scope becomes a requirement of each kernel that reads the reshape rather
+	 * than an argument evaluated once on the host. A reshape shared by two kernels reads the
+	 * output variable of whichever kernel prepared it last, as {@link #boundOrder} does.
+	 * Recognising such a reshape when arguments are converted to required scopes, so that
+	 * traversability no longer depends on preparation, is tracked as a follow-up.</p>
+	 *
 	 * @param manager the provider of the kernel's arguments
 	 * @param context the kernel structure context for the compilation
 	 */
@@ -587,7 +597,6 @@ public class ReshapeProducer
 
 		TraversalOrdering own = getOwnOrder();
 		boundOrder = own == null ? null : own.bind(manager);
-		// TODO(review): traversability now depends on prepare state and affects every reshape of a Computation; verify ML/graph kernels
 		producerOutput = own == null ? getComputedProducerOutput() : null;
 	}
 
