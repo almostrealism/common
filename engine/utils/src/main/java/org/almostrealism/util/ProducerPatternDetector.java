@@ -35,7 +35,8 @@ import java.util.regex.Pattern;
  * <p>This detector flags:
  * <ul>
  *   <li>{@code PRODUCER_EVALUATE_IN_COMPUTATION} — {@code .evaluate()} calls inside
- *       computation source trees ({@code engine/ml/}, {@code studio/})</li>
+ *       computation source trees (the main sources of every {@code base/}, {@code compute/}
+ *       and {@code domain/} module, {@code engine/ml/} and {@code studio/})</li>
  *   <li>{@code PRODUCER_TODOUBLE_IN_COMPUTATION} — {@code .toDouble()} calls inside
  *       computation source trees</li>
  *   <li>{@code HIDDEN_OPERATION_LAMBDA} — a compiled operation ({@code .get().run()})
@@ -45,19 +46,58 @@ import java.util.regex.Pattern;
  *
  * <p>Files listed in {@link #EVALUATE_ALLOWED_FILES} and {@link #TODOUBLE_ALLOWED_FILES}
  * are pipeline boundaries where these calls are legitimate (data loading, sampling loop
- * boundaries, monitoring code).
+ * boundaries, monitoring code), and the methods in {@link #HOST_BUILD_BOUNDARIES} are
+ * the boundaries at which the base, compute and domain layers build a host structure from
+ * device data. Every other {@code .evaluate()}/{@code .toDouble()} site that existed when
+ * the scope was widened is grandfathered in {@link HostMathDetector#BASELINE_RESOURCE}, a
+ * ledger that may only shrink; it is never a reason to add to these allow-lists.
  *
  * @see PolicyViolationDetector
  */
 public class ProducerPatternDetector extends PolicyViolationDetector {
 
+	/** Rule code for a compiled operation hidden inside a lambda. */
+	public static final String HIDDEN_OPERATION_RULE = "HIDDEN_OPERATION_LAMBDA";
+
+	/** Rule code for {@code .evaluate()} in computation code. */
+	public static final String EVALUATE_RULE = "PRODUCER_EVALUATE_IN_COMPUTATION";
+
+	/** Rule code for {@code .toDouble()} in computation code. */
+	public static final String TODOUBLE_RULE = "PRODUCER_TODOUBLE_IN_COMPUTATION";
+
 	/**
 	 * Source trees where {@code .evaluate()} and {@code .toDouble()} in computation code
-	 * are flagged as Producer pattern violations.
+	 * are flagged as Producer pattern violations, matched against the file's path with
+	 * {@code /} separators: the main sources of every module of the base, compute and
+	 * domain layers (each module sits at {@code <layer>/<module>/}, which keeps
+	 * {@code flowtree/base} out), {@code engine/ml} and every {@code studio} module.
 	 */
-	private static final List<String> COMPUTATION_SOURCE_TREES = List.of(
-			"/ml/src/main/java/",
-			"/studio/"
+	private static final List<Pattern> COMPUTATION_SOURCE_TREES = List.of(
+			Pattern.compile("/ml/src/main/java/"),
+			Pattern.compile("/studio/"),
+			Pattern.compile("(?:^|/)base/[^/]+/src/main/java/"),
+			Pattern.compile("(?:^|/)compute/[^/]+/src/main/java/"),
+			Pattern.compile("(?:^|/)domain/[^/]+/src/main/java/")
+	);
+
+	/**
+	 * Host-build boundaries of the base, compute and domain layers, keyed by repository-relative
+	 * path so that an unrelated file sharing a basename is not exempted: the
+	 * methods whose purpose is to materialize device-computed data on the host as a host
+	 * structure, where {@code .evaluate()} and {@code .toDouble()} are the point of the
+	 * method rather than a break in a computation graph. Each entry must name a method
+	 * that returns a host structure; a method that computes on the host does not qualify.
+	 * <ul>
+	 *   <li>{@code Mesh.gridSurface} builds a host vertex-list {@code Mesh} from a height
+	 *       field; the per-frame intersection path uses the device tessellation in
+	 *       {@code MeshFeatures.gridSurface} instead.</li>
+	 *   <li>{@code MeshData.getBoundingVolumeHierarchy} builds the host bounding volume
+	 *       hierarchy from triangle bounds computed on the device.</li>
+	 * </ul>
+	 */
+	private static final Map<String, Set<String>> HOST_BUILD_BOUNDARIES = Map.of(
+			"domain/space/src/main/java/org/almostrealism/space/Mesh.java", Set.of("gridSurface"),
+			"domain/space/src/main/java/org/almostrealism/space/MeshData.java", Set.of("getBoundingVolumeHierarchy")
 	);
 
 	/**
@@ -215,13 +255,30 @@ public class ProducerPatternDetector extends PolicyViolationDetector {
 			"->\\s*\\(\\s*\\)\\s*->.*\\.get\\s*\\(\\s*\\)\\s*\\.run\\s*\\("
 	);
 
+	/** The grandfathered violations still tolerated; spent as the scan finds them. */
+	private final ViolationBaseline baseline;
+
 	/**
-	 * Creates a detector that will scan Java source files under the given directory.
+	 * Creates a detector that will scan Java source files under the given directory,
+	 * tolerating the violations grandfathered in {@link HostMathDetector#BASELINE_RESOURCE}.
 	 *
 	 * @param rootDir  the root directory to scan
 	 */
 	public ProducerPatternDetector(Path rootDir) {
+		this(rootDir, ViolationBaseline.load(HostMathDetector.BASELINE_RESOURCE));
+	}
+
+	/**
+	 * Creates a detector that tolerates the {@code .evaluate()}/{@code .toDouble()}
+	 * violations in the given ledger.
+	 *
+	 * @param rootDir   the root directory to scan
+	 * @param baseline  the grandfathered violations; {@link ViolationBaseline#empty()} to
+	 *                  report every violation, as when generating a fresh ledger
+	 */
+	public ProducerPatternDetector(Path rootDir, ViolationBaseline baseline) {
 		super(rootDir);
+		this.baseline = baseline;
 	}
 
 	/**
@@ -274,12 +331,30 @@ public class ProducerPatternDetector extends PolicyViolationDetector {
 
 			if (HIDDEN_OPERATION_LAMBDA.matcher(lines.get(i)).find()) {
 				violations.add(new Violation(file, i + 1, lines.get(i),
-						"HIDDEN_OPERATION_LAMBDA",
+						HIDDEN_OPERATION_RULE,
 						"A compiled operation (.get().run()) wrapped in a lambda hides it from " +
 								"Process optimization. Add the operation itself to the OperationList " +
 								"(or other Supplier<Runnable> consumer) so optimization can see it."));
 			}
 		}
+	}
+
+	/**
+	 * Returns the host-build boundary methods of the file at {@code pathStr}, matching a
+	 * {@link #HOST_BUILD_BOUNDARIES} key only as a whole trailing path, so a file elsewhere
+	 * that merely shares the basename receives no exemption.
+	 *
+	 * @param pathStr  the scanned file's path, with {@code /} separators
+	 * @return the exempt method names, or an empty set
+	 */
+	private static Set<String> hostBuildBoundaryMethods(String pathStr) {
+		for (Map.Entry<String, Set<String>> entry : HOST_BUILD_BOUNDARIES.entrySet()) {
+			String key = entry.getKey();
+			if (pathStr.equals(key) || pathStr.endsWith("/" + key)) {
+				return entry.getValue();
+			}
+		}
+		return Set.of();
 	}
 
 	/**
@@ -293,12 +368,11 @@ public class ProducerPatternDetector extends PolicyViolationDetector {
 	 * @param lines    the file content split into lines
 	 */
 	private void checkProducerPatternViolations(Path file, List<String> lines) {
-		String pathStr = file.toString();
+		String pathStr = file.toString().replace('\\', '/');
 
-		// Only check files in computation source trees
 		boolean inComputationTree = false;
-		for (String tree : COMPUTATION_SOURCE_TREES) {
-			if (pathStr.contains(tree)) {
+		for (Pattern tree : COMPUTATION_SOURCE_TREES) {
+			if (tree.matcher(pathStr).find()) {
 				inComputationTree = true;
 				break;
 			}
@@ -328,6 +402,7 @@ public class ProducerPatternDetector extends PolicyViolationDetector {
 		// Per-method exemptions scoped to this file (finer-grained than whole-file).
 		Set<String> fileEvaluateMethods = EVALUATE_ALLOWED_FILE_METHODS.getOrDefault(fileName, Set.of());
 		Set<String> fileToDoubleMethods = TODOUBLE_ALLOWED_FILE_METHODS.getOrDefault(fileName, Set.of());
+		Set<String> boundaryMethods = hostBuildBoundaryMethods(pathStr);
 
 		boolean inJavadoc = false;
 
@@ -348,20 +423,23 @@ public class ProducerPatternDetector extends PolicyViolationDetector {
 				continue;
 			}
 
-			boolean evaluateMethodExempt = fileEvaluateMethods.contains(methodName);
-			boolean toDoubleMethodExempt = fileToDoubleMethods.contains(methodName);
+			boolean boundary = boundaryMethods.contains(methodName);
+			boolean evaluateMethodExempt = boundary || fileEvaluateMethods.contains(methodName);
+			boolean toDoubleMethodExempt = boundary || fileToDoubleMethods.contains(methodName);
 
 			if (!evaluateAllowed && !evaluateMethodExempt
-					&& EVALUATE_CALL.matcher(line).find()) {
+					&& EVALUATE_CALL.matcher(line).find()
+					&& !baseline.consume(EVALUATE_RULE, file, trimmedLine)) {
 				violations.add(new Violation(file, lineNum, line,
-						"PRODUCER_EVALUATE_IN_COMPUTATION",
+						EVALUATE_RULE,
 						".evaluate() inside computation code breaks the computation graph. " +
 								"Return a CollectionProducer instead and let the caller evaluate at the pipeline boundary."));
 			}
 
-			if (!toDoubleAllowed && !toDoubleMethodExempt && TODOUBLE_CALL.matcher(line).find()) {
+			if (!toDoubleAllowed && !toDoubleMethodExempt && TODOUBLE_CALL.matcher(line).find()
+					&& !baseline.consume(TODOUBLE_RULE, file, trimmedLine)) {
 				violations.add(new Violation(file, lineNum, line,
-						"PRODUCER_TODOUBLE_IN_COMPUTATION",
+						TODOUBLE_RULE,
 						".toDouble() in computation code pulls data to host via JNI. " +
 								"Use Producer operations (.multiply(), .add(), etc.) to keep computation on the device."));
 			}

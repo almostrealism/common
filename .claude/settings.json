@@ -419,6 +419,11 @@
             "type": "command",
             "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/block-computed-ingest.py\"",
             "description": "Block host-to-device ingest evasion in Java edits: reject a new read(ByteBuffer)/read(InputStream) collection ingest in a computation-layer file outside the ingest allowlist, and the ByteBuffer allocate->put*->read staging triple anywhere (even inside the allowlist) \u2014 mirror of the SetMemLiteralsDetector INGEST_OUTSIDE_SANCTIONED_SURFACE and COMPUTED_VALUE_STAGED_FOR_INGEST CI rules, sharing the same ingest-allowlist.txt"
+          },
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/block-host-math.sh",
+            "description": "Block host-side Java math on lines a Java edit adds under any src/main tree: Vector arithmetic calls (addTo, subtractFrom, multiplyBy, divideBy, dotProduct/crossProduct on a receiver, add/subtract/multiply/divide/minus/normalize on a Vector), arithmetic on getX()/getY()/getZ() results, and .evaluate() inside a func(...) lambda — Java is orchestration only; express the math with VectorFeatures and ArithmeticFeatures Producers. Mirror of the HostMathDetector CI rule"
           }
         ]
       },

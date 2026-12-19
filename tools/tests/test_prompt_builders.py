@@ -603,6 +603,31 @@ class PromptBuilderTests(unittest.TestCase):
         self.assertIn("Stay inside this branch's scope", text)
         self.assertIn("tracker_create_task", text)
 
+    def test_general_review_puts_branch_written_host_math_in_scope(self):
+        """The review checklist names the Java-is-orchestration rule and keeps
+        host math the branch wrote in scope.
+
+        A defect round once added host-side Vector math beside existing host
+        math, and several review passes left it as "pre-existing / out of
+        scope" while a javadoc claimed the rewrite was tracked when no task
+        existed. The checklist must name the rule, put the branch's own host
+        math in scope whatever the surrounding code does, keep the
+        out-of-scope bullet from swallowing it, and treat an unbacked
+        "tracked" claim as a finding.
+        """
+        text = _read(os.path.join(_PROMPT_DIR, "general-review.txt"))
+        design = text[text.index("### 2. Design and Architecture"):
+                      text.index("### 3. Test Coverage")]
+        self.assertIn("Java is orchestration, not execution", design)
+        self.assertIn("CollectionProducer", design)
+        self.assertIn("VectorFeatures", design)
+        self.assertIn("ArithmeticFeatures", design)
+        self.assertIn("in scope even\n  when the surrounding code already does it", design)
+        self.assertIn("An unbacked \"tracked\" claim is a finding", design)
+        self.assertIn("tracker_create_task", design)
+        scope = text[text.index("- **Out of scope"):text.index("- **Always in scope")]
+        self.assertIn("never covers a line the branch itself wrote", scope)
+
     def test_retrospective_writes_its_artifact_before_surveying(self):
         """The retrospective must put its report on disk before the survey.
 

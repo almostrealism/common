@@ -1216,7 +1216,7 @@ jobs:
       force: ${{ github.event.inputs.force || 'false' }}
       ignore-interval: ${{ github.event.inputs.ignore_interval_retrospective || 'false' }}
       prompt: retrospective
-      template-vars: '{"REVIEW_SINCE": "14 days ago", "QA_PREFIXES": "qa/docs- qa/defect- qa/flaky- qa/coverage- qa/consolidate- qa/concept- qa/generalize- qa/performance- qa/pdsl- qa/retro- qa/backlog-triage- qa/security- ci/qa-"}'
+      template-vars: '{"REVIEW_SINCE": "14 days ago", "QA_PREFIXES": "qa/docs- qa/defect- qa/flaky- qa/coverage- qa/consolidate- qa/concept- qa/generalize- qa/performance- qa/pdsl- qa/retro- qa/backlog-triage- qa/security- qa/master-fix- ci/qa-"}'
       protect-test-files: "true"
       enforce-changes: "true"
       max-enforce-changes-retries: "0"

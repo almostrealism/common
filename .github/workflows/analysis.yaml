@@ -1094,6 +1094,8 @@ jobs:
             "engine/utils/src/main/java/org/almostrealism/util/PackedCollectionDetector.java"
             "engine/utils/src/main/java/org/almostrealism/util/SetMemLiteralsDetector.java"
             "engine/utils/src/main/java/org/almostrealism/util/ProducerPatternDetector.java"
+            "engine/utils/src/main/java/org/almostrealism/util/HostMathDetector.java"
+            "engine/utils/src/main/java/org/almostrealism/util/ViolationBaseline.java"
             "engine/utils/src/main/java/org/almostrealism/util/NamingConventionDetector.java"
             "engine/utils/src/main/java/org/almostrealism/util/DuplicateCodeDetector.java"
             "engine/utils/src/main/java/org/almostrealism/util/VersionReferenceDetector.java"
@@ -1135,6 +1137,7 @@ jobs:
           # grandfathers a new violation, and remains tampering.
           BURN_DOWN_FILES=(
             "engine/utils/src/main/resources/org/almostrealism/util/setmem-violation-baseline.tsv"
+            "engine/utils/src/main/resources/org/almostrealism/util/host-math-violation-baseline.tsv"
           )
 
           # A branch named ci/... declares the pipeline as the subject of
@@ -1181,6 +1184,12 @@ jobs:
           done
 
           for f in "${BURN_DOWN_FILES[@]}"; do
+            # A ledger absent on origin/master is being introduced, as for a
+            # new protected file above: its whole content is new in the PR
+            # diff, and from the merge on it may only shrink.
+            if ! git cat-file -e "origin/master:${f}" 2>/dev/null; then
+              continue
+            fi
             DIFF=$(git diff --unified=0 origin/master...HEAD -- "$f")
             ADDED=$(printf '%s\n' "$DIFF" | grep -c '^+[^+]') || true
             REMOVED=$(printf '%s\n' "$DIFF" | grep -c '^-[^-]') || true
@@ -2437,6 +2446,12 @@ jobs:
       # resolve type names the way the hook does.
       - name: Run interface bypass hook tests
         run: python3 -m unittest discover -v -s .claude/hooks/lib -p "test_block_interface_bypass.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
+
+      # The host-math hook refuses an edit that adds host-side Java math to a
+      # main source tree; its tests drive the --stdin contract end to end and
+      # pin its registration in .claude/settings.json.
+      - name: Run host math hook tests
+        run: python3 -m unittest discover -v -s .claude/hooks/lib -p "test_host_math_check.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
 
       # Worktrees are allowed in interactive sessions and refused in FlowTree
       # jobs, whose harness captures only the job's own working tree. These
