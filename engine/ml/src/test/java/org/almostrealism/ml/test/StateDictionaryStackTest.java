@@ -159,6 +159,37 @@ public class StateDictionaryStackTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * Members holding several weight names, as an expert holds {@code gate_proj}, {@code up_proj}
+	 * and {@code down_proj}, keep every name's values: laying out one name releases only that
+	 * name's original tensors, so the names laid out after it still read live tensors.
+	 */
+	@Test(timeout = 60000)
+	public void layoutKeepsEveryWeightName() {
+		String[] names = { "gate_proj", "up_proj", "down_proj" };
+		Map<String, PackedCollection> weights = new HashMap<>();
+		for (int e = 0; e < MEMBERS; e++) {
+			for (int n = 0; n < names.length; n++) {
+				weights.put("layer.experts." + e + "." + names[n],
+						integers(0, SIZE).add(c(1000.0 * n + 100.0 * e)).reshape(shape(2, 3)).evaluate());
+			}
+		}
+
+		try (StateDictionary dictionary = new StateDictionary(weights)) {
+			dictionary.stackMembers("layer.experts");
+
+			for (int n = 0; n < names.length; n++) {
+				try (PackedCollection stacked = dictionary.group("layer.experts").stacked(names[n]).evaluate()) {
+					double[] stack = stacked.toArray();
+					Assert.assertEquals(MEMBERS * SIZE, stack.length);
+					for (int i = 0; i < stack.length; i++) {
+						Assert.assertEquals(1000.0 * n + 100.0 * (i / SIZE) + i % SIZE, stack[i], 0.0);
+					}
+				}
+			}
+		}
+	}
+
 	/** Only the dictionary that owns its weights can lay them out. */
 	@Test(timeout = 60000)
 	public void groupViewCannotLayOut() {
