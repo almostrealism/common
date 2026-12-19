@@ -327,11 +327,25 @@ if [ "${MVN_MAJOR}" -lt 3 ] || { [ "${MVN_MAJOR}" -eq 3 ] && [ "${MVN_MINOR}" -l
         exit 1
     fi
     echo "  Installing Apache Maven ${MAVEN_VERSION} (found: ${MVN_FOUND:-none}, which jobs cannot use)"
-    MAVEN_URL="https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.tar.gz"
     WORK="$(mktemp -d)"
     trap 'rm -rf "${WORK}"' EXIT
-    curl -fsSL -o "${WORK}/maven.tar.gz" "${MAVEN_URL}"
-    curl -fsSL -o "${WORK}/maven.tar.gz.sha512" "${MAVEN_URL}.sha512"
+    # Maven Central's CDN first; archive.apache.org is throttled and can stall for many minutes.
+    MAVEN_FETCHED=false
+    for MAVEN_URL in \
+            "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/${MAVEN_VERSION}/apache-maven-${MAVEN_VERSION}-bin.tar.gz" \
+            "https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.tar.gz"; do
+        echo "    from ${MAVEN_URL%%/maven*}"
+        if curl -fSL --progress-bar --connect-timeout 20 --max-time 900 -o "${WORK}/maven.tar.gz" "${MAVEN_URL}" \
+                && curl -fsSL --connect-timeout 20 --max-time 60 -o "${WORK}/maven.tar.gz.sha512" "${MAVEN_URL}.sha512"; then
+            MAVEN_FETCHED=true
+            break
+        fi
+        echo "    that download failed; trying the next source" >&2
+    done
+    if [ "${MAVEN_FETCHED}" != true ]; then
+        echo "ERROR: Apache Maven ${MAVEN_VERSION} could not be downloaded from any source." >&2
+        exit 1
+    fi
     if [ "$(sha512sum "${WORK}/maven.tar.gz" | cut -d' ' -f1)" != "$(cut -d' ' -f1 "${WORK}/maven.tar.gz.sha512")" ]; then
         echo "ERROR: the Maven download does not match its published checksum." >&2
         exit 1
