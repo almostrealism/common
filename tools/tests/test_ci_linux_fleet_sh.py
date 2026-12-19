@@ -573,6 +573,30 @@ class SystemToolScreenTests(unittest.TestCase):
         self.assertEqual(1, result.returncode)
         self.assertEqual("", result.stdout)
 
+    def test_the_perl_that_follows_a_walk_tool_link_is_recorded_for_the_walk(self):
+        """The perl run before the walk is screened by the walk afterwards, like the walk tools."""
+        if not os.path.islink("/usr/bin/sh") or os.readlink("/usr/bin/sh").startswith("/"):
+            self.skipTest("/usr/bin/sh is not a relative link on this host")
+        perl = shutil.which("perl", path="/usr/bin:/bin")
+        if perl is None:
+            self.skipTest("no perl in a system directory on this host")
+        script = (self.helpers
+                  + 'command() { if [ "$1" = -v ] && [ "$2" = id ]; then echo /usr/bin/sh; '
+                  + 'else builtin command "$@"; fi; }\n'
+                  + 'SYSTEM_TOOLS=()\nscreen_walk_tools\nprintf "%s\\n" "${SYSTEM_TOOLS[@]}"\n')
+        result = _bash(script)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual([perl], result.stdout.splitlines())
+
+    def test_no_perl_is_recorded_when_every_walk_tool_is_a_regular_file(self):
+        for name in ("id", "dirname", "basename", "readlink", "stat", "ls", "cut", "bash"):
+            path = shutil.which(name, path="/usr/bin:/bin")
+            if path is None or os.path.islink(path):
+                self.skipTest("%s is not a regular file in a system directory on this host" % name)
+        script = self.helpers + 'SYSTEM_TOOLS=()\nscreen_walk_tools\necho "count=${#SYSTEM_TOOLS[@]}"\n'
+        result = _bash(script)
+        self.assertEqual("count=0\n", result.stdout, result.stderr)
+
     def test_a_dangling_link_fails_the_chain(self):
         result = self._chain("/usr/bin/" + os.path.basename(self.dir) + "-missing")
         self.assertEqual(1, result.returncode)

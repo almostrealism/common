@@ -21,8 +21,11 @@ change the machine are covered by running it on a real host.
 """
 
 import os
+import platform
 import re
+import shutil
 import subprocess
+import tempfile
 import unittest
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -104,6 +107,84 @@ class SetupOrderTests(unittest.TestCase):
         src = _source()
         self.assertIn('"${MAVEN_URL}.sha512"', src)
         self.assertLess(src.index("sha512sum"), src.index("sudo tar -xzf"))
+
+    def test_the_registration_script_is_screened_before_the_machine_is_changed(self):
+        """Root runs register-unit.sh, so its path is screened before any sudo step."""
+        src = _source()
+        definition = src.index("changeable_by_others() {")
+        screen = src.index('UNTRUSTED="$(changeable_by_others "${REGISTER_SCRIPT}")"')
+        self.assertLess(screen, src.index("sudo", definition))
+        self.assertNotIn("sudo", src[src.index("\n", definition):screen])
+        self.assertLess(screen, src.index('sudo "${REGISTER_SCRIPT}"'))
+
+
+def _changeable_by_others(path):
+    """Runs host.sh's changeable_by_others on PATH and returns what it reports."""
+    match = re.search(r"^changeable_by_others\(\) \{\n.*?^\}\n", _source(), re.M | re.S)
+    if match is None:
+        raise AssertionError("no changeable_by_others in %s" % _HOST)
+    result = subprocess.run(["bash", "-c", "set -euo pipefail\n" + match.group(0) + 'changeable_by_others "$1"\n',
+                             "_", path], capture_output=True, text=True, timeout=30)
+    if result.returncode != 0:
+        raise AssertionError(result.stderr)
+    return result.stdout.strip()
+
+
+class RegisterScriptScreenTests(unittest.TestCase):
+    """changeable_by_others: what root runs from the checkout only root and the administrator can change."""
+
+    def setUp(self):
+        if platform.system() != "Linux":
+            self.skipTest("the check uses GNU stat, and the host setup runs only on Linux")
+        # /tmp is world-writable, so the scratch tree goes under the home directory.
+        self.dir = os.path.realpath(tempfile.mkdtemp(dir=os.path.expanduser("~")))
+        os.chmod(self.dir, 0o755)
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        bad = _changeable_by_others(self.dir)
+        if bad:
+            self.skipTest("the scratch directory's own ancestors fail the check here: %s" % bad)
+
+    def _script(self, parent, mode=0o755):
+        path = os.path.join(parent, "register-unit.sh")
+        with open(path, "w") as handle:
+            handle.write("#!/bin/bash\n")
+        os.chmod(path, mode)
+        return path
+
+    def test_a_script_only_the_administrator_and_root_can_change_passes(self):
+        self.assertEqual("", _changeable_by_others(self._script(self.dir)))
+
+    def test_root_alone_passes(self):
+        self.assertEqual("", _changeable_by_others("/"))
+
+    def test_a_group_writable_script_is_reported(self):
+        path = self._script(self.dir, 0o775)
+        self.assertEqual(path, _changeable_by_others(path))
+
+    def test_a_world_writable_directory_on_the_way_is_reported(self):
+        shared = os.path.join(self.dir, "shared")
+        os.mkdir(shared)
+        os.chmod(shared, 0o777)
+        inner = os.path.join(shared, "checkout")
+        os.mkdir(inner)
+        self.assertEqual(shared, _changeable_by_others(self._script(inner)))
+
+    def test_a_symlink_on_the_way_is_reported(self):
+        real = os.path.join(self.dir, "real")
+        os.mkdir(real)
+        self._script(real)
+        link = os.path.join(self.dir, "link")
+        os.symlink(real, link)
+        self.assertEqual(link, _changeable_by_others(os.path.join(link, "register-unit.sh")))
+
+    def test_a_checkout_under_a_world_writable_directory_is_reported(self):
+        if not os.stat("/tmp").st_mode & 0o002:
+            self.skipTest("/tmp is not world-writable on this host")
+        self.assertEqual("/tmp", _changeable_by_others("/tmp/checkout/register-unit.sh"))
+
+    def test_a_missing_script_is_reported_rather_than_passed(self):
+        missing = os.path.join(self.dir, "register-unit.sh")
+        self.assertEqual(missing, _changeable_by_others(missing))
 
 
 if __name__ == "__main__":

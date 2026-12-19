@@ -133,6 +133,55 @@ for cmd in apt-get systemctl sudo getent useradd usermod nproc awk sed git curl 
     fi
 done
 
+# Echoes the first component of the absolute PATH, from / down, that an
+# account other than root and the administrator running this could change: a
+# symlink, a component owned by a third account, one that is group- or
+# world-writable, or one that carries an ACL. A component that cannot be
+# examined is reported, never passed. Nothing when only root and the
+# administrator can change any of them. These are the checks register-unit.sh
+# makes on its own path, made here before sudo runs it: a replaced script
+# would not make them.
+changeable_by_others() {
+    local path="$1" me prefix="" component uid mode acl
+    local -a parts
+    me="$(id -u)"
+    IFS='/' read -r -a parts <<< "${path#/}"
+    for component in "" ${parts[@]+"${parts[@]}"}; do
+        if [ -n "${component}" ]; then
+            prefix="${prefix}/${component}"
+        elif [ -n "${prefix}" ]; then
+            continue
+        fi
+        if [ -L "${prefix:-/}" ]; then
+            echo "${prefix:-/}"
+            return 0
+        fi
+        uid="$(stat -c '%u' "${prefix:-/}" 2>/dev/null)" || { echo "${prefix:-/}"; return 0; }
+        mode="$(stat -c '%a' "${prefix:-/}" 2>/dev/null)" || { echo "${prefix:-/}"; return 0; }
+        # The mode string is all that is read from ls, and it holds no file name.
+        # shellcheck disable=SC2012
+        acl="$(ls -ld "${prefix:-/}" 2>/dev/null | cut -c11)"
+        if { [ "${uid}" != 0 ] && [ "${uid}" != "${me}" ]; } \
+                || [ $(( 8#${mode} & 8#022 )) -ne 0 ] || [ "${acl}" = "+" ]; then
+            echo "${prefix:-/}"
+            return 0
+        fi
+    done
+}
+
+# Root runs REGISTER_SCRIPT from this checkout, so it is screened before the
+# machine is changed at all.
+if [ ! -f "${REGISTER_SCRIPT}" ]; then
+    echo "ERROR: ${REGISTER_SCRIPT} is missing; is this a complete checkout?" >&2
+    exit 1
+fi
+UNTRUSTED="$(changeable_by_others "${REGISTER_SCRIPT}")"
+if [ -n "${UNTRUSTED}" ]; then
+    echo "ERROR: ${UNTRUSTED}, on the path to ${REGISTER_SCRIPT}, can be changed by an account" >&2
+    echo "  other than you and root, and root runs that script; run this from a checkout only you and root can write." >&2
+    exit 1
+fi
+
 case "${SERVICE_USER}" in
     ""|root|*[!a-z0-9_-]*|[!a-z_]*)
         echo "ERROR: --user '${SERVICE_USER}' must be a plain account name, and not root." >&2
