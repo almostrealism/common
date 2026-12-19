@@ -51,7 +51,7 @@ _EARLY_PRODUCERS = {
 # SETTLE_WITHOUT_REVIEW off when one of the validate-run gates auto-review does
 # not wait for failed. They stage nothing, so the job downloads nothing of theirs.
 _RESULT_ONLY_NEEDS = {
-    "auto-review": ["checkstyle-integrity-check", "vendor-promotion-log",
+    "auto-review": ["checkstyle-integrity-check",
                     "agent-volume-isolation", "docker-build"],
 }
 

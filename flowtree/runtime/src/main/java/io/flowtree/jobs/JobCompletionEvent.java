@@ -640,8 +640,8 @@ public class JobCompletionEvent {
      * Returns whether this successful completion ends the review loop: either it
      * changed nothing ({@link #isSuccessWithoutChanges()}), or every change it
      * committed falls under an {@code .ftignore}-marked directory
-     * ({@link #isOnlyIgnoredChanges()}). An ignored-only commit — a recorded
-     * vendor-promotion log entry, for one — is pushed but requires no review, so
+     * ({@link #isOnlyIgnoredChanges()}). An ignored-only commit — one touching
+     * only a generated or bookkeeping tree — is pushed but requires no review, so
      * it settles the loop and starts the settled CI exactly as a change-free
      * review does, rather than triggering another review round.
      *

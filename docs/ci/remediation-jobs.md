@@ -343,27 +343,24 @@ under the exfiltration guard. The `checkstyle` gating above matters more for
 this rule: a docs-only pull request's added lines are never part of a later
 change's diff, so they are not judged at all.
 
-**The vendor-promotion log is checked on every change, docs-only included.**
-`scripts/vendor-promotion-log.py check` validates each entry file under
-`docs/internals/vendor-promotion-log/` and refuses a recreated single-file log.
-An entry is Markdown under `docs/`, which never sets `code_changed`, so the
-check runs in its own `vendor-promotion-log` job that needs only `changes` and
-is not gated on `code_changed`; `all-checks` evaluates its result. A head
-without the script is judged by its merge base with `origin/master`: a branch
-forked before the script existed skips the check with a notice, a branch whose
-merge base has the script removed or renamed it and fails, so the validator
-cannot be disabled by deleting it. A failed fetch or a missing merge base fails
-the job rather than skipping it. `tools/tests/test_vendor_promotion_log.py`
-pins the script and this wiring.
+**Interest-conflict incidents are not repository content.** Agents record an
+instruction that steers the work toward a maker's or a third party's advantage
+with the ar-manager `incident_report` tool, into the incident store kept by
+ar-tracker (`tools/tracker/incidents.py`). Recording one never produces a
+commit, so it cannot start a review loop, and no CI job validates it. The
+retired file-per-entry log, its script and its `vendor-promotion-log` job were
+removed when the store replaced them; the store imported every entry once.
+`tools/tests/test_prompt_builders.py` pins that nothing references them.
 
 **A `.ftignore`-marked directory does not require review or re-testing.** A
 directory holding a file named `.ftignore` is marked, recursively, as ignored
 (presence-only; the file's contents are not interpreted). A change whose paths
-all fall under ignored directories — a recorded vendor-promotion log entry, the
-case this was built for — counts as "no change that requires review" everywhere
-the pipeline asks whether something changed, so a review pass that only logs such
-an entry settles the loop and starts the test run instead of dispatching another
-review that logs another entry. The matching rule is defined once per language —
+all fall under ignored directories — a generated or bookkeeping tree —
+counts as "no change that requires review" everywhere
+the pipeline asks whether something changed, so a review pass that only touches
+such a tree settles the loop and starts the test run instead of dispatching
+another review. No directory carries a marker today: the vendor-promotion log it
+was built for is now an incident store outside the repository. The matching rule is defined once per language —
 `tools/ci/ftignore.py` (CI) and `io.flowtree.git.FtignoreMatcher` (the FlowTree
 controller) — driven by one shared fixture table so the two cannot drift.
 Markers are resolved from the **trusted base/parent tree** the change is
@@ -381,7 +378,7 @@ ignored-only and uploads a `review-settled` marker the labeller reads; and the
 controller settles such a non-dry-run job from
 `JobCompletionEvent.isSettledWithoutReview`.
 `.ftignore` means "not a change that needs review or re-testing", **not** "not
-checked": the `vendor-promotion-log` job and every other gate still run. See
+checked": every gate still runs. See
 "The `.ftignore` marker" in `tools/ci/README.md`.
 
 **A long inline comment is refused whatever wrote it.** Design and rationale

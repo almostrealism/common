@@ -231,7 +231,6 @@ from tracker_client import (
 )
 
 
-
 # ---------------------------------------------------------------------------
 # Workspace scope resolution — see workspace_map.py
 # ---------------------------------------------------------------------------
@@ -1590,6 +1589,7 @@ from tracker_tools import (  # noqa: E402
     tracker_list_artifacts,
     tracker_delete_artifact,
 )
+from incident_tools import incident_report, incident_list, incident_summary  # noqa: F401,E402
 
 
 # Startup lives in its own module and is imported here, last of all, so that

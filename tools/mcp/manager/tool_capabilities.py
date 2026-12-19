@@ -83,6 +83,9 @@ GRANTED_TOOLS = (
     "tracker_update_task",
     "tracker_add_artifact",
     "tracker_list_artifacts",
+    "incident_report",
+    "incident_list",
+    "incident_summary",
 )
 
 # Withheld from coding agents. Mirrors

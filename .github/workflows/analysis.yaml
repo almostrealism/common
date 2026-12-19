@@ -255,7 +255,7 @@ jobs:
 
           # Drop paths under a directory marked .ftignore from a changed-file
           # list read on stdin, so a change touching only such bookkeeping
-          # directories (the vendor-promotion inventory, for one) never on its
+          # directories (generated or bookkeeping trees) never on its
           # own sets code_changed or a layer flag and so never launches the test
           # pipeline. Every path-based flag below pipes its diff through this one
           # filter, so an ignored-only change cannot set any of them. Markers are
@@ -2253,45 +2253,6 @@ jobs:
             cat "${RUNNER_TEMP}/comment-output.txt" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo "(no output captured)" >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
           fi
-
-  # ─── Vendor-Promotion Log ──────────────────────────────────────────
-  # The log is a directory with one file per entry, so concurrent branches
-  # never edit the same file. This validates every entry and refuses a
-  # recreated single-file log. An entry is a Markdown file under docs/, which
-  # never sets code_changed, so this job depends only on `changes` and is NOT
-  # gated on code_changed: a branch that only adds an entry is still checked.
-  # A head without the script is judged by its merge base with origin/master:
-  # absent there means the branch predates it (skipped with a notice), present
-  # there means the branch removed or renamed it (fails). An unreadable base fails.
-  vendor-promotion-log:
-    needs: changes
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          fetch-depth: 0
-
-      - name: Check vendor-promotion log entries
-        run: |
-          if [ ! -f scripts/vendor-promotion-log.py ]; then
-            if ! git fetch --no-tags origin +refs/heads/master:refs/remotes/origin/master; then
-              echo "::error::could not fetch origin/master, so whether this head removed scripts/vendor-promotion-log.py cannot be decided"
-              exit 1
-            fi
-            if ! BASE=$(git merge-base origin/master HEAD); then
-              echo "::error::this head has no merge base with origin/master, so whether it removed scripts/vendor-promotion-log.py cannot be decided"
-              exit 1
-            fi
-            if git cat-file -e "${BASE}:scripts/vendor-promotion-log.py" 2>/dev/null; then
-              echo "::error::scripts/vendor-promotion-log.py exists at this head's merge base with origin/master but is missing here — the validator was removed or renamed and cannot be disabled this way"
-              exit 1
-            fi
-            echo "::notice::scripts/vendor-promotion-log.py is not at this head's merge base with origin/master; the branch predates it, skipping"
-            exit 0
-          fi
-          python3 scripts/vendor-promotion-log.py check
 
   # ─── Python Unit Tests ─────────────────────────────────────────────
   # Runs the unittest suites that live alongside Python code under tools/.
@@ -5177,8 +5138,8 @@ jobs:
 
       # An ignored-only push settles the review loop instead of starting another
       # round. When the diff since the previous validate run's head touches only
-      # directories marked .ftignore (a recorded vendor-promotion log entry, for
-      # one) there is nothing new to review: all reviewable changes were in an
+      # directories marked .ftignore (generated or bookkeeping trees) there is
+      # nothing new to review: all reviewable changes were in an
       # earlier delta a previous run already saw. The job that made the commit
       # starts the settled CI from the controller
       # (JobCompletionEvent.isSettledWithoutReview), so this run stages no review
@@ -5696,7 +5657,7 @@ jobs:
   auto-review-submit:
     # The gates auto-review does not wait for are needed here only so that a
     # failure of theirs stops SETTLE_WITHOUT_REVIEW; the submission runs anyway.
-    needs: [changes, auto-review, checkstyle-integrity-check, vendor-promotion-log, agent-volume-isolation, docker-build]
+    needs: [changes, auto-review, checkstyle-integrity-check, agent-volume-isolation, docker-build]
     # `!cancelled()` is required, not cosmetic: without a status function the
     # implicit success() covers every job upstream, not just `needs`, and
     # auto-review runs precisely when an upstream job was skipped or failed
@@ -6622,7 +6583,6 @@ jobs:
       - test-timeout-check
       - duplicate-code-check
       - checkstyle
-      - vendor-promotion-log
       - python-tests
       - python-evals
       - agent-volume-isolation
@@ -6660,7 +6620,6 @@ jobs:
           DUPLICATE_CODE_RESULT: ${{ needs.duplicate-code-check.result }}
           CHECKSTYLE_RESULT: ${{ needs.checkstyle.result }}
           CHECKSTYLE_PASSED: ${{ needs.checkstyle.outputs.passed }}
-          VENDOR_PROMOTION_LOG_RESULT: ${{ needs.vendor-promotion-log.result }}
           PYTHON_TESTS_RESULT: ${{ needs.python-tests.result }}
           PYTHON_EVALS_RESULT: ${{ needs.python-evals.result }}
           AGENT_VOLUME_ISOLATION_RESULT: ${{ needs.agent-volume-isolation.result }}
@@ -6705,7 +6664,6 @@ jobs:
           check_job "agent-commit-validation" "$AGENT_COMMIT_RESULT"
           check_job "test-timeout-check"      "$TEST_TIMEOUT_RESULT"
           check_job "duplicate-code-check"    "$DUPLICATE_CODE_RESULT"
-          check_job "vendor-promotion-log"    "$VENDOR_PROMOTION_LOG_RESULT"
           check_job "python-tests"            "$PYTHON_TESTS_RESULT"
           check_job "python-evals"            "$PYTHON_EVALS_RESULT"
           check_job "agent-volume-isolation"  "$AGENT_VOLUME_ISOLATION_RESULT"
@@ -6750,7 +6708,6 @@ jobs:
           echo "| test-timeout-check | ${{ needs.test-timeout-check.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| duplicate-code-check | ${{ needs.duplicate-code-check.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| checkstyle | ${{ needs.checkstyle.result }} (passed=${{ needs.checkstyle.outputs.passed }}) |" >> "$GITHUB_STEP_SUMMARY"
-          echo "| vendor-promotion-log | ${{ needs.vendor-promotion-log.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| python-tests | ${{ needs.python-tests.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| python-evals | ${{ needs.python-evals.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| agent-volume-isolation | ${{ needs.agent-volume-isolation.result }} |" >> "$GITHUB_STEP_SUMMARY"

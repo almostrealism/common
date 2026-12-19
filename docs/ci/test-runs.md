@@ -12,7 +12,7 @@ event that started it. The `changes` job publishes the mode as `run_tests`.
 | | Validate run | Test run |
 |-|--------------|----------|
 | Started by | `pull_request` (every push to a PR branch) | `deployment` of the branch to the `test` environment; `push` to master; `workflow_dispatch` |
-| Runs | `changes`, `build`, `maven-cache`, every static and integrity check, `checkstyle`, `vendor-promotion-log`, `python-tests`, `python-evals`, `agent-e2e-faults`, `agent-volume-isolation`, `docker-build`, `deploy-rehearsal`, `register-workstream` | all of that (except `deploy-rehearsal` in a `deployment` run, whose head its validate run already rehearsed), plus `test-mac`, `test-media-mac`, `test-flowtree` and `analysis`; and, when `full_matrix` is `true` (master, `workflow_dispatch`), also `test`, `test-media`, `test-cl`, `test-media-cl`, `test-cuda` and `test-media-cuda` (see below) |
+| Runs | `changes`, `build`, `maven-cache`, every static and integrity check, `checkstyle`, `python-tests`, `python-evals`, `agent-e2e-faults`, `agent-volume-isolation`, `docker-build`, `deploy-rehearsal`, `register-workstream` | all of that (except `deploy-rehearsal` in a `deployment` run, whose head its validate run already rehearsed), plus `test-mac`, `test-media-mac`, `test-flowtree` and `analysis`; and, when `full_matrix` is `true` (master, `workflow_dispatch`), also `test`, `test-media`, `test-cl`, `test-media-cl`, `test-cuda` and `test-media-cuda` (see below) |
 | Remediation | `auto-review`, `auto-resolve-python` | `auto-resolve-python`, and `auto-resolve` after the flaky-test retries |
 | Gate check | **All Checks** | **Test Checks** |
 | `run_tests` | `false` | `true` |
@@ -108,9 +108,8 @@ ways, none of which CI depends on:
    whose gates passed: `auto-review` publishes `gates_passed`, and
    `auto-review-submit` passes it as `SETTLE_WITHOUT_REVIEW`, which is `false`
    when any of the gates `auto-review` does not wait for
-   (`checkstyle-integrity-check`, `vendor-promotion-log`,
-   `agent-volume-isolation`, `docker-build`; the submit job lists them in its
-   `needs` for this alone) failed or was cancelled. `deploy-rehearsal` is not
+   (`checkstyle-integrity-check`, `agent-volume-isolation`, `docker-build`;
+   the submit job lists them in its `needs` for this alone) failed or was cancelled. `deploy-rehearsal` is not
    among them: it runs for up to 90 minutes, and waiting for it would hold every
    review that long. When the
    controller then refuses the pass because automated jobs are off, or skips it
