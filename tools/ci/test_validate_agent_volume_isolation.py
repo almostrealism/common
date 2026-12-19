@@ -338,3 +338,36 @@ def test_root_overlaps_every_absolute_path():
     assert v.paths_overlap("/data", "/data/sub")
     assert not v.paths_overlap("/data", "/database")
     assert not v.paths_overlap("/data", "data")
+
+
+def test_paths_overlap_current_dir_is_ancestor_of_relative():
+    assert v.paths_overlap(".", "./data")
+    assert v.paths_overlap("./", "./data/x")
+    assert v.paths_overlap("data", ".")
+    assert not v.paths_overlap(".", "../elsewhere")
+    assert not v.paths_overlap(".", "/data")
+    compose = {"services": {
+        "agent-1": {"volumes": ["./:/agent-transcripts"]},
+        "agent-2": {"volumes": ["./data:/data:ro"]},
+    }}
+    violations = v.find_violations(compose)
+    assert len(violations) == 1
+    assert "agent-1 (writable" in violations[0]
+
+
+def test_paths_overlap_parent_dir_is_ancestor_of_compose_dir():
+    assert v.paths_overlap("..", ".")
+    assert v.paths_overlap(".", "..")
+    assert v.paths_overlap("../", "data")
+    assert v.paths_overlap("../..", "../sibling/x")
+    assert v.paths_overlap("..", "../sibling")
+    assert not v.paths_overlap("../a", "../b")
+    assert not v.paths_overlap("../elsewhere", "data")
+    assert not v.paths_overlap("..", "/data")
+    compose = {"services": {
+        "agent-1": {"volumes": ["..:/agent-transcripts"]},
+        "agent-2": {"volumes": [".:/data:ro"]},
+    }}
+    violations = v.find_violations(compose)
+    assert len(violations) == 1
+    assert "agent-1 (writable" in violations[0]
