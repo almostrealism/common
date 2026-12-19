@@ -457,7 +457,8 @@ public class PullRequestStateCacheTest extends TestSuiteBase {
      * to list it again, the rest of that repository's branches are not looked
      * up and the page is not asked for again branch by branch: one failed
      * re-fetch stops the repository, and {@link PullRequestStateCache#warm}
-     * makes only its one closing attempt after that.
+     * makes no closing attempt for it, so a listing during an outage waits on
+     * at most one failed re-fetch per repository.
      */
     @Test(timeout = 60000)
     public void failedRefetchDuringBranchLookupsStopsTheRepository() {
@@ -471,8 +472,8 @@ public class PullRequestStateCacheTest extends TestSuiteBase {
 
         cache.warm(handler, workstreams);
 
-        assertEquals("the first page, one failed re-fetch, and warm's closing attempt",
-                3, pageRequests.get(busy).get());
+        assertEquals("the first page and one failed re-fetch, with no closing attempt",
+                2, pageRequests.get(busy).get());
         assertEquals(1, headRequestCount(busy, "feature/b-1"));
         assertEquals("branches after the failed re-fetch are not looked up",
                 0, headRequestCount(busy, "feature/b-70"));

@@ -313,7 +313,9 @@ final class PullRequestStateCache {
      * <p>The branch lookups run one after another and together can outlast
      * {@link #REPOSITORY_TTL_MS}. A page that went stale while they ran is
      * fetched again before returning, so the listing that follows is answered
-     * rather than reporting every branch as unknown. The new page supersedes
+     * rather than reporting every branch as unknown, unless GitHub already
+     * failed a request for that repository during this call, in which case it
+     * is not asked again until a later listing. The new page supersedes
      * the old one, and a lookup taken against the old page answers alongside
      * it only while it still {@link RepositoryPage#reachesBack reaches back}
      * to that lookup.</p>
@@ -329,11 +331,12 @@ final class PullRequestStateCache {
             if (ownerRepo != null) repositoryNames.add(ownerRepo);
         }
         refreshPages(handler, repositoryNames);
-        lookUpBranches(handler, workstreams);
+        Set<String> unreachable = lookUpBranches(handler, workstreams);
 
         Set<String> expired = new LinkedHashSet<>();
         long now = clock.getAsLong();
         for (String ownerRepo : repositoryNames) {
+            if (unreachable.contains(ownerRepo)) continue;
             RepositoryPage page = repositories.get(ownerRepo);
             if (page != null && !page.fresh(now)) expired.add(ownerRepo);
         }
@@ -387,8 +390,9 @@ final class PullRequestStateCache {
      *
      * @param handler     the GitHub client to query
      * @param workstreams the workstreams about to be reported
+     * @return the {@code owner/repo} names on which a lookup or re-fetch failed
      */
-    private void lookUpBranches(GitHubProxyHandler handler, List<Workstream> workstreams) {
+    private Set<String> lookUpBranches(GitHubProxyHandler handler, List<Workstream> workstreams) {
         int budget = MAX_BRANCH_LOOKUPS_PER_WARM;
         Set<String> unreachable = new HashSet<>();
         for (Workstream ws : workstreams) {
@@ -419,6 +423,7 @@ final class PullRequestStateCache {
                     requestedAt, order);
             branches.merge(new BranchKey(ownerRepo, branch), lookup, (held, fetched) -> fetched.replacing(held));
         }
+        return unreachable;
     }
 
     /**
