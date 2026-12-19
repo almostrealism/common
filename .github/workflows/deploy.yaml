@@ -102,7 +102,8 @@ jobs:
       # rebuilt the stack, and a leg with a malformed entry fails only when it
       # runs. Refuse here instead, before anything is touched. Each entry must
       # have the shape runner_role_publish_host (tools/ci/runner-role.sh)
-      # writes: exactly server, os (macos or linux) and account.
+      # writes: exactly server, os (macos or linux) and account. No server may
+      # be listed twice: each leg targets the ar-deploy-agent-<server> label.
       - name: Require an agent host to deploy to
         if: env.DEPLOY_AGENTS == 'true'
         env:
@@ -118,10 +119,11 @@ jobs:
                       and isinstance(h["account"], str)
                       and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", h["account"]) is not None
                       and h["os"] in ("macos", "linux"))
-          sys.exit(0 if isinstance(hosts, list) and hosts and all(valid(h) for h in hosts) else 1)
+          ok = isinstance(hosts, list) and hosts and all(valid(h) for h in hosts)
+          sys.exit(0 if ok and len({h["server"] for h in hosts}) == len(hosts) else 1)
           PY
           then
-            echo "::error::FLOWTREE_AGENT_HOSTS is not a non-empty JSON array of agent hosts, each {\"server\", \"os\": macos or linux, \"account\"}, so deploy-agent cannot reinstall them. Install a host's deploy-agent runner (tools/ci/linux/README.md, tools/ci/macos/README.md), which lists the host, fix or delete the variable, or dispatch with redeploy_agents=false to deploy the controller stack alone." >&2
+            echo "::error::FLOWTREE_AGENT_HOSTS is not a non-empty JSON array of agent hosts, each {\"server\", \"os\": macos or linux, \"account\"} with no server listed twice, so deploy-agent cannot reinstall them. Install a host's deploy-agent runner (tools/ci/linux/README.md, tools/ci/macos/README.md), which lists the host, fix or delete the variable, or dispatch with redeploy_agents=false to deploy the controller stack alone." >&2
             exit 1
           fi
 

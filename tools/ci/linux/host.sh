@@ -481,18 +481,11 @@ if [ "$(systemctl show -p ActiveState --value "${AGENT_UNIT}.service" 2>/dev/nul
     exit 0
 fi
 
-ORIGIN="$(git -C "${CHECKOUT}" config --get remote.origin.url || true)"
-REPOSITORY="${ORIGIN#https://github.com/}"
-REPOSITORY="${REPOSITORY#git@github.com:}"
-REPOSITORY="${REPOSITORY#ssh://git@github.com/}"
-REPOSITORY="${REPOSITORY%.git}"
-case "${REPOSITORY}" in
-    */*/*|*[!A-Za-z0-9._/-]*|/*|*/) REPOSITORY="" ;;
-    ?*/?*) ;;
-    *) REPOSITORY="" ;;
-esac
-if [ -z "${REPOSITORY}" ]; then
-    echo "ERROR: ${CHECKOUT} has no github.com origin to build the host Server from (found: ${ORIGIN:-none})." >&2
+# The origin decides what the service account clones and runs, so it is read
+# the way the runner install reads it: only through git metadata that no
+# account but root and you can change (fleet.sh repository).
+if ! REPOSITORY="$("${SCRIPT_DIR}/fleet.sh" repository)"; then
+    echo "ERROR: ${CHECKOUT} has no trusted github.com origin to build the host Server from (see above)." >&2
     exit 1
 fi
 # Jobs run as the service account and can rewrite a clone left by an earlier

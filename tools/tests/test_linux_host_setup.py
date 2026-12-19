@@ -96,7 +96,7 @@ class SetupOrderTests(unittest.TestCase):
         src = _source()
         running = src.index('= active ]; then')
         self.assertLess(running, src.index('INSTALLER="${SOURCE}'))
-        self.assertIn("exit 0", src[running:src.index('ORIGIN=')])
+        self.assertIn("exit 0", src[running:src.index('REPOSITORY=')])
 
     def test_the_source_clone_is_never_reused(self):
         """A job can rewrite a clone left by an earlier run, so it is removed and recloned."""
@@ -115,7 +115,20 @@ class SetupOrderTests(unittest.TestCase):
         block = src[src.index('SOURCE="${AGENT_HOME}/source"'):src.index('INSTALLER="${SOURCE}')]
         self.assertIn('as_service GIT_CONFIG_GLOBAL=/dev/null git clone', block)
         self.assertIn('"https://github.com/${REPOSITORY}.git" "${SOURCE}"', block)
-        self.assertLess(src.index('REPOSITORY="${REPOSITORY%.git}"'), src.index(block))
+        self.assertLess(src.index('REPOSITORY="$("${SCRIPT_DIR}/fleet.sh" repository)"'), src.index(block))
+
+    def test_the_origin_is_read_only_through_screened_git_metadata(self):
+        """Another account that could rewrite the checkout's .git/config could pick what is cloned and run."""
+        src = _source()
+        self.assertNotIn("remote.origin.url", src)
+        self.assertNotIn('git -C "${CHECKOUT}"', src)
+        with open(os.path.join(_REPO_ROOT, "tools", "ci", "linux", "fleet.sh")) as handle:
+            fleet = handle.read()
+        command = fleet[fleet.index("cmd_repository() {"):]
+        command = command[:command.index("\n}\n")]
+        self.assertIn("load_role_lib", command)
+        self.assertIn('runner_role_repository "${CHECKOUT}" || exit 1', command)
+        self.assertIn("    repository) cmd_repository ;;", fleet)
 
     def test_maven_comes_from_the_version_the_ci_image_builds_with(self):
         self.assertIn('sed -n \'s/^ARG MAVEN_VERSION=//p\' "${MAVEN_DOCKERFILE}"', _source())

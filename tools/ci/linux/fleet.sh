@@ -18,8 +18,11 @@ set -euo pipefail
 #   tools/bin/fleet linux status    [--instance NAME]
 #   tools/bin/fleet linux logs      [--instance NAME] [-f]
 #   tools/bin/fleet linux uninstall [--instance NAME]
+#   tools/bin/fleet linux repository
 #
 # up is install and down is stop; a host runs one runner per instance.
+# repository prints the GitHub OWNER/REPO this checkout was cloned from, read
+# only through git metadata no account but root and you can change.
 #
 # Run it as an administrator (an account with sudo), from a checkout that
 # account owns. Not as root.
@@ -688,6 +691,31 @@ wait_online() {
     exit 1
 }
 
+# Sources ROLE_LIB once untrusted_ancestor finds no account other than root
+# and you that could change it: it is sourced as you, so whoever could change
+# it could run commands as you. Exits otherwise.
+load_role_lib() {
+    local admin_user bad
+    admin_user="$(id -un)"
+    bad="$(untrusted_ancestor "${admin_user}" "${ROLE_LIB}")"
+    if [ -n "${bad}" ]; then
+        echo "ERROR: ${bad}, on the path to ${ROLE_LIB}, can be changed by an account other than you (${admin_user}) and root." >&2
+        exit 1
+    fi
+    # shellcheck source=../runner-role.sh
+    . "${ROLE_LIB}"
+}
+
+# ---------- repository ----------
+
+# Prints the OWNER/REPO this checkout was cloned from, read the way a role
+# install reads it (runner_role_repository): through git metadata that only
+# root and you can change. Exits 1, the reason on stderr, otherwise.
+cmd_repository() {
+    load_role_lib
+    runner_role_repository "${CHECKOUT}" || exit 1
+}
+
 # ---------- install ----------
 
 cmd_install() {
@@ -708,15 +736,9 @@ cmd_install() {
         exit 1
     fi
 
-    # The role library and the env file are both sourced as you, so whoever
-    # could change either could run commands as you.
-    bad="$(untrusted_ancestor "${admin_user}" "${ROLE_LIB}")"
-    if [ -n "${bad}" ]; then
-        echo "ERROR: ${bad}, on the path to ${ROLE_LIB}, can be changed by an account other than you (${admin_user}) and root." >&2
-        exit 1
-    fi
-    # shellcheck source=../runner-role.sh
-    . "${ROLE_LIB}"
+    # The env file is sourced as you too, so whoever could change it could
+    # run commands as you.
+    load_role_lib
     if [ ! -f "${ENV_FILE}" ] && [ -z "${ENV_FILE_ARG}" ] && runner_role_instance "${INSTANCE}"; then
         bad="$(untrusted_ancestor "${admin_user}" "${ENV_FILE}")"
         if [ -n "${bad}" ]; then
@@ -1191,5 +1213,6 @@ case "${COMMAND}" in
     restart)    load_installed; sudo systemctl restart "${UNIT_NAME}.service"; echo "Restarted ${UNIT_NAME}." ;;
     status)     cmd_status ;;
     logs)       cmd_logs ;;
+    repository) cmd_repository ;;
     *) echo "Unknown command: ${COMMAND}" >&2; echo >&2; usage >&2; exit 2 ;;
 esac

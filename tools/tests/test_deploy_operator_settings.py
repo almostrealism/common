@@ -216,6 +216,12 @@ class AgentHostListCheckTest(_DeployWorkflow):
                            '{"server":"studio.lan","os":"macos","account":"_worker"}]')
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_a_server_listed_twice_is_refused(self):
+        result = self._run('[{"server":"spark","os":"linux","account":"flowtree"},'
+                           '{"server":"spark","os":"linux","account":"other"}]')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no server listed twice", result.stderr)
+
     def test_an_entry_that_is_not_an_object_is_refused(self):
         self.assertEqual(self._run("[1]").returncode, 1)
         self.assertEqual(self._run('["spark"]').returncode, 1)
