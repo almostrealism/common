@@ -628,6 +628,14 @@ class RolePublishHostTests(unittest.TestCase):
             self.assertEqual(1, len(requests), entry)
             self.assertIn("not a JSON array of hosts", result.stderr, entry)
 
+    def test_a_variable_listing_another_server_twice_is_left_alone(self):
+        """The deploy preflight refuses a server listed twice, so the writer refuses it too."""
+        entry = '{\\"server\\":\\"xl\\",\\"os\\":\\"macos\\",\\"account\\":\\"worker\\"}'
+        result, requests = self._publish("200", '{"value": "[%s,%s]"}' % (entry, entry))
+        self.assertEqual(1, result.returncode)
+        self.assertEqual(1, len(requests))
+        self.assertIn("no server listed twice", result.stderr)
+
     def test_a_host_whose_own_entry_would_be_malformed_is_not_written(self):
         result, requests = self._publish(
             "404", write_status="201",

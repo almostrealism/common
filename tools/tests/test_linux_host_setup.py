@@ -149,6 +149,22 @@ class SetupOrderTests(unittest.TestCase):
         self.assertNotIn("sudo", src[src.index("\n", definition):screen])
         self.assertLess(screen, src.index('sudo "${REGISTER_SCRIPT}"'))
 
+    def test_the_maven_dockerfile_is_screened_before_the_machine_is_changed(self):
+        """MAVEN_DOCKERFILE chooses the release root installs under /opt, so it is screened too."""
+        src = _source()
+        definition = src.index("changeable_by_others() {")
+        screen = src.index('UNTRUSTED="$(changeable_by_others "${MAVEN_DOCKERFILE}")"')
+        self.assertLess(screen, src.index("sudo", definition))
+        self.assertNotIn("sudo", src[src.index("\n", definition):screen])
+        self.assertLess(screen, src.index('sed -n \'s/^ARG MAVEN_VERSION=//p\''))
+
+    def test_only_a_plain_maven_version_reaches_the_root_install(self):
+        """The version becomes a path under /opt that root extracts into and chowns."""
+        src = _source()
+        check = src.index('=~ ^[0-9]+\\.[0-9]+\\.[0-9]+$ ]]')
+        self.assertLess(src.index('sed -n \'s/^ARG MAVEN_VERSION=//p\''), check)
+        self.assertLess(check, src.index("sudo tar -xzf"))
+
 
 def _changeable_by_others(path):
     """Runs host.sh's changeable_by_others on PATH and returns what it reports."""

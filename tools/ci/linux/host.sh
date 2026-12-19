@@ -181,6 +181,18 @@ if [ -n "${UNTRUSTED}" ]; then
     echo "  other than you and root, and root runs that script; run this from a checkout only you and root can write." >&2
     exit 1
 fi
+# MAVEN_DOCKERFILE names the Maven release root installs under /opt, so it is
+# screened the same way before it is read.
+if [ ! -f "${MAVEN_DOCKERFILE}" ]; then
+    echo "ERROR: ${MAVEN_DOCKERFILE} is missing; is this a complete checkout?" >&2
+    exit 1
+fi
+UNTRUSTED="$(changeable_by_others "${MAVEN_DOCKERFILE}")"
+if [ -n "${UNTRUSTED}" ]; then
+    echo "ERROR: ${UNTRUSTED}, on the path to ${MAVEN_DOCKERFILE}, can be changed by an account" >&2
+    echo "  other than you and root, and it chooses what root installs; run this from a checkout only you and root can write." >&2
+    exit 1
+fi
 
 case "${SERVICE_USER}" in
     ""|root|*[!a-z0-9_-]*|[!a-z_]*)
@@ -310,8 +322,8 @@ MVN_MINOR=0
 [ -z "${MVN_FOUND}" ] || read -r MVN_MAJOR MVN_MINOR <<< "$(maven_version "${MVN_FOUND}")"
 if [ "${MVN_MAJOR}" -lt 3 ] || { [ "${MVN_MAJOR}" -eq 3 ] && [ "${MVN_MINOR}" -lt 9 ]; }; then
     MAVEN_VERSION="$(sed -n 's/^ARG MAVEN_VERSION=//p' "${MAVEN_DOCKERFILE}" | head -1)"
-    if [ -z "${MAVEN_VERSION}" ]; then
-        echo "ERROR: could not read MAVEN_VERSION from ${MAVEN_DOCKERFILE}." >&2
+    if ! [[ "${MAVEN_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        echo "ERROR: could not read a MAVEN_VERSION of the form MAJOR.MINOR.PATCH from ${MAVEN_DOCKERFILE}." >&2
         exit 1
     fi
     echo "  Installing Apache Maven ${MAVEN_VERSION} (found: ${MVN_FOUND:-none}, which jobs cannot use)"

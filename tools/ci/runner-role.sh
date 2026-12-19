@@ -268,7 +268,8 @@ runner_role_write_env() {
 # reason on stderr) when GitHub refuses the token or the variable, with this
 # entry added, is not such an array: every entry an object holding exactly
 # those three strings, server and account plain names and os macos or linux,
-# since each becomes a runner label and a deploy check. The host is then not
+# since each becomes a runner label and a deploy check, and no server listed
+# twice, which the deploy preflight refuses. The host is then not
 # deployed to until the entry is added.
 runner_role_publish_host() {
     local repository="$1" pat="$2" server="$3" os_label="$4" account="$5"
@@ -304,12 +305,14 @@ runner_role_publish_host() {
                     and (.server | type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._-]*$"))
                     and (.account | type == "string" and test("^[A-Za-z0-9_][A-Za-z0-9._-]*$"))
                     and (.os == "macos" or .os == "linux"))
+                    and (map(.server) | length) == (map(.server) | unique | length)
                 then . else error("not an array of hosts") end;
             hosts
             | map(select(.server != $s)) + [{server: $s, os: $o, account: $a}]
             | sort_by(.server) | hosts' 2>/dev/null)"; then
         echo "ERROR: ${repository}'s FLOWTREE_AGENT_HOSTS variable, with ${server} (${os_label}, ${account})" >&2
-        echo "  added, is not a JSON array of hosts, each {\"server\", \"os\": macos or linux, \"account\"}:" >&2
+        echo "  added, is not a JSON array of hosts, each {\"server\", \"os\": macos or linux, \"account\"}" >&2
+        echo "  and no server listed twice:" >&2
         echo "  ${current}" >&2
         echo "  Fix or delete it (Settings -> Secrets and variables -> Actions -> Variables), then run this again." >&2
         return 1
