@@ -198,6 +198,11 @@ pull request about to be reported ready and reports it ``ci: needs attention``
 with the threads as the reason instead (and when they cannot be read, says
 so). Before this, an owner's comment could sit unaddressed for days beside
 ``ci: ready for review``. ``Config.review_threads`` turns the check off.
+The temporary ``REVIEW_THREADS_ACCEPT_ANY_REPLY`` switch
+(``Config.review_threads_accept_any_reply``, on only when exactly ``true``)
+lets any reply answer a thread until agent replies carry the marker; while it
+is on, every pull request's reason and the step summary say so
+(:data:`ACCEPT_ANY_REPLY_NOTE`), so it is never on silently.
 
 An unknown mergeability (``mergeability_unknown``) is never reported as
 ``ci: ready for review``: ``gather`` re-reads the pull request a few times while
@@ -471,6 +476,10 @@ class Config:
     # checked for unanswered review threads (see "Unanswered review threads"
     # in the module docstring). It needs only pull-requests read.
     review_threads: bool = True
+    # The temporary REVIEW_THREADS_ACCEPT_ANY_REPLY switch: any reply after a
+    # thread's root answers it (review_thread_state.accepts_any_reply). Off
+    # unless the variable is exactly "true"; deleted after the marker deploy.
+    review_threads_accept_any_reply: bool = False
 
     def remediation_statuses(self):
         """The commit-status contexts that record what became of a remediation
@@ -506,7 +515,9 @@ class Config:
         ``RETRY_DECISION_MINUTES`` are integers; ``EXPECT_TEST_RUN`` is a
         boolean (``true``/``false``, case-insensitive; anything else but empty
         is an error). An empty ``PLANS_DIR`` disables the ready-to-launch
-        marker entirely, for a repository with no plan-approval workflow."""
+        marker entirely, for a repository with no plan-approval workflow.
+        ``REVIEW_THREADS_ACCEPT_ANY_REPLY`` is on only when it is exactly
+        ``true`` and off for any other value, never an error."""
         env = os.environ if env is None else env
         fields = dataclasses.fields(cls)
         kwargs = {}
@@ -515,7 +526,9 @@ class Config:
             if name not in env:
                 continue
             value = env[name]
-            if field.type is tuple:
+            if name == review_threads.ACCEPT_ANY_REPLY_VARIABLE:
+                kwargs[field.name] = review_threads.accepts_any_reply(value)
+            elif field.type is tuple:
                 kwargs[field.name] = tuple(
                     item for item in (v.strip() for v in value.split(",")) if item)
             elif field.type is int:
@@ -1281,7 +1294,9 @@ def hold_for_review_threads(client, pr, state, config=DEFAULTS):
     label, since, _ = state
     if label != READY or not config.review_threads:
         return state
-    waiting = review_threads.read_unanswered(client.graphql, client.repo, pr["number"])
+    waiting = review_threads.read_unanswered(
+        client.graphql, client.repo, pr["number"],
+        config.review_threads_accept_any_reply)
     if waiting is None:
         return NEEDS_ATTENTION, since, \
             "both runs passed, but the review threads could not be read"
@@ -1290,6 +1305,20 @@ def hold_for_review_threads(client, pr, state, config=DEFAULTS):
         return NEEDS_ATTENTION, newest_at or since, \
             "both runs passed, but " + review_threads.describe(waiting)
     return state
+
+
+ACCEPT_ANY_REPLY_NOTE = ("(review-thread marker check disabled by %s)"
+                         % review_threads.ACCEPT_ANY_REPLY_VARIABLE)
+
+
+def note_accept_any_reply(reason, config=DEFAULTS):
+    """``reason`` followed by :data:`ACCEPT_ANY_REPLY_NOTE` while the temporary
+    any-reply switch is on, so no pull request's state is reported without
+    saying that the review-thread marker check is off; ``reason`` unchanged
+    otherwise."""
+    if not config.review_threads_accept_any_reply:
+        return reason
+    return ("%s %s" % (reason, ACCEPT_ANY_REPLY_NOTE)).strip()
 
 
 def ensure_labels(client):
@@ -1332,6 +1361,8 @@ def main(argv=None):
         ensure_labels(client)
     rows = []
     failures = 0
+    if config.review_threads_accept_any_reply:
+        print("::warning::" + ACCEPT_ANY_REPLY_NOTE)
     for pr in open_pulls(client, args.branch):
         try:
             facts = gather(client, pr, config)
@@ -1348,6 +1379,7 @@ def main(argv=None):
                 label, ready, plan = IMPLEMENTING, False, False
                 since = run.get("run_started_at") or run.get("created_at")
                 reason = "an agent is implementing the approved plan"
+            reason = note_accept_any_reply(reason, config)
             stalled = is_stalled(label, since, now)
             wanted = wanted_labels(label, stalled, ready, plan)
             add, remove = label_changes(
@@ -1372,11 +1404,15 @@ def main(argv=None):
             print("::warning::#%d: could not update its status label: %s"
                   % (pr["number"], error))
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
-    if summary and rows:
+    if summary and (rows or config.review_threads_accept_any_reply):
         with open(summary, "a") as handle:
-            handle.write("| PR | Title | State | Since | Why |\n"
-                         "|----|-------|-------|-------|-----|\n")
-            handle.write("\n".join(rows) + "\n")
+            if config.review_threads_accept_any_reply:
+                handle.write("**Any reply answers a review thread** %s\n\n"
+                             % ACCEPT_ANY_REPLY_NOTE)
+            if rows:
+                handle.write("| PR | Title | State | Since | Why |\n"
+                             "|----|-------|-------|-------|-----|\n")
+                handle.write("\n".join(rows) + "\n")
     return 1 if failures else 0
 
 

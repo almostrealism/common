@@ -224,6 +224,9 @@ jobs:
           RETRY_DECISION_MINUTES: ${{ inputs.retry-decision-minutes }}
           EXPECT_TEST_RUN: ${{ inputs.expect-test-run }}
           REVIEW_THREADS: ${{ inputs.review-threads }}
+          # Temporary switch: exactly "true" lets any reply answer a review
+          # thread (tools/ci/README.md). vars is the caller repository's.
+          REVIEW_THREADS_ACCEPT_ANY_REPLY: ${{ vars.REVIEW_THREADS_ACCEPT_ANY_REPLY }}
           PLANS_DIR: ${{ inputs.plans-dir }}
           DOCS_DIR: ${{ inputs.docs-dir }}
           PLAN_EXCLUDE_PATTERN: ${{ inputs.plan-exclude-pattern }}
