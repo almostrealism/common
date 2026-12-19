@@ -254,8 +254,15 @@ as_service() {
 }
 
 # Writes stdin to FILE as the service account, owner-only, replacing it.
+# The content goes to a file mktemp creates exclusively beside FILE, never
+# to a fixed name, so a link a job planted next to FILE is not written
+# through; the system tools are found on a PATH the account cannot change,
+# and the temporary file is removed when the write fails.
 write_as_service() {
-    as_service /bin/sh -c 'umask 077 && cat > "$1.new" && mv -f "$1.new" "$1"' _ "$1"
+    as_service /bin/sh -c 'PATH=/usr/bin:/bin; umask 077
+        tmp="$(mktemp "$1.XXXXXXXX")" || exit 1
+        if cat > "${tmp}" && mv -fT "${tmp}" "$1"; then exit 0; fi
+        rm -f "${tmp}"; exit 1' _ "$1"
 }
 
 # The major and minor version of the Maven at PATH ("3 9"), or "0 0".

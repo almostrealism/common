@@ -235,5 +235,63 @@ class RegisterScriptScreenTests(unittest.TestCase):
         self.assertEqual(missing, _changeable_by_others(missing))
 
 
+def _write_as_service(path, content):
+    """Runs host.sh's write_as_service on PATH with CONTENT on stdin, as the current account."""
+    match = re.search(r"^write_as_service\(\) \{\n.*?^\}\n", _source(), re.M | re.S)
+    if match is None:
+        raise AssertionError("no write_as_service in %s" % _HOST)
+    return subprocess.run(["bash", "-c", 'as_service() { "$@"; }\n' + match.group(0) + 'write_as_service "$1"\n',
+                           "_", path], input=content, capture_output=True, text=True, timeout=30)
+
+
+class WriteAsServiceTests(unittest.TestCase):
+    """write_as_service: a credential file is replaced through an exclusive temporary file."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.target = os.path.join(self.dir, "agent.env")
+
+    def test_the_content_replaces_the_file_owner_only(self):
+        with open(self.target, "w") as handle:
+            handle.write("OLD=1\n")
+        os.chmod(self.target, 0o644)
+        result = _write_as_service(self.target, "TOKEN=secret\n")
+        self.assertEqual(0, result.returncode, result.stderr)
+        with open(self.target) as handle:
+            self.assertEqual("TOKEN=secret\n", handle.read())
+        self.assertEqual(0o600, os.stat(self.target).st_mode & 0o777)
+        self.assertEqual(["agent.env"], os.listdir(self.dir))
+
+    def test_a_link_planted_at_the_old_temporary_name_is_not_written_through(self):
+        victim = os.path.join(self.dir, "victim")
+        with open(victim, "w") as handle:
+            handle.write("untouched\n")
+        os.symlink(victim, self.target + ".new")
+        result = _write_as_service(self.target, "TOKEN=secret\n")
+        self.assertEqual(0, result.returncode, result.stderr)
+        with open(victim) as handle:
+            self.assertEqual("untouched\n", handle.read())
+        self.assertFalse(os.path.islink(self.target))
+        with open(self.target) as handle:
+            self.assertEqual("TOKEN=secret\n", handle.read())
+
+    def test_a_failed_write_leaves_no_temporary_file_and_reports_failure(self):
+        os.mkdir(self.target)
+        result = _write_as_service(self.target, "TOKEN=secret\n")
+        self.assertNotEqual(0, result.returncode)
+        self.assertEqual(["agent.env"], os.listdir(self.dir))
+        self.assertEqual([], os.listdir(self.target))
+
+    def test_an_unwritable_directory_is_reported_without_writing(self):
+        if os.geteuid() == 0:
+            self.skipTest("root can write to a read-only directory")
+        os.chmod(self.dir, 0o555)
+        self.addCleanup(os.chmod, self.dir, 0o755)
+        result = _write_as_service(self.target, "TOKEN=secret\n")
+        self.assertNotEqual(0, result.returncode)
+        self.assertEqual([], os.listdir(self.dir))
+
+
 if __name__ == "__main__":
     unittest.main()
