@@ -121,14 +121,43 @@ public class CompiledCellLoopTest extends TestSuiteBase implements CellFeatures 
 	}
 
 	/**
-	 * Prepares the given reshape for a fresh kernel, as compiling a kernel that reads it does.
+	 * Prepares the given reshape for a fresh single-work-item kernel, as compiling a kernel
+	 * that reads it does.
 	 *
 	 * @param reshape the reshape to prepare
 	 */
 	private static void prepare(ReshapeProducer reshape) {
+		prepare(reshape, 1);
+	}
+
+	/**
+	 * Prepares the given reshape for a fresh kernel of the given number of work items.
+	 *
+	 * @param reshape the reshape to prepare
+	 * @param workItems the number of work items of the kernel
+	 */
+	private static void prepare(ReshapeProducer reshape, long workItems) {
 		MemoryDataArgumentMap arguments = MemoryDataArgumentMap.create(
 				Hardware.getLocalHardware().getComputeContext(), null);
-		reshape.prepareScope(arguments, new DefaultKernelStructureContext());
+		reshape.prepareScope(arguments, new DefaultKernelStructureContext(workItems));
+	}
+
+	/**
+	 * A reshape of a computation that has no inline expression, prepared for a kernel of
+	 * several work items, remains an argument read from memory: each work item would
+	 * otherwise compute a different part of the computation than the one it reads.
+	 */
+	@Test(timeout = 60000)
+	public void reshapeOfComputationInParallelKernelRemainsArgument() {
+		DefaultEnvelopeComputation envelope = new DefaultEnvelopeComputation(cp(pack(0.5)));
+		ReshapeProducer reshape = new ReshapeProducer(new TraversalPolicy(1).traverse(1), envelope);
+
+		prepare(reshape, 4);
+
+		Assert.assertFalse("a reshape prepared for a parallel kernel must not be traversable",
+				reshape.isTraversable());
+		Assert.assertNull("a reshape prepared for a parallel kernel has no inline value",
+				reshape.getValueAt(e(0)));
 	}
 
 	/**

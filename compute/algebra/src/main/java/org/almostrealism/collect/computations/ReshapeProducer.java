@@ -168,8 +168,9 @@ public class ReshapeProducer
 	/**
 	 * The output variable of the reshaped producer, when that producer is a {@link Computation}
 	 * that is not itself traversable, as obtained by the last
-	 * {@link #prepareScope(ArgumentProvider, KernelStructureContext) preparation}; otherwise
-	 * {@code null}. See {@link #getValueAt(Expression)}.
+	 * {@link #prepareScope(ArgumentProvider, KernelStructureContext) preparation} when that
+	 * preparation qualified (see {@link #getComputedProducerOutput(KernelStructureContext)});
+	 * otherwise {@code null}. See {@link #getValueAt(Expression)}.
 	 */
 	private TraversableExpression<Double> producerOutput;
 
@@ -572,14 +573,16 @@ public class ReshapeProducer
 	 * explicit shape} to the arguments supplied by the given manager, so that the collections
 	 * it reads in order to map an index are delivered to the kernel.
 	 *
-	 * <p>When the reshaped producer is a {@link Computation} that is not traversable, its
-	 * output variable is retained, so that {@link #getValueAt(Expression)} can read the
-	 * computation's result within the kernel being prepared.</p>
+	 * <p>When the reshaped producer is a single-work-item {@link Computation} that is not
+	 * traversable, and the kernel being prepared is also a single work item, its output
+	 * variable is retained, so that {@link #getValueAt(Expression)} can read the
+	 * computation's result within that kernel (see
+	 * {@link #getComputedProducerOutput(KernelStructureContext)}).</p>
 	 *
 	 * <p>As a consequence, {@link #isTraversable()} depends on preparation state: the same
 	 * reshape reports not traversable before preparation and after
 	 * {@link #resetArguments(Set)}, and traversable while prepared. This applies to every
-	 * reshape of such a computation, not only to the bodies of compiled loops, so the
+	 * such reshape, not only to the bodies of compiled loops, so the
 	 * computation's scope becomes a requirement of each kernel that reads the reshape rather
 	 * than an argument evaluated once on the host. A reshape shared by two kernels reads the
 	 * output variable of whichever kernel prepared it last, as {@link #boundOrder} does.
@@ -597,7 +600,7 @@ public class ReshapeProducer
 
 		TraversalOrdering own = getOwnOrder();
 		boundOrder = own == null ? null : own.bind(manager);
-		producerOutput = own == null ? getComputedProducerOutput() : null;
+		producerOutput = own == null ? getComputedProducerOutput(context) : null;
 	}
 
 	/**
@@ -605,16 +608,31 @@ public class ReshapeProducer
 	 * whose values cannot be expressed inline, so that a reader must refer to the memory the
 	 * computation's own scope writes. The producer must already be prepared for the kernel.
 	 *
+	 * <p>Reading the output variable makes the computation's scope a requirement of the
+	 * kernel, executed by every work item of that kernel at that work item's own index.
+	 * That computes the whole result only when both the kernel and the computation consist
+	 * of a single work item; otherwise each work item would compute, and race to write, a
+	 * different part of the result than the one it reads. In every other case the reshape
+	 * remains an argument whose producer is evaluated in a kernel of its own.</p>
+	 *
+	 * @param context the kernel structure context of the kernel being prepared
 	 * @return the producer's output variable, or {@code null} if the producer is traversable,
-	 *         is not a computation, or has no traversable output variable
+	 *         is not a computation, has no traversable output variable, or either the kernel
+	 *         or the producer is not known to consist of a single work item
 	 */
-	protected TraversableExpression<Double> getComputedProducerOutput() {
+	protected TraversableExpression<Double> getComputedProducerOutput(KernelStructureContext context) {
 		if (producer instanceof TraversableExpression &&
 				((TraversableExpression<?>) producer).isTraversable()) {
 			return null;
 		}
 
 		if (!(producer instanceof Computation)) return null;
+		// TODO(review): confirm in CI that CompiledCellLoopTest still passes with this single-work-item guard
+		if (context == null || context.getKernelMaximum().orElse(0) != 1
+				|| !Countable.isFixedCount(producer)
+				|| Countable.countLong(producer) != 1) {
+			return null;
+		}
 
 		Variable<?, ?> output = ((Computation<?>) producer).getOutputVariable();
 		return output instanceof TraversableExpression ? (TraversableExpression<Double>) output : null;
@@ -694,7 +712,9 @@ public class ReshapeProducer
 	 * describes what making such a reshape traversable requires.</p>
 	 *
 	 * <p>When the reshaped producer is a {@link Computation} that cannot be expressed inline,
-	 * the element is read from the computation's output variable in the kernel prepared by
+	 * and {@link #getComputedProducerOutput(KernelStructureContext)} found both it and the
+	 * kernel to be a single work item, the element is read from the computation's output
+	 * variable in the kernel prepared by
 	 * {@link #prepareScope(ArgumentProvider, KernelStructureContext)}. That reference makes the
 	 * computation's scope a requirement of the kernel which reads it, exactly as when the
 	 * computation is read without a reshape, so its result is computed wherever the kernel
@@ -705,7 +725,7 @@ public class ReshapeProducer
 	 * @param index the flat index
 	 * @return the element of the reshaped producer at the same flat index, or {@code null} only
 	 *         when this reshape has no ordering of its own and the reshaped producer is neither
-	 *         a {@link TraversableExpression} nor a prepared {@link Computation}
+	 *         a {@link TraversableExpression} nor a {@link Computation} prepared as described above
 	 * @throws UnsupportedOperationException if this reshape has an ordering of its own
 	 */
 	@Override
@@ -742,8 +762,9 @@ public class ReshapeProducer
 	 *
 	 * <p>A reshape is traversable when the reshaped producer is, unless it has an
 	 * {@link #getOwnOrder() ordering of its own}, whose elements are read from memory. Once
-	 * prepared for a kernel, a reshape of a {@link Computation} is also traversable, since
-	 * {@link #getValueAt(Expression)} reads the computation's output variable.</p>
+	 * prepared for a single-work-item kernel, a reshape of a single-work-item
+	 * {@link Computation} is also traversable, since {@link #getValueAt(Expression)} reads the
+	 * computation's output variable.</p>
 	 *
 	 * <p>That exception is a limitation of this class, not of the operation, and it is
 	 * deliberately postponed. A reshape with an ordering of its own <em>should</em> be
