@@ -541,22 +541,49 @@ while [ "$#" -gt 0 ]; do
 done
 printf '%s %s %s\\n' "$method" "$url" "$data" >> "$GITHUB_LOG"
 if [ "$method" = GET ]; then
-    printf '%s\\n%s' "$GET_BODY" "$GET_STATUS"
-else
-    printf '%s' "$WRITE_STATUS"
+    if [ -n "$GET_STATUS" ]; then
+        printf '\\n%s' "$GET_STATUS"
+    elif [ -f "$VARIABLE" ]; then
+        printf '%s\\n200' "$(cat "$VARIABLE")"
+    else
+        printf '\\n404'
+    fi
+    exit 0
 fi
+if [ -f "$RIVAL_BEFORE" ]; then
+    cp "$RIVAL_BEFORE" "$VARIABLE"
+    rm -f "$RIVAL_BEFORE"
+fi
+status="$WRITE_STATUS"
+if [ "$method" = POST ] && [ -f "$VARIABLE" ]; then
+    status=409
+fi
+case "$status" in
+    201|204) printf '%s' "$data" > "$VARIABLE" ;;
+esac
+if [ -f "$RIVAL" ]; then
+    cp "$RIVAL" "$VARIABLE"
+    rm -f "$RIVAL"
+fi
+printf '%s' "$status"
 """
 
 
 class RolePublishHostTests(unittest.TestCase):
     """A deploy-agent install lists its host in FLOWTREE_AGENT_HOSTS, which deploys read.
 
-    GitHub is a stand-in curl that logs each request and answers from the
-    environment; jq is the real one, since it decides what the variable holds.
+    GitHub is a stand-in curl that logs each request and keeps the variable in
+    a file, so a write changes what the next read returns; jq is the real one,
+    since it decides what the variable holds. GET_STATUS 200 starts with the
+    variable holding GET_BODY, 404 with no variable, and any other status
+    refuses every read. RIVAL is a body another install writes over the
+    variable just after this install's first write, RIVAL_BEFORE one it
+    writes just before it.
     """
 
     def _publish(self, get_status, get_body="", write_status="204",
-                 call="runner_role_publish_host o/r tok spark linux flowtree"):
+                 call="runner_role_publish_host o/r tok spark linux flowtree",
+                 rival=None, rival_before=None, attempts="5"):
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp, True)
         curl = os.path.join(tmp, "curl")
@@ -564,9 +591,18 @@ class RolePublishHostTests(unittest.TestCase):
             f.write(_FAKE_GITHUB)
         os.chmod(curl, 0o755)
         log = os.path.join(tmp, "log")
+        files = {name: os.path.join(tmp, name) for name in ("variable", "rival", "rival-before")}
+        for name, content in (("variable", get_body if get_status == "200" else None),
+                              ("rival", rival), ("rival-before", rival_before)):
+            if content is not None:
+                with open(files[name], "w") as f:
+                    f.write(content)
         result = _bash("untrusted_program() { :; }; " + call, env={
             "PATH": tmp + os.pathsep + os.environ["PATH"], "GITHUB_LOG": log,
-            "GET_STATUS": get_status, "GET_BODY": get_body, "WRITE_STATUS": write_status})
+            "GET_STATUS": "" if get_status in ("200", "404") else get_status,
+            "VARIABLE": files["variable"], "RIVAL": files["rival"],
+            "RIVAL_BEFORE": files["rival-before"], "WRITE_STATUS": write_status,
+            "RUNNER_ROLE_HOSTS_SETTLE": "0", "RUNNER_ROLE_HOSTS_ATTEMPTS": attempts})
         requests = []
         if os.path.exists(log):
             with open(log) as f:
@@ -581,12 +617,68 @@ class RolePublishHostTests(unittest.TestCase):
     def test_a_repository_without_the_variable_gets_one(self):
         result, requests = self._publish("404", write_status="201")
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(2, len(requests))
+        self.assertEqual(["GET", "POST", "GET"], [r[0] for r in requests])
         method, url = requests[1][0], requests[1][1]
         self.assertEqual("POST", method)
         self.assertEqual("https://api.github.com/repos/o/r/actions/variables", url)
         self.assertEqual([{"server": "spark", "os": "linux", "account": "flowtree"}],
                          self._hosts(requests[1]))
+        self.assertIn("spark added", result.stdout)
+
+    def test_every_write_is_read_back(self):
+        """The write is confirmed by a fresh read, which lists the host, so nothing more is written."""
+        body = '{"value": "[{\\"server\\":\\"xl\\",\\"os\\":\\"macos\\",\\"account\\":\\"worker\\"}]"}'
+        result, requests = self._publish("200", body)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(["GET", "PATCH", "GET"], [r[0] for r in requests])
+        self.assertIn("spark added", result.stdout)
+        self.assertNotIn("is listed", result.stdout)
+
+    def test_a_concurrent_install_that_drops_this_host_is_repaired(self):
+        """Another install read the list before this one wrote and wrote its own list after it."""
+        xl = '{\\"server\\":\\"xl\\",\\"os\\":\\"macos\\",\\"account\\":\\"worker\\"}'
+        rival = '{"value": "[%s]"}' % xl
+        result, requests = self._publish("404", write_status="201", rival=rival)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(["GET", "POST", "GET", "PATCH", "GET"], [r[0] for r in requests])
+        self.assertEqual(["spark", "xl"], [h["server"] for h in self._hosts(requests[3])])
+
+    def test_a_variable_created_concurrently_is_updated_not_refused(self):
+        """A POST answered 409 means another install created the variable since the read."""
+        xl = '{\\"server\\":\\"xl\\",\\"os\\":\\"macos\\",\\"account\\":\\"worker\\"}'
+        result, requests = self._publish(
+            "404", write_status="201", rival_before='{"value": "[%s]"}' % xl)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(["GET", "POST", "GET", "PATCH", "GET"], [r[0] for r in requests])
+        self.assertEqual(["spark", "xl"], [h["server"] for h in self._hosts(requests[3])])
+        self.assertNotIn("refused", result.stderr)
+
+    def test_a_host_that_never_reads_back_fails_the_install(self):
+        """When every write is overwritten, the install says so rather than leave the host out silently."""
+        xl = '{\\"server\\":\\"xl\\",\\"os\\":\\"macos\\",\\"account\\":\\"worker\\"}'
+        result, requests = self._publish(
+            "404", write_status="201", rival='{"value": "[%s]"}' % xl, attempts="1")
+        self.assertEqual(1, result.returncode)
+        self.assertEqual(["GET", "POST"], [r[0] for r in requests])
+        self.assertIn("written to o/r's FLOWTREE_AGENT_HOSTS 1 time(s)", result.stderr)
+        self.assertIn("run this install again", result.stderr)
+
+    def test_a_409_on_patch_is_refused(self):
+        """Only a POST can lose a creation race; a PATCH answered 409 is a refusal."""
+        body = '{"value": "[]"}'
+        result, requests = self._publish("200", body, write_status="409")
+        self.assertEqual(1, result.returncode)
+        self.assertEqual(["GET", "PATCH"], [r[0] for r in requests])
+        self.assertIn("HTTP 409", result.stderr)
+
+    def test_an_untrusted_sleep_is_never_run(self):
+        """The settle delay runs as the administrator, so sleep is screened like curl and jq."""
+        result = _bash(
+            'untrusted_program() { case "$2" in */sleep) echo "/usr/bin";; esac; }; '
+            "runner_role_publish_host o/r tok spark linux flowtree")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("sleep, can be changed by an account other than you and root", result.stderr)
+        self.assertIn("it is needed to list this host for deploys", result.stderr)
 
     def test_a_new_host_is_added_beside_the_others_in_server_order(self):
         body = '{"value": "[{\\"server\\":\\"xl\\",\\"os\\":\\"macos\\",\\"account\\":\\"worker\\"}]"}'

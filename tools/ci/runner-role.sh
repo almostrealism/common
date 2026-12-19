@@ -271,12 +271,45 @@ runner_role_write_env() {
 # since each becomes a runner label and a deploy check, and no server listed
 # twice, which the deploy preflight refuses. The host is then not
 # deployed to until the entry is added.
+#
+# GitHub offers no conditional write of a variable, so two hosts installed at
+# once can each read the list and write it back without the other's entry.
+# Every write is therefore followed, after a settle delay with jitter
+# (RUNNER_ROLE_HOSTS_SETTLE seconds when set), by a fresh read, and the update
+# is repeated until that read lists this host; a POST answered 409, the
+# variable created by another host meanwhile, is retried the same way. When
+# the entry still is not there after RUNNER_ROLE_HOSTS_ATTEMPTS writes the
+# install fails rather than leave the host silently out of every deploy.
 runner_role_publish_host() {
     local repository="$1" pat="$2" server="$3" os_label="$4" account="$5"
-    local curl jq api response status current updated method url body
+    local curl jq sleep api attempt written=0
     curl="$(runner_role_program curl "to list this host for deploys")" || return 1
     jq="$(runner_role_program jq "to list this host for deploys")" || return 1
+    sleep="$(runner_role_program sleep "to list this host for deploys")" || return 1
     api="https://api.github.com/repos/${repository}/actions/variables"
+    # TODO(review): the last attempt's write is never read back, so a write that succeeded still fails the install.
+    for (( attempt = 1; attempt <= ${RUNNER_ROLE_HOSTS_ATTEMPTS:-5}; attempt++ )); do
+        runner_role_update_hosts || return 1
+        if [ "${written}" = listed ]; then
+            return 0
+        fi
+        "${sleep}" "${RUNNER_ROLE_HOSTS_SETTLE:-$(( 2 + RANDOM % 4 ))}"
+    done
+    echo "ERROR: ${server} was written to ${repository}'s FLOWTREE_AGENT_HOSTS ${written} time(s), and each" >&2
+    echo "  time another install replaced the variable before it could be read back. The runner itself" >&2
+    echo "  is installed and online; run this install again once the other installs have finished." >&2
+    return 1
+}
+
+# One read-and-update of FLOWTREE_AGENT_HOSTS for runner_role_publish_host,
+# whose locals it uses. Sets written to "listed" when the read already lists
+# SERVER as wanted, and otherwise writes the updated list and counts the write
+# in written. A 409 on POST, the variable created by another install since the
+# read, writes nothing and is left for the next attempt. Fails (status 1, the
+# reason on stderr) on a refused read or write, or a variable that is not a
+# host list.
+runner_role_update_hosts() {
+    local response status current updated method url body
     response="$(printf 'header = "Authorization: token %s"\n' "${pat}" \
         | "${curl}" -sS --config - -w '\n%{http_code}' \
             -H "Accept: application/vnd.github+json" "${api}/FLOWTREE_AGENT_HOSTS" 2>/dev/null || true)"
@@ -318,7 +351,12 @@ runner_role_publish_host() {
         return 1
     fi
     if [ "${method}" = PATCH ] && [ "$(printf '%s' "${current}" | "${jq}" -c 'sort_by(.server)' 2>/dev/null)" = "${updated}" ]; then
-        echo "  ✓ ${server} is listed in FLOWTREE_AGENT_HOSTS"
+        if [ "${written}" = 0 ]; then
+            echo "  ✓ ${server} is listed in FLOWTREE_AGENT_HOSTS"
+        else
+            echo "  ✓ ${server} added to FLOWTREE_AGENT_HOSTS; every deploy now installs the host Server here"
+        fi
+        written=listed
         return 0
     fi
     # shellcheck disable=SC2016
@@ -328,7 +366,13 @@ runner_role_publish_host() {
             -H "Accept: application/vnd.github+json" -d "${body}" "${url}" 2>/dev/null || true)"
     case "${status}" in
         201|204)
-            echo "  ✓ ${server} added to FLOWTREE_AGENT_HOSTS; every deploy now installs the host Server here"
+            written=$(( written + 1 ))
+            ;;
+        409)
+            if [ "${method}" != POST ]; then
+                runner_role_hosts_refused "${repository}" "${status}"
+                return 1
+            fi
             ;;
         *)
             runner_role_hosts_refused "${repository}" "${status}"

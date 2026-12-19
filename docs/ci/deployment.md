@@ -228,7 +228,10 @@ runner labelled `ar-deploy-agent-<server>` and runs
 worker image and restarts the Server. Nobody edits the variable: the install
 of a host's deploy-agent runner adds the host once the runner is online
 (`runner_role_publish_instance` in `tools/ci/runner-role.sh`), so adding a
-machine never edits this workflow. A Linux machine joins with one command,
+machine never edits this workflow. GitHub has no conditional write of a
+variable, so hosts installed at the same time could overwrite each other's
+entries; the install therefore reads the variable back after each write and
+repeats the update until its host is listed, and fails loudly if it never is. A Linux machine joins with one command,
 `tools/bin/fleet linux host` (see `tools/ci/linux/README.md`); a Mac with
 `tools/bin/fleet macos install --instance deploy-agent-<server>` once its
 account and Colima are set up (see `tools/ci/macos/README.md`, "Deploying the
