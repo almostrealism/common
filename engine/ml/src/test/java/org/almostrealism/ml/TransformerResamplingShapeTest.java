@@ -100,6 +100,86 @@ public class TransformerResamplingShapeTest extends SAMEResamplingTestBase {
 	}
 
 	/**
+	 * {@link TransformerResamplingFeatures#softmaxLastAxis} on a rank-2 input must normalize each row
+	 * independently and keep the input's shape.
+	 */
+	@Test(timeout = 120000)
+	public void softmaxRank2MatchesReference() {
+		PackedCollection scores = new PackedCollection(shape(3, 5)).randnFill();
+		PackedCollection probs = eval(softmaxLastAxis(cp(scores)));
+		assertEquals(shape(3, 5), probs.getShape());
+		assertRowSoftmax(scores, probs, 3, 5);
+	}
+
+	/**
+	 * {@link TransformerResamplingFeatures#softmaxLastAxis} on a rank-1 input normalizes the whole
+	 * vector as a single row.
+	 */
+	@Test(timeout = 120000)
+	public void softmaxRank1MatchesReference() {
+		PackedCollection scores = new PackedCollection(shape(6)).randnFill();
+		PackedCollection probs = eval(softmaxLastAxis(cp(scores)));
+		assertEquals(shape(6), probs.getShape());
+		assertRowSoftmax(scores.reshape(shape(1, 6)), probs.reshape(shape(1, 6)), 1, 6);
+	}
+
+	/**
+	 * {@link TransformerResamplingFeatures#softmaxLastAxis} must stay finite and exact for logits far
+	 * outside the range a direct {@code exp} could represent, because the row maximum is subtracted
+	 * before exponentiating.
+	 */
+	@Test(timeout = 120000)
+	public void softmaxStableForLargeLogits() {
+		PackedCollection scores = new PackedCollection(shape(2, 4)).randnFill();
+		PackedCollection shifted = eval(cp(scores).add(1000.0));
+		PackedCollection probs = eval(softmaxLastAxis(cp(shifted)));
+		assertFinite(probs);
+		assertRowSoftmax(scores, probs, 2, 4);
+	}
+
+	/**
+	 * {@link TransformerResamplingFeatures#softmaxLastAxis} must give every member of a row of equal
+	 * logits the same probability, including when the maximum is tied across the whole row.
+	 */
+	@Test(timeout = 120000)
+	public void softmaxUniformRow() {
+		PackedCollection scores = new PackedCollection(shape(2, 4)).fill(3.0);
+		PackedCollection probs = eval(softmaxLastAxis(cp(scores)));
+		assertRowSoftmax(scores, probs, 2, 4);
+		assertEquals(0.25, probs.valueAt(1, 2), 1e-6);
+	}
+
+	/**
+	 * Asserts that each row of {@code probs} is the softmax of the corresponding row of
+	 * {@code scores}. A softmax is invariant to shifting a row, so the unshifted logits are a valid
+	 * reference for a softmax taken of shifted ones.
+	 *
+	 * @param scores the logits, {@code [rows, cols]}, before the shift
+	 * @param probs  the probabilities to check, {@code [rows, cols]}
+	 * @param rows   the number of rows
+	 * @param cols   the length of each row
+	 */
+	protected void assertRowSoftmax(PackedCollection scores, PackedCollection probs,
+									int rows, int cols) {
+		for (int r = 0; r < rows; r++) {
+			double max = Double.NEGATIVE_INFINITY;
+			for (int c = 0; c < cols; c++) {
+				max = Math.max(max, scores.valueAt(r, c));
+			}
+
+			double sum = 0;
+			for (int c = 0; c < cols; c++) {
+				sum += Math.exp(scores.valueAt(r, c) - max);
+			}
+
+			for (int c = 0; c < cols; c++) {
+				double expected = Math.exp(scores.valueAt(r, c) - max) / sum;
+				assertEquals(expected, probs.valueAt(r, c), 1e-5);
+			}
+		}
+	}
+
+	/**
 	 * An encoder block must down-sample {@code [batch, inChannels, L] -> [batch, outChannels, L/stride]}
 	 * and produce finite values, with synthetic weights at small dimensions.
 	 */
