@@ -21,6 +21,7 @@ fleet's ``untrusted_program`` screen is stubbed.
 """
 
 import os
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -169,6 +170,12 @@ class RoleRepositoryTests(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         return result.stdout.strip()
 
+    def _assert_refused(self, result):
+        """No repository is named: the lookup fails and says the origin is the problem."""
+        self.assertEqual(1, result.returncode)
+        self.assertEqual("", result.stdout)
+        self.assertIn("has no origin remote that names a github.com OWNER/REPO", result.stderr)
+
     def test_a_git_another_account_could_replace_is_never_run(self):
         """An untrusted git fails the lookup rather than falling back to a default repository."""
         result = self._call("git@github.com:someone/thing.git", screen="/opt/shared")
@@ -238,8 +245,8 @@ class RoleRepositoryTests(unittest.TestCase):
             checkout = os.path.join(tmp, "checkout")
             os.mkdir(checkout)
             result, screened = self._screened(checkout, "")
-            self.assertEqual(0, result.returncode, result.stderr)
-            self.assertEqual("almostrealism/common\n", result.stdout)
+            self._assert_refused(result)
+            self.assertNotIn("someone/outer", result.stderr)
             self.assertFalse(any(path.endswith("/config") for path in screened), screened)
 
     def _worktree(self, tmp):
@@ -301,8 +308,8 @@ class RoleRepositoryTests(unittest.TestCase):
                 f.write('[remote "origin"]\n\turl = https://github.com/elsewhere/thing.git\n')
             self._git("-C", checkout, "config", "include.path", included)
             result, _ = self._screened(checkout, "")
-            self.assertEqual(0, result.returncode, result.stderr)
-            self.assertEqual("almostrealism/common\n", result.stdout)
+            self._assert_refused(result)
+            self.assertNotIn("elsewhere/thing", result.stdout)
 
     def test_an_ssh_origin(self):
         self.assertEqual("someone/thing", self._repository("git@github.com:someone/thing.git"))
@@ -310,23 +317,38 @@ class RoleRepositoryTests(unittest.TestCase):
     def test_an_https_origin(self):
         self.assertEqual("someone/thing", self._repository("https://github.com/someone/thing.git"))
 
-    def test_no_origin_falls_back_to_the_project_repository(self):
-        self.assertEqual("almostrealism/common", self._repository(""))
+    def test_no_origin_names_no_repository(self):
+        """A checkout without an origin fails rather than registering with a default repository."""
+        result = self._call("")
+        self._assert_refused(result)
+        self.assertIn("(found: none)", result.stderr)
 
-    def test_a_non_github_origin_falls_back_to_the_project_repository(self):
-        self.assertEqual("almostrealism/common", self._repository("https://example.com/a/b.git"))
+    def test_a_non_github_origin_names_no_repository(self):
+        """A fork on another host, or an Enterprise checkout, is reported with the URL it has."""
+        result = self._call("https://example.com/a/b.git")
+        self._assert_refused(result)
+        self.assertIn("(found: https://example.com/a/b.git)", result.stderr)
+
+    def test_an_origin_that_is_not_owner_and_repo_names_no_repository(self):
+        """A github.com URL whose path is not exactly OWNER/REPO is refused, not guessed at."""
+        for url in ("https://github.com/someone",
+                    "https://github.com/someone/thing/extra.git",
+                    "git@github.com:/someone/thing.git",
+                    "https://github.com/some one/thing.git"):
+            with self.subTest(url=url):
+                self._assert_refused(self._call(url))
 
     def test_an_ssh_url_origin(self):
         self.assertEqual("someone/thing", self._repository("ssh://git@github.com/someone/thing.git"))
 
-    def test_a_host_that_only_ends_in_github_falls_back(self):
+    def test_a_host_that_only_ends_in_github_is_refused(self):
         """The host must be exactly github.com, not a name that contains it."""
         for url in ("https://evilgithub.com/acme/common.git",
                     "git@evilgithub.com:acme/common.git",
                     "https://github.com.evil.example/acme/common.git",
                     "https://example.com/github.com/acme/common.git"):
             with self.subTest(url=url):
-                self.assertEqual("almostrealism/common", self._repository(url))
+                self._assert_refused(self._call(url))
 
 
 class RoleWriteEnvTests(unittest.TestCase):
@@ -443,7 +465,7 @@ class RoleWriteEnvTests(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(tmp, "curl-config")))
 
     def test_an_untrusted_file_tool_never_touches_the_token(self):
-        """mktemp, ln and rm handle the token-bearing file, so each is screened like curl."""
+        """mktemp, ln and rm handle the token-bearing file, so each is screened before curl is given the token."""
         for name in ("mktemp", "ln", "rm"):
             with self.subTest(tool=name):
                 tmp = tempfile.mkdtemp()
@@ -452,7 +474,7 @@ class RoleWriteEnvTests(unittest.TestCase):
                 os.mkdir(bin_dir)
                 curl = os.path.join(bin_dir, "curl")
                 with open(curl, "w") as f:
-                    f.write("#!/bin/sh\ncat > /dev/null\nprintf 201\n")
+                    f.write(f"#!/bin/sh\ncat > \"{bin_dir}/curl-config\"\nprintf 201\n")
                 os.chmod(curl, 0o755)
                 screen = f'untrusted_program() {{ case "$2" in */{name}) printf /opt/shared ;; esac; }}; '
                 result = _bash(screen + f'runner_role_write_env "{target}" deploy-agent-x linux o/r',
@@ -462,6 +484,7 @@ class RoleWriteEnvTests(unittest.TestCase):
                 self.assertIn("/opt/shared", result.stderr)
                 self.assertIn(f"{name}", result.stderr)
                 self.assertFalse(os.path.exists(target))
+                self.assertFalse(os.path.exists(os.path.join(bin_dir, "curl-config")))
                 self.assertEqual(["bin"], os.listdir(tmp))
 
     def test_a_shell_function_standing_in_for_a_file_tool_is_refused(self):
@@ -475,7 +498,11 @@ class RoleWriteEnvTests(unittest.TestCase):
         self.assertEqual([], [n for n in os.listdir(tmp) if n.startswith("deploy-agent-x")])
 
     def test_no_curl_on_path_fails_before_the_token_is_used(self):
-        result, target, tmp = self._write("201", path_prefix="PATH=/nonexistent; ")
+        """The file tools are found and screened; curl, the one left, is missing."""
+        tools = tempfile.mkdtemp()
+        for name in ("mktemp", "ln", "rm"):
+            os.symlink(shutil.which(name), os.path.join(tools, name))
+        result, target, tmp = self._write("201", path_prefix=f'PATH="{tools}"; ')
         self.assertEqual(1, result.returncode)
         self.assertIn("curl is not on PATH", result.stderr)
         self.assertFalse(os.path.exists(target))

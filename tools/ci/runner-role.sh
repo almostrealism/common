@@ -87,14 +87,18 @@ runner_role_server() {
 }
 
 # The OWNER/REPO the checkout at CHECKOUT was cloned from, read from its origin
-# remote (an https or ssh GitHub URL), or almostrealism/common when it has none.
-# Only a URL whose host is exactly github.com counts; any other host falls back.
-# The token is checked against, and the runner registered with, that repository,
-# so the repository's config file, which names the origin, is screened with
-# untrusted_program like the programs are: an account that could rewrite it
-# could send the token to a repository of its own. The origin is then read
-# from that file alone, without the includes or global settings that
-# `git remote get-url` would also consult. git finds that file by following
+# remote (an https or ssh GitHub URL). Only a URL whose host is exactly
+# github.com and whose path is a plain OWNER/REPO counts. A checkout with no
+# origin, or one this cannot read as such a URL, fails (status 1, the reason on
+# stderr) rather than naming a default repository: the token would otherwise
+# be checked against, and the host registered with, a repository the
+# administrator never chose. The token is checked against, and the runner
+# registered with, that repository, so the repository's config file, which
+# names the origin, is screened with untrusted_program like the programs are:
+# an account that could rewrite it could send the token to a repository of
+# its own. The origin is then read from that file alone, without the includes
+# or global settings that `git remote get-url` would also consult. git finds
+# that file by following
 # the checkout's .git (a directory, or in a worktree a file naming its git
 # directory) and the git directory's commondir file, so each of those is
 # screened before git is asked to follow it: an account that could replace
@@ -137,7 +141,9 @@ runner_role_repository() {
         */*/*|/*|*/|*[!A-Za-z0-9._/-]*) ;;
         ?*/?*) printf '%s\n' "${slug}"; return 0 ;;
     esac
-    printf 'almostrealism/common\n'
+    echo "ERROR: $1 has no origin remote that names a github.com OWNER/REPO (found: ${url:-none});" >&2
+    echo "  the runner role registers with the repository the checkout was cloned from, so nothing is installed." >&2
+    return 1
 }
 
 # Prints the env file for INSTANCE on a host whose runner label is OS_LABEL
@@ -206,8 +212,9 @@ runner_role_read_pat() {
 # An INT or TERM while the temporary file exists removes it before exiting,
 # and tools/ci/.gitignore ignores **.env.* should a KILL leave it behind.
 # mktemp, ln and rm see the token-bearing file, so like curl they are screened
-# by runner_role_program and run by absolute path; one that fails the screen
-# stops the install before the token is written anywhere.
+# by runner_role_program and run by absolute path. All three are screened
+# before the token is read, so one that fails the screen stops the install
+# before the token is asked for, sent to GitHub or written anywhere.
 runner_role_write_env() {
     local file="$1" instance="$2" os_label="$3" repository="$4" tmp="" linked=true saved_int saved_term
     local mktemp_cmd ln_cmd rm_cmd
@@ -216,10 +223,10 @@ runner_role_write_env() {
         return 1
     fi
     if ! runner_role_server "${instance}" >/dev/null \
-            || ! runner_role_read_pat "${repository}" \
             || ! mktemp_cmd="$(runner_role_program mktemp "to create the env file")" \
             || ! ln_cmd="$(runner_role_program ln "to create the env file")" \
-            || ! rm_cmd="$(runner_role_program rm "to remove the env file's temporary copy")"; then
+            || ! rm_cmd="$(runner_role_program rm "to remove the env file's temporary copy")" \
+            || ! runner_role_read_pat "${repository}"; then
         ROLE_PAT=""
         return 1
     fi
