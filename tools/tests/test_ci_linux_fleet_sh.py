@@ -1472,6 +1472,38 @@ class StageFileTests(unittest.TestCase):
         line = next(l for l in src.splitlines() if 'mkdir -p "$1/bin"' in l)
         self.assertIn("PATH=/usr/bin:/bin && export PATH && ", line)
 
+    def test_the_programs_the_stage_runs_are_required_and_screened(self):
+        """runner.env passes through cat, chmod and mv, so they are screened like the admin tools."""
+        with open(_LINUX_FLEET) as f:
+            src = f.read()
+        required = set()
+        for call in re.findall(r"^require_system_tools ((?:[^\n]*\\\n)*[^\n]*)$", src, re.M):
+            required.update(call.replace("\\\n", " ").split())
+        stage = _functions("stage_file")
+        for name in ("cat", "chmod", "mv", "rm"):
+            with self.subTest(tool=name):
+                self.assertIsNotNone(re.search(r"\b%s\b" % name, stage), name)
+                self.assertIn(name, required)
+        self.assertIn("mkdir", required)
+        recorded = src.index("SYSTEM_TOOLS+=(/bin/sh /bin/bash)")
+        dispatch = src.index("# ---------- Dispatch ----------")
+        self.assertLess(recorded, src.index("\nscreen_system_tools\n", dispatch))
+        self.assertIn("sudo -u \"${RUNNER_USER}\" /bin/sh -c", _functions("stage_file"))
+
+    def test_the_recorded_shells_reach_the_screen(self):
+        """The shells the stage starts by absolute path are recorded as named, beside the looked-up tools."""
+        with open(_LINUX_FLEET) as f:
+            src = f.read()
+        line = next(l for l in src.splitlines() if l.startswith("SYSTEM_TOOLS+=("))
+        script = (_functions("require_system_tools") + 'PATH=/usr/bin:/bin:/usr/sbin:/sbin\n'
+                  + 'require_system_tools cat\n' + line + '\nprintf "%s\\n" "${SYSTEM_TOOLS[@]}"\n')
+        result = _bash(script)
+        self.assertEqual(0, result.returncode, result.stderr)
+        recorded = result.stdout.split()
+        self.assertEqual(3, len(recorded), recorded)
+        self.assertTrue(recorded[0].endswith("/cat"), recorded)
+        self.assertEqual(["/bin/sh", "/bin/bash"], recorded[1:])
+
 
 if __name__ == "__main__":
     unittest.main()

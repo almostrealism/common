@@ -29,6 +29,10 @@ tools/bin/fleet linux install --instance deploy-agent-<server>
   `self-hosted,linux,ar-deploy-agent,ar-deploy-agent-<server>`, and the
   repository the checkout was cloned from. Re-running the install reuses the
   file; delete it to be asked for a new token.
+- The agent jobs in `.github/workflows/deploy.yaml` ask for
+  `[self-hosted, macos, ar-deploy-agent]` and install the native macOS agent,
+  so this runner registers and stays online but takes none of them. It runs
+  only a job that asks for `[self-hosted, linux, ar-deploy-agent]`.
 - The runner runs as `worker` (pass `--user` for another account), the
   account the FlowTree host Server runs as, because the deploy job writes
   that account's install directory and restarts its process.

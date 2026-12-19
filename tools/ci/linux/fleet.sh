@@ -214,7 +214,9 @@ if [ "${EUID}" -eq 0 ]; then
     exit 1
 fi
 require_system_tools systemctl journalctl sudo getent stat awk cut head find ls ps \
-    hostname env sleep readlink rm dirname basename sed id
+    hostname env sleep readlink rm dirname basename sed id cat chmod mv mkdir
+# The child shells are started by absolute path, so they are recorded as named.
+SYSTEM_TOOLS+=(/bin/sh /bin/bash)
 
 # Every path from here on is absolute; `sudo -u <runner>` keeps the working
 # directory, which the runner account may not be able to enter.
@@ -998,6 +1000,9 @@ EOF
 # register-unit.sh stops the service. The child shell sets its own PATH to the
 # system directories before running anything: stdin can be runner.env, which
 # holds the token, and a cat found on an inherited PATH would receive it.
+# That PATH is the first two directories of the script's own, so /bin/sh and
+# the cat, chmod, mv and rm it finds there are the ones require_system_tools
+# recorded and screen_system_tools screened before install began.
 stage_file() {
     sudo -u "${RUNNER_USER}" /bin/sh -c '
         PATH=/usr/bin:/bin

@@ -529,7 +529,8 @@ repository is the one the checkout was cloned from. Re-running the install
 reuses that file; delete it to be asked for a new token. A role runner skips
 the fleet metrics monitor unless `--store-from` is given. The same command
 with `linux` in place of `macos` sets up the deploy-agent runner of a Linux
-host (see `tools/ci/linux/README.md`).
+host (see `tools/ci/linux/README.md`); it carries the `linux` label, so the
+macOS agent jobs of `deploy.yaml` never run on it.
 
 The preflight prints the labels and the runner directory
 (`/Users/worker/actions-runner-deploy-agent-<server>` by default) before it

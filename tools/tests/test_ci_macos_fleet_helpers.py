@@ -712,6 +712,11 @@ class ReadEnvTests(unittest.TestCase):
         self.assertEqual("/opt/homebrew/bin:/usr/bin",
                          self._read("RUNNER_PATH=/opt/homebrew/bin:/usr/bin\n", "ENV_RUNNER_PATH"))
 
+    def test_java_home_is_read_from_the_env_file(self):
+        """runner.sh runs the java under it, so install must see it to screen it."""
+        self.assertEqual("/opt/jdk-17", self._read("JAVA_HOME=/opt/jdk-17\n", "ENV_JAVA_HOME"))
+        self.assertEqual("", self._read("GITHUB_OWNER=acme\n", "ENV_JAVA_HOME"))
+
 
 class RunnerDirProblemsTests(unittest.TestCase):
     """Runs ``runner_dir_problems`` against real directories, as the test's own
@@ -1067,6 +1072,108 @@ cmd_status_all''' % instance, TMP=self.tmp, DAEMONS=self.daemons)
             ["status deploy", "Monitor com.almostrealism.fleet-collector",
              "monitor com.almostrealism.fleet-collector"],
             [line for line in result.stdout.splitlines() if line])
+
+
+def _install_block(start, end):
+    """The lines of cmd_install from the one equal to START up to the one equal to END."""
+    with open(_MACOS_FLEET) as f:
+        lines = f.read().split("\n")
+    install = lines.index("cmd_install() {")
+    first = lines.index(start, install)
+    return "\n".join(lines[first:lines.index(end, first)]) + "\n"
+
+
+class JavaHomeScreenTests(unittest.TestCase):
+    """A JAVA_HOME in the env file names a java runner.sh runs and Maven builds with, so the
+    preflight holds it to a plain absolute path, screens its java, and runs it only once screened."""
+
+    _FORM = ("    local java_home_ok=true", "")
+    _SCREEN = ("    local programs program program_bad",
+               "    # Resolved by absolute path, not through the administrator's inherited PATH:")
+
+    def setUp(self):
+        self.root = os.path.realpath(tempfile.mkdtemp(prefix="fleet-jdk-"))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.ran = os.path.join(self.root, "ran")
+        self.screened = os.path.join(self.root, "screened")
+
+    def _jdk(self, version):
+        home = os.path.join(self.root, "jdk")
+        os.makedirs(os.path.join(home, "bin"))
+        java = os.path.join(home, "bin", "java")
+        with open(java, "w") as f:
+            f.write('#!/bin/sh\necho ran >> "%s"\necho \'openjdk version "%s" 2024-01-16\' >&2\n'
+                    % (self.ran, version))
+        os.chmod(java, 0o755)
+        return home, java
+
+    def _form(self, value):
+        body = "f() {\n errors=0\n" + _install_block(*self._FORM) + ' echo "errors=${errors}"\n}\nf\n'
+        return _bash('ENV_JAVA_HOME="$V"\n' + body, V=value)
+
+    def _screen(self, java_home, untrusted="", java_home_ok="true"):
+        stubs = ('sudo() { shift 2; "$@"; }\n'
+                 'untrusted_program() { printf "%s\\0" "$2" >> "$SCREENED"; '
+                 '[ "$2" != "$UNTRUSTED" ] || echo "$2"; }\n')
+        body = ("f() {\n errors=0\n java_home_ok=%s\n REQUIRED_TOOLS=\n RUNNER_USER=me\n"
+                " RUNNER_HOME=/nonexistent\n RUNNER_PATH=/usr/bin:/bin\n EXPECTED_JDK_MAJOR=17\n"
+                " ENV_FILE=runner.env\n" % java_home_ok
+                + _install_block(*self._SCREEN) + ' echo "errors=${errors}"\n}\nf\n')
+        result = _bash(stubs + 'ENV_JAVA_HOME="$JH"\n' + body, JH=java_home, SCREENED=self.screened,
+                       UNTRUSTED=untrusted)
+        screened = []
+        if os.path.exists(self.screened):
+            with open(self.screened) as f:
+                screened = [p for p in f.read().split("\0") if p]
+        return result, screened
+
+    def test_unset_and_plain_absolute_values_pass_the_form_check(self):
+        for value in ("", "/Library/Java/JavaVirtualMachines/temurin-17.jdk/Contents/Home",
+                      "/opt/jdk-17.0.9+9"):
+            with self.subTest(value=value):
+                result = self._form(value)
+                self.assertEqual("errors=0\n", result.stdout, result.stderr)
+
+    def test_relative_and_unusual_values_are_refused(self):
+        for value in ("opt/jdk", "./jdk", "/opt/my jdk", "/opt/jdk$(id)", "/opt/jdk\nx"):
+            with self.subTest(value=value):
+                result = self._form(value)
+                self.assertEqual("errors=1\n", result.stdout)
+                self.assertIn("must be an absolute path", result.stderr)
+
+    def test_a_trusted_jdk_of_the_expected_major_is_screened_then_run(self):
+        home, java = self._jdk("17.0.10")
+        result, screened = self._screen(home)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("errors=0\n", result.stdout, result.stderr)
+        self.assertEqual([java], screened)
+        self.assertTrue(os.path.exists(self.ran))
+
+    def test_a_jdk_of_another_major_is_refused(self):
+        home, java = self._jdk("21.0.2")
+        result, screened = self._screen(home)
+        self.assertEqual("errors=1\n", result.stdout)
+        self.assertIn("JAVA_HOME %s must be a JDK 17" % home, result.stderr)
+        self.assertIn('openjdk version "21.0.2"', result.stderr)
+
+    def test_an_untrusted_java_is_refused_and_never_run(self):
+        home, java = self._jdk("17.0.10")
+        result, screened = self._screen(home, untrusted=java)
+        self.assertEqual("errors=1\n", result.stdout)
+        self.assertIn("on the way to %s" % java, result.stderr)
+        self.assertFalse(os.path.exists(self.ran))
+
+    def test_a_value_that_failed_the_form_check_is_neither_screened_nor_run(self):
+        home, java = self._jdk("17.0.10")
+        result, screened = self._screen(home, java_home_ok="false")
+        self.assertEqual("errors=0\n", result.stdout, result.stderr)
+        self.assertEqual([], screened)
+        self.assertFalse(os.path.exists(self.ran))
+
+    def test_no_java_home_runs_nothing(self):
+        result, screened = self._screen("")
+        self.assertEqual("errors=0\n", result.stdout, result.stderr)
+        self.assertEqual([], screened)
 
 
 if __name__ == "__main__":

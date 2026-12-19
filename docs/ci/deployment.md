@@ -237,10 +237,12 @@ default, overridable with the repository variable
 `FLOWTREE_MACOS_AGENT_ACCOUNT`) and fails before `install.sh` runs if they do
 not match. Never add `ar-deploy-agent` to the `ar-deploy` runner; register a
 separate runner as `worker` with one command, `tools/bin/fleet macos install
---instance deploy-agent-<server>` (`linux` in place of `macos` on a Linux
-agent host), which asks for the GitHub token and writes the runner's
-registration itself (see `tools/ci/macos/README.md`, "Deploying the native
-macOS agent").
+--instance deploy-agent-<server>`, which asks for the GitHub token and writes
+the runner's registration itself (see `tools/ci/macos/README.md`, "Deploying
+the native macOS agent"). `tools/bin/fleet linux install` registers the same
+role on a Linux host, but with the `linux` label in place of `macos`, so
+neither agent job runs on it until a job asks for
+`[self-hosted, linux, ar-deploy-agent]`.
 
 The agent host may be a different machine from the controller's: the host
 Server is installed wherever the single `ar-deploy-agent` runner runs. Both

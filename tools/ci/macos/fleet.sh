@@ -591,7 +591,7 @@ read_env() {
     values="$(env -i HOME="${RUNNER_HOME}" PATH=/usr/bin:/bin /bin/bash -c '
         set -a
         . "$1" >/dev/null
-        for v in GITHUB_PAT GITHUB_OWNER GITHUB_REPO RUNNER_SCOPE RUNNER_NAME RUNNER_DIR RUNNER_WORKDIR RUNNER_LABELS RUNNER_PATH EXPECTED_JDK_MAJOR; do
+        for v in GITHUB_PAT GITHUB_OWNER GITHUB_REPO RUNNER_SCOPE RUNNER_NAME RUNNER_DIR RUNNER_WORKDIR RUNNER_LABELS RUNNER_PATH EXPECTED_JDK_MAJOR JAVA_HOME; do
             eval "x=\${$v-}"
             printf "ENV_%s=%q\n" "$v" "$x"
         done
@@ -880,6 +880,17 @@ cmd_install() {
             errors=$((errors + 1))
             ;;
     esac
+    # runner.sh runs the java under a JAVA_HOME the env file sets. It must be a
+    # plain absolute path, so it reaches the program screen below as one line.
+    local java_home_ok=true
+    case "${ENV_JAVA_HOME}" in
+        "") ;;
+        /*[!A-Za-z0-9/._+-]*|[!/]*)
+            echo "  ✗ JAVA_HOME '${ENV_JAVA_HOME}' must be an absolute path of letters, digits and / . _ + -" >&2
+            errors=$((errors + 1))
+            java_home_ok=false
+            ;;
+    esac
 
     # One sudo prompt, up front, rather than partway through.
     sudo -v
@@ -934,6 +945,11 @@ EOF
     local programs program program_bad
     programs="$(sudo -u "${RUNNER_USER}" env -i HOME="${RUNNER_HOME}" PATH="${RUNNER_PATH}" /bin/bash -c '
         for c in "$@"; do command -v "$c" 2>/dev/null || true; done' _ ${REQUIRED_TOOLS} || true)"
+    # runner.sh runs the java under a JAVA_HOME the env file sets, and Maven
+    # builds every job with it, so that java is screened like the rest.
+    [ -z "${ENV_JAVA_HOME}" ] || [ "${java_home_ok}" != true ] || programs="${programs}
+${ENV_JAVA_HOME}/bin/java"
+    local java_home_errors="${errors}"
     while IFS= read -r program; do
         case "${program}" in
             /*) ;;
@@ -949,6 +965,20 @@ EOF
     done <<EOF
 ${programs}
 EOF
+    # runner.sh refuses a JAVA_HOME that is not the expected JDK, so the
+    # preflight does too, rather than install a runner that never registers.
+    # Its java runs only once the screen above passed it.
+    if [ -n "${ENV_JAVA_HOME}" ] && [ "${java_home_ok}" = true ] && [ "${errors}" -eq "${java_home_errors}" ]; then
+        local java_home_version java_home_major
+        java_home_version="$(sudo -u "${RUNNER_USER}" env -i HOME="${RUNNER_HOME}" PATH="${RUNNER_PATH}" /bin/bash -c \
+            '"$1/bin/java" -version 2>&1 | /usr/bin/head -1' _ "${ENV_JAVA_HOME}" 2>/dev/null || true)"
+        java_home_major="$(printf '%s\n' "${java_home_version}" | sed -n '1s/.*"\([0-9][0-9]*\).*/\1/p')"
+        if [ "${java_home_major}" != "${EXPECTED_JDK_MAJOR}" ]; then
+            echo "  ✗ JAVA_HOME ${ENV_JAVA_HOME} must be a JDK ${EXPECTED_JDK_MAJOR}, which runner.sh demands" >&2
+            echo "      (its java -version said: ${java_home_version}); remove JAVA_HOME from ${ENV_FILE} or fix it." >&2
+            errors=$((errors + 1))
+        fi
+    fi
     # Resolved by absolute path, not through the administrator's inherited PATH:
     # this preflight runs as the administrator, so a PATH entry another account
     # can write would let that account run its own xcodebuild as the
