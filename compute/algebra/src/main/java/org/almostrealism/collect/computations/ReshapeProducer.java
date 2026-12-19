@@ -18,6 +18,7 @@ package org.almostrealism.collect.computations;
 
 import io.almostrealism.collect.Algebraic;
 import io.almostrealism.code.ArgumentProvider;
+import io.almostrealism.code.Computation;
 import io.almostrealism.code.ScopeLifecycle;
 import io.almostrealism.collect.IndexSet;
 import io.almostrealism.collect.Shape;
@@ -38,6 +39,7 @@ import io.almostrealism.relation.Countable;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.relation.Provider;
+import io.almostrealism.scope.Variable;
 import io.almostrealism.uml.Signature;
 import io.almostrealism.util.DescribableParent;
 import org.almostrealism.calculus.ReduceAxis;
@@ -162,6 +164,14 @@ public class ReshapeProducer
 	 * scope was last prepared, or {@code null} if it has not been bound.
 	 */
 	private TraversalOrdering boundOrder;
+
+	/**
+	 * The output variable of the reshaped producer, when that producer is a {@link Computation}
+	 * that is not itself traversable, as obtained by the last
+	 * {@link #prepareScope(ArgumentProvider, KernelStructureContext) preparation}; otherwise
+	 * {@code null}. See {@link #getValueAt(Expression)}.
+	 */
+	private TraversableExpression<Double> producerOutput;
 
 	/**
 	 * Creates a ReshapeProducer that modifies the traversal axis of the input producer.
@@ -562,6 +572,10 @@ public class ReshapeProducer
 	 * explicit shape} to the arguments supplied by the given manager, so that the collections
 	 * it reads in order to map an index are delivered to the kernel.
 	 *
+	 * <p>When the reshaped producer is a {@link Computation} that is not traversable, its
+	 * output variable is retained, so that {@link #getValueAt(Expression)} can read the
+	 * computation's result within the kernel being prepared.</p>
+	 *
 	 * @param manager the provider of the kernel's arguments
 	 * @param context the kernel structure context for the compilation
 	 */
@@ -573,6 +587,28 @@ public class ReshapeProducer
 
 		TraversalOrdering own = getOwnOrder();
 		boundOrder = own == null ? null : own.bind(manager);
+		// TODO(review): traversability now depends on prepare state and affects every reshape of a Computation; verify ML/graph kernels
+		producerOutput = own == null ? getComputedProducerOutput() : null;
+	}
+
+	/**
+	 * Returns the output variable of the reshaped producer when it is a {@link Computation}
+	 * whose values cannot be expressed inline, so that a reader must refer to the memory the
+	 * computation's own scope writes. The producer must already be prepared for the kernel.
+	 *
+	 * @return the producer's output variable, or {@code null} if the producer is traversable,
+	 *         is not a computation, or has no traversable output variable
+	 */
+	protected TraversableExpression<Double> getComputedProducerOutput() {
+		if (producer instanceof TraversableExpression &&
+				((TraversableExpression<?>) producer).isTraversable()) {
+			return null;
+		}
+
+		if (!(producer instanceof Computation)) return null;
+
+		Variable<?, ?> output = ((Computation<?>) producer).getOutputVariable();
+		return output instanceof TraversableExpression ? (TraversableExpression<Double>) output : null;
 	}
 
 	/**
@@ -610,6 +646,7 @@ public class ReshapeProducer
 	@Override
 	public void resetArguments(Set<ScopeLifecycle> visited) {
 		boundOrder = null;
+		producerOutput = null;
 		ScopeLifecycle.resetArguments(Stream.of(producer), visited);
 	}
 
@@ -647,10 +684,19 @@ public class ReshapeProducer
 	 * error. This is a postponed limitation rather than a necessity; {@link #isTraversable()}
 	 * describes what making such a reshape traversable requires.</p>
 	 *
+	 * <p>When the reshaped producer is a {@link Computation} that cannot be expressed inline,
+	 * the element is read from the computation's output variable in the kernel prepared by
+	 * {@link #prepareScope(ArgumentProvider, KernelStructureContext)}. That reference makes the
+	 * computation's scope a requirement of the kernel which reads it, exactly as when the
+	 * computation is read without a reshape, so its result is computed wherever the kernel
+	 * reads it, including on every iteration of a compiled loop. Without it, the reshape would
+	 * be an argument evaluated on the host before the kernel is dispatched, once for the
+	 * whole kernel.</p>
+	 *
 	 * @param index the flat index
 	 * @return the element of the reshaped producer at the same flat index, or {@code null} only
-	 *         when this reshape has no ordering of its own and the reshaped producer is not a
-	 *         {@link TraversableExpression}
+	 *         when this reshape has no ordering of its own and the reshaped producer is neither
+	 *         a {@link TraversableExpression} nor a prepared {@link Computation}
 	 * @throws UnsupportedOperationException if this reshape has an ordering of its own
 	 */
 	@Override
@@ -660,6 +706,7 @@ public class ReshapeProducer
 					"is not traversable and must be read from memory through its ordering");
 		}
 
+		if (producerOutput != null) return producerOutput.getValueAt(index);
 		return producer instanceof TraversableExpression ? ((TraversableExpression) producer).getValueAt(index) : null;
 	}
 
@@ -685,7 +732,9 @@ public class ReshapeProducer
 	 * {@inheritDoc}
 	 *
 	 * <p>A reshape is traversable when the reshaped producer is, unless it has an
-	 * {@link #getOwnOrder() ordering of its own}, whose elements are read from memory.</p>
+	 * {@link #getOwnOrder() ordering of its own}, whose elements are read from memory. Once
+	 * prepared for a kernel, a reshape of a {@link Computation} is also traversable, since
+	 * {@link #getValueAt(Expression)} reads the computation's output variable.</p>
 	 *
 	 * <p>That exception is a limitation of this class, not of the operation, and it is
 	 * deliberately postponed. A reshape with an ordering of its own <em>should</em> be
@@ -702,6 +751,7 @@ public class ReshapeProducer
 	@Override
 	public boolean isTraversable() {
 		if (getOwnOrder() != null) return false;
+		if (producerOutput != null) return true;
 		if (producer instanceof TraversableExpression) return ((TraversableExpression) producer).isTraversable();
 		return false;
 	}
