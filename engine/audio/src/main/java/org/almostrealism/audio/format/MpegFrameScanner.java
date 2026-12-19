@@ -38,23 +38,23 @@ import java.util.List;
  * the start of the file), past any zero padding, is the first frame. Failing
  * that, the first frame is the first position whose header is valid and is
  * followed by another valid, consistent header, or by zero padding (possibly
- * none) running to the end of the file or to a recognised tag, which keeps a stray sync pattern inside leading junk from
- * being taken as audio while still accepting a file of one frame. A consistent
- * frame that ends no more than one frame before that position is taken as the
- * first frame instead, since only a damaged header after it kept it from
- * qualifying, and the walk then reports that damage. From there
- * frames are followed header to header. The stream ends only at the end of the
- * file, at zero padding running to the end of the file, or at a recognised
- * trailing tag (ID3v1, optionally preceded by an extended {@code TAG+} or a
- * Lyrics3 block, an APE tag that ends the file, or a complete appended ID3v2
- * tag), and a final frame cut short by
- * truncation is dropped. An ID3v2 tag in the middle of the stream (as
- * concatenated files carry) is skipped by its declared size, along with any zero
- * padding after it, and the walk resumes at the next frame consistent with the
- * first, so the audio on both sides of it is read. Any other position that is not a consistent frame
- * header, such as a damaged sync word, is reported as an {@link IOException}
- * rather than taken as the end of the audio, which would silently drop every
- * frame after it.</p>
+ * none) running to the end of the file or to a recognised tag, which keeps a
+ * stray sync pattern inside leading junk from being taken as audio while still
+ * accepting a file of one frame. A consistent frame that ends no more than one
+ * frame before that position is taken as the first frame instead, since only a
+ * damaged header after it kept it from qualifying, and the walk then reports
+ * that damage. From there frames are followed header to header. The stream
+ * ends only at the end of the file, at zero padding running to the end of the
+ * file, or at a recognised trailing tag (ID3v1, optionally preceded by an
+ * extended {@code TAG+} or a Lyrics3 block, an APE tag that ends the file, or
+ * a complete appended ID3v2 tag), and a final frame cut short by truncation is
+ * dropped. An ID3v2 tag in the middle of the stream (as concatenated files
+ * carry) is skipped by its declared size, along with any zero padding after
+ * it, and the walk resumes at the next frame consistent with the first, so the
+ * audio on both sides of it is read. Any other position that is not a
+ * consistent frame header, such as a damaged sync word, is reported as an
+ * {@link IOException} rather than taken as the end of the audio, which would
+ * silently drop every frame after it.</p>
  *
  * <p>The file is read through a small sliding window, never held in memory as a
  * whole, and {@link Scan#openFrames()} reopens the file over just the runs of
@@ -343,9 +343,11 @@ final class MpegFrameScanner {
 	 * move forward through the file; the buffer is refilled starting a little
 	 * before the requested position, so looking back by up to two frames (as the
 	 * first-frame search does after checking the following header, and when it
-	 * looks for a frame just before the first run) stays inside the buffer. The window also recognises the tag layouts that can surround
-	 * the audio in the file (ID3v2 before or between runs of frames, ID3v1 and
-	 * APE after them), since that is a question about the file's bytes alone.
+	 * looks for a frame just before the first run) usually stays inside the
+	 * buffer; a position outside it is simply refilled. The window also
+	 * recognises the tag layouts that can surround the audio in the file (ID3v2
+	 * before or between runs of frames, ID3v1 and APE after them), since that is
+	 * a question about the file's bytes alone.
 	 */
 	private static final class Window implements Closeable {
 		/** Size of the buffer in bytes. */
@@ -496,9 +498,9 @@ final class MpegFrameScanner {
 		 * Returns whether an APE tag that ends the file starts at a position, the tag
 		 * ending at the end of the file or where a final ID3v1 tag starts. Either an
 		 * {@code APETAGEX} header starts there whose declared size (items and footer,
-		 * so at least the 32 bytes of the footer) reaches that end, or, since APEv2 makes the header optional (and APEv1 has
-		 * none), the footer at that end declares a size that reaches back exactly to
-		 * the position.
+		 * so at least the 32 bytes of the footer) reaches that end, or, since APEv2
+		 * makes the header optional (and APEv1 has none), the footer at that end
+		 * declares a size that reaches back exactly to the position.
 		 *
 		 * @param position the offset just past a candidate frame
 		 * @return true if a terminal APE tag starts there
