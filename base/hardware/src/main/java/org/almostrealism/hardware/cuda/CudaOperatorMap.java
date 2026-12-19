@@ -38,6 +38,9 @@ public class CudaOperatorMap implements InstructionSet, ConsoleFeatures {
 	/** The context the program belongs to. */
 	private final CudaComputeContext context;
 
+	/** The kernel name. */
+	private final String name;
+
 	/** The compiled program. */
 	private CudaProgram prog;
 
@@ -58,6 +61,7 @@ public class CudaOperatorMap implements InstructionSet, ConsoleFeatures {
 	 */
 	public CudaOperatorMap(CudaComputeContext context, OperationMetadata metadata, String func, String src) {
 		this.context = context;
+		this.name = func;
 		this.operators = new ThreadLocal<>();
 		this.allOperators = new ArrayList<>();
 		this.prog = new CudaProgram(context, metadata, func, src);
@@ -95,12 +99,9 @@ public class CudaOperatorMap implements InstructionSet, ConsoleFeatures {
 
 	@Override
 	public synchronized void destroy() {
-		String name = null;
-		String signature = null;
+		boolean released = prog != null;
 
-		if (prog != null) {
-			name = prog.getName();
-			signature = prog.signature();
+		if (released) {
 			prog.destroy();
 			prog = null;
 		}
@@ -112,10 +113,13 @@ public class CudaOperatorMap implements InstructionSet, ConsoleFeatures {
 
 		allOperators = null;
 
-		if (name != null || signature != null) {
-			context.destroyed(name, signature);
+		if (released) {
+			context.destroyed(this);
 		}
 	}
+
+	/** Returns the name of the kernel this instruction set was compiled for. */
+	public String getName() { return name; }
 
 	@Override
 	public Console console() { return Hardware.console; }

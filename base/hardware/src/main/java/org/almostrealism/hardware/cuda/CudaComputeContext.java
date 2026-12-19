@@ -175,15 +175,16 @@ public class CudaComputeContext extends AbstractComputeContext<CudaDataContext> 
 	/**
 	 * Removes a destroyed instruction set from the cache.
 	 *
-	 * @throws IllegalArgumentException if no such instruction set is cached
+	 * <p>The entry is found by identity rather than by recomputing its key, because the key
+	 * {@link #deliver(Scope)} stored it under depends on
+	 * {@link ScopeSettings#enableInstructionSetReuse} at that moment, which may have changed since.</p>
+	 *
+	 * @param instructions the destroyed instruction set
+	 * @throws IllegalArgumentException if the instruction set is not cached
 	 */
-	protected synchronized void destroyed(String name, String signature) {
-		if (instructionSets != null) {
-			String key = instructionSetKey(name, signature);
-
-			if (instructionSets.remove(key) == null) {
-				throw new IllegalArgumentException("No instruction set found for " + key);
-			}
+	protected synchronized void destroyed(CudaOperatorMap instructions) {
+		if (instructionSets != null && !instructionSets.values().removeIf(cached -> cached == instructions)) {
+			throw new IllegalArgumentException("No instruction set found for " + instructions.getName());
 		}
 	}
 
@@ -198,8 +199,8 @@ public class CudaComputeContext extends AbstractComputeContext<CudaDataContext> 
 		runner.destroy();
 
 		List<CudaOperatorMap> toDestroy = new ArrayList<>(instructionSets.values());
-		toDestroy.forEach(CudaOperatorMap::destroy);
 		instructionSets = null;
+		toDestroy.forEach(CudaOperatorMap::destroy);
 	}
 
 	@Override

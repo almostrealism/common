@@ -49,6 +49,8 @@ import java.util.Map;
 public class MetalOperatorMap implements InstructionSet, ConsoleFeatures {
 	/** The compute context providing the Metal device and command runner for kernel execution. */
 	private MetalComputeContext context;
+	/** The name of the kernel function this instruction set was compiled for. */
+	private final String name;
 	/** The compiled Metal program (MSL) containing the kernel function used by all operators in this map. */
 	private MetalProgram prog;
 
@@ -71,6 +73,7 @@ public class MetalOperatorMap implements InstructionSet, ConsoleFeatures {
 	public MetalOperatorMap(MetalComputeContext ctx, OperationMetadata metadata, String func, String src,
 							int laneCount) {
 		this.context = ctx;
+		this.name = func;
 		this.operators = new ThreadLocal<>();
 		this.allOperators = new ArrayList<>();
 		init(metadata, func, src, laneCount);
@@ -162,14 +165,12 @@ public class MetalOperatorMap implements InstructionSet, ConsoleFeatures {
 	 * @see  MetalOperator#destroy()
 	 */
 	@Override
-	public void destroy() {
-		String name = null;
-		String signature = null;
+	public synchronized void destroy() {
+		boolean released = prog != null;
 
-		if (prog != null) {
-			name = prog.getName();
-			signature = prog.signature();
+		if (released) {
 			prog.destroy();
+			prog = null;
 		}
 
 		if (operators != null) {
@@ -182,8 +183,11 @@ public class MetalOperatorMap implements InstructionSet, ConsoleFeatures {
 			allOperators = null;
 		}
 
-		if (name != null || signature != null) {
-			context.destroyed(name, signature);
+		if (released) {
+			context.destroyed(this);
 		}
 	}
+
+	/** Returns the name of the kernel function this instruction set was compiled for. */
+	public String getName() { return name; }
 }

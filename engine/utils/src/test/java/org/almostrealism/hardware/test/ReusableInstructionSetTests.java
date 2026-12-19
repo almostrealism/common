@@ -16,7 +16,10 @@
 
 package org.almostrealism.hardware.test;
 
+import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
+import io.almostrealism.scope.ScopeSettings;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
@@ -52,6 +55,45 @@ public class ReusableInstructionSetTests extends TestSuiteBase {
 
 		for (int i = 0; i < n; i++) {
 			assertEquals(alt.toDouble(i) + b.toDouble(i), out.toDouble(i));
+		}
+	}
+
+	/**
+	 * Destroys an operation compiled while {@link ScopeSettings#enableInstructionSetReuse} was off
+	 * after the setting has been restored. A compute context caches the instruction set under a key
+	 * that depends on that setting, so the destroy must find the entry it actually stored rather than
+	 * recomputing the key; otherwise the GPU contexts refused the destroy and every later eviction of
+	 * such an instruction set failed the compilation that triggered it.
+	 */
+	@Test(timeout = 30000)
+	public void destroyAfterReuseSettingChanges() {
+		int n = 6;
+
+		PackedCollection a = new PackedCollection(shape(n)).randFill().traverseEach();
+		PackedCollection b = new PackedCollection(shape(n)).randFill().traverseEach();
+
+		boolean reuse = ScopeSettings.enableInstructionSetReuse;
+		Evaluable<PackedCollection> ev;
+
+		ScopeSettings.enableInstructionSetReuse = false;
+
+		try {
+			ev = add(cp(a), cp(b)).get();
+			PackedCollection out = ev.evaluate();
+
+			for (int i = 0; i < n; i++) {
+				assertEquals(a.toDouble(i) + b.toDouble(i), out.toDouble(i));
+			}
+		} finally {
+			ScopeSettings.enableInstructionSetReuse = reuse;
+		}
+
+		((Destroyable) ev).destroy();
+
+		PackedCollection out = add(cp(a), cp(b)).get().evaluate();
+
+		for (int i = 0; i < n; i++) {
+			assertEquals(a.toDouble(i) + b.toDouble(i), out.toDouble(i));
 		}
 	}
 }
