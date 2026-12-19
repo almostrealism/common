@@ -495,14 +495,14 @@ if [ -z "${REPOSITORY}" ]; then
     echo "ERROR: ${CHECKOUT} has no github.com origin to build the host Server from (found: ${ORIGIN:-none})." >&2
     exit 1
 fi
+# Jobs run as the service account and can rewrite a clone left by an earlier
+# run (its origin, its checkout), so it is never reused: SOURCE is recloned
+# from the origin read above, with the account's global git config ignored.
 SOURCE="${AGENT_HOME}/source"
 echo "Installing the host Server from ${REPOSITORY} ${REF} (into ${SOURCE})"
-if sudo test -d "${SOURCE}/.git"; then
-    as_service git -C "${SOURCE}" fetch -q --depth 1 origin "${REF}"
-    as_service git -C "${SOURCE}" checkout -q --force FETCH_HEAD
-else
-    as_service git clone -q --depth 1 --branch "${REF}" "https://github.com/${REPOSITORY}.git" "${SOURCE}"
-fi
+as_service /bin/rm -rf "${SOURCE}"
+as_service GIT_CONFIG_GLOBAL=/dev/null git clone -q --depth 1 --branch "${REF}" \
+    "https://github.com/${REPOSITORY}.git" "${SOURCE}"
 
 # The first run builds, stages everything and stops because the unit is not
 # registered. Registering it is the one step that needs root; it runs from

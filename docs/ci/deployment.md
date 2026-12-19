@@ -237,9 +237,12 @@ native macOS agent").
 `deploy-agent` `needs: deploy`, is gated on the same `DEPLOY_AGENTS`
 decision, and shares the `production` environment (one approval covers every
 job). When `DEPLOY_AGENTS` is true, `deploy` refuses to start unless
-`FLOWTREE_AGENT_HOSTS` is a non-empty JSON array ("Require an agent host to
-deploy to", before intake is closed): GitHub rejects an empty or unparseable
-matrix only after `deploy` has rebuilt the stack, and an operator with no host
+`FLOWTREE_AGENT_HOSTS` is a non-empty JSON array whose every entry has
+exactly the shape `runner_role_publish_host` writes — a `server` that can name
+a runner label, an `os` of `macos` or `linux`, and a plain `account` name
+("Require an agent host to deploy to", before intake is closed): GitHub
+rejects an empty or unparseable matrix, and a malformed entry fails its leg,
+only after `deploy` has rebuilt the stack, and an operator with no host
 listed yet deploys the stack alone with `redeploy_agents=false`. Each leg brackets its install with its own quiesce, drain, `--confirm`
 and reopen, and the legs run one at a time (`max-parallel: 1`): parallel legs
 would let one reopen intake while another is still rebuilding, and a fresh job

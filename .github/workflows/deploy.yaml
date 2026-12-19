@@ -99,14 +99,29 @@ jobs:
 
       # deploy-agent is a matrix over FLOWTREE_AGENT_HOSTS, and GitHub refuses
       # a matrix with no hosts (or one it cannot parse) only after this job has
-      # rebuilt the stack. Refuse here instead, before anything is touched.
+      # rebuilt the stack, and a leg with a malformed entry fails only when it
+      # runs. Refuse here instead, before anything is touched. Each entry must
+      # have the shape runner_role_publish_host (tools/ci/runner-role.sh)
+      # writes: exactly server, os (macos or linux) and account.
       - name: Require an agent host to deploy to
         if: env.DEPLOY_AGENTS == 'true'
         env:
           FLOWTREE_AGENT_HOSTS: ${{ vars.FLOWTREE_AGENT_HOSTS }}
         run: |
-          if ! python3 -c 'import json, os, sys; h = json.loads(os.environ["FLOWTREE_AGENT_HOSTS"]); sys.exit(0 if isinstance(h, list) and h else 1)' 2>/dev/null; then
-            echo "::error::FLOWTREE_AGENT_HOSTS is not a non-empty JSON array of agent hosts, so deploy-agent has nothing to reinstall. Install a host's deploy-agent runner (tools/ci/linux/README.md, tools/ci/macos/README.md), which lists the host, or dispatch with redeploy_agents=false to deploy the controller stack alone." >&2
+          if ! python3 - 2>/dev/null <<'PY'
+          import json, os, re, sys
+          hosts = json.loads(os.environ["FLOWTREE_AGENT_HOSTS"])
+          def valid(h):
+              return (isinstance(h, dict) and sorted(h) == ["account", "os", "server"]
+                      and isinstance(h["server"], str)
+                      and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", h["server"]) is not None
+                      and isinstance(h["account"], str)
+                      and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", h["account"]) is not None
+                      and h["os"] in ("macos", "linux"))
+          sys.exit(0 if isinstance(hosts, list) and hosts and all(valid(h) for h in hosts) else 1)
+          PY
+          then
+            echo "::error::FLOWTREE_AGENT_HOSTS is not a non-empty JSON array of agent hosts, each {\"server\", \"os\": macos or linux, \"account\"}, so deploy-agent cannot reinstall them. Install a host's deploy-agent runner (tools/ci/linux/README.md, tools/ci/macos/README.md), which lists the host, fix or delete the variable, or dispatch with redeploy_agents=false to deploy the controller stack alone." >&2
             exit 1
           fi
 

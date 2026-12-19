@@ -98,6 +98,25 @@ class SetupOrderTests(unittest.TestCase):
         self.assertLess(running, src.index('INSTALLER="${SOURCE}'))
         self.assertIn("exit 0", src[running:src.index('ORIGIN=')])
 
+    def test_the_source_clone_is_never_reused(self):
+        """A job can rewrite a clone left by an earlier run, so it is removed and recloned."""
+        src = _source()
+        start = src.index('SOURCE="${AGENT_HOME}/source"')
+        block = src[start:src.index('INSTALLER="${SOURCE}')]
+        remove = block.index('as_service /bin/rm -rf "${SOURCE}"')
+        clone = block.index("git clone")
+        self.assertLess(remove, clone)
+        self.assertNotIn("fetch", block)
+        self.assertNotIn('git -C "${SOURCE}"', src)
+        self.assertNotRegex(block, r"(?m)^\s*(if|else)\b")
+
+    def test_the_source_is_cloned_from_the_checked_origin_without_global_config(self):
+        src = _source()
+        block = src[src.index('SOURCE="${AGENT_HOME}/source"'):src.index('INSTALLER="${SOURCE}')]
+        self.assertIn('as_service GIT_CONFIG_GLOBAL=/dev/null git clone', block)
+        self.assertIn('"https://github.com/${REPOSITORY}.git" "${SOURCE}"', block)
+        self.assertLess(src.index('REPOSITORY="${REPOSITORY%.git}"'), src.index(block))
+
     def test_maven_comes_from_the_version_the_ci_image_builds_with(self):
         self.assertIn('sed -n \'s/^ARG MAVEN_VERSION=//p\' "${MAVEN_DOCKERFILE}"', _source())
         with open(os.path.join(_REPO_ROOT, "tools", "ci", "docker", "Dockerfile")) as handle:
