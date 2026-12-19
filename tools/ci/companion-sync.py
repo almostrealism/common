@@ -122,12 +122,13 @@ class Repository(conflict.GitHub):
     conflict dispatcher's reader plus the few reads and writes this script
     adds. Isolated so ``restart`` can run against fakes.
 
+    Every argument but ``accept_any_reply`` (``repo``, ``token``, ``api``) is
+    forwarded to ``conflict.GitHub`` unchanged. The keyword-only
     ``accept_any_reply`` is the temporary any-reply switch
     (``review_thread_state.accepts_any_reply``) its thread reads apply."""
 
-    # TODO(review): this override drops conflict.GitHub's api parameter; forward it if a caller ever needs it.
-    def __init__(self, repo, token, accept_any_reply=False):
-        super().__init__(repo, token)
+    def __init__(self, *args, accept_any_reply=False, **kwargs):
+        super().__init__(*args, **kwargs)
         self.accept_any_reply = accept_any_reply
 
     def branch_head(self, branch):
@@ -448,8 +449,9 @@ def main(argv=None):
         print("::warning::Any reply answers a review thread: the review-thread "
               "marker check is disabled by %s" % threads.ACCEPT_ANY_REPLY_VARIABLE)
     companion_token = os.environ.get("COMPANION_TOKEN") or token
-    owner = Repository(repo, token, any_reply)
-    companions = {name: Repository(name, companion_token, any_reply)
+    owner = Repository(repo, token, accept_any_reply=any_reply)
+    companions = {name: Repository(name, companion_token,
+                                   accept_any_reply=any_reply)
                   for name in names}
     summary = restart(owner, companions, config, dry_run=args.dry_run)
 
