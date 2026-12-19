@@ -888,34 +888,16 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * Resolves a {@link WaveDataProvider} for the given identifier.
 	 *
 	 * <p>Checks the file tree first (for file-backed samples), then falls
-	 * back to cached {@link WaveDetails}. For cached entries, a provider is
-	 * created if the entry has either raw audio data or frequency data —
-	 * the latter is sufficient because {@link WaveDetailsFactory#forExisting}
-	 * can synthesize audio from frequency magnitudes transparently.</p>
+	 * back to the stored {@link WaveDetails}, carried by
+	 * {@link DynamicWaveDataProvider#forStoredDetails(String, WaveDetails)} when it
+	 * holds audio or frequency data.</p>
 	 *
 	 * @param identifier the content identifier
 	 * @return a provider, or null if no data is available for this identifier
 	 */
 	protected WaveDataProvider resolveProvider(String identifier) {
 		WaveDataProvider provider = find(identifier);
-		if (provider != null) return provider;
-
-		WaveDetails existing = resolveDetails(identifier);
-		if (existing == null) return null;
-
-		if (existing.getData() != null) {
-			return new DynamicWaveDataProvider(identifier, existing.getWaveData());
-		}
-
-		// Entry has frequency data but no audio waveform (e.g., a drawing).
-		// WaveDetailsFactory.forExisting() will synthesize audio from the
-		// frequency data, so we just need a provider that carries the
-		// identifier through the job system.
-		if (existing.getFreqData() != null) {
-			return new DynamicWaveDataProvider(identifier, existing.getSampleRate());
-		}
-
-		return null;
+		return provider != null ? provider : DynamicWaveDataProvider.forStoredDetails(identifier, resolveDetails(identifier));
 	}
 
 	/**
