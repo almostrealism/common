@@ -157,8 +157,9 @@ public class SmallReductionFusionTests extends TestSuiteBase {
 
 	/**
 	 * Optimizing the similarity graph of two {@code (100, 40, 1)} tensors leaves one kernel to
-	 * run for each evaluation, as many as the graph that skips the optimizer runs, and evaluating the optimized graph repeatedly is no slower, beyond measurement noise,
-	 * than evaluating the graph that skips the optimizer. With the small-work rule disabled the
+	 * run for each evaluation, as many as the graph that skips the optimizer runs, and
+	 * evaluating the optimized graph repeatedly is no slower, beyond measurement noise, than
+	 * evaluating the graph that skips the optimizer. With the small-work rule disabled the
 	 * optimizer isolates the sum and the product under it, which runs three kernels; that
 	 * configuration is measured as well and its cost is logged for comparison.
 	 *
@@ -262,7 +263,8 @@ public class SmallReductionFusionTests extends TestSuiteBase {
 	}
 
 	/**
-	 * Measures the time of evaluating a compiled graph repeatedly.
+	 * Measures the time of evaluating a compiled graph repeatedly, releasing the output of each
+	 * evaluation as soon as it is produced so that deferred cleanup does not affect the timing.
 	 *
 	 * @param evaluable  the compiled graph
 	 * @param iterations the number of evaluations
@@ -271,7 +273,7 @@ public class SmallReductionFusionTests extends TestSuiteBase {
 	private long time(Evaluable<? extends PackedCollection> evaluable, int iterations) {
 		long start = System.nanoTime();
 		for (int i = 0; i < iterations; i++) {
-			evaluable.evaluate();
+			evaluable.evaluate().destroy();
 		}
 		return System.nanoTime() - start;
 	}
