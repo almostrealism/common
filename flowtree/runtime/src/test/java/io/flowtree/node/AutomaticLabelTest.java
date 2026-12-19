@@ -172,6 +172,31 @@ public class AutomaticLabelTest extends TestSuiteBase {
 		Assert.assertNull(AutomaticLabel.gpuOf("Linux", root));
 	}
 
+	/**
+	 * Applying the GPU label assigns exactly what detection finds for this
+	 * machine, and on a machine with no supported GPU leaves the key unset
+	 * rather than assigning an empty or placeholder value.
+	 */
+	@Test(timeout = 10000)
+	public void gpuApplyAssignsTheDetectedValueOrNothing() {
+		String expected = AutomaticLabel.gpuOf(System.getProperty("os.name", ""), Path.of("/"));
+		Assert.assertEquals(expected, AutomaticLabel.GPU.detect());
+
+		Node node = new Node(null, 0, 4, 4);
+		AutomaticLabel.GPU.applyTo(node);
+
+		Assert.assertEquals(expected, node.getLabels().get("gpu"));
+		Assert.assertEquals(expected != null, node.getLabels().containsKey("gpu"));
+	}
+
+	/** The GPU label never reports its absence; the labels every machine has do. */
+	@Test(timeout = 10000)
+	public void onlyTheGpuLabelIsSilentWhenAbsent() {
+		Assert.assertFalse(AutomaticLabel.GPU.reportsAbsence());
+		Assert.assertTrue(AutomaticLabel.PLATFORM.reportsAbsence());
+		Assert.assertTrue(AutomaticLabel.HOSTNAME.reportsAbsence());
+	}
+
 	/** A configured GPU label is never replaced by detection. */
 	@Test(timeout = 10000)
 	public void configuredGpuSurvivesDetection() {

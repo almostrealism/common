@@ -97,6 +97,19 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 tools/ci/require_rehearsed_commit.py "$(git rev-parse HEAD)"
 
+      # deploy-agent is a matrix over FLOWTREE_AGENT_HOSTS, and GitHub refuses
+      # a matrix with no hosts (or one it cannot parse) only after this job has
+      # rebuilt the stack. Refuse here instead, before anything is touched.
+      - name: Require an agent host to deploy to
+        if: env.DEPLOY_AGENTS == 'true'
+        env:
+          FLOWTREE_AGENT_HOSTS: ${{ vars.FLOWTREE_AGENT_HOSTS }}
+        run: |
+          if ! python3 -c 'import json, os, sys; h = json.loads(os.environ["FLOWTREE_AGENT_HOSTS"]); sys.exit(0 if isinstance(h, list) and h else 1)' 2>/dev/null; then
+            echo "::error::FLOWTREE_AGENT_HOSTS is not a non-empty JSON array of agent hosts, so deploy-agent has nothing to reinstall. Install a host's deploy-agent runner (tools/ci/linux/README.md, tools/ci/macos/README.md), which lists the host, or dispatch with redeploy_agents=false to deploy the controller stack alone." >&2
+            exit 1
+          fi
+
       - name: Stop accepting new agent jobs
         id: quiesce
         env:
