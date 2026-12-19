@@ -396,9 +396,169 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A person saying "none" for each attribute survives an encode/decode round-trip as a
+	 * user correction with no value, beside the computed estimate it replaces.
+	 */
+	@Test(timeout = 10000)
+	public void userNoneRoundTripsThroughProto() {
+		WaveDetails details = completeDetails("none");
+		details.setComputedKey(COMPUTED_KEY);
+		details.setKeyOverrideNone();
+		details.setComputedTempo(COMPUTED_TEMPO);
+		details.setTempoOverrideNone();
+		details.setInstrumentOverrideNone();
+
+		WaveDetails decoded = AudioLibraryPersistence.decode(AudioLibraryPersistence.encode(details, null));
+
+		Assert.assertTrue(decoded.isKeyOverrideNone());
+		Assert.assertTrue(decoded.isKeyUserSet());
+		Assert.assertNull(decoded.getKey());
+		Assert.assertEquals(COMPUTED_KEY, decoded.getComputedKey());
+		Assert.assertTrue(decoded.isTempoOverrideNone());
+		Assert.assertNull(decoded.getTempo());
+		Assert.assertEquals(COMPUTED_TEMPO, decoded.getComputedTempo());
+		Assert.assertTrue(decoded.isInstrumentOverrideNone());
+		Assert.assertTrue(decoded.isInstrumentUserSet());
+		Assert.assertNull(decoded.getInstrument());
+	}
+
+	/** A user-none correction persists through the protobuf store across a close and reopen. */
+	@Test(timeout = 60000)
+	public void userNonePersistsThroughProtobufStore() throws IOException {
+		File dir = Files.createTempDirectory("sample-metadata-none").toFile();
+		ProtobufWaveDetailsStore store = new ProtobufWaveDetailsStore(dir);
+		try {
+			WaveDetails details = completeDetails("n");
+			details.setKeyOverrideNone();
+			store.put("n", details);
+		} finally {
+			store.close();
+		}
+
+		ProtobufWaveDetailsStore reopened = new ProtobufWaveDetailsStore(dir);
+		try {
+			WaveDetails loaded = reopened.get("n");
+			Assert.assertTrue(loaded.isKeyOverrideNone());
+			Assert.assertFalse(loaded.isTempoUserSet());
+		} finally {
+			reopened.close();
+		}
+	}
+
+	/** A record written before user-none existed loads with no correction on any attribute. */
+	@Test(timeout = 10000)
+	public void olderEstimateLoadsWithoutUserNone() {
+		Audio.WaveDetailData older = Audio.WaveDetailData.newBuilder()
+				.setIdentifier("old")
+				.setSampleRate(44100)
+				.setTempo(Audio.TempoEstimate.newBuilder()
+						.setComputed(Audio.TempoValue.newBuilder().setBpm(120.0).setConfidence(0.8)))
+				.build();
+
+		WaveDetails decoded = AudioLibraryPersistence.decode(older);
+		Assert.assertFalse(decoded.isTempoUserSet());
+		Assert.assertFalse(decoded.isTempoOverrideNone());
+		Assert.assertEquals(120.0, decoded.getTempo().bpm(), 0.0);
+	}
+
+	/**
+	 * A none correction is written as the user slot itself: the {@code none} choice of the instrument
+	 * and key {@code correction} oneof, and a user {@code TempoValue} whose measure is {@code none}. Nothing
+	 * is written in the retired field beside the slot.
+	 */
+	@Test(timeout = 10000)
+	public void noneIsWrittenAsTheUserSlot() {
+		WaveDetails details = completeDetails("slot");
+		details.setComputedKey(COMPUTED_KEY);
+		details.setKeyOverrideNone();
+		details.setTempoOverrideNone();
+		details.setInstrumentOverrideNone();
+
+		Audio.WaveDetailData data = AudioLibraryPersistence.encode(details, null);
+		Assert.assertEquals(Audio.KeyEstimate.CorrectionCase.NONE, data.getKey().getCorrectionCase());
+		Assert.assertEquals(Audio.InstrumentEstimate.CorrectionCase.NONE, data.getInstrument().getCorrectionCase());
+		Assert.assertTrue(data.getTempo().hasUser());
+		Assert.assertEquals(Audio.TempoValue.MeasureCase.NONE, data.getTempo().getUser().getMeasureCase());
+		Assert.assertEquals(0, data.getKey().getUnknownFields().asMap().size());
+
+		details.setKeyOverride(USER_KEY);
+		details.setTempoOverride(USER_TEMPO);
+		details.setInstrumentOverride(USER_INSTRUMENT);
+		data = AudioLibraryPersistence.encode(details, null);
+		Assert.assertEquals(Audio.KeyEstimate.CorrectionCase.USER, data.getKey().getCorrectionCase());
+		Assert.assertEquals(Audio.InstrumentEstimate.CorrectionCase.USER, data.getInstrument().getCorrectionCase());
+		Assert.assertEquals(Audio.TempoValue.MeasureCase.BPM, data.getTempo().getUser().getMeasureCase());
+	}
+
+	/**
+	 * Setting a correction to none and then clearing it round-trips as no correction: the computed
+	 * estimate resolves again, the cleared estimator version stays cleared, and the correction
+	 * revision is kept.
+	 */
+	@Test(timeout = 10000)
+	public void clearedNoneRoundTripsAsNoCorrection() {
+		WaveDetails details = completeDetails("cleared");
+		details.setComputedKey(COMPUTED_KEY);
+		details.setKeyEstimatorVersion("key1");
+		details.setComputedTempo(COMPUTED_TEMPO);
+		details.setTempoEstimatorVersion("tempo1");
+		details.setKeyOverrideNone();
+		details.setTempoOverrideNone();
+		details.setInstrumentOverrideNone();
+		details.setKeyOverride(null);
+		details.setTempoOverride(null);
+		details.setInstrumentOverride(null);
+
+		WaveDetails decoded = AudioLibraryPersistence.decode(AudioLibraryPersistence.encode(details, null));
+		Assert.assertFalse(decoded.isKeyUserSet());
+		Assert.assertFalse(decoded.isTempoUserSet());
+		Assert.assertFalse(decoded.isInstrumentUserSet());
+		Assert.assertEquals(COMPUTED_KEY, decoded.getKey());
+		Assert.assertEquals(COMPUTED_TEMPO, decoded.getTempo());
+		Assert.assertEquals("", decoded.getKeyEstimatorVersion());
+		Assert.assertEquals("", decoded.getTempoEstimatorVersion());
+		Assert.assertEquals(2, decoded.getKeyCorrectionRevision());
+		Assert.assertEquals(2, decoded.getTempoCorrectionRevision());
+	}
+
+	/**
+	 * Each correction revision is written in its own attribute's estimate, beside the correction it
+	 * counts, and a removed correction with no computed value still writes its estimate so the
+	 * revision survives; an attribute whose correction never changed writes no estimate at all.
+	 */
+	@Test(timeout = 10000)
+	public void correctionRevisionIsWrittenInItsEstimate() {
+		WaveDetails details = completeDetails("revision");
+		details.setKeyOverride(USER_KEY);
+		details.setKeyOverride(null);
+		details.setTempoOverride(USER_TEMPO);
+
+		Audio.WaveDetailData data = AudioLibraryPersistence.encode(details, null);
+		Assert.assertTrue(data.hasKey());
+		Assert.assertEquals(Audio.KeyEstimate.CorrectionCase.CORRECTION_NOT_SET, data.getKey().getCorrectionCase());
+		Assert.assertFalse(data.getKey().hasComputed());
+		Assert.assertEquals(2, data.getKey().getCorrectionRevision());
+		Assert.assertEquals(1, data.getTempo().getCorrectionRevision());
+		Assert.assertFalse(data.hasInstrument());
+
+		WaveDetails decoded = AudioLibraryPersistence.decode(data);
+		Assert.assertFalse(decoded.isKeyUserSet());
+		Assert.assertNull(decoded.getKey());
+		Assert.assertEquals(2, decoded.getKeyCorrectionRevision());
+		Assert.assertEquals(USER_TEMPO, decoded.getTempoOverride());
+		Assert.assertEquals(1, decoded.getTempoCorrectionRevision());
+
+		WaveDetails untouched = completeDetails("untouched");
+		Audio.WaveDetailData empty = AudioLibraryPersistence.encode(untouched, null);
+		Assert.assertFalse(empty.hasKey());
+		Assert.assertFalse(empty.hasTempo());
+		Assert.assertEquals(0, AudioLibraryPersistence.decode(empty).getKeyCorrectionRevision());
+	}
+
+	/**
 	 * One, two and three origins round-trip in order. The first is always field 27, so a
 	 * reader that knows only that field (an earlier release) still sees the first origin,
-	 * and the rest go to field 30.
+	 * and the rest go to field 31.
 	 */
 	@Test(timeout = 10000)
 	public void severalOriginsRoundTrip() {

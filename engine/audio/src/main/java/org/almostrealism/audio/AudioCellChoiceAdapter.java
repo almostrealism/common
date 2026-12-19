@@ -107,7 +107,7 @@ public abstract class AudioCellChoiceAdapter extends CollectionTemporalCellAdapt
 			storage = new PackedCollection(choices.size(), 1).traverse(1);
 			initParallel();
 		} else {
-			storage = new PackedCollection(1).traverse(1);
+			storage = new PackedCollection(1, 1).traverse(1);
 			cells.forEach(cell -> cell.setReceptor(a(p(storage.get(0)))));
 		}
 	}

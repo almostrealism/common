@@ -227,14 +227,21 @@ class RehearsalModeTest(unittest.TestCase):
 
     def test_the_rehearsal_supplies_every_agent_compose_value_without_a_default(self):
         """A rehearsal has no agent ``.env``; any variable the agent compose file uses with
-        no default must be set by the rehearsal, or compose cannot even parse the file."""
+        no default must be set by the rehearsal, or compose cannot even parse the file.
+
+        The agent compose file now only builds the worker image and interpolates nothing,
+        so the set is expected to be empty; the pattern is proven against a sample so an
+        empty result means the file needs nothing, not that the pattern stopped matching."""
+        pattern = r"\$\{([A-Z_][A-Z0-9_]*)(?:\}|:\?)"
         lines = [line for line in _read(_AGENT_COMPOSE).splitlines()
                  if not line.lstrip().startswith("#")]
-        needed = set(re.findall(r"\$\{([A-Z_][A-Z0-9_]*)(?:\}|:\?)", "\n".join(lines)))
+        needed = set(re.findall(pattern, "\n".join(lines)))
         block = self.script[self.script.index('if [ "${REHEARSE}" = true ]; then'):]
         block = block[:block.index("\nfi\n")]
         exported = set(re.findall(r"export ([A-Z_][A-Z0-9_]*)=", block))
-        self.assertTrue(needed, "found no required values; the pattern no longer matches the file")
+        self.assertEqual({"REQUIRED", "BARE"},
+                         set(re.findall(pattern, "${REQUIRED:?set it} ${BARE} ${OPTIONAL:-x}")),
+                         "the pattern no longer recognises a value without a default")
         self.assertEqual(set(), needed - exported,
                          "agent compose values the rehearsal leaves unset")
 

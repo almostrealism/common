@@ -113,7 +113,7 @@ needs no GPU and no particular architecture, and it falls back to a GitHub-hoste
 runner when no fleet is free. The runners are ephemeral and re-register on every
 job, so a label added through the GitHub UI or API would not persist — the
 committed configuration is the only durable place for it. See "Controller-driven
-build-runner selection" in [`../../.github/CLAUDE.md`](../../.github/CLAUDE.md)
+build-runner selection" in [`docs/ci/analysis-jobs.md`](../../docs/ci/analysis-jobs.md)
 for how the runner is chosen, and "Runner monitoring and build-runner selection"
 in [`../../flowtree/runtime/README.md`](../../flowtree/runtime/README.md) for the
 controller endpoint.
@@ -228,7 +228,7 @@ it was not adopted.
 | `infra-failure.sh` | Shared infrastructure-vs-deterministic classification (`INFRA_SIGNATURES`, matched with ANSI colour codes stripped, and a retrying, warning-on-failure job-log fetch that passes `gh api --allow-escape-sequences`, without which a current `gh` refuses every coloured log), sourced by both `rerun-flaky-tests.sh` and `analysis.yaml`'s `auto-review` so the retry gate and the validate-run review classify a failure the same way. The Maven dependency-resolution group covers an unresolvable build extension or plugin and a non-resolvable parent/import POM, so a download that fails before the reactor builds is infrastructure; a real compilation error (`CI_COMPILE_ERROR_SIGNATURES`, checked first) always outranks any infra signature, so a compile failure is never retried as infrastructure. Run directly it classifies a log on stdin — `tools/tests/test-infra-classification.sh` drives that against real log samples, and the `python-tests` job runs it (gated on `infra_classifier_changed`) so the `INFRA_SIGNATURES` regex has CI coverage of its own |
 | `github-api.sh` | Shared bounded retry for a `gh api` GitHub call a pipeline step depends on (`ci_gh_api`): a 5xx, a 429 rate limit, or a connection error is retried with exponential backoff (`CI_GH_API_ATTEMPTS`, `CI_GH_API_RETRY_DELAY`); any other 4xx is a wrong request and fails at once. Sourced by `remediation-required-labels.sh`, `rerun-flaky-tests.sh`, `submit-staged-request.sh` and `submit-agent-job.sh` so a transient `gh: Server Error (HTTP 502)` on the jobs query or a status write no longer fails the step. `tools/tests/test-github-api-retry.sh` drives it against a fake `gh`; the `python-tests` job runs that (gated on `infra_classifier_changed`). Its Python counterpart is `read_with_retry` in `collect-observed-flakes.py`, which the labeller's client goes through |
 | `ftignore.py` | The one definition, for the CI scripts, of whether a path is marked as not requiring review by a `.ftignore` marker file (see "The `.ftignore` marker" below). `filter` drops ignored paths from a changed-file list read on stdin (the `changes` job pipes its diff through it); `all-ignored` exits 0 when every input path is ignored (the `auto-review` job decides an ignored-only push with it). `--base <ref>` resolves markers from that trusted git ref's tree rather than the working tree, and a `.ftignore` path is itself always reviewable. Shares `testdata/ftignore-cases.json` with the Java matcher's test so the two cannot drift |
-| `pr-status-labels.py` | Give every open pull request one `ci: ...` label for its CI stage (validating, auto-review, full tests, auto-fix, ready for review, ready to launch, needs attention, review limit) plus `ci: stalled` when a stage overruns, derived from the head commit's runs, jobs, staged request, check runs, `remediation-cap` and `conflict-resolution` commit statuses, and the `remediation-submitted`/`remediation-outcome`/`remediation-rejected` statuses that say whether a dispatched agent is really working (a refused submission, an unsubmitted staged request, or a job that ended BLOCKED/FAILED without a commit reads `ci: needs attention`). An unknown mergeability is never reported ready for review. A dirty pull request reads `ci: auto-fix` while a conflict-resolution job is in flight (the `conflict-resolution` status) and `ci: needs attention` otherwise. A companion pull request (the `dependent-repo` status) reads `ci: companion`, and on an owning pull request every run older than its `companion-sync` status is stale; see "Pull request pairs" below. Every value specific to one repository's pipeline is read through its `Config` class (see the module docstring); run by `pr-status-labels.yaml` through the reusable `pr-status-labels-run.yaml`, see "What the `PR Status Labels` workflow does" in `.github/CLAUDE.md` |
+| `pr-status-labels.py` | Give every open pull request one `ci: ...` label for its CI stage (validating, auto-review, full tests, auto-fix, ready for review, ready to launch, needs attention, review limit) plus `ci: stalled` when a stage overruns, derived from the head commit's runs, jobs, staged request, check runs, `remediation-cap` and `conflict-resolution` commit statuses, and the `remediation-submitted`/`remediation-outcome`/`remediation-rejected` statuses that say whether a dispatched agent is really working (a refused submission, an unsubmitted staged request, or a job that ended BLOCKED/FAILED without a commit reads `ci: needs attention`). An unknown mergeability is never reported ready for review. A dirty pull request reads `ci: auto-fix` while a conflict-resolution job is in flight (the `conflict-resolution` status) and `ci: needs attention` otherwise. A companion pull request (the `dependent-repo` status) reads `ci: companion`, and on an owning pull request every run older than its `companion-sync` status is stale; see "Pull request pairs" below. Every value specific to one repository's pipeline is read through its `Config` class (see the module docstring); run by `pr-status-labels.yaml` through the reusable `pr-status-labels-run.yaml`, see "What the `PR Status Labels` workflow does" in docs/ci/pr-workflows.md |
 | `companion-sync.py` | For a repository that owns pull request pairs: restart the pipeline of each open pull request whose same-named companion branch (in a dependent repository) has a commit newer than the one its last run built against — set the `companion-sync` status on the head, cancel its stale in-progress test runs, re-run its newest validate run. Skips forks, a head at the per-PR remediation cap, a pull request with no companion branch, a validate run in progress, a restart already made for the same companion commits and a superseded head; restarts nothing without the controller credential. Run through the reusable `companion-sync-run.yaml`; see "Pull request pairs" below |
 | `dispatch-conflict-resolution.py` | Dispatch a conflict-resolution agent for each open same-repository pull request whose branch conflicts with its base (`mergeable_state` dirty), the automatic replacement for launching a resolve-conflicts job by hand. Polls GitHub's lazily-computed `mergeable`, then applies every guard — skip a fork, a draft, a branch whose workstream another repository owns (`matchedAsDependentRepo`), a workstream with a job in flight (`workstream-idle.sh`), a head at the per-PR remediation cap, and a head SHA already dispatched for — before submitting through `submit-agent-job.sh` (automated, so the controller's accept-automated-jobs switch governs it). On a successful submission it sets a `conflict-resolution` pending commit status on the head, which dedupes the next round and the labeller reads. Run by `conflict-resolution.yaml` through the reusable `conflict-resolution-run.yaml`; see "Conflict-resolution dispatch" below |
 | `collect-observed-flakes.py` | Collect the flakes CI has already observed, for the flaky round's prompt: walk recent "Build and Test" runs (window configurable via `--window-days`/`FLAKE_WINDOW_DAYS`, `--max-runs`/`FLAKE_MAX_RUNS`), and for each retried run read each attempt's test-lane jobs; a `Class#method` that failed in one attempt (parsed from the attempt's job log) and passed in a later attempt of the same commit is a confirmed flake, ranked by frequency then recency, rendered as the prompt's leads section with each flake's lane, commits and failing-attempt job ids. A test that fails in every attempt is a real failure, not a flake, and is left out. Run before the prompt build via `qa-round.yaml`'s `leads-script` input (needs `actions: read`) |
@@ -496,6 +496,100 @@ and handing the skipped review to the owning workstream would review without the
 owner's build against the new companion code. A watcher in the owning repository
 needs only its own token and read access to the companions, and is opt-in.
 
+**Companion threads restart the owner too.** A review thread on either pull
+request that no agent has answered — a new thread, or a new comment on one an
+agent already answered — is also something left to change, though neither head
+moved. `companion-sync.py` reads the threads of the owning and companion pull
+requests (`review_thread_state.py`) and restarts the owning validate run for a
+thread whose latest comment is newer than that run, keying the restart on the
+companion commits and the threads' latest comments together. The restarted
+review lists the companion's threads (`github_pr_review_comments` covers both
+pull requests) and fixes them in the dependent checkout.
+
+**Whether a thread is answered** is read from a hidden marker, never from a
+login: agents post through the owner's own account, so the owner's comments and
+the agents' replies share one login. `github_pr_reply` ends every reply with
+`<!-- flowtree-agent-reply -->`, and a thread is answered only when it has a
+reply after its root and its latest comment ends with the marker; a comment
+that merely quotes it is not an answer. A reply-bearing thread read without its
+latest comment makes the whole read fail rather than count as waiting. The rule is
+shared by the MCP server, `review_thread_state.py` and the controller's
+`ReviewThread`, all tested against `testdata/review-thread-cases.json`.
+
+**The repeat check covers the pair.** The controller's dedupe key for a
+remediation pass (`ReviewActivity`) holds the owning pull request's unresolved
+threads, the latest comment of each thread still waiting for an answer, and,
+for every companion pull request, its head commit and the same thread
+identifiers. A companion-only push or a new comment on a companion thread is
+therefore new activity: the restarted review dispatches rather than being
+skipped as a repeat of a pass that never saw that content. An agent's reply
+that answers a thread is never new activity.
+
+**A repeat still settles when nothing waits.** When the content really is the
+same — a retried submission, or a validate run restarted for nothing new — the
+controller skips the repeat. A skipped repeat of a pass that ended without a
+change to review is treated as a clean review: when the validate run's gates
+passed (`auto-review-submit` sends `SETTLE_WITHOUT_REVIEW`, which
+`submit-agent-job.sh` forwards as `settleWithoutReview`), the controller starts
+the test runs of the owner and of every companion with an open pull request,
+the way a settled review would, and reports `settledCi` in its answer.
+`submit-agent-job.sh` marks the owning head commit with a successful
+`settled-ci` status and the labeller reads **`ci: full tests`**. The same path
+covers automated jobs being off: the controller refuses every automated
+submission, but a passing pass's refusal still starts the test runs (a
+companion's refusal names its owner, so it reads `ci: companion`). A test run
+that then fails has its fix refused like any automated job, so it reads
+`ci: needs attention`, never `ci: auto-fix`. A repeat of a pass that is still
+running, or that failed, is skipped without starting anything: the review's own
+completion (or a new commit) moves the pull request on.
+
+**Every pass ends somewhere.** A review pass ends in a fix commit (a new
+pipeline run), in the test runs starting (`ci: full tests`), or in
+**`ci: needs attention`** with the reason — never in `ci: auto-review` with
+nothing running:
+
+- A settled repeat while a review thread on either pull request still waits for
+  an answer does not settle: the pass that ended without a change left it
+  unanswered. The controller skips it without starting the test runs, naming the
+  threads; `submit-agent-job.sh` records the failing `remediation-submitted`
+  status.
+- A review job that changed nothing while threads in a repository it did not
+  commit to wait is held by the completion gate and ends `DEGRADED`; a pass that
+  ends `BLOCKED`, `FAILED` or `DEGRADED` without a commit is reported by the
+  controller as the failing `remediation-outcome` status with a comment.
+- A pass that settled the loop whose test runs the controller could not start is
+  reported the same way.
+- `pr-status-labels.py` holds `ci: ready for review` back as
+  `ci: needs attention` while the pull request has an unanswered thread
+  (`review-threads` input, on by default). A thread opened by CodeRabbit is never
+  unanswered: agents never reply to it, so `review_thread_state.py` and the
+  controller (`ReviewThread.expectsReply()`) both leave it out.
+
+A job whose work was only in a dependent repository leaves the owning checkout
+unchanged, so the phases that review the owning checkout's changes and could
+commit to it — the second-pass review, deduplication, organizational placement
+and the object-oriented design review — are skipped for it.
+
+The owner's test run is keyed on the pair, not on the owner's head alone. A
+`deployment:` trigger starts nothing for a commit that already has its
+deployment, and after a companion-only move the owner's head is the commit an
+earlier settled run already deployed. So the controller records the companion
+pull requests' heads as the deployment's task (`deploy:owner/name@sha,...`)
+and counts only a deployment of the same owner commit with the same companions
+as started: a companion move deploys the unchanged owner head again, against
+the new companion code, while a retried submission for the same pair still
+starts nothing. A companion's own run is keyed on its head alone. A
+`workflow:` trigger has no such record and keys on the head commit only; its
+checks gate nothing.
+
+A consumer repository using the shared scripts opts in by setting
+`SETTLE_WITHOUT_REVIEW` on its own submit step from its own "gates passed"
+signal; the controller does the rest with the credentials it already holds.
+The companion heads and threads cost the controller one pull request and one
+thread listing per dependent repository on each submission; a companion it
+cannot read makes the activity unknown, so the pass dispatches rather than
+being skipped on a partial view.
+
 ## Coverage (`coverage/`)
 
 | Script | Purpose |
@@ -513,7 +607,7 @@ agent round appends to, not pipeline logic.
 
 Each attempt of a "Build and Test" run submits at most one coding-agent job, from
 one of three jobs (see "Remediation Jobs" in `analysis.yaml` and
-`.github/CLAUDE.md`):
+`docs/ci/remediation-jobs.md`):
 
 - `auto-resolve-python` — python-tests or python-evals failed; submits at once.
 - `auto-review` — validate runs only, and hands off at most once across a run's
@@ -586,7 +680,7 @@ never auto-resolved with a specific fix; it fell through to prompts claiming
 every test had passed.
 
 The required set is `analysis.needs` minus `build` (kept in lockstep with
-`all-checks` by design — see `.github/CLAUDE.md`, "What the `analysis` job
+`all-checks` by design — see `docs/ci/analysis-jobs.md`, "What the `analysis` job
 does"), and it covers every test lane, the CL lanes (`test-cl`,
 `test-media-cl`) and the CUDA lanes (`test-cuda`, `test-media-cuda`) included. `tools/tests/test_auto_resolve_test_job_coverage.py` asserts every
 job in that set is wired into both the failure-detection step and the
@@ -657,7 +751,7 @@ it knowingly does not cover are in
 | `retrospective-public.txt` / `retrospective-private.txt` | The `VISIBILITY_FRAGMENT` pair: the public one forbids naming any private product or workstream (the default, this framework's own round); the private one lets a repository describe its own work freely while still never reading or quoting another repository |
 | `retrospective-findings-owner.txt` / `retrospective-findings-consumer.txt` | The `FINDINGS_FRAGMENT` pair: the owner one lands findings on `ci/qa-…`/ordinary/person-only branches (the default); the consumer one lands own-repository findings there but files shared-harness findings as tracker tasks in `FRAMEWORK_TRACKER_PROJECT`, since a consumer cannot edit files it does not own |
 | `pdsl-migration.txt` | Template for the PDSL migration round: move one piece of pipeline structure from Java into a `.pdsl` asset, delete the Java assembly, pin parity with tests, and report language gaps rather than aliasing around them. It also treats removing a thin PDSL-loading wrapper — a class that only names `.pdsl` files, creates weights and maps parameters onto the asset's string keys — as a valid migration: it says how to find such wrappers and which are worth keeping (real logic such as non-uniform checkpoint key renaming or shape adaptation the PDSL cannot express), and strongly encourages adding the general helper in the PDSL layer that makes direct use easy (load-and-build in one call, binding a weights source to declared parameters by name, config and shapes from the declarations), since the missing helpers are likely why earlier rounds left the wrappers in place |
-| `backlog-triage.txt` | Template for the pilot backlog-triage round: fold duplicate tasks, list already-fixed candidates, raise master blockers (through `raise-master-blocking.txt`), and turn review comments left unresolved on pull requests merged in the last `${LOOKBACK_DAYS}` days (the window derived from the round's interval, since `${LOOKBACK_SINCE}`) into backlog tasks — checking for an existing task first — before posting a ranked shortlist and a report of the pull requests reviewed, tasks filed and comments dismissed. Tracker-only; passed by path by the `backlog-triage` caller |
+| `backlog-triage.txt` | Template for the pilot backlog-triage round: fold duplicate tasks, close an already-fixed task only when it cites the fixing commit on master (read in its code), a master run including the fix where any test the task names passed, and a dated `Closed by backlog triage:` note naming both (reopening reverses it), list the other already-fixed candidates, raise master blockers (through `raise-master-blocking.txt`), and turn review comments left unresolved on pull requests merged in the last `${LOOKBACK_DAYS}` days (the window derived from the round's interval, since `${LOOKBACK_SINCE}`) into backlog tasks — checking for an existing task first — before posting every closure with its evidence, a ranked shortlist and a report of the pull requests reviewed, tasks filed and comments dismissed. Tracker-only; passed by path by the `backlog-triage` caller |
 | `security-review.txt` | Template for the pilot security-review round: take one bounded security area per run (shell/process execution, path traversal, deserialization, authorization, secrets handling, GitHub Actions posture, dependency audit, or the agent-harness guardrails themselves) and go deep, rotating across runs. Honest, plain framing, a graceful-decline path that is a first-class outcome, a fix-and-regression-test deliverable (never an exploit), proportionality to the actual deployment, the crypto hand-off to the post-quantum workstream, and the findings-visibility policy embedded through `@include ${SECURITY_FINDINGS_FRAGMENT}` so the policy is data. Passed by path by the `security-qa` caller, not a built-in selector |
 | `security-findings-public.txt` | Findings-visibility fragment for a public repository (this one's default): keep operational detail off the public record (in a private tracker task), gate the route by severity (a low/theoretical finding fixed in a terse public PR; a high-impact, externally reachable one filed privately with an owner alert), and never put finding detail in a public channel before the fix is deployed. Selected through `SECURITY_FINDINGS_FRAGMENT` |
 | `security-findings-private.txt` | Findings-visibility fragment for a private consumer: a finding may be described in the repository's own non-public record (the tracker task and the PR), while a high-impact, externally reachable finding still gets a controlled disclosure through an owner alert. Selected through `SECURITY_FINDINGS_FRAGMENT` |

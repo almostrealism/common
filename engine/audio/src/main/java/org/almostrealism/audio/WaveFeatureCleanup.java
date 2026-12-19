@@ -94,21 +94,19 @@ public final class WaveFeatureCleanup implements LibraryCleanup {
 		this.stale = stale;
 		this.remover = remover;
 
-		int items = 0;
-		long byteTotal = 0;
-		int tagSetTotal = 0;
+		int[] items = new int[1];
+		long[] byteTotal = new long[1];
+		int[] tagSetTotal = new int[1];
 
-		for (WaveDetails details : library.allDetails().toList()) {
-			if (!stale.test(details)) continue;
+		forEachStale(details -> {
+			items[0]++;
+			byteTotal[0] += bytes.applyAsLong(details);
+			tagSetTotal[0] += tagSets.applyAsInt(details);
+		});
 
-			items++;
-			byteTotal += bytes.applyAsLong(details);
-			tagSetTotal += tagSets.applyAsInt(details);
-		}
-
-		this.itemCount = items;
-		this.totalBytes = byteTotal;
-		this.staleTagSetCount = tagSetTotal;
+		this.itemCount = items[0];
+		this.totalBytes = byteTotal[0];
+		this.staleTagSetCount = tagSetTotal[0];
 	}
 
 	/**
@@ -182,25 +180,59 @@ public final class WaveFeatureCleanup implements LibraryCleanup {
 	}
 
 	/**
-	 * Deletes the stale data this report covers from every affected item, asking
-	 * the library to {@linkplain AudioLibrary#persist(WaveDetails) re-persist}
-	 * each one's kept data (with a refreshed embedding when the library is
-	 * store-backed) so the removal survives a reload.
+	 * Deletes the stale data this report covers from every affected item through
+	 * the library's {@linkplain AudioLibrary#update atomic update}, which
+	 * re-persists each one's kept data (with a refreshed embedding when the library
+	 * is store-backed) so the removal survives a reload.
+	 *
+	 * <p>Staleness is checked again on the stored record under its lock, so an item deleted
+	 * or already cleaned since the scan is neither written nor counted. In a store-backed
+	 * library that record is a second disposable copy the update decoded: the update releases it
+	 * when it is not written, and this releases the written copy it is handed; listeners told about
+	 * the write keep only its other fields ({@link AudioLibrary#addRecordListener}).</p>
 	 *
 	 * @return the number of items from which stale data was removed
 	 */
 	@Override
 	public int remove() {
-		int removed = 0;
+		int[] removed = new int[1];
+		boolean detached = library.getStore() != null;
 
-		for (WaveDetails details : library.allDetails().toList()) {
-			if (!stale.test(details)) continue;
+		forEachStale(details -> {
+			// The atomic update removes the data from the stored record, so a correction made
+			// since this copy was read (a key, a tempo, a rank) is not overwritten by it
+			WaveDetails written = library.updateIf(details.getIdentifier(), current -> {
+				boolean isStale = stale.test(current);
+				if (isStale) remover.accept(current);
+				return isStale;
+			});
 
-			remover.accept(details);
-			library.persist(details);
-			removed++;
-		}
+			if (written != null) {
+				removed[0]++;
+				if (detached) written.releaseAllData();
+			}
+		});
 
-		return removed;
+		return removed[0];
+	}
+
+	/**
+	 * Visits each item of the library that carries stale data. A store-backed library decodes
+	 * a separate copy of each item for the scan, which nothing else holds, so its tensors are
+	 * released as soon as it has been visited; an in-memory library's items are the library's
+	 * own records and are left alone.
+	 *
+	 * @param visit what to do with each stale item
+	 */
+	private void forEachStale(Consumer<WaveDetails> visit) {
+		boolean detached = library.getStore() != null;
+
+		library.allDetails().forEach(details -> {
+			try {
+				if (stale.test(details)) visit.accept(details);
+			} finally {
+				if (detached) details.releaseAllData();
+			}
+		});
 	}
 }

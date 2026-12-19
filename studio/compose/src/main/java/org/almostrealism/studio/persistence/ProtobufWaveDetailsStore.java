@@ -683,10 +683,12 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 
 	/**
 	 * Returns the pending origins, reading them from their sidecar file the first time.
-	 * An unreadable file is reported and treated as holding none, so the store still
-	 * opens. Must be called holding {@link #writeLock}.
+	 * An unreadable file is reported and moved aside ({@link #quarantine}) before the store
+	 * goes on as if none were pending, so the next write cannot replace what it may still
+	 * hold. Must be called holding {@link #writeLock}.
 	 *
 	 * @return the mutable pending-origin map
+	 * @throws UncheckedIOException if an unreadable file cannot be moved aside
 	 */
 	private Map<String, List<SampleOrigin>> loadedPendingOrigins() {
 		if (pendingOrigins != null) return pendingOrigins;
@@ -704,10 +706,29 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 				if (!origins.contains(origin)) origins.add(origin);
 			}
 		} catch (IOException e) {
-			warn("Unable to read pending origins at " + path, e);
+			pendingOrigins.clear();
+			Path kept = quarantine(path);
+			warn("Unable to read pending origins at " + path + "; kept it as " + kept, e);
 		}
 
 		return pendingOrigins;
+	}
+
+	/**
+	 * Moves an unreadable pending-origins file aside, under a name no later write uses,
+	 * so whatever it holds is kept for a person to recover.
+	 *
+	 * @param path the unreadable file
+	 * @return where the file was moved
+	 * @throws UncheckedIOException if it cannot be moved, since going on would overwrite it
+	 */
+	private static Path quarantine(Path path) {
+		Path kept = path.resolveSibling(PENDING_ORIGINS_FILE_NAME + ".unreadable-" + System.currentTimeMillis());
+		try {
+			return Files.move(path, kept);
+		} catch (IOException e) {
+			throw new UncheckedIOException("Unable to keep unreadable pending origins at " + path, e);
+		}
 	}
 
 	/**

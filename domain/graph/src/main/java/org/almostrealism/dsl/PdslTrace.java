@@ -391,7 +391,7 @@ public class PdslTrace {
 
 	/**
 	 * Renders one top-level definition as a parse item whose children are every child node of the
-	 * definition, in {@link PdslNode#getChildNodes()} order. A parameter takes the id
+	 * definition, in {@link PdslNode#getChildren()} order. A parameter takes the id
 	 * {@code <def>/param/<name>} and the {@code i}th body statement {@code <def>/<i>}; any other child
 	 * — a config entry, a data or state derivation, a layer's return shape — takes
 	 * {@code <def>/expr/<n>}, numbered in order among those children.
@@ -409,7 +409,7 @@ public class PdslTrace {
 		}
 		List<Object> children = new ArrayList<>();
 		int other = 0;
-		for (PdslNode child : def.getChildNodes()) {
+		for (PdslNode child : def.getChildren()) {
 			String childId = namedIds.get(child);
 			if (childId == null) childId = id + "/expr/" + other++;
 			children.add(parseNodeItem(child, childId));
@@ -422,7 +422,7 @@ public class PdslTrace {
 	private Map<String, Object> parseNodeItem(PdslNode node, String id) {
 		Map<String, Object> item = parseItemShell(node, id, node.getDisplayLabel());
 		List<Object> children = new ArrayList<>();
-		List<PdslNode> childNodes = node.getChildNodes();
+		List<PdslNode> childNodes = node.getChildren();
 		for (int i = 0; i < childNodes.size(); i++) {
 			children.add(parseNodeItem(childNodes.get(i), id + "/" + i));
 		}

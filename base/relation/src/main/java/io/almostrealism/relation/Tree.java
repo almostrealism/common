@@ -64,6 +64,15 @@ import java.util.stream.Stream;
  * int filteredDepth = tree.treeDepth(node -> node instanceof MyType);
  * }</pre>
  *
+ * <h2>Implementors</h2>
+ * <p>Any ordered hierarchy of nodes that each own their children is a {@link Tree}: a
+ * {@link io.almostrealism.compute.Process} and its child processes, the expression and scope
+ * trees of code generation, and the abstract syntax tree of the Producer DSL
+ * ({@code org.almostrealism.dsl.PdslNode} in {@code domain/graph}, whose
+ * {@link Parent#getChildren() children} are a node's sub-statements and sub-expressions in
+ * source order). Stating such a hierarchy as a {@link Tree} lets the traversals above apply to
+ * it unchanged.</p>
+ *
  * @param <T> the type of tree nodes (must extend Tree itself)
  *
  * @see Node

@@ -3,7 +3,7 @@
 Every job in "Build and Test" that needed the project's artifacts used to run
 its own ``mvn install -DskipTests`` — eleven full builds on top of ``build``'s.
 ``build`` now uploads what it installed as ``maven-installed-artifacts`` and
-the other jobs download it (see "Sharing the build" in ``.github/CLAUDE.md``).
+the other jobs download it (see "Sharing the build" in ``docs/ci/analysis-jobs.md``).
 These tests keep a new or copied job from quietly bringing the rebuild back,
 and keep every job that restores the artifacts ordered after ``build``.
 """
@@ -71,7 +71,7 @@ class BuildArtifactSharingTest(unittest.TestCase):
     def test_branch_checks_that_need_no_build_run_beside_it(self):
         """The git-only branch checks wait for `changes`, not `build`, and keep the
         code_changed gate they used to inherit from it (see "Branch checks that need
-        no build" in .github/CLAUDE.md). None of them may use Java or the artifacts."""
+        no build" in docs/ci/analysis-jobs.md). None of them may use Java or the artifacts."""
         jobs = _jobs()
         for name in _NO_BUILD_CHECKS:
             job = jobs[name]
@@ -159,7 +159,7 @@ class BuildRunnerSelectionTest(unittest.TestCase):
     its JDK/Maven/clear/upload steps are correct on either runner. These pin that
     wiring so a future edit cannot quietly hard-code the runner or break one of
     the two environments. See "What the `build` job covers" and "Controller-driven
-    build-runner selection" in .github/CLAUDE.md."""
+    build-runner selection" in docs/ci/analysis-jobs.md."""
 
     def setUp(self):
         self.build = _jobs()["build"]

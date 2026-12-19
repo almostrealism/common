@@ -78,11 +78,41 @@ public interface WaveDetailsStore extends Closeable {
 	 * Store a {@link WaveDetails} record with an embedding vector for
 	 * nearest neighbor indexing.
 	 *
+	 * <p>The caller keeps ownership of {@code embeddingVector}: an implementation
+	 * that indexes it must copy its values before returning, so the caller may
+	 * release the vector as soon as this method returns.</p>
+	 *
 	 * @param identifier      the content identifier
 	 * @param details         the details to store
 	 * @param embeddingVector the embedding vector for similarity search
 	 */
 	void put(String identifier, WaveDetails details, PackedCollection embeddingVector);
+
+	/**
+	 * Stores a record with the mean-pooled embedding of {@code modelId}'s features when it has
+	 * them, so it joins the nearest-neighbour index under that model, and without one otherwise.
+	 * The pooled embedding is a temporary this method owns; it is released once the store has
+	 * taken its copy (see {@link #put(String, WaveDetails, PackedCollection)}).
+	 *
+	 * @param identifier the content identifier
+	 * @param details    the record to store
+	 * @param modelId    the model whose features are pooled, or {@code null} for the record's default
+	 */
+	default void putWithEmbedding(String identifier, WaveDetails details, String modelId) {
+		PackedCollection embedding = details.meanPooledEmbedding(modelId);
+		if (embedding == null) {
+			put(identifier, details);
+			return;
+		}
+
+		// The store indexes the vector under the active model; make it the model the vector was pooled from
+		if (modelId != null) details.setActiveModelIdentifier(modelId);
+		try {
+			put(identifier, details, embedding);
+		} finally {
+			embedding.destroy();
+		}
+	}
 
 	/**
 	 * Remove the record (and any indexed embedding) for the given identifier.
@@ -391,9 +421,9 @@ public interface WaveDetailsStore extends Closeable {
 
 	/**
 	 * Returns whether this store keeps pending origins (see
-	 * {@link #putPendingOrigin(String, SampleOrigin)}) across closing and reopening it. A
-	 * library backed by a store that does not still applies a pending origin when the
-	 * record is created in the same session, but loses it if the session ends first. The
+	 * {@link #putPendingOrigin(String, SampleOrigin)}) across closing and reopening it. When
+	 * a store does not, a library backed by it still applies a pending origin if the record
+	 * is created in the same session, but loses the origin if the session ends first. The
 	 * default is {@code false}.
 	 *
 	 * @return {@code true} if pending origins survive closing and reopening the store

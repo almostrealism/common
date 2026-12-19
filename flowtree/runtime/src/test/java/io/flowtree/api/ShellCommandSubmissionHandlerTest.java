@@ -149,7 +149,7 @@ public class ShellCommandSubmissionHandlerTest extends TestSuiteBase {
     /**
      * A {@code selfNotify=true} submission registers the dispatched job's
      * task ID into the self-notify registry, and an ordinary submission does
-     * not. {@link FlowTreeApiEndpoint#handleStatusEvent} resolves the
+     * not. {@link StatusEventHandler#handle} resolves the
      * self-notify flag on a completion event by membership in this registry
      * rather than trusting the posted status body, so a caller able to POST a
      * completion event cannot forge {@code selfNotify=true} for a job that was
@@ -173,7 +173,7 @@ public class ShellCommandSubmissionHandlerTest extends TestSuiteBase {
     /**
      * An ordinary submission (selfNotify=false) never registers its task ID,
      * so a later forged {@code selfNotify=true} on that job's completion POST
-     * is ignored by {@link FlowTreeApiEndpoint#handleStatusEvent}.
+     * is ignored by {@link StatusEventHandler#handle}.
      */
     @Test(timeout = 10000)
     public void ordinarySubmissionDoesNotRegisterSelfNotifyJobId() throws IOException {

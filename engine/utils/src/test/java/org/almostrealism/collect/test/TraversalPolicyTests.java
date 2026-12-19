@@ -179,6 +179,87 @@ public class TraversalPolicyTests extends TestSuiteBase {
 	}
 
 	/**
+	 * Repeating an output axis of a permuted policy must put the traversal rate on the input axis
+	 * that output axis reads, because rates belong to input axes. {@code (2, 3).permute(1, 0)} has
+	 * output {@code (3, 2)} reading the {@code (2, 3)} input transposed, so output axis 1 reads input
+	 * axis 0 and output axis 0 reads input axis 1. Repeating either output axis must leave the input
+	 * space {@code (2, 3)} unchanged and map each output position to the element it repeats. Placing
+	 * the rate in the slot numbered by the output axis instead rates the other input axis, giving
+	 * input lengths such as {@code (4, 1)} and indices into the wrong elements.
+	 */
+	@Test(timeout = 10000)
+	public void repeatOfPermutedPolicyRatesTheAxisItReads() {
+		TraversalPolicy permuted = new TraversalPolicy(2, 3).permute(1, 0);
+
+		TraversalPolicy rows = permuted.repeat(1, 4);
+		assertEquals(3, rows.length(0));
+		assertEquals(8, rows.length(1));
+		assertEquals(2, rows.inputLengthLong(0));
+		assertEquals(3, rows.inputLengthLong(1));
+		assertEquals(6, rows.getTotalInputSizeLong());
+		for (int c = 0; c < 3; c++) {
+			for (int j = 0; j < 8; j++) {
+				assertEquals((j / 4) * 3 + c, rows.index(c, j));
+			}
+		}
+
+		TraversalPolicy columns = permuted.repeat(0, 2);
+		assertEquals(6, columns.length(0));
+		assertEquals(2, columns.length(1));
+		assertEquals(2, columns.inputLengthLong(0));
+		assertEquals(3, columns.inputLengthLong(1));
+		for (int i = 0; i < 6; i++) {
+			for (int r = 0; r < 2; r++) {
+				assertEquals(r * 3 + i / 2, columns.index(i, r));
+			}
+		}
+
+		TraversalPolicy broadcast = new TraversalPolicy(1, 3).permute(1, 0).broadcast(1, 4);
+		assertEquals(3, broadcast.length(0));
+		assertEquals(4, broadcast.length(1));
+		assertEquals(1, broadcast.inputLengthLong(0));
+		assertEquals(3, broadcast.inputLengthLong(1));
+		for (int c = 0; c < 3; c++) {
+			for (int j = 0; j < 4; j++) {
+				assertEquals(c, broadcast.index(c, j));
+			}
+		}
+	}
+
+	/**
+	 * {@link TraversalPolicy#withRate(int, int, long)} and {@link TraversalPolicy#withInput(int...)}
+	 * on a permuted policy must rate the input axis each output axis reads, and an axis outside
+	 * {@code [0, dims)} must be rejected. For {@code (2, 3).permute(1, 0)}, output axis 0 reads
+	 * input axis 1 and output axis 1 reads input axis 0.
+	 */
+	@Test(timeout = 10000)
+	public void withRateOfPermutedPolicyRatesTheAxisItReads() {
+		TraversalPolicy permuted = new TraversalPolicy(2, 3).permute(1, 0);
+
+		TraversalPolicy rated = permuted.withRate(0, 2, 1);
+		assertEquals(2, rated.rateNumeratorLong(1));
+		assertEquals(1, rated.rateNumeratorLong(0));
+		assertEquals(2, rated.inputLengthLong(0));
+		assertEquals(6, rated.inputLengthLong(1));
+
+		TraversalPolicy input = permuted.withInput(6, 2);
+		assertEquals(3, input.length(0));
+		assertEquals(2, input.length(1));
+		assertEquals(2, input.inputLengthLong(0));
+		assertEquals(6, input.inputLengthLong(1));
+		assertEquals(12, input.getTotalInputSizeLong());
+
+		for (int axis : new int[] { -1, 2 }) {
+			try {
+				permuted.withRate(axis, 2, 1);
+				Assert.fail("Axis " + axis + " is outside a two-dimensional policy");
+			} catch (IllegalArgumentException expected) {
+				// The axis must be rejected before it is used as an index
+			}
+		}
+	}
+
+	/**
 	 * A policy that carries traversal rates — as produced by {@link TraversalPolicy#repeat(int, long)},
 	 * {@link TraversalPolicy#withRate(int, int, long)}, and {@link TraversalPolicy#withInput(int...)} —
 	 * must still support the dimension-mutating operations. Each of

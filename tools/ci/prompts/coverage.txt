@@ -85,7 +85,7 @@ because you routed around the violation.
 
 A test that passes locally and flakes in CI is worse than no test — it erodes trust in every
 other check on the branch. Do not rely on wall-clock timing, thread/goroutine scheduling order,
-network access, or fixed ports (`EventDeliveryTest`'s port-8080 lesson in `.github/CLAUDE.md` is
+network access, or fixed ports (`EventDeliveryTest`'s port-8080 lesson in `docs/ci/analysis-jobs.md` is
 exactly this mistake). Use deterministic seeds wherever randomness is involved. If a test
 genuinely cannot run in the CI pipeline (an asset it needs is not present, a GPU/CL device is
 required), the sanctioned escape hatch is `@TestProperties(excludeProfiles = TestUtils.PIPELINE)`

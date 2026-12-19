@@ -33,7 +33,18 @@ import java.util.TreeSet;
  * <p>Threads are identified by their first comment's link, which GitHub never
  * reuses, so a thread opened after the last pass is one whose identifier that
  * pass did not see. A thread resolved since is not new activity: the remaining
- * set is a subset of the earlier one.</p>
+ * set is a subset of the earlier one. A thread still waiting for an agent's
+ * answer is identified by its latest comment's link as well, so a new comment on
+ * it is new activity; and the branch's companion pull requests in dependent
+ * repositories contribute their head commits and their own threads the same way
+ * ({@link PullRequestEscalation.Companion#activityIdentifiers()}), so a pass
+ * re-triggered after only a companion moved, or after a comment on a companion
+ * thread, is not a repeat.</p>
+ *
+ * <p>The activity also keeps the threads that are still waiting for an answer
+ * ({@link #getWaitingThreads()}). A pass that ended without a change while one
+ * of them was waiting did not address it, so a repeat of it is not a clean
+ * review that may settle the loop.</p>
  *
  * @author Michael Murray
  * @see PullRequestEscalation#reviewActivity
@@ -52,6 +63,9 @@ public final class ReviewActivity {
     /** Identifiers of the pull request's unresolved review threads. */
     private final Set<String> unresolvedThreads;
 
+    /** Latest-comment links of the threads still waiting for an agent's answer. */
+    private final Set<String> waitingThreads;
+
     /**
      * Creates the review activity a pass ran against.
      *
@@ -59,8 +73,21 @@ public final class ReviewActivity {
      * @param unresolvedThreads identifiers of the pull request's unresolved review threads
      */
     public ReviewActivity(String label, Set<String> unresolvedThreads) {
+        this(label, unresolvedThreads, Set.of());
+    }
+
+    /**
+     * Creates the review activity a pass ran against, with the threads that
+     * were still waiting for an answer.
+     *
+     * @param label             the submitter's label for the pass, or {@code null} for none
+     * @param unresolvedThreads identifiers of the unresolved review threads
+     * @param waitingThreads    latest-comment links of the threads waiting for an answer
+     */
+    public ReviewActivity(String label, Set<String> unresolvedThreads, Set<String> waitingThreads) {
         this.label = label == null ? "" : label.replace(LABEL_END, ' ').strip();
         this.unresolvedThreads = Collections.unmodifiableSet(new TreeSet<>(unresolvedThreads));
+        this.waitingThreads = Collections.unmodifiableSet(new TreeSet<>(waitingThreads));
     }
 
     /** Returns the submitter's label for the pass; empty when it gave none. */
@@ -68,6 +95,12 @@ public final class ReviewActivity {
 
     /** Returns the identifiers of the unresolved review threads, sorted. */
     public Set<String> getUnresolvedThreads() { return unresolvedThreads; }
+
+    /** Returns the latest-comment links of the threads waiting for an answer, sorted. */
+    public Set<String> getWaitingThreads() { return waitingThreads; }
+
+    /** Returns whether any review thread is still waiting for an agent's answer. */
+    public boolean hasWaitingThreads() { return !waitingThreads.isEmpty(); }
 
     /**
      * Returns whether a pass of the same kind would find nothing new here that it
@@ -85,12 +118,16 @@ public final class ReviewActivity {
 
     /**
      * Returns the stored form: the label, a line break, and the thread
-     * identifiers separated by spaces. Thread links contain no whitespace.
+     * identifiers separated by spaces, then — when any thread is waiting — a
+     * line break and the waiting threads' links. Thread links contain no
+     * whitespace.
      *
      * @return the encoded activity
      */
     public String encode() {
-        return label + LABEL_END + String.join(THREAD_SEPARATOR, unresolvedThreads);
+        String encoded = label + LABEL_END + String.join(THREAD_SEPARATOR, unresolvedThreads);
+        return waitingThreads.isEmpty() ? encoded
+                : encoded + LABEL_END + String.join(THREAD_SEPARATOR, waitingThreads);
     }
 
     /**
@@ -104,26 +141,40 @@ public final class ReviewActivity {
         if (encoded == null) return null;
         int end = encoded.indexOf(LABEL_END);
         if (end < 0) return null;
-        String threads = encoded.substring(end + 1).strip();
-        Set<String> ids = threads.isEmpty() ? Set.of()
-                : new TreeSet<>(Arrays.asList(threads.split(THREAD_SEPARATOR)));
-        return new ReviewActivity(encoded.substring(0, end), ids);
+        String rest = encoded.substring(end + 1);
+        int waitingStart = rest.indexOf(LABEL_END);
+        String threads = waitingStart < 0 ? rest : rest.substring(0, waitingStart);
+        String waiting = waitingStart < 0 ? "" : rest.substring(waitingStart + 1);
+        return new ReviewActivity(encoded.substring(0, end), identifiers(threads), identifiers(waiting));
+    }
+
+    /**
+     * Reads a space-separated identifier list of the stored form.
+     *
+     * @param list the list, possibly blank
+     * @return the identifiers
+     */
+    private static Set<String> identifiers(String list) {
+        String stripped = list.strip();
+        return stripped.isEmpty() ? Set.of() : new TreeSet<>(Arrays.asList(stripped.split(THREAD_SEPARATOR)));
     }
 
     @Override
     public boolean equals(Object other) {
         if (!(other instanceof ReviewActivity)) return false;
         ReviewActivity that = (ReviewActivity) other;
-        return label.equals(that.label) && unresolvedThreads.equals(that.unresolvedThreads);
+        return label.equals(that.label) && unresolvedThreads.equals(that.unresolvedThreads)
+                && waitingThreads.equals(that.waitingThreads);
     }
 
     @Override
     public int hashCode() {
-        return 31 * label.hashCode() + unresolvedThreads.hashCode();
+        return 31 * (31 * label.hashCode() + unresolvedThreads.hashCode()) + waitingThreads.hashCode();
     }
 
     @Override
     public String toString() {
-        return "ReviewActivity[" + label + ", " + unresolvedThreads.size() + " unresolved threads]";
+        return "ReviewActivity[" + label + ", " + unresolvedThreads.size() + " unresolved threads, "
+                + waitingThreads.size() + " waiting]";
     }
 }

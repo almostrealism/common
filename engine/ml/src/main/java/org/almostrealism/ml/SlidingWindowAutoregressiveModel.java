@@ -92,21 +92,27 @@ public class SlidingWindowAutoregressiveModel extends AutoregressiveModel<Intege
 	 * Creates a generator over a language model, compiling the model for inference.
 	 *
 	 * @param model  the language model, consumed by this generator; it must not have been
-	 *               compiled elsewhere
+	 *               compiled elsewhere, and must score one window per forward pass
 	 * @param random the source of randomness for positive temperatures; may be null when only
 	 *               greedy decoding is used
+	 * @throws IllegalArgumentException if the model's batch size is not one; a model of the same
+	 *                                  weights at batch size one is built from
+	 *                                  {@link CausalLanguageModelConfig#withBatchSize(int)}
 	 */
 	public SlidingWindowAutoregressiveModel(CausalLanguageModel model, Random random) {
 		this(model, new PackedCollection(1), new PackedCollection(1), random);
 	}
 
 	/**
-	 * Creates a generator over a language model with the position and temperature it owns.
+	 * Creates a generator over a language model with the position and temperature it owns. A model
+	 * that does not {@link CausalLanguageModelConfig#requireSingleWindow score a single window} is
+	 * rejected before it is compiled, and everything allocated so far is released.
 	 *
 	 * @param model       the language model
 	 * @param position    the position, owned by this generator
 	 * @param temperature the temperature, owned by this generator
 	 * @param random      the source of randomness for positive temperatures
+	 * @throws IllegalArgumentException if the model's batch size is not one
 	 */
 	private SlidingWindowAutoregressiveModel(CausalLanguageModel model, PackedCollection position,
 											 PackedCollection temperature, Random random) {
@@ -121,6 +127,7 @@ public class SlidingWindowAutoregressiveModel extends AutoregressiveModel<Intege
 
 		CompiledModel compiled;
 		try {
+			model.getConfig().requireSingleWindow("Sliding-window decoding");
 			compiled = model.compile(false);
 		} catch (RuntimeException e) {
 			destroy();
