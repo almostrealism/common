@@ -21,10 +21,13 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Where each piece of content is, and how current that answer is.
@@ -296,6 +299,27 @@ public class ContentIndex implements ContentGroups {
 		 * @return true if the identifier is recorded
 		 */
 		public boolean contains(String identifier) { return primary.containsKey(identifier); }
+
+		/**
+		 * {@link #record Records} every provider and returns those whose content still needs
+		 * analysis. Content found under several paths is returned once, so a count of what is
+		 * returned counts items rather than paths; a provider with no identifier (an unreadable
+		 * file) is always returned.
+		 *
+		 * @param providers the providers to record
+		 * @param analysed  whether an identifier's content has already been analysed
+		 * @param <P>       the provider type
+		 * @return the providers whose content is not yet analysed, one per identifier
+		 */
+		public <P extends FileWaveDataProvider> List<P> recordPending(Stream<P> providers, Predicate<String> analysed) {
+			List<P> pending = new ArrayList<>();
+			Set<String> queued = new HashSet<>();
+			providers.forEach(provider -> {
+				String identifier = record(provider);
+				if (!analysed.test(identifier) && (identifier == null || queued.add(identifier))) pending.add(provider);
+			});
+			return pending;
+		}
 
 		/**
 		 * Replaces the index this builder came from with what has been recorded,

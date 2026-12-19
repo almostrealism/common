@@ -627,7 +627,6 @@ public class ReshapeProducer
 		}
 
 		if (!(producer instanceof Computation)) return null;
-		// TODO(review): confirm in CI that CompiledCellLoopTest still passes with this single-work-item guard
 		if (context == null || context.getKernelMaximum().orElse(0) != 1
 				|| !Countable.isFixedCount(producer)
 				|| Countable.countLong(producer) != 1) {
