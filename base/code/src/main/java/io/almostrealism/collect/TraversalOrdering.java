@@ -210,4 +210,23 @@ public interface TraversalOrdering extends IndexSet, Signature {
 			return new DelegatedTraversalOrdering(this, other);
 		}
 	}
+
+	/**
+	 * Returns the ordering of the elements of this ordering from logical index {@code offset}
+	 * on: index {@code i} of the result is mapped as this ordering maps {@code offset + i}. This
+	 * is the ordering of a view that starts {@code offset} elements into data laid out by this
+	 * ordering, and it addresses the same memory, so it has the same
+	 * {@link #getLength() length}.
+	 *
+	 * <p>The shift is only ever applied before an ordering that describes memory. A shift on its
+	 * own would address memory beyond the logical elements it maps, which no length could
+	 * describe, so it is never available as a layout by itself.</p>
+	 *
+	 * @param offset the logical index at which the result starts
+	 * @return this ordering if {@code offset} is zero, otherwise the shifted ordering
+	 * @throws IllegalArgumentException if {@code offset} is negative
+	 */
+	default TraversalOrdering from(int offset) {
+		return offset == 0 ? this : DefaultTraversalOrdering.shift(offset).compose(this);
+	}
 }

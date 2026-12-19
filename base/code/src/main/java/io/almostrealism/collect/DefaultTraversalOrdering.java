@@ -25,8 +25,9 @@ import java.util.OptionalInt;
  * A {@link TraversalOrdering} that maps every index to itself, optionally shifted by a constant
  * number of positions: {@link #indexOf(Expression)} returns {@code idx + offset}.
  *
- * <p>With no offset this is the identity ordering. A {@link #shift(int) shift} describes the
- * elements of a sequence from {@code offset} on, which is how the start of a view into the
+ * <p>With no offset this is the identity ordering. A shift, which only
+ * {@link TraversalOrdering#from(int)} creates, describes the elements of a sequence from
+ * {@code offset} on, which is how the start of a view into the
  * logical elements of an ordered collection is part of the view's single ordering: composing the
  * shift with the collection's ordering maps each element of the view to its position in memory.</p>
  *
@@ -68,12 +69,15 @@ public class DefaultTraversalOrdering implements TraversalOrdering {
 
 	/**
 	 * Returns the unbounded ordering that maps index {@code i} to position {@code offset + i}.
+	 * It is only created to be composed before another ordering, by
+	 * {@link TraversalOrdering#from(int)}, since on its own it addresses memory beyond its
+	 * logical elements and has no length that could bound that memory.
 	 *
 	 * @param offset the number of positions every index is shifted by
 	 * @return the shift
 	 * @throws IllegalArgumentException if {@code offset} is negative
 	 */
-	public static DefaultTraversalOrdering shift(int offset) {
+	static DefaultTraversalOrdering shift(int offset) {
 		if (offset < 0) {
 			throw new IllegalArgumentException("A shift must not be negative: " + offset);
 		}

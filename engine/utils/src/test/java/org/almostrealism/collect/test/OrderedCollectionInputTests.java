@@ -20,6 +20,7 @@ import io.almostrealism.code.ArgumentProvider;
 import io.almostrealism.code.ComputationBase;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.collect.CollectionVariable;
+import io.almostrealism.collect.DefaultTraversalOrdering;
 import io.almostrealism.collect.DelegatedTraversalOrdering;
 import io.almostrealism.collect.IndexSet;
 import io.almostrealism.collect.RepeatTraversalOrdering;
@@ -800,6 +801,100 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 		} catch (IllegalArgumentException expected) {
 			assertTrue(expected.getMessage(), expected.getMessage().contains("out of bounds"));
 		}
+	}
+
+	/**
+	 * Data read through an ordering that starts part way into ordered memory reads and contains
+	 * only its own elements: the shift that starts its ordering would give the index before it
+	 * and the index at its length stored elements outside it, so both are decided before the
+	 * ordering is applied. This holds for memory read through such an ordering directly, and for
+	 * the membership of a view of an ordered collection.
+	 */
+	@Test(timeout = 10000)
+	public void readsOutsideAnOrderedViewAreBounded() {
+		PackedCollection values = pack(10.0, 20.0, 30.0, 40.0);
+		Bytes shifted = new Bytes(2);
+		shifted.setDelegate(values, 0, new ExplicitIndexTraversalOrdering(pack(2, 0, 3, 1)).from(2));
+
+		assertEquals(2, shifted.getMemLength());
+		assertEquals(40.0, shifted.toDouble(0));
+		assertEquals(20.0, shifted.toDouble(1));
+		assertEquals("the index before the data is not one of its elements", 0.0, shifted.toDouble(-1));
+
+		try {
+			shifted.toDouble(2);
+			Assert.fail("index 2 is past the two elements of the data");
+		} catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("beyond the length"));
+		}
+
+		assertFalse(shifted.containsIndex(-1).orElseThrow());
+		assertTrue(shifted.containsIndex(1).orElseThrow());
+		assertFalse(shifted.containsIndex(2).orElseThrow());
+
+		PackedCollection permutation = permutation();
+		PackedCollection tail = permutation.range(shape(2), 2);
+		PackedCollection middle = permutation.range(shape(2), 1);
+
+		assertFalse(tail.containsIndex(-1).orElseThrow());
+		assertTrue(tail.containsIndex(0).orElseThrow());
+		assertTrue(tail.containsIndex(1).orElseThrow());
+		assertFalse(tail.containsIndex(2).orElseThrow());
+		assertFalse(middle.containsIndex(2).orElseThrow());
+		assertTrue("the collection itself still contains the element after the view",
+				permutation.containsIndex(3).orElseThrow());
+	}
+
+	/**
+	 * The ordering of the elements of an ordering from an offset on maps each index as the
+	 * original maps the index that many places later, and addresses the same memory, so it has
+	 * the same length; from offset zero it is the original ordering.
+	 */
+	@Test(timeout = 10000)
+	public void orderingFromOffsetAddressesTheSameMemory() {
+		TraversalOrdering table = new ExplicitIndexTraversalOrdering(pack(2, 0, 3, 1));
+		TraversalOrdering tail = table.from(2);
+
+		assertTrue(table.from(0) == table);
+		assertEquals(table.getLength(), tail.getLength());
+		assertEquals(3, tail.indexOf(0));
+		assertEquals(1, tail.indexOf(1));
+		assertEquals(tail, table.from(2));
+		assertFalse(tail.equals(table.from(1)));
+
+		try {
+			table.from(-1);
+			Assert.fail("a view cannot start before the first element");
+		} catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("negative"));
+		}
+	}
+
+	/**
+	 * A collection that keeps the memory it was allocated with cannot be given a layout that
+	 * addresses more elements than that memory holds, and the refusal leaves it unchanged; a
+	 * layout within that memory is accepted.
+	 */
+	@Test(timeout = 10000)
+	public void layoutBeyondOwnMemoryIsRefused() {
+		PackedCollection owned = pack(1.0, 2.0);
+
+		try {
+			owned.setDelegate(null, 0, new DefaultTraversalOrdering(4));
+			Assert.fail("a layout of four elements does not fit in memory of two");
+		} catch (HardwareException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("exceeds the 2 elements"));
+		}
+
+		Assert.assertNull(owned.getMemOrdering());
+		assertEquals(2, owned.getDelegatedLength());
+		assertTrue(Arrays.equals(new double[] { 1.0, 2.0 }, owned.toArray()));
+
+		TraversalOrdering swap = new ExplicitIndexTraversalOrdering(pack(1, 0));
+		owned.setDelegate(null, 0, swap);
+		assertEquals(swap, owned.getMemOrdering());
+		assertEquals(2.0, owned.toDouble(0));
+		assertEquals(1.0, owned.toDouble(1));
 	}
 
 	/**

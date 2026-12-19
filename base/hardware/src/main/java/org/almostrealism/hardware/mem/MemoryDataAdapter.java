@@ -263,14 +263,26 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	 * checked, since it decides the {@link #getDelegatedLength() delegated length}, and the
 	 * previous ordering is restored when the delegate is refused, so a refused call changes
 	 * nothing.</p>
+	 *
+	 * <p>Data that keeps the memory it already has (a {@code null} delegate) cannot be given a
+	 * layout that addresses more elements than that memory, which is not reallocated.</p>
+	 *
+	 * @throws HardwareException if this data has memory of its own, {@code m} is {@code null},
+	 *                           and {@code order} addresses more elements than that memory
 	 */
 	@Override
 	public void setDelegate(MemoryData m, int offset, TraversalOrdering order) {
 		TraversalOrdering previous = getMemOrdering();
+		// TODO(review): a shorter layout on owned memory makes later deallocate calls pass the shorter length
+		int allocated = getDelegate() == null && mem != null ? getDelegatedLength() : -1;
 		if (order != previous) setLayout(order);
 
 		try {
 			checkDelegate(m, offset);
+			if (m == null && allocated >= 0 && getDelegatedLength() > allocated) {
+				throw new HardwareException("A layout of " + getDelegatedLength() +
+						" elements exceeds the " + allocated + " elements of the memory of this data");
+			}
 		} catch (RuntimeException e) {
 			if (order != previous) setLayout(previous);
 			throw e;

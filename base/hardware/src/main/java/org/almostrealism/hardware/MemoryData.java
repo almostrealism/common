@@ -19,7 +19,6 @@ package org.almostrealism.hardware;
 import io.almostrealism.code.Memory;
 import io.almostrealism.code.MemoryProvider;
 import io.almostrealism.collect.TraversableExpression;
-import io.almostrealism.collect.DefaultTraversalOrdering;
 import io.almostrealism.collect.TraversalOrdering;
 import io.almostrealism.expression.DoubleConstant;
 import io.almostrealism.expression.Expression;
@@ -734,7 +733,7 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 					" extends beyond the " + getMemLength() + " elements of its delegate");
 		}
 
-		TraversalOrdering inherited = offset == 0 ? layout : DefaultTraversalOrdering.shift(offset).compose(layout);
+		TraversalOrdering inherited = layout.from(offset);
 		return order == null ? inherited : order.compose(inherited);
 	}
 
@@ -808,22 +807,24 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	/**
 	 * Returns the double value at the specified index.
 	 *
-	 * <p>If a {@link TraversalOrdering} is set, the logical index is mapped through the ordering
-	 * to find the physical memory location. Returns 0.0 for out-of-bounds negative indices. When no
-	 * ordering is set, a positive index at or beyond {@link #getMemLength()} is out of range and is
-	 * rejected, matching {@link #toArray(int, int)}.</p>
+	 * <p>A negative index reads as 0.0, and an index at or beyond {@link #getMemLength()} is out
+	 * of range and is rejected, matching {@link #toArray(int, int)}. Both are decided before a
+	 * {@link TraversalOrdering} is applied: the ordering of a view of ordered data starts with a
+	 * shift into its delegate, which would otherwise map such an index to a stored element
+	 * outside the view. Within range, the index is mapped through the ordering, if any, to find
+	 * where the element is stored, and an element the ordering leaves absent reads as 0.0.</p>
 	 *
 	 * @param index The logical index
 	 * @return The double value at that index
-	 * @throws IllegalArgumentException If no ordering is set and {@code index} is at or beyond the length of this data
+	 * @throws IllegalArgumentException If {@code index} is at or beyond the length of this data
 	 */
 	default double toDouble(int index) {
-		if (getMemOrdering() == null) {
-			if (index < 0) return 0.0;
-			if (index >= getMemLength()) {
-				throw new IllegalArgumentException("Array extends beyond the length of this MemoryData");
-			}
+		if (index < 0) return 0.0;
+		if (index >= getMemLength()) {
+			throw new IllegalArgumentException("Array extends beyond the length of this MemoryData");
+		}
 
+		if (getMemOrdering() == null) {
 			return getMem().toDouble(getOffset() + index);
 		}
 
@@ -953,17 +954,21 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Membership agrees with {@link #toDouble(int)}: when a {@link #getMemOrdering() memory
-	 * ordering} is applied, an index is a member when the ordering gives it a physical position
-	 * (an absent element reads as zero); otherwise every index within {@link #getMemLength()}
-	 * is a member.</p>
+	 * <p>Membership agrees with {@link #toDouble(int)}: an index is a member when it lies within
+	 * {@link #getMemLength()} and, when a {@link #getMemOrdering() memory ordering} is applied,
+	 * the ordering also gives it a position in memory (an absent element reads as zero). The
+	 * range is part of the condition even with an ordering, since the shift that starts the
+	 * ordering of a view would give an index outside the view a position. An index known to be
+	 * out of range is not looked up in the ordering at all, since a lookup table cannot be read
+	 * there.</p>
 	 */
 	@Override
 	default Expression<Boolean> containsIndex(Expression<Integer> index) {
+		Expression<Boolean> inRange = index.greaterThanOrEqual(0).and(index.lessThan(getMemLength()));
 		TraversalOrdering order = getMemOrdering();
-		if (order != null) return order.containsIndex(index);
+		if (order == null || !inRange.booleanValue().orElse(true)) return inRange;
 
-		return index.greaterThanOrEqual(0).and(index.lessThan(getMemLength()));
+		return inRange.and(order.containsIndex(index));
 	}
 
 	/**
