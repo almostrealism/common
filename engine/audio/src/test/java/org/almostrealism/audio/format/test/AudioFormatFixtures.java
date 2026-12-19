@@ -23,6 +23,9 @@ import java.io.File;
 import java.io.IOException;
 import java.net.URISyntaxException;
 import java.net.URL;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -120,6 +123,52 @@ public final class AudioFormatFixtures {
 		tag[1] = 'A';
 		tag[2] = 'G';
 		return tag;
+	}
+
+	/**
+	 * Returns an ID3v2.4 tag with a payload of a given size, the payload holding
+	 * false frame syncs so that a scanner which reads into the tag would find
+	 * them.
+	 *
+	 * @param size the payload size in bytes, below 2^28
+	 * @return the tag's 10-byte header followed by its payload
+	 */
+	public static byte[] id3v2(int size) {
+		byte[] header = { 'I', 'D', '3', 4, 0, 0,
+				(byte) ((size >>> 21) & 0x7F), (byte) ((size >>> 14) & 0x7F),
+				(byte) ((size >>> 7) & 0x7F), (byte) (size & 0x7F) };
+		byte[] payload = new byte[size];
+		for (int i = 0; i < size; i += 13) payload[i] = (byte) 0xFF;
+		return join(header, payload);
+	}
+
+	/**
+	 * Returns an APEv2 tag: a 32-byte header, an item area of a given size and a
+	 * 32-byte footer. The header and footer both declare the tag size as the item
+	 * area plus the footer, as the format specifies.
+	 *
+	 * @param items the size of the item area in bytes
+	 * @return the tag's bytes
+	 */
+	public static byte[] ape(int items) {
+		return join(join(apeHeader(items, true), new byte[items]), apeHeader(items, false));
+	}
+
+	/**
+	 * Returns an APEv2 tag header or footer.
+	 *
+	 * @param items  the size of the tag's item area in bytes
+	 * @param header true for the header, false for the footer
+	 * @return the 32 bytes
+	 */
+	public static byte[] apeHeader(int items, boolean header) {
+		ByteBuffer buffer = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN);
+		buffer.put("APETAGEX".getBytes(StandardCharsets.US_ASCII));
+		buffer.putInt(2000);
+		buffer.putInt(items + 32);
+		buffer.putInt(0);
+		buffer.putInt(header ? 0xA0000000 : 0x80000000);
+		return buffer.array();
 	}
 
 	/**

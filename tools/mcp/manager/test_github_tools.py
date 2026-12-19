@@ -20,6 +20,7 @@ if _MANAGER_DIR not in sys.path:
 from manager_test_support import (  # noqa: E402
     server, _grant_all_scopes, _grant_scopes, _clear_scopes,
     _set_workspaces, _clear_workspaces, _reset_workspace_cache,
+    _no_review_threads,
 )
 from inference import Synthesis  # noqa: E402
 
@@ -242,6 +243,7 @@ class TestGithubPrCheckStatus(unittest.TestCase):
 
     def setUp(self):
         _grant_all_scopes()
+        _no_review_threads(self)
 
     def _make_pr(self, number, sha="abc123", ref="feature/x"):
         return {
@@ -254,7 +256,7 @@ class TestGithubPrCheckStatus(unittest.TestCase):
         """Build a mock workflow runs API response."""
         return {"workflow_runs": [
             {
-                "id": r.get("id", 1),
+                "id": r.get("id", n + 1),
                 "name": r.get("name", "CI"),
                 "status": r.get("status", "completed"),
                 "conclusion": r.get("conclusion", "success"),
@@ -263,13 +265,13 @@ class TestGithubPrCheckStatus(unittest.TestCase):
                 "updated_at": "2026-04-24T00:01:00Z",
                 "html_url": "https://github.com/owner/repo/actions/runs/1",
             }
-            for r in runs_data
+            for n, r in enumerate(runs_data)
         ]}
 
     def _make_checks(self, checks_data):
         return {"check_runs": [
             {
-                "id": c.get("id", 1),
+                "id": c.get("id", n + 1),
                 "name": c.get("name", "test"),
                 "status": c.get("status", "completed"),
                 "conclusion": c.get("conclusion", "success"),
@@ -278,7 +280,7 @@ class TestGithubPrCheckStatus(unittest.TestCase):
                 "completed_at": "2026-04-24T00:01:00Z",
                 "details_url": c.get("details_url", ""),
             }
-            for c in checks_data
+            for n, c in enumerate(checks_data)
         ]}
 
     @patch.object(server, "_resolve_github_repo",
@@ -351,6 +353,7 @@ class TestGithubPrCheckStatus(unittest.TestCase):
     def test_lookup_pr_by_branch(self, mock_gh, mock_repo):
         mock_gh.side_effect = [
             [self._make_pr(7, sha="sha7")],  # PR list
+            self._make_pr(7, sha="sha7"),  # PR detail
             self._make_runs("sha7", [{"head_sha": "sha7"}]),
             {"check_runs": []},
         ]

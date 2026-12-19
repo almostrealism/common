@@ -332,6 +332,81 @@ class TestCompanionPrCoverage(unittest.TestCase):
                 self.assertEqual([], companion_prs.companion_repos("ws-companion", "", ""),
                                  (claimed, own))
 
+    def test_dependent_repos_reports_what_the_scope_check_left_out(self):
+        """A repository left out by the scope check is returned as unconfirmed,
+        so a caller that must fail closed can tell it from no companion."""
+        import companion_prs
+        configured = [github_api._extract_owner_repo(url)
+                      for url in WORKSTREAM["dependentRepos"]]
+        with patch.object(server, "_find_workstream", return_value=WORKSTREAM), \
+             patch.object(server, "_get_workspace_scopes", return_value=["T-OWN"]), \
+             patch.object(workspace_map, "_workspaces_naming_org", return_value=None), \
+             patch.object(server, "_workspace_for_workstream", return_value="T-OWN"):
+            self.assertEqual(([], configured, None),
+                             companion_prs.dependent_repos("ws-companion", "", ""))
+        with patch.object(server, "_find_workstream", return_value=WORKSTREAM), \
+             patch.object(server, "_get_workspace_scopes", return_value=[]):
+            self.assertEqual((configured, [], None),
+                             companion_prs.dependent_repos("ws-companion", "", ""))
+            self.assertEqual(([], [], None),
+                             companion_prs.dependent_repos("ws-companion", "org", "r"))
+
+    def test_dependent_repos_reports_an_unreadable_workstream(self):
+        """A workstream that resolves but cannot be read (the controller failed,
+        or it is out of scope) leaves its companions unknown, which is reported
+        as an error rather than as a workstream with no dependents."""
+        import companion_prs
+        with patch.object(server, "_find_workstream", return_value=None):
+            readable, unconfirmed, error = companion_prs.dependent_repos(
+                "ws-companion", "", "")
+            self.assertEqual(([], []), (readable, unconfirmed))
+            self.assertEqual("workstream ws-companion could not be read, so its "
+                             "dependent repositories are unknown", error)
+            self.assertEqual([], companion_prs.companion_repos("ws-companion", "", ""))
+        with patch.object(server, "_find_workstream", return_value=None) as find, \
+             patch.object(server, "_get_token_workstream_id", return_value=None):
+            self.assertEqual(([], [], None), companion_prs.dependent_repos("", "", ""))
+            find.assert_not_called()
+
+    def test_dependent_repos_reports_a_malformed_dependent_list(self):
+        """A dependentRepos that is not a list of strings leaves the companions
+        unknown, so it is reported as an error, never read as no dependents;
+        a missing or null field still means no dependents."""
+        import companion_prs
+        for malformed in ("https://github.com/example-lib/framework-dep.git",
+                          {"url": "https://github.com/example-lib/framework-dep.git"},
+                          ["https://github.com/example-lib/framework-dep.git", 7]):
+            with patch.object(server, "_find_workstream",
+                              return_value=dict(WORKSTREAM, dependentRepos=malformed)):
+                self.assertEqual(
+                    ([], [], "workstream ws-companion lists its dependent "
+                             "repositories in an unreadable form, so they are unknown"),
+                    companion_prs.dependent_repos("ws-companion", "", ""), malformed)
+        absent = {k: v for k, v in WORKSTREAM.items() if k != "dependentRepos"}
+        for ws in (absent, dict(WORKSTREAM, dependentRepos=None)):
+            with patch.object(server, "_find_workstream", return_value=ws):
+                self.assertEqual(([], [], None),
+                                 companion_prs.dependent_repos("ws-companion", "", ""))
+
+    def test_dependent_repos_reports_an_unparseable_entry(self):
+        """An entry that is not a GitHub repository URL names a dependency that
+        was never inspected, so it is an error alongside the entries that did
+        parse; a listing tool still reads only those."""
+        import companion_prs
+        for bad in ("git@gitlab.com:example-lib/other.git",
+                    "https://github.com/example-lib/framework-dep/pull/42", ""):
+            mixed = dict(WORKSTREAM, dependentRepos=[
+                bad, "git@github.com:example-lib/framework-dep.git"])
+            with patch.object(server, "_find_workstream", return_value=mixed):
+                self.assertEqual(
+                    ([("example-lib", "framework-dep")], [],
+                     "workstream ws-companion lists 1 dependent repository "
+                     "entr(ies) that are not GitHub repository URLs, so those "
+                     "dependencies are unknown"),
+                    companion_prs.dependent_repos("ws-companion", "", ""), bad)
+                self.assertEqual([("example-lib", "framework-dep")],
+                                 companion_prs.companion_repos("ws-companion", "", ""))
+
     def test_dependent_listed_twice_in_different_case_is_covered_once(self):
         """GitHub matches owner and repository without regard to case, so a
         repository listed twice is read once, under its first spelling."""
