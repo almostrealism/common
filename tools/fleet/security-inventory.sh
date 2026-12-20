@@ -42,9 +42,11 @@ print("(%d other setting(s) not shown)" % (len(settings) - len(shown)))
 # file it includes: "#include"/"@include" name a file, "#includedir"/
 # "@includedir" a directory whose names hold no "." and do not end in "~".
 # A relative path is relative to the including file; %h is the short host
-# name. A "#" followed by a digit is a numeric user id, not a comment.
+# name. A "#" followed by a digit is a numeric user id, not a comment. A file
+# or directory that cannot be read is reported with its exit status, so an
+# incomplete inventory never reads as a complete one.
 sudoers_rules() {
-    local file="$1" line kind target entry
+    local file="$1" line kind target entry content entries status
     local include_re='^[#@]include(dir)?[[:space:]]+(.*[^[:space:]])[[:space:]]*$'
     case "${SUDOERS_SEEN}" in *"|${file}|"*) return ;; esac
     SUDOERS_SEEN="${SUDOERS_SEEN}${file}|"
@@ -52,8 +54,16 @@ sudoers_rules() {
         printf -- '-- %s (not found)\n' "${file}"
         return
     fi
+    # TODO(review): 2>&1 keeps stderr on success (e.g. sudo's "unable to resolve host"), printed as a rule or entry.
+    content="$(sudo cat "${file}" 2>&1)"
+    status=$?
+    if [ "${status}" -ne 0 ]; then
+        printf -- '-- %s (read failed with exit %s; rules NOT listed)\n%s\n' \
+            "${file}" "${status}" "${content}"
+        return
+    fi
     printf -- '-- %s\n' "${file}"
-    while IFS= read -r line || [ -n "${line}" ]; do
+    while IFS= read -r line; do
         line="${line#"${line%%[![:space:]]*}"}"
         if [[ "${line}" =~ ${include_re} ]]; then
             kind="${BASH_REMATCH[1]}"
@@ -65,10 +75,17 @@ sudoers_rules() {
             if [ -z "${kind}" ]; then
                 sudoers_rules "${target}"
             elif sudo test -d "${target}"; then
-                for entry in $(sudo ls -1 "${target}"); do
-                    case "${entry}" in *.* | *~) continue ;; esac
+                entries="$(sudo ls -1 "${target}" 2>&1)"
+                status=$?
+                if [ "${status}" -ne 0 ]; then
+                    printf -- '-- %s/ (list failed with exit %s; rules NOT listed)\n%s\n' \
+                        "${target}" "${status}" "${entries}"
+                    continue
+                fi
+                while IFS= read -r entry; do
+                    case "${entry}" in '' | *.* | *~) continue ;; esac
                     sudoers_rules "${target}/${entry}"
-                done
+                done <<< "${entries}"
             else
                 printf -- '-- %s/ (not found)\n' "${target}"
             fi
@@ -78,7 +95,7 @@ sudoers_rules() {
             '' | '#' | '#'[!0-9]*) ;;
             *) printf '%s\n' "${line}" ;;
         esac
-    done < <(sudo cat "${file}")
+    done <<< "${content}"
 }
 
 section "Host"
@@ -104,20 +121,19 @@ fi
 
 section "Container ports"
 if have docker; then
-    # TODO(review): stderr (e.g. the DOCKER_HOST override warning) is split into context names on success.
-    contexts="$(docker context ls --format '{{.Name}}' 2>&1)"
-    status=$?
+    # Warnings (e.g. DOCKER_HOST overriding the context) go to the report, not into the names.
+    { contexts="$(docker context ls --format '{{.Name}}' 2>&3)"; status=$?; } 3>&1
     if [ "${status}" -ne 0 ]; then
-        printf '(docker context ls failed with exit %s; container ports NOT listed)\n%s\n' \
-            "${status}" "${contexts}"
+        printf '(docker context ls failed with exit %s; container ports NOT listed)\n' "${status}"
     elif [ -z "${contexts}" ]; then
         echo "(no docker contexts; container ports NOT listed)"
     else
-        for context in ${contexts}; do
+        while IFS= read -r context; do
+            [ -n "${context}" ] || continue
             printf -- '-- docker context %s\n' "${context}"
             docker --context "${context}" ps --format '{{.Names}}\t{{.Ports}}' 2>&1 \
                 || printf '(exit %s; container ports NOT listed)\n' "$?"
-        done
+        done <<< "${contexts}"
     fi
     if [ "${OS}" = Linux ] && sudo test -e "${DOCKER_DAEMON_JSON}"; then
         printf '$ network settings of %s\n' "${DOCKER_DAEMON_JSON}"

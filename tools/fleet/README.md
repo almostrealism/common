@@ -228,7 +228,8 @@ firewall rules, its Tailscale serve and funnel settings, any public tunnel
 configuration, the accounts with root-equivalent access (every uid 0
 account, the `sudo`, `wheel`, `admin` and `docker` groups, and every rule
 sudo reads, with or without a password, following `#include`/`@include`
-and `#includedir`/`@includedir` from `/etc/sudoers` as sudo does), its SSH
+and `#includedir`/`@includedir` from `/etc/sudoers` as sudo does, and
+naming any file or directory it could not read), its SSH
 server settings, and on macOS whether an Apple account is signed in. Run
 it on each host as an administrator:
 

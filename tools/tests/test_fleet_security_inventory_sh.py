@@ -197,6 +197,38 @@ class LinuxInventoryTests(SecurityInventoryTestBase):
         self.assertIn("-- /nonexistent.d/ (not found)", out)
         self.assertIn("-- /nonexistent (not found)", out)
 
+    def test_unreadable_sudoers_file_is_reported(self):
+        extra = os.path.join(self.root, "extra")
+        self._stub("sudo", textwrap.dedent("""\
+            if [ "$1" = cat ] && [ "$2" = "%s" ]; then
+                echo "cat: permission denied" >&2; exit 1
+            fi
+            exec "$@\"""" % extra))
+        out = self.run_inventory()
+        self.assertIn("-- %s (read failed with exit 1; rules NOT listed)" % extra, out)
+        self.assertIn("cat: permission denied", out)
+        self.assertNotIn("dave ALL", out)
+        self.assertIn("bob ALL=(ALL) ALL", out)
+
+    def test_unlistable_sudoers_directory_is_reported(self):
+        sudoers_dir = os.path.join(self.root, "sudoers.d")
+        self._stub("sudo", textwrap.dedent("""\
+            if [ "$1" = ls ]; then echo "ls: permission denied" >&2; exit 2; fi
+            exec "$@\""""))
+        out = self.run_inventory()
+        self.assertIn("-- %s/ (list failed with exit 2; rules NOT listed)" % sudoers_dir, out)
+        self.assertIn("ls: permission denied", out)
+        self.assertNotIn("bob ALL", out)
+        self.assertIn("dave ALL=(ALL) NOPASSWD: ALL", out)
+
+    def test_includedir_entry_with_a_space_is_read_whole(self):
+        sudoers_dir = os.path.join(self.root, "sudoers.d")
+        self._write(os.path.join(sudoers_dir, "ops team"), "erin ALL=(ALL) ALL\n")
+        out = self.run_inventory()
+        self.assertIn("-- %s/ops team\n" % sudoers_dir, out)
+        self.assertIn("erin ALL=(ALL) ALL", out)
+        self.assertNotIn("(not found)", out)
+
     def test_reports_every_uid_zero_account_without_password_fields(self):
         out = self.run_inventory()
         self.assertIn("uid 0: root", out)
@@ -214,6 +246,20 @@ class LinuxInventoryTests(SecurityInventoryTestBase):
         out = self.run_inventory()
         self.assertIn("(docker context ls failed with exit 3; container ports NOT listed)", out)
         self.assertIn("cannot read context store", out)
+
+    def test_docker_context_warning_is_not_taken_for_context_names(self):
+        self._stub("docker", textwrap.dedent("""\
+            if [ "$1" = context ]; then
+                echo "Warning: DOCKER_HOST environment variable overrides the active context." >&2
+                printf 'default\\nremote\\n'; exit 0
+            fi
+            printf 'controller-%s\\t0.0.0.0:7780->7780/tcp\\n' "$2\""""))
+        out = self.run_inventory()
+        self.assertIn("Warning: DOCKER_HOST environment variable overrides", out)
+        self.assertIn("-- docker context default\ncontroller-default", out)
+        self.assertIn("-- docker context remote\ncontroller-remote", out)
+        self.assertEqual(2, out.count("-- docker context "))
+        self.assertNotIn("NOT listed", out)
 
     def test_no_docker_contexts_is_reported(self):
         self._stub("docker", "exit 0")
