@@ -18,6 +18,7 @@ package io.almostrealism.collect;
 
 import io.almostrealism.code.ArgumentProvider;
 import io.almostrealism.expression.BooleanConstant;
+import io.almostrealism.expression.Conditional;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.relation.Delegated;
 
@@ -68,15 +69,22 @@ public class DelegatedTraversalOrdering implements TraversalOrdering, Delegated<
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Returns {@code delegate.indexOf(order.indexOf(idx))}. When the first ordering maps the
-	 * index to a known negative position (an absent element), that position is returned and the
-	 * second ordering is not asked to map it, since doing so would read its index table out of
-	 * bounds.</p>
+	 * <p>Returns {@code delegate.indexOf(order.indexOf(idx))}. A negative position from the first
+	 * ordering is an absent element: it is returned as it is, and the second ordering is never
+	 * asked to map it, since doing so would read its index table out of bounds or turn the absent
+	 * element into a stored one. A position known to be negative is returned directly, one that
+	 * cannot be negative is mapped directly, and any other is guarded by a {@link Conditional} on
+	 * its sign, so generated code consults the second ordering only for a position that exists.</p>
 	 */
 	@Override
 	public Expression<Integer> indexOf(Expression<Integer> idx) {
 		Expression<Integer> position = order.indexOf(idx);
-		return position.upperBound(null).orElse(0) < 0 ? position : getDelegate().indexOf(position);
+		if (position.upperBound(null).orElse(0) < 0) return position;
+
+		Expression<Integer> mapped = getDelegate().indexOf(position);
+		if (!position.isPossiblyNegative()) return mapped;
+
+		return (Expression<Integer>) Conditional.of(position.greaterThanOrEqual(0), mapped, position);
 	}
 
 	/**
@@ -85,15 +93,17 @@ public class DelegatedTraversalOrdering implements TraversalOrdering, Delegated<
 	 * <p>A logical index is a member when the first ordering gives it a position and the
 	 * second ordering gives that position a position in turn. When the first position is
 	 * known to be negative, the index is not a member and the second ordering is never
-	 * asked about it. Otherwise both tests are combined with a short-circuiting conjunction,
-	 * so generated code evaluates the second test only for a position that exists.</p>
+	 * asked about it. Otherwise the second test is the positive branch of a {@link Conditional}
+	 * on the first, not a conjunction, whose operands generated code evaluates all of: the
+	 * second test is evaluated only for a position that exists.</p>
 	 */
 	@Override
 	public Expression<Boolean> containsIndex(Expression<Integer> index) {
 		Expression<Integer> position = order.indexOf(index);
 		if (position.upperBound(null).orElse(0) < 0) return new BooleanConstant(false);
 
-		return order.containsIndex(index).and(getDelegate().containsIndex(position));
+		return Conditional.of(order.containsIndex(index),
+				getDelegate().containsIndex(position), new BooleanConstant(false));
 	}
 
 	/**

@@ -17,13 +17,16 @@
 package org.almostrealism.collect.test;
 
 import io.almostrealism.code.ArgumentProvider;
+import io.almostrealism.collect.DefaultTraversalOrdering;
 import io.almostrealism.collect.DelegatedTraversalOrdering;
 import io.almostrealism.collect.RepeatTraversalOrdering;
 import io.almostrealism.collect.TraversalOrdering;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.expression.Conditional;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.IntegerConstant;
 import io.almostrealism.expression.StaticReference;
+import io.almostrealism.kernel.KernelIndex;
 import org.almostrealism.collect.CompressedRowTraversalOrdering;
 import org.almostrealism.collect.ExplicitIndexTraversalOrdering;
 import org.almostrealism.collect.computations.CollectionProvider;
@@ -199,6 +202,38 @@ public class CollectionOrderingTests extends TestSuiteBase {
 		assertFalse(composed.containsIndex(new IntegerConstant(1)).booleanValue().orElseThrow());
 		assertEquals(1, composed.indexOf(0));
 		assertEquals(-1, composed.indexOf(1));
+	}
+
+	/**
+	 * When the first ordering of a composition may give an index a negative (absent) position
+	 * at run time, the second ordering is consulted only behind a conditional on that position,
+	 * for both the position and the membership: a conjunction evaluates all of its operands, so
+	 * the second ordering would otherwise map the absent position, reading an index table out of
+	 * bounds or giving the absent element a stored position. A first ordering that cannot give a
+	 * negative position is composed without a guard.
+	 */
+	@Test(timeout = 10000)
+	public void composedOrderingGuardsAbsentPositions() {
+		TraversalOrdering sparse = idx -> (Expression<Integer>) idx.subtract(1);
+		TraversalOrdering shift = new DefaultTraversalOrdering(4).from(2);
+		DelegatedTraversalOrdering composed = new DelegatedTraversalOrdering(sparse, shift);
+		Expression<Integer> index = new KernelIndex().withLimit(4);
+
+		Expression<Integer> position = composed.indexOf(index);
+		assertTrue(position.getClass().getSimpleName(), position instanceof Conditional);
+		assertTrue("an absent position stays negative", position.getChildren().get(2).isPossiblyNegative());
+
+		Expression<Boolean> member = composed.containsIndex(index);
+		assertTrue(member.getClass().getSimpleName(), member instanceof Conditional);
+		assertFalse(member.getChildren().get(2).booleanValue().orElseThrow());
+
+		assertEquals(-1, composed.indexOf(0));
+		assertEquals(2, composed.indexOf(1));
+		assertFalse(composed.containsIndex(new IntegerConstant(0)).booleanValue().orElseThrow());
+		assertTrue(composed.containsIndex(new IntegerConstant(1)).booleanValue().orElseThrow());
+
+		DelegatedTraversalOrdering shifted = new DelegatedTraversalOrdering(new DefaultTraversalOrdering(4).from(1), shift);
+		assertFalse(shifted.indexOf(index) instanceof Conditional);
 	}
 
 	/**

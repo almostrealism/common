@@ -640,6 +640,36 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 	}
 
 	/**
+	 * The bulk writers that compute a value for every logical element, a function of the position
+	 * (through {@link PackedCollection#identityFill()}) and a replacement of the existing value,
+	 * write each element the ordering stores where it is read, and leave an absent element absent
+	 * rather than refusing to write it. On a view of ordered data they write only the view's own
+	 * elements.
+	 */
+	@Test(timeout = 60000)
+	public void bulkWritersOfCompactCollectionWriteOnlyStoredElements() {
+		PackedCollection compact = compact();
+
+		compact.identityFill();
+		assertLaidOutByShape(new double[] { 1.0, 0.0, 0.0, 1.0 }, compact);
+
+		compact.replace(v -> v * 2.0 + 1.0);
+		assertLaidOutByShape(new double[] { 3.0, 0.0, 0.0, 3.0 }, compact);
+
+		PackedCollection stored = pack(5.0, 6.0);
+		PackedCollection skew = ordered(shape(2, 2), stored, new ExplicitIndexTraversalOrdering(pack(-1, 0, 1, -1)));
+		skew.identityFill();
+		assertLaidOutByShape(new double[] { 0.0, 0.0, 0.0, 0.0 }, skew);
+		assertEquals("the stored off-diagonal entries are written", 0.0, stored.toDouble(0));
+		assertEquals(0.0, stored.toDouble(1));
+
+		PackedCollection values = pack(10.0, 20.0, 30.0, 40.0);
+		PackedCollection permutation = ordered(shape(4), values, new ExplicitIndexTraversalOrdering(pack(2, 0, 3, 1)));
+		permutation.range(shape(2), 2).replace(v -> v + 1.0);
+		assertLaidOutByShape(new double[] { 30.0, 10.0, 41.0, 21.0 }, permutation);
+	}
+
+	/**
 	 * Copying an ordered collection, or a view at an offset into one, gives a collection that reads
 	 * the same elements and owns its own memory: the copy takes the layout's backing memory, not as
 	 * many leading positions as there are logical elements.

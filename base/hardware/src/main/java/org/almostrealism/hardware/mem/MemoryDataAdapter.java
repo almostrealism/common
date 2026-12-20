@@ -427,7 +427,7 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	 * Writes {@code values.applyAsDouble(i)} to every element {@code i} of this data that its
 	 * {@link #getMemOrdering() memory ordering} stores, each where {@link #toDouble(int)} reads
 	 * it. Elements the ordering leaves absent, and memory outside this data's elements, are left
-	 * untouched. Without an ordering, every element is written.
+	 * untouched. Without an ordering, every element is written, in one transfer.
 	 *
 	 * <p>The ordering is consulted once for each logical element, so the cost is proportional to
 	 * the logical length of this data even when the ordering stores far fewer elements.</p>
@@ -436,9 +436,14 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	 */
 	protected void setStoredMem(IntToDoubleFunction values) {
 		TraversalOrdering order = getMemOrdering();
+		if (order == null) {
+			setMem(0, IntStream.range(0, getMemLength()).mapToDouble(values).toArray());
+			return;
+		}
+
 		Memory memory = getMem();
 		IntStream.range(0, getMemLength()).forEach(i -> {
-			int position = order == null ? i : order.indexOf(i);
+			int position = order.indexOf(i);
 			if (position >= 0) {
 				MemoryData.setMem(memory, storedIndex(position), new double[] { values.applyAsDouble(i) }, 0, 1);
 			}

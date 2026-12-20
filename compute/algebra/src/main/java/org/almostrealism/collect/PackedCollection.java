@@ -776,20 +776,21 @@ public class PackedCollection extends MemoryDataAdapter
 	}
 
 	/**
-	 * Fills all elements of this collection using the given supplier.
+	 * Fills all elements of this collection using the given supplier. With a memory ordering,
+	 * only the elements the ordering stores are written, as {@link #replace} writes them.
 	 *
-	 * @param values the supplier invoked once per element
+	 * @param values the supplier invoked once per element written
 	 * @return this collection
 	 */
 	public PackedCollection fill(DoubleSupplier values) {
-		double[] data = IntStream.range(0, getMemLength()).mapToDouble(i -> values.getAsDouble()).toArray();
-		setMem(data);
+		setStoredMem(i -> values.getAsDouble());
 		return this;
 	}
 
 	/**
 	 * Fills this collection using the given function, which receives the multi-dimensional
-	 * position array for each element.
+	 * position array for each element. With a memory ordering, only the elements the ordering
+	 * stores are written, as {@link #replace} writes them.
 	 *
 	 * @param f the function mapping a position array to a double value
 	 * @return this collection
@@ -797,20 +798,21 @@ public class PackedCollection extends MemoryDataAdapter
 	public PackedCollection fill(Function<int[], Double> f) {
 		double[] data = new double[getMemLength()];
 		getShape().stream().forEach(pos -> data[getShape().index(pos)] = f.apply(pos));
-		setMem(data);
+		setStoredMem(i -> data[i]);
 		return this;
 	}
 
 	/**
 	 * Replaces every element of this collection by applying the given operator to the existing value.
+	 * With a memory ordering, the elements it leaves absent have no memory to write and stay absent;
+	 * only the stored elements are replaced, each where it is read.
 	 *
 	 * @param f the operator that maps each existing value to a new value
 	 * @return this collection
 	 */
 	public PackedCollection replace(DoubleUnaryOperator f) {
 		double[] in = toArray(0, getMemLength());
-		double[] data = IntStream.range(0, getMemLength()).mapToDouble(i -> f.applyAsDouble(in[i])).toArray();
-		setMem(data);
+		setStoredMem(i -> f.applyAsDouble(in[i]));
 		return this;
 	}
 
