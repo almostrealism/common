@@ -92,6 +92,13 @@ class SetupOrderTests(unittest.TestCase):
                 continue
             self.assertIn("as_service /bin/bash", line)
 
+    def test_service_commands_start_in_the_service_accounts_home(self):
+        """Run from the administrator's 750 home, Maven's launcher loops forever as the account."""
+        src = _source()
+        body = src[src.index("as_service() {"):]
+        body = body[:body.index("\n}\n")]
+        self.assertIn('sudo -u "${SERVICE_USER}" -H env -i -C "${SERVICE_HOME}"', body)
+
     def test_a_running_host_server_is_left_to_the_deploy_workflow(self):
         src = _source()
         running = src.index('= active ]; then')
@@ -311,6 +318,80 @@ class WriteAsServiceTests(unittest.TestCase):
         result = _write_as_service(self.target, "TOKEN=secret\n")
         self.assertNotEqual(0, result.returncode)
         self.assertEqual([], os.listdir(self.dir))
+
+
+def _choose_server(script_dir, hostname, server="", assume_yes=True):
+    """Runs host.sh's server-name choice with a stand-in hostname; prints the name chosen."""
+    src = _source()
+    start = src.index("# Whether there is a terminal to ask on.")
+    end = src.index("# Runs a command as the service account")
+    bin_dir = tempfile.mkdtemp()
+    with open(os.path.join(bin_dir, "hostname"), "w") as handle:
+        handle.write("#!/bin/sh\nprintf '%s\\n' \"$HOSTNAME_STUB\"\n")
+    os.chmod(os.path.join(bin_dir, "hostname"), 0o755)
+    block = src[start:end]
+    probe = "have_tty() { { : < /dev/tty; } 2>/dev/null; }"
+    if probe not in block:
+        raise AssertionError("host.sh no longer probes the terminal with: " + probe)
+    block = block.replace(probe, "have_tty() { return 1; }")
+    script = "SCRIPT_DIR=\"$1\"; SERVER=\"$2\"; ASSUME_YES=\"$3\"\n" + block + 'echo "SERVER=${SERVER}"\n'
+    try:
+        return subprocess.run(
+            ["bash", "-c", script, "_", script_dir, server, "true" if assume_yes else "false"],
+            capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL,
+            env=dict(os.environ, PATH=bin_dir + os.pathsep + os.environ["PATH"],
+                     HOSTNAME_STUB=hostname))
+    finally:
+        shutil.rmtree(bin_dir, ignore_errors=True)
+
+
+class ServerNameTests(unittest.TestCase):
+    """The host's name outlives a hostname change, so it is proposed and confirmed, never assumed."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    def _role(self, server):
+        open(os.path.join(self.dir, "deploy-agent-%s.env" % server), "w").close()
+
+    def test_the_short_hostname_is_proposed_in_lower_case(self):
+        result = _choose_server(self.dir, "DGX-Spark")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("SERVER=dgx-spark", result.stdout)
+
+    def test_a_rerun_keeps_the_name_of_this_checkouts_runner(self):
+        self._role("dgx-spark")
+        result = _choose_server(self.dir, "spark-c69f")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("SERVER=dgx-spark", result.stdout)
+
+    def test_several_runners_leave_the_hostname_as_the_proposal(self):
+        self._role("one")
+        self._role("two")
+        self.assertIn("SERVER=spark", _choose_server(self.dir, "spark").stdout)
+
+    def test_a_given_server_is_used_as_is(self):
+        self._role("dgx-spark")
+        self.assertIn("SERVER=studio", _choose_server(self.dir, "spark", server="studio").stdout)
+
+    def test_an_unusable_given_server_is_refused(self):
+        result = _choose_server(self.dir, "spark", server="Studio_1")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("--server 'Studio_1'", result.stderr)
+
+    def test_an_unusable_hostname_without_a_terminal_asks_for_server(self):
+        for assume_yes in (True, False):
+            with self.subTest(assume_yes=assume_yes):
+                result = _choose_server(self.dir, "spark_1", assume_yes=assume_yes)
+                self.assertEqual(1, result.returncode)
+                self.assertIn("pass --server", result.stderr)
+
+    def test_the_name_is_settled_before_anything_uses_it(self):
+        src = _source()
+        chosen = src.index('SERVER="$(ask ')
+        self.assertLess(chosen, src.index('echo "Setting up ${SERVER}'))
+        self.assertNotIn("${SERVER}", src[:src.index("# Whether NAME can be")])
 
 
 if __name__ == "__main__":

@@ -44,11 +44,12 @@ reinstalls it there. Nothing else is done on the machine, then or later.
    registers its systemd unit (the one step that needs root, run from your
    checkout, never the account's), and waits until it is connected.
 
-It asks for four things, each of which can be given up front so that a
+It asks for five things, each of which can be given up front so that a
 machine can be added unattended with `--yes`:
 
 | Asked for | Instead |
 |---|---|
+| this host's name, proposing the short hostname (or, on a re-run, the name it already has) | `--server dgx-spark` |
 | the controller's address | `--controller mac-studio` (or `FLOWTREE_ROOT_HOST`) |
 | the Nodes to run, with a proposal | `--host-nodes N --container-nodes M` |
 | the Claude token for the agent | `--token-file FILE` (or `CLAUDE_CODE_OAUTH_TOKEN`) |
