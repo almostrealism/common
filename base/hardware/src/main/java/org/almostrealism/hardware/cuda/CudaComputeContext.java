@@ -187,6 +187,10 @@ public class CudaComputeContext extends AbstractComputeContext<CudaDataContext> 
 	 * still on the stream and runs their completion callbacks, so no instruction set's module is
 	 * unloaded while a kernel from it is still pending.
 	 *
+	 * <p>The cached instruction sets are released even when destroying the runner fails, whose
+	 * failure is rethrown afterwards: the context is already marked destroyed at that point, so a
+	 * later call could not retry the release.</p>
+	 *
 	 * <p>Destroying a context that is already destroyed does nothing, so no resource is released
 	 * twice.</p>
 	 */
@@ -195,12 +199,14 @@ public class CudaComputeContext extends AbstractComputeContext<CudaDataContext> 
 		if (isDestroyed()) return;
 
 		super.destroy();
-		// TODO(review): if runner.destroy() throws, instruction sets are never released and the guard blocks a retry; Metal uses try/finally
-		runner.destroy();
 
-		List<CudaOperatorMap> toDestroy = new ArrayList<>(instructionSets.values());
-		instructionSets = null;
-		toDestroy.forEach(CudaOperatorMap::destroy);
+		try {
+			runner.destroy();
+		} finally {
+			List<CudaOperatorMap> toDestroy = new ArrayList<>(instructionSets.values());
+			instructionSets = null;
+			toDestroy.forEach(CudaOperatorMap::destroy);
+		}
 	}
 
 	@Override
