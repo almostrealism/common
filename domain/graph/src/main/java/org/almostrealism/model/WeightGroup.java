@@ -38,7 +38,7 @@ import java.util.List;
  * <p>This is the contract a model description reads its weights through, independent of where they
  * came from or how they are stored.</p>
  */
-public interface WeightGroup {
+public interface WeightGroup extends CollectionFeatures {
 
 	/**
 	 * Returns the weight with the given name.
@@ -115,10 +115,16 @@ public interface WeightGroup {
 	 * tensor is row {@code i}. This is the layout a computation needs to choose among the members
 	 * at run time, by gathering a row with a computed index, which separate tensors cannot offer.
 	 *
-	 * <p>The result is a {@link CollectionProducer} — a concatenation of the members' tensors along
-	 * a new leading axis — not a materialised collection. No member's memory is copied: the stack is
-	 * read in place by whatever computation gathers from it, so the members' weights remain the only
-	 * storage of their values.</p>
+	 * <p>The result is a {@link CollectionProducer}, not a new collection. No member's memory is
+	 * copied: the stack is read in place by whatever computation gathers from it, so the members'
+	 * weights remain the only storage of their values. When the members' tensors are already
+	 * consecutive rows of one collection, as a checkpoint lays them out to serve this, and each
+	 * reads its row in plain order, with no {@link io.almostrealism.collect.TraversalOrdering}
+	 * of its own or inherited from that collection, the result reads that collection, a single
+	 * kernel argument. Otherwise it is a concatenation of the
+	 * members' tensors along a new leading axis, which makes every member's tensor an argument of
+	 * the kernel that reads it, more than a backend with a small limit on kernel arguments accepts
+	 * for a large group.</p>
 	 *
 	 * @param key the name of the weight within each member, such as {@code gate_proj.weight}
 	 * @return a producer of shape {@code [members, ...]}, where {@code ...} is the shape every
@@ -132,10 +138,12 @@ public interface WeightGroup {
 			throw new IllegalArgumentException("Cannot stack " + key + " over a group with no members");
 		}
 
-		CollectionFeatures cf = CollectionFeatures.getInstance();
-		TraversalPolicy memberShape = group(members.get(0)).require(key).getShape();
+		PackedCollection first = group(members.get(0)).require(key);
+		TraversalPolicy memberShape = first.getShape();
+		int memberSize = memberShape.getTotalSize();
 		TraversalPolicy rowShape = memberShape.prependDimension(1);
 		List<Producer<PackedCollection>> rows = new ArrayList<>(members.size());
+		boolean laidOut = first.getDelegate() != null;
 		for (int i = 0; i < members.size(); i++) {
 			PackedCollection weight = group(members.get(i)).require(key);
 			if (!weight.getShape().equalsIgnoreAxis(memberShape)) {
@@ -143,9 +151,16 @@ public interface WeightGroup {
 						+ members.get(i) + " has shape " + weight.getShape()
 						+ " where member " + members.get(0) + " has " + memberShape);
 			}
-			rows.add(cf.reshape(rowShape, cf.cp(weight)));
+			laidOut = laidOut && weight.isRegularLayout() && weight.getDelegate() == first.getDelegate()
+					&& weight.getDelegateOffset() == first.getDelegateOffset() + i * memberSize;
+			rows.add(reshape(rowShape, cp(weight)));
 		}
 
-		return cf.concat(0, rows.toArray(new Producer[0]));
+		if (laidOut) {
+			return cp(new PackedCollection(memberShape.prependDimension(members.size()), 0,
+					first.getDelegate(), first.getDelegateOffset()));
+		}
+
+		return concat(0, rows.toArray(new Producer[0]));
 	}
 }
