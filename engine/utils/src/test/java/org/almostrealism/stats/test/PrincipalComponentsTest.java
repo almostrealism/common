@@ -121,4 +121,29 @@ public class PrincipalComponentsTest extends TestSuiteBase {
 			Assert.assertEquals(0.0, components[i], TOLERANCE);
 		}
 	}
+
+	/** A fit needs at least one squaring per component; zero squarings are rejected. */
+	@Test(timeout = 120000, expected = IllegalArgumentException.class)
+	public void zeroSquaringsAreRejected() {
+		new PrincipalComponents(axisRows(), 2, 0);
+	}
+
+	/**
+	 * Destroying a fit releases what it owns without touching the rows it was
+	 * fitted to.
+	 */
+	@Test(timeout = 120000)
+	public void destroyReleasesTheFitButNotTheRows() {
+		PackedCollection rows = axisRows();
+		PrincipalComponents pca = new PrincipalComponents(rows, 1);
+		Assert.assertEquals(1, pca.getCount());
+		Assert.assertEquals(1.0, Math.abs(pca.getComponents().toArray()[0]), TOLERANCE);
+
+		pca.destroy();
+
+		Assert.assertNull(pca.getMean());
+		Assert.assertNull(pca.getComponents());
+		Assert.assertNull(pca.getVariances());
+		Assert.assertEquals(4.0, rows.toArray()[0], 0.0);
+	}
 }

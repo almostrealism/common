@@ -53,7 +53,9 @@ import java.util.stream.Collectors;
  * Only embeddings of the most common width take part (ties go to the larger
  * width); a sample whose embedding has another width (for example one analysed by
  * a different feature extractor) is reported by {@link #getUnplaced()} instead
- * of being placed.</p>
+ * of being placed. When the embeddings have fewer values than the layout has
+ * dimensions, they are projected onto as many components as they have values and
+ * the remaining coordinates are zero.</p>
  *
  * <h2>Distortions</h2>
  * <p>A linear projection to three dimensions keeps only the three directions of
@@ -107,9 +109,14 @@ public class SimilarityLayout implements VectorFeatures {
 	 *
 	 * @param embeddings the embedding of each sample, keyed by identifier; a
 	 *                   {@code null} embedding leaves its sample unplaced
-	 * @param dimensions the number of dimensions of the layout
+	 * @param dimensions the number of dimensions of the layout, at least one
+	 * @throws IllegalArgumentException if {@code dimensions} is less than one
 	 */
 	public SimilarityLayout(Map<String, PackedCollection> embeddings, int dimensions) {
+		if (dimensions < 1) {
+			throw new IllegalArgumentException("A layout needs at least one dimension, not " + dimensions);
+		}
+
 		Map<String, PackedCollection> ordered = new TreeMap<>();
 		embeddings.forEach((id, embedding) -> {
 			if (id != null) ordered.put(id, embedding);
@@ -222,17 +229,36 @@ public class SimilarityLayout implements VectorFeatures {
 	 */
 	private double[] layout(List<PackedCollection> embeddings, int width) {
 		int n = embeddings.size();
-		if (n == 0) return new double[0];
-		if (n == 1 || width < dimensions) return new double[n * dimensions];
+		double[] coordinates = new double[n * dimensions];
+		if (n <= 1) return coordinates;
 
+		int axes = Math.min(dimensions, width);
 		PackedCollection matrix = new PackedCollection(shape(n, width));
-		for (int i = 0; i < n; i++) matrix.setFrom(i * width, embeddings.get(i), 0, width);
+		PackedCollection unit = null;
+		PrincipalComponents components = null;
+		PackedCollection scaled = null;
 
-		CollectionProducer stacked = cp(matrix);
-		PackedCollection unit = scale(stacked, length(stacked).add(EPSILON).pow(-1.0)).evaluate()
-				.reshape(shape(n, width));
-		CollectionProducer projected = new PrincipalComponents(unit, dimensions).project(cp(unit))
-				.reshape(shape(n * dimensions));
-		return projected.divide(projected.abs().max().add(EPSILON)).evaluate().toArray();
+		try {
+			for (int i = 0; i < n; i++) matrix.setFrom(i * width, embeddings.get(i), 0, width);
+
+			CollectionProducer stacked = cp(matrix);
+			unit = scale(stacked, length(stacked).add(EPSILON).pow(-1.0)).evaluate();
+			components = new PrincipalComponents(unit.reshape(shape(n, width)), axes);
+			CollectionProducer projected = components.project(cp(unit.reshape(shape(n, width))))
+					.reshape(shape(n * axes));
+			scaled = projected.divide(projected.abs().max().add(EPSILON)).evaluate();
+
+			double[] values = scaled.toArray();
+			for (int i = 0; i < n; i++) {
+				System.arraycopy(values, i * axes, coordinates, i * dimensions, axes);
+			}
+
+			return coordinates;
+		} finally {
+			matrix.destroy();
+			if (unit != null) unit.destroy();
+			if (components != null) components.destroy();
+			if (scaled != null) scaled.destroy();
+		}
 	}
 }

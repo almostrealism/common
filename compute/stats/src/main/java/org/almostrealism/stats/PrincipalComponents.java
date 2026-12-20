@@ -16,13 +16,13 @@
 
 package org.almostrealism.stats;
 
+import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.MatrixFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Random;
 
 /**
@@ -51,6 +51,10 @@ import java.util.Random;
  * seed, so fitting the same rows always gives the same components, signs
  * included.</p>
  *
+ * <p>The mean, components and variances belong to this object and are released
+ * by {@link #destroy()}; every intermediate of the fit is released as soon as
+ * the next step no longer needs it.</p>
+ *
  * <h2>Accuracy</h2>
  * <ul>
  *   <li>Squaring converges with the ratio {@code (lambda2/lambda1)^(2^squarings)};
@@ -69,7 +73,7 @@ import java.util.Random;
  *       input changes.</li>
  * </ul>
  */
-public class PrincipalComponents implements MatrixFeatures {
+public class PrincipalComponents implements MatrixFeatures, Destroyable {
 	/** Number of squarings applied to the covariance for each component. */
 	public static final int DEFAULT_SQUARINGS = 8;
 
@@ -80,13 +84,16 @@ public class PrincipalComponents implements MatrixFeatures {
 	private static final double EPSILON = 1e-20;
 
 	/** The mean of the fitted rows, shape {@code (d)}. */
-	private final PackedCollection mean;
+	@Owned
+	private PackedCollection mean;
 
 	/** The unit components, one per row, shape {@code (k, d)}. */
-	private final PackedCollection components;
+	@Owned
+	private PackedCollection components;
 
 	/** The variance of the fitted rows along each component, shape {@code (k)}. */
-	private final PackedCollection variances;
+	@Owned
+	private PackedCollection variances;
 
 	/**
 	 * Finds the leading {@code count} principal components of the given rows with
@@ -100,13 +107,17 @@ public class PrincipalComponents implements MatrixFeatures {
 	}
 
 	/**
-	 * Finds the leading {@code count} principal components of the given rows.
+	 * Finds the leading {@code count} principal components of the given rows. Every
+	 * intermediate the fit creates is released before this returns; the rows are
+	 * neither changed nor released.
 	 *
 	 * @param rows      the rows, shape {@code (n, d)} with {@code n >= 1}
 	 * @param count     the number of components to find, at most {@code d}
-	 * @param squarings the number of times the covariance is squared per component
-	 * @throws IllegalArgumentException if the rows are not two-dimensional or
-	 *                                  {@code count} is not between 1 and {@code d}
+	 * @param squarings the number of times the covariance is squared per component,
+	 *                  at least one
+	 * @throws IllegalArgumentException if the rows are not two-dimensional,
+	 *                                  {@code count} is not between 1 and {@code d},
+	 *                                  or {@code squarings} is less than one
 	 */
 	public PrincipalComponents(PackedCollection rows, int count, int squarings) {
 		if (rows.getShape().getDimensions() != 2) {
@@ -119,37 +130,41 @@ public class PrincipalComponents implements MatrixFeatures {
 			throw new IllegalArgumentException("Cannot find " + count + " components of " + rows.getShape());
 		}
 
+		if (squarings < 1) {
+			throw new IllegalArgumentException("At least one squaring is needed, not " + squarings);
+		}
+
 		this.mean = cp(rows).transpose().sum(1).divide(n).reshape(shape(d)).evaluate();
+		this.components = new PackedCollection(shape(count, d));
+		this.variances = new PackedCollection(shape(count));
 
 		PackedCollection start = startingVector(d);
 		PackedCollection covariance = covariance(rows);
-		List<Producer<PackedCollection>> found = new ArrayList<>();
-		List<Producer<PackedCollection>> spread = new ArrayList<>();
 
-		for (int c = 0; c < count; c++) {
-			PackedCollection component = dominantDirection(covariance, start, squarings);
-			PackedCollection variance = matmul(cp(covariance), cp(component).reshape(shape(d, 1)))
-					.reshape(shape(d)).multiply(cp(component)).sum().evaluate();
+		try {
+			for (int c = 0; c < count; c++) {
+				PackedCollection component = dominantDirection(covariance, start, squarings);
+				PackedCollection variance = null;
 
-			found.add(cp(component).reshape(shape(1, d)));
-			spread.add(cp(variance).reshape(shape(1)));
-			covariance = cp(covariance).subtract(outer(component, d).multiply(cp(variance)))
-					.evaluate();
+				try {
+					variance = matmul(cp(covariance), cp(component).reshape(shape(d, 1)))
+							.reshape(shape(d)).multiply(cp(component)).sum().evaluate();
+					components.setFrom(c * d, component, 0, d);
+					variances.setFrom(c, variance, 0, 1);
+
+					PackedCollection deflated = cp(covariance)
+							.subtract(outer(component, d).multiply(cp(variance))).evaluate();
+					covariance.destroy();
+					covariance = deflated;
+				} finally {
+					component.destroy();
+					if (variance != null) variance.destroy();
+				}
+			}
+		} finally {
+			start.destroy();
+			covariance.destroy();
 		}
-
-		this.components = stack(found);
-		this.variances = stack(spread);
-	}
-
-	/**
-	 * Joins the given pieces end to end along their first axis.
-	 *
-	 * @param pieces the pieces, each with the same trailing shape
-	 * @return the joined collection
-	 */
-	private PackedCollection stack(List<Producer<PackedCollection>> pieces) {
-		return pieces.size() == 1 ? c(pieces.get(0)).evaluate()
-				: concat(0, pieces.toArray(new Producer[0])).evaluate();
 	}
 
 	/**
@@ -222,12 +237,18 @@ public class PrincipalComponents implements MatrixFeatures {
 		int d = start.getShape().length(0);
 		PackedCollection power = unitFrobenius(cp(matrix), d).evaluate();
 
-		for (int s = 0; s < squarings; s++) {
-			power = unitFrobenius(matmul(cp(power), cp(power)), d).evaluate();
-		}
+		try {
+			for (int s = 0; s < squarings; s++) {
+				PackedCollection squared = unitFrobenius(matmul(cp(power), cp(power)), d).evaluate();
+				power.destroy();
+				power = squared;
+			}
 
-		CollectionProducer direction = matmul(cp(power), cp(start).reshape(shape(d, 1))).reshape(shape(d));
-		return direction.divide(direction.magnitude().add(EPSILON)).evaluate();
+			CollectionProducer direction = matmul(cp(power), cp(start).reshape(shape(d, 1))).reshape(shape(d));
+			return direction.divide(direction.magnitude().add(EPSILON)).evaluate();
+		} finally {
+			power.destroy();
+		}
 	}
 
 	/**

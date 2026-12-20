@@ -155,4 +155,36 @@ public class SimilarityLayoutTest extends TestSuiteBase {
 		Assert.assertEquals(List.of("missing", "narrow"), layout.getUnplaced());
 		Assert.assertEquals(-1, layout.indexOf("narrow"));
 	}
+
+	/** A layout of no dimensions is rejected, even when there is nothing to place. */
+	@Test(timeout = 120000, expected = IllegalArgumentException.class)
+	public void zeroDimensionsAreRejected() {
+		new SimilarityLayout(Map.of(), 0);
+	}
+
+	/**
+	 * Embeddings with fewer values than the layout has dimensions are projected
+	 * onto as many axes as they have values; only the remaining axes are zero.
+	 */
+	@Test(timeout = 120000)
+	public void narrowEmbeddingsUseTheAxesTheyHave() {
+		Map<String, PackedCollection> embeddings = new HashMap<>();
+		embeddings.put("east", PackedCollection.of(1.0, 0.0));
+		embeddings.put("north", PackedCollection.of(0.0, 1.0));
+		embeddings.put("west", PackedCollection.of(-1.0, 0.0));
+
+		SimilarityLayout layout = new SimilarityLayout(embeddings);
+
+		Assert.assertEquals(3, layout.size());
+		Assert.assertEquals(3, layout.getDimensions());
+		for (int row = 0; row < layout.size(); row++) {
+			Assert.assertEquals(0.0, layout.coordinate(row, 2), 0.0);
+		}
+
+		double eastWest = distanceSquared(layout, "east", "west");
+		double eastNorth = distanceSquared(layout, "east", "north");
+		Assert.assertTrue("east and west are " + eastWest, eastWest > 1.0);
+		Assert.assertTrue("east and north (" + eastNorth + ") are closer than east and west (" + eastWest + ")",
+				eastNorth < eastWest);
+	}
 }
