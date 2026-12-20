@@ -549,8 +549,14 @@ in: `subscribed_channels` entries may carry a `+slack` suffix (`ci-health+slack`
 copy is posted to that workstream's Slack channel as a bot message. A suffix is used rather than
 a second parameter so the subscription and its delivery option cannot get out of step. Stage 4
 also verifies that a bot-posted message is never turned into a job by
-`SlackListener.handleMessage`. Today that method acts on any mention with a prompt in a
-workstream channel, and a channel message quoting a mention must not become a submission.
+`SlackListener.handleMessage`, which acts on any mention with a prompt in a workstream channel.
+A guard already exists one level up: the `app_mention` and DM handlers that
+`FlowTreeController.registerEventHandlers` registers drop an event whose `user` equals the
+connection's `botUserId`. That guard compares the `user` field only, and an event with no
+`user` passes it. So Stage 4 must test the guard against a copy posted exactly the way
+`SlackNotifier` will post it. If such an event can arrive without the bot's user id, Stage 4
+extends the guard (for example to the event's `bot_id`). It does not add a second check inside
+`SlackListener`.
 
 ### 6.3 Limits
 
@@ -568,7 +574,16 @@ All four are named constants on the controller.
 ### 7.1 Trigger point
 
 1. **The listener.** A `SyndicationListener implements JobCompletionListener` is registered with
-   `NotifierRegistry.addCompletionListener` in `CompletionListenerFanoutWiring.wire`.
+   `NotifierRegistry.addCompletionListener` on **the endpoint's own registry**, the private
+   `notifiers` field that `FlowTreeApiEndpoint` builds in its constructor and that `completeJob`
+   calls. That registry has no accessor today, so Stage 5 adds one, or a
+   `FlowTreeApiEndpoint.addCompletionListener` that delegates to it.
+   `CompletionListenerFanoutWiring.wire` is *not* the place to register it, even though it is
+   where the other post-completion wiring lives. `wire` builds a second `NotifierRegistry` of its
+   own, which it hands to `CompletionListenerFanout.bind`. `completeJob` never calls that
+   registry's completion listener, so a listener added there would never run. No production
+   code calls `addCompletionListener` yet; the only listener added that way is the
+   `JobAlertNotifier` that the `NotifierRegistry` constructor registers itself.
 2. **Which events it acts on.** Its `onJobCompleted` does nothing unless:
    - the workstream has `syndicationChannels`;
    - the workspace has `syndicationEnabled`;
@@ -668,12 +683,19 @@ verification is trimmed, not rewritten.
   summarise twice.
 - A per-workspace daily limit, `syndicationDailyLimit` (default 200), counted by the controller
   before it calls ar-manager. Over the limit, the job is skipped with one log line, and one
-  warning per workspace per day goes through `JobAlertNotifier`.
+  warning per workspace per day is raised on the alert bus (`ConsoleFeatures.alert`), the bus
+  that `JobAlertNotifier` delivers through. `JobAlertNotifier` itself only turns completion
+  events into alerts and has no method for other warnings, so `SyndicationListener` raises its
+  own.
 - The same summary is stored to every syndication channel: one model call, N writes.
 
 **Recording.** The outcome (`stored`, `nothing`, `skipped-limit`, `failed`) and the synthesis
 cost are recorded against the job in `JobStatsStore`, so syndication spend shows in the existing
-throughput and cost reports.
+throughput and cost reports. `JobStatsStore` has no place for them today. Its cost side tables,
+`job_runner_cost` and `job_model_cost`, hold what the job's own agent runs spent, and
+`rowToEvent` loads them into the job's event. A syndication row in either table would
+therefore be counted as the job's own spend. Stage 5 adds a separate table keyed by job id for
+the outcome and the synthesis cost, and the reports sum it as its own line.
 
 ### 7.4 Failure handling
 
@@ -684,7 +706,7 @@ throughput and cost reports.
 - **One retry.** A failed call is retried once after 60 s, then recorded as `failed` with a short
   reason.
 - **Repeated failures alert once.** Three consecutive failures in a workspace raise one alert
-  through `JobAlertNotifier`.
+  on the same alert bus (§7.3).
 - **A degraded inference backend means no summary.** If the backend is degraded, `job_syndicate`
   returns `ok=false, degraded=true` and stores nothing. The passthrough guard
   (`MemoryStore.is_passthrough_dump`) would refuse such content anyway.
@@ -897,14 +919,16 @@ against the deployed service and its response); the baseline file exists.
 
 **Deliverables:**
 - `syndication_channels` and the workspace switches.
-- `SyndicationListener` with its executor, idempotency and limits.
+- `SyndicationListener` with its executor, idempotency and limits, registered on the
+  endpoint's own `NotifierRegistry` through a new accessor (§7.1, item 1).
 - `job_syndicate` with its evidence assembly, prompt, verification, storage and provenance.
 - The `syndicate` scope, the controller's ar-manager token, and the server-side repeat check
   (§7.1, item 5).
 - `prompt`, `stagedFiles` and `numTurns` in the `GET /api/jobs/{jobId}` JSON, sourced as §11,
   Q18 decides (§7.2), with the `workstream_get_job` docstring updated to list them.
-- Cost recording in `JobStatsStore`.
-- The alerting of §7.4.
+- Cost recording in `JobStatsStore`, in a new table kept apart from the job's own cost tables
+  (§7.3).
+- The alerting of §7.3 and §7.4.
 
 **Acceptance on the live system:**
 1. A real job on a syndicating workstream ends, and within five minutes a `syndication` memory
