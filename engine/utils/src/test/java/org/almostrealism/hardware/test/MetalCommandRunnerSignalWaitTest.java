@@ -62,6 +62,7 @@ import static org.junit.Assert.assertNull;
  */
 public class MetalCommandRunnerSignalWaitTest extends TestSuiteBase {
 	/** Keeps each buffer open until its wait closes it (see the class documentation). */
+	// TODO(review): per-test overrideQuietCommit calls here and in SemaphoreChainBatchingTest are now redundant with this rule.
 	@Rule
 	public final QuietCommitPin quietCommit = new QuietCommitPin();
 
