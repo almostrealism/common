@@ -141,11 +141,15 @@ another syndication (§7.6).
   long-polls served by `MailboxEndpointHandler`. `mailbox_peek` reads the tail without blocking.
 - **Slack.** Each workstream has exactly one Slack channel (`Workstream.channelId` /
   `channelName`), created at registration by `WorkstreamRegistrationHandler.findOrCreate`.
-  `SlackListener.handleMessage` turns a mention with a prompt in that channel into a job, and so
-  does a message of the form `/task`, `/do` or `/run` followed by a prompt (`handleCommand`;
-  `/status` posts status, and `/cancel` only posts a "not yet implemented" notice). Nothing copies
-  inbound Slack messages into a mailbox.
-  <!-- TODO(review): handleMessage is reached only from app_mention and DM events, so the /do path needs a bot mention too; fix here, §6.2 and Stage 4. -->
+  `SlackListener.handleMessage` runs only for events that
+  `FlowTreeController.registerEventHandlers` dispatches to it: `app_mention` events, and message
+  events whose `channel_type` is `im` (direct messages, whose channel is not a workstream
+  channel, so `findWorkstream` ignores them). In a workstream channel it therefore acts only on
+  a message that mentions the bot. If that text begins `/task`, `/do` or `/run` followed by a
+  prompt (for example `/do <@bot> fix it`), it goes to `handleCommand`, which submits a job.
+  `/status` posts status, and `/cancel` only posts a "not yet implemented" notice. Otherwise
+  the mention's prompt becomes a job. A message with no bot mention, including a bare `/do ...`,
+  never reaches `handleMessage`. Nothing copies inbound Slack messages into a mailbox.
 - **Name collision.** The word "channel" is already taken on the configuration surface:
   `workstream_register(channel_name=...)` names the Slack channel, and `WorkspaceEntry` has
   `defaultChannel`. The new parameters must not collide with these (§4.3).
@@ -552,15 +556,19 @@ in: `subscribed_channels` entries may carry a `+slack` suffix (`ci-health+slack`
 copy is posted to that workstream's Slack channel as a bot message. A suffix is used rather than
 a second parameter so the subscription and its delivery option cannot get out of step. Stage 4
 also verifies that a bot-posted message is never turned into a job by
-`SlackListener.handleMessage`, which acts on any mention with a prompt in a workstream channel
-and on any message that begins `/task`, `/do` or `/run` (§1.3). The copy's text is whatever an
-agent anywhere in the workspace sent to the channel, so it can take either form by accident or on
-purpose.
+`SlackListener.handleMessage`. In a workstream channel that method sees only `app_mention`
+events. It submits a job for a mention with a prompt, and for a mention whose text begins
+`/task`, `/do` or `/run` (§1.3). The copy's text is whatever an agent anywhere in the workspace
+sent to the channel, so it can contain a bot mention, and begin with `/do`, by accident or on
+purpose. A copy with no bot mention never produces an `app_mention` event, so a test that uses
+one proves nothing.
 A guard already exists one level up: the `app_mention` and DM handlers that
 `FlowTreeController.registerEventHandlers` registers drop an event whose `user` equals the
 connection's `botUserId`. That guard compares the `user` field only, and an event with no
 `user` passes it. So Stage 4 must test the guard against a copy posted exactly the way
-`SlackNotifier` will post it, with texts that begin with a bot mention and with `/do`. If such an event can arrive without the bot's user id, Stage 4
+`SlackNotifier` will post it. It uses two texts that both mention the bot: one that begins with
+the mention, and one that begins with `/do` and mentions the bot later. If such an event can
+arrive without the bot's user id, Stage 4
 extends the guard (for example to the event's `bot_id`). It does not add a second check inside
 `SlackListener`.
 
@@ -921,7 +929,9 @@ against the deployed service and its response); the baseline file exists.
 2. `mailbox_peek(channel=...)` shows the whole exchange.
 3. The `+slack` subscriber's Slack channel shows the copies, and the other subscriber's does not.
 4. No job is submitted as a result of any of those Slack posts, including a channel message whose
-   text begins with `/do` and one that begins with a mention of the bot.
+   text begins with `/do` and mentions the bot later, and one that begins with a mention of the
+   bot. A copy that does not mention the bot does not count toward this criterion, because it
+   never reaches `SlackListener.handleMessage`.
 
 ### Stage 5: syndication
 
