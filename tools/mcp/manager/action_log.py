@@ -26,8 +26,11 @@ What a record holds:
   the client address, each when available
 * ``tool`` and ``arguments``; a string argument longer than
   :data:`ARGUMENT_HEAD_BYTES` is stored as its SHA-256, length and first
-  :data:`ARGUMENT_HEAD_BYTES` characters, and the arguments named in
-  :data:`REDACTED_ARGUMENTS` are replaced by ``"<redacted>"``
+  :data:`ARGUMENT_HEAD_BYTES` characters, a prompt named in
+  :data:`DIGESTED_ARGUMENTS` is stored that way whatever its length (with a
+  head of at most half its text, so it is never kept in full), and the
+  arguments named in :data:`REDACTED_ARGUMENTS` are replaced by
+  ``"<redacted>"``
 * ``outcome``: ``ok``, ``refused`` or ``error``, with the refusal ``code`` a
   tool reported in its result's ``refusal`` field (``permission`` for a
   :class:`PermissionError`)
@@ -54,6 +57,12 @@ ARGUMENT_HEAD_BYTES = 2048
 # declaration so that a value is never guessed to be harmless from its shape.
 REDACTED_ARGUMENTS = {
     "workspace_secret_render_file": ("template",),
+}
+
+# Prompt arguments, declared per tool, that are always stored as a digest and a
+# head, never in full, however short they are.
+DIGESTED_ARGUMENTS = {
+    "workstream_submit_task": ("prompt",),
 }
 
 # The attribute the wrapper sets on every function it registers.
@@ -155,26 +164,31 @@ def unwritten() -> Optional[dict]:
         return dict(_unwritten) if _unwritten["count"] else None
 
 
-def summarize_argument(value):
+def summarize_argument(value, digest: bool = False):
     """Return the form of an argument value that is written to the log.
 
     A string up to :data:`ARGUMENT_HEAD_BYTES` characters is kept as it is. A
     longer one becomes ``{"sha256", "length", "head"}`` so the full text can
-    still be matched against the job record that stores it.
+    still be matched against the job record that stores it. With *digest*, a
+    string of any length becomes that summary, and its head is at most half
+    of the text, so the value is never stored in full.
 
     Args:
         value: The argument value.
+        digest: Whether the value is a declared prompt that is never kept in
+            full (see :data:`DIGESTED_ARGUMENTS`).
 
     Returns:
         The value to record.
     """
-    if isinstance(value, str) and len(value) > ARGUMENT_HEAD_BYTES:
-        return {
-            "sha256": hashlib.sha256(value.encode("utf-8")).hexdigest(),
-            "length": len(value),
-            "head": value[:ARGUMENT_HEAD_BYTES],
-        }
-    return value
+    if not isinstance(value, str) or not (digest or len(value) > ARGUMENT_HEAD_BYTES):
+        return value
+    head = min(ARGUMENT_HEAD_BYTES, len(value) // 2) if digest else ARGUMENT_HEAD_BYTES
+    return {
+        "sha256": hashlib.sha256(value.encode("utf-8")).hexdigest(),
+        "length": len(value),
+        "head": value[:head],
+    }
 
 
 def recorded_arguments(tool: str, arguments: dict) -> dict:
@@ -188,7 +202,9 @@ def recorded_arguments(tool: str, arguments: dict) -> dict:
         A new dict; the input is not modified.
     """
     redacted = REDACTED_ARGUMENTS.get(tool, ())
-    return {name: ("<redacted>" if name in redacted else summarize_argument(value))
+    digested = DIGESTED_ARGUMENTS.get(tool, ())
+    return {name: ("<redacted>" if name in redacted
+                   else summarize_argument(value, name in digested))
             for name, value in arguments.items()}
 
 

@@ -727,10 +727,6 @@ def _token_digest(token_value: str) -> str:
 # across all of its sessions together.
 SESSIONS_PER_STATIC_TOKEN = 4
 
-# How many refused callers the limiter tracks before it forgets those with
-# nothing left to report (see RateLimitMiddleware._refusals_to_record).
-REFUSAL_TRACKING_LIMIT = 1024
-
 
 class RateLimitMiddleware:
     """ASGI middleware implementing a per-caller sliding-window rate limiter.
@@ -755,7 +751,9 @@ class RateLimitMiddleware:
 
     The refusal happens before the tool wrapper runs, so the limiter writes
     its own action-log record (:func:`action_log.record_rate_limited`): at
-    most one per caller per window, counting the refusals in between.
+    most one per caller per window, counting the refusals in between. Counted
+    refusals are written once the caller's window closes, on its next request
+    or on the limiter's once-a-window sweep, whichever comes first.
     """
 
     def __init__(self, app, requests_per_minute: int = 60,
@@ -777,8 +775,10 @@ class RateLimitMiddleware:
         self._static_digests = {
             hashlib.sha256(t["value"].encode("utf-8")).digest(): t.get("label")
             for t in (tokens or []) if t.get("value")}
-        # Per rate-limit key: [time of its last refusal record, refusals since].
+        # Per rate-limit key: [time of its last refusal record, refusals since,
+        # caller, retry_after], the last two from its latest refusal.
         self._refusals: dict = {}
+        self._last_sweep: Optional[float] = None
 
     def _client_key(self, scope) -> str:
         """Extract the caller's rate-limit key from the ASGI scope."""
@@ -820,11 +820,16 @@ class RateLimitMiddleware:
         buckets = self._client_buckets(scope)
         now = time.monotonic()
         retry_after = self._admit(buckets, now)
+        records = []
         if retry_after:
-            refusals = self._refusals_to_record(buckets[0][0], now)
+            caller = self._caller(scope, buckets[0][0])
+            refusals = self._refusals_to_record(buckets[0][0], now, caller, retry_after)
             if refusals:
-                action_log.record_rate_limited(
-                    self._caller(scope, buckets[0][0]), retry_after, self.rpm, refusals)
+                records.append((caller, retry_after, refusals))
+        records.extend(self._expired_refusals(buckets[0][0], now))
+        for caller, after, refusals in records:
+            action_log.record_rate_limited(caller, after, self.rpm, refusals)
+        if retry_after:
             await send({
                 "type": "http.response.start",
                 "status": 429,
@@ -846,20 +851,23 @@ class RateLimitMiddleware:
 
         await self.app(scope, receive, send)
 
-    def _refusals_to_record(self, key: str, now: float) -> int:
+    def _refusals_to_record(self, key: str, now: float, caller: Optional[dict] = None,
+                            retry_after: int = 0) -> int:
         """Decide whether a refusal for the caller *key* gets its own record.
 
         A caller is given at most one action-log record per window, so a
         client that keeps calling while refused cannot grow the log without
-        bound. Refusals inside the window are counted, and the caller's next
-        record reports them in its ``refusals`` count. Tracking for callers
-        whose last record is older than a window and who have nothing pending
-        is dropped once more than :data:`REFUSAL_TRACKING_LIMIT` callers are
-        tracked.
+        bound. Refusals inside the window are counted, together with the
+        caller and wait of the latest one; a record made for this caller after
+        the window closes reports them in its ``refusals`` count, and
+        :meth:`_expired_refusals` writes them if this caller is not refused
+        again.
 
         Args:
             key: The caller's own rate-limit key.
             now: The current :func:`time.monotonic` reading.
+            caller: The refused caller, as :meth:`_caller` describes it.
+            retry_after: The seconds the refused caller was told to wait.
 
         Returns:
             The number of refusals the record should account for, including
@@ -868,16 +876,46 @@ class RateLimitMiddleware:
         with self._lock:
             entry = self._refusals.get(key)
             if entry is not None and now - entry[0] < self.window:
-                # TODO(review): counted refusals reach the log only if this caller is refused again later.
                 entry[1] += 1
+                entry[2] = caller
+                entry[3] = retry_after
                 return 0
             refusals = (entry[1] if entry is not None else 0) + 1
-            self._refusals[key] = [now, 0]
-            if len(self._refusals) > REFUSAL_TRACKING_LIMIT:
-                for stale in [k for k, (at, pending) in self._refusals.items()
-                              if not pending and now - at >= self.window]:
-                    del self._refusals[stale]
+            self._refusals[key] = [now, 0, caller, retry_after]
             return refusals
+
+    def _expired_refusals(self, key: str, now: float) -> list:
+        """Stop tracking callers whose refusal window has closed, and return
+        the refusals they still have to report.
+
+        The caller *key* of the current request is always checked; every
+        other caller is checked by a sweep that runs at most once a window,
+        so a caller that is refused and then goes quiet has its counted
+        refusals written within two windows of its last record, by the next
+        request any caller makes.
+
+        Args:
+            key: The rate-limit key of the request being handled.
+            now: The current :func:`time.monotonic` reading.
+
+        Returns:
+            ``(caller, retry_after, refusals)`` for every caller removed with
+            refusals that no record has accounted for yet.
+        """
+        with self._lock:
+            keys = [key]
+            if self._last_sweep is None or now - self._last_sweep >= self.window:
+                self._last_sweep = now
+                keys = list(self._refusals)
+            flushed = []
+            for k in keys:
+                entry = self._refusals.get(k)
+                if entry is None or now - entry[0] < self.window:
+                    continue
+                del self._refusals[k]
+                if entry[1]:
+                    flushed.append((entry[2], entry[3], entry[1]))
+            return flushed
 
     def _caller(self, scope, key: str) -> dict:
         """Describe a refused caller for the action log.

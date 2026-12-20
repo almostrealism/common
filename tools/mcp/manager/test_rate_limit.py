@@ -298,16 +298,67 @@ class TestRateLimitActionLog(_LimiterTestCase):
         self.assertEqual(0, limiter._refusals_to_record(key, 161.0))
         self.assertEqual(1, limiter._refusals_to_record("ip:10.0.0.2", 161.0))
 
-    def test_tracking_forgets_only_stale_callers_with_nothing_pending(self):
+    def test_expired_callers_are_forgotten_and_their_pending_refusals_returned(self):
         limiter = self._limiter()
-        limiter._refusals_to_record("pending", 0.0)
-        limiter._refusals_to_record("pending", 1.0)
-        with patch.object(auth, "REFUSAL_TRACKING_LIMIT", 3):
-            for i in range(3):
-                limiter._refusals_to_record(f"stale-{i}", 0.0)
-            limiter._refusals_to_record("fresh", 100.0)
-        self.assertEqual({"pending", "fresh"}, set(limiter._refusals))
-        self.assertEqual(2, limiter._refusals_to_record("pending", 200.0))
+        limiter._refusals_to_record("pending", 0.0, {"rate_limit_key": "pending"}, 5)
+        limiter._refusals_to_record("pending", 1.0, {"rate_limit_key": "pending"}, 7)
+        limiter._refusals_to_record("pending", 2.0, {"rate_limit_key": "pending"}, 9)
+        limiter._refusals_to_record("quiet", 0.0, {"rate_limit_key": "quiet"}, 5)
+        limiter._refusals_to_record("fresh", 30.0, {"rate_limit_key": "fresh"}, 5)
+        self.assertEqual([], limiter._expired_refusals("other", 10.0))
+        self.assertEqual({"pending", "quiet", "fresh"}, set(limiter._refusals))
+        self.assertEqual([({"rate_limit_key": "pending"}, 9, 2)],
+                         limiter._expired_refusals("other", 70.0))
+        self.assertEqual({"fresh"}, set(limiter._refusals))
+        self.assertEqual(1, limiter._refusals_to_record("pending", 71.0))
+
+    def test_sweep_of_other_callers_runs_once_a_window(self):
+        limiter = self._limiter()
+        self.assertEqual([], limiter._expired_refusals("a", 0.0))
+        limiter._refusals_to_record("b", 30.0, {"rate_limit_key": "b"}, 3)
+        limiter._refusals_to_record("b", 31.0, {"rate_limit_key": "b"}, 3)
+        self.assertEqual([], limiter._expired_refusals("a", 61.0))
+        self.assertEqual([], limiter._expired_refusals("a", 95.0))
+        self.assertEqual({"b"}, set(limiter._refusals))
+        self.assertEqual([({"rate_limit_key": "b"}, 3, 1)],
+                         limiter._expired_refusals("a", 121.0))
+        self.assertEqual({}, limiter._refusals)
+
+    def test_own_expired_entry_is_checked_on_every_request(self):
+        limiter = self._limiter()
+        limiter._expired_refusals("x", 0.0)
+        limiter._refusals_to_record("own", 1.0, {"rate_limit_key": "own"}, 4)
+        limiter._refusals_to_record("own", 2.0, {"rate_limit_key": "own"}, 4)
+        self.assertEqual([], limiter._expired_refusals("own", 60.0))
+        self.assertEqual([({"rate_limit_key": "own"}, 4, 1)],
+                         limiter._expired_refusals("own", 61.0))
+
+    def test_burst_then_quiet_caller_is_recorded_by_a_later_request(self):
+        limiter = self._limiter()
+        clock = [1000.0]
+        with patch.object(auth.time, "monotonic", side_effect=lambda: clock[0]):
+            _call(limiter, token=_STATIC)
+            for _ in range(4):
+                self.assertEqual(429, _call(limiter, token=_STATIC)[0])
+            self.assertEqual([1], [r["refusals"] for r in action_log.query(outcome="refused")])
+            clock[0] += 61.0
+            self.assertEqual(200, _call(limiter, token="other-caller")[0])
+        records = action_log.query(outcome="refused")
+        self.assertEqual([1, 3], [r["refusals"] for r in records])
+        self.assertEqual("orchestrator", records[1]["caller"]["label"])
+        self.assertNotIn(_STATIC, json.dumps(records))
+        self.assertEqual({}, limiter._refusals)
+
+    def test_admitted_request_after_the_window_records_the_callers_own_refusals(self):
+        limiter = self._limiter()
+        clock = [500.0]
+        with patch.object(auth.time, "monotonic", side_effect=lambda: clock[0]):
+            _call(limiter, token=_STATIC)
+            for _ in range(3):
+                _call(limiter, token=_STATIC)
+            clock[0] += 61.0
+            self.assertEqual(200, _call(limiter, token=_STATIC)[0])
+        self.assertEqual([1, 2], [r["refusals"] for r in action_log.query(outcome="refused")])
 
 
 class TestBearerScheme(unittest.TestCase):

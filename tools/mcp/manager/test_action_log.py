@@ -6,6 +6,7 @@ the module-level function, which the decorator leaves unwrapped.
 """
 
 import asyncio
+import hashlib
 import inspect
 import json
 import os
@@ -101,8 +102,38 @@ class TestRecords(ActionLogTestBase):
         self.assertEqual(record["ids_read"], {"workstream_id": "ws-1"})
         summary = record["arguments"]["prompt"]
         self.assertEqual(summary["length"], len(prompt))
-        self.assertEqual(len(summary["head"]), action_log.ARGUMENT_HEAD_BYTES)
+        self.assertEqual(summary["head"], prompt[:len(prompt) // 2])
         self.assertEqual(len(summary["sha256"]), 64)
+
+    def test_short_prompt_is_stored_as_a_digest_and_never_in_full(self):
+        prompt = "Fix tracker task in auth.py"
+        with patch.object(server, "_controller_post",
+                          return_value={"ok": True, "jobId": "job-2", "workstreamId": "ws-1"}), \
+                patch("workstream_submit_tools._detect_submit_collision", return_value=None), \
+                patch.object(server, "_find_workstream", return_value=None):
+            self.registered("workstream_submit_task")(prompt=prompt, workstream_id="ws-1")
+        (record,) = self.records()
+        summary = record["arguments"]["prompt"]
+        self.assertEqual(summary["length"], len(prompt))
+        self.assertEqual(summary["sha256"], hashlib.sha256(prompt.encode("utf-8")).hexdigest())
+        self.assertEqual(summary["head"], prompt[:len(prompt) // 2])
+        self.assertNotIn(prompt, json.dumps(record))
+        self.assertEqual(record["arguments"]["workstream_id"], "ws-1")
+
+    def test_prompt_digest_boundaries(self):
+        for prompt in ("", "a", "ab", "x" * action_log.ARGUMENT_HEAD_BYTES,
+                       "y" * (action_log.ARGUMENT_HEAD_BYTES * 2 + 1)):
+            summary = action_log.recorded_arguments(
+                "workstream_submit_task", {"prompt": prompt})["prompt"]
+            self.assertEqual(summary["length"], len(prompt))
+            self.assertEqual(len(summary["head"]),
+                             min(action_log.ARGUMENT_HEAD_BYTES, len(prompt) // 2))
+            if prompt:
+                self.assertLess(len(summary["head"]), len(prompt))
+        short = action_log.recorded_arguments("workstream_context", {"prompt": "kept"})
+        self.assertEqual(short, {"prompt": "kept"})
+        self.assertEqual(action_log.recorded_arguments(
+            "workstream_submit_task", {"prompt": None}), {"prompt": None})
 
     def test_collision_refusal_is_recorded_with_its_code_and_text(self):
         collision = {"jobs": [{"jobId": "job-0", "state": "RUNNING",

@@ -513,8 +513,17 @@ session waits on, plus a server-side rule that makes repeated launches pointless
     header, a client may omit it or reuse another session's value, and every session that omits
     it collapses to one identity. Reading an event therefore never consumes it: each
     `await_job_events` call names the job ids it waits on and returns their events, so sessions
-    sharing one static token (F9) cannot take each other's events. Access is checked against the
-    authenticated part of the identity only (the verified token label), never the session id.
+    sharing one static token (F9) cannot take each other's events.
+  - **Reading an event is bound to job ownership.** Not consuming events only stops sessions
+    taking each other's events; on its own it would let any valid token read any job whose id it
+    learns. Each job record therefore stores `submitterLabel`, the verified token label of the
+    credential that submitted it: set by ar-manager from the token it authenticated, or by the
+    controller from the credential that authenticated a direct `/api/submit`, never from the
+    body's `submittedBy`. `await_job_events` returns events only for named jobs whose
+    `submitterLabel` equals the caller's verified token label; a job token may read only jobs of
+    its own workstream; only a token with an explicit operator scope reads any job. A named job
+    the caller may not read is reported as `unknown-id`, exactly like a job that does not exist,
+    so the answer does not reveal that the id is real. The session id plays no part in the check.
     The message carries
     `{jobId, status, deliverable, deliverableMet, commitHash, prUrl, blockedCategory, cost}`.
   - It is posted from `completeJob`, next to `CompletionListenerFanout`.
@@ -807,7 +816,8 @@ not wrapped fails startup. Each record has:
   orchestrator), the MCP session id from the transport header, and the client address
 - `tool` and `arguments`: the full arguments after schema stripping, with secret-bearing
   arguments redacted by declaration, never by pattern. Prompts are stored in full in the job
-  record and by hash plus the first 2 KB in the log.
+  record and in the log by hash plus a head of at most 2 KB and at most half the prompt, so a
+  short prompt is never kept whole.
 - `outcome`: `ok` / `refused` / `error`; for refusals, the refusal code (`collision`,
   `unknown-id`, `preflight:task-closed`, `budget`, …); the ids **created** (job id, task id,
   memory id); and the ids **read**
@@ -842,8 +852,8 @@ repository text, so:
 - Reading is limited to people and the audit workstream: `action_log_query` refuses every job
   token. A workspace-scoped static token sees only records whose caller or affected workstream is
   in its workspaces.
-- Only arguments declared secret-bearing are redacted; prompts are stored by hash plus a 2 KB
-  head, never in full, in the log.
+- Only arguments declared secret-bearing are redacted; prompts are stored by hash plus a head of
+  at most 2 KB and at most half the prompt, never in full, in the log.
 - Records are kept 90 days (question 8) and then deleted by the retention sweep, the only
   deletion path.
 
