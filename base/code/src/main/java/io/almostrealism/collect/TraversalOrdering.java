@@ -167,6 +167,22 @@ public interface TraversalOrdering extends IndexSet, Signature {
 	}
 
 	/**
+	 * Returns how many of the leading indices of this ordering have positions within its own
+	 * {@link #getLength() length}, or empty when it has no length or every index it is defined
+	 * over has one. Data read through this ordering from memory of that length can have no more
+	 * elements than this: an element beyond it would be read from a position past the memory the
+	 * ordering claims to address. A fixed-length identity, which is defined over every index, has
+	 * a position within its length only for the indices below that length.
+	 *
+	 * @return the number of leading indices with positions within the length, or empty if there
+	 *         is no limit
+	 */
+	default OptionalInt getIndexCountWithinLength() {
+		OptionalInt length = getLength();
+		return length.isPresent() ? getIndexCountWithin(length.getAsInt()) : OptionalInt.empty();
+	}
+
+	/**
 	 * Returns an enumeration of the members of this ordering in segments of the given number of
 	 * consecutive logical indices, if this ordering stores the members of each such segment
 	 * contiguously and can locate them directly. A computation that needs only the members of

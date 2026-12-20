@@ -34,10 +34,14 @@ import org.almostrealism.collect.computations.CollectionProviderProducer;
 import org.almostrealism.collect.IndexMaskTraversalOrdering;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.SplitIndexTraversalOrdering;
+import org.almostrealism.hardware.HardwareException;
+import org.almostrealism.hardware.mem.Bytes;
+import org.junit.Assert;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.function.Supplier;
 
@@ -681,5 +685,59 @@ public class CollectionOrderingTests extends TestSuiteBase {
 			assertTrue("views sharing one ordering present the same elements",
 					ordered.hasSameElements(orderedAgain));
 		}
+	}
+
+	/**
+	 * The indices of an ordering with positions within its own length: every index of a lookup
+	 * table, the indices below the length of a fixed-length identity, and no limit for an
+	 * ordering without a length.
+	 */
+	@Test(timeout = 10000)
+	public void indexCountWithinLength() {
+		assertEquals(2, new DefaultTraversalOrdering(2).getIndexCountWithinLength().getAsInt());
+		assertEquals(4, new ExplicitIndexTraversalOrdering(pack(2, 0, 3, 1))
+				.getIndexCountWithinLength().getAsInt());
+		assertEquals(2, new DefaultTraversalOrdering(4).from(2).getIndexCountWithinLength().getAsInt());
+		assertFalse(new DefaultTraversalOrdering().getIndexCountWithinLength().isPresent());
+		assertFalse(new RepeatTraversalOrdering(3).getIndexCountWithinLength().isPresent());
+		assertFalse(new IndexMaskTraversalOrdering(pack(0, 3)).getIndexCountWithinLength().isPresent());
+	}
+
+	/**
+	 * A view whose fixed-length identity ordering is shorter than the view is refused, since its
+	 * last elements would be read past the region checked against the delegate (here past the
+	 * end of the delegate itself), and the refusal leaves the view as it was. The same layout is
+	 * accepted when it covers the view, and a view of a part of a longer delegate reads only
+	 * that part.
+	 */
+	@Test(timeout = 10000)
+	public void viewLongerThanItsIdentityLayoutIsRefused() {
+		PackedCollection values = pack(1.0, 2.0, 3.0, 4.0);
+
+		Bytes view = new Bytes(3);
+		try {
+			view.setDelegate(values, 2, new DefaultTraversalOrdering(2));
+			Assert.fail("a three element view through a layout of two would read past the delegate");
+		} catch (HardwareException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("only 2 of the 3 elements"));
+		}
+
+		Assert.assertNull(view.getMemOrdering());
+		Assert.assertNull(view.getDelegate());
+
+		try {
+			view.setDelegate(values, 0, new DefaultTraversalOrdering(2));
+			Assert.fail("a three element view through a layout of two is refused within the delegate too");
+		} catch (HardwareException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("only 2 of the 3 elements"));
+		}
+
+		view.setDelegate(values, 1, new DefaultTraversalOrdering(3));
+		assertEquals(3, view.getDelegatedLength());
+		assertTrue(Arrays.equals(new double[] { 2.0, 3.0, 4.0 }, view.toArray()));
+
+		Bytes masked = new Bytes(3);
+		masked.setDelegate(values, 0, new IndexMaskTraversalOrdering(pack(0, 2)));
+		assertTrue(Arrays.equals(new double[] { 1.0, 0.0, 2.0 }, masked.toArray()));
 	}
 }
