@@ -19,8 +19,10 @@ from urllib.parse import quote
 
 import github_api
 import github_check_status
+import merge_readiness
 import companion_prs
 import private_link_incident
+import review_threads
 import server
 from server import mcp
 
@@ -249,8 +251,24 @@ def github_pr_review_comments(
             view even though the original finding is still on record —
             pass ``include_resolved=True`` to see it.
 
+    Each comment carries ``in_reply_to_id``: the id of the comment it replies
+    to, or ``None`` for a thread's root comment, and ``thread_root_id``: the
+    id of its thread's root, the id to pass to ``github_pr_reply``. Each root comment also
+    carries its thread's state: ``thread_comment_count``,
+    ``thread_last_author`` and ``thread_answered``. ``thread_answered`` is
+    ``True`` only when the thread has a reply after its root and its latest
+    comment ends with the marker ``github_pr_reply`` appends to every reply, and
+    ``False`` otherwise. It is never decided by the login: agents post through
+    the owner's account (reported as ``agent_login``), so the owner's own
+    comments share it. An unresolved thread with ``thread_answered=False`` is
+    one that still needs a response.
+
     Returns:
-        List of review comments.
+        dict with ok, ``comments`` (the newest 50, plus the root of every
+        thread they reach, newest first), ``count`` and
+        ``agent_login``; or ok=False with error details. With companion
+        PRs, each ``prs`` entry carries its repository's ``agent_login``,
+        and the top-level field is omitted when they differ.
     """
     owner, repo_name, pr_number, effective_branch, companions, primary_error, err = (
         _resolve_pr_listing(
@@ -259,96 +277,9 @@ def github_pr_review_comments(
         return err
     return companion_prs.combine(
         "comments", owner, repo_name, pr_number, effective_branch, companions,
-        lambda o, r, n: _fetch_review_comments(o, r, n, include_resolved),
+        lambda o, r, n: review_threads.fetch_review_comments(o, r, n, include_resolved),
         primary_error=primary_error)
 
-
-def _fetch_review_comments(owner: str, repo: str, pr_number: int,
-                           include_resolved: bool) -> dict:
-    """Read the review-thread comments of one pull request.
-
-    Args:
-        owner: Repository owner.
-        repo: Repository name.
-        pr_number: The PR number.
-        include_resolved: Include comments of resolved threads, each with an
-            ``is_resolved`` field.
-
-    Returns:
-        ``{"ok": True, "comments": [...], "count": n}`` (newest first, at most
-        50) or an error dict.
-    """
-    # Fetch unresolved review threads via GraphQL (paginated).
-    # The REST /pulls/{pr}/comments endpoint caps at 30 per page and does not
-    # expose thread-level resolution state, so we use the GraphQL API instead.
-    REVIEW_THREADS_QUERY = """
-    query($owner: String!, $repo: String!, $pr: Int!, $cursor: String) {
-      repository(owner: $owner, name: $repo) {
-        pullRequest(number: $pr) {
-          reviewThreads(first: 100, after: $cursor) {
-            pageInfo { hasNextPage endCursor }
-            nodes {
-              isResolved
-              comments(first: 50) {
-                nodes {
-                  databaseId
-                  path
-                  line
-                  originalLine
-                  body
-                  author { login }
-                  createdAt
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-    """
-
-    all_comments = []
-    cursor = None
-    while True:
-        variables = {"owner": owner, "repo": repo, "pr": pr_number, "cursor": cursor}
-        result = server._github_graphql_request(REVIEW_THREADS_QUERY, variables)
-
-        if isinstance(result, dict) and not result.get("ok", True) is False:
-            if "errors" in result:
-                return {"ok": False, "error": result["errors"][0].get("message", "GraphQL error")}
-        if not isinstance(result, dict) or "data" not in result:
-            return result if isinstance(result, dict) else {"ok": False, "error": "Unexpected response from GitHub GraphQL"}
-
-        pr_data = (result.get("data") or {}).get("repository", {}).get("pullRequest") or {}
-        threads_connection = pr_data.get("reviewThreads", {})
-        threads = threads_connection.get("nodes", [])
-
-        for thread in threads:
-            is_resolved = bool(thread.get("isResolved"))
-            if is_resolved and not include_resolved:
-                continue
-            for c in thread.get("comments", {}).get("nodes", []):
-                comment = {
-                    "id": c.get("databaseId"),
-                    "path": c.get("path"),
-                    "line": c.get("line") or c.get("originalLine"),
-                    "body": c.get("body"),
-                    "user": (c.get("author") or {}).get("login"),
-                    "created_at": c.get("createdAt"),
-                    "in_reply_to_id": None,
-                }
-                if include_resolved:
-                    comment["is_resolved"] = is_resolved
-                all_comments.append(comment)
-
-        page_info = threads_connection.get("pageInfo", {})
-        if not page_info.get("hasNextPage"):
-            break
-        cursor = page_info.get("endCursor")
-
-    all_comments.sort(key=lambda c: c.get("created_at") or "", reverse=True)
-    top_comments = all_comments[:50]
-    return {"ok": True, "comments": top_comments, "count": len(top_comments)}
 
 @mcp.tool()
 def github_pr_reviews(
@@ -535,10 +466,20 @@ def github_pr_reply(
     org: str = "",
     repo: str = "",
 ) -> dict:
-    """Reply to a pull request review comment.
+    """Reply to a pull request review comment, inside the reviewer's thread.
+
+    The reply is created with GitHub's reply endpoint, so it is nested under
+    the thread's root comment. When ``comment_id`` is itself a reply, it is
+    resolved to the root of its thread first. Answer a review thread only
+    with this tool, never by creating a new review comment at the same path
+    and line. The posted body ends with a hidden marker that records the
+    thread as answered by an agent (``thread_answered`` in
+    ``github_pr_review_comments``); a comment posted any other way, even
+    under the same login, leaves the thread unanswered.
 
     Args:
-        comment_id: The ID of the review comment to reply to.
+        comment_id: The ID of any comment in the thread being answered;
+            normally the thread's root comment.
         body: The reply text.
         pr_number: The PR number.
         workstream_id: Workstream to resolve repo from. Defaults to token context.
@@ -549,7 +490,8 @@ def github_pr_reply(
         repo: GitHub repository name. Must be passed together with ``org``.
 
     Returns:
-        The created reply.
+        ``{"ok": True, "id": ..., "in_reply_to_id": root_id}``, or ok=False
+        with error details, including when GitHub did not thread the reply.
     """
     server._require_scope("github")
     if org and repo:
@@ -567,14 +509,7 @@ def github_pr_reply(
 
     server._audit("github_pr_reply", comment_id=comment_id, pr_number=pr_number)
 
-    result = server._github_request(
-        "POST",
-        f"/repos/{owner}/{repo}/pulls/{pr_number}/comments/{comment_id}/replies",
-        {"body": body},
-    )
-    if result.get("id"):
-        return {"ok": True, "id": result["id"]}
-    return result
+    return review_threads.reply_in_thread(owner, repo, pr_number, comment_id, body)
 
 @mcp.tool()
 def github_list_open_prs(
@@ -1134,6 +1069,16 @@ def github_pr_check_status(
     (which is always queried for the HEAD commit). If False, the run
     results shown are for an older commit.
 
+    ``overall_status`` describes CI alone: "success" is not "ready to merge".
+    Read ``merge_readiness`` for that, never a "ci: ready for review" label
+    alone. It is the same derivation ``github_pr_labels`` returns, from the
+    draft flag, the ``ci:`` labels, these runs, the unresolved review threads
+    and any companion PR: ``plan_awaiting_launch`` (a draft plan awaiting the
+    owner's approval, however green), ``implementation_in_progress``,
+    ``ci_in_progress``, ``blocked``, ``ready_to_merge`` (not a draft, CI
+    passed on the head, no unresolved thread on the PR or a companion PR), or
+    ``merged``/``closed``. ``merge_blockers`` gives the reasons.
+
     Run-level status can lag per-job state while a pipeline is executing;
     for the authoritative per-job breakdown of any run listed here, use
     ``github_workflow_run_status`` with the run id.
@@ -1153,8 +1098,10 @@ def github_pr_check_status(
 
     Returns:
         Dictionary with pr_number, head_sha, pipeline_current flag,
-        overall_status, workflow_runs list, and check_runs list. Failed
-        check runs include html_url and details_url for log access.
+        overall_status, workflow_runs list, check_runs list,
+        merge_readiness, merge_blockers, unresolved_threads and
+        companion_prs. Failed check runs include html_url and details_url for
+        log access.
 
         A sub-request that fails (for example, a token with Actions:read but
         not Checks:read on a repository, where the check-runs endpoint 403s)
@@ -1199,113 +1146,21 @@ def github_pr_check_status(
                     "Or supply workstream_id/branch so the open PR can be found",
                 ],
             }
-        lookup = server._find_open_pr_by_branch(owner, repo, effective_branch)
-        if not lookup.get("ok"):
-            return lookup
-        if not lookup.get("found"):
-            return {
-                "ok": False,
-                "error": f"No open PR found for branch '{effective_branch}'",
-                "next_steps": ["Pass pr_number explicitly if the PR is closed"],
-            }
-        pr = lookup["pr"]
-        effective_pr = pr.get("number")
-        head_sha = pr.get("head", {}).get("sha", "")
-        pr_branch = pr.get("head", {}).get("ref", effective_branch)
+        pr_data, lookup_err = _open_pr_detail(owner, repo, effective_branch)
+        if lookup_err:
+            return lookup_err
+        effective_pr = pr_data.get("number")
+        head_sha = pr_data.get("head", {}).get("sha", "")
+        pr_branch = pr_data.get("head", {}).get("ref", effective_branch)
 
     if not head_sha:
         return {"ok": False, "error": "Could not determine PR head commit SHA"}
 
-    # Sub-request failures are collected here rather than failing the whole
-    # call: a token may be able to read one endpoint but not another on the
-    # same repository, and a partial answer is more useful than none.
-    partial_errors: dict = {}
-
-    # Fetch workflow runs for the head SHA
-    runs_result = server._github_request(
-        "GET",
-        f"/repos/{owner}/{repo}/actions/runs?head_sha={quote(head_sha, safe='')}",
-    )
-
-    if isinstance(runs_result, dict) and runs_result.get("ok") is False:
-        partial_errors["workflow_runs_error"] = runs_result
-        runs_result = {}
-
-    workflow_runs = []
-    pipeline_current = False
-
-    if isinstance(runs_result, dict):
-        for run in runs_result.get("workflow_runs", []):
-            if run.get("head_sha") == head_sha:
-                pipeline_current = True
-            workflow_runs.append({
-                "run_id": run.get("id"),
-                "name": run.get("name", ""),
-                "status": run.get("status", ""),
-                "conclusion": run.get("conclusion"),
-                "head_sha": run.get("head_sha", ""),
-                "created_at": run.get("created_at", ""),
-                "updated_at": run.get("updated_at", ""),
-                "html_url": run.get("html_url", ""),
-            })
-
-    # Fetch check runs for the head SHA
-    check_result = server._github_request(
-        "GET",
-        f"/repos/{owner}/{repo}/commits/{head_sha}/check-runs",
-    )
-
-    if isinstance(check_result, dict) and check_result.get("ok") is False:
-        # A fine-grained PAT may have Actions:read but not Checks:read on a
-        # given repository, so check-runs 403s while workflow runs succeed.
-        # Record the error and fall back to workflow runs / commit status
-        # below rather than discarding the data already fetched.
-        partial_errors["check_runs_error"] = check_result
-        check_result = {}
-
-    check_runs = []
-    if isinstance(check_result, dict):
-        for check in check_result.get("check_runs", []):
-            # check_runs are scoped to head_sha by the URL, so any returned
-            # entry is also evidence that the pipeline targets the current
-            # commit. workflow_runs and check_runs come from independent
-            # GitHub endpoints — relying on workflow_runs alone misses cases
-            # where check_runs is populated but workflow_runs is empty.
-            pipeline_current = True
-            check_info = {
-                "id": check.get("id"),
-                "name": check.get("name", ""),
-                "status": check.get("status", ""),
-                "conclusion": check.get("conclusion"),
-                "html_url": check.get("html_url", ""),
-                "started_at": check.get("started_at"),
-                "completed_at": check.get("completed_at"),
-            }
-            if check.get("conclusion") == "failure":
-                check_info["details_url"] = check.get("details_url", "")
-            check_runs.append(check_info)
-
-    # When the primary signals could not be read, the combined commit status
-    # is a second, independently-permissioned signal (Commit statuses: read),
-    # so try it as a fallback rather than returning a status derived from
-    # nothing. This covers a forbidden check-runs request and equally a
-    # forbidden workflow-runs request that left no check runs to fall back on.
-    commit_status_state = ""
-    if partial_errors and not check_runs:
-        status_result = server._github_request(
-            "GET",
-            f"/repos/{owner}/{repo}/commits/{head_sha}/status",
-        )
-        if isinstance(status_result, dict) and status_result.get("ok") is False:
-            partial_errors["commit_status_error"] = status_result
-        elif isinstance(status_result, dict) and status_result.get("total_count", 0):
-            commit_status_state = status_result.get("state", "")
-            pipeline_current = True
-
-    overall = github_check_status.overall_status(
-        workflow_runs, check_runs, commit_status_state, pipeline_current,
-        bool(partial_errors),
-    )
+    head = github_check_status.read_head(owner, repo, head_sha)
+    overall = head["overall_status"]
+    partial_errors = head["errors"]
+    readiness = merge_readiness.assess(
+        owner, repo, pr_data, workstream_id, org, head_ci=head)
 
     next_steps: list = []
     if overall == "no_runs":
@@ -1324,7 +1179,8 @@ def github_pr_check_status(
             "Use the html_url or details_url links to view full logs",
         ]
     elif overall == "success":
-        next_steps = ["All checks passed; the PR is ready to review or merge"]
+        next_steps = ["All checks passed on the head commit; read "
+                      "merge_readiness for whether the PR can be merged"]
     elif overall == "pending":
         next_steps = ["CI is still running; check back later"]
     elif overall == "unknown":
@@ -1339,11 +1195,12 @@ def github_pr_check_status(
         "repo": f"{owner}/{repo}",
         "head_sha": head_sha,
         "branch": pr_branch,
-        "pipeline_current": pipeline_current,
+        "pipeline_current": head["pipeline_current"],
         "overall_status": overall,
-        "workflow_runs": workflow_runs,
-        "check_runs": check_runs,
+        "workflow_runs": head["workflow_runs"],
+        "check_runs": head["check_runs"],
         "next_steps": next_steps,
+        **readiness,
     }
     # A partial result still answers ok=True (the workflow runs and/or commit
     # status were read); the failed sub-requests are surfaced under 'errors'
@@ -1353,6 +1210,40 @@ def github_pr_check_status(
         result["errors"] = partial_errors
     return result
 
+def _open_pr_detail(owner: str, repo: str, branch: str) -> tuple:
+    """The detail payload of the open PR for ``branch``.
+
+    The by-branch lookup reads GitHub's pull-request listing, whose entries
+    lack the detail-only ``mergeable``/``mergeable_state`` fields that
+    ``merge_readiness`` needs, so the PR it finds is fetched again by number.
+
+    Args:
+        owner: Repository owner.
+        repo: Repository name.
+        branch: The PR's head branch.
+
+    Returns:
+        ``(pr, None)`` with the detail payload, or ``(None, error_dict)`` when
+        the lookup fails, no open PR exists, or the detail cannot be fetched.
+    """
+    lookup = server._find_open_pr_by_branch(owner, repo, branch)
+    if not lookup.get("ok"):
+        return None, lookup
+    if not lookup.get("found"):
+        return None, {
+            "ok": False,
+            "error": f"No open PR found for branch '{branch}'",
+            "next_steps": ["Pass pr_number explicitly if the PR is closed"],
+        }
+    number = lookup["pr"].get("number")
+    detail = server._github_request("GET", f"/repos/{owner}/{repo}/pulls/{number}")
+    if isinstance(detail, dict) and detail.get("ok") is False:
+        return None, detail
+    if not isinstance(detail, dict):
+        return None, {"ok": False, "error": "Unexpected response fetching PR"}
+    return detail, None
+
+
 @mcp.tool()
 def github_pr_labels(
     pr_number: int = 0,
@@ -1361,12 +1252,36 @@ def github_pr_labels(
     org: str = "",
     repo: str = "",
 ) -> dict:
-    """Read a pull request's labels, draft status and merge state.
+    """Read a pull request's labels, draft status, merge state and readiness.
 
-    A CI label's meaning depends on whether the PR is still a draft — for
-    example "ci: ready for review" is only meaningful once ``draft`` is
-    False — so this returns the two together. Strictly read-only: it reports
-    labels and never adds, removes, or edits them.
+    To decide whether a PR is ready to merge, read ``merge_readiness``, never
+    a ``ci:`` label alone. A label is written from CI runs and can be stale;
+    "ci: ready for review" says nothing about a draft, unresolved review
+    threads or a companion PR. ``merge_readiness`` is derived on every call
+    from the draft flag, the ``ci:`` labels, the CI runs on the head commit,
+    the unresolved review threads and, for a workstream with dependent
+    repositories, each companion PR (its draft flag, labels, mergeability,
+    head CI and threads):
+
+    - ``plan_awaiting_launch``: a draft, i.e. a plan awaiting the owner's
+      approval, however green its CI. Never report it as ready to merge;
+      marking it ready for review approves it and launches implementation.
+    - ``implementation_in_progress``: "ci: implementing", an agent is
+      implementing the approved plan.
+    - ``ci_in_progress``: nothing blocks it yet, but CI or the labeller's
+      stage is still running, or the labeller has not given it a "ci:"
+      stage yet.
+    - ``blocked``: failing, missing or partly unreadable CI, an unresolved
+      review thread, a merge conflict, GitHub's ``blocked`` mergeable state,
+      "ci: needs attention"/"ci: review limit"/"ci: stalled", or a companion
+      PR that is a draft, failing, labelled, conflicted or has open threads.
+    - ``ready_to_merge``: not a draft, labelled "ci: ready for review", CI
+      passed on the head commit and no unresolved review thread on the PR or
+      any companion PR.
+    - ``merged`` / ``closed``: no longer open.
+
+    ``merge_blockers`` gives the reasons in words. Strictly read-only: it
+    reports labels and never adds, removes, or edits them.
 
     Because the PR is fetched by number, this is also the exact lookup for
     whether a given pull request was merged, into which branch and when.
@@ -1392,10 +1307,13 @@ def github_pr_labels(
         repo: GitHub repository name. Must be passed together with ``org``.
 
     Returns:
-        dict with ok=True, pr_number, repo, draft (bool), state, merged
+        dict with ok=True, pr_number, repo, draft (bool, or None when
+        GitHub did not report it as a boolean), state, merged
         (bool), merged_at (GitHub's timestamp, or None when not merged),
         base_branch, labels (a list of label names), label_details (a list
-        of {name, color, description} dicts), head_branch and head_sha; or
+        of {name, color, description} dicts), head_branch, head_sha,
+        merge_readiness, merge_blockers, unresolved_threads (None when not
+        read) and companion_prs (each companion PR read for readiness); or
         ok=False with error details.
     """
     server._require_scope("github")
@@ -1428,25 +1346,19 @@ def github_pr_labels(
                     "Or supply workstream_id/branch so the open PR can be found",
                 ],
             }
-        lookup = server._find_open_pr_by_branch(owner, repo, effective_branch)
-        if not lookup.get("ok"):
-            return lookup
-        if not lookup.get("found"):
-            return {
-                "ok": False,
-                "error": f"No open PR found for branch '{effective_branch}'",
-                "next_steps": ["Pass pr_number explicitly if the PR is closed"],
-            }
-        pr_data = lookup["pr"]
+        pr_data, lookup_err = _open_pr_detail(owner, repo, effective_branch)
+        if lookup_err:
+            return lookup_err
         effective_pr = pr_data.get("number")
 
-    label_details = []
-    for label in pr_data.get("labels", []) or []:
-        label_details.append({
-            "name": label.get("name"),
-            "color": label.get("color"),
-            "description": label.get("description"),
-        })
+    raw_labels = pr_data.get("labels")
+    label_details = [{
+        "name": label.get("name"),
+        "color": label.get("color"),
+        "description": label.get("description"),
+    } for label in (raw_labels if isinstance(raw_labels, list) else [])
+        if isinstance(label, dict)]
+    raw_draft = pr_data.get("draft")
 
     head = pr_data.get("head", {}) or {}
     base = pr_data.get("base", {}) or {}
@@ -1454,7 +1366,7 @@ def github_pr_labels(
         "ok": True,
         "pr_number": effective_pr,
         "repo": f"{owner}/{repo}",
-        "draft": bool(pr_data.get("draft")),
+        "draft": raw_draft if isinstance(raw_draft, bool) else None,
         "state": pr_data.get("state"),
         "merged": bool(pr_data.get("merged_at")),
         "merged_at": pr_data.get("merged_at"),
@@ -1463,4 +1375,5 @@ def github_pr_labels(
         "label_details": label_details,
         "head_branch": head.get("ref"),
         "head_sha": head.get("sha"),
+        **merge_readiness.assess(owner, repo, pr_data, workstream_id, org),
     }

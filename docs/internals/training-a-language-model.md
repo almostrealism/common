@@ -19,6 +19,7 @@ general rule that `ModelOptimizer` owns the training loop.
 | Loss | `log_softmax` (`ActivationFeatures.logSoftmax`) + `NegativeLogLikelihood` | The model ends in a `(seqLen, vocab)` output, so the loss is the mean over positions; `NegativeLogLikelihood.gradient` is `-target / rows`, the gradient of that mean. |
 | Model | `CausalLanguageModel` (a `Model`), `CausalLanguageModelConfig` (a `TransformerConfig`) and the `causal_lm.pdsl` asset | Embedding, `depth` pre-norm RMS blocks with causal RoPE attention and a SiLU-gated feed-forward, final RMS norm, output projection, log-softmax. The structure is the asset's layers, for the full-window pass and for the single-position decode; the model binds its configuration as the asset's `settings` (`TransformerConfig.toPdslSettings()`) and each block's weights, and builds them when it is constructed. Weights live in a `StateDictionary`; the configuration owns their shapes and keys and creates fresh ones. |
 | Optimizer | `AdamOptimizer` set with `Model.setParameterUpdate` | `CausalLanguageModel` starts with updates disabled, so Adam must be set before the model is compiled for training. |
+| Batches | `CausalLanguageModelConfig.batchSize`, `NextTokenDataset.batch` | A configuration of batch size `b` scores `b` windows per forward pass, from `(b, seqLen)` token ids to `(b·seqLen, vocab)` rows, and `NextTokenDataset.batch(b)` yields samples in exactly that layout (consecutive windows, targets one row per position), so `NegativeLogLikelihood` averages the loss and gradient over every position of every window. The batch size changes no weight, so a model of one window over the same `StateDictionary` (`withBatchSize(1)`) evaluates and generates. See "Batches of windows" below. |
 | Window spacing | `NextTokenDataset.spanningStride` | The largest stride at which a given number of windows fit in the region, so a run that reads that many windows covers the region from start to end. |
 | Generation | `SlidingWindowAutoregressiveModel` | An `AutoregressiveModel<Integer>` that compiles a `CausalLanguageModel` for inference and decodes with a sliding window over it; see "Generation" below. |
 
@@ -179,7 +180,7 @@ about 20 minutes on the machine below.
 
 | Setting | Value |
 |---------|-------|
-| Corpus | Six `docs/internals` pages (`features-pattern`, `producer-evaluable-pattern`, `shape-and-traversal`, `collection-producer-operations`, `state-dictionary`, `end-to-end-computation`), 53,731 bytes when last measured (the pages change, so the size and both baselines drift with them) |
+| Corpus | Six `docs/internals` pages (`features-pattern`, `producer-evaluable-pattern`, `shape-and-traversal`, `collection-producer-operations`, `state-dictionary`, `end-to-end-computation`), 53,731 bytes for the run measured below and 67,830 for the runs of "Runs on a CPU host" (the pages change, so the size and both baselines drift with them) |
 | Split | First 90% of the bytes for training (48,358), last 10% held out (5,373), split before windowing |
 | Model | Byte vocabulary 256, context 64, embed 64, 4 heads, depth 2, feed-forward width 128, full rotary embedding (base 10000), no query/key normalization, final RMS norm; 115,008 parameters |
 | Initialization | Normal(0, 0.02) for embedding and projections, ones for norm scales, seed 20260930 |
@@ -264,7 +265,47 @@ The first row is the previous documented recipe re-measured on the current code 
 had recorded 4.194 on a slightly smaller corpus). Capacity was the more expensive lever and was
 not needed: a step costs 0.35 s at embed 128 and feed-forward width 256 (against 0.18 s at the
 configuration above), and 2.8 s at context 256 with that width, so within the test's time budget
-a larger model reads far fewer bytes. Batch sizes above 1 were not tried.
+a larger model reads far fewer bytes. Batch sizes above 1 were not tried in this round; see
+"Batches of windows" below for what they now do and cost.
+
+### Runs on a CPU host
+
+The test now also logs a sampled continuation of each prompt (temperature 0.8, top-p 0.9, from a
+generator seeded with the run's seed) after the two greedy ones. The re-run with more steps and
+sampling did not fit on the host available to it. That host was a Linux aarch64 container with a
+4 GB memory limit, on the CPU backend in single precision, run as
+
+```
+-DAR_LONG_TESTS=enabled -DAR_HARDWARE_PRECISION=FP32 -DAR_HARDWARE_MEMORY_SCALE=3
+-Xmx768m -XX:MaxDirectMemorySize=2600m
+```
+
+and a warm step there takes about 1.2 s against the 0.182 s measured on the Mac Studio. The
+documented 6,000 steps would take about two hours, so only shortened runs were measured, with
+`EPOCHS` lowered for the run and restored afterwards. The spanning stride and the learning-rate
+decay follow `EPOCHS`, so each shortened run still covers the whole training region and decays
+from 5e-4 to 5e-5. On the corpus at 67,830 bytes (61,047 for training, 105 non-overlapping held-out
+windows), the all-window unigram baseline is 4.840 and the per-epoch baseline of the 12 windows is
+4.004.
+
+| Run | Steps | Held-out, 12 windows per epoch | Held-out, all 105 windows | Greedy | Sampled, first bytes |
+|-----|-------|--------------------------------|---------------------------|--------|----------------------|
+| 3 epochs | 450 | 4.148, 3.600, 3.635 | 4.538 | spaces | `ge rrphnaraenny` after `"The computation graph is compiled to "` |
+| 8 epochs, stopped in epoch 5 | 750 completed | 3.917, 3.662, 3.425, 3.470, 3.066 | not reached | not reached | not reached |
+
+The 3-epoch run beats the unigram baseline and its reloaded checkpoint reproduces the loss. It fails
+the test's assertion that the greedy continuation is not a single repeated byte, as runs this short
+did before (see "From 96 spaces to words"). The 8-epoch run took about 190 s per epoch. In epoch 5 it
+stopped with `HardwareException: Memory max reached`, raised while allocating an operation's
+output inside `ModelOptimizer.optimize`: device memory grows from epoch to epoch on this host.
+With a smaller Java heap (`-Xmx384m`) the same run stopped before the end of its first epoch, so the
+growth is not a matter of collection frequency. It was not diagnosed further.
+
+A longer run belongs on the Metal host. At 29.5 s per warm epoch, 80 epochs (12,000 steps) take about
+40 minutes, which exceeds the test's 38-minute timeout. Running it means setting `EPOCHS = 80`,
+raising that timeout, and running
+`AR_LONG_TESTS=enabled AR_HARDWARE_MEMORY_SCALE=6 mvn test -pl engine/ml -Dtest=CausalLanguageModelTest#trainOnDocumentation`
+by hand, outside the single-run limit that test tooling enforces.
 
 ### Earlier rounds
 
@@ -345,6 +386,52 @@ trained one exactly (the test allows a relative difference of 1e-4).
   window's loss rose. A memorization probe on four windows tripped it after about 110 steps, once
   the loss was below one bit per byte; the budgeted runs did not trip it.
 
+## Batches of windows
+
+A `CausalLanguageModelConfig` carries a batch size, the number of windows one forward pass scores.
+At batch size `b` the model reads `(b, seqLen)` token ids, one window per row (still `(seqLen)` at
+batch size one), and writes `(b·seqLen, vocab)` log-probabilities, one row per position with the
+windows in order. The configuration passes the batch size to `causal_lm.pdsl` as `settings.batch`,
+which the embedding reshape, the blocks' causal attention and feed-forward and the head's row reshape
+read; each window attends only within itself. Keeping the output one row per position is what makes
+the loss right without any change to the loss: `NegativeLogLikelihood` averages its row terms, so a
+batch's loss is the mean over every position of every window and its gradient the mean of the
+windows' gradients. `NextTokenDataset.batch(b)` returns a dataset over the same region, stride, cap
+and rotation whose samples hold `b` consecutive windows in that layout; a pass yields whole batches
+only, so its window count is a multiple of `b`. The batch size changes no weight, so
+`CausalLanguageModelConfig.withBatchSize(1)` gives a model of one window over the same
+`StateDictionary`, which is how a batched run scores the held-out windows one at a time and
+generates. `SlidingWindowAutoregressiveModel` refuses a batched model, since it slides one window; the
+single-position decode does not read the batch size at all.
+
+`CausalLanguageModelBatchTest` pins this on a miniature configuration at batch size 3: every row of a
+batched forward pass equals the row a model of one window gives for the same window, the gradient a
+batch delivers to every weight equals the mean of its windows' gradients (to about `1e-17` in double
+precision; the test allows `1e-3` of the largest entry), `ModelOptimizer` trains a batched model from
+a batched rotating dataset, and the held-out loss of batched windows equals the loss of the same
+windows scored one at a time.
+
+**The causal mask was wrong for every batch of more than one window.**
+`SequenceAttentionFeatures.causalLogitMask` built its query and key indices with
+`integers(0, n).repeat(batch)`, which repeats along the traversal axis and lays the indices out
+interleaved across the batch; `broadcast` then read them as one row per window, so a window's mask
+compared the wrong positions (a row such as `0, 0, 0, 1` instead of `0, 1, 2, 3`). A batch of one is
+unaffected, which is why every single-window test passed. The indices now prepend the batch axis
+(`repeat(0, batch)`), and `CausalLanguageModelBatchTest.causalMaskIsTheSameForEveryWindow` checks every
+slice of a batched mask.
+
+**What a batch costs at the documented size.** Dense layers form their weight gradients as
+vector-Jacobian products (see "Weight gradients of dense layers"), but the normalization, the attention
+and the feed-forward's element-wise product still contract full Jacobians, whose size grows with the
+square of the activation they differentiate. At the documented configuration the largest such
+intermediate is `(b·64·64)²` values: 67 MB at batch 1, 268 MB at batch 2 and 1.07 GB at batch 4 in
+single precision, which are exactly the allocations a run of each batch size requests. On a host with a
+4 GB memory limit (a Linux aarch64 container on the CPU backend, the host the batched measurements of
+this section were taken on) batch 2 already exhausts a 2 GB device-memory ceiling in the first step, and
+batch 4 a 2.3 GB one. Batching therefore costs memory quadratically in the batch size until those
+operators take reduced deltas of their own (the step time of those contractions was not measured); the model and dataset support it, and the documentation run
+stays at batch 1 (`CausalLanguageModelTest.BATCH_SIZE`, a constant of the test, selects it).
+
 ## Generation
 
 `SlidingWindowAutoregressiveModel` is an `AutoregressiveModel<Integer>` constructed from a
@@ -409,7 +496,12 @@ decodes the first `seqLen` of them, refusing the step after; longer generation r
 cache described below. `CausalLanguageModelTest.keyValueCacheDecodeMatchesFullForward` checks that every
 greedily decoded byte, including those after the first where the cache alone carries the past, is the
 most probable byte of the corresponding row of a separate full forward pass, and that decoding is
-reproducible after a reset; `keyValueCacheResetClearsCacheAcrossSequences` and
+reproducible after a reset. Agreement goes beyond the most probable byte:
+`CausalLanguageModelAssetTest.decodedRowsMatchTheWindow` requires every decoded row of a miniature
+model to equal the full window's row within `1e-5`, and
+`CausalLanguageModelTest.keyValueCacheDecodeLogitsMatchFullWindow` decodes a documentation sentence
+through the whole 64-position context of the documented configuration and requires every one of the
+64 × 256 log-probabilities to match the full window's within `1e-4`. `keyValueCacheResetClearsCacheAcrossSequences` and
 `keyValueCacheLaterPositionsReadEarlierEntries` check that a cleared cache does not leak across
 sequences and that a later position reads an earlier position's cached entry.
 
@@ -541,8 +633,11 @@ greedy decoding locks onto whatever short loop the model ranks highest, so reada
 need the model to close more of that gap. Nucleus (top-p) sampling is now reachable through the
 generator (`setTopP`), which cuts off the unreliable tail that full-distribution temperature
 sampling can draw from; measuring whether it reads better than greedy decoding on this model is a
-separate run. The next levers are those this round left untried: more steps at the lower rate (the
-held-out curve was still falling in the last epochs) and batch sizes above 1. The top-p-versus-greedy
+separate run; the test now logs one sampled continuation per prompt, but only the short CPU runs of
+"Runs on a CPU host" have produced one so far. The next levers are more steps at the lower rate (the
+held-out curve was still falling in the last epochs), which needs the longer run described there,
+and batch sizes above 1, which the model now supports but which cost memory quadratically at the
+documented size (see "Batches of windows"). The top-p-versus-greedy
 comparison over long samples is not held back by decode length: the rolling key/value cache and the
 sliding window both generate past `seqLen` at a similar rate (they decode the same text only for a
 single-block model, so the comparison should name the generator it used).

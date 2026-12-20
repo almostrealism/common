@@ -19,6 +19,9 @@ package org.almostrealism.io;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.net.InetAddress;
+import java.net.UnknownHostException;
+
 /**
  * Locks the {@link HostFingerprint#node()} contract directly in base/io: the
  * concise node identity is always a non-empty {@code "hostname (address)"}
@@ -48,5 +51,42 @@ public class HostFingerprintTest {
 		Assert.assertTrue("describe() starts with the identity segment", sep > 0);
 		Assert.assertEquals("node() is exactly describe()'s identity segment",
 				describe.substring(0, sep), HostFingerprint.node());
+	}
+
+	/**
+	 * The host name in the node identity is the local host's name as a direct
+	 * {@link InetAddress#getLocalHost()} lookup reports it, or {@code "unknown"}
+	 * when that lookup fails.
+	 */
+	@Test(timeout = 10000)
+	public void nodeStartsWithLocalHostName() {
+		Assert.assertTrue("node() begins with the local host name",
+				HostFingerprint.node().startsWith(expectedHostname() + " ("));
+	}
+
+	/**
+	 * {@link HostFingerprint#hostname()}, the shared lookup that log lines naming
+	 * the host also use, reports the local host name (or {@code "unknown"}) and is
+	 * exactly the name that leads the node identity.
+	 */
+	@Test(timeout = 10000)
+	public void hostnameMatchesLocalHostLookup() {
+		Assert.assertEquals(expectedHostname(), HostFingerprint.hostname());
+		Assert.assertTrue("node() begins with hostname()",
+				HostFingerprint.node().startsWith(HostFingerprint.hostname() + " ("));
+	}
+
+	/**
+	 * Returns the host name a direct lookup reports, with the fallback the
+	 * fingerprint documents for an unresolvable host.
+	 *
+	 * @return the expected local host name
+	 */
+	private static String expectedHostname() {
+		try {
+			return InetAddress.getLocalHost().getHostName();
+		} catch (UnknownHostException e) {
+			return "unknown";
+		}
 	}
 }

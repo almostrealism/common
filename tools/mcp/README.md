@@ -69,7 +69,7 @@ The controller generates a temporary HMAC token at job submission time:
 | `github_pr_conversation` | Get PR conversation (issue comments) |
 | `github_pr_reply` | Reply to a review comment |
 | `github_list_open_prs` | List open pull requests |
-| `github_pr_labels` | Read a PR's labels, draft status and merge state (merged, merged_at, base_branch) by number |
+| `github_pr_labels` | Read a PR's labels, draft status, merge state (merged, merged_at, base_branch) and derived `merge_readiness` by number; read `merge_readiness`, not a `ci:` label alone, to decide whether a PR can merge |
 | `github_create_pr` | Create a pull request |
 | `github_update_pr` | Change an existing pull request's title and/or description |
 | `github_set_pr_state` | Close or reopen a pull request (state only) |
@@ -96,6 +96,34 @@ For agents working on **this repo** (almostrealism/common), additional project-l
 | **ar-docs** | Documentation search |
 
 These run locally via stdio and are only available when the project's `.mcp.json` defines them.
+
+#### From a repository built on this one
+
+A repository that depends on this one can run these servers from the framework checkout its
+FlowTree jobs clone beside the working directory. That checkout's directory is named
+`<owner>-<repo>` (`almostrealism-common`), not what a developer's own clone is usually called,
+so declare each source through the variable the job sets to the checkout's path, with the
+developer layout as the default:
+
+```json
+{
+  "mcpServers": {
+    "ar-test-runner": {
+      "command": "python3",
+      "args": ["${AR_DEPENDENT_REPO_ALMOSTREALISM_COMMON:-../common}/tools/mcp/test-runner/server.py"]
+    }
+  }
+}
+```
+
+A job sets `AR_DEPENDENT_REPO_<OWNER>_<REPO>` for each dependent repository it prepared (the
+checkout's directory name in upper case, other characters replaced by `_`). FlowTree expands the
+reference when it builds the session's MCP configuration and tool allowlist, and exports the
+variable to the session; outside a job it is unset and the default applies. See
+[Servers That Ship in a Dependent Repository](../../flowtree/runtime/docs/configuration.md#servers-that-ship-in-a-dependent-repository).
+The test runner and the build validator started this way work on the framework checkout by
+default; pass `project` to `start_test_run` or `start_validation` to work on the repository that
+declared them.
 
 ### Configuration
 

@@ -20,6 +20,7 @@ import io.almostrealism.code.ArgumentProvider;
 import io.almostrealism.code.ComputeContext;
 import io.almostrealism.code.ExpressionAssignment;
 import io.almostrealism.compute.ComputeRequirement;
+import io.almostrealism.compute.Isolated;
 import io.almostrealism.collect.Algebraic;
 import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversableExpression;
@@ -455,6 +456,31 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 	 * value is an {@link AcceleratedOperation} or {@link Provider}. Falls back to
 	 * standard scope compilation when shapes don't match or aggregation would cause issues.</p>
 	 *
+	 * <p>A value whose {@link Producer#getMatchRoot() match root} is {@link Isolated}, such as a
+	 * reshape of an isolated computation, is evaluated as its own dispatch whatever the
+	 * assignment does, so compiling the assignment would only add a kernel copying its result.
+	 * Its {@link HardwareEvaluable} may wrap others, so the operation it evaluates is found
+	 * through every level of wrapping ({@link HardwareEvaluable#getDestinationOperation()}).
+	 * When that is an {@link AcceleratedOperation}, the value evaluates straight into the
+	 * destination through {@link HardwareEvaluable#withDestination(MemoryBank)} instead of into
+	 * memory of its own that a second kernel would then copy. Any other value wrapped more than
+	 * once, such as a traversal of a computation, is compiled with the assignment into one
+	 * operation, as it would be inlined anyway. The direct route is taken only when the kernel
+	 * {@link HardwareEvaluable#acceptsDestination(Object, Object...) accepts} the destination as
+	 * its own output: a wrapper whose result processor re-views a smaller kernel result as a
+	 * larger one, as a repeat does, leaves elements of the destination that only the processed
+	 * view holds, so such a value is compiled with the assignment instead.</p>
+	 *
+	 * <p>Every one of these direct routes writes element {@code i} of the value at backing
+	 * position {@code i} of the destination. A destination that is not
+	 * {@link MemoryData#isRegularLayout() laid out regularly} reads its logical elements from other
+	 * backing positions, so it is always compiled with the assignment, which writes each element
+	 * through the destination's mapping. Likewise a value whose shape is not
+	 * {@link TraversalPolicy#isRegular() regular}, such as a reshape carrying an ordering of its
+	 * own, presents its logical elements in an order other than the one its kernel or provider
+	 * writes them in, so it is compiled with the assignment, which reads it through that
+	 * ordering. A traversal is regular: it changes only the axis, never the layout.</p>
+	 *
 	 * @return a runnable that executes the assignment
 	 */
 	@Override
@@ -475,12 +501,28 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 			}
 		}
 
+		if (in instanceof Shape && !((Shape<?>) in).getShape().isRegular()) {
+			return super.get();
+		}
+
 		Evaluable<?> ev = in.get();
 
 		// If the destination is a provider, there are many optimization
 		// options beyond compiling the Assignment Scope into a kernel
 		if (Computable.provider(out)) {
 			MemoryBank destination = (MemoryBank) out.get().evaluate();
+
+			if (!destination.isRegularLayout()) {
+				return super.get();
+			}
+
+			if (in instanceof Producer && ((Producer<?>) in).getMatchRoot() instanceof Isolated &&
+					ev instanceof HardwareEvaluable<?> &&
+					((HardwareEvaluable<?>) ev).getDestinationOperation() instanceof AcceleratedOperation<?> &&
+					((HardwareEvaluable<?>) ev).acceptsDestination(destination)) {
+				Evaluable<?> target = ((HardwareEvaluable<?>) ev).withDestination(destination);
+				return target instanceof Runnable ? (Runnable) target : target::evaluate;
+			}
 
 			if (ev instanceof HardwareEvaluable<?>) {
 				ev = ((HardwareEvaluable<?>) ev).getKernel().getValue();

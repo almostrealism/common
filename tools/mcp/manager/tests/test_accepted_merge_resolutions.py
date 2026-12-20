@@ -21,6 +21,7 @@ if _MANAGER_DIR not in sys.path:
 
 with patch.dict(os.environ, {"AR_CONTROLLER_URL": "http://test:7780"}):
     import server
+from manager_test_support import neutralize_submit_collision_guard  # noqa: E402
 
 
 def _grant_all_scopes():
@@ -33,6 +34,11 @@ def _grant_all_scopes():
 
 class TestAcceptedMergeResolutionsWireFormat(unittest.TestCase):
     """An operator's accepted paths reach the controller as a JSON list."""
+
+    def setUp(self):
+        """Turn off the submit collision guard, whose controller and GitHub
+        reads these tests do not mock; they cover what reaches the controller."""
+        neutralize_submit_collision_guard(self)
 
     @patch.object(server, "_controller_post")
     def test_accepted_merge_resolutions_default_omitted(self, mock_post):

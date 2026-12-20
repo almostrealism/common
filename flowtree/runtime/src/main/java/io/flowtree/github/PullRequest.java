@@ -18,7 +18,10 @@ package io.flowtree.github;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import io.flowtree.git.RepositoryUrl;
+import io.flowtree.slack.SlackNotifier;
 
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -118,6 +121,23 @@ public record PullRequest(JsonNode json) {
     }
 
     /**
+     * Returns when the pull request was last updated. Opening, merging,
+     * closing, pushing to or commenting on it all move this time forward.
+     *
+     * @return the {@code updated_at} time, or {@code null} when the listing
+     *         omits it or it is not an ISO-8601 instant
+     */
+    public Instant updatedAt() {
+        String text = json.path("updated_at").asText("");
+        if (text.isEmpty()) return null;
+        try {
+            return Instant.parse(text);
+        } catch (DateTimeParseException e) {
+            return null;
+        }
+    }
+
+    /**
      * Returns the pull request's HTML URL — the page a human opens.
      *
      * @return the {@code html_url}, or {@code null} when the listing omits it
@@ -160,23 +180,7 @@ public record PullRequest(JsonNode json) {
         String label = "PR #" + number();
         String url = htmlUrl();
         String link = url == null || url.isEmpty() ? label : "<" + url + "|" + label + ">";
-        return title().isEmpty() ? link : link + " (" + escapeSlackText(title()) + ")";
-    }
-
-    /**
-     * Escapes the three characters Slack reserves in message text, so
-     * contributor-controlled text cannot be read as a mention or as link
-     * markup. The ampersand is replaced first so the entities the others
-     * introduce are not re-escaped.
-     *
-     * @param text the raw text
-     * @return the text with {@code &}, {@code <} and {@code >} replaced by
-     *         their Slack HTML entities
-     */
-    private static String escapeSlackText(String text) {
-        return text.replace("&", "&amp;")
-                .replace("<", "&lt;")
-                .replace(">", "&gt;");
+        return title().isEmpty() ? link : link + " (" + SlackNotifier.escapeText(title()) + ")";
     }
 
     /**
@@ -206,6 +210,21 @@ public record PullRequest(JsonNode json) {
      */
     public String headRepoUrl() {
         return json.path("head").path("repo").path("clone_url").asText(null);
+    }
+
+    /**
+     * Returns whether the head branch is known to live in a repository other
+     * than {@code ownerRepo}, as it does for a pull request from a fork. A
+     * pull request whose head repository GitHub omits (a deleted fork) is not
+     * reported as one, since nothing shows it is from elsewhere.
+     *
+     * @param ownerRepo the {@code owner/repo} the pull request was listed on
+     * @return {@code true} when {@code head.repo.full_name} is present and
+     *         names a different repository, ignoring case
+     */
+    public boolean isFromOtherRepository(String ownerRepo) {
+        String headRepo = json.path("head").path("repo").path("full_name").asText(null);
+        return headRepo != null && !headRepo.equalsIgnoreCase(ownerRepo);
     }
 
     /**

@@ -61,6 +61,18 @@ class EnforcementRunner implements ConsoleFeatures {
      */
     static final int MAX_NO_PROGRESS_ATTEMPTS = 2;
 
+    /**
+     * The rules that review what the primary phase changed in the primary
+     * checkout: the second-pass review, deduplication, organizational placement
+     * and the object-oriented design review. Each works the primary checkout's
+     * diff and may commit to it, so none runs when the primary phase left that
+     * tree unchanged ({@link #primaryLeftTreeUnchanged()}): a job whose work was
+     * only in a dependent repository, or that changed nothing, must not have a
+     * later phase commit to the primary checkout on its behalf.
+     */
+    static final Set<String> PRIMARY_CHANGE_RULES = Set.of(
+            "review", "deduplication", "organizational-placement", "object-oriented-design");
+
     /** The job whose configuration and run primitives this runner drives. */
     private final CodingAgentJob job;
 
@@ -80,9 +92,9 @@ class EnforcementRunner implements ConsoleFeatures {
      * <p>A second-pass review of such a tree reviews nothing: the no-op review
      * passes a clean branch kept drawing were each a full review session run
      * against a tree the primary had not touched.
-     * {@link #run()} skips the {@code review} rule and records the skip in the
-     * job's phase messages when this holds. The review of a tree the primary
-     * <em>did</em> change is unaffected.</p>
+     * {@link #run()} skips the {@link #PRIMARY_CHANGE_RULES} and records the skip
+     * in the job's phase messages when this holds. The review of a tree the
+     * primary <em>did</em> change is unaffected.</p>
      *
      * @return {@code true} when the primary produced nothing to review
      */
@@ -191,7 +203,7 @@ class EnforcementRunner implements ConsoleFeatures {
         List<EnforcementRule> rules = buildActiveRules();
         int totalAttempts = 0;
         boolean anyRuleCorrectionRan;
-        boolean reviewSkipNoted = false;
+        Set<String> skipNoted = new HashSet<>();
         Set<String> exhaustedRules = new HashSet<>();
         Map<String, String> stalledRules = new HashMap<>();
         do {
@@ -213,12 +225,11 @@ class EnforcementRunner implements ConsoleFeatures {
                     continue;
                 }
                 // Nothing to review when the primary changed nothing; see primaryLeftTreeUnchanged.
-                if ("review".equals(ruleName) && primaryLeftTreeUnchanged()) {
-                    if (!reviewSkipNoted) {
-                        log("Enforcement rule 'review': skipped — primary phase made no changes");
-                        job.harnessStatus().unusual("Review phase skipped: the primary phase made "
-                                + "no changes, so there is nothing new to review");
-                        reviewSkipNoted = true;
+                if (PRIMARY_CHANGE_RULES.contains(ruleName) && primaryLeftTreeUnchanged()) {
+                    if (skipNoted.add(ruleName)) {
+                        log("Enforcement rule '" + ruleName + "': skipped — primary phase made no changes");
+                        job.harnessStatus().unusual("Phase '" + ruleName + "' skipped: the primary phase "
+                                + "made no changes to the primary checkout, so there is nothing new to review");
                     }
                     continue;
                 }

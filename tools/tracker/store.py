@@ -20,11 +20,25 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _is_timestamp(value) -> bool:
+    """Return whether *value* is a string holding an ISO 8601 date and time,
+    such as one :func:`_now` produces."""
+    if not isinstance(value, str) or "T" not in value:
+        return False
+    try:
+        datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith("Z") else value)
+    except ValueError:
+        return False
+    return True
+
+
 # Task columns, in the order every query returns them. The headline projection
 # omits only the description, for callers scanning large backlogs.
+# first_closed_at is read-only: only TrackerStore._record_first_closures sets it,
+# and bulk import keeps an exported value in the INSERT of a task it creates.
 _TASK_HEADLINE_COLUMNS = (
     "id", "title", "status", "priority", "stage", "source", "project_id",
-    "release_id", "workstream_id", "created_at", "updated_at",
+    "release_id", "workstream_id", "created_at", "updated_at", "first_closed_at",
 )
 _TASK_FULL_COLUMNS = (
     _TASK_HEADLINE_COLUMNS[:2] + ("description",) + _TASK_HEADLINE_COLUMNS[2:]
@@ -167,6 +181,18 @@ def _normalized_source(source: object) -> object:
     returned unchanged for the database's own NOT NULL/type handling to catch.
     """
     return source.strip() if isinstance(source, str) else source
+
+
+def _normalized_workstream_id(workstream_id: object) -> object:
+    """Return *workstream_id* as it is stored: an empty string, the natural
+    way for a caller to unlink a task, becomes ``None``.
+
+    Storing ``''`` would link the task to a workstream named ``''``, which then
+    holds a ready slot, appears among the workstreams awaiting close-out and,
+    with two such rows, breaks the ready-slot unique index. Create, update and
+    bulk import all store the value this returns.
+    """
+    return None if workstream_id == "" else workstream_id
 
 
 # A release name is a prefix followed by a two- or three-part version, such as
@@ -491,7 +517,8 @@ class TrackerStore:
         task_id = task_id or str(uuid.uuid4())
         now = created_at or _now()
         with self._write():
-            if _holds_ready_slot(status, stage, workstream_id or None):
+            workstream_id = _normalized_workstream_id(workstream_id)
+            if _holds_ready_slot(status, stage, workstream_id):
                 self._require_ready_slot_free(workstream_id, task_id)
             if not release_id and project_id:
                 release_id = self._follow_up_release_locked(project_id, source)
@@ -503,8 +530,9 @@ class TrackerStore:
                 (task_id, title, description, status, int(priority), stage,
                  _normalized_source(source),
                  project_id or None, release_id or None,
-                 workstream_id or None, now, now),
+                 workstream_id, now, now),
             )
+            self._record_first_closures([task_id])
             if blocked_by:
                 self._set_blockers(task_id, blocked_by)
         return self.get_task(task_id)
@@ -673,6 +701,8 @@ class TrackerStore:
                 linked to a workstream whose ready slot another task holds —
                 whether by linking it, moving it to ``ready`` or reopening it.
         """
+        if not isinstance(workstream_id, _Unset):
+            workstream_id = _normalized_workstream_id(workstream_id)
         updates = ["updated_at = ?"]
         params: list = [_now()]
 
@@ -713,6 +743,7 @@ class TrackerStore:
             )
             if cursor.rowcount == 0:
                 return None
+            self._record_first_closures([task_id])
             if not isinstance(blocked_by, _Unset):
                 self._set_blockers(task_id, blocked_by or [])
         return self.get_task(task_id)
@@ -1006,7 +1037,27 @@ class TrackerStore:
                     f"UPDATE tasks SET {change}, updated_at = ? WHERE id IN ({marks})",
                     [_now()] + ids,
                 )
+                self._record_first_closures(ids)
         return ids
+
+    def _record_first_closures(self, task_ids: list) -> None:
+        """Stamp ``first_closed_at`` on each of *task_ids* that is closed and
+        has never been closed before, with its ``updated_at``.
+
+        Every write that can close a task calls this inside its own write
+        transaction, after the write itself, so the closure is recorded
+        atomically with it. A separate statement rather than a trigger, for
+        the reason ``migrate._SCHEMA_V8`` gives. The stamp is never changed
+        afterwards; see that migration's immutability trigger.
+        """
+        if not task_ids:
+            return
+        marks = ", ".join("?" for _ in task_ids)
+        self._conn.execute(
+            "UPDATE tasks SET first_closed_at = updated_at "
+            f"WHERE status = 'closed' AND first_closed_at IS NULL AND id IN ({marks})",
+            list(task_ids),
+        )
 
     def delete_task(self, task_id: str) -> bool:
         """Delete a task. Returns True if a row was deleted.
@@ -1274,7 +1325,11 @@ class TrackerStore:
         Existing records (matched by ID) are updated; new records are inserted.
         Tasks carry ``stage``, ``source`` and ``blocked_by`` like any other
         task; an absent field keeps an existing task's value, or takes the
-        column default for a new one.
+        column default for a new one. A task the import creates keeps the
+        ``first_closed_at`` of its exported record, so a closed-then-reopened
+        task keeps its closure record through an export and an import into
+        another tracker; a task already stored keeps its own record, which an
+        import never adds, replaces or clears.
 
         The import is all-or-nothing: it runs as one transaction under the
         store lock, and a record the import rejects (including a task that
@@ -1363,9 +1418,14 @@ class TrackerStore:
                 return {
                     "error": f"tasks[{idx}].priority must be an integer in [-2, 2]"
                 }
+            first_closed_at = t.get("first_closed_at")
+            if first_closed_at not in (None, "") and not _is_timestamp(first_closed_at):
+                return {"error": f"tasks[{idx}].first_closed_at must be an ISO 8601 timestamp"}
             now = _now()
             existing = self.get_task(t["id"])
             base = existing or {"status": "open", "stage": "backlog", "workstream_id": None}
+            if "workstream_id" in t:
+                t = {**t, "workstream_id": _normalized_workstream_id(t["workstream_id"])}
             after = {key: t.get(key, base[key]) for key in ("status", "stage", "workstream_id")}
             if _holds_ready_slot(after["status"], after["stage"], after["workstream_id"]):
                 try:
@@ -1394,17 +1454,20 @@ class TrackerStore:
                 self._conn.execute(
                     "INSERT INTO tasks "
                     "(id, title, description, status, priority, stage, source, "
-                    " project_id, release_id, workstream_id, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " project_id, release_id, workstream_id, created_at, updated_at, "
+                    " first_closed_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (t["id"], t.get("title", ""), t.get("description"),
                      t.get("status", "open"), priority,
                      t.get("stage", "backlog"),
                      _normalized_source(t.get("source", "person")),
                      t.get("project_id"), t.get("release_id"),
                      t.get("workstream_id"),
-                     t.get("created_at") or now, t.get("updated_at") or now),
+                     t.get("created_at") or now, t.get("updated_at") or now,
+                     first_closed_at or None),
                 )
                 created["tasks"] += 1
+            self._record_first_closures([t["id"]])
 
         # Blockers are linked once every task exists, so a task may be blocked
         # by one that appears later in the same import. As with update_task, a

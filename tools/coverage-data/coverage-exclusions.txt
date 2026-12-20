@@ -51,7 +51,7 @@ org.almostrealism.protobuf.*
 # Require a real Metal/OpenCL/CUDA device or a JNI bridge to a native
 # library. The CI Linux lane that runs the coverage-qa pipeline has no
 # GPU, so no CPU-only unit test can move these; they can only be
-# exercised on the self-hosted GPU/CL lanes (see .github/CLAUDE.md).
+# exercised on the self-hosted GPU/CL lanes (see docs/ci/hardware-lanes.md).
 org.almostrealism.hardware
 org.almostrealism.hardware.mem
 org.almostrealism.hardware.mem.*
@@ -71,7 +71,7 @@ org.almostrealism.hardware.jni.*
 # OnnxPrototypeDiscoveryTest.discoverWithOnnxFeatures) are therefore
 # excluded at the test-method level instead, via
 # @TestProperties(excludeProfiles = TestUtils.PIPELINE) — see
-# .github/CLAUDE.md's "Tests excluded from the pipeline profile" table.
+# docs/ci/analysis-jobs.md's "Tests excluded from the pipeline profile" table.
 # No package pattern is listed here for them; do not add
 # org.almostrealism.ml as a blanket exclusion.
 

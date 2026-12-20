@@ -33,7 +33,9 @@ import org.junit.Test;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -55,6 +57,9 @@ public class AttentionPrimitivesTest extends TestSuiteBase implements AttentionF
 
 	/** Classpath location of the fixture program. */
 	private static final String FIXTURE = "/pdsl/test_attention_primitives.pdsl";
+
+	/** Classpath location of the fixture program for the per-head form of {@code rope_rotation}. */
+	private static final String PER_HEAD_ROTATION_FIXTURE = "/pdsl/test_rope_rotation_per_head.pdsl";
 
 	/**
 	 * {@code split_half_rope} pairs element {@code f} of a head with element
@@ -246,6 +251,169 @@ public class AttentionPrimitivesTest extends TestSuiteBase implements AttentionF
 				}
 				assertClose("rotate heads=" + heads + " position " + pos, expected, actual);
 			}
+		}
+	}
+
+	/**
+	 * The per-head form {@code rope_rotation(heads, head_size, freq_cis, position)} applies, as one
+	 * layer, the rotation that {@code split_half_rope}, the shape form of {@code rope_rotation} and
+	 * {@code merge_half_rope} apply in turn:
+	 * from a frequency table it matches the table row of the position, and from inverse
+	 * frequencies it rotates by {@code position * inv_freq}, including at positions past the end
+	 * of any table. The output is {@code [heads, head_size]}.
+	 */
+	@Test(timeout = 180000)
+	public void fusedRotationMatchesTheThreeStageRotation() {
+		int headSize = 4;
+		int seqLen = 4;
+		PackedCollection freqCis = RotationFeatures.computeRopeFreqs(10000.0, headSize, seqLen).evaluate();
+		PackedCollection invFreq = computeInvFreq(headSize, 10000.0).evaluate();
+
+		try {
+			double[] table = freqCis.toArray();
+			double[] inverse = invFreq.toArray();
+
+			for (int heads : new int[] { 2, 4 }) {
+				assertFusedRotation(heads, headSize, seqLen, freqCis, invFreq, table, inverse);
+			}
+		} finally {
+			freqCis.destroy();
+			invFreq.destroy();
+		}
+	}
+
+	/**
+	 * Compiles the fused rotation from the table and from the inverse frequencies, and the
+	 * three-stage rotation, for {@code heads} heads, checks them against a host rotation at
+	 * positions inside and past the end of the table, and releases the models and buffers.
+	 */
+	private void assertFusedRotation(int heads, int headSize, int seqLen,
+									 PackedCollection freqCis, PackedCollection invFreq,
+									 double[] table, double[] inverse) {
+		TraversalPolicy inputShape = shape(1, heads * headSize);
+		PackedCollection position = new PackedCollection(shape(1));
+		PackedCollection input = wave(inputShape, 0.7);
+		List<CompiledModel> models = new ArrayList<>();
+
+		try {
+			CompiledModel fromTable = compile(PER_HEAD_ROTATION_FIXTURE, "rotate_per_head", inputShape,
+					args("heads", heads, "head_size", headSize, "freq_cis", freqCis, "position", p(position)));
+			models.add(fromTable);
+			CompiledModel fromInverse = compile(PER_HEAD_ROTATION_FIXTURE, "rotate_per_head", inputShape,
+					args("heads", heads, "head_size", headSize, "freq_cis", invFreq, "position", p(position)));
+			models.add(fromInverse);
+			CompiledModel threeStage = compile("rotate", inputShape,
+					args("heads", heads, "head_size", headSize, "freq_cis", freqCis, "position", p(position)));
+			models.add(threeStage);
+			double[] x = input.toArray();
+
+			for (int pos : new int[] { 0, 2, seqLen - 1, 300 }) {
+				position.fill(pos);
+
+				double[] expected = x.clone();
+				double[] angles = angleTable(inverse, pos);
+				for (int h = 0; h < heads; h++) {
+					rotate(expected, h, headSize, angles, pos);
+				}
+
+				PackedCollection computed = fromInverse.forward(input);
+				Assert.assertEquals(shape(heads, headSize).toString(), computed.getShape().toString());
+				assertClose("inverse heads=" + heads + " position " + pos, expected, computed.toArray());
+
+				if (pos < seqLen) {
+					double[] tabulated = x.clone();
+					for (int h = 0; h < heads; h++) {
+						rotate(tabulated, h, headSize, table, pos);
+					}
+
+					double[] actual = fromTable.forward(input).toArray();
+					assertClose("table heads=" + heads + " position " + pos, tabulated, actual);
+					assertClose("three-stage heads=" + heads + " position " + pos,
+							threeStage.forward(input).toArray(), actual);
+				}
+			}
+		} finally {
+			models.forEach(CompiledModel::destroy);
+			input.destroy();
+			position.destroy();
+		}
+	}
+
+	/**
+	 * The per-head form of {@code rope_rotation} rejects an input that does not hold {@code heads} heads of
+	 * {@code head_size}, and the rotation it builds rejects an odd head size.
+	 */
+	@Test(timeout = 60000)
+	public void fusedRotationRejectsInvalidInput() {
+		PackedCollection freqCis = RotationFeatures.computeRopeFreqs(10000.0, 4, 4).evaluate();
+		PackedCollection positionData = new PackedCollection(shape(1));
+		Producer<PackedCollection> position = p(positionData);
+		PdslLoader loader = new PdslLoader();
+
+		try {
+			assertFusedRotationRejects(loader, freqCis, position);
+		} finally {
+			freqCis.destroy();
+			positionData.destroy();
+		}
+	}
+
+	/**
+	 * {@code rope_rotation} with neither three nor four arguments is rejected with a message that
+	 * names both accepted forms, so a per-head call missing an argument is not told only about the
+	 * shape form.
+	 */
+	@Test(timeout = 60000)
+	public void ropeRotationRejectsWrongArgumentCount() {
+		PackedCollection freqCis = RotationFeatures.computeRopeFreqs(10000.0, 4, 4).evaluate();
+		PackedCollection positionData = new PackedCollection(shape(1));
+		Producer<PackedCollection> position = p(positionData);
+
+		try {
+			assertRopeRotationArgumentCountRejected(2, "rotate_with_two_arguments", freqCis, position);
+			assertRopeRotationArgumentCountRejected(5, "rotate_with_five_arguments", freqCis, position);
+		} finally {
+			freqCis.destroy();
+			positionData.destroy();
+		}
+	}
+
+	/**
+	 * Asserts that the layer of the per-head rotation fixture named {@code layer}, whose body calls
+	 * {@code rope_rotation} with {@code count} arguments, fails to build with a message naming both the
+	 * three- and four-argument forms and the count actually given.
+	 */
+	private void assertRopeRotationArgumentCountRejected(int count, String layer, PackedCollection freqCis,
+														 Producer<PackedCollection> position) {
+		PdslLoader loader = new PdslLoader();
+		try {
+			loader.buildLayer(loader.parse(fixture(PER_HEAD_ROTATION_FIXTURE)), layer, shape(1, 8),
+					args("heads", 2, "head_size", 4, "freq_cis", freqCis, "position", position));
+			Assert.fail("rope_rotation should reject " + count + " arguments");
+		} catch (PdslParseException expected) {
+			String message = expected.getMessage();
+			Assert.assertTrue(message, message.contains("3 arguments (shape, freq_cis, position)"));
+			Assert.assertTrue(message, message.contains("4 arguments (heads, head_size, freq_cis, position)"));
+			Assert.assertTrue(message, message.contains("got " + count));
+		}
+	}
+
+	/** Asserts the two rejections {@link #fusedRotationRejectsInvalidInput} describes. */
+	private void assertFusedRotationRejects(PdslLoader loader, PackedCollection freqCis,
+											Producer<PackedCollection> position) {
+		try {
+			loader.buildLayer(loader.parse(fixture(PER_HEAD_ROTATION_FIXTURE)), "rotate_per_head", shape(1, 10),
+					args("heads", 2, "head_size", 4, "freq_cis", freqCis, "position", position));
+			Assert.fail("rope_rotation should reject an input that is not heads * head_size");
+		} catch (PdslParseException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("2 heads of 4"));
+		}
+
+		try {
+			splitHalfRopeRotation(2, 5, cp(freqCis), position);
+			Assert.fail("splitHalfRopeRotation should reject an odd head size");
+		} catch (IllegalArgumentException expected) {
+			// expected
 		}
 	}
 
@@ -615,10 +783,31 @@ public class AttentionPrimitivesTest extends TestSuiteBase implements AttentionF
 		}
 	}
 
-	/** Compiles one fixture layer on its own inside a {@link Model}. */
+	/**
+	 * Builds a {@code [cos, sin]} table in the layout {@link #rotate} reads, holding at row
+	 * {@code position} the angles {@code position * invFreq[f]}; the other rows are unused.
+	 */
+	private static double[] angleTable(double[] invFreq, int position) {
+		int half = invFreq.length;
+		double[] table = new double[(position + 1) * half * 2];
+		for (int f = 0; f < half; f++) {
+			double angle = position * invFreq[f];
+			table[(position * half + f) * 2] = Math.cos(angle);
+			table[(position * half + f) * 2 + 1] = Math.sin(angle);
+		}
+		return table;
+	}
+
+	/** Compiles one layer of the attention primitives fixture on its own inside a {@link Model}. */
 	private CompiledModel compile(String layer, TraversalPolicy inputShape, Map<String, Object> args) {
+		return compile(FIXTURE, layer, inputShape, args);
+	}
+
+	/** Compiles one layer of the fixture program at {@code resource} on its own inside a {@link Model}. */
+	private CompiledModel compile(String resource, String layer, TraversalPolicy inputShape,
+								  Map<String, Object> args) {
 		PdslLoader loader = new PdslLoader();
-		Block block = loader.buildLayer(loader.parse(fixture()), layer, inputShape, args);
+		Block block = loader.buildLayer(loader.parse(fixture(resource)), layer, inputShape, args);
 		Model model = new Model(inputShape);
 		model.add(block);
 		return model.compile();
@@ -630,13 +819,18 @@ public class AttentionPrimitivesTest extends TestSuiteBase implements AttentionF
 		return compile(layer, inputShape, args).forward(input).toArray();
 	}
 
-	/** Reads the fixture program source from the test classpath. */
+	/** Reads the attention primitives fixture program source from the test classpath. */
 	private String fixture() {
-		try (InputStream in = getClass().getResourceAsStream(FIXTURE)) {
-			Assert.assertNotNull("Fixture " + FIXTURE + " missing from the test classpath", in);
+		return fixture(FIXTURE);
+	}
+
+	/** Reads the fixture program source at {@code resource} from the test classpath. */
+	private String fixture(String resource) {
+		try (InputStream in = getClass().getResourceAsStream(resource)) {
+			Assert.assertNotNull("Fixture " + resource + " missing from the test classpath", in);
 			return new String(in.readAllBytes(), StandardCharsets.UTF_8);
 		} catch (IOException e) {
-			throw new IllegalStateException("Failed to read " + FIXTURE, e);
+			throw new IllegalStateException("Failed to read " + resource, e);
 		}
 	}
 

@@ -69,6 +69,13 @@ class RefusedOperationTests(_ReadySlotTestBase):
         self._assert_refusal_names_holder(str(ctx.exception))
         self.assertEqual(1, self.store.counts()["tasks"])
 
+    def test_a_falsy_non_empty_workstream_id_is_checked_like_any_other(self):
+        first = self._task("stage A elsewhere", workstream_id=0)
+        with self.assertRaises(ReadySlotTaken) as ctx:
+            self._task("stage B elsewhere", workstream_id=0)
+        self.assertEqual(first["id"], ctx.exception.holder_id)
+        self.assertEqual(2, self.store.counts()["tasks"])
+
     def test_linking_a_ready_task_is_refused(self):
         other = self._task("stage B")
         with self.assertRaises(ReadySlotTaken):
@@ -172,6 +179,23 @@ class AllowedPatternTests(_ReadySlotTestBase):
                                          stage="ready", workstream_id="ws-1")
         self.assertEqual("stage A, revised", updated["title"])
 
+    def test_unlinking_with_an_empty_workstream_id_frees_the_slot(self):
+        other = self._task("stage B", workstream_id="ws-2")
+        for task in (self.holder, other):
+            unlinked = self.store.update_task(task["id"], workstream_id="")
+            self.assertIsNone(unlinked["workstream_id"])
+        self.assertNotIn("", self.store.workstreams_awaiting_close_out())
+
+    def test_a_bulk_import_with_an_empty_workstream_id_stores_none(self):
+        result = self.store.bulk_import([], [], [
+            {"id": "imp-1", "title": "a", "stage": "ready", "workstream_id": ""},
+            {"id": "imp-2", "title": "b", "stage": "ready", "workstream_id": ""},
+            {"id": self.holder["id"], "workstream_id": ""}])
+        self.assertNotIn("error", result)
+        for task_id in ("imp-1", "imp-2", self.holder["id"]):
+            self.assertIsNone(self.store.get_task(task_id)["workstream_id"])
+        self.assertNotIn("", self.store.workstreams_awaiting_close_out())
+
     def test_other_workstreams_each_hold_their_own_slot(self):
         self._task("other branch", workstream_id="ws-2")
         claimed = self._task("claimable")
@@ -255,7 +279,7 @@ class MigrationTests(unittest.TestCase):
         self._insert("a1", "ws-1")
         self._insert("a2", "ws-1", stage="backlog")
         migrate.run_migrations(self.conn)
-        self.assertEqual(7, migrate._get_version(self.conn))
+        self.assertEqual(8, migrate._get_version(self.conn))
         self.assertEqual({}, migrate.ready_slot_violations(self.conn))
         with self.assertRaises(sqlite3.IntegrityError):
             self._insert("a3", "ws-1")
