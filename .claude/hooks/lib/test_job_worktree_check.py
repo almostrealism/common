@@ -130,12 +130,33 @@ class JobWorktreeTests(unittest.TestCase):
             self.assertAllowed(self._decide("Bash", {"command": command}))
 
     def test_interactive_session_unaffected(self):
+        """Named for the exemption interactive sessions once had. They are held to the same rule:
+        a session's hooks guard only the tree it was started in, so another worktree escapes them."""
         env = self.interactive
-        self.assertAllowed(self._decide("EnterWorktree", {}, env=env))
-        self.assertAllowed(self._decide("Agent", {"prompt": "x", "isolation": "worktree"}, env=env))
-        self.assertAllowed(self._decide(
+        self.assertBlocked(self._decide("EnterWorktree", {}, env=env))
+        self.assertBlocked(self._decide("Agent", {"prompt": "x", "isolation": "worktree"}, env=env))
+        self.assertBlocked(self._decide(
             "Edit", {"file_path": os.path.join(self.tree, "a.txt")}, env=env))
-        self.assertAllowed(self._decide("Bash", {"command": "git status"}, cwd=self.tree, env=env))
+        self.assertBlocked(self._decide("Bash", {"command": "git status"}, cwd=self.tree, env=env))
+        self.assertBlocked(self._decide(
+            "Bash", {"command": f"cd {self.tree} && git push"}, env=env))
+
+    def test_mcp_tool_pointed_at_other_worktree_blocked(self):
+        for tool, argument in (("mcp__ar-commit__commit", "repo_path"),
+                               ("mcp__ar-build-validator__start_validation", "project"),
+                               ("mcp__ar-test-runner__start_test_run", "working_directory")):
+            decision = self._decide(tool, {argument: self.tree}, env=self.interactive)
+            self.assertBlocked(decision)
+            self.assertIn(argument, decision["reason"])
+        self.assertBlocked(self._decide("mcp__ar-commit__commit", {"repo_path": "../other-tree"},
+                                        env=self.interactive))
+
+    def test_mcp_tool_in_own_tree_or_elsewhere_allowed(self):
+        for path in (self.project, os.path.join(self.project, "sub"), self.unrelated, ""):
+            self.assertAllowed(self._decide("mcp__ar-commit__commit", {"repo_path": path},
+                                            env=self.interactive))
+        self.assertAllowed(self._decide("mcp__ar-commit__commit", {}, env=self.interactive))
+        self.assertAllowed(self._decide("mcp__x__y", {"project": 7}, env=self.interactive))
 
     def test_stdin_adapter_exits_2_on_block(self):
         payload = json.dumps({"tool_name": "EnterWorktree", "tool_input": {}, "cwd": self.project})
@@ -146,11 +167,20 @@ class JobWorktreeTests(unittest.TestCase):
         self.assertIn("EnterWorktree", result.stderr)
 
     def test_stdin_adapter_exits_0_outside_a_job(self):
+        """Named for the exemption sessions outside a job once had; the adapter now blocks there
+        too, and exits 0 only for a call that touches no other worktree."""
         payload = json.dumps({"tool_name": "EnterWorktree", "tool_input": {}, "cwd": self.project})
         env = {k: v for k, v in os.environ.items()
                if k not in ("AR_FLOWTREE_JOB", "AR_WORKSTREAM_URL")}
         result = subprocess.run([sys.executable, CORE_PATH, "--stdin"], input=payload,
                                 capture_output=True, text=True, timeout=10, env=env)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("EnterWorktree", result.stderr)
+        allowed = json.dumps({"tool_name": "Bash", "tool_input": {"command": "git status"},
+                              "cwd": self.project})
+        result = subprocess.run([sys.executable, CORE_PATH, "--stdin"], input=allowed,
+                                capture_output=True, text=True, timeout=10,
+                                env=dict(env, CLAUDE_PROJECT_DIR=self.project))
         self.assertEqual(result.returncode, 0)
         self.assertEqual(result.stderr, "")
 

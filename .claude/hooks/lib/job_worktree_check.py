@@ -1,24 +1,31 @@
 #!/usr/bin/env python3
-"""PreToolUse: keep a FlowTree job's work in the job's own working tree.
+"""PreToolUse: keep every session's work in the session's own working tree.
 
-The FlowTree harness stages, commits and pushes the working tree it started the
-job in, and nothing else. A job that does its work in another git worktree
-leaves that tree untouched: the work is lost when the job ends and the job
-still reports success. In an interactive session there is no harness to lose
-anything, so worktrees are allowed there; this hook does nothing outside a job
-(see ``agent_session.is_flowtree_job``).
+Every hook a session runs is loaded from the working tree the session was
+started in (``CLAUDE_PROJECT_DIR``), and every hook that inspects the working
+tree inspects that one. Work done in another git worktree of the same
+repository is therefore held to another branch's hooks, and escapes the
+checks that read the session's tree: an agent that moves into a sibling
+worktree has stepped outside its guards. In a FlowTree job it is also lost,
+since the harness stages, commits and pushes only the job's own working tree
+and the job still reports success. So this applies to interactive sessions
+and FlowTree jobs alike; work on another branch is done by checking that
+branch out here, or in a session started in that tree.
 
-In a job it blocks every route into another worktree that a tool call exposes:
+It blocks every route into another worktree that a tool call exposes:
 
   - ``EnterWorktree``, which creates a worktree and moves the session into it;
   - ``Agent`` / ``Task`` with ``isolation: "worktree"``, which runs a subagent
-    in a fresh worktree whose changes never reach the job's tree;
+    in a fresh worktree whose changes never reach this tree;
   - ``Edit`` / ``Write`` / ``MultiEdit`` / ``NotebookEdit`` on a file inside
     another worktree of the same repository;
   - ``Bash`` run from inside another worktree, or that moves into one with
-    ``cd`` / ``pushd`` or points git at one with ``git -C``.
+    ``cd`` / ``pushd`` or points git at one with ``git -C``;
+  - an MCP tool given a path into another worktree in one of its
+    ``PATH_ARGUMENTS`` (``repo_path`` of the commit tool, ``project`` of the
+    build validator, ...), which would commit, build or test that tree.
 
-``git worktree add`` itself is the job-only ``block-git-worktree`` policy in
+``git worktree add`` itself is the ``block-git-worktree`` policy in
 ``git_command_check.py``. "Another worktree" means a working tree whose
 top level differs from the project's while sharing its git common directory,
 so unrelated repositories and plain directories are not this hook's concern.
@@ -33,18 +40,19 @@ import shlex
 import subprocess
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from agent_session import is_flowtree_job  # noqa: E402
-
 EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
 SUBAGENT_TOOLS = frozenset({"Agent", "Task"})
 DIRECTORY_CHANGERS = frozenset({"cd", "pushd"})
+PATH_ARGUMENTS = ("repo_path", "project", "project_dir", "working_directory", "cwd",
+                  "path", "file_path", "out_dir", "root")
 
 REASON_PREAMBLE = (
-    "BLOCKED: this FlowTree job may not work in another git worktree.\n"
-    "The harness stages, commits and pushes only the job's own working tree ({project});\n"
-    "work done anywhere else is lost when the job ends, while the job still reports success.\n"
+    "BLOCKED: no session may work in another git worktree; all work stays in {project}.\n"
+    "This session's hooks are loaded from, and check, only that working tree, so work in\n"
+    "another worktree escapes them; in a FlowTree job it is also lost when the job ends.\n"
+    "To work on another branch, check it out in {project}.\n"
 )
+REASON_MCP = "{tool} was given {argument}='{path}', which is in the worktree {tree}."
 REASON_ENTER = "EnterWorktree would move this session into a new worktree."
 REASON_SUBAGENT = ("A subagent with isolation \"worktree\" works in a separate worktree. "
                    "Run it without isolation, in this tree.")
@@ -124,8 +132,6 @@ def _block(message, project):
 def decide(payload, environ=None):
     """Return ``{"action": "allow"|"block", "reason": str}`` for a hook payload."""
     env = os.environ if environ is None else environ
-    if not is_flowtree_job(env):
-        return {"action": "allow", "reason": ""}
     tool = payload.get("tool_name") or ""
     tool_input = payload.get("tool_input") or {}
     cwd = payload.get("cwd") if isinstance(payload.get("cwd"), str) else ""
@@ -151,6 +157,13 @@ def decide(payload, environ=None):
             if tree:
                 return _block(REASON_BASH_TARGET.format(target=target, tree=tree,
                                                         project=project), project)
+    if tool.startswith("mcp__"):
+        for argument in PATH_ARGUMENTS:
+            path = tool_input.get(argument)
+            tree = other_worktree(path, project) if isinstance(path, str) else None
+            if tree:
+                return _block(REASON_MCP.format(tool=tool, argument=argument, path=path,
+                                                tree=tree), project)
     return {"action": "allow", "reason": ""}
 
 

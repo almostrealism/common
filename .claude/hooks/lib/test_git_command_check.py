@@ -552,11 +552,11 @@ class StdinModeTests(unittest.TestCase):
         self.assertEqual(r.stderr, "")
 
     def test_worktree_add_allowed_in_interactive_session(self):
-        # Only a FlowTree job loses work done in another worktree; a
-        # developer's session may create one.
+        """Named for the exemption interactive sessions once had; they are now blocked too,
+        since a session's hooks guard only the working tree it was started in."""
         r = self._run_stdin("block-git-worktree", "git worktree add /tmp/wt", job=False)
-        self.assertEqual(r.returncode, 0)
-        self.assertEqual(r.stderr, "")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("not permitted in any session", r.stderr)
 
     def test_legacy_workstream_url_marks_a_job(self):
         # A node running a harness from before AR_FLOWTREE_JOB still sets
@@ -641,8 +641,9 @@ class ArgvModeTests(unittest.TestCase):
         self.assertEqual(obj["action"], "block")
 
     def test_worktree_add_returns_allow_json_in_interactive_session(self):
+        """Named for the exemption interactive sessions once had; the argv adapter now blocks too."""
         r = self._run_argv("block-git-worktree", "git worktree add /tmp/wt", job=False)
-        self.assertEqual(json.loads(r.stdout)["action"], "allow")
+        self.assertEqual(json.loads(r.stdout)["action"], "block")
 
     def test_warn_git_log_returns_warn_json(self):
         r = self._run_argv("warn-git-log", "git log")

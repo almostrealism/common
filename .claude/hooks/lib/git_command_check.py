@@ -15,10 +15,11 @@ block-branch-track-master. It is invoked by:
   - .opencode/plugins/block-branch-track-master.ts (opencode, argv)
   - .opencode/plugins/_lib/command_pattern.ts      (helper, argv)
 
-``decide`` answers whether a command matches a policy. Policies in
-``JOB_ONLY_POLICIES`` (block-git-worktree) hold only in a FlowTree job
-session, so both CLI entry points go through ``decide_for_session``,
-which allows them in an interactive one; see agent_session.py.
+``decide`` answers whether a command matches a policy. Both CLI entry
+points go through ``decide_for_session``, which allows a policy in
+``JOB_ONLY_POLICIES`` outside a FlowTree job (see agent_session.py). That set
+is empty: block-git-worktree holds in every session, since a session's hooks
+guard only the working tree it was started in.
 
 The decision logic is the simple pattern match that used to live in
 each of the three .sh scripts, centralized here so all six call sites
@@ -128,9 +129,10 @@ BLOCK_GIT_COMMIT_REASON = (
 )
 
 BLOCK_GIT_WORKTREE_REASON = (
-    "BLOCKED: 'git worktree add' is not permitted in a FlowTree job.\n"
-    "The harness stages, commits and pushes only the job's own working tree; work done\n"
-    "in another worktree is lost when the job ends. Make every change in this tree.\n"
+    "BLOCKED: 'git worktree add' is not permitted in any session.\n"
+    "A session's hooks are loaded from, and check, only the working tree it was started in,\n"
+    "so work in another worktree escapes them; in a FlowTree job it is also lost when the job\n"
+    "ends. Make every change in this tree, and check another branch out here to work on it.\n"
     "Read-only 'git worktree list' is allowed. See CLAUDE.md.\n"
 )
 
@@ -585,9 +587,8 @@ POLICIES = {
 }
 
 # Policies that hold only in a FlowTree job session (see agent_session.py).
-# An interactive session may create worktrees; a job may not, because the
-# harness captures nothing outside the job's own working tree.
-JOB_ONLY_POLICIES = frozenset({"block-git-worktree"})
+# None do: block-git-worktree holds in interactive sessions too.
+JOB_ONLY_POLICIES = frozenset()
 
 _ALLOW = {"action": "allow", "reason": "", "context": "", "stderr": ""}
 

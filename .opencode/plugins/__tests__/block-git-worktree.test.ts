@@ -127,7 +127,7 @@ async function run(): Promise<void> {
     expect(threw === null, "non-bash tool should be a no-op")
   }
 
-  // 5b. Outside a FlowTree job, `git worktree add` is allowed.
+  // 5b. Outside a FlowTree job, `git worktree add` is blocked too.
   {
     const before = hooks["tool.execute.before"]!
     let threw: Error | null = null
@@ -139,7 +139,7 @@ async function run(): Promise<void> {
     } finally {
       process.env.AR_FLOWTREE_JOB = "1"
     }
-    expect(threw === null, "git worktree add outside a FlowTree job should be allowed")
+    expect(threw !== null, "git worktree add outside a FlowTree job should be blocked")
   }
 
   // -- tool.execute.after ----------------------------------------------------
