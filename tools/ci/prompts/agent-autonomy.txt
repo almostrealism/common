@@ -111,7 +111,7 @@ ${REPO_URL}. You are looking for allocation work a person did that an agent coul
 - jobs ended with `job_report_blocked` for a reason another Node or a later time would have fixed;
 - sequencing done by hand: one job launched only after another finished, a task's dependent work
   started only after the task closed;
-- spend and turns burnt by polling, repeated passes or work that ran on more Node than it needed.
+- spend and turns burnt by polling, repeated passes or work that ran on a larger Node than it needed.
 
 Tools: `workstream_list` (`include_archived=true`, `include_status=true`, filtered to
 ${REPO_URL}), `workstream_context` with a high `job_limit`, `workstream_get_job`,
