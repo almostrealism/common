@@ -232,8 +232,11 @@ sudo reads, with or without a password, following `#include`/`@include`
 and `#includedir`/`@includedir` from `/etc/sudoers` as sudo does, and
 naming any file or directory it could not read, and any account lookup
 that failed rather than found nothing), its SSH
-server settings, and on macOS whether an Apple account is signed in. Run
-it on each host as an administrator:
+server settings, and on macOS whether an Apple account is signed in.
+Host configuration files (sudoers, `daemon.json`, tunnel configuration) are
+read through sudo, and a sudo or read failure is reported as settings not
+listed, never taken for an absent file. Run it on each host as an
+administrator:
 
 ```bash
 tools/fleet/security-inventory.sh > inventory-$(hostname -s).txt

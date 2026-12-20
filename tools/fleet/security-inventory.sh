@@ -38,20 +38,54 @@ print("(%d other setting(s) not shown)" % (len(settings) - len(shown)))
 ' "${DAEMON_NETWORK_KEYS}"
 }
 
-# Succeeds when the path $2 exists as root sees it. Otherwise prints, under the
-# label $1, whether it is absent or sudo itself failed, so a failed lookup is
-# never reported as a missing file, and fails.
-sudo_present() {
-    local label="$1" path="$2" status
-    sudo test -e "${path}" && return 0
+# Sets PROBE to "present" or "absent" according to whether the path $1 exists
+# as root sees it, or to "sudo failed with exit N" when sudo itself cannot run,
+# so a failed lookup is never taken for a missing file.
+sudo_probe() {
+    local status
+    if sudo test -e "$1"; then PROBE=present; return; fi
     sudo test -e /
     status=$?
     if [ "${status}" -ne 0 ]; then
-        printf -- '-- %s (sudo failed with exit %s; rules NOT listed)\n' "${label}" "${status}"
+        PROBE="sudo failed with exit ${status}"
     else
-        printf -- '-- %s (not found)\n' "${label}"
+        PROBE=absent
     fi
+}
+
+# Succeeds when the path $2 exists as root sees it. Otherwise prints, under the
+# label $1, whether it is absent or sudo itself failed, and fails.
+sudo_present() {
+    sudo_probe "$2"
+    case "${PROBE}" in
+        present) return 0 ;;
+        absent) printf -- '-- %s (not found)\n' "$1" ;;
+        *) printf -- '-- %s (%s; rules NOT listed)\n' "$1" "${PROBE}" ;;
+    esac
     return 1
+}
+
+# Reads the file $1 as root into SUDO_CONTENT and returns the exit status of the
+# read. What sudo writes to stderr goes to the report, never into the content.
+sudo_read() {
+    { SUDO_CONTENT="$(sudo cat "$1" 2>&3)"; } 3>&1
+}
+
+# Runs the account lookup given by the arguments after $1 and $2, whose lines
+# hold the name in field 1 and the uid in field $2 when split on the awk field
+# separator $1, and prints "uid 0: <name>" for each uid 0 account. A failed
+# lookup is reported, so it never reads as a host with no uid 0 accounts.
+uid_zero_accounts() {
+    local separator="$1" field="$2" accounts status
+    shift 2
+    accounts="$("$@")"
+    status=$?
+    if [ "${status}" -ne 0 ]; then
+        printf '(%s failed with exit %s; uid 0 accounts NOT listed)\n' "$*" "${status}"
+        return
+    fi
+    awk -F "${separator}" -v field="${field}" \
+        '$field == 0 { print "uid 0: " $1 }' <<< "${accounts}"
 }
 
 # Prints every rule of the sudoers file $1 and, as sudo itself does, of each
@@ -68,7 +102,9 @@ sudoers_rules() {
     case "${SUDOERS_SEEN}" in *"|${file}|"*) return ;; esac
     SUDOERS_SEEN="${SUDOERS_SEEN}${file}|"
     sudo_present "${file}" "${file}" || return
-    { content="$(sudo cat "${file}" 2>&3)"; status=$?; } 3>&1
+    sudo_read "${file}"
+    status=$?
+    content="${SUDO_CONTENT}"
     if [ "${status}" -ne 0 ]; then
         printf -- '-- %s (read failed with exit %s; rules NOT listed)\n%s\n' \
             "${file}" "${status}" "${content}"
@@ -144,14 +180,23 @@ if have docker; then
                 || printf '(exit %s; container ports NOT listed)\n' "$?"
         done <<< "${contexts}"
     fi
-    if [ "${OS}" = Linux ] && sudo test -e "${DOCKER_DAEMON_JSON}"; then
-        printf '$ network settings of %s\n' "${DOCKER_DAEMON_JSON}"
-        if have python3; then
-            sudo cat "${DOCKER_DAEMON_JSON}" | daemon_network_settings 2>/dev/null \
-                || echo "(not valid JSON; not printed)"
-        else
-            echo "(python3 not installed; not printed, since it may hold credentials)"
-        fi
+    if [ "${OS}" = Linux ]; then
+        sudo_probe "${DOCKER_DAEMON_JSON}"
+        case "${PROBE}" in
+            absent) ;;
+            present)
+                printf '$ network settings of %s\n' "${DOCKER_DAEMON_JSON}"
+                if ! have python3; then
+                    echo "(python3 not installed; not printed, since it may hold credentials)"
+                elif sudo_read "${DOCKER_DAEMON_JSON}"; then
+                    daemon_network_settings <<< "${SUDO_CONTENT}" 2>/dev/null \
+                        || echo "(not valid JSON; not printed)"
+                else
+                    printf '(read failed with exit %s; network settings NOT listed)\n' "$?"
+                fi
+                ;;
+            *) printf '(%s; network settings of %s NOT listed)\n' "${PROBE}" "${DOCKER_DAEMON_JSON}" ;;
+        esac
     fi
 else
     echo "docker not installed"
@@ -181,9 +226,22 @@ fi
 section "Public tunnels"
 if have cloudflared; then
     for config in /etc/cloudflared/config.yml "${HOME}/.cloudflared/config.yml"; do
-        [ -r "${config}" ] || continue
+        sudo_probe "${config}"
+        case "${PROBE}" in
+            absent) continue ;;
+            present) ;;
+            *) printf '(%s; hostnames and services of %s NOT listed)\n' "${PROBE}" "${config}"; continue ;;
+        esac
+        sudo_read "${config}"
+        status=$?
+        if [ "${status}" -ne 0 ]; then
+            printf '(read of %s failed with exit %s; hostnames and services NOT listed)\n' \
+                "${config}" "${status}"
+            continue
+        fi
         printf '$ hostnames and services of %s (URL credentials removed)\n' "${config}"
-        awk '/hostname|service/ { gsub(/:\/\/[^\/@[:space:]]*@/, "://(removed)@"); print }' "${config}"
+        awk '/hostname|service/ { gsub(/:\/\/[^\/@[:space:]]*@/, "://(removed)@"); print }' \
+            <<< "${SUDO_CONTENT}"
     done
 else
     echo "cloudflared not installed"
@@ -191,13 +249,7 @@ fi
 
 section "Root-equivalent accounts"
 if [ "${OS}" = Linux ]; then
-    accounts="$(getent passwd)"
-    status=$?
-    if [ "${status}" -ne 0 ]; then
-        printf '(getent passwd failed with exit %s; uid 0 accounts NOT listed)\n' "${status}"
-    else
-        awk -F: '$3 == 0 { print "uid 0: " $1 }' <<< "${accounts}"
-    fi
+    uid_zero_accounts : 3 getent passwd
     # getent exits 2 only when the key is not found; any other failure is a lookup error.
     for group in sudo wheel admin docker; do
         getent group "${group}"
@@ -209,7 +261,7 @@ if [ "${OS}" = Linux ]; then
         esac
     done
 else
-    dscl . -list /Users UniqueID | awk '$2 == 0 { print "uid 0: " $1 }'
+    uid_zero_accounts ' ' 2 dscl . -list /Users UniqueID
     run dscl . -read /Groups/admin GroupMembership
 fi
 # Every sudoers rule, with or without a password: either grants root.

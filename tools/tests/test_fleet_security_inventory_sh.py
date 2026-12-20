@@ -385,6 +385,82 @@ class LinuxInventoryTests(SecurityInventoryTestBase):
         out = self.run_inventory()
         self.assertNotIn("network settings of", out)
 
+    def test_daemon_json_probe_failure_is_reported(self):
+        self._write(self.daemon_json, json.dumps({"hosts": ["tcp://0.0.0.0:2375"]}))
+        self._stub("sudo", textwrap.dedent("""\
+            if [ "$1" = test ] && [ "$3" != "%s" ]; then
+                echo "sudo: a password is required" >&2; exit 1
+            fi
+            exec "$@\"""" % self.sudoers))
+        out = self.run_inventory()
+        self.assertIn("(sudo failed with exit 1; network settings of %s NOT listed)"
+                      % self.daemon_json, out)
+        self.assertNotIn("tcp://0.0.0.0:2375", out)
+
+    def test_daemon_json_read_failure_is_reported(self):
+        self._write(self.daemon_json, json.dumps({"hosts": ["tcp://0.0.0.0:2375"]}))
+        self._stub("sudo", textwrap.dedent("""\
+            if [ "$1" = cat ] && [ "$2" = "%s" ]; then
+                echo "cat: permission denied" >&2; exit 1
+            fi
+            exec "$@\"""" % self.daemon_json))
+        out = self.run_inventory()
+        self.assertIn("(read failed with exit 1; network settings NOT listed)", out)
+        self.assertIn("cat: permission denied", out)
+        self.assertNotIn("not valid JSON", out)
+        self.assertNotIn("tcp://0.0.0.0:2375", out)
+
+    def _tunnel_config(self):
+        self._stub("cloudflared", "exit 0")
+        os.mkdir(os.path.join(self.root, ".cloudflared"))
+        config = os.path.join(self.root, ".cloudflared", "config.yml")
+        self._write(config, "ingress:\n  - hostname: app.example.com\n")
+        return config
+
+    def test_tunnel_config_is_read_through_sudo(self):
+        config = self._tunnel_config()
+        self._stub("sudo", textwrap.dedent("""\
+            if [ "$1" = cat ] && [ "$2" = "%s" ]; then
+                echo "  service: http://read-as-root:7780"; exit 0
+            fi
+            exec "$@\"""" % config))
+        out = self.run_inventory()
+        self.assertIn("hostnames and services of %s" % config, out)
+        self.assertIn("service: http://read-as-root:7780", out)
+        self.assertNotIn("app.example.com", out)
+
+    def test_tunnel_config_probe_failure_is_reported(self):
+        config = self._tunnel_config()
+        self._stub("sudo", textwrap.dedent("""\
+            if [ "$1" = test ] && [ "$3" != "%s" ]; then
+                echo "sudo: a password is required" >&2; exit 1
+            fi
+            exec "$@\"""" % self.sudoers))
+        out = self.run_inventory()
+        self.assertIn("(sudo failed with exit 1; hostnames and services of %s NOT listed)"
+                      % config, out)
+        self.assertIn("(sudo failed with exit 1; hostnames and services of "
+                      "/etc/cloudflared/config.yml NOT listed)", out)
+        self.assertNotIn("app.example.com", out)
+
+    def test_tunnel_config_read_failure_is_reported(self):
+        config = self._tunnel_config()
+        self._stub("sudo", textwrap.dedent("""\
+            if [ "$1" = cat ] && [ "$2" = "%s" ]; then
+                echo "cat: permission denied" >&2; exit 1
+            fi
+            exec "$@\"""" % config))
+        out = self.run_inventory()
+        self.assertIn("(read of %s failed with exit 1; hostnames and services NOT listed)"
+                      % config, out)
+        self.assertIn("cat: permission denied", out)
+        self.assertNotIn("app.example.com", out)
+
+    def test_missing_tunnel_configs_print_nothing(self):
+        self._stub("cloudflared", "exit 0")
+        out = self.run_inventory()
+        self.assertNotIn("hostnames and services", out)
+
 
 class LinuxInventoryWithoutPythonTests(SecurityInventoryTestBase):
 
@@ -421,6 +497,16 @@ class DarwinInventoryTests(SecurityInventoryTestBase):
         self.assertNotIn("uid 0: alice", out)
         self.assertIn("%wheel ALL=(ALL) ALL", out)
         self.assertIn("bob ALL=(ALL) ALL", out)
+
+    def test_account_directory_failure_is_reported(self):
+        self._stub("dscl", textwrap.dedent("""\
+            if [ "$2" = -list ]; then printf 'root 0\\n'; echo "dscl: DS error" >&2; exit 1; fi
+            echo 'GroupMembership: root alice'"""))
+        out = self.run_inventory()
+        self.assertIn("(dscl . -list /Users UniqueID failed with exit 1; "
+                      "uid 0 accounts NOT listed)", out)
+        self.assertNotIn("uid 0: root", out)
+        self.assertIn("GroupMembership: root alice", out)
 
 
 if __name__ == "__main__":
