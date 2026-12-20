@@ -196,9 +196,12 @@ middle of a long thread read by paging the thread's `comments` connection. Every
 answer carries `total` and `truncated`; a page also carries `next_offset`
 (`null` on the last page) and `complete` (`true` only when nothing was left
 out), and any answer that leaves comments out says how many (`omitted`, or
-`omitted_before`/`omitted_after`). `github_pr_reviews` pages the same way with
-`offset`/`limit` (up to 100; `0` returns every review, as before) and takes an
-optional `author` filter. Across companion
+`omitted_before`/`omitted_after`). The listing reads only each thread's root;
+only threads overlapping the page are paged in full, and one whose comment
+count changed between the two reads is named in `changed_threads` and leaves
+the page not `complete`. `github_pr_reviews` pages the same way with
+`offset`/`limit` (up to 100; `0` returns every review, as before; each page
+reports its `limit`) and takes an optional `author` filter. Across companion
 repositories, each `prs` entry carries its own `agent_login` (repositories in
 different orgs can use different tokens), and the top-level `agent_login` is
 present only when they agree. `github_pr_reply` always posts through

@@ -45,13 +45,18 @@ class FakeGitHub:
     """A paging GraphQL transport over a list of review threads.
 
     Each thread is ``{"id", "resolved", "comments": [nodes in thread order]}``.
-    Threads are served 100 per page; a thread's comments are served in pages
-    of the query's ``commentPage``/``threadPage`` with integer-string cursors.
+    Threads are served 100 per page. The history listing carries only each
+    thread's root (``comments(first: 1)``) and the default listing its root
+    plus newest ``threadPage``; a thread's comments are served in pages of
+    ``commentPage`` with integer-string cursors. ``deleted_after_listing``
+    names comment ids the thread-paging query no longer returns, as when a
+    comment is deleted between the two requests.
     """
 
     def __init__(self, threads):
         self.threads = threads
         self.requests = []
+        self.deleted_after_listing = set()
 
     def __call__(self, query, variables):
         self.requests.append((query, dict(variables)))
@@ -73,15 +78,12 @@ class FakeGitHub:
     def _thread_node(self, thread, query, variables):
         comments = thread["comments"]
         node = {"id": thread["id"], "isResolved": thread["resolved"]}
-        if "commentPage" in variables:
-            size = variables["commentPage"]
+        if "threadPage" not in variables:
             node["comments"] = {
                 "totalCount": len(comments),
-                "pageInfo": {"hasNextPage": len(comments) > size,
-                             "endCursor": str(size)},
-                "nodes": comments[:size],
+                "pageInfo": {"hasNextPage": len(comments) > 1, "endCursor": "1"},
+                "nodes": comments[:1],
             }
-            node["latest"] = {"nodes": comments[-1:]}
         else:
             node["comments"] = {"totalCount": len(comments), "nodes": comments[:1]}
             node["latest"] = {"nodes": comments[-variables["threadPage"]:]}
@@ -92,10 +94,12 @@ class FakeGitHub:
         start = int(variables["cursor"])
         size = variables["commentPage"]
         end = start + size
+        nodes = [c for c in thread["comments"][start:end]
+                 if c["databaseId"] not in self.deleted_after_listing]
         return {"data": {"node": {"comments": {
             "pageInfo": {"hasNextPage": end < len(thread["comments"]),
                          "endCursor": str(end)},
-            "nodes": thread["comments"][start:end],
+            "nodes": nodes,
         }}}}
 
     def thread_page_requests(self):
@@ -184,7 +188,7 @@ class TestFullReviewHistory(unittest.TestCase):
         returned = [c["id"] for p in pages for c in p["comments"]]
         self.assertEqual(list(range(1, 131)), returned)
         self.assertEqual(["LONG"], sorted({t for t, _ in fake.thread_page_requests()}))
-        self.assertIn(("LONG", "100"), fake.thread_page_requests(),
+        self.assertIn(("LONG", "101"), fake.thread_page_requests(),
                       "the middle is read by paging the thread's comments")
         root = pages[0]["comments"][0]
         self.assertEqual(130, root["thread_comment_count"])
@@ -241,7 +245,7 @@ class TestFullReviewHistory(unittest.TestCase):
             server.github_pr_review_comments(
                 pr_number=7, full_history=True, offset=0, limit=10)
 
-        self.assertEqual([("A", "100")], fake.thread_page_requests())
+        self.assertEqual([("A", "1"), ("A", "101")], fake.thread_page_requests())
 
     def test_resolved_threads_follow_include_resolved(self, *_):
         threads = _many_threads(3, recent_from=0)
@@ -257,6 +261,48 @@ class TestFullReviewHistory(unittest.TestCase):
         self.assertEqual(6, shown["total"])
         self.assertEqual([False, False, True, True, False, False],
                          [c["is_resolved"] for c in shown["comments"]])
+
+    def test_listing_reads_only_each_threads_root(self, *_):
+        fake = FakeGitHub([_long_thread(130, "A"), _long_thread(130, "B")])
+        with patch.object(server, "_github_graphql_request", fake):
+            server.github_pr_review_comments(
+                pr_number=7, full_history=True, offset=0, limit=10)
+
+        listings = [v for q, v in fake.requests if "node(id: $id)" not in q]
+        self.assertTrue(listings)
+        self.assertTrue(all("commentPage" not in v for v in listings),
+                        "the threads listing does not page comments")
+        self.assertIn("comments(first: 1)", review_threads.REVIEW_HISTORY_QUERY)
+
+    def test_thread_read_short_of_its_count_is_reported(self, *_):
+        fake = FakeGitHub([_long_thread(130)])
+        fake.deleted_after_listing = {50}
+        with patch.object(server, "_github_graphql_request", fake):
+            result = server.github_pr_review_comments(
+                pr_number=7, full_history=True, limit=200)
+
+        self.assertEqual(129, result["count"])
+        self.assertEqual(130, result["total"])
+        self.assertNotIn(50, [c["id"] for c in result["comments"]])
+        self.assertFalse(result["complete"])
+        self.assertTrue(result["truncated"])
+        self.assertEqual([{"thread_id": "LONG", "expected": 130, "read": 129}],
+                         result["changed_threads"])
+        self.assertIn("read the page again", result["note"])
+
+    def test_change_in_a_thread_outside_the_page_is_not_reported(self, *_):
+        fake = FakeGitHub([_long_thread(130, "A"), _long_thread(130, "B")])
+        for comment in fake.threads[1]["comments"]:
+            comment["databaseId"] += 1000
+            comment["createdAt"] = comment["createdAt"].replace("01-02", "01-03")
+        fake.deleted_after_listing = {1050}
+        with patch.object(server, "_github_graphql_request", fake):
+            result = server.github_pr_review_comments(
+                pr_number=7, full_history=True, offset=0, limit=10)
+
+        self.assertNotIn("changed_threads", result)
+        self.assertEqual(10, result["count"])
+        self.assertEqual(10, result["next_offset"])
 
     def test_offset_and_limit_without_full_history_are_refused(self, *_):
         result = server.github_pr_review_comments(pr_number=7, offset=10)
@@ -395,6 +441,10 @@ class TestReviewPaging(unittest.TestCase):
         self.assertEqual("OWNER", result["author"])
         self.assertTrue(result["truncated"])
 
+    def test_page_reports_its_limit(self, *_):
+        self.assertEqual(50, self._call(offset=0, limit=50)["limit"])
+        self.assertEqual(0, self._call()["limit"], "0 means every review")
+
     def test_limit_above_maximum_is_refused(self, *_):
         result = self._call(limit=101)
         self.assertFalse(result["ok"])
@@ -421,6 +471,26 @@ class TestCompanionPaging(unittest.TestCase):
         self.assertEqual([False, True], [p["truncated"] for p in result["prs"]])
         self.assertEqual([1, 3], [p["total"] for p in result["prs"]])
         self.assertEqual(1, result["prs"][1]["next_offset"])
+
+    def test_changed_threads_are_kept_on_the_repositorys_entry(self):
+        changed = [{"thread_id": "T", "expected": 3, "read": 2}]
+        listings = {
+            ("owner", "repo"): {"ok": True, "comments": [{"id": 1}],
+                                **review_threads.page_fields(1, 0, 1)},
+            ("other", "dep"): {"ok": True, "comments": [{"id": 2}],
+                               **review_threads.page_fields(3, 0, 3),
+                               "complete": False, "truncated": True,
+                               "changed_threads": changed},
+        }
+        with patch.object(companion_prs, "find_prs",
+                          return_value=[{"repo": "other/dep", "found": True, "number": 9}]):
+            result = companion_prs.combine(
+                "comments", "owner", "repo", 7, "feature/x", [("other", "dep")],
+                lambda o, r, n: listings[(o, r)])
+
+        self.assertTrue(result["truncated"])
+        self.assertNotIn("changed_threads", result["prs"][0])
+        self.assertEqual(changed, result["prs"][1]["changed_threads"])
 
 
 if __name__ == "__main__":

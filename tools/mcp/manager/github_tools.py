@@ -376,7 +376,8 @@ def github_pr_reviews(
         dict with ok=True, a ``reviews`` list (newest first, each with
         id, user, state, submitted_at, commit_id, and body — verbatim
         except for stripped ``<picture>`` badge markup), ``count``,
-        ``total`` (reviews matching the filters), ``offset``,
+        ``total`` (reviews matching the filters), ``offset``, ``limit``
+        (the page size asked for; ``0`` means every review from ``offset``),
         ``next_offset`` (``None`` on the last page), ``complete`` and
         ``truncated``; a truncated page also carries ``omitted_before`` and
         ``omitted_after``. Or ok=False with error details.
@@ -413,7 +414,8 @@ def _fetch_reviews(owner: str, repo: str, pr_number: int, head_only: bool,
         author: Keep only reviews by this login (case-insensitive) when set.
 
     Returns:
-        ``{"ok": True, "reviews": [...], "count": n}`` (newest first) plus
+        ``{"ok": True, "reviews": [...], "count": n, "limit": limit}``
+        (newest first) plus
         :func:`review_threads.page_fields`, or an error dict.
     """
     head_sha = ""
@@ -448,7 +450,7 @@ def _fetch_reviews(owner: str, repo: str, pr_number: int, head_only: bool,
 
     reviews.sort(key=lambda r: r.get("submitted_at") or "", reverse=True)
     page = reviews[offset:offset + limit] if limit else reviews[offset:]
-    result = {"ok": True, "reviews": page, "count": len(page),
+    result = {"ok": True, "reviews": page, "count": len(page), "limit": limit,
               **review_threads.page_fields(len(reviews), offset, len(page))}
     if author:
         result["author"] = author

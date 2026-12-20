@@ -74,7 +74,7 @@ its newest comments, so neither the root, which carries the thread's state,
 nor the latest reply is lost, whatever the thread's length."""
 
 REVIEW_HISTORY_QUERY = """
-query($owner: String!, $repo: String!, $pr: Int!, $cursor: String, $commentPage: Int!) {
+query($owner: String!, $repo: String!, $pr: Int!, $cursor: String) {
   viewer { login }
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $pr) {
@@ -83,12 +83,9 @@ query($owner: String!, $repo: String!, $pr: Int!, $cursor: String, $commentPage:
         nodes {
           id
           isResolved
-          comments(first: $commentPage) {
+          comments(first: 1) {
             totalCount
             pageInfo { hasNextPage endCursor }
-            nodes { ...ReviewComment }
-          }
-          latest: comments(last: 1) {
             nodes { ...ReviewComment }
           }
         }
@@ -97,9 +94,10 @@ query($owner: String!, $repo: String!, $pr: Int!, $cursor: String, $commentPage:
   }
 }
 """ + REVIEW_COMMENT_FRAGMENT
-"""Every review thread of a pull request with the first :data:`HISTORY_PAGE`
-of its comments in order, the cursor to continue from, and its latest
-comment. The rest of a longer thread is read by
+"""Every review thread of a pull request with its comment count, its root
+comment (which orders the threads) and the cursor after the root. Only the
+root is read here, so the listing costs the same whatever the threads'
+lengths; the rest of a thread that overlaps the requested page is read by
 :data:`THREAD_COMMENTS_QUERY`, so no comment in its middle is skipped."""
 
 THREAD_COMMENTS_QUERY = """
@@ -117,7 +115,8 @@ query($id: ID!, $cursor: String, $commentPage: Int!) {
 """The next page of one review thread's comments, in thread order."""
 
 HISTORY_PAGE = 100
-"""How many comments of a thread each history request reads."""
+"""How many comments of a thread each :data:`THREAD_COMMENTS_QUERY` request
+reads."""
 
 HISTORY_DEFAULT_LIMIT = 100
 """Page size of the full history when the caller passes ``limit=0``."""
@@ -379,6 +378,14 @@ def fetch_review_history(owner: str, repo: str, pr_number: int,
     requested page are paged, so a page costs the threads listing plus the
     requests for its own threads.
 
+    Positions come from each thread's ``totalCount`` in the threads listing,
+    so they stay stable across pages. A thread paged here whose comments no
+    longer number its ``totalCount`` (one was deleted or added between the
+    two requests) cannot be placed exactly: the page is then reported as
+    ``truncated`` and not ``complete``, and ``changed_threads`` and ``note``
+    say which threads to re-read, so a short read is never passed off as
+    the whole history.
+
     Args:
         owner: Repository owner.
         repo: Repository name.
@@ -396,8 +403,7 @@ def fetch_review_history(owner: str, repo: str, pr_number: int,
     """
     limit = limit or HISTORY_DEFAULT_LIMIT
     threads, agent_login, err = _read_threads(
-        REVIEW_HISTORY_QUERY,
-        {"owner": owner, "repo": repo, "pr": pr_number, "commentPage": HISTORY_PAGE})
+        REVIEW_HISTORY_QUERY, {"owner": owner, "repo": repo, "pr": pr_number})
     if err:
         return err
     kept = [t for t in threads if include_resolved or not t.get("isResolved")]
@@ -405,6 +411,7 @@ def fetch_review_history(owner: str, repo: str, pr_number: int,
     total = sum((t.get("comments") or {}).get("totalCount", 0) for t in kept)
     end = offset + limit
     comments = []
+    changed = []
     position = 0
     for thread in kept:
         size = (thread.get("comments") or {}).get("totalCount", 0)
@@ -412,6 +419,9 @@ def fetch_review_history(owner: str, repo: str, pr_number: int,
             nodes, err = _all_thread_comments(thread)
             if err:
                 return err
+            if len(nodes) != size:
+                changed.append({"thread_id": thread.get("id"),
+                                "expected": size, "read": len(nodes)})
             complete_thread = dict(thread, comments={"totalCount": size, "nodes": nodes})
             for index, comment in enumerate(thread_comments(complete_thread)[:size]):
                 if offset <= position + index < end:
@@ -421,11 +431,16 @@ def fetch_review_history(owner: str, repo: str, pr_number: int,
         position += size
         if position >= end:
             break
-    # TODO(review): complete/count come from totalCount arithmetic, not len(comments); a thread read short of totalCount is not reported.
     page = page_fields(total, offset, max(0, min(end, total) - offset))
-    return {"ok": True, "comments": comments, "count": len(comments),
-            "agent_login": agent_login, "thread_count": len(kept), "limit": limit,
-            **page}
+    result = {"ok": True, "comments": comments, "count": len(comments),
+              "agent_login": agent_login, "thread_count": len(kept), "limit": limit,
+              **page}
+    if changed:
+        result.update(complete=False, truncated=True, changed_threads=changed,
+                      note=f"{len(changed)} review thread(s) changed while this page "
+                           "was read, so its comments may be incomplete; read the "
+                           "page again.")
+    return result
 
 
 def _thread_age(thread: dict) -> tuple:
