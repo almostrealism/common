@@ -237,9 +237,11 @@ ask() {
 }
 
 # Runs a command as the service account, from its home, with a clean
-# environment and the PATH its service will have.
+# environment and the PATH its service will have. The command must not start
+# in the administrator's directory: the account cannot enter a 750 home, and
+# Maven's launcher then loops forever looking for its base directory.
 as_service() {
-    sudo -u "${SERVICE_USER}" -H env -i \
+    sudo -u "${SERVICE_USER}" -H env -i -C "${SERVICE_HOME}" \
         HOME="${SERVICE_HOME}" USER="${SERVICE_USER}" LANG=C.UTF-8 \
         PATH="${SERVICE_HOME}/.local/bin:${SERVICE_HOME}/.npm-global/bin:/usr/local/bin:/usr/bin:/bin" \
         ${JAVA_HOME:+JAVA_HOME="${JAVA_HOME}"} \

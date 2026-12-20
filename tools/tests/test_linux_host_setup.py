@@ -92,6 +92,13 @@ class SetupOrderTests(unittest.TestCase):
                 continue
             self.assertIn("as_service /bin/bash", line)
 
+    def test_service_commands_start_in_the_service_accounts_home(self):
+        """Run from the administrator's 750 home, Maven's launcher loops forever as the account."""
+        src = _source()
+        body = src[src.index("as_service() {"):]
+        body = body[:body.index("\n}\n")]
+        self.assertIn('sudo -u "${SERVICE_USER}" -H env -i -C "${SERVICE_HOME}"', body)
+
     def test_a_running_host_server_is_left_to_the_deploy_workflow(self):
         src = _source()
         running = src.index('= active ]; then')
