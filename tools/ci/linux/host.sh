@@ -345,6 +345,16 @@ trust_github_host_keys() {
         done' _ "$1"
 }
 
+# Reads a nodes.properties on stdin and echoes a nodes.<i>.labels.server=SERVER
+# line for each Node <i> that has a kind but no server label, in index order.
+missing_server_labels() {
+    awk -v server="$1" '
+        /^nodes\.[0-9]+\.kind=/ { split($0, part, "."); node[part[2]] = 1 }
+        /^nodes\.[0-9]+\.labels\.server=/ { split($0, part, "."); labelled[part[2]] = 1 }
+        END { for (i in node) if (!(i in labelled)) printf "%d nodes.%s.labels.server=%s\n", i, i, server }
+    ' | sort -n | cut -d' ' -f2-
+}
+
 # The numeric user ID that IMAGE's containers run as, or nothing when IMAGE
 # is not on this machine (it is never pulled) or is not a plain image name.
 container_uid() {
@@ -524,6 +534,8 @@ fi
 DOCKER="no"
 command -v docker >/dev/null 2>&1 && DOCKER="yes"
 
+# What the host Server takes up only when it restarts, if this run changes it.
+RESTART_FOR=""
 NODES_FILE="${AGENT_HOME}/nodes.properties"
 ENV_FILE="${AGENT_HOME}/agent.env"
 if [ "${RECONFIGURE}" = true ] || ! sudo test -f "${NODES_FILE}"; then
@@ -571,6 +583,20 @@ if [ "${RECONFIGURE}" = true ] || ! sudo test -f "${NODES_FILE}"; then
     echo "  ✓ Wrote ${NODES_FILE}: ${HOST_NODES} host Node(s), ${CONTAINER_NODES} container Node(s)"
 else
     echo "  ✓ Keeping ${NODES_FILE} (--reconfigure writes it again)"
+fi
+
+# Each Node is labelled with this host's name, so a job can require one host's
+# Nodes (server:<name>, with node-kind:docker for its containers alone); a
+# file kept from an earlier run gets the label added to each Node lacking it.
+SERVER_LABELS="$(missing_server_labels "${SERVER}" < <(as_service cat "${NODES_FILE}"))"
+if [ -n "${SERVER_LABELS}" ]; then
+    {
+        as_service cat "${NODES_FILE}"
+        printf '\n# Added by tools/bin/fleet linux host: this host'"'"'s name, on each Node.\n%s\n' \
+            "${SERVER_LABELS}"
+    } | write_as_service "${NODES_FILE}"
+    echo "  ✓ Labelled each Node in ${NODES_FILE} server=${SERVER}"
+    RESTART_FOR="${RESTART_FOR:+${RESTART_FOR} and }the Node labels"
 fi
 
 if sudo grep -q '^nodes\.[0-9]*\.kind=docker' "${NODES_FILE}" \
@@ -648,7 +674,6 @@ fi
 # service account, so a link left in its place yields nothing it cannot read.
 AGENT_SSH_ROOT="/var/lib/flowtree-agent"
 AGENT_SSH_DIR="${AGENT_SSH_ROOT}/${SERVICE_USER}-ssh"
-KEY_DIR_CHANGED=false
 if sudo grep -q '^nodes\.[0-9]*\.kind=docker' "${NODES_FILE}"; then
     CONTAINER_IMAGE="$(sudo sed -n 's/^nodes\.[0-9]*\.image=//p' "${NODES_FILE}" | head -n 1)"
     CONTAINER_UID="$(container_uid "${CONTAINER_IMAGE}")"
@@ -666,7 +691,7 @@ if sudo grep -q '^nodes\.[0-9]*\.kind=docker' "${NODES_FILE}"; then
                 as_service grep -v '^SSH_KEY_DIR=' "${ENV_FILE}" || true
                 printf 'SSH_KEY_DIR=%q\n' "${AGENT_SSH_DIR}"
             } | write_as_service "${ENV_FILE}"
-            KEY_DIR_CHANGED=true
+            RESTART_FOR="${RESTART_FOR:+${RESTART_FOR} and }the container Nodes' GitHub key"
         fi
         echo "  ✓ Container Nodes clone with the same key (${AGENT_SSH_DIR}, user ID ${CONTAINER_UID})"
     fi
@@ -681,8 +706,8 @@ echo ""
 
 echo ""
 if [ "$(systemctl show -p ActiveState --value "${AGENT_UNIT}.service" 2>/dev/null)" = active ]; then
-    if [ "${KEY_DIR_CHANGED}" = true ]; then
-        echo "Container Nodes use the GitHub key once the host Server restarts."
+    if [ -n "${RESTART_FOR}" ]; then
+        echo "The host Server takes up ${RESTART_FOR} when it restarts."
         case "$(ask "Restart it now? Jobs running on this host stop (yes/no)" no)" in
             y|yes)
                 sudo systemctl restart "${AGENT_UNIT}.service"

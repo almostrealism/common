@@ -518,6 +518,41 @@ class GithubAccessTests(unittest.TestCase):
         self.assertIn('[ "${ASSUME_YES}" != true ] && have_tty', step)
 
 
+class ServerLabelTests(unittest.TestCase):
+    """Each Node carries the host's name, so a job can require one host's Nodes."""
+
+    def _missing(self, properties, server="dgx-spark"):
+        result = _run_function("missing_server_labels",
+                               'missing_server_labels "%s"\n' % server, stdin=properties)
+        self.assertEqual(0, result.returncode, result.stderr)
+        return result.stdout
+
+    def test_each_node_without_the_label_gets_it_in_index_order(self):
+        properties = ("nodes.0.kind=native\n\n"
+                      "nodes.10.kind=docker\nnodes.10.labels.platform=linux\n\n"
+                      "nodes.2.kind=docker\n")
+        self.assertEqual("nodes.0.labels.server=dgx-spark\n"
+                         "nodes.2.labels.server=dgx-spark\n"
+                         "nodes.10.labels.server=dgx-spark\n", self._missing(properties))
+
+    def test_a_node_already_labelled_is_left_alone(self):
+        properties = ("nodes.0.kind=native\nnodes.0.labels.server=studio\n"
+                      "nodes.1.kind=docker\n")
+        self.assertEqual("nodes.1.labels.server=dgx-spark\n", self._missing(properties))
+
+    def test_a_fully_labelled_file_needs_nothing(self):
+        self.assertEqual("", self._missing("nodes.0.kind=native\nnodes.0.labels.server=dgx-spark\n"))
+
+    def test_kept_and_new_files_both_get_the_label_and_a_restart_is_offered(self):
+        src = _source()
+        kept = src.index("(--reconfigure writes it again)\"\nfi\n")
+        label = src.index('missing_server_labels "${SERVER}" < <(as_service cat "${NODES_FILE}")')
+        self.assertLess(kept, label)
+        self.assertLess(label, src.index('"${SCRIPT_DIR}/fleet.sh" install'))
+        self.assertIn('RESTART_FOR="${RESTART_FOR:+${RESTART_FOR} and }the Node labels"',
+                      src[label:label + 600])
+
+
 class ContainerKeyTests(unittest.TestCase):
     """Container Nodes clone with a copy of the service account's key that their account can read."""
 
@@ -588,7 +623,7 @@ class ContainerKeyTests(unittest.TestCase):
         src = _source()
         running = src[src.index('ActiveState --value "${AGENT_UNIT}.service"'):]
         offer = running[:running.index("nothing more to do")]
-        self.assertIn('[ "${KEY_DIR_CHANGED}" = true ]', offer)
+        self.assertIn('[ -n "${RESTART_FOR}" ]', offer)
         self.assertIn('stop (yes/no)" no)', offer)
         self.assertIn("y|yes)", offer)
 

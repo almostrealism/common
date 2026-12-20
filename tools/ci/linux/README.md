@@ -53,6 +53,10 @@ reinstalls it there. Nothing else is done on the machine, then or later.
    `agent.env`. A host Node on a GPU machine needs no configuration: the
    Server labels it `gpu=cuda` itself (`gpu=metal` on a Mac), so a job that
    requires `gpu:cuda` lands only there.
+   Every Node is also labelled `server=<this host's name>` (added to a
+   `nodes.properties` kept from an earlier run too), and the Server labels
+   each Node with its kind (`node-kind=native`, `docker`, ...), so
+   `server:dgx-spark,node-kind:docker` reaches that host's containers alone.
 5. Installs the deploy-agent runner as that account (the next section), which
    also lists the machine in its own repository variable,
    `FLOWTREE_AGENT_HOST_<SERVER>`.
