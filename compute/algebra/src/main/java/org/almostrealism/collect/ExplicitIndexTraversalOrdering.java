@@ -108,13 +108,13 @@ public class ExplicitIndexTraversalOrdering extends IndexExpressionTraversalOrde
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>The index collection has one entry per logical index, so only as many indices are
-	 * mapped as it stores entries: its {@link PackedCollection#getMemLength() memory length},
-	 * the range within which a lookup reads it and over which the {@link #getLength() length}
-	 * is found.</p>
+	 * <p>The index collection has one entry per logical index, so this ordering is defined over
+	 * only as many indices as it stores entries: its {@link PackedCollection#getMemLength()
+	 * memory length}, the range within which a lookup reads it and over which the
+	 * {@link #getLength() length} is found.</p>
 	 */
 	@Override
-	public OptionalInt getMappedIndexCount() {
+	public OptionalInt getIndexCount() {
 		return OptionalInt.of(indices.getMemLength());
 	}
 

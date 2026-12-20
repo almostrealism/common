@@ -120,31 +120,31 @@ public class DelegatedTraversalOrdering implements TraversalOrdering, Delegated<
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>A logical index of the composition is mapped when the first ordering maps it to a
-	 * position the second ordering maps in turn: when the second ordering has a limit (a lookup
-	 * table, or a fixed {@link #getLength() length} its positions stay below), only the leading
-	 * indices of the first ordering whose positions are {@link #getMappedIndexCountBelow(int)
-	 * below} that limit are mapped. Without one, the composition maps what the first ordering
-	 * maps.</p>
+	 * <p>The composition is defined over an index when the first ordering is, and gives it a
+	 * position the second ordering is defined over in turn: when the second ordering has a limit
+	 * (an {@link #getIndexCount() index count}, or a fixed {@link #getLength() length} its
+	 * positions stay below), only the leading indices of the first ordering whose positions are
+	 * {@link #getIndexCountWithin(int) within} that limit are counted. Without one, the
+	 * composition is defined over what the first ordering is defined over.</p>
 	 */
 	@Override
-	public OptionalInt getMappedIndexCount() {
+	public OptionalInt getIndexCount() {
 		OptionalInt length = getDelegate().getLength();
-		return mappedThrough(length.isPresent()
-				? getDelegate().getMappedIndexCountBelow(length.getAsInt())
-				: getDelegate().getMappedIndexCount());
+		return countThrough(length.isPresent()
+				? getDelegate().getIndexCountWithin(length.getAsInt())
+				: getDelegate().getIndexCount());
 	}
 
 	/**
 	 * {@inheritDoc}
 	 *
 	 * <p>The positions of the composition are those of the second ordering, so the indices of the
-	 * second ordering mapped below {@code positions} limit which indices of the first are
-	 * counted.</p>
+	 * second ordering with positions within {@code positions} limit which indices of the first
+	 * are counted.</p>
 	 */
 	@Override
-	public OptionalInt getMappedIndexCountBelow(int positions) {
-		return mappedThrough(getDelegate().getMappedIndexCountBelow(positions));
+	public OptionalInt getIndexCountWithin(int positions) {
+		return countThrough(getDelegate().getIndexCountWithin(positions));
 	}
 
 	/**
@@ -152,10 +152,10 @@ public class DelegatedTraversalOrdering implements TraversalOrdering, Delegated<
 	 * given number of leading indices of the second.
 	 *
 	 * @param reach the leading indices of the second ordering that may be used, or empty for all
-	 * @return the number of leading indices of the composition mapped, or empty if unlimited
+	 * @return the number of leading indices of the composition counted, or empty if unlimited
 	 */
-	private OptionalInt mappedThrough(OptionalInt reach) {
-		return reach.isPresent() ? order.getMappedIndexCountBelow(reach.getAsInt()) : order.getMappedIndexCount();
+	private OptionalInt countThrough(OptionalInt reach) {
+		return reach.isPresent() ? order.getIndexCountWithin(reach.getAsInt()) : order.getIndexCount();
 	}
 
 	/**

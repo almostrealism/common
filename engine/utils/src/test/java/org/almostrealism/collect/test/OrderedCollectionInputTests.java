@@ -645,74 +645,109 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 	}
 
 	/**
-	 * Each lookup ordering maps as many logical indices as its table has entries, independent of
-	 * the extent of the positions it names. An ordering that computes its positions maps every
-	 * index. A composition maps only the leading indices of its first ordering whose positions
-	 * the second ordering maps: a first ordering whose positions reach past the second's table
-	 * maps none, since its first index would already be looked up past the end of that table.
+	 * Each lookup ordering is defined over as many indices as its table has entries, its
+	 * {@link IndexSet#getIndexCount() index count}, independent of the extent of the positions it
+	 * names. An ordering that computes its positions is defined over every index. A composition
+	 * counts only the leading indices of its first ordering whose positions the second ordering is
+	 * defined over: a first ordering whose positions reach past the second's table counts none,
+	 * since its first index would already be looked up past the end of that table.
 	 */
 	@Test(timeout = 60000)
-	public void lookupOrderingsMapOnlyTheirEntries() {
+	public void lookupOrderingsAreDefinedOverTheirEntries() {
 		ExplicitIndexTraversalOrdering explicit = new ExplicitIndexTraversalOrdering(pack(5, -1, 0));
-		assertEquals(3, explicit.getMappedIndexCount().getAsInt());
+		assertEquals(3, explicit.getIndexCount().getAsInt());
 		assertEquals(6, explicit.getLength().getAsInt());
 
 		SplitIndexTraversalOrdering split = SplitIndexTraversalOrdering.of(7, 6, 5, 4);
-		assertEquals(4, split.getMappedIndexCount().getAsInt());
+		assertEquals(4, split.getIndexCount().getAsInt());
 
 		CompressedRowTraversalOrdering sparse = CompressedRowTraversalOrdering.of(6,
 				new int[] { 0, 2, 2, 7, 8 }, new int[] { 3, 0, 0, 1, 2, 3, 4, 2 });
-		assertEquals(24, sparse.getMappedIndexCount().getAsInt());
+		assertEquals(24, sparse.getIndexCount().getAsInt());
 		assertEquals(8, sparse.getLength().getAsInt());
 
-		assertEquals(0, explicit.compose(split).getMappedIndexCount().getAsInt());
-		assertEquals(0, split.compose(explicit).getMappedIndexCount().getAsInt());
-		assertFalse(new DefaultTraversalOrdering(4).getMappedIndexCount().isPresent());
+		assertEquals(0, explicit.compose(split).getIndexCount().getAsInt());
+		assertEquals(0, split.compose(explicit).getIndexCount().getAsInt());
+		assertFalse(new DefaultTraversalOrdering(4).getIndexCount().isPresent());
 	}
 
 	/**
-	 * A composition counts the indices the second ordering can map: those of the first ordering
-	 * whose positions lie below the second's limit, which is the number of entries of a lookup
-	 * table or the fixed length of an identity. A shift over a lookup maps the table's entries
-	 * from the shift on, a first ordering that cannot bound its positions is vouched for by none,
-	 * and with no limit in the second ordering the composition maps what the first maps.
+	 * A composition counts the indices the second ordering is defined over: those of the first
+	 * ordering whose positions lie within the second's limit, which is the number of entries of
+	 * a lookup table or the fixed length of an identity. A shift over a lookup is defined over the
+	 * table's entries from the shift on, a first ordering that cannot bound its positions is
+	 * vouched for by none, and with no limit in the second ordering the composition is defined
+	 * over what the first is.
 	 */
 	@Test(timeout = 60000)
-	public void composedOrderingsMapWithinTheSecondOrdering() {
+	public void composedOrderingsCountWithinTheSecondOrdering() {
 		ExplicitIndexTraversalOrdering table = new ExplicitIndexTraversalOrdering(pack(2, 0, 3, 1));
 		SplitIndexTraversalOrdering split = SplitIndexTraversalOrdering.of(7, 6, 5, 4);
 
 		assertEquals(3, new ExplicitIndexTraversalOrdering(pack(2, -1, 0)).compose(split)
-				.getMappedIndexCount().getAsInt());
+				.getIndexCount().getAsInt());
 		assertEquals(0, new ExplicitIndexTraversalOrdering(pack(4, 0)).compose(split)
-				.getMappedIndexCount().getAsInt());
+				.getIndexCount().getAsInt());
 
-		assertEquals(3, table.from(1).getMappedIndexCount().getAsInt());
-		assertEquals(1, table.from(3).getMappedIndexCount().getAsInt());
-		assertEquals(0, table.from(4).getMappedIndexCount().getAsInt());
-		assertEquals(2, new DefaultTraversalOrdering(4).from(2).getMappedIndexCount().getAsInt());
+		assertEquals(3, table.from(1).getIndexCount().getAsInt());
+		assertEquals(1, table.from(3).getIndexCount().getAsInt());
+		assertEquals(0, table.from(4).getIndexCount().getAsInt());
+		assertEquals(2, new DefaultTraversalOrdering(4).from(2).getIndexCount().getAsInt());
 
 		assertEquals(0, new ExplicitIndexTraversalOrdering(pack(5, 0))
-				.compose(new DefaultTraversalOrdering(2)).getMappedIndexCount().getAsInt());
+				.compose(new DefaultTraversalOrdering(2)).getIndexCount().getAsInt());
 		assertEquals(2, new ExplicitIndexTraversalOrdering(pack(1, 0))
-				.compose(new DefaultTraversalOrdering(2)).getMappedIndexCount().getAsInt());
+				.compose(new DefaultTraversalOrdering(2)).getIndexCount().getAsInt());
 
 		TraversalOrdering unbounded = idx -> idx;
-		assertEquals(0, unbounded.compose(table).getMappedIndexCount().getAsInt());
-		assertFalse(unbounded.compose(new DefaultTraversalOrdering()).getMappedIndexCount().isPresent());
-		assertEquals(4, table.compose(new DefaultTraversalOrdering()).getMappedIndexCount().getAsInt());
-		assertEquals(4, table.compose(new RepeatTraversalOrdering(2)).getMappedIndexCount().getAsInt());
+		assertEquals(0, unbounded.compose(table).getIndexCount().getAsInt());
+		assertFalse(unbounded.compose(new DefaultTraversalOrdering()).getIndexCount().isPresent());
+		assertEquals(4, table.compose(new DefaultTraversalOrdering()).getIndexCount().getAsInt());
+		assertEquals(4, table.compose(new RepeatTraversalOrdering(2)).getIndexCount().getAsInt());
 
-		assertEquals(3, new DefaultTraversalOrdering(4).getMappedIndexCountBelow(3).getAsInt());
-		assertEquals(4, new DefaultTraversalOrdering(4).getMappedIndexCountBelow(6).getAsInt());
-		assertEquals(0, table.getMappedIndexCountBelow(3).getAsInt());
-		assertEquals(4, table.getMappedIndexCountBelow(4).getAsInt());
-		assertEquals(3, table.from(1).getMappedIndexCountBelow(4).getAsInt());
-		assertEquals(0, table.from(1).getMappedIndexCountBelow(3).getAsInt());
+		assertEquals(3, new DefaultTraversalOrdering(4).getIndexCountWithin(3).getAsInt());
+		assertEquals(4, new DefaultTraversalOrdering(4).getIndexCountWithin(6).getAsInt());
+		assertEquals(0, table.getIndexCountWithin(3).getAsInt());
+		assertEquals(4, table.getIndexCountWithin(4).getAsInt());
+		assertEquals(3, table.from(1).getIndexCountWithin(4).getAsInt());
+		assertEquals(0, table.from(1).getIndexCountWithin(3).getAsInt());
 	}
 
 	/**
-	 * A view of plain memory is held to the indices its ordering maps just as a view of ordered
+	 * A mask decides membership by searching its own entries, never by reading an entry at the
+	 * index it is asked about, so it is defined over every index however few entries it has: an
+	 * index that is not among the entries is simply absent. A view with more elements than the
+	 * mask has entries is therefore accepted, on plain memory and over ordered data alike, and
+	 * reads the indices beyond the entries as zero on the host and in a kernel.
+	 */
+	@Test(timeout = 60000)
+	public void maskIsDefinedOverEveryIndex() {
+		IndexMaskTraversalOrdering order = new IndexMaskTraversalOrdering(pack(0, 3));
+		assertFalse(order.getIndexCount().isPresent());
+		assertEquals(2, order.getLength().getAsInt());
+		assertEquals(1, order.indexOf(3));
+		assertEquals(-1, order.indexOf(2));
+		assertEquals(-1, order.indexOf(7));
+		assertEquals(Boolean.FALSE, order.containsIndex(7).orElseThrow());
+
+		PackedCollection values = pack(10.0, 20.0);
+		PackedCollection wide = new PackedCollection(shape(6), 0, values, 0, order);
+		assertEquals(order, values.getViewOrdering(order, 0, 6));
+		double[] expected = { 10.0, 0.0, 0.0, 20.0, 0.0, 0.0 };
+		for (int i = 0; i < expected.length; i++) {
+			assertEquals(expected[i], wide.toDouble(i));
+		}
+		assertEvaluatesTo(new double[] { 20.0, 0.0, 0.0, 40.0, 0.0, 0.0 }, () -> c(2).multiply(cp(wide)));
+
+		PackedCollection permutation = permutation();
+		PackedCollection maskedView = new PackedCollection(shape(5), 0, permutation, 0, order);
+		assertEquals(30.0, maskedView.toDouble(0));
+		assertEquals(10.0, maskedView.toDouble(3));
+		assertEquals(0.0, maskedView.toDouble(4));
+	}
+
+	/**
+	 * A view of plain memory is held to the indices its ordering is defined over just as a view of ordered
 	 * data is: a three-element view read through a one-entry table is refused, whether it is
 	 * created as a collection, delegated afterwards (which then leaves its layout unchanged), or
 	 * asked for its view ordering. A view no longer than the table is accepted.
@@ -726,7 +761,7 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 			new PackedCollection(shape(3), 0, values, 0, one);
 			Assert.fail("a view of three elements cannot be read through a table of one entry");
 		} catch (HardwareException expected) {
-			assertTrue(expected.getMessage(), expected.getMessage().contains("maps only 1"));
+			assertTrue(expected.getMessage(), expected.getMessage().contains("defined over only 1"));
 		}
 
 		Bytes bytes = new Bytes(3);
@@ -734,7 +769,7 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 			bytes.setDelegate(values, 0, one);
 			Assert.fail("a three-element view cannot be delegated through a table of one entry");
 		} catch (HardwareException expected) {
-			assertTrue(expected.getMessage(), expected.getMessage().contains("maps only 1"));
+			assertTrue(expected.getMessage(), expected.getMessage().contains("defined over only 1"));
 		}
 		Assert.assertNull(bytes.getMemOrdering());
 		Assert.assertNull(bytes.getDelegate());

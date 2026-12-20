@@ -114,7 +114,7 @@ public class DefaultTraversalOrdering implements TraversalOrdering {
 	 * since no position of this ordering reaches it.</p>
 	 */
 	@Override
-	public OptionalInt getMappedIndexCountBelow(int positions) {
+	public OptionalInt getIndexCountWithin(int positions) {
 		int limit = length.isPresent() ? Math.min(positions, length.getAsInt()) : positions;
 		return OptionalInt.of(Math.max(0, limit - offset));
 	}

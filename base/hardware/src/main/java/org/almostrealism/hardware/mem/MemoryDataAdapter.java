@@ -288,11 +288,11 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	 * reallocated, nor a negative offset into it. A shorter layout is accepted, and the memory is
 	 * still deallocated with the length it was allocated with.</p>
 	 *
-	 * <p>Whatever the delegate, {@code order} must {@link TraversalOrdering#getMappedIndexCount()
-	 * map} every one of the {@link #getMemLength() elements} of this data: a lookup table with
-	 * fewer entries would be read past its end.</p>
+	 * <p>Whatever the delegate, {@code order} must be defined over every one of the
+	 * {@link #getMemLength() elements} of this data, its {@link TraversalOrdering#getIndexCount()
+	 * index count}: a lookup table with fewer entries would be read past its end.</p>
 	 *
-	 * @throws HardwareException if {@code order} maps fewer indices than this data has elements,
+	 * @throws HardwareException if {@code order} is defined over fewer indices than this data has elements,
 	 *                           or if this data has memory of its own, {@code m} is {@code null},
 	 *                           and {@code offset} is negative or {@code order} addresses more
 	 *                           elements from {@code offset} than that memory
@@ -306,9 +306,9 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 		try {
 			checkDelegate(m, offset);
 
-			OptionalInt mapped = order == null ? OptionalInt.empty() : order.getMappedIndexCount();
-			if (mapped.isPresent() && getMemLength() > mapped.getAsInt()) {
-				throw new HardwareException("A layout that maps only " + mapped.getAsInt() +
+			OptionalInt indices = order == null ? OptionalInt.empty() : order.getIndexCount();
+			if (indices.isPresent() && getMemLength() > indices.getAsInt()) {
+				throw new HardwareException("A layout defined over only " + indices.getAsInt() +
 						" indices cannot order the " + getMemLength() + " elements of this data");
 			}
 

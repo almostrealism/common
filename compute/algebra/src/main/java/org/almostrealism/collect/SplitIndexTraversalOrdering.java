@@ -179,13 +179,13 @@ public class SplitIndexTraversalOrdering implements TraversalOrdering {
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>The lane collection stores {@link #LANES} lanes per logical index, so only as many
-	 * indices are mapped as it stores positions: pairs of lanes within its
+	 * <p>The lane collection stores {@link #LANES} lanes per logical index, so this ordering is
+	 * defined over only as many indices as it stores positions: pairs of lanes within its
 	 * {@link PackedCollection#getMemLength() memory length}, the range within which a lookup
 	 * reads it and from which {@link #getPositions()} decodes.</p>
 	 */
 	@Override
-	public OptionalInt getMappedIndexCount() {
+	public OptionalInt getIndexCount() {
 		return OptionalInt.of(lanes.getMemLength() / LANES);
 	}
 

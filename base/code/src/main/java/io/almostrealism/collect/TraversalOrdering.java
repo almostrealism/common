@@ -132,7 +132,8 @@ public interface TraversalOrdering extends IndexSet, Signature {
 	 * Returns the number of physical elements this ordering addresses, or empty if unbounded.
 	 * This is the length of the backing memory the ordering reads from: every non-negative
 	 * position returned by {@link #indexOf(Expression)} is less than it. It is used to size
-	 * and bound-check memory, and is not the number of logical indices the ordering maps.
+	 * and bound-check memory, and is not the number of logical indices the ordering is defined
+	 * over, which is its {@link #getIndexCount() index count}.
 	 *
 	 * @return the optional physical element count
 	 */
@@ -141,39 +142,28 @@ public interface TraversalOrdering extends IndexSet, Signature {
 	}
 
 	/**
-	 * Returns the number of logical indices this ordering maps to a position, or empty if every
-	 * non-negative index is mapped. An ordering that looks each index up in a table with one
-	 * entry per index maps only as many indices as the table has entries: an index beyond them
-	 * has no position, and reading it would read past the table. This is unrelated to the
-	 * {@link #getLength() length}, which is the extent of the positions, not the number of
-	 * indices, so data read through this ordering must have no more elements than this.
-	 *
-	 * @return the number of logical indices mapped, or empty if there is no limit
-	 */
-	default OptionalInt getMappedIndexCount() {
-		return OptionalInt.empty();
-	}
-
-	/**
-	 * Returns the number of leading logical indices this ordering maps to a position below
-	 * {@code positions}, or empty if every non-negative index is mapped to one. Index {@code i} is
-	 * counted only when every index before it is counted too, and an index whose position is
-	 * negative (an absent element) counts, since its position is never looked up. This is how a
-	 * {@link #compose(TraversalOrdering) composition} learns how many of its indices the second
-	 * ordering can map: only those whose first position is one of the second ordering's
-	 * {@link #getMappedIndexCount() mapped indices}.
+	 * Returns how many of the leading indices of this ordering, from zero, have positions within
+	 * the first {@code positions} positions, or empty if every non-negative index has one. Index
+	 * {@code i} is counted only when every index before it is counted too and it is within the
+	 * {@link #getIndexCount() index count}; an index whose position is negative (an absent
+	 * element) counts, since its position is never looked up. This is how a
+	 * {@link #compose(TraversalOrdering) composition} learns its index count: only the indices of
+	 * the first ordering whose positions are within the index count of the second may be mapped
+	 * by it.
 	 *
 	 * <p>The default knows the positions only through the {@link #getLength() length}. When the
-	 * length is at most {@code positions}, every mapped index has a position below it and this is
-	 * the {@link #getMappedIndexCount() mapped index count}; otherwise no index is known to have
-	 * one, and the result is zero. An ordering that can find its positions refines this.</p>
+	 * length is at most {@code positions}, every index this ordering is defined over has a
+	 * position within it and this is the {@link #getIndexCount() index count}; otherwise no index
+	 * is known to have one, and the result is zero. An ordering that can find its positions
+	 * refines this.</p>
 	 *
-	 * @param positions the number of positions, from zero, that a position must be below
-	 * @return the number of leading indices mapped below {@code positions}, or empty if unlimited
+	 * @param positions the number of positions, from zero, that a position must be within
+	 * @return the number of leading indices with positions within {@code positions}, or empty if
+	 *         there is no limit
 	 */
-	default OptionalInt getMappedIndexCountBelow(int positions) {
+	default OptionalInt getIndexCountWithin(int positions) {
 		OptionalInt length = getLength();
-		return length.isPresent() && length.getAsInt() <= positions ? getMappedIndexCount() : OptionalInt.of(0);
+		return length.isPresent() && length.getAsInt() <= positions ? getIndexCount() : OptionalInt.of(0);
 	}
 
 	/**
