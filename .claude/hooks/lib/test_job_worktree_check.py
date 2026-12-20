@@ -445,6 +445,14 @@ class JobWorktreeTests(unittest.TestCase):
         self.assertAllowed(self._decide("Bash", {"command": "command -v cd; cd sub"},
                                         env=dict(self.job, HOME=self.unrelated)))
 
+    def test_cd_after_a_command_prefix_and_double_dash_moves(self):
+        """``--`` ends the options of ``command`` / ``builtin`` / ``time``; the word after it is still the command."""
+        for command in ("command -- cd ../other-tree", "builtin -- cd ../other-tree",
+                        "time -- cd ../other-tree", "command -p -- cd ../other-tree",
+                        "time -p -- cd ..; cd other-tree"):
+            self._assert_bash_blocked(command)
+        self.assertAllowed(self._decide("Bash", {"command": "echo -- cd ../other-tree"}))
+
     def test_command_words_in_argument_position_do_not_block_unresolved(self):
         """A shell, ``env``, ``git`` or ``eval`` that is only an argument is not run by the shell.
 
@@ -527,6 +535,17 @@ class JobWorktreeTests(unittest.TestCase):
         for command in ("GIT_DIR=.git git status", f"GIT_WORK_TREE={self.unrelated} git status",
                         "echo GIT_DIR=$NO_SUCH_VARIABLE", "GIT_DIR= git status"):
             self.assertAllowed(self._decide("Bash", {"command": command}))
+
+    def test_inherited_git_directory_variable_into_other_worktree_blocked(self):
+        """A ``GIT_DIR`` / ``GIT_WORK_TREE`` the session inherits points every git command at that tree."""
+        for name, value in (("GIT_WORK_TREE", self.tree), ("GIT_DIR", os.path.join(self.tree, ".git"))):
+            decision = self._decide("Bash", {"command": "git status"}, env=dict(self.job, **{name: value}))
+            self.assertBlocked(decision)
+            self.assertIn(name, decision["reason"])
+        for name, value in (("GIT_WORK_TREE", self.project), ("GIT_DIR", os.path.join(self.project, ".git")),
+                            ("GIT_WORK_TREE", "")):
+            self.assertAllowed(self._decide("Bash", {"command": "git status"},
+                                            env=dict(self.job, **{name: value})))
 
     def test_popd_returns_to_the_directory_pushd_left(self):
         """``popd`` restores the directory before the matching ``pushd``; one past that stack is unknown."""

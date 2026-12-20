@@ -42,7 +42,8 @@ It blocks every route into another worktree that a tool call exposes:
     expansion, a glob matching more than one directory, a script a shell reads
     from standard input, a command name such as ``$cmd`` or the ``"$script"`` of
     ``eval`` / ``bash -c`` that expands such a variable) is blocked, since it could name any worktree. A
-    ``GIT_DIR`` / ``GIT_WORK_TREE`` assignment is a target like ``git -C``, and
+    ``GIT_DIR`` / ``GIT_WORK_TREE`` assignment is a target like ``git -C``, as is
+    one the session inherits from its environment, and
     the body of a ``<(...)`` / ``>(...)`` process substitution is read as a
     subshell. A here-document body is data, read only for the command
     substitutions it expands, and a ``<<`` shift in arithmetic starts none; a
@@ -82,6 +83,8 @@ SUBAGENT_TOOLS = frozenset({"Agent", "Task"})
 DIRECTORY_CHANGERS = frozenset({"cd", "pushd"})
 STACK_POPPER = "popd"
 DECLARATION_COMMANDS = frozenset({"export", "declare", "typeset", "local", "readonly"})
+# TODO(review): a GIT_DIR naming a linked tree's admin dir (.git/worktrees/<name>) may not resolve to that tree.
+GIT_DIRECTORY_VARIABLES = ("GIT_DIR", "GIT_WORK_TREE")
 GIT_DIRECTORY_ASSIGNMENT = re.compile(r"(?:GIT_DIR|GIT_WORK_TREE)=(.+)", re.DOTALL)
 STARTUP_SCRIPT_ASSIGNMENT = re.compile(r"BASH_ENV=(.+)", re.DOTALL)
 TRAP_COMMAND = "trap"
@@ -93,6 +96,8 @@ COMMAND_PREFIXES = frozenset({"!", "{", "if", "then", "else", "elif", "do", "whi
                               "time", "builtin", "command", "coproc"})
 GROUP_OPENER = "{"
 PREFIXES_WITH_P_OPTION = frozenset({"time", "command"})
+PREFIXES_WITH_END_OF_OPTIONS = frozenset({"time", "builtin", "command", "-p"})
+END_OF_OPTIONS = "--"
 INVOKING_COMMANDS = frozenset({"env", "git", "eval"})
 COMMAND_WRAPPERS = frozenset({"env", "exec", "nohup", "nice", "timeout", "gtimeout", "sudo", "doas",
                               "xargs", "stdbuf", "setsid", "ionice", "chrt", "taskset", "caffeinate",
@@ -141,6 +146,8 @@ REASON_SUBAGENT = ("A subagent with isolation \"worktree\" works in a separate w
 REASON_EDIT = "{path} is in the worktree {tree}. Make the change in this tree instead."
 REASON_BASH_CWD = ("This command would run in the worktree {tree}. "
                    "Return to {project} first.")
+REASON_BASH_INHERITED = ("This session's {name}='{value}' points git at the worktree {tree}. "
+                         "Unset it and work in {project}.")
 REASON_BASH_TARGET = "'{target}' is in the worktree {tree}. Work in {project} instead."
 REASON_BASH_UNRESOLVED = ("'{target}' cannot be resolved to a directory before the command runs, "
                           "so it may be another worktree. Use a literal path in {project}.")
@@ -615,15 +622,17 @@ def _next_in_command_position(token, previous, in_command_position):
     written, since one that opens a function body (``function f { ...; }``) follows
     the function's name; after a reserved word or ``builtin`` / ``command`` /
     ``time`` / ``coproc`` that is itself in command position, or the ``-p`` option
-    of ``time`` / ``command``; and after a ``NAME=value`` assignment that leads a
-    command.
+    of ``time`` / ``command``, or the ``--`` ending the options of ``time`` /
+    ``builtin`` / ``command`` (after ``-p`` too); and after a ``NAME=value``
+    assignment that leads a command.
     """
     if _is_separator(token) or token == GROUP_OPENER:
         return True
     if not in_command_position:
         return False
     return (token in COMMAND_PREFIXES or ASSIGNMENT.match(token) is not None
-            or (token == "-p" and previous in PREFIXES_WITH_P_OPTION))
+            or (token == "-p" and previous in PREFIXES_WITH_P_OPTION)
+            or (token == END_OF_OPTIONS and previous in PREFIXES_WITH_END_OF_OPTIONS))
 
 
 def _is_separator(token):
@@ -1151,6 +1160,12 @@ def decide(payload, environ=None):
         tree = other_worktree(cwd, project)
         if tree:
             return _block(REASON_BASH_CWD.format(tree=tree, project=project), project)
+        for name in GIT_DIRECTORY_VARIABLES:
+            value = env.get(name)
+            tree = other_worktree(os.path.join(cwd or project, value), project) if value else None
+            if tree:
+                return _block(REASON_BASH_INHERITED.format(name=name, value=value, tree=tree,
+                                                           project=project), project)
         for target, resolved in _bash_destinations(tool_input.get("command") or "",
                                                    cwd or project, env):
             if resolved is None:
