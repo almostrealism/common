@@ -644,6 +644,110 @@ class JobWorktreeTests(unittest.TestCase):
     def test_unparseable_eval_does_not_hide_later_targets(self):
         self._assert_bash_blocked("eval \"echo 'x\"; cd ../other-tree")
 
+    def test_unparseable_script_blocked(self):
+        """The shell runs the commands ahead of a quoting error, so an unparseable script is not a no-op."""
+        for command in ("cd ../other-tree && git push; echo 'unterminated", "echo \"open",
+                        "bash -c \"cd ../other-tree; echo 'x\""):
+            decision = self._decide("Bash", {"command": command})
+            self.assertBlocked(decision)
+            self.assertIn("cannot parse", decision["reason"])
+
+    def test_heredoc_body_is_data_not_commands(self):
+        for command in ("cat > notes.md <<'EOF'\n$UNDEFINED_WORKTREE_VAR is a variable\nEOF",
+                        "cat <<EOF\n$UNDEFINED_WORKTREE_VAR\ncd ../other-tree\nEOF\nls",
+                        "cat <<-EOF > x\n\tcd ../other-tree\n\tEOF\nls",
+                        "cat <<A <<'B'\ncd ../other-tree\nA\n$(cd ../other-tree)\nB\nls",
+                        "python3 - <<'PY'\nprint('it''s; (fine)')\nPY",
+                        "cat <<'EOF'\n$(cd ../other-tree && git push)\nEOF",
+                        "x=$(cat <<'EOF'\ncd ../other-tree\nEOF\n); echo \"$x\""):
+            self.assertAllowed(self._decide("Bash", {"command": command}))
+
+    def test_heredoc_body_does_not_move_later_targets(self):
+        """A ``cd`` written in a body is not run, so a later target still resolves from the real directory."""
+        for command in ("cat <<'EOF'\ncd sub\nEOF\ncd ../other-tree",
+                        "cat <<EOF\ncd sub\nEOF\ngit -C ../other-tree push",
+                        "cat <<'EOF' && cd ../other-tree\ncd sub\nEOF"):
+            self._assert_bash_blocked(command)
+
+    def test_heredoc_substitutions_are_read_when_the_body_expands(self):
+        for command in ("cat <<EOF\nvalue: $(cd ../other-tree && git push)\nEOF",
+                        "cat <<EOF\n`git -C ../other-tree push`\nEOF"):
+            self._assert_bash_blocked(command)
+
+    def test_unterminated_heredoc_is_still_read_as_commands(self):
+        self._assert_bash_blocked("cat <<EOF\ncd ../other-tree && git push")
+        self._assert_bash_blocked("x=$((1<<2))\ncd ../other-tree")
+
+    def test_here_string_is_not_a_heredoc(self):
+        self._assert_bash_blocked("cat <<< word\ncd ../other-tree")
+
+    def test_lexable_removes_heredoc_bodies(self):
+        tokens = self.core._tokens("cat <<'EOF' > out\ncd ../x\nEOF\nls")
+        self.assertEqual(list(tokens), ["cat", "<<", "EOF", ">", "out", "\n", "ls"])
+        tokens = self.core._tokens("cat <<EOF\na $(pwd; ls) b\nEOF\n")
+        self.assertEqual(list(tokens), ["cat", "<<", "EOF", "\n", ":", "$(pwd; ls)", "\n"])
+        self.assertFalse(tokens[5].operator)
+
+    def test_heredoc_delimiter(self):
+        self.assertEqual(self.core._heredoc_delimiter("EOF\n", 0), ("EOF", True, False))
+        self.assertEqual(self.core._heredoc_delimiter("- 'E O'\n", 0), ("E O", False, True))
+        self.assertEqual(self.core._heredoc_delimiter("\\EOF;", 0), ("EOF", False, False))
+        self.assertEqual(self.core._heredoc_delimiter("\"EOF\"x", 0), ("EOFx", False, False))
+        self.assertIsNone(self.core._heredoc_delimiter(" \n", 0))
+        self.assertIsNone(self.core._heredoc_delimiter("", 0))
+
+    def test_bash_env_startup_script_is_read(self):
+        """A shell runs the ``BASH_ENV`` file before its ``-c`` command."""
+        escape = self._write_script("startup-escape.sh", "cd ../other-tree && git push\n")
+        harmless = self._write_script("startup-harmless.sh", "set -u\n")
+        for command in (f"BASH_ENV={escape} bash -c 'true'", f"export BASH_ENV={escape}; bash -c true",
+                        f"env BASH_ENV={escape} bash -c true", "BASH_ENV=missing-file.sh bash -c true"):
+            self._assert_bash_blocked(command)
+        for command in (f"BASH_ENV={harmless} bash -c 'true'", f"echo BASH_ENV={escape}",
+                        "ENV=production ls"):
+            self.assertAllowed(self._decide("Bash", {"command": command}))
+
+    def test_trap_action_is_read_as_commands(self):
+        """A ``trap`` action runs later, and an ``EXIT`` one from the directory the command ends in."""
+        for command in ("trap 'cd ../other-tree && git push' EXIT", "trap -- 'git -C ../other-tree push' EXIT",
+                        "trap 'cd other-tree' EXIT; cd ..", "trap \"$UNDEFINED_WORKTREE_VAR\" EXIT"):
+            self._assert_bash_blocked(command)
+        for command in ("trap 'rm -f tmp' EXIT", "trap - EXIT", "trap -p", "trap '' INT",
+                        "echo trap 'cd ../other-tree'", "trap 'cd sub' EXIT; ls"):
+            self.assertAllowed(self._decide("Bash", {"command": command}))
+
+    def test_trap_action(self):
+        tokens = self.core._tokens("trap -- 'cd x' EXIT; ls")
+        self.assertEqual(self.core._trap_action(tokens, 1), "cd x")
+        for text in ("trap - EXIT", "trap -p EXIT", "trap -l", "trap 'cd x'", "trap '' INT", "trap"):
+            self.assertIsNone(self.core._trap_action(self.core._tokens(text), 1), text)
+
+    def test_shell_given_s_and_an_operand_reads_standard_input(self):
+        script = self._write_script("operand.sh", "ls\n")
+        decision = self._decide("Bash", {"command": f"bash -s {script}"})
+        self.assertBlocked(decision)
+        self.assertIn("reads from standard input", decision["reason"])
+        self.assertAllowed(self._decide("Bash", {"command": f"bash {script}"}))
+
+    def test_cdpath_is_searched_for_relative_cd(self):
+        """Bash looks a relative ``cd`` target up in ``CDPATH`` before the current directory."""
+        self._assert_bash_blocked("CDPATH=.. cd other-tree")
+        self._assert_bash_blocked("export CDPATH=..; pushd other-tree")
+        searching = dict(self.job, CDPATH=":" + self.root)
+        self._assert_bash_blocked("cd other-tree && git push", env=searching)
+        for command in ("cd ./other-tree", "cd sub", "cd /tmp", "cd"):
+            self.assertAllowed(self._decide("Bash", {"command": command}, env=searching))
+        self.assertAllowed(self._decide("Bash", {"command": "cd other-tree"}))
+
+    def test_pwd_follows_each_move(self):
+        """The shell updates ``PWD`` and ``OLDPWD`` on every ``cd``, so they resolve from the modelled directory."""
+        stale = dict(self.job, PWD=self.project, OLDPWD=self.project)
+        for command in ("cd .. && cd \"$PWD/other-tree\"", "cd .. && cd sub && cd \"$OLDPWD/other-tree\"",
+                        "cd .. && git -C \"${PWD}/other-tree\" push", "cd .. && bash -c 'cd $PWD/other-tree'"):
+            self._assert_bash_blocked(command, env=stale)
+        for command in ("cd \"$PWD/sub\"", "(cd ..); cd \"$PWD/sub\"", "cd sub && cd \"$OLDPWD\""):
+            self.assertAllowed(self._decide("Bash", {"command": command}, env=stale))
+
     def test_shell_wrapper_nested_too_deep_blocked_as_unresolvable(self):
         command = "ls"
         for _ in range(self.core.MAX_NESTING_DEPTH + 2):

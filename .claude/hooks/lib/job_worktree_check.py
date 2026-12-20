@@ -44,7 +44,11 @@ It blocks every route into another worktree that a tool call exposes:
     ``eval`` / ``bash -c`` that expands such a variable) is blocked, since it could name any worktree. A
     ``GIT_DIR`` / ``GIT_WORK_TREE`` assignment is a target like ``git -C``, and
     the body of a ``<(...)`` / ``>(...)`` process substitution is read as a
-    subshell;
+    subshell. A here-document body is data, read only for the command
+    substitutions it expands; a ``trap`` action and a ``BASH_ENV`` startup script
+    are read as commands; ``$PWD`` / ``$OLDPWD`` follow each move and ``cd``
+    searches ``CDPATH`` as the shell does; a script whose quoting cannot be parsed
+    is blocked;
   - an MCP tool given a path into another worktree in one of its
     ``PATH_ARGUMENTS`` (``repo_path`` of the commit tool, ``project`` of the
     build validator, ...), which would commit, build or test that tree.
@@ -77,6 +81,8 @@ DIRECTORY_CHANGERS = frozenset({"cd", "pushd"})
 STACK_POPPER = "popd"
 DECLARATION_COMMANDS = frozenset({"export", "declare", "typeset", "local", "readonly"})
 GIT_DIRECTORY_ASSIGNMENT = re.compile(r"(?:GIT_DIR|GIT_WORK_TREE)=(.+)", re.DOTALL)
+STARTUP_SCRIPT_ASSIGNMENT = re.compile(r"BASH_ENV=(.+)", re.DOTALL)
+TRAP_COMMAND = "trap"
 SHELL_INFORMATION_OPTIONS = frozenset({"--version", "--help"})
 REDIRECTION_CHARS = frozenset("<>&")
 SOURCE_COMMANDS = frozenset({"source", "."})
@@ -113,6 +119,7 @@ SCRIPT_ON_STANDARD_INPUT = "<script {name} reads from standard input>"
 POPD_UNKNOWN = "<{command}, which leaves a directory stack entry the command did not push>"
 NO_SOURCED_FILE = "<{command} with no file the hook can read>"
 DYNAMIC_COMMAND = "<command {word}, whose name only the shell can expand>"
+UNPARSEABLE = "<shell script whose quoting the hook cannot parse>"
 PATH_ARGUMENTS = ("repo_path", "project", "project_dir", "working_directory", "cwd",
                   "path", "file_path", "out_dir", "root")
 
@@ -369,24 +376,33 @@ def _bash_destinations(command, base, env, script=None, depth=0):
     ``"$script"`` that ``eval`` or ``bash -c`` runs) is replaced by its value in
     ``env``, and one that cannot be known before the command runs is unresolvable. A ``{`` group (including a
     function body) and ``coproc`` put the word after them in command position. A
-    script whose quoting cannot be parsed yields nothing and moves nothing.
+    script whose quoting cannot be parsed is unresolvable, since the shell may run
+    the commands ahead of the error. ``$PWD`` and ``$OLDPWD`` follow each move as
+    the shell updates them, and a ``cd`` / ``pushd`` searches ``CDPATH`` (see
+    ``_resolve_directory_change``). A ``BASH_ENV=`` assignment the shell makes names
+    a startup script a shell later runs, read as a script file. The action of a
+    ``trap`` is read as a script where the ``trap`` is set and again from the
+    directory the command ends in, where an ``EXIT`` handler runs.
     """
     try:
         tokens = _tokens(command if script is None else script)
     except ValueError:
-        return base
+        yield UNPARSEABLE, None
+        return None
+    env = dict(env)
     current = base
     local = base
     stack = []
     scopes = []
+    traps = []
     command_position = True
     wrapped = False
     for index, (token, substituted) in enumerate(zip(tokens, _substitution_words(tokens))):
+        env["PWD"] = local
         for body in _command_substitutions(substituted):
             yield from _script_destinations(command, local, env, body, depth)
         word = token.lstrip("`")
         runs = command_position and word == token
-        # TODO(review): heredoc body lines are lexed as commands, so a "$UNDEFINED ..." line there now blocks.
         if command_position and PARAMETER_EXPANSION.search(token) and not ASSIGNMENT.match(token):
             word = _expanded_command_name(token, env, command)
             if word is None:
@@ -396,26 +412,39 @@ def _bash_destinations(command, base, env, script=None, depth=0):
         previous = tokens[index - 1] if index else ""
         command_position = _next_in_command_position(token, previous, command_position)
         assignment = GIT_DIRECTORY_ASSIGNMENT.fullmatch(token)
+        assigned = runs or wrapped or previous in DECLARATION_COMMANDS
         if assignment:
             path = _resolve_target(assignment.group(1), local, env, command)
-            if runs or wrapped or previous in DECLARATION_COMMANDS or path is not None:
+            if assigned or path is not None:
                 yield assignment.group(1), path
                 if path is None:
                     return None
+        startup = STARTUP_SCRIPT_ASSIGNMENT.fullmatch(token)
+        if startup and assigned:
+            moved = yield from _script_file_destinations(command, local, env, startup.group(1), depth)
+            if moved is None:
+                return None
         if _is_separator(token) or _closes_subshell(token):
             for char in token:
                 if char == "(":
-                    scopes.append((current, list(stack)))
+                    scopes.append((current, list(stack), env.get("OLDPWD")))
                 elif char == ")" and scopes:
-                    current, stack = scopes.pop()
+                    current, stack, previous_directory = scopes.pop()
+                    _set_variable(env, "OLDPWD", previous_directory)
             local = current
         elif runs and word in DIRECTORY_CHANGERS:
             target = _directory_operand(word, tokens, index + 1)
-            moved = _resolve_target(target, local, env, command)
+            moved = _resolve_directory_change(target, local, env, command)
             if word == "pushd" and moved is not None:
                 stack.append(local)
+            env["OLDPWD"] = local
             current = local = moved
             yield target, current
+        elif runs and word == TRAP_COMMAND:
+            body = _trap_action(tokens, index + 1)
+            if body:
+                traps.append((body, local))
+                yield from _script_destinations(command, local, env, body, depth)
         elif runs and word == STACK_POPPER:
             operands = _simple_command(tokens, index + 1)
             if not stack or operands not in ([], ["-n"]):
@@ -450,7 +479,56 @@ def _bash_destinations(command, base, env, script=None, depth=0):
             wrapped = True
         if current is None:
             return None
+    env["PWD"] = current
+    # TODO(review): traps set in a ( ) subshell, and DEBUG/ERR/RETURN traps, run in other directories than this final one.
+    for body, directory in traps:
+        if directory != current:
+            yield from _script_destinations(command, current, env, body, depth)
     return current
+
+
+def _set_variable(env, name, value):
+    """Set ``name`` to ``value`` in ``env``, or unset it when ``value`` is None."""
+    if value is None:
+        env.pop(name, None)
+    else:
+        env[name] = value
+
+
+def _trap_action(tokens, start):
+    """The script a ``trap`` whose arguments begin at ``tokens[start]`` sets as a handler, or None.
+
+    That is its first operand after ``--``, unless it is only printing (``-p``,
+    ``-l``, or no signal after the action) or resetting a handler (``-``). An
+    empty action ignores the signals and runs nothing.
+    """
+    operands = _without_redirections(_simple_command(tokens, start))
+    operands = operands[1:] if operands[:1] == ["--"] else operands
+    if len(operands) < 2 or operands[0] in ("-", "-p", "-l", "-lp", "-pl"):
+        return None
+    return operands[0] if operands[0].strip() else None
+
+
+def _resolve_directory_change(target, current, env, command):
+    """The directory a ``cd`` / ``pushd`` to ``target`` from ``current`` enters, or None when unknowable.
+
+    As ``_resolve_target``, except that a relative target which does not begin
+    with ``.`` / ``..`` is first looked up, as bash does, in each directory of
+    ``CDPATH`` (an empty entry is the current directory), the first existing one
+    winning. A ``CDPATH`` that ``command`` itself assigns is unknowable.
+    """
+    expanded = _expanded(target, env, command)
+    if expanded is None or expanded[:1] in ("", "/", ".", "~", "-", "+"):
+        return _resolve_target(target, current, env, command)
+    if _is_reassigned("CDPATH", command):
+        return None
+    search = env.get("CDPATH")
+    for entry in search.split(":") if search else []:
+        base = _resolve_target(entry or ".", current, env, command)
+        candidate = None if base is None else _resolve_target(target, base, env, command)
+        if candidate is None or os.path.isdir(candidate):
+            return candidate
+    return _resolve_target(target, current, env, command)
 
 
 def _next_in_command_position(token, previous, in_command_position):
@@ -549,21 +627,44 @@ def _lexable(script):
         character by character (see ``_ansi_c_string``);
       - an operator character that is quoted or escaped is replaced by the mark in
         ``QUOTED_OPERATOR``, which ``_Token`` turns back, so that it stays part of
-        a word.
+        a word;
+      - the body of a ``<<`` / ``<<-`` here-document is data, not commands, and is
+        removed up to its delimiter line (see ``_heredoc_body``); the command
+        substitutions an unquoted delimiter lets the shell expand there are kept,
+        each as the argument of a ``:`` command of its own on the line after the
+        command. A body whose delimiter line never comes is left in place.
     """
     kept = []
     quote = None
     boundary = True
+    pending = []
     index = 0
     while index < len(script):
         char = script[index]
+        # TODO(review): a '<<' shift inside $(( )) is read as a heredoc, so a later line equal to its operand hides the lines before it.
+        if quote is None and script.startswith("<<", index) and not script.startswith("<<<", index):
+            delimiter = _heredoc_delimiter(script, index + 2)
+            if delimiter is not None:
+                pending.append(delimiter)
+            kept.append("<<")
+            index += 2
+            boundary = True
+            continue
+        if quote is None and char == "\n" and pending:
+            bodies = _heredoc_bodies(script, index + 1, pending)
+            pending = []
+            if bodies is not None:
+                substitutions, index = bodies
+                kept.append("\n" + "".join(": " + _escaped_word(each) + "\n" for each in substitutions))
+                boundary = True
+                continue
         if quote is None and char == "#" and boundary:
             end = script.find("\n", index)
             index = len(script) if end < 0 else end
             continue
         if quote is None and script.startswith("$'", index):
             value, index = _ansi_c_string(script, index + 2)
-            kept.append("''" + "".join("\\" + QUOTED_OPERATOR.get(each, each) for each in value))
+            kept.append("''" + _escaped_word(value))
             boundary = False
             continue
         if char == "\\" and quote != "'":
@@ -581,6 +682,80 @@ def _lexable(script):
         boundary = quote is None and (char in WORD_BOUNDARY_CHARS)
         index += 1
     return "".join(kept)
+
+
+def _escaped_word(value):
+    """``value`` written so that ``_tokens`` reads it as part of one word with exactly that text.
+
+    Every character is escaped with a backslash, and an operator character is
+    first replaced by its ``QUOTED_OPERATOR`` mark, which ``_Token`` turns back.
+    """
+    return "".join("\\" + QUOTED_OPERATOR.get(each, each) for each in value)
+
+
+def _heredoc_delimiter(script, start):
+    """``(delimiter, expands, strip_tabs)`` of the here-document whose ``<<`` ends just before ``script[start]``.
+
+    A ``-`` straight after ``<<`` strips leading tabs from the body lines and the
+    delimiter line. The delimiter is the next word with its quoting removed; when
+    any part of it is quoted or escaped the body is taken literally, and otherwise
+    the shell expands it (``expands``). None when there is no word to read.
+    """
+    strip_tabs = script.startswith("-", start)
+    index = start + 1 if strip_tabs else start
+    while index < len(script) and script[index] in " \t":
+        index += 1
+    delimiter = []
+    quote = None
+    expands = True
+    while index < len(script):
+        char = script[index]
+        if quote is None and char in WORD_BOUNDARY_CHARS:
+            break
+        if char == "\\" and quote is None:
+            delimiter.append(script[index + 1:index + 2])
+            expands = False
+            index += 2
+            continue
+        if char == quote:
+            quote = None
+        elif quote is None and char in "'\"":
+            quote = char
+            expands = False
+        else:
+            delimiter.append(char)
+        index += 1
+    if not delimiter:
+        return None
+    return "".join(delimiter), expands, strip_tabs
+
+
+def _heredoc_bodies(script, start, delimiters):
+    """``(substitutions, end)`` for the here-document bodies that begin at ``script[start]``.
+
+    ``delimiters`` are the ``_heredoc_delimiter`` results of the line just ended,
+    whose bodies follow one after another, each up to a line that is its delimiter.
+    ``substitutions`` are the ``$(...)`` / backtick substitutions written in the
+    bodies whose delimiter lets the shell expand them, each written as ``$(...)``, and ``end`` is the index just past the last delimiter line. None when
+    a delimiter line never comes, so that the text is still read as commands.
+    """
+    substitutions = []
+    index = start
+    for delimiter, expands, strip_tabs in delimiters:
+        body = []
+        while True:
+            if index >= len(script):
+                return None
+            end = script.find("\n", index)
+            end = len(script) if end < 0 else end
+            line = script[index:end]
+            index = end + 1
+            if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                break
+            body.append(line)
+        if expands:
+            substitutions.extend("$(" + each + ")" for each in _command_substitutions("\n".join(body)))
+    return substitutions, min(index, len(script))
 
 
 def _ansi_c_string(script, start):
