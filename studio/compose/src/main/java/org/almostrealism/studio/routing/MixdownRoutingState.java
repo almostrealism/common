@@ -30,7 +30,13 @@ import java.util.function.Consumer;
  * the bundled default is playing instead of their routing.
  *
  * <p>Thread-safe: resolutions are recorded from whichever thread builds a runner, and
- * listeners are invoked on that thread, so a UI listener must marshal to its own thread.</p>
+ * listeners are invoked on that thread, so a UI listener must marshal to its own thread.
+ * Changing the source and recording a resolution are serialised, and a resolution of a
+ * routing other than the current source is ignored, so a runner that resolved the previous
+ * routing can never report its outcome after the source has changed. Listeners are told
+ * while that order is held, so they hear outcomes in the order they were recorded; a
+ * listener must therefore return promptly and must not wait on another thread that changes
+ * this state.</p>
  */
 public class MixdownRoutingState implements ConsoleFeatures {
 	/** The routing the scene was given. */
@@ -38,6 +44,9 @@ public class MixdownRoutingState implements ConsoleFeatures {
 
 	/** The most recently recorded resolution, or {@code null} before the first. */
 	private volatile MixdownRoutingResolution status;
+
+	/** Serialises source changes, recording, and the listener calls a recording makes. */
+	private final Object lock = new Object();
 
 	/** Listeners told when the recorded outcome changes. */
 	private final List<Consumer<MixdownRoutingResolution>> listeners = new CopyOnWriteArrayList<>();
@@ -58,9 +67,11 @@ public class MixdownRoutingState implements ConsoleFeatures {
 	 */
 	public void setSource(MixdownRouting source) {
 		MixdownRouting next = source == null ? MixdownRouting.bundledDefault() : source;
-		if (!Objects.equals(this.source, next)) {
-			this.source = next;
-			this.status = null;
+		synchronized (lock) {
+			if (!Objects.equals(this.source, next)) {
+				this.source = next;
+				this.status = null;
+			}
 		}
 	}
 
@@ -73,28 +84,37 @@ public class MixdownRoutingState implements ConsoleFeatures {
 
 	/**
 	 * Records a resolution of this scene's routing and, when its outcome differs from the
-	 * previous one, tells the listeners. A fallback is also logged. A listener that throws is
-	 * logged and does not stop the others or the caller (which may be a render path).
+	 * previous one, tells the listeners. A fallback is also logged. A resolution of a routing
+	 * that is no longer the source (one resolved before {@link #setSource} changed it) is
+	 * stale and ignored. A listener that throws is logged and does not stop the others or the
+	 * caller (which may be a render path).
 	 *
 	 * @param resolution the resolution to record
+	 * @return true when the resolution was recorded, false when it was {@code null} or stale
 	 */
-	public void record(MixdownRoutingResolution resolution) {
-		if (resolution == null) return;
-		MixdownRoutingResolution previous = status;
-		status = resolution;
-		if (resolution.sameOutcome(previous)) return;
+	public boolean record(MixdownRoutingResolution resolution) {
+		if (resolution == null) return false;
 
-		if (resolution.isFallback()) {
-			warn("Mixdown routing not used (" + resolution.getFailedCheck()
-					+ " check failed); using the bundled default: " + resolution.getDetail());
-		}
+		synchronized (lock) {
+			if (!resolution.getRequested().equals(source)) return false;
 
-		for (Consumer<MixdownRoutingResolution> listener : listeners) {
-			try {
-				listener.accept(resolution);
-			} catch (RuntimeException e) {
-				warn("Mixdown routing listener failed", e);
+			MixdownRoutingResolution previous = status;
+			status = resolution;
+			if (resolution.sameOutcome(previous)) return true;
+
+			if (resolution.isFallback()) {
+				warn("Mixdown routing not used (" + resolution.getFailedCheck()
+						+ " check failed); using the bundled default: " + resolution.getDetail());
 			}
+
+			for (Consumer<MixdownRoutingResolution> listener : listeners) {
+				try {
+					listener.accept(resolution);
+				} catch (RuntimeException e) {
+					warn("Mixdown routing listener failed", e);
+				}
+			}
+			return true;
 		}
 	}
 

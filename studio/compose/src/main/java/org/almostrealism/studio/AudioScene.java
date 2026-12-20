@@ -965,8 +965,9 @@ public class AudioScene<T extends ShadableSurface> implements Setup, Destroyable
 
 	/**
 	 * Resolves and validates this scene's routing for the full channel set, records the
-	 * outcome on {@link #getMixdownRouting()}, and returns it. Cached, so a later runner
-	 * build reuses the result. Never throws; a failure is reported as a fallback.
+	 * outcome on {@link #getMixdownRouting()}, and returns it. Cached per input shape, so a
+	 * later runner build at the same buffer size reuses the result and one at another size
+	 * validates once more. Never throws; a failure is reported as a fallback.
 	 *
 	 * @return the resolution
 	 */

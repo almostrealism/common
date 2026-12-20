@@ -18,9 +18,13 @@ package org.almostrealism.studio.routing.test;
 
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.audio.line.OutputLine;
+import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.music.data.ChannelInfo;
 import org.almostrealism.audio.tone.DefaultKeyboardTuning;
 import org.almostrealism.studio.AudioScene;
 import org.almostrealism.studio.AudioSceneRealtimeRunner;
+import org.almostrealism.studio.arrange.MixdownManager;
+import org.almostrealism.studio.arrange.MixdownManagerPdslAdapter;
 import org.almostrealism.studio.routing.MixdownRouting;
 import org.almostrealism.studio.routing.MixdownRoutingCheck;
 import org.almostrealism.studio.routing.MixdownRoutingResolution;
@@ -187,9 +191,12 @@ public class MixdownRoutingResolverTest extends TestSuiteBase {
 		}), MixdownRoutingCheck.BUILD);
 	}
 
-	/** A routing is validated once per layer and channel count, however often it is resolved. */
+	/**
+	 * A routing is validated once per layer and input shape, however often it is resolved;
+	 * another buffer size is validated afresh rather than handed the first size's outcome.
+	 */
 	@Test(timeout = 60000)
-	public void validationIsCached() {
+	public void validationIsCachedPerShape() {
 		MixdownRouting routing = MixdownRouting.of(MixdownRouting.FORMAT_VERSION, bundledText());
 		AtomicInteger calls = new AtomicInteger();
 		MixdownRoutingResolution first = MixdownRoutingResolver.resolve(
@@ -197,19 +204,141 @@ public class MixdownRoutingResolverTest extends TestSuiteBase {
 		for (int i = 0; i < 5; i++) {
 			MixdownRoutingResolution again = MixdownRoutingResolver.resolve(
 					MixdownRouting.of(MixdownRouting.FORMAT_VERSION, bundledText()),
-					LAYER, new TraversalPolicy(4, 512), CHANNELS, countingArgs(calls));
+					LAYER, new TraversalPolicy(2, 256), CHANNELS, countingArgs(calls));
 			Assert.assertSame(first, again);
 		}
-		Assert.assertEquals("the dry-run must run once", 1, calls.get());
+		Assert.assertEquals("the dry-run must run once for one shape", 1, calls.get());
+
+		TraversalPolicy otherSize = new TraversalPolicy(2, 512);
+		MixdownRoutingResolution resized = MixdownRoutingResolver.resolve(
+				routing, LAYER, otherSize, CHANNELS, countingArgs(calls));
+		Assert.assertNotSame(first, resized);
+		Assert.assertEquals("another buffer size must be validated", 2, calls.get());
+		Assert.assertSame(resized, MixdownRoutingResolver.resolve(
+				routing, LAYER, otherSize, CHANNELS, countingArgs(calls)));
+		Assert.assertEquals(2, calls.get());
 	}
 
-	/** A runtime failure recorded for an accepted routing replaces its cached outcome. */
+	/**
+	 * A runtime failure recorded for an accepted routing replaces its cached outcome at that
+	 * shape only: a build at another buffer size still validates the routing itself.
+	 */
 	@Test(timeout = 60000)
-	public void runtimeFailureIsRemembered() {
+	public void runtimeFailureIsRememberedForItsShape() {
 		MixdownRouting routing = MixdownRouting.of(MixdownRouting.FORMAT_VERSION, bundledText());
-		assertFallback(MixdownRoutingResolver.recordRuntimeFailure(routing, LAYER, CHANNELS.size(),
+		assertFallback(MixdownRoutingResolver.recordRuntimeFailure(routing, LAYER, SHAPE,
 				new IllegalStateException("compile failed")), MixdownRoutingCheck.RUNTIME);
 		assertFallback(resolveWithoutBuild(routing), MixdownRoutingCheck.RUNTIME);
+
+		AtomicInteger calls = new AtomicInteger();
+		MixdownRoutingResolution otherSize = MixdownRoutingResolver.resolve(routing, LAYER,
+				new TraversalPolicy(2, 512), CHANNELS, countingArgs(calls));
+		Assert.assertEquals("another size must reach its own dry-run", 1, calls.get());
+		// The counting factory's empty map fails the build, not the recorded runtime check
+		assertFallback(otherSize, MixdownRoutingCheck.BUILD);
+	}
+
+	/**
+	 * A routing whose version check fails, distinct per index, so each fills one cache slot
+	 * without a dry-run.
+	 *
+	 * @param index distinguishes the documents
+	 * @return the routing
+	 */
+	private static MixdownRouting filler(int index) {
+		return MixdownRouting.of("99", "filler " + index);
+	}
+
+	/**
+	 * The cache keeps at most {@link MixdownRoutingResolver#CACHE_CAPACITY} outcomes and evicts
+	 * the least recently used: a routing resolved again stays, one left untouched while the
+	 * cache fills is validated afresh.
+	 */
+	@Test(timeout = 60000)
+	public void cacheIsBoundedAndEvictsLeastRecentlyUsed() {
+		MixdownRouting routing = MixdownRouting.of(MixdownRouting.FORMAT_VERSION, bundledText());
+		AtomicInteger calls = new AtomicInteger();
+		MixdownRoutingResolver.resolve(routing, LAYER, SHAPE, CHANNELS, countingArgs(calls));
+		Assert.assertEquals(1, calls.get());
+
+		int capacity = MixdownRoutingResolver.CACHE_CAPACITY;
+		for (int i = 0; i < capacity - 1; i++) {
+			assertFallback(resolveWithoutBuild(filler(i)), MixdownRoutingCheck.VERSION);
+		}
+
+		// Full but not over: the routing is still cached, and this lookup makes it the most recent
+		MixdownRoutingResolver.resolve(routing, LAYER, SHAPE, CHANNELS, countingArgs(calls));
+		Assert.assertEquals("a cached routing must not be validated again", 1, calls.get());
+
+		// One more entry evicts the least recently used filler, not the routing just read
+		assertFallback(resolveWithoutBuild(filler(capacity)), MixdownRoutingCheck.VERSION);
+		MixdownRoutingResolver.resolve(routing, LAYER, SHAPE, CHANNELS, countingArgs(calls));
+		Assert.assertEquals("a recently used routing must survive eviction", 1, calls.get());
+
+		// A cache's worth of other routings pushes it out, so it is validated again
+		for (int i = 0; i < capacity; i++) {
+			resolveWithoutBuild(filler(capacity + 1 + i));
+		}
+		MixdownRoutingResolver.resolve(routing, LAYER, SHAPE, CHANNELS, countingArgs(calls));
+		Assert.assertEquals("an evicted routing must be validated again", 2, calls.get());
+	}
+
+	/**
+	 * The collections in a failed dry-run's argument map are released; values that are not
+	 * collections are left untouched.
+	 */
+	@Test(timeout = 60000)
+	public void failedDryRunReleasesItsArguments() {
+		MixdownRouting routing = MixdownRouting.of(MixdownRouting.FORMAT_VERSION, bundledText());
+		PackedCollection probe = new PackedCollection(4);
+		assertFallback(MixdownRoutingResolver.resolve(routing, LAYER, SHAPE, CHANNELS, layer -> {
+			Map<String, Object> args = new HashMap<>();
+			args.put("probe", probe);
+			args.put("channels", 2);
+			return args;
+		}), MixdownRoutingCheck.BUILD);
+		Assert.assertTrue("the dry-run's collection must be released", probe.isDestroyed());
+	}
+
+	/**
+	 * A successful dry-run with the real adapter argument map releases every collection in
+	 * it, and the routing is accepted.
+	 */
+	@Test(timeout = 600000)
+	public void successfulDryRunReleasesItsArguments() {
+		String custom = bundledText().replace("clip(-1.0, 1.0)", "clip(-0.9, 0.9)");
+		AudioScene<?> scene = new AudioScene<>(120.0, 2,
+				AudioScene.DEFAULT_DELAY_LAYERS, OutputLine.sampleRate);
+		try {
+			scene.setTuning(new DefaultKeyboardTuning());
+			boolean wet = MixdownManager.enableEfx;
+			MixdownManagerPdslAdapter.Config config = new MixdownManagerPdslAdapter.Config(
+					2, AudioSceneRealtimeRunner.ROUTING_VALIDATION_FRAMES, scene.getSampleRate(),
+					AudioSceneRealtimeRunner.pdslFilterOrder, AudioSceneRealtimeRunner.pdslWetLevel,
+					AudioSceneRealtimeRunner.pdslDelaySamples);
+			List<PackedCollection> allocated = new ArrayList<>();
+
+			MixdownRoutingResolution resolution = MixdownRoutingResolver.resolve(
+					MixdownRouting.of(MixdownRouting.FORMAT_VERSION, custom),
+					AudioSceneRealtimeRunner.mixdownLayerName(),
+					new TraversalPolicy(wet ? 4 : 2, AudioSceneRealtimeRunner.ROUTING_VALIDATION_FRAMES),
+					CHANNELS, layer -> {
+						Map<String, Object> args = new MixdownManagerPdslAdapter(scene.getMixdownManager(),
+								wet ? scene.getEfxManager() : null, config,
+								ChannelInfo.StereoChannel.LEFT).buildArgsMap();
+						args.values().stream().filter(PackedCollection.class::isInstance)
+								.map(PackedCollection.class::cast).forEach(allocated::add);
+						return args;
+					});
+
+			Assert.assertTrue("expected the custom routing to be accepted: " + resolution,
+					resolution.isCustom());
+			Assert.assertFalse("the argument map must hold collections", allocated.isEmpty());
+			allocated.forEach(c -> Assert.assertTrue("every dry-run collection must be released",
+					c.isDestroyed()));
+		} finally {
+			scene.destroy();
+		}
 	}
 
 	/**

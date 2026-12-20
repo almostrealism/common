@@ -98,8 +98,9 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 
 	/**
 	 * Signal size of the dry-run layer build when a scene validates its routing outside a
-	 * runner build ({@link AudioScene#validateMixdownRouting()}). The validation outcome does
-	 * not depend on it (see {@link MixdownRoutingResolver}); it only sizes the dry-run.
+	 * runner build ({@link AudioScene#validateMixdownRouting()}). Outcomes are cached per input
+	 * shape (see {@link MixdownRoutingResolver}), so a runner built at another buffer size
+	 * validates once more at its own size rather than reusing this outcome.
 	 */
 	public static final int ROUTING_VALIDATION_FRAMES = 1024;
 
@@ -666,7 +667,7 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 
 		// One complete mixdown per stereo side (see buildSide): LEFT reads the region's
 		// first rows, RIGHT the next, each with its own state and pan gain.
-		PdslSide[] sides = buildSidesWithFallback(routing, layerName, channelCount, rollback,
+		PdslSide[] sides = buildSidesWithFallback(routing, layerName, perSideShape, rollback,
 				(program, sideRollback) -> new PdslSide[] {
 						buildSide(ChannelInfo.StereoChannel.LEFT, mixdown, efx, config,
 								loader, program, layerName, perSideShape,
@@ -912,14 +913,14 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 	 *
 	 * @param routing      the resolved routing
 	 * @param layerName    the layer being built
-	 * @param channelCount the channel count being rendered
+	 * @param inputShape   the per-side input shape being built
 	 * @param rollback     the runner's construction rollback list; the successful build's
 	 *                     releases are added to it
 	 * @param build        builds both sides from a program, registering releases in the given list
 	 * @return the LEFT and RIGHT sides
 	 */
 	private PdslSide[] buildSidesWithFallback(MixdownRoutingResolution routing, String layerName,
-											  int channelCount, List<Runnable> rollback,
+											  TraversalPolicy inputShape, List<Runnable> rollback,
 											  BiFunction<PdslNode.Program, List<Runnable>, PdslSide[]> build) {
 		if (!routing.isCustom()) return build.apply(routing.getProgram(), rollback);
 
@@ -933,7 +934,7 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 			if (failure instanceof Error) throw (Error) failure;
 
 			MixdownRoutingResolution fallback = MixdownRoutingResolver.recordRuntimeFailure(
-					routing.getRequested(), layerName, channelCount, failure);
+					routing.getRequested(), layerName, inputShape, failure);
 			scene.getMixdownRouting().record(fallback);
 			return build.apply(fallback.getProgram(), rollback);
 		}
