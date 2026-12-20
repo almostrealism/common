@@ -471,9 +471,10 @@ public interface TransformerResamplingFeatures extends SequenceAttentionFeatures
 	}
 
 	/**
-	 * Numerically-stable softmax over the trailing axis, computed via the log-sum-exp identity (the
-	 * producer-level equivalent of the framework's stable {@code softmax2d} layer). No zero-masking is
-	 * applied. The resampling block's attention maps no longer use it: their softmax is the
+	 * Numerically-stable softmax over the trailing axis: the {@code exp()} of the framework's
+	 * {@link #logSoftmax(io.almostrealism.relation.Producer) logSoftmax}, which subtracts each row's
+	 * maximum before exponentiating. No zero-masking is applied. A rank-1 input is treated as a
+	 * single row. The resampling block's attention maps no longer use it: their softmax is the
 	 * {@code softmax()} stage of the attention asset {@link #resamplingLayerBlock} builds.
 	 *
 	 * @param input the logits; the softmax is taken over the last dimension
@@ -481,13 +482,7 @@ public interface TransformerResamplingFeatures extends SequenceAttentionFeatures
 	 */
 	default CollectionProducer softmaxLastAxis(CollectionProducer input) {
 		TraversalPolicy s = input.getShape();
-		int axis = s.getDimensions() - 1;
-		int seqLen = s.length(axis);
-
-		CollectionProducer max = traverse(axis, input).max();
-		CollectionProducer stable = traverse(axis + 1, input).subtract(max.expand(seqLen));
-		CollectionProducer logSum = stable.exp().traverse(axis).sum().log().expand(seqLen);
-		return stable.subtract(logSum).exp().reshape(s);
+		return logSoftmax(input.reshape(padDimensions(s, 2))).exp().reshape(s);
 	}
 
 	/**
