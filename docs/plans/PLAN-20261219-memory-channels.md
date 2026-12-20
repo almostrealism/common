@@ -66,6 +66,11 @@ another syndication (§7.6).
   read and write everything. The controller's only writer, `MessageEndpointHandler`, sends **no**
   `Authorization` header. So either the deployed ar-memory runs with authentication off, or the
   controller's message archival fails on every message. Stage 0 checks which (§9).
+  The controller is not the only caller without a token. The memory QA census
+  (`tools/mcp/manager/eval/qc/memory_census.py`) and `tools/mcp/memory/backfill_qc_metadata.py`
+  call `/api/health` and `/api/memory/list` with no `Authorization` header.
+  `tools/mcp/memory/migrate.py` sends `AR_MEMORY_AUTH_TOKEN` when it is set. The census reads
+  its per-namespace totals from `/api/health`'s `namespace_counts`.
 - **Workspaces.** ar-memory does not know they exist. No column, endpoint or filter mentions one.
 
 ### 1.2 The ar-manager memory and consult tools (`tools/mcp/manager/`)
@@ -338,7 +343,10 @@ about.
 1. **Authentication on, everywhere.** `AR_MEMORY_AUTH_TOKEN` is replaced by a token file in the
    ar-manager format (`AR_MEMORY_TOKEN_FILE`). Each entry has a `label`, a `workspaceScopes` list
    (or `"*"`), and a `delegating` flag. `MessageEndpointHandler` and the new controller callers
-   send their token; today they send none (§1.1).
+   send their token; today they send none (§1.1). So must every other direct caller named in
+   §1.1: the QA census and `backfill_qc_metadata.py` gain a token argument, and `migrate.py`
+   moves from `AR_MEMORY_AUTH_TOKEN` to a token from the new file. Without that, the first
+   memory QA round after Stage 1 fails on its census.
 2. **Delegating service tokens.** ar-manager and the controller hold delegating tokens. On each
    request they send `X-AR-Workspace-Scopes`, the scope of the caller they are acting for: the
    request token's workspace for a job, the static token's `workspaceScopes`, or `*` for an
@@ -350,7 +358,10 @@ about.
    `POST /api/memory/store`, `POST /api/memory/search`, `POST /api/memory/branch`,
    `GET /api/memory/namespaces`, `GET /api/memory/list`, `DELETE /api/memory/{id}` and
    `POST /api/memory/import`. These are the **seven scoped endpoints**. The eighth,
-   `GET /api/health`, returns no rows, only per-namespace counts (§11, Q15). The two new routes, `PUT /api/workspaces` and
+   `GET /api/health`, returns no rows, only per-namespace counts. From Stage 1 those counts
+   (`namespaces`, `namespace_counts`, `total_entries`) cover legacy branch rows only
+   (`channel IS NULL`), so an unauthenticated caller cannot watch a workspace's channel
+   activity (§11, Q15). The two new routes, `PUT /api/workspaces` and
    `POST /api/workspaces/{oldId}/rename`, accept only a token whose `workspaceScopes` is `"*"`
    (the controller's), and refuse every other token with 403. A channel row whose
    `workspace_id` is not in the effective scope is invisible:
@@ -758,6 +769,9 @@ against the deployed service and its response); the baseline file exists.
   the two workspace routes (§3.2, item 3).
 - The controller pushes workspaces at startup and on change, and sends its bearer from
   `MessageEndpointHandler`.
+- The QA census, `backfill_qc_metadata.py` and `migrate.py` authenticate with a token from the
+  new file (§3.2, item 1).
+- `/api/health` counts only rows with `channel IS NULL` (§3.2, item 3).
 - ar-manager's `MemoryHTTPClient` sends the delegating token and `X-AR-Workspace-Scopes`.
 - `origin_workstream_id`, `origin_job_id` and `origin_kind` are recorded on every new memory.
 - The contract cases of §3.2.
@@ -774,6 +788,7 @@ against the deployed service and its response); the baseline file exists.
 4. A message sent by a live job is archived (visible in `workstream_context`) with authentication
    on.
 5. A memory stored by a live job carries its `origin_job_id`.
+6. The memory QA census runs to completion against the live service with authentication on.
 
 ### Stage 2: channel memories
 
@@ -945,10 +960,21 @@ never-read measurement directly; adopting them is left to the QA round.
     change so it no longer proposes a second provenance column. The alternative is to adopt the
     proposal's column and add `syndication` and `message` to its vocabulary.
 15. **What unauthenticated `/api/health` may reveal.** It answers without a token today and
-    already lists every namespace and its row count. *Recommended:* report only the workspace
-    count (Stage 1, acceptance 1), and leave the existing namespace listing alone in this plan.
-    Whether health should require a token once the token file exists is a separate decision.
-    <!-- TODO(review): health's per-namespace counts would include every workspace's channel rows; decide whether to exclude them. -->
+    already lists every namespace and its row count. Once channel rows exist, those counts would
+    include every workspace's channel rows, so any caller could watch another workspace's
+    channel activity grow, in aggregate. *Recommended:*
+    - report only the workspace count, not the ids (Stage 1, acceptance 1);
+    - compute `namespaces`, `namespace_counts` and `total_entries` over `channel IS NULL` rows
+      only (§3.2, item 3), so health stops revealing exactly the data this plan scopes;
+    - leave the shape of the response unchanged, because the QA census reads `namespace_counts`
+      (§1.1). The census counts channel rows through the authenticated `channel_list` or
+      `/api/memory/namespaces` instead.
+
+    Legacy branch rows stay counted together across workspaces, as they are today. That is the
+    same gap as Q9, and closes with it. The alternatives are to drop the per-namespace counts
+    from health altogether, which breaks the census, or to require a token on health once the
+    token file exists, which affects every liveness probe that calls it
+    (`MemoryHTTPClient.health` and deployment checks) and is a separate decision.
 16. **Channel copies and live stream-json delivery.** No live push exists today (§6.1).
     *Recommended:* record now that, if one is built, fanned-out channel copies are excluded from
     it, so they are read at the agent's next `await_message` or `mailbox_peek` rather than
