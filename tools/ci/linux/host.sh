@@ -307,9 +307,28 @@ jdk_dir() {
     done
 }
 
+# The branch this checkout has checked out, read from .git/HEAD rather than by
+# running git in it; nothing when HEAD is detached or not a plain file.
+checkout_branch() {
+    local head
+    [ -f "${CHECKOUT}/.git/HEAD" ] || return 0
+    head="$(head -n 1 "${CHECKOUT}/.git/HEAD")"
+    case "${head}" in
+        "ref: refs/heads/"*) printf '%s\n' "${head#ref: refs/heads/}" ;;
+    esac
+}
+
 # ── 1. Account ──────────────────────────────────────────────────────
 
 echo "Setting up ${SERVER} as a FlowTree agent host (service account: ${SERVICE_USER})"
+# The host Server is built from a fresh clone of --ref, never from this
+# checkout, so a fix on the checkout's branch is not what gets installed.
+CHECKOUT_BRANCH="$(checkout_branch)"
+echo "  The host Server will be built from ${REF}, cloned fresh (not from this checkout)."
+if [ -n "${CHECKOUT_BRANCH}" ] && [ "${CHECKOUT_BRANCH}" != "${REF}" ]; then
+    echo "  WARNING: this checkout is on ${CHECKOUT_BRANCH}, but ${REF} is what will be installed." >&2
+    echo "    To install ${CHECKOUT_BRANCH} instead, stop now (Ctrl-C) and add --ref ${CHECKOUT_BRANCH}." >&2
+fi
 sudo -v
 
 if ! getent passwd "${SERVICE_USER}" >/dev/null; then

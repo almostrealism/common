@@ -394,5 +394,45 @@ class ServerNameTests(unittest.TestCase):
         self.assertNotIn("${SERVER}", src[:src.index("# Whether NAME can be")])
 
 
+def _checkout_branch(checkout):
+    """Runs host.sh's checkout_branch against CHECKOUT and returns its output."""
+    match = re.search(r"^checkout_branch\(\) \{\n.*?^\}\n", _source(), re.M | re.S)
+    if match is None:
+        raise AssertionError("no checkout_branch in %s" % _HOST)
+    return subprocess.run(["bash", "-c", 'CHECKOUT="$1"\n' + match.group(0) + "checkout_branch\n",
+                           "_", checkout], capture_output=True, text=True, timeout=30).stdout
+
+
+class BuildBranchTests(unittest.TestCase):
+    """The host Server is built from a fresh clone of --ref, which need not be the checkout's branch."""
+
+    def setUp(self):
+        self.checkout = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.checkout, True)
+        os.makedirs(os.path.join(self.checkout, ".git"))
+
+    def _head(self, content):
+        with open(os.path.join(self.checkout, ".git", "HEAD"), "w") as handle:
+            handle.write(content)
+
+    def test_the_checkouts_branch_is_read_from_head(self):
+        self._head("ref: refs/heads/ci/fleet-agent-hosts-followup\n")
+        self.assertEqual("ci/fleet-agent-hosts-followup\n", _checkout_branch(self.checkout))
+
+    def test_a_detached_or_missing_head_names_no_branch(self):
+        self._head("0123456789abcdef0123456789abcdef01234567\n")
+        self.assertEqual("", _checkout_branch(self.checkout))
+        os.remove(os.path.join(self.checkout, ".git", "HEAD"))
+        self.assertEqual("", _checkout_branch(self.checkout))
+
+    def test_the_build_branch_is_announced_and_a_mismatch_warned_before_anything_runs(self):
+        src = _source()
+        warning = src.index("but ${REF} is what will be installed")
+        self.assertIn('[ "${CHECKOUT_BRANCH}" != "${REF}" ]', src[:warning])
+        self.assertIn("add --ref ${CHECKOUT_BRANCH}", src[warning:warning + 300])
+        self.assertLess(src.index("will be built from ${REF}"), src.index("\nsudo -v"))
+        self.assertLess(warning, src.index("\nsudo -v"))
+
+
 if __name__ == "__main__":
     unittest.main()

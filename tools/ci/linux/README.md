@@ -42,7 +42,10 @@ reinstalls it there. Nothing else is done on the machine, then or later.
    machine never edits the workflow.
 5. Builds the host Server as the account from a clone of the repository,
    registers its systemd unit (the one step that needs root, run from your
-   checkout, never the account's), and waits until it is connected.
+   checkout, never the account's), and waits until it is connected. The
+   clone is a fresh one of `--ref` (default `master`), not your checkout, so
+   to install a branch that is not yet merged pass `--ref <branch>`; the
+   setup warns at the start when your checkout is on another branch.
 
 It asks for five things, each of which can be given up front so that a
 machine can be added unattended with `--yes`:
