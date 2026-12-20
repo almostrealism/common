@@ -1,8 +1,7 @@
 package org.almostrealism.ml.qwen3;
 
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.ml.tokenization.ByteLevelBPETokenizer;
 import org.almostrealism.ml.tokenization.RegexPreTokenizer;
@@ -95,6 +94,9 @@ public class Qwen3Tokenizer extends ByteLevelBPETokenizer implements ConsoleFeat
 	/** Unknown token ID ({@code <unk>}). */
 	public static final int UNK_TOKEN = 128244;
 
+	/** Reads the JSON files a Hugging Face checkpoint publishes beside its weights. */
+	private static final ObjectMapper JSON = new ObjectMapper();
+
 	/** BPE merge priority scores read from the tokenizer binary; higher is preferred. */
 	private final float[] vocabScores;
 
@@ -161,15 +163,13 @@ public class Qwen3Tokenizer extends ByteLevelBPETokenizer implements ConsoleFeat
 	 */
 	public static Qwen3Tokenizer fromCheckpoint(String directory) throws IOException {
 		Path path = Paths.get(directory);
-		JsonObject entries = JsonParser.parseString(
-				Files.readString(path.resolve("vocab.json"), StandardCharsets.UTF_8)).getAsJsonObject();
-		JsonObject added = JsonParser.parseString(
-						Files.readString(path.resolve("tokenizer_config.json"), StandardCharsets.UTF_8))
-				.getAsJsonObject().getAsJsonObject("added_tokens_decoder");
+		JsonNode entries = JSON.readTree(path.resolve("vocab.json").toFile());
+		JsonNode added = JSON.readTree(path.resolve("tokenizer_config.json").toFile())
+				.required("added_tokens_decoder");
 
 		Map<String, Integer> ids = new HashMap<>();
-		entries.entrySet().forEach(e -> ids.put(e.getKey(), e.getValue().getAsInt()));
-		added.entrySet().forEach(e -> ids.put(content(e), Integer.parseInt(e.getKey())));
+		entries.properties().forEach(e -> ids.put(e.getKey(), e.getValue().asInt()));
+		added.properties().forEach(e -> ids.put(content(e), Integer.parseInt(e.getKey())));
 
 		String[] vocab = new String[ids.values().stream().mapToInt(Integer::intValue).max().orElse(-1) + 1];
 		ids.forEach((token, id) -> vocab[id] = token);
@@ -180,7 +180,7 @@ public class Qwen3Tokenizer extends ByteLevelBPETokenizer implements ConsoleFeat
 		}
 
 		Qwen3Tokenizer tokenizer = new Qwen3Tokenizer(vocab, new float[vocab.length]);
-		for (Map.Entry<String, JsonElement> e : added.entrySet()) {
+		for (Map.Entry<String, JsonNode> e : added.properties()) {
 			int id = Integer.parseInt(e.getKey());
 			(flag(e, "normalized") ? tokenizer.normalizedAddedTokens : tokenizer.addedTokens)
 					.put(content(e), id);
@@ -216,8 +216,8 @@ public class Qwen3Tokenizer extends ByteLevelBPETokenizer implements ConsoleFeat
 	 * @param entry the entry, keyed by token id
 	 * @return its {@code content}
 	 */
-	private static String content(Map.Entry<String, JsonElement> entry) {
-		return entry.getValue().getAsJsonObject().get("content").getAsString();
+	private static String content(Map.Entry<String, JsonNode> entry) {
+		return entry.getValue().required("content").asText();
 	}
 
 	/**
@@ -228,9 +228,8 @@ public class Qwen3Tokenizer extends ByteLevelBPETokenizer implements ConsoleFeat
 	 * @param property the property's name
 	 * @return the property's value, or false when it is absent
 	 */
-	private static boolean flag(Map.Entry<String, JsonElement> entry, String property) {
-		JsonObject token = entry.getValue().getAsJsonObject();
-		return token.has(property) && token.get(property).getAsBoolean();
+	private static boolean flag(Map.Entry<String, JsonNode> entry, String property) {
+		return entry.getValue().path(property).asBoolean(false);
 	}
 
 	/**

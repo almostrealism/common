@@ -268,14 +268,61 @@ public class Qwen3TokenizerTest extends TestSuiteBase {
 					tokenizer.encode("<|im_start|>a<|note|>b", false, false));
 			Assert.assertEquals("a<|note|>b", tokenizer.decode(new int[] { 2, 0, 3, 1 }));
 		} finally {
-			try (Stream<Path> files = Files.list(directory)) {
-				for (Path file : files.toList()) {
-					Files.delete(file);
-				}
-			}
-
-			Files.delete(directory);
+			deleteCheckpoint(directory);
 		}
+	}
+
+	/**
+	 * Reads every part of a checkpoint's JSON as the Hugging Face files write it: vocabulary
+	 * entries given as JSON escapes (the byte-level {@code Ġ} for a space, an escaped quote and
+	 * backslash), an added token with {@code normalized} and {@code special} set, one with
+	 * neither property, a property the tokenizer does not read, and a merge between two
+	 * vocabulary entries. Each parses to the id and text the files give it.
+	 *
+	 * @throws IOException if the checkpoint files cannot be written or read
+	 */
+	@Test(timeout = 5000)
+	public void checkpointJsonParsesToTheGivenIdsAndText() throws IOException {
+		Path directory = Files.createTempDirectory("qwen3-tokenizer");
+		try {
+			Files.writeString(directory.resolve("vocab.json"),
+					"{\"a\": 0, \"b\": 1, \"ab\": 2, \"\\u0120a\": 3, \"\\\"q\\\\\": 4}");
+			Files.writeString(directory.resolve("merges.txt"), "#version: 0.2\na b\n");
+			Files.writeString(directory.resolve("tokenizer_config.json"),
+					"{\"added_tokens_decoder\": {"
+							+ "\"5\": {\"content\": \"<|audio|>\", \"normalized\": true, \"special\": true},"
+							+ "\"6\": {\"content\": \"<|plain|>\"}},"
+							+ " \"model_max_length\": 32768}");
+
+			Qwen3Tokenizer tokenizer = Qwen3Tokenizer.fromCheckpoint(directory.toString());
+			Assert.assertEquals(7, tokenizer.getVocabSize());
+			Assert.assertEquals("\u0120a", tokenizer.getVocab()[3]);
+			Assert.assertEquals("\"q\\", tokenizer.getVocab()[4]);
+			Assert.assertEquals("<|audio|>", tokenizer.getVocab()[5]);
+			Assert.assertEquals("<|plain|>", tokenizer.getVocab()[6]);
+			Assert.assertEquals(5, tokenizer.singleToken("<|audio|>"));
+			Assert.assertEquals(6, tokenizer.singleToken("<|plain|>"));
+			Assert.assertArrayEquals(new int[] { 2 }, tokenizer.encode("ab", false, false));
+			Assert.assertEquals("ab a<|plain|>", tokenizer.decode(new int[] { 2, 3, 5, 6 }));
+		} finally {
+			deleteCheckpoint(directory);
+		}
+	}
+
+	/**
+	 * Deletes a checkpoint directory a test wrote, with the files in it.
+	 *
+	 * @param directory the directory
+	 * @throws IOException if a file cannot be deleted
+	 */
+	private static void deleteCheckpoint(Path directory) throws IOException {
+		try (Stream<Path> files = Files.list(directory)) {
+			for (Path file : files.toList()) {
+				Files.delete(file);
+			}
+		}
+
+		Files.delete(directory);
 	}
 
 	/**

@@ -136,6 +136,12 @@
 			<artifactId>protobuf-java-util</artifactId>
 		</dependency>
 
+		<!-- Reads the JSON files published with checkpoints (safetensors headers, config.json, tokenizer files). -->
+		<dependency>
+			<groupId>com.fasterxml.jackson.core</groupId>
+			<artifactId>jackson-databind</artifactId>
+		</dependency>
+
 		<dependency>
 			<groupId>org.jetbrains.kotlin</groupId>
 			<artifactId>kotlin-stdlib-jdk8</artifactId>

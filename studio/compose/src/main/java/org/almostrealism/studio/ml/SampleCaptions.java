@@ -16,9 +16,9 @@
 
 package org.almostrealism.studio.ml;
 
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
-import com.google.gson.reflect.TypeToken;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.audio.format.AudioFileType;
 import org.almostrealism.io.Console;
@@ -74,6 +74,9 @@ public class SampleCaptions implements ConsoleFeatures {
 	/** Default for the most tokens a caption may have. */
 	public static final int DEFAULT_TOKENS = 512;
 
+	/** Reads and writes the JSON file the captions are kept in. */
+	private static final ObjectMapper JSON = new ObjectMapper();
+
 	/** The JSON file the captions are kept in. */
 	private final File file;
 
@@ -101,10 +104,12 @@ public class SampleCaptions implements ConsoleFeatures {
 		this.tokens = tokens;
 		this.captions = new TreeMap<>();
 		if (file.exists()) {
-			Map<String, String> stored = new Gson().fromJson(
-					Files.readString(file.toPath(), StandardCharsets.UTF_8),
-					new TypeToken<Map<String, String>>() { }.getType());
-			if (stored != null) captions.putAll(stored);
+			JsonNode stored = JSON.readTree(file);
+			if (stored.isObject()) {
+				captions.putAll(JSON.convertValue(stored, new TypeReference<Map<String, String>>() { }));
+			} else if (!stored.isMissingNode() && !stored.isNull()) {
+				throw new IOException(file + " does not map sample paths to captions");
+			}
 		}
 	}
 
@@ -129,8 +134,8 @@ public class SampleCaptions implements ConsoleFeatures {
 	public void save() throws IOException {
 		Path target = file.getAbsoluteFile().toPath();
 		Path temporary = target.resolveSibling(target.getFileName() + ".tmp");
-		Gson gson = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
-		Files.writeString(temporary, gson.toJson(captions), StandardCharsets.UTF_8);
+		Files.writeString(temporary, JSON.writerWithDefaultPrettyPrinter().writeValueAsString(captions),
+				StandardCharsets.UTF_8);
 		try {
 			Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
 		} catch (AtomicMoveNotSupportedException e) {

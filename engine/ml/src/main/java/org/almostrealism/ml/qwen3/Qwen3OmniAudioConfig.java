@@ -16,7 +16,7 @@
 
 package org.almostrealism.ml.qwen3;
 
-import com.google.gson.JsonObject;
+import com.fasterxml.jackson.databind.JsonNode;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
@@ -153,10 +153,10 @@ public class Qwen3OmniAudioConfig implements SpectrogramFeatures {
 	 * @param encoder the encoder's section of {@code config.json}
 	 * @return the configuration
 	 */
-	public static Qwen3OmniAudioConfig fromCheckpoint(WeightGroup weights, JsonObject encoder) {
-		return fromCheckpoint(weights, encoder.get("num_mel_bins").getAsInt(),
-				encoder.get("encoder_attention_heads").getAsInt(), encoder.get("n_window").getAsInt(),
-				encoder.get("n_window_infer").getAsInt());
+	public static Qwen3OmniAudioConfig fromCheckpoint(WeightGroup weights, JsonNode encoder) {
+		return fromCheckpoint(weights, encoder.required("num_mel_bins").asInt(),
+				encoder.required("encoder_attention_heads").asInt(), encoder.required("n_window").asInt(),
+				encoder.required("n_window_infer").asInt());
 	}
 
 	/**

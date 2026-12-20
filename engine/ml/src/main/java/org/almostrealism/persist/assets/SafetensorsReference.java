@@ -16,11 +16,9 @@
 
 package org.almostrealism.persist.assets;
 
-import com.google.protobuf.InvalidProtocolBufferException;
-import com.google.protobuf.ListValue;
-import com.google.protobuf.Struct;
-import com.google.protobuf.Value;
-import com.google.protobuf.util.JsonFormat;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.almostrealism.code.NumberSystem;
 import io.almostrealism.collect.TraversalPolicy;
 
@@ -53,9 +51,6 @@ import java.util.stream.Collectors;
  * or shares are saved as protobuf, which other languages, services and message definitions can
  * use directly. A checkpoint read from safetensors can be saved that way with
  * {@code StateDictionary.save}.</p>
- *
- * <p>The header is parsed into a protobuf {@link Struct} with {@link JsonFormat}, so reading it
- * needs no JSON library beyond the protobuf runtime this module already uses.</p>
  */
 public class SafetensorsReference extends CollectionDataReference {
 
@@ -78,12 +73,16 @@ public class SafetensorsReference extends CollectionDataReference {
 	public static final long MAX_SAFE_HEADER_LENGTH = 100_000_000L;
 
 	/**
-	 * The magnitude every header integer must be below. A {@link Struct} holds each JSON number as
-	 * a {@code double}, which parses every integer below 2<sup>53</sup> exactly; a larger literal
-	 * can round to a neighbour (2<sup>53</sup>&nbsp;+&nbsp;1 reads as 2<sup>53</sup>), so a value
-	 * of this magnitude or more is rejected rather than read as a different number.
+	 * Parses headers as strict JSON, rejecting anything after the header's single value (apart
+	 * from the whitespace the format pads a header with). Every number keeps the exact value it is
+	 * written with: integers are read exactly at any size, and a literal with a fraction or an
+	 * exponent is read as a {@link java.math.BigDecimal} rather than a {@code double}, so a
+	 * fractional shape or offset such as {@code 1.0000000000000001} or {@code 1e-324} is rejected
+	 * by {@link #longs} instead of being rounded to an integer.
 	 */
-	public static final long EXACT_INTEGER_LIMIT = 1L << 53;
+	private static final ObjectMapper JSON = new ObjectMapper()
+			.enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+			.enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
 
 	/**
 	 * Creates a reference to a located tensor. The tensor's {@link NumberSystem} decodes each
@@ -116,7 +115,7 @@ public class SafetensorsReference extends CollectionDataReference {
 	 *         tensors' byte ranges do not tile the tensor data exactly (see {@link #requireTiled})
 	 */
 	public static Map<String, SafetensorsReference> locate(File file) throws IOException {
-		Struct header;
+		JsonNode header;
 		long dataStart;
 		long dataLength;
 
@@ -146,11 +145,12 @@ public class SafetensorsReference extends CollectionDataReference {
 			byte[] headerBytes = new byte[(int) headerLength];
 			in.readFully(headerBytes);
 			try {
-				Struct.Builder parsed = Struct.newBuilder();
-				JsonFormat.parser().merge(new String(headerBytes, StandardCharsets.UTF_8), parsed);
-				header = parsed.build();
-			} catch (InvalidProtocolBufferException | RuntimeException e) {
+				header = JSON.readTree(new String(headerBytes, StandardCharsets.UTF_8));
+			} catch (IOException e) {
 				throw new IllegalArgumentException(file + " is not a safetensors file: its header is not a JSON object", e);
+			}
+			if (header == null || !header.isObject()) {
+				throw new IllegalArgumentException(file + " is not a safetensors file: its header is not a JSON object");
 			}
 			dataStart = Long.BYTES + headerLength;
 			dataLength = fileLength - dataStart;
@@ -158,17 +158,16 @@ public class SafetensorsReference extends CollectionDataReference {
 
 		Map<String, SafetensorsReference> tensors = new LinkedHashMap<>();
 		List<Range> ranges = new ArrayList<>();
-		for (Map.Entry<String, Value> entry : header.getFieldsMap().entrySet()) {
+		for (Map.Entry<String, JsonNode> entry : header.properties()) {
 			if ("__metadata__".equals(entry.getKey())) continue;
 
-			if (!entry.getValue().hasStructValue()) {
+			if (!entry.getValue().isObject()) {
 				throw new IllegalArgumentException(entry.getKey() + " in " + file
 						+ " is not described by a JSON object");
 			}
-			Struct tensorEntry = entry.getValue().getStructValue();
 
 			SafetensorsReference tensor = locateTensor(file, entry.getKey(),
-					tensorEntry, dataStart, dataLength, ranges);
+					entry.getValue(), dataStart, dataLength, ranges);
 			if (tensor != null) tensors.put(entry.getKey(), tensor);
 		}
 
@@ -235,9 +234,9 @@ public class SafetensorsReference extends CollectionDataReference {
 	 * @return the converted value
 	 * @throws IllegalArgumentException if {@code entry} has no such field or it cannot be converted
 	 */
-	private static <T> T require(File file, String name, String field, Struct entry,
-								 Function<Value, T> read) {
-		Value value = entry.getFieldsMap().get(field);
+	private static <T> T require(File file, String name, String field, JsonNode entry,
+								 Function<JsonNode, T> read) {
+		JsonNode value = entry.get(field);
 		if (value == null) {
 			throw new IllegalArgumentException(name + " in " + file + " has no " + field);
 		}
@@ -251,47 +250,46 @@ public class SafetensorsReference extends CollectionDataReference {
 	}
 
 	/**
-	 * Reads a JSON string.
+	 * Reads a JSON array of integers. An element must be a JSON number with no fractional part;
+	 * a numeric string such as {@code "4"} is not a JSON integer and is rejected, so a header that
+	 * quotes its shape or offsets does not pass as a well-formed one.
 	 *
-	 * @param value the value
-	 * @return the string
-	 * @throws IllegalArgumentException if {@code value} is not a string
+	 * @param element the array
+	 * @return its values
+	 * @throws IllegalArgumentException if {@code element} is not an array or an element is not a
+	 *                                  number
+	 * @throws ArithmeticException if an element has a fractional part or does not fit in a long
 	 */
-	private static String string(Value value) {
-		if (!value.hasStringValue()) {
-			throw new IllegalArgumentException(value + " is not a string");
+	private static long[] longs(JsonNode element) {
+		if (!element.isArray()) {
+			throw new IllegalArgumentException(element + " is not an array");
 		}
-		return value.getStringValue();
+
+		long[] values = new long[element.size()];
+		for (int i = 0; i < values.length; i++) {
+			JsonNode value = element.get(i);
+			if (!value.isNumber()) {
+				throw new IllegalArgumentException("element " + i + " (" + value + ") is not an integer");
+			}
+			values[i] = value.decimalValue().longValueExact();
+		}
+		return values;
 	}
 
 	/**
-	 * Reads a JSON array of integers. An element must be a JSON number with no fractional part and
-	 * a magnitude below {@link #EXACT_INTEGER_LIMIT}; a numeric string such as {@code "4"} is not
-	 * a JSON integer and is rejected, so a header that quotes its shape or offsets does not pass as
-	 * a well-formed one.
+	 * Reads a JSON scalar as text, as a {@code dtype} is read: a string is its own text, and a
+	 * number or boolean is its literal, which then names no element type.
 	 *
-	 * @param value the array
-	 * @return its values
-	 * @throws IllegalArgumentException if {@code value} is not an array or an element is not an
-	 *         integer that can be read exactly
+	 * @param element the scalar
+	 * @return its text
+	 * @throws IllegalArgumentException if {@code element} is an object, an array or {@code null}
 	 */
-	private static long[] longs(Value value) {
-		if (!value.hasListValue()) {
-			throw new IllegalArgumentException(value + " is not an array");
+	private static String text(JsonNode element) {
+		if (!element.isValueNode() || element.isNull()) {
+			throw new IllegalArgumentException(element + " is not a JSON scalar");
 		}
 
-		ListValue array = value.getListValue();
-		long[] values = new long[array.getValuesCount()];
-		for (int i = 0; i < values.length; i++) {
-			Value element = array.getValues(i);
-			double number = element.getNumberValue();
-			if (!element.hasNumberValue() || number != Math.rint(number)
-					|| Math.abs(number) >= EXACT_INTEGER_LIMIT) {
-				throw new IllegalArgumentException("element " + i + " (" + element + ") is not an integer");
-			}
-			values[i] = (long) number;
-		}
-		return values;
+		return element.asText();
 	}
 
 	/**
@@ -310,11 +308,11 @@ public class SafetensorsReference extends CollectionDataReference {
 	 *         is not an array of integers), names an unreadable element type, or gives a byte range that
 	 *         is not a {@code [begin, end]} pair within the file's tensor data for its shape
 	 */
-	private static SafetensorsReference locateTensor(File file, String name, Struct entry,
+	private static SafetensorsReference locateTensor(File file, String name, JsonNode entry,
 													 long dataStart, long dataLength,
 													 List<Range> ranges) {
 		NumberSystem encoding;
-		String dtype = require(file, name, "dtype", entry, SafetensorsReference::string);
+		String dtype = require(file, name, "dtype", entry, SafetensorsReference::text);
 		try {
 			encoding = NumberSystem.valueOf(dtype);
 		} catch (IllegalArgumentException e) {

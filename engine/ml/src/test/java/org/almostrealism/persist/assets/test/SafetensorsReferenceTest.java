@@ -395,43 +395,47 @@ public class SafetensorsReferenceTest extends TestSuiteBase {
 	}
 
 	/**
-	 * The largest integer the header parser reads exactly, 2<sup>53</sup>&nbsp;&minus;&nbsp;1, is
-	 * read as itself: the failure names that exact length rather than a rounded one.
+	 * Header integers are read exactly however large they are, rather than through a
+	 * {@code double}: lengths and offsets just past 2<sup>53</sup>, which a {@code double} rounds
+	 * to a neighbour, are reported with their exact values.
 	 */
 	@Test(timeout = 60000)
-	public void readsLargestExactAxis() throws IOException {
-		assertRejected("{\"w\":{\"dtype\":\"F32\",\"shape\":[9007199254740991],\"data_offsets\":[0,4]}}", 4,
-				"length 9007199254740991");
+	public void readsLargeIntegersExactly() throws IOException {
+		assertRejected("{\"w\":{\"dtype\":\"F32\",\"shape\":[9007199254740993],\"data_offsets\":[0,4]}}", 4,
+				"length 9007199254740993");
+		assertRejected("{\"w\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,9007199254740993]}}", 4,
+				"bytes 0..9007199254740993");
+		assertRejected("{\"w\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[-9007199254740993,4]}}", 4,
+				"bytes -9007199254740993..4");
 	}
 
 	/**
-	 * An axis of 2<sup>53</sup> or more cannot be told apart from its rounded neighbour once
-	 * parsed, so it is rejected as malformed rather than read as a different length.
+	 * A fractional shape or offset is rejected as malformed even when a {@code double} would
+	 * round it to an integer, including literals just above or below an integer and one that
+	 * underflows to zero.
 	 */
 	@Test(timeout = 60000)
-	public void rejectsAxisBeyondExactInteger() throws IOException {
-		assertRejected("{\"w\":{\"dtype\":\"F32\",\"shape\":[9007199254740992],\"data_offsets\":[0,4]}}", 4,
+	public void rejectsFractionsThatRoundToIntegers() throws IOException {
+		assertRejected("{\"w\":{\"dtype\":\"F32\",\"shape\":[1.0000000000000001],\"data_offsets\":[0,4]}}", 4,
 				"malformed shape");
-		assertRejected("{\"w\":{\"dtype\":\"F32\",\"shape\":[9007199254740993],\"data_offsets\":[0,4]}}", 4,
+		assertRejected("{\"w\":{\"dtype\":\"F32\",\"shape\":[0.99999999999999999],\"data_offsets\":[0,4]}}", 4,
 				"malformed shape");
-	}
-
-	/** A byte offset of 2<sup>53</sup> or more, positive or negative, is rejected as malformed. */
-	@Test(timeout = 60000)
-	public void rejectsDataOffsetBeyondExactInteger() throws IOException {
-		assertRejected("{\"w\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,9007199254740993]}}", 4,
+		assertRejected("{\"w\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,3.99999999999999999]}}", 4,
 				"malformed data_offsets");
-		assertRejected("{\"w\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[-9007199254740992,4]}}", 4,
+		assertRejected("{\"w\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[1e-324,4]}}", 4,
 				"malformed data_offsets");
 	}
 
-	/** An integer written with an exponent is still a JSON integer and is read as one. */
+	/**
+	 * A number whose exact value is an integer is read as that integer however it is written:
+	 * with a trailing zero fraction, or with a positive or negative exponent.
+	 */
 	@Test(timeout = 60000)
-	public void readsExponentInteger() throws IOException {
-		Map<String, SafetensorsReference> tensors = SafetensorsReference.locate(
-				writeFile("{\"w\":{\"dtype\":\"F32\",\"shape\":[1e0],\"data_offsets\":[0,4e0]}}", 4));
+	public void readsIntegersWrittenAsDecimals() throws IOException {
+		Map<String, SafetensorsReference> tensors = SafetensorsReference.locate(writeFile(
+				"{\"w\":{\"dtype\":\"F32\",\"shape\":[2.0],\"data_offsets\":[0e0,80e-1]}}", 8));
 		Assert.assertEquals(1, tensors.size());
-		Assert.assertEquals(1, tensors.get("w").getShape().getTotalSize());
+		Assert.assertEquals(2, tensors.get("w").getShape().getTotalSize());
 	}
 
 	/** A {@code data_offsets} that is a scalar rather than an array is rejected, naming the field. */
