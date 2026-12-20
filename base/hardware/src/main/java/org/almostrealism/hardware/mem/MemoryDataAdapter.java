@@ -436,6 +436,15 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	 * element, so the host cost is proportional to the logical length of this data even when the
 	 * ordering stores far fewer elements.</p>
 	 *
+	 * <p>Known limitations of the span write. The span is bounded only by how far apart the
+	 * stored positions lie, so a small view of scattered positions transfers the whole range
+	 * between them twice. The write-back is a read-modify-write of memory this data does not
+	 * own, so a concurrent write elsewhere in the span (another view filled from another thread,
+	 * or a kernel writing the root) can be undone. Writing each contiguous run separately would
+	 * be a host loop of transfers. Removing both limitations needs a scatter write: a
+	 * {@link io.almostrealism.code.MemoryProvider} operation that takes positions and values in
+	 * one call, or the write expressed as a kernel.</p>
+	 *
 	 * @param values the value of each element, by its logical index
 	 */
 	protected void setStoredMem(IntToDoubleFunction values) {
@@ -453,7 +462,6 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 		int span = IntStream.of(indices).max().getAsInt() - first + 1;
 
 		Memory memory = getMem();
-		// TODO(review): span is unbounded for scattered positions, and the write-back can undo concurrent writes in the span
 		double[] region = memory.toArray(first, span);
 		IntStream.range(0, stored.length).forEach(k -> region[indices[k] - first] = values.applyAsDouble(stored[k]));
 		MemoryData.setMem(memory, first, region, 0, span);
