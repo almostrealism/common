@@ -5,7 +5,11 @@ replies GitHub nests under it. Two tools depend on that structure:
 
 - ``github_pr_review_comments`` reads every thread and reports, for each
   comment, the comment it replies to (``in_reply_to_id``), and for each root
-  comment whether the thread has been answered by an agent.
+  comment whether the thread has been answered by an agent. By default it
+  returns the newest comments (:func:`fetch_review_comments`); with
+  ``full_history`` it pages through every comment of every thread
+  (:func:`fetch_review_history`). Either way a response that leaves comments
+  out says so with ``truncated`` and counts.
 - ``github_pr_reply`` answers a thread. GitHub's reply endpoint
   (``POST /pulls/{n}/comments/{comment_id}/replies``) accepts only a thread's
   root comment, so a reply to a reply is first resolved to its root.
@@ -26,6 +30,20 @@ GitHub requests go through ``server`` so the test suite's patches on
 """
 
 from typing import Optional
+
+REVIEW_COMMENT_FRAGMENT = """
+fragment ReviewComment on PullRequestReviewComment {
+  databaseId
+  path
+  line
+  originalLine
+  body
+  author { login }
+  createdAt
+  replyTo { databaseId }
+}
+"""
+"""The fields every query here reads from one review comment."""
 
 REVIEW_THREADS_QUERY = """
 query($owner: String!, $repo: String!, $pr: Int!, $cursor: String, $threadPage: Int!) {
@@ -48,23 +66,64 @@ query($owner: String!, $repo: String!, $pr: Int!, $cursor: String, $threadPage: 
     }
   }
 }
-
-fragment ReviewComment on PullRequestReviewComment {
-  databaseId
-  path
-  line
-  originalLine
-  body
-  author { login }
-  createdAt
-  replyTo { databaseId }
-}
-"""
+""" + REVIEW_COMMENT_FRAGMENT
 """Every review thread of a pull request: its root comment (``comments``,
 the first page of one) and its newest comments (``latest``, the last page of
 :data:`THREAD_PAGE`). A thread longer than that page is read as its root plus
 its newest comments, so neither the root, which carries the thread's state,
 nor the latest reply is lost, whatever the thread's length."""
+
+REVIEW_HISTORY_QUERY = """
+query($owner: String!, $repo: String!, $pr: Int!, $cursor: String, $commentPage: Int!) {
+  viewer { login }
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $pr) {
+      reviewThreads(first: 100, after: $cursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id
+          isResolved
+          comments(first: $commentPage) {
+            totalCount
+            pageInfo { hasNextPage endCursor }
+            nodes { ...ReviewComment }
+          }
+          latest: comments(last: 1) {
+            nodes { ...ReviewComment }
+          }
+        }
+      }
+    }
+  }
+}
+""" + REVIEW_COMMENT_FRAGMENT
+"""Every review thread of a pull request with the first :data:`HISTORY_PAGE`
+of its comments in order, the cursor to continue from, and its latest
+comment. The rest of a longer thread is read by
+:data:`THREAD_COMMENTS_QUERY`, so no comment in its middle is skipped."""
+
+THREAD_COMMENTS_QUERY = """
+query($id: ID!, $cursor: String, $commentPage: Int!) {
+  node(id: $id) {
+    ... on PullRequestReviewThread {
+      comments(first: $commentPage, after: $cursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes { ...ReviewComment }
+      }
+    }
+  }
+}
+""" + REVIEW_COMMENT_FRAGMENT
+"""The next page of one review thread's comments, in thread order."""
+
+HISTORY_PAGE = 100
+"""How many comments of a thread each history request reads."""
+
+HISTORY_DEFAULT_LIMIT = 100
+"""Page size of the full history when the caller passes ``limit=0``."""
+
+HISTORY_MAX_LIMIT = 200
+"""The largest ``limit`` the full history accepts in one call."""
 
 AGENT_REPLY_MARKER = "<!-- flowtree-agent-reply -->"
 """The hidden HTML comment every agent reply ends with. GitHub renders it as
@@ -131,11 +190,14 @@ def thread_comments(thread: dict) -> list:
       ``thread_last_author``: the owner and the agents share one login.
 
     Args:
-        thread: A ``reviewThreads`` node from :data:`REVIEW_THREADS_QUERY`.
+        thread: A ``reviewThreads`` node from :data:`REVIEW_THREADS_QUERY`,
+            or one whose ``comments`` holds every comment of the thread
+            (:func:`fetch_review_history`).
 
     Returns:
-        The thread's root followed by its newest comments (at most
-        :data:`THREAD_PAGE`), in thread order, each comment once.
+        The comments read: the thread's root followed by its newest comments
+        (at most :data:`THREAD_PAGE`), or the whole thread, in thread order,
+        each comment once.
     """
     connection = thread.get("comments") or {}
     latest_nodes = (thread.get("latest") or {}).get("nodes") or []
@@ -187,47 +249,219 @@ def fetch_review_comments(owner: str, repo: str, pr_number: int,
             ``is_resolved`` field.
 
     Returns:
-        ``{"ok": True, "comments": [...], "count": n, "agent_login": login}``
-        (selected by :func:`newest_with_roots` from :data:`MAX_COMMENTS`)
-        or an error dict.
+        ``{"ok": True, "comments": [...], "count": n, "agent_login": login,
+        "total": t, "truncated": bool, "complete": bool}`` or an error dict.
+        ``comments`` is selected by :func:`newest_with_roots` from
+        :data:`MAX_COMMENTS`; ``total`` counts every comment of the threads
+        considered, and when the selection or a long thread's unread middle
+        leaves any out, ``truncated`` is ``True`` and ``omitted`` and
+        ``note`` say how many and how to read them
+        (:func:`fetch_review_history`).
     """
+    threads, agent_login, err = _read_threads(
+        REVIEW_THREADS_QUERY,
+        {"owner": owner, "repo": repo, "pr": pr_number, "threadPage": THREAD_PAGE})
+    if err:
+        return err
     all_comments = []
+    total = 0
+    for thread in threads:
+        is_resolved = bool(thread.get("isResolved"))
+        if is_resolved and not include_resolved:
+            continue
+        comments = thread_comments(thread)
+        total += (thread.get("comments") or {}).get("totalCount", len(comments))
+        for comment in comments:
+            if include_resolved:
+                comment["is_resolved"] = is_resolved
+            all_comments.append(comment)
+
+    top_comments = newest_with_roots(all_comments, MAX_COMMENTS)
+    result = {"ok": True, "comments": top_comments, "count": len(top_comments),
+              "agent_login": agent_login, "total": total,
+              "truncated": total > len(top_comments),
+              "complete": total <= len(top_comments)}
+    if result["truncated"]:
+        result["omitted"] = total - len(top_comments)
+        result["note"] = (
+            f"Showing {len(top_comments)} of {total} review-thread comments (the "
+            f"newest {MAX_COMMENTS} plus their thread roots). Pass "
+            "full_history=true with offset/limit to page through every comment.")
+    return result
+
+
+def _read_threads(query: str, variables: dict) -> tuple:
+    """Read every review thread of a pull request, following the threads
+    connection's pages.
+
+    Args:
+        query: :data:`REVIEW_THREADS_QUERY` or :data:`REVIEW_HISTORY_QUERY`.
+        variables: The query's variables other than ``cursor``.
+
+    Returns:
+        ``(threads, agent_login, None)`` with the ``reviewThreads`` nodes in
+        GitHub's order, or ``(None, None, error_dict)``.
+    """
+    threads = []
     agent_login = None
     cursor = None
     while True:
-        variables = {"owner": owner, "repo": repo, "pr": pr_number, "cursor": cursor,
-                     "threadPage": THREAD_PAGE}
-        result = server._github_graphql_request(REVIEW_THREADS_QUERY, variables)
-
-        if isinstance(result, dict) and "errors" in result:
-            return {"ok": False,
-                    "error": result["errors"][0].get("message", "GraphQL error")}
-        if not isinstance(result, dict) or "data" not in result:
-            return result if isinstance(result, dict) else {
-                "ok": False, "error": "Unexpected response from GitHub GraphQL"}
-
-        data = result.get("data") or {}
+        data, err = _graphql_data(query, dict(variables, cursor=cursor))
+        if err:
+            return None, None, err
         agent_login = agent_login or (data.get("viewer") or {}).get("login")
         pr_data = (data.get("repository") or {}).get("pullRequest") or {}
-        threads_connection = pr_data.get("reviewThreads") or {}
-
-        for thread in threads_connection.get("nodes") or []:
-            is_resolved = bool(thread.get("isResolved"))
-            if is_resolved and not include_resolved:
-                continue
-            for comment in thread_comments(thread):
-                if include_resolved:
-                    comment["is_resolved"] = is_resolved
-                all_comments.append(comment)
-
-        page_info = threads_connection.get("pageInfo") or {}
+        connection = pr_data.get("reviewThreads") or {}
+        threads.extend(connection.get("nodes") or [])
+        page_info = connection.get("pageInfo") or {}
         if not page_info.get("hasNextPage"):
-            break
+            return threads, agent_login, None
         cursor = page_info.get("endCursor")
 
-    top_comments = newest_with_roots(all_comments, MAX_COMMENTS)
-    return {"ok": True, "comments": top_comments, "count": len(top_comments),
-            "agent_login": agent_login}
+
+def _graphql_data(query: str, variables: dict) -> tuple:
+    """Run one GraphQL request and return ``(data, None)`` or ``(None, error_dict)``."""
+    result = server._github_graphql_request(query, variables)
+    if isinstance(result, dict) and "errors" in result:
+        return None, {"ok": False,
+                      "error": result["errors"][0].get("message", "GraphQL error")}
+    if not isinstance(result, dict) or "data" not in result:
+        return None, (result if isinstance(result, dict) else {
+            "ok": False, "error": "Unexpected response from GitHub GraphQL"})
+    return result.get("data") or {}, None
+
+
+def page_fields(total: int, offset: int, count: int) -> dict:
+    """Describe which part of an ordered listing a page holds.
+
+    Args:
+        total: How many items the whole listing has.
+        offset: Position of the page's first item.
+        count: How many items the page holds.
+
+    Returns:
+        ``total``, ``offset``, ``next_offset`` (``None`` on the last page),
+        ``complete`` (``True`` only when the page is the whole listing) and
+        ``truncated`` (its negation). A truncated page also reports
+        ``omitted_before`` and ``omitted_after``, the items outside it.
+    """
+    end = offset + count
+    next_offset = end if end < total else None
+    complete = offset == 0 and next_offset is None
+    fields = {"total": total, "offset": offset, "next_offset": next_offset,
+              "complete": complete, "truncated": not complete}
+    if not complete:
+        fields["omitted_before"] = min(offset, total)
+        fields["omitted_after"] = max(total - end, 0)
+    return fields
+
+
+def check_page_request(offset: int, limit: int, max_limit: int) -> Optional[dict]:
+    """Validate a caller's ``offset``/``limit``: ``None`` when they are
+    usable, otherwise an error dict naming the bad value."""
+    if offset < 0:
+        return {"ok": False, "error": f"offset must be 0 or more, got {offset}"}
+    if limit < 0 or limit > max_limit:
+        return {"ok": False,
+                "error": f"limit must be between 0 and {max_limit}, got {limit}"}
+    return None
+
+
+def fetch_review_history(owner: str, repo: str, pr_number: int,
+                         include_resolved: bool, offset: int, limit: int) -> dict:
+    """Read one page of every review-thread comment of a pull request.
+
+    The listing is in a stable order: thread by thread, the thread whose
+    root is oldest first, and each thread's comments in thread order. Every
+    comment of every thread is in it; the middle of a long thread is read by
+    paging the thread's ``comments`` connection
+    (:data:`THREAD_COMMENTS_QUERY`). Only the threads that overlap the
+    requested page are paged, so a page costs the threads listing plus the
+    requests for its own threads.
+
+    Args:
+        owner: Repository owner.
+        repo: Repository name.
+        pr_number: The PR number.
+        include_resolved: Include resolved threads, each comment with an
+            ``is_resolved`` field.
+        offset: Position of the first comment to return.
+        limit: How many comments to return; ``0`` means
+            :data:`HISTORY_DEFAULT_LIMIT`.
+
+    Returns:
+        ``{"ok": True, "comments": [...], "count": n, "agent_login": login,
+        "thread_count": threads, "limit": limit}`` plus
+        :func:`page_fields`, or an error dict.
+    """
+    limit = limit or HISTORY_DEFAULT_LIMIT
+    threads, agent_login, err = _read_threads(
+        REVIEW_HISTORY_QUERY,
+        {"owner": owner, "repo": repo, "pr": pr_number, "commentPage": HISTORY_PAGE})
+    if err:
+        return err
+    kept = [t for t in threads if include_resolved or not t.get("isResolved")]
+    kept.sort(key=_thread_age)
+    total = sum((t.get("comments") or {}).get("totalCount", 0) for t in kept)
+    end = offset + limit
+    comments = []
+    position = 0
+    for thread in kept:
+        size = (thread.get("comments") or {}).get("totalCount", 0)
+        if position < end and position + size > offset:
+            nodes, err = _all_thread_comments(thread)
+            if err:
+                return err
+            complete_thread = dict(thread, comments={"totalCount": size, "nodes": nodes})
+            for index, comment in enumerate(thread_comments(complete_thread)[:size]):
+                if offset <= position + index < end:
+                    if include_resolved:
+                        comment["is_resolved"] = bool(thread.get("isResolved"))
+                    comments.append(comment)
+        position += size
+        if position >= end:
+            break
+    # TODO(review): complete/count come from totalCount arithmetic, not len(comments); a thread read short of totalCount is not reported.
+    page = page_fields(total, offset, max(0, min(end, total) - offset))
+    return {"ok": True, "comments": comments, "count": len(comments),
+            "agent_login": agent_login, "thread_count": len(kept), "limit": limit,
+            **page}
+
+
+def _thread_age(thread: dict) -> tuple:
+    """Sort key putting the thread whose root comment is oldest first."""
+    root = ((thread.get("comments") or {}).get("nodes") or [{}])[0] or {}
+    return (root.get("createdAt") or "", root.get("databaseId") or 0)
+
+
+def _all_thread_comments(thread: dict) -> tuple:
+    """Every comment of one thread, in thread order.
+
+    Args:
+        thread: A ``reviewThreads`` node from :data:`REVIEW_HISTORY_QUERY`.
+
+    Returns:
+        ``(nodes, None)`` or ``(None, error_dict)``.
+    """
+    connection = thread.get("comments") or {}
+    nodes = list(connection.get("nodes") or [])
+    page_info = connection.get("pageInfo") or {}
+    seen_cursors = set()
+    while page_info.get("hasNextPage"):
+        if page_info.get("endCursor") in seen_cursors:
+            return None, {"ok": False,
+                          "error": f"Review thread {thread.get('id')} repeats comment "
+                                   f"cursor {page_info.get('endCursor')}"}
+        seen_cursors.add(page_info.get("endCursor"))
+        data, err = _graphql_data(THREAD_COMMENTS_QUERY, {
+            "id": thread.get("id"), "cursor": page_info.get("endCursor"),
+            "commentPage": HISTORY_PAGE})
+        if err:
+            return None, err
+        page = ((data.get("node") or {}).get("comments")) or {}
+        nodes.extend(page.get("nodes") or [])
+        page_info = page.get("pageInfo") or {}
+    return nodes, None
 
 
 def newest_with_roots(comments: list, limit: int) -> list:

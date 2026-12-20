@@ -229,6 +229,12 @@ def resolve_primary_pr(owner: str, repo: str, branch: str,
     return lookup["pr"].get("number") or 0, None
 
 
+PAGE_FIELDS = ("total", "offset", "limit", "next_offset", "complete", "truncated",
+               "omitted", "omitted_before", "omitted_after", "thread_count", "author")
+"""Fields a listing reports about which part of its PR's items it returned;
+:func:`combine` keeps them on that repository's ``prs`` entry."""
+
+
 def combine(key: str, owner: str, repo: str, pr_number: int, branch: str,
             companions: list, fetch: Callable[[str, str, int], dict],
             primary_error: Optional[dict] = None) -> dict:
@@ -264,7 +270,10 @@ def combine(key: str, owner: str, repo: str, pr_number: int, branch: str,
         that repository's entry in ``prs``. Each repository is read through
         the token configured for its own org, so the logins can differ: the
         merged result carries ``agent_login`` only when every listing that
-        reported one reported the same login.
+        reported one reported the same login. A listing's paging fields
+        (:data:`PAGE_FIELDS`) are kept on its ``prs`` entry, and the merged
+        result's ``truncated`` is ``True`` when any listing's is, so a page
+        cut in one repository is never hidden by the merge.
     """
     if primary_error:
         primary: dict = primary_error
@@ -304,6 +313,7 @@ def combine(key: str, owner: str, repo: str, pr_number: int, branch: str,
         else:
             listed = result.get(key) or []
             summary["count"] = len(listed)
+            summary.update({k: result[k] for k in PAGE_FIELDS if k in result})
             if result.get("agent_login"):
                 summary["agent_login"] = result["agent_login"]
                 agent_logins.add(result["agent_login"])
@@ -311,6 +321,8 @@ def combine(key: str, owner: str, repo: str, pr_number: int, branch: str,
                 items.append(dict(item, repo=entry["repo"], pr_number=entry.get("number")))
         prs.append(summary)
     merged = {"agent_login": next(iter(agent_logins))} if len(agent_logins) == 1 else {}
+    if any("truncated" in p for p in prs):
+        merged["truncated"] = any(p.get("truncated") for p in prs)
     return {
         **merged,
         "ok": True,

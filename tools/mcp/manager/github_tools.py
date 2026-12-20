@@ -219,6 +219,9 @@ def github_pr_review_comments(
     org: str = "",
     repo: str = "",
     include_resolved: bool = False,
+    full_history: bool = False,
+    offset: int = 0,
+    limit: int = 0,
 ) -> dict:
     """Get code review comments on a pull request.
 
@@ -250,6 +253,17 @@ def github_pr_review_comments(
             has been resolved (e.g. after a fix) disappears from the default
             view even though the original finding is still on record —
             pass ``include_resolved=True`` to see it.
+        full_history: When True, return every comment of every thread, in a
+            stable order — thread by thread, the thread with the oldest root
+            first, each thread's comments in order — one page at a time
+            (``offset``/``limit``). Defaults to False: the newest 50
+            comments plus their thread roots, as before.
+        offset: With ``full_history``, the position of the first comment to
+            return. Pass the previous page's ``next_offset``. Must be 0
+            without ``full_history``.
+        limit: With ``full_history``, how many comments to return, up to
+            200; ``0`` (the default) means 100. Must be 0 without
+            ``full_history``.
 
     Each comment carries ``in_reply_to_id``: the id of the comment it replies
     to, or ``None`` for a thread's root comment, and ``thread_root_id``: the
@@ -264,21 +278,42 @@ def github_pr_review_comments(
     one that still needs a response.
 
     Returns:
-        dict with ok, ``comments`` (the newest 50, plus the root of every
-        thread they reach, newest first), ``count`` and
-        ``agent_login``; or ok=False with error details. With companion
-        PRs, each ``prs`` entry carries its repository's ``agent_login``,
-        and the top-level field is omitted when they differ.
+        dict with ok, ``comments``, ``count``, ``agent_login``, ``total``
+        (comments in the threads considered), ``truncated`` and
+        ``complete``; or ok=False with error details. By default
+        ``comments`` is the newest 50 plus the root of every thread they
+        reach, newest first; when that leaves any out, ``truncated`` is
+        True and ``omitted`` counts them. With ``full_history`` it is one
+        page, with ``offset``, ``limit``, ``next_offset`` (``None`` on the
+        last page), ``thread_count``, and on a truncated page
+        ``omitted_before``/``omitted_after``; ``complete`` is True only when
+        the page is the whole history. With companion PRs, each ``prs``
+        entry carries its repository's ``agent_login`` and paging fields,
+        the top-level ``agent_login`` is omitted when they differ, and the
+        top-level ``truncated`` is True when any repository's is.
     """
+    if not full_history and (offset or limit):
+        return {"ok": False,
+                "error": "offset and limit apply only with full_history=True"}
+    bad_page = review_threads.check_page_request(
+        offset, limit, review_threads.HISTORY_MAX_LIMIT)
+    if bad_page:
+        return bad_page
     owner, repo_name, pr_number, effective_branch, companions, primary_error, err = (
         _resolve_pr_listing(
             "github_pr_review_comments", pr_number, workstream_id, branch, org, repo))
     if err:
         return err
+    if full_history:
+        def fetch(o, r, n):
+            return review_threads.fetch_review_history(
+                o, r, n, include_resolved, offset, limit)
+    else:
+        def fetch(o, r, n):
+            return review_threads.fetch_review_comments(o, r, n, include_resolved)
     return companion_prs.combine(
         "comments", owner, repo_name, pr_number, effective_branch, companions,
-        lambda o, r, n: review_threads.fetch_review_comments(o, r, n, include_resolved),
-        primary_error=primary_error)
+        fetch, primary_error=primary_error)
 
 
 @mcp.tool()
@@ -289,6 +324,9 @@ def github_pr_reviews(
     org: str = "",
     repo: str = "",
     head_only: bool = False,
+    offset: int = 0,
+    limit: int = 0,
+    author: str = "",
 ) -> dict:
     """Get the reviews submitted on a pull request, including their bodies.
 
@@ -326,13 +364,26 @@ def github_pr_reviews(
             ``github_pr_check_status`` uses to find the head SHA). Defaults
             to False, which returns every review ever submitted, including
             ones left on since-superseded commits.
+        offset: Position, in the newest-first listing, of the first review
+            to return. Pass the previous page's ``next_offset``. Defaults
+            to 0.
+        limit: How many reviews to return, up to 100. ``0`` (the default)
+            returns every review from ``offset`` on, as before.
+        author: When set, only reviews by this login (case-insensitive)
+            are listed, and ``total`` counts only those.
 
     Returns:
         dict with ok=True, a ``reviews`` list (newest first, each with
         id, user, state, submitted_at, commit_id, and body — verbatim
-        except for stripped ``<picture>`` badge markup), and count; or
-        ok=False with error details.
+        except for stripped ``<picture>`` badge markup), ``count``,
+        ``total`` (reviews matching the filters), ``offset``,
+        ``next_offset`` (``None`` on the last page), ``complete`` and
+        ``truncated``; a truncated page also carries ``omitted_before`` and
+        ``omitted_after``. Or ok=False with error details.
     """
+    bad_page = review_threads.check_page_request(offset, limit, REVIEWS_MAX_LIMIT)
+    if bad_page:
+        return bad_page
     owner, repo_name, pr_number, effective_branch, companions, primary_error, err = (
         _resolve_pr_listing(
             "github_pr_reviews", pr_number, workstream_id, branch, org, repo))
@@ -340,22 +391,30 @@ def github_pr_reviews(
         return err
     return companion_prs.combine(
         "reviews", owner, repo_name, pr_number, effective_branch, companions,
-        lambda o, r, n: _fetch_reviews(o, r, n, head_only),
+        lambda o, r, n: _fetch_reviews(o, r, n, head_only, offset, limit, author),
         primary_error=primary_error)
 
 
-def _fetch_reviews(owner: str, repo: str, pr_number: int, head_only: bool) -> dict:
-    """Read the reviews submitted on one pull request.
+REVIEWS_MAX_LIMIT = 100
+"""The largest ``limit`` ``github_pr_reviews`` accepts in one call."""
+
+
+def _fetch_reviews(owner: str, repo: str, pr_number: int, head_only: bool,
+                   offset: int = 0, limit: int = 0, author: str = "") -> dict:
+    """Read one page of the reviews submitted on one pull request.
 
     Args:
         owner: Repository owner.
         repo: Repository name.
         pr_number: The PR number.
         head_only: Keep only reviews of the PR's current head commit.
+        offset: Position of the first review of the page.
+        limit: Size of the page; ``0`` means every review from ``offset``.
+        author: Keep only reviews by this login (case-insensitive) when set.
 
     Returns:
-        ``{"ok": True, "reviews": [...], "count": n}`` (newest first) or an
-        error dict.
+        ``{"ok": True, "reviews": [...], "count": n}`` (newest first) plus
+        :func:`review_threads.page_fields`, or an error dict.
     """
     head_sha = ""
     if head_only:
@@ -375,6 +434,9 @@ def _fetch_reviews(owner: str, repo: str, pr_number: int, head_only: bool) -> di
         commit_id = r.get("commit_id")
         if head_only and commit_id != head_sha:
             continue
+        login = (r.get("user") or {}).get("login")
+        if author and (login or "").lower() != author.lower():
+            continue
         reviews.append({
             "id": r.get("id"),
             "user": (r.get("user") or {}).get("login"),
@@ -385,7 +447,12 @@ def _fetch_reviews(owner: str, repo: str, pr_number: int, head_only: bool) -> di
         })
 
     reviews.sort(key=lambda r: r.get("submitted_at") or "", reverse=True)
-    return {"ok": True, "reviews": reviews, "count": len(reviews)}
+    page = reviews[offset:offset + limit] if limit else reviews[offset:]
+    result = {"ok": True, "reviews": page, "count": len(page),
+              **review_threads.page_fields(len(reviews), offset, len(page))}
+    if author:
+        result["author"] = author
+    return result
 
 @mcp.tool()
 def github_pr_conversation(
