@@ -311,19 +311,15 @@ github_api.configure(
 
 
 # ---------------------------------------------------------------------------
-# MCP server and tool definitions
-# TODO(review): server.py is 5578 lines — still well above the 1500-line soft limit after
-# the prior session's extraction of auth/config/controller_client/tracker_client/workspace_map.
-# Next extraction targets: github_tools.py (~900 lines), tracker_tools.py (~300 lines),
-# workstream_tools.py (~600 lines), memory_tools.py (~300 lines). KEY CONSTRAINT:
-# McpToolDiscoveryTest.java scans server.py for @mcp.tool() — the scanner must be updated
-# (or taught to scan multiple files) before tool functions can move. See review-followup
-# memory workstream:98600d20-225d-488c-ad3b-cfa4a1e547aa for the full analysis.
+# MCP server and tool definitions. Every tool registered on ``mcp`` is wrapped
+# by the action log (action_log.install), and startup refuses an unwrapped one.
 # ---------------------------------------------------------------------------
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import FastMCP  # noqa: E402
+import action_log  # noqa: E402
 
 mcp = FastMCP("ar-manager")
+action_log.install(mcp)
 
 
 # -- Tier 1: Universal tools -----------------------------------------------
@@ -1541,6 +1537,7 @@ from workstream_tools import (  # noqa: E402
     workstream_context,
 )
 from throughput_tools import throughput_window  # noqa: F401,E402
+from action_log_tools import action_log_query  # noqa: F401,E402
 from github_tools import (  # noqa: E402
     github_pr_find,
     github_pr_review_comments,

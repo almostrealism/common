@@ -24,6 +24,7 @@ import io.flowtree.job.JobFactory;
 import io.flowtree.jobs.BlockReportRegistry;
 import io.flowtree.jobs.CodingAgentJob;
 import io.flowtree.jobs.CodingAgentJobFactory;
+import io.flowtree.jobs.JobDeliverable;
 import io.flowtree.jobs.CompletionListenerFanout;
 import io.flowtree.jobs.JobCompletionEvent;
 import io.flowtree.jobs.McpConfigBuilder;
@@ -892,7 +893,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      * overrides for {@code model}, {@code effort}, {@code maxTurns}, {@code maxBudgetUsd},
      * {@code postCompletionCommand}, {@code postCompletionWorkingDir},
      * {@code postCompletionTimeoutSeconds}, {@code maxDeduplicationPasses}, {@code maxEnforceChangesRetries},
-     * and {@code maxPostCompletionPasses}.</p>
+     * {@code maxPostCompletionPasses}, and {@code deliverable} (see {@link JobDeliverable}).</p>
      *
      * <p>{@code bypassAgentPermissionPrompts=true} grants this job alone the agent runtime's
      * permission-prompt bypass (see {@link CodingAgentJobFactory#setBypassAgentPermissionPrompts}),
@@ -1142,6 +1143,15 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
                 return errorResponse("maxEnforceChangesRetries must not be negative");
             }
             factory.setMaxEnforceChangesRetries(maxEnforceChangesRetries);
+        }
+
+        String deliverable = JsonFieldExtractor.extractString(body, "deliverable");
+        if (deliverable != null && !deliverable.isEmpty()) {
+            try {
+                factory.setDeliverable(JobDeliverable.parse(deliverable));
+            } catch (IllegalArgumentException e) {
+                return errorResponse(e.getMessage());
+            }
         }
 
         // Deduplication mode (local inline session or spawn follow-up job)

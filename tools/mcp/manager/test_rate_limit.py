@@ -1,0 +1,141 @@
+"""Tests for ``auth.RateLimitMiddleware``: one bucket per caller, and a refusal
+a client can act on."""
+
+import asyncio
+import base64
+import json
+import os
+import sys
+import unittest
+from unittest.mock import patch
+
+_MANAGER_DIR = os.path.dirname(os.path.abspath(__file__))
+if _MANAGER_DIR not in sys.path:
+    sys.path.insert(0, _MANAGER_DIR)
+
+from manager_test_support import server  # noqa: E402,F401
+import auth  # noqa: E402
+import github_api  # noqa: E402
+
+
+async def _ok_app(scope, receive, send):
+    """A downstream app that always answers 200."""
+    await send({"type": "http.response.start", "status": 200, "headers": []})
+    await send({"type": "http.response.body", "body": b"{}"})
+
+
+def _call(middleware, token=None, session=None):
+    """Send one request through *middleware*; return ``(status, headers, body)``."""
+    headers = []
+    if token:
+        headers.append((b"authorization", f"Bearer {token}".encode()))
+    if session:
+        headers.append((b"mcp-session-id", session.encode()))
+    scope = {"type": "http", "path": "/", "headers": headers, "client": ("10.0.0.1", 1)}
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    async def receive():
+        return {"type": "http.request"}
+
+    asyncio.run(middleware(scope, receive, send))
+    start = sent[0]
+    body = b"".join(m.get("body", b"") for m in sent[1:])
+    return start["status"], dict(start.get("headers", [])), body
+
+
+def _temp_token(workstream, job):
+    """A temp token whose payload names *workstream* and *job*. The limiter reads
+    the payload before authentication, so the signature does not matter here."""
+    payload = base64.urlsafe_b64encode(f"{workstream}:{job}:9999999999".encode())
+    return "armt_tmp_sig:" + payload.decode().rstrip("=")
+
+
+class TestRateLimit(unittest.TestCase):
+
+    def test_refusal_is_structured_with_retry_after(self):
+        limiter = auth.RateLimitMiddleware(_ok_app, requests_per_minute=2)
+        self.assertEqual(200, _call(limiter, token="static-token-value")[0])
+        self.assertEqual(200, _call(limiter, token="static-token-value")[0])
+        status, headers, body = _call(limiter, token="static-token-value")
+        self.assertEqual(429, status)
+        parsed = json.loads(body)
+        self.assertFalse(parsed["ok"])
+        self.assertTrue(parsed["rate_limited"])
+        self.assertGreater(parsed["retry_after"], 0)
+        self.assertEqual(str(parsed["retry_after"]).encode(), headers[b"retry-after"])
+
+    def test_two_sessions_on_one_static_token_are_throttled_separately(self):
+        limiter = auth.RateLimitMiddleware(_ok_app, requests_per_minute=1)
+        self.assertEqual(200, _call(limiter, token="shared-static", session="s-1")[0])
+        self.assertEqual(429, _call(limiter, token="shared-static", session="s-1")[0])
+        self.assertEqual(200, _call(limiter, token="shared-static", session="s-2")[0])
+
+    def test_jobs_are_throttled_separately_and_a_job_shares_one_bucket(self):
+        limiter = auth.RateLimitMiddleware(_ok_app, requests_per_minute=1)
+        first = _temp_token("ws-1", "job-1")
+        self.assertEqual(200, _call(limiter, token=first)[0])
+        self.assertEqual(429, _call(limiter, token=first, session="subagent-2")[0])
+        self.assertEqual(200, _call(limiter, token=_temp_token("ws-1", "job-2"))[0])
+
+    def test_key_names_the_job_not_the_token_encoding(self):
+        limiter = auth.RateLimitMiddleware(_ok_app)
+        scope = {"headers": [(b"authorization",
+                              f"Bearer {_temp_token('ws-9', 'job-9')}".encode())]}
+        self.assertEqual("job:ws-9/job-9", limiter._client_key(scope))
+        static = limiter._client_key({"headers": [(b"authorization", b"Bearer abc")]})
+        self.assertTrue(static.startswith("token:"))
+        self.assertNotIn("abc", static)
+
+
+
+class _Response:
+    """A minimal ``urlopen`` response carrying a proxy envelope."""
+
+    def __init__(self, envelope):
+        self.body = json.dumps(envelope).encode()
+
+    def read(self):
+        return self.body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+class TestGitHubProxyRateLimit(unittest.TestCase):
+    """A GitHub rate-limit refusal reaches the caller as a structured result."""
+
+    def _proxy(self, envelope):
+        with patch.object(github_api, "urlopen", return_value=_Response(envelope)):
+            return github_api._github_proxy_request("GET", "/repos/o/r/pulls")
+
+    def test_secondary_limit_carries_retry_after(self):
+        result = self._proxy({"status": 403, "retryAfter": "45", "body": {
+            "message": "You have exceeded a secondary rate limit."}})
+        self.assertFalse(result["ok"])
+        self.assertTrue(result["rate_limited"])
+        self.assertEqual(45, result["retry_after"])
+
+    def test_exhausted_primary_limit_waits_until_reset(self):
+        with patch.object(github_api.time, "time", return_value=1000):
+            result = self._proxy({"status": 403, "rateLimitRemaining": "0",
+                                  "rateLimitReset": "1120", "body": {"message": "API"}})
+        self.assertEqual(120, result["retry_after"])
+
+    def test_429_without_headers_uses_the_default_wait(self):
+        result = self._proxy({"status": 429, "body": None})
+        self.assertEqual(github_api._DEFAULT_RATE_LIMIT_WAIT_SECONDS, result["retry_after"])
+
+    def test_other_403_stays_an_error(self):
+        result = self._proxy({"status": 403, "body": {"message": "Resource not accessible"}})
+        self.assertFalse(result["ok"])
+        self.assertNotIn("rate_limited", result)
+
+
+if __name__ == "__main__":
+    unittest.main()

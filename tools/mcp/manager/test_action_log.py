@@ -1,0 +1,194 @@
+"""Tests for the server-side action log (``action_log`` / ``action_log_tools``).
+
+The log is installed on the tool registry, so these tests reach tools the way
+a client does — through the registered ``Tool.fn`` — rather than by calling
+the module-level function, which the decorator leaves unwrapped.
+"""
+
+import asyncio
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+_MANAGER_DIR = os.path.dirname(os.path.abspath(__file__))
+if _MANAGER_DIR not in sys.path:
+    sys.path.insert(0, _MANAGER_DIR)
+
+from manager_test_support import server, _grant_all_scopes  # noqa: E402
+import action_log  # noqa: E402
+import action_log_tools  # noqa: E402
+import startup  # noqa: E402
+
+
+class ActionLogTestBase(unittest.TestCase):
+    """Points the log at a fresh temporary file for each test."""
+
+    def setUp(self):
+        self.directory = tempfile.mkdtemp()
+        self.path = os.path.join(self.directory, "log.jsonl")
+        self.env = patch.dict(os.environ, {"AR_MANAGER_ACTION_LOG": self.path})
+        self.env.start()
+        _grant_all_scopes()
+        server._set_token_context("", "")
+
+    def tearDown(self):
+        self.env.stop()
+        shutil.rmtree(self.directory, ignore_errors=True)
+
+    def records(self):
+        """Return every record written to the log file."""
+        if not os.path.exists(self.path):
+            return []
+        with open(self.path, encoding="utf-8") as handle:
+            return [json.loads(line) for line in handle]
+
+    @staticmethod
+    def registered(name):
+        """Return the function the server dispatches a client's call to."""
+        return server.mcp._tool_manager._tools[name].fn
+
+
+class TestRegistryWrapping(ActionLogTestBase):
+    """Every tool is registered through the logging wrapper."""
+
+    def test_every_registered_tool_is_logged(self):
+        self.assertEqual(action_log.unlogged_tools(server.mcp._tool_manager._tools), [])
+
+    def test_wrapper_keeps_the_published_schema(self):
+        tool = server.mcp._tool_manager._tools["workstream_submit_task"]
+        self.assertIn("prompt", tool.parameters["properties"])
+        self.assertIn("Submit a coding task", tool.description)
+
+    def test_startup_refuses_an_unwrapped_tool(self):
+        def dummy_tool() -> dict:
+            """A tool added without the wrapper."""
+            return {"ok": True}
+        original_add = type(server.mcp).add_tool
+        original_add(server.mcp, dummy_tool, "dummy_unlogged_tool")
+        try:
+            self.assertEqual(action_log.unlogged_tools(server.mcp._tool_manager._tools),
+                             ["dummy_unlogged_tool"])
+            with self.assertRaises(SystemExit):
+                startup._verify_tool_surface()
+        finally:
+            del server.mcp._tool_manager._tools["dummy_unlogged_tool"]
+
+
+class TestRecords(ActionLogTestBase):
+    """What a call leaves in the log."""
+
+    def test_successful_call_records_arguments_outcome_and_created_job(self):
+        prompt = "x" * (action_log.ARGUMENT_HEAD_BYTES + 10)
+        with patch.object(server, "_controller_post",
+                          return_value={"ok": True, "jobId": "job-1", "workstreamId": "ws-1"}), \
+                patch("workstream_submit_tools._detect_submit_collision", return_value=None), \
+                patch.object(server, "_find_workstream", return_value=None):
+            result = self.registered("workstream_submit_task")(
+                prompt=prompt, workstream_id="ws-1")
+        self.assertTrue(result["ok"])
+        (record,) = self.records()
+        self.assertEqual(record["tool"], "workstream_submit_task")
+        self.assertEqual(record["outcome"], "ok")
+        self.assertEqual(record["caller"]["label"], "test")
+        self.assertEqual(record["ids_created"], {"job": "job-1"})
+        self.assertEqual(record["job_ids_affected"], ["job-1"])
+        self.assertEqual(record["ids_read"], {"workstream_id": "ws-1"})
+        summary = record["arguments"]["prompt"]
+        self.assertEqual(summary["length"], len(prompt))
+        self.assertEqual(len(summary["head"]), action_log.ARGUMENT_HEAD_BYTES)
+        self.assertEqual(len(summary["sha256"]), 64)
+
+    def test_collision_refusal_is_recorded_with_its_code_and_text(self):
+        collision = {"jobs": [{"jobId": "job-0", "state": "RUNNING",
+                               "description": "busy", "ageText": "1m ago"}],
+                     "labels": [], "pr": None}
+        with patch("workstream_submit_tools._detect_submit_collision", return_value=collision), \
+                patch.object(server, "_find_workstream", return_value=None), \
+                patch.object(server, "_controller_post") as post:
+            result = self.registered("workstream_submit_task")(
+                prompt="do it", workstream_id="ws-1")
+        post.assert_not_called()
+        self.assertFalse(result["ok"])
+        (record,) = self.records()
+        self.assertEqual(record["outcome"], "refused")
+        self.assertEqual(record["code"], "collision")
+        self.assertIn("job-0", record["message"])
+
+    def test_permission_error_is_a_refusal_and_still_raises(self):
+        server._set_scopes([], label="nobody")
+        with self.assertRaises(PermissionError):
+            self.registered("tracker_get_task")(task_id="t-1")
+        (record,) = self.records()
+        self.assertEqual(record["outcome"], "refused")
+        self.assertEqual(record["code"], "permission")
+        self.assertEqual(record["caller"]["label"], "nobody")
+
+    def test_failure_without_refusal_code_is_an_error(self):
+        self.assertEqual(action_log.classify_result({"ok": False, "error": "x"}),
+                         ("error", None))
+        self.assertEqual(action_log.classify_result({"ok": False, "refusal": "unknown-id"}),
+                         ("refused", "unknown-id"))
+        self.assertEqual(action_log.classify_result({"ok": True}), ("ok", None))
+
+    def test_declared_secret_argument_is_redacted(self):
+        recorded = action_log.recorded_arguments(
+            "workspace_secret_render_file", {"template": "{{key}}", "secret_name": "deploy"})
+        self.assertEqual(recorded, {"template": "<redacted>", "secret_name": "deploy"})
+
+    def test_async_tool_is_logged(self):
+        async def ping(value: str = "") -> dict:
+            """Async probe."""
+            return {"ok": True}
+        wrapped = action_log.logged(ping, "ping")
+        self.assertTrue(asyncio.iscoroutinefunction(wrapped))
+        self.assertEqual(asyncio.run(wrapped(value="v")), {"ok": True})
+        (record,) = self.records()
+        self.assertEqual((record["tool"], record["arguments"]), ("ping", {"value": "v"}))
+
+    def test_server_start_marks_a_restart(self):
+        action_log.record_server_start()
+        action_log.record_server_start()
+        self.assertEqual([r["event"] for r in self.records()], ["server-start", "server-start"])
+
+
+class TestQuery(ActionLogTestBase):
+    """``action_log_query`` reads the log back."""
+
+    def _write(self, **fields):
+        record = {"event": "tool-call", "ts_start": "2026-12-20T10:00:00+00:00",
+                  "caller": {"label": "orchestrator", "session_id": "s-1"},
+                  "tool": "workstream_submit_task", "outcome": "ok",
+                  "job_ids_affected": []}
+        record.update(fields)
+        action_log.append(record)
+
+    def test_filters_by_tool_outcome_job_and_time(self):
+        self._write(outcome="refused", code="collision")
+        self._write(job_ids_affected=["job-9"], ts_start="2026-12-21T10:00:00+00:00")
+        self._write(tool="tracker_get_task", caller={"label": "tmp:ws/job"})
+        action_log.record_server_start()
+        result = action_log_tools.action_log_query(outcome="refused")
+        self.assertEqual([r["code"] for r in result["records"]], ["collision"])
+        self.assertEqual(action_log_tools.action_log_query(job_id="job-9")["count"], 1)
+        self.assertEqual(action_log_tools.action_log_query(
+            since="2026-12-21T00:00:00Z")["count"], 1)
+        self.assertEqual(action_log_tools.action_log_query(caller="tmp:")["count"], 1)
+        self.assertEqual(action_log_tools.action_log_query(caller="s-1")["count"], 2)
+        self.assertEqual(action_log_tools.action_log_query()["count"], 3)
+
+    def test_rejects_a_bad_outcome(self):
+        self.assertFalse(action_log_tools.action_log_query(outcome="maybe")["ok"])
+
+    def test_refuses_an_agent_job_token(self):
+        server._set_token_context("ws-1", "job-1")
+        with patch("auth._decode_current_request_token", return_value=("ws-1", "job-1")):
+            with self.assertRaises(PermissionError):
+                action_log_tools.action_log_query()
+
+
+if __name__ == "__main__":
+    unittest.main()

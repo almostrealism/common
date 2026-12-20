@@ -1,0 +1,233 @@
+"""Tests for the submission guardrails in ``workstream_submit_task``.
+
+Covers the checks made before a job is dispatched (``id_guard`` and
+``submit_preflight``): ids named in the prompt must be real, the task a job
+serves must still need doing, an implementation job needs an approved plan,
+and every submission carries the submitter's identity.
+"""
+
+import base64
+import os
+import sys
+import secrets
+import unittest
+import uuid
+from unittest.mock import patch
+
+_MANAGER_DIR = os.path.dirname(os.path.abspath(__file__))
+if _MANAGER_DIR not in sys.path:
+    sys.path.insert(0, _MANAGER_DIR)
+
+from manager_test_support import (  # noqa: E402
+    server, _grant_all_scopes, neutralize_submit_collision_guard,
+)
+import id_guard  # noqa: E402
+
+# Ids are generated per run. The invented task shares the real one's first
+# eight characters, as a completion of a remembered prefix would.
+_REAL_TASK = str(uuid.uuid4())
+_INVENTED_TASK = (_REAL_TASK[:8] + ("-c95f" if _REAL_TASK[8:13] != "-c95f" else "-d06a")
+                  + str(uuid.uuid4())[13:])
+_WORKSTREAM = str(uuid.uuid4())
+_JOB = str(uuid.uuid4())
+
+
+def _tracker(tasks):
+    """A ``_tracker_get`` answering task lookups from *tasks* (id -> record),
+    resolving a unique prefix the way the tracker service does."""
+    def _get(path, *args, **kwargs):
+        key = path.rsplit("/", 1)[-1]
+        if key in tasks:
+            return {"ok": True, "task": tasks[key]}
+        matches = [t for t in tasks if t.startswith(key)]
+        if len(matches) == 1:
+            return {"ok": True, "task": tasks[matches[0]], "resolved_from_prefix": key}
+        if matches:
+            return {"ok": False, "refusal": "ambiguous-prefix", "matches": matches,
+                    "error": "ambiguous prefix"}
+        return {"ok": False, "error": "Task not found"}
+    return _get
+
+
+class _SubmitTestBase(unittest.TestCase):
+
+    def setUp(self):
+        _grant_all_scopes()
+        server._set_token_context("", "")
+        neutralize_submit_collision_guard(self)
+        patches = {
+            "post": patch.object(server, "_controller_post",
+                                 return_value={"ok": True, "jobId": "job-new"}),
+            "find": patch.object(server, "_find_workstream", return_value=None),
+            "tracker": patch.object(server, "_tracker_get",
+                                    side_effect=_tracker({_REAL_TASK: {
+                                        "id": _REAL_TASK, "title": "Fix it",
+                                        "status": "open", "stage": "ready"}})),
+        }
+        self.mocks = {name: p.start() for name, p in patches.items()}
+        self.addCleanup(patch.stopall)
+
+    def submit(self, prompt, **kwargs):
+        return server.workstream_submit_task(prompt=prompt, workstream_id="ws-1", **kwargs)
+
+
+class TestPromptIds(_SubmitTestBase):
+    """Ids written in a prompt next to task/job/workstream must be real."""
+
+    def test_invented_completion_of_a_real_prefix_is_refused_with_the_real_id(self):
+        result = self.submit(f"Fix tracker task {_INVENTED_TASK} today.")
+        self.assertFalse(result["ok"])
+        self.assertEqual("unknown-id", result["refusal"])
+        self.assertIn(_INVENTED_TASK, result["error"])
+        self.assertIn(_REAL_TASK, result["error"])
+        self.mocks["post"].assert_not_called()
+
+    def test_truncated_id_is_refused_with_the_full_id(self):
+        result = self.submit(f"Fix tracker task {_INVENTED_TASK[:18]}… now.")
+        self.assertFalse(result["ok"])
+        self.mocks["post"].assert_not_called()
+        result = self.submit(f"Fix task {_REAL_TASK[:8]}.")
+        self.assertFalse(result["ok"])
+        self.assertIn(_REAL_TASK, result["error"])
+        self.assertIn("is a prefix", result["error"])
+
+    def test_real_task_id_is_accepted_and_sha_is_ignored(self):
+        result = self.submit(f"Fix task {_REAL_TASK}; see commit {secrets.token_hex(5)} "
+                             f"and the SHA {secrets.token_hex(4)}.")
+        self.assertTrue(result["ok"])
+        self.mocks["post"].assert_called_once()
+
+    def test_workstream_and_job_ids_are_checked(self):
+        with patch.object(server, "_controller_get", side_effect=lambda path, *a, **k: (
+                [{"workstreamId": _WORKSTREAM}] if path.startswith("/api/workstreams")
+                else {"ok": False, "error": "Job not found"})):
+            result = self.submit(f"Continue workstream {_WORKSTREAM[:-1]}f after "
+                                 f"job {_JOB}.")
+        self.assertFalse(result["ok"])
+        kinds = sorted(p["kind"] for p in result["problems"])
+        self.assertEqual(["job", "workstream"], kinds)
+        self.assertIn(_WORKSTREAM, result["error"])
+
+    def test_references_are_found_only_beside_kind_words(self):
+        refs = id_guard.prompt_references(
+            f"task id: {_REAL_TASK}, Job `{_JOB}`, commit abcdef0123, tasks deadbeef")
+        self.assertEqual([("task", _REAL_TASK), ("job", _JOB), ("task", "deadbeef")], refs)
+
+    def test_unreachable_tracker_refuses_as_unverifiable(self):
+        self.mocks["tracker"].side_effect = None
+        self.mocks["tracker"].return_value = {"ok": False,
+                                              "error": "Tracker unreachable: refused"}
+        result = self.submit(f"Fix task {_REAL_TASK}.")
+        self.assertFalse(result["ok"])
+        self.assertEqual("unverifiable-id", result["refusal"])
+
+
+class TestTaskPreflight(_SubmitTestBase):
+    """``task_id`` refuses a job whose task no longer needs doing."""
+
+    def _task(self, **fields):
+        task = {"id": _REAL_TASK, "title": "Fix it", "status": "open", "stage": "ready",
+                "updated_at": "2026-12-19T00:00:00Z"}
+        task.update(fields)
+        self.mocks["tracker"].side_effect = _tracker({_REAL_TASK: task})
+
+    def test_closed_task_is_refused(self):
+        self._task(status="closed")
+        result = self.submit("Fix the bug.", task_id=_REAL_TASK)
+        self.assertFalse(result["ok"])
+        self.assertEqual("preflight:task-closed", result["refusal"])
+        self.mocks["post"].assert_not_called()
+
+    def test_declined_task_is_refused(self):
+        self._task(stage="declined")
+        self.assertEqual("preflight:task-declined",
+                         self.submit("Fix.", task_id=_REAL_TASK)["refusal"])
+
+    def test_unknown_task_is_refused(self):
+        result = self.submit("Fix.", task_id=_INVENTED_TASK)
+        self.assertEqual("unknown-id", result["refusal"])
+
+    def test_merge_after_last_update_is_refused(self):
+        self._task(workstream_id="ws-9")
+        with patch.object(server, "_resolve_github_repo",
+                          return_value=("org", "repo", "feature/x", None)), \
+                patch.object(server, "_find_pr_by_branch", return_value={
+                    "ok": True, "found": True,
+                    "pr": {"number": 1378, "merged_at": "2026-12-19T05:00:00Z"}}):
+            result = self.submit("Fix.", task_id=_REAL_TASK)
+        self.assertEqual("preflight:task-merged", result["refusal"])
+        self.assertIn("#1378", result["error"])
+
+    def test_open_task_is_submitted(self):
+        self._task()
+        self.assertTrue(self.submit("Fix.", task_id=_REAL_TASK)["ok"])
+
+
+class TestPlanStatus(_SubmitTestBase):
+    """An implementation job needs a plan whose header approves it."""
+
+    def _plan(self, status):
+        text = f"---\nstatus: {status}\ncreated: 2026-12-20\n---\n# Plan\n"
+        return {"content": base64.b64encode(text.encode()).decode()}
+
+    def _submit_with_plan(self, status, prompt):
+        with patch.object(server, "_resolve_github_repo",
+                          return_value=("org", "repo", "project/x", None)), \
+                patch.object(server, "_github_request", return_value=self._plan(status)):
+            return self.submit(prompt)
+
+    def test_proposed_plan_is_refused(self):
+        result = self._submit_with_plan(
+            "proposed", "Implement docs/plans/PLAN-x.md in full.")
+        self.assertFalse(result["ok"])
+        self.assertEqual("preflight:plan-not-approved", result["refusal"])
+        self.mocks["post"].assert_not_called()
+
+    def test_approved_plan_is_submitted(self):
+        self.assertTrue(self._submit_with_plan(
+            "approved", "Implement docs/plans/PLAN-x.md in full.")["ok"])
+
+    def test_review_of_a_proposed_plan_is_not_an_implementation(self):
+        self.assertTrue(self._submit_with_plan(
+            "proposed", "Review docs/plans/PLAN-x.md against the code.")["ok"])
+
+
+class TestSubmitter(_SubmitTestBase):
+    """Every submission records who made it."""
+
+    def test_submitted_by_is_the_caller_label(self):
+        self.assertTrue(self.submit("Fix.")["ok"])
+        payload = self.mocks["post"].call_args[0][1]
+        self.assertEqual("ar-manager:test", payload["submittedBy"])
+
+    def test_schema_offers_the_new_arguments(self):
+        properties = server.mcp._tool_manager._tools[
+            "workstream_submit_task"].parameters["properties"]
+        self.assertIn("concurrent_on_branch", properties)
+        self.assertIn("task_id", properties)
+        self.assertIn("deliverable", properties)
+
+
+class TestDeliverable(_SubmitTestBase):
+    """A declared deliverable is validated and forwarded to the controller."""
+
+    def test_valid_deliverables_are_forwarded(self):
+        for value in ("commit", "report", "commit:docs/research/hpc/**"):
+            self.assertTrue(self.submit("Fix.", deliverable=value)["ok"])
+            payload = self.mocks["post"].call_args[0][1]
+            self.assertEqual(value, payload["deliverable"])
+
+    def test_undeclared_deliverable_is_not_sent(self):
+        self.assertTrue(self.submit("Fix.")["ok"])
+        self.assertNotIn("deliverable", self.mocks["post"].call_args[0][1])
+
+    def test_unknown_deliverable_is_refused_before_submitting(self):
+        for value in ("pr", "commit:", "Commit", "artifact:x"):
+            result = self.submit("Fix.", deliverable=value)
+            self.assertFalse(result["ok"])
+            self.assertEqual("invalid-deliverable", result["refusal"])
+        self.mocks["post"].assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

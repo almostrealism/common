@@ -242,6 +242,7 @@ public class McpConfigBuilder implements ConsoleFeatures {
             // not agents; an agent that hits one should report it rather than
             // investigate the harness layer itself.
             "workstream_introspect",
+            "action_log_query",
             "workspace_secret_list_names",
             "workspace_secret_render_file"
         ))

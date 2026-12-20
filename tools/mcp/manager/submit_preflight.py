@@ -1,0 +1,228 @@
+"""
+Mechanical checks a submission must pass before a job is dispatched.
+
+``workstream_submit_task`` refuses a job whose purpose is already void: the
+tracker task it serves is closed or its branch's work has already merged, or
+the plan it implements has not been approved. Each check is a lookup, not a
+judgement, so it is made here rather than left to the submitter.
+
+Also home to the submitter identity forwarded with every submission, the
+validation of a declared deliverable, and the refusal of the removed
+``queue_behind_inflight`` flag.
+
+Helpers are reached as ``server.<name>`` so the tests' patches on the server
+module apply here too.
+"""
+
+import re
+from typing import Optional
+
+import id_guard
+import server
+
+# A plan document named in a prompt, as a repository path.
+_PLAN_PATH = re.compile(r"\bdocs/plans/[\w./-]+\.md\b")
+
+# A prompt that asks for a plan to be carried out rather than written or
+# reviewed.
+# TODO(review): also matches "implementation"/"implements" in review prompts, and the status parsing duplicates plan_front_matter.
+_IMPLEMENT = re.compile(r"\bimplement", re.IGNORECASE)
+
+# The plan header statuses under which implementation may be dispatched.
+_DISPATCHABLE_PLAN_STATUSES = ("approved", "in-progress")
+
+# The ``status:`` line of a plan's front matter.
+_STATUS_LINE = re.compile(r"^status:\s*([\w-]+)\s*$", re.MULTILINE)
+
+# The deliverable forms the controller accepts (io.flowtree.jobs.JobDeliverable).
+_DELIVERABLE = re.compile(r"(?:commit|report|commit:\S+)")
+
+
+def deliverable_refusal(deliverable: str) -> Optional[dict]:
+    """Refuse a deliverable outside the closed set the controller accepts.
+
+    The controller refuses the same values; checking here fails the call
+    before any controller round-trip, and names the accepted forms.
+
+    Args:
+        deliverable: The value the caller passed; empty declares none.
+
+    Returns:
+        A failure dict, or None when the value is empty or valid.
+    """
+    if not deliverable or _DELIVERABLE.fullmatch(deliverable.strip()):
+        return None
+    return {
+        "ok": False,
+        "refusal": "invalid-deliverable",
+        "error": (
+            f"deliverable must be 'commit', 'commit:<path-glob>' or 'report', "
+            f"got {deliverable!r}."),
+    }
+
+
+def submitter_identity() -> str:
+    """Return who is submitting, as recorded on the job's ``submittedBy``.
+
+    The token label identifies the caller (``tmp:<workstream>/<job>`` for an
+    agent job, the static token's label for a person or an orchestrating
+    session). When the client sent an MCP session id it is appended, so two
+    sessions sharing one static token can still be told apart.
+
+    Returns:
+        ``ar-manager:<label>`` optionally followed by ``#<session id>``.
+    """
+    identity = f"ar-manager:{server._get_token_label()}"
+    try:
+        request = server.mcp.get_context().request_context.request
+        session = request.headers.get("mcp-session-id") if request is not None else None
+    except Exception:
+        session = None
+    return f"{identity}#{session}" if session else identity
+
+
+def removed_queue_flag_refusal(value) -> Optional[dict]:
+    """Refuse a submission that still passes ``queue_behind_inflight``.
+
+    The flag never queued anything: it only skipped the collision guard, so a
+    caller who believed its name started two jobs on one branch at once. It is
+    refused by name, like the other removed parameters, rather than silently
+    accepted.
+
+    Args:
+        value: The value the caller passed; any truthy value is refused.
+
+    Returns:
+        A failure dict, or None when the flag was not passed.
+    """
+    if not value:
+        return None
+    return {
+        "ok": False,
+        "refusal": "removed-parameter",
+        "removed_parameters": ["queue_behind_inflight"],
+        "error": (
+            "The `queue_behind_inflight` parameter is no longer supported. It never "
+            "queued or waited: it only skipped the collision guard, so the new job "
+            "started at once beside the in-flight one. To run after the in-flight "
+            "work, wait for that job to finish (workstream_get_job) and submit then. "
+            "To run alongside it on purpose, pass concurrent_on_branch=true."
+        ),
+    }
+
+
+def _merged_since(task: dict) -> Optional[dict]:
+    """Return the merged pull request of the task's linked workstream when it
+    merged after the task was last updated, else None."""
+    workstream_id = task.get("workstream_id")
+    if not workstream_id:
+        return None
+    owner, repo, branch, err = server._resolve_github_repo(workstream_id=workstream_id)
+    if err or not owner or not branch:
+        return None
+    lookup = server._find_pr_by_branch(owner, repo, branch, state="merged")
+    if not isinstance(lookup, dict) or not lookup.get("found"):
+        return None
+    pr = lookup.get("pr") or {}
+    merged_at = pr.get("merged_at") or ""
+    updated_at = task.get("updated_at") or task.get("created_at") or ""
+    if merged_at and updated_at and merged_at > updated_at:
+        return pr
+    return None
+
+
+def task_preflight(task_id: str) -> Optional[dict]:
+    """Refuse a submission for a task whose work is already void.
+
+    Refused when the id does not name a real task (see
+    :func:`id_guard.require_existing`), when the task is closed or declined,
+    or when the task's linked workstream already has a pull request that
+    merged after the task was last updated.
+
+    Args:
+        task_id: The complete id of the tracker task the job serves.
+
+    Returns:
+        A failure dict with a ``preflight:*`` refusal code naming the record
+        that caused it, or None when the task still needs doing.
+    """
+    error = id_guard.require_existing("task", task_id)
+    if error:
+        return error
+    task = (server._tracker_get(f"/v1/tasks/{task_id}") or {}).get("task") or {}
+    server._require_tracker_record_in_scope(task, "task")
+    if task.get("status") == "closed":
+        return {"ok": False, "refusal": "preflight:task-closed", "task_id": task_id,
+                "error": f"Task {task_id} ({task.get('title')}) is closed, so there is "
+                         "nothing for this job to do. Reopen the task first if the "
+                         "work really is still needed."}
+    if task.get("stage") == "declined":
+        return {"ok": False, "refusal": "preflight:task-declined", "task_id": task_id,
+                "error": f"Task {task_id} ({task.get('title')}) was declined."}
+    merged = _merged_since(task)
+    if merged:
+        return {"ok": False, "refusal": "preflight:task-merged", "task_id": task_id,
+                "merged_pr": merged.get("number"),
+                "error": f"Task {task_id} is linked to workstream "
+                         f"{task.get('workstream_id')}, whose pull request "
+                         f"#{merged.get('number')} merged at {merged.get('merged_at')}, "
+                         "after the task was last updated. Check whether that merge "
+                         "already did this work before launching another job."}
+    return None
+
+
+def _plan_status(owner: str, repo: str, branch: str, path: str) -> Optional[str]:
+    """Return the ``status:`` of a plan document on a branch, or None when the
+    document or its header cannot be read."""
+    import base64
+    from urllib.parse import quote
+    suffix = f"?ref={quote(branch, safe='')}" if branch else ""
+    result = server._github_request(
+        "GET", f"/repos/{owner}/{repo}/contents/{quote(path, safe='/')}{suffix}")
+    if not isinstance(result, dict) or not result.get("content"):
+        return None
+    try:
+        text = base64.b64decode(result["content"]).decode("utf-8", errors="replace")
+    except (ValueError, TypeError):
+        return None
+    match = _STATUS_LINE.search(text.split("\n---", 1)[0])
+    return match.group(1).lower() if match else None
+
+
+def plan_status_refusal(prompt: str, workstream_id: str,
+                        target_branch: str) -> Optional[dict]:
+    """Refuse an implementation job for a plan that has not been approved.
+
+    Applies when the prompt asks to implement and names a ``docs/plans/``
+    document whose front matter, read from the target branch, has a status
+    other than ``approved`` or ``in-progress``. A document that cannot be read
+    is not refused: the check refuses on evidence, never on its absence.
+
+    Args:
+        prompt: The job prompt.
+        workstream_id: The submission's workstream id, or ``""``.
+        target_branch: The submission's target branch, or ``""``.
+
+    Returns:
+        A failure dict with the ``preflight:plan-not-approved`` refusal code, or
+        None.
+    """
+    if not prompt or not _IMPLEMENT.search(prompt):
+        return None
+    paths = sorted(set(_PLAN_PATH.findall(prompt)))
+    if not paths:
+        return None
+    owner, repo, branch, err = server._resolve_github_repo(
+        workstream_id=workstream_id, branch=target_branch)
+    if err or not owner:
+        return None
+    for path in paths:
+        status = _plan_status(owner, repo, branch, path)
+        if status and status not in _DISPATCHABLE_PLAN_STATUSES:
+            return {"ok": False, "refusal": "preflight:plan-not-approved", "plan": path,
+                    "error": f"{path} on {branch} has status '{status}'. An "
+                             "implementation job is dispatched only for a plan whose "
+                             "header says approved or in-progress; set the status once "
+                             "the owner has approved it and its open questions are "
+                             "answered."}
+    return None

@@ -194,6 +194,29 @@ class JobWorkOutcome {
     }
 
     /**
+     * Returns a description of what the job was submitted to deliver and did
+     * not, or {@code null} when nothing is missing.
+     *
+     * <p>Only work the harness published counts. A file the agent left under
+     * an ignored path, or an answer it gave only in its session, is not a
+     * deliverable: it reaches nobody. A job that does not publish (a dry run,
+     * no target branch) is not held to a deliverable at all.</p>
+     *
+     * @param deliverable what the job was submitted to deliver, or {@code null}
+     *                    when its submitter declared nothing
+     * @return a description beginning {@code deliverableMissing=}, or {@code null}
+     */
+    String describeMissing(JobDeliverable deliverable) {
+        if (deliverable == null || !publishes()) return null;
+        List<String> committed = job.getStagedFiles();
+        if (deliverable.isMetBy(job.hasPublishedCommit(), committed)) return null;
+        return "deliverableMissing=" + deliverable.toWire() + ": the job was submitted to deliver "
+                + deliverable.describe(job.getTargetBranch())
+                + ", and its published commit carried "
+                + (committed.isEmpty() ? "no files" : String.join(", ", committed));
+    }
+
+    /**
      * Returns whether the job publishes its work at all: it has a target
      * branch, performs git operations, and is not a dry run.
      *

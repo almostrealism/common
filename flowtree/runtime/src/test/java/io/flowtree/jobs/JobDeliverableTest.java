@@ -1,0 +1,191 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package io.flowtree.jobs;
+
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+
+import java.util.Arrays;
+import java.util.List;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
+
+/**
+ * Tests {@link JobDeliverable}: its wire form, and the completion status the
+ * production {@link CodingAgentJobEvent} classifier reports for a job that did
+ * or did not publish what it was submitted to deliver.
+ */
+public class JobDeliverableTest extends TestSuiteBase {
+
+    /** The real repository each classified job is attached to. */
+    private GitTestRepository repo;
+
+    /**
+     * A job whose published commit is simulated: it reports having committed
+     * exactly {@code committed}, or nothing when that list is empty.
+     */
+    private static class PublishedJob extends CodingAgentJob {
+        /** The files the simulated commit carried. */
+        private final List<String> committed;
+
+        /**
+         * Creates the job.
+         *
+         * @param committed the files its commit carried; empty for no commit
+         */
+        PublishedJob(List<String> committed) {
+            super("deliverable-test", "write the plan");
+            this.committed = committed;
+            setReviewEnabled(false);
+        }
+
+        @Override
+        protected boolean hasPublishedCommit() { return !committed.isEmpty(); }
+
+        @Override
+        public List<String> getStagedFiles() { return committed; }
+    }
+
+    /**
+     * Creates a repository on a feature branch for the jobs to be attached to.
+     *
+     * @throws Exception if git cannot be run
+     */
+    @Before
+    public void setUp() throws Exception {
+        repo = GitTestRepository.create("job-deliverable-test", false);
+        repo.write("README.md", "seed\n");
+        repo.commitAll("seed");
+        repo.git("checkout", "--quiet", "-b", "feature/test");
+    }
+
+    /**
+     * Deletes the repository.
+     *
+     * @throws Exception if it cannot be deleted
+     */
+    @After
+    public void tearDown() throws Exception {
+        if (repo != null) repo.close();
+    }
+
+    /** Every accepted wire form parses and renders back unchanged. */
+    @Test(timeout = 10000)
+    public void wireFormsRoundTrip() {
+        for (String wire : List.of("commit", "report", "commit:docs/research/hpc/**")) {
+            assertEquals(wire, JobDeliverable.parse(wire).toWire());
+        }
+        assertEquals("docs/**", JobDeliverable.parse(" commit:docs/** ").pathGlob());
+    }
+
+    /** Anything outside the closed set of forms is refused, not guessed at. */
+    @Test(timeout = 10000)
+    public void unknownFormsAreRefused() {
+        for (String wire : Arrays.asList(null, "", "pr", "artifact", "commit:", "Commit", "report:x")) {
+            try {
+                JobDeliverable.parse(wire);
+                fail("accepted deliverable " + wire);
+            } catch (IllegalArgumentException e) {
+                assertTrue(e.getMessage(), e.getMessage().contains("deliverable must be"));
+            }
+        }
+    }
+
+    /** A glob is met only by a pushed commit carrying a file that matches it. */
+    @Test(timeout = 10000)
+    public void globIsMetOnlyByAMatchingCommittedFile() {
+        JobDeliverable plans = JobDeliverable.parse("commit:docs/research/hpc/**");
+        assertTrue(plans.isMetBy(true, List.of("README.md", "docs/research/hpc/a/plan.md")));
+        assertFalse(plans.isMetBy(true, List.of("docs/research/other.md")));
+        assertFalse(plans.isMetBy(false, List.of("docs/research/hpc/a/plan.md")));
+        assertTrue(JobDeliverable.parse("commit").isMetBy(true, List.of("anything")));
+        assertFalse(JobDeliverable.parse("commit").isMetBy(false, List.of()));
+        assertTrue(JobDeliverable.parse("report").isMetBy(false, List.of()));
+    }
+
+    /** Each kind of deliverable describes what it requires of a job on its branch. */
+    @Test(timeout = 10000)
+    public void describesWhatItRequires() {
+        assertEquals("a commit on feature/x", JobDeliverable.parse("commit").describe("feature/x"));
+        assertEquals("a commit on feature/x touching docs/**",
+                JobDeliverable.parse("commit:docs/**").describe("feature/x"));
+        assertEquals("a report", JobDeliverable.parse("report").describe("feature/x"));
+    }
+
+    /**
+     * A job submitted to deliver a commit that published none is FAILED, not
+     * the SUCCESS a clean exit with nothing committed otherwise is.
+     */
+    @Test(timeout = 60000)
+    public void missingCommitFails() {
+        PublishedJob job = new PublishedJob(List.of());
+        assertEquals(JobCompletionEvent.Status.SUCCESS, classify(job).getStatus());
+
+        job.enforceChanges().setDeliverable(JobDeliverable.parse("commit"));
+        CodingAgentJobEvent event = classify(job);
+        assertEquals(JobCompletionEvent.Status.FAILED, event.getStatus());
+        assertTrue(event.getErrorMessage(), event.getErrorMessage().startsWith("deliverableMissing=commit"));
+    }
+
+    /**
+     * A research job told where its output must land fails when it committed
+     * elsewhere, and succeeds when its commit reached that path.
+     */
+    @Test(timeout = 60000)
+    public void commitOutsideTheDeclaredPathFails() {
+        PublishedJob elsewhere = new PublishedJob(List.of("notes.md"));
+        elsewhere.enforceChanges().setDeliverable(JobDeliverable.parse("commit:docs/research/hpc/**"));
+        CodingAgentJobEvent event = classify(elsewhere);
+        assertEquals(JobCompletionEvent.Status.FAILED, event.getStatus());
+        assertTrue(event.getErrorMessage(), event.getErrorMessage().contains("docs/research/hpc/**"));
+        assertTrue(event.getErrorMessage(), event.getErrorMessage().contains("notes.md"));
+
+        PublishedJob delivered = new PublishedJob(List.of("docs/research/hpc/study.md"));
+        delivered.enforceChanges().setDeliverable(JobDeliverable.parse("commit:docs/research/hpc/**"));
+        assertEquals(JobCompletionEvent.Status.SUCCESS, classify(delivered).getStatus());
+    }
+
+    /** A job declared to deliver only a report is not held to a commit. */
+    @Test(timeout = 60000)
+    public void reportNeedsNoCommit() {
+        PublishedJob job = new PublishedJob(List.of());
+        job.enforceChanges().setDeliverable(JobDeliverable.parse("report"));
+        CodingAgentJobEvent event = classify(job);
+        assertEquals(JobCompletionEvent.Status.SUCCESS, event.getStatus());
+        assertNull(event.getErrorMessage());
+    }
+
+    /**
+     * Attaches the repository and its feature branch to {@code job} and returns
+     * the completion event the production classifier builds for it.
+     *
+     * @param job the job to classify
+     * @return the completion event
+     */
+    private CodingAgentJobEvent classify(PublishedJob job) {
+        job.setWorkingDirectory(repo.dir().toString());
+        job.setTargetBranch("feature/test");
+        job.setBaseBranch("master");
+        return job.createEvent(null);
+    }
+}

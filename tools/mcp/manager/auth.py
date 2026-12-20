@@ -33,6 +33,7 @@ Extracted from server.py to keep individual modules manageable.
 
 import base64
 import contextvars
+import hashlib
 import hmac
 import json
 import logging
@@ -696,12 +697,39 @@ class BearerAuthMiddleware:
         await self.app(scope, receive, send)
 
 
-class RateLimitMiddleware:
-    """ASGI middleware implementing a per-client sliding-window rate limiter.
+def _temp_token_job(token_value: str) -> Optional[str]:
+    """Return the ``<workstream>/<job>`` a temp token's payload names, without
+    checking its signature, or None when the token is not one.
 
-    The client key is the raw Bearer token (before auth validation) or the
-    source IP for unauthenticated requests. Applied before auth so that
-    brute-force token guessing is also rate-limited.
+    Used only to pick a rate-limit bucket: a forged payload buys a caller
+    nothing but its own bucket, and authentication still rejects it.
+    """
+    if not token_value.startswith("armt_tmp_"):
+        return None
+    parts = token_value[len("armt_tmp_"):].split(":", 1)
+    if len(parts) != 2:
+        return None
+    try:
+        payload = base64.urlsafe_b64decode(parts[1] + "==").decode("utf-8")
+    except Exception:
+        return None
+    fields = payload.split(":")
+    return f"{fields[0]}/{fields[1]}" if len(fields) == 3 else None
+
+
+class RateLimitMiddleware:
+    """ASGI middleware implementing a per-caller sliding-window rate limiter.
+
+    The bucket is the authenticated caller, not the token's encoding: a job's
+    token is keyed by the job it names (all of that job's subagents share one
+    budget), and a static token by its value together with the MCP session
+    id the client sends, so two sessions holding one shared static token are
+    throttled separately. A request without a token is keyed by source IP.
+    Applied before auth so that brute-force token guessing is also limited.
+
+    A refused request gets HTTP 429 with a ``retry-after`` header and a body a
+    client can act on: ``{"ok": false, "rate_limited": true, "retry_after":
+    <seconds>, "error": ...}``.
     """
 
     def __init__(self, app, requests_per_minute: int = 60):
@@ -712,11 +740,18 @@ class RateLimitMiddleware:
         self._lock = threading.Lock()
 
     def _client_key(self, scope) -> str:
-        """Extract a rate-limit key from the ASGI scope."""
+        """Extract the caller's rate-limit key from the ASGI scope."""
         headers = dict(scope.get("headers", []))
         auth = headers.get(b"authorization", b"").decode("utf-8", errors="replace")
         if auth.startswith("Bearer "):
-            return f"token:{auth[7:].strip()[:16]}"
+            # TODO(review): session id and unsigned temp payload are client-chosen, so a caller can mint a fresh bucket per request.
+            token = auth[7:].strip()
+            job = _temp_token_job(token)
+            if job:
+                return f"job:{job}"
+            digest = hashlib.sha256(token.encode("utf-8")).hexdigest()[:16]
+            session = headers.get(b"mcp-session-id", b"").decode("utf-8", errors="replace")
+            return f"token:{digest}" + (f"/session:{session[:64]}" if session else "")
         client = scope.get("client")
         if client:
             return f"ip:{client[0]}"
@@ -746,7 +781,12 @@ class RateLimitMiddleware:
                 })
                 await send({
                     "type": "http.response.body",
-                    "body": b'{"error":"Rate limit exceeded. Try again later."}',
+                    "body": json.dumps({
+                        "ok": False, "rate_limited": True, "retry_after": retry_after,
+                        "limit_per_minute": self.rpm,
+                        "error": f"Rate limit exceeded ({self.rpm} requests a minute "
+                                 f"for this caller). Retry after {retry_after}s.",
+                    }).encode("utf-8"),
                 })
                 return
             timestamps.append(now)

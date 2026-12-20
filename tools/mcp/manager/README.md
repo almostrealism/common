@@ -544,10 +544,45 @@ tools, before any PR lookup is routed to it. A workstream resolved from `target_
 alone is read only when it is in the caller's scope. Anything outside that scope is
 neither read nor described in a refusal, and the controller decides the submission.
 
-`queue_behind_inflight=true` submits anyway, for a caller who has decided the new work
-must follow the in-flight job — it does not reorder or wait, it simply submits now.
-Unlike `sensitive_file_protection_enabled` / `skip_agent_permission_prompts`, this is a
-normal caller decision, not a capability escalation, so an in-flight agent may set it.
+`concurrent_on_branch=true` submits anyway, for a caller who has decided the new job
+should run beside the in-flight one (for example, work on disjoint files). It does not
+reorder or wait: the job starts now. To run *after* the in-flight work, wait for that
+job to finish (`workstream_get_job`) and submit then. Unlike
+`sensitive_file_protection_enabled` / `skip_agent_permission_prompts`, this is a normal
+caller decision, not a capability escalation, so an in-flight agent may set it. The
+removed `queue_behind_inflight` flag, whose name promised the queueing it never did, is
+refused by name.
+
+### Submission preflight
+
+Before anything is sent to the controller, `workstream_submit_task` also refuses a job
+whose purpose is already void or whose instructions point at something that does not
+exist. Each refusal carries a machine-readable `refusal` code:
+
+- `unknown-id` / `unverifiable-id` — the prompt names a task, job or workstream id
+  (an id written beside one of those words) that does not resolve. Near matches are
+  listed. The prompt is never rewritten.
+- `preflight:task-closed`, `preflight:task-declined`, `preflight:task-merged` — the
+  `task_id` given is closed, declined, or its workstream's pull request merged after
+  the task was last updated.
+- `preflight:plan-not-approved` — the prompt asks to implement a `docs/plans/` document
+  whose header status is not `approved` or `in-progress`.
+- `invalid-deliverable` — `deliverable` is not `commit`, `commit:<path-glob>` or
+  `report`. A declared deliverable travels with the job; a job that ends without it is
+  FAILED with `deliverableMissing=` in its error.
+
+Every submission records `submittedBy` (the caller's token label and MCP session id),
+so the controller's job record tells an orchestrator's jobs apart from CI's.
+
+### Action log
+
+Every tool call is appended to a JSONL action log (`AR_MANAGER_ACTION_LOG`, default
+`~/.config/ar/action-log.jsonl`): caller, tool, arguments (long strings recorded as a
+hash, length and head; secret templates redacted), outcome (`ok`, `refused`,
+`rate-limited`, `error`) with the refusal code and text, and the ids the call read or
+created. The server refuses to start when a registered tool is not wrapped by the log.
+`action_log_query` (excluded from agent allowlists; refuses job tokens) filters it by
+caller, tool, time range, outcome and job id.
 
 The same labels are surfaced in the read tools so the signal is visible before a
 submission is even attempted: `workstream_get_status` and `workstream_context` add a
@@ -1052,7 +1087,11 @@ unscoped/superadmin token.
 ### Security
 
 - Timing-safe token comparison (`hmac.compare_digest`)
-- Per-client rate limiting (60 req/min sliding window)
+- Per-caller rate limiting (60 req/min sliding window), keyed per job for a job's
+  temporary token and per token and MCP session for a static token, so one busy
+  session does not throttle another. A refused call gets a structured 429 body
+  (`rate_limited`, `retry_after`, `limit_per_minute`). A GitHub rate limit reached
+  through the controller proxy is returned the same way, never as an empty success.
 - Tools withheld from agent jobs that change shared state (workspace and
   controller configuration, archiving and deleting workstreams, host-side secret
   rendering, tracker deletions and project or release changes) refuse a job's

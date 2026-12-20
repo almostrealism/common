@@ -871,6 +871,10 @@ public class CodingAgentJobEvent extends JobCompletionEvent {
         if (unpublished != null) {
             return failed(job.getTaskId(), job.getTaskString(), unpublished, null);
         }
+        String missing = job.workOutcome().describeMissing(job.enforceChanges().getDeliverable());
+        if (missing != null) {
+            return failed(job.getTaskId(), job.getTaskString(), missing, null);
+        }
         if (job.isEnforceChanges() && job.workOutcome().publishedNothing()) {
             return degraded(job.getTaskId(), job.getTaskString(),
                     "enforceChanges required a change, but the result was empty: nothing was committed on "

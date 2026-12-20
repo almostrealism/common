@@ -111,6 +111,7 @@ EXCLUDED_TOOLS = (
     "workspace_secret_list_names",
     "workspace_secret_render_file",
     "workstream_introspect",
+    "action_log_query",
 )
 
 # Restored to a dispatch-capable workstream's allowlist. Mirrors
