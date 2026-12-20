@@ -153,6 +153,11 @@ produced.
     when that job finishes, but `workstream_submit_task` accepts it only for shell jobs, and it
     submits a wake-up job rather than releasing a held one.
   - `started_after` skips a submission; it does not wait for anything.
+  - What *does* exist is controller-side cancellation. `PullRequestEventHandler` cancels a
+    branch's in-flight and pending jobs when its pull request is merged or closed: each job is
+    moved to `CANCELLED` by `JobStatsStore.cancelIfInFlight` and then sent through
+    `FlowTreeApiEndpoint.completeJob` as a `JobCompletionEvent` with status `CANCELLED`. That
+    cancels superseded work; it never holds a job back until another one finishes.
 - **There is no per-branch serialization.** `NodeGroup.routeJob` → `findNodeForJob`
   (`…/node/NodeGroup.java`) knows nothing of branches. The only lock is `WorkspaceLock`, an OS
   file lock on the host's clone directory (`…/jobs/WorkspaceLock.java`). Jobs on different hosts
@@ -415,7 +420,12 @@ question.
     than in memory as `DelayedJobQueue` is.
   - It releases the job when every predecessor reaches the condition.
   - If a predecessor ends in a status that does not satisfy the condition, it cancels the job
-    with `dependencyFailed=<jobId>:<status>`.
+    with `dependencyFailed=<jobId>:<status>`. The cancellation reuses the existing path
+    (`JobStatsStore.cancelIfInFlight`, then `completeJob` with `CANCELLED`, as
+    `PullRequestEventHandler` does) rather than adding a second one, so completion listeners and
+    F3's inbox see it like any other terminal status. A WAITING job was never dispatched, so the
+    fact that this path sends no signal to a worker does not matter here.
+    <!-- TODO(review): cancelIfInFlight only matches status SUBMITTED/STARTED; reusing it for a WAITING job means widening that predicate. -->
   - Unknown job ids are refused at submit (F4).
   - Cycles are impossible, because a job can only depend on jobs that already exist.
   - The release check runs in `completeJob`, next to `CompletionListenerFanout`.
@@ -801,7 +811,8 @@ ar-manager, not mocked tests. Stage 0 comes first so that every later stage can 
 
 **Live acceptance:**
 
-- Submit a trivial `report` job from an orchestrator token. `workstream_get_job` shows its
+- Submit a trivial probe job from an orchestrator token. (The `report` deliverable does not
+  exist until Stage 1, so this job is submitted without one.) `workstream_get_job` shows its
   `submittedBy` and `node`, and `action_log_query(tool="workstream_submit_task")` returns the
   call with full arguments and the created job id.
 - Trigger a collision refusal. The log has `outcome=refused, code=collision` with the refusal
@@ -967,7 +978,9 @@ ar-manager, not mocked tests. Stage 0 comes first so that every later stage can 
 8. **Retention.** Is 90 days for the action log acceptable, and may the weekly audit report quote
    prompt excerpts, which may name private-product work, or only hashes?
 9. **Removing `queue_behind_inflight`.** Is a clean break acceptable (callers passing it are
-   refused), consistent with the earlier removal of `model`/`effort`/`runners`?
+   refused), consistent with the earlier removal of `model`/`effort`/`default_runner`/`runners`?
+   That removal kept the parameters in the signature, out of the published schema, and refused
+   any non-empty value (`_reject_removed_config_params` in `tools/mcp/manager/phase_config.py`).
 10. **Incident 5a.** Does the owner hold a copy of the original `tracker_create_task` call (for
     example in the orchestrator's transcript)? The tracker no longer shows the invented id, and
     without the call it cannot be confirmed from records.
@@ -1003,4 +1016,6 @@ they are for the owner to weigh before approving.
     submitted with a prompt beginning "The owner has rejected this branch". Decide whether #1386
     lands first. If it does not, Stage 0 needs its own registry-level wrapper (and the "a tool
     without the wrapper fails startup" criterion its own mechanism), and the
-    `queue_behind_inflight` refusal in Stage 2 has to be an explicit argument check.
+    `queue_behind_inflight` refusal in Stage 2 has to be an explicit argument check. That check
+    has a working precedent: `_reject_removed_config_params` already refuses the removed
+    `model`/`effort`/`default_runner`/`runners` arguments without #1386 (see question 9).
