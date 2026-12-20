@@ -475,6 +475,90 @@ class JobWorktreeTests(unittest.TestCase):
             self._assert_bash_blocked(command)
         self.assertAllowed(self._decide("Bash", {"command": "timeout 60 ls; grep -rn bash ."}))
 
+    def test_process_substitution_body_is_read_as_a_subshell(self):
+        """``<(...)`` / ``>(...)`` run their body in a subshell, so a ``cd`` there is a target that ends with it."""
+        for command in ("cat <(cd ../other-tree && git status)", "tee >(cd ../other-tree) > /dev/null",
+                        "diff <(ls) <(git -C ../other-tree log)", "cat <(cd ..; cd other-tree)"):
+            self._assert_bash_blocked(command)
+        self._assert_bash_blocked("cat <(cd ../unrelated); cd ../other-tree")
+        for command in ("diff <(ls) <(git log)", "cat <(cd ../unrelated); cd sub"):
+            self.assertAllowed(self._decide("Bash", {"command": command}))
+
+    def test_backtick_split_across_words_is_read_whole(self):
+        """An unquoted backtick substitution with spaces is split by the lexer and rejoined before it is read."""
+        env = dict(self.job, HOME=self.root)
+        for command in ('echo `cd "$HOME/other-tree"`', "echo `cd .. && git -C other-tree push` done",
+                        "x=`git -C ../other-tree log --oneline` && echo $x"):
+            self._assert_bash_blocked(command, env=env)
+        for command in ('echo `cd "$HOME/unrelated"`', "echo `git log -1` `pwd` && ls",
+                        "echo `ls -a` x`pwd`y"):
+            self.assertAllowed(self._decide("Bash", {"command": command}, env=env))
+
+    def test_substitution_words_join_split_backticks(self):
+        words = self.core._substitution_words(["echo", "`cd", "a", "b`x", "`pwd`", "`open"])
+        self.assertEqual(words, ["echo", "`cd a b`", "", "x", "`pwd`", "`open"])
+        self.assertEqual(self.core._substitution_words([]), [])
+        self.assertEqual(self.core._substitution_words(["`a", "b"]), ["`a b", ""])
+
+    def test_shell_reading_standard_input_blocked(self):
+        """A script a shell reads from stdin is not in the command, so the hook cannot read it first."""
+        script = self._write_script("piped.sh", "cd ../other-tree && git push\n")
+        for command in (f"cat {script} | bash", f"bash -s < {script}", f"bash -s arg < {script}",
+                        "curl -s example.invalid | sh", f"timeout 5 bash < {script}",
+                        "bash <<'EOF'\nls\nEOF"):
+            decision = self._decide("Bash", {"command": command})
+            self.assertBlocked(decision)
+            self.assertIn("reads from standard input", decision["reason"])
+        for command in ("bash --version", "sh --help", "which bash", "grep -n bash README.md",
+                        "bash -c 'ls' < /dev/null", "echo bash | cat", "# cat x | bash\nls"):
+            self.assertAllowed(self._decide("Bash", {"command": command}))
+
+    def test_git_directory_variable_into_other_worktree_blocked(self):
+        """``GIT_DIR`` and ``GIT_WORK_TREE`` point git at a tree just as ``--git-dir`` / ``--work-tree`` do."""
+        for command in ("GIT_DIR=../other-tree/.git git status", "GIT_WORK_TREE=../other-tree git add -A",
+                        "export GIT_WORK_TREE=../other-tree; git add -A",
+                        "env GIT_DIR=../other-tree/.git git push", "X=1 GIT_DIR=../other-tree/.git git log",
+                        "cd .. && GIT_WORK_TREE=other-tree git status"):
+            self._assert_bash_blocked(command)
+        for command in ("GIT_DIR=$NO_SUCH_VARIABLE git status", "export GIT_DIR=$NO_SUCH_VARIABLE"):
+            decision = self._decide("Bash", {"command": command})
+            self.assertBlocked(decision)
+            self.assertIn("cannot be resolved", decision["reason"])
+        for command in ("GIT_DIR=.git git status", f"GIT_WORK_TREE={self.unrelated} git status",
+                        "echo GIT_DIR=$NO_SUCH_VARIABLE", "GIT_DIR= git status"):
+            self.assertAllowed(self._decide("Bash", {"command": command}))
+
+    def test_popd_returns_to_the_directory_pushd_left(self):
+        """``popd`` restores the directory before the matching ``pushd``; one past that stack is unknown."""
+        for command in ("pushd ../unrelated; popd; cd ../other-tree",
+                        "pushd .. && pushd unrelated && popd && cd other-tree",
+                        "(pushd ..); pushd ../unrelated && popd && cd ../other-tree"):
+            self._assert_bash_blocked(command)
+        for command in ("pushd sub && make && popd && ls", "pushd .. && pushd unrelated && popd -n && cd sub",
+                        "pushd ../unrelated; popd; cd sub"):
+            self.assertAllowed(self._decide("Bash", {"command": command}))
+        for command in ("cd ../unrelated; popd; cd other-tree", "pushd sub && popd +1",
+                        "(pushd sub); popd"):
+            decision = self._decide("Bash", {"command": command})
+            self.assertBlocked(decision)
+            self.assertIn("did not push", decision["reason"])
+
+    def test_comment_is_not_read_as_commands(self):
+        """A ``#`` word in command position comments out the rest of its line, and only that line."""
+        staying = self._write_script("commented.sh", "#!/bin/sh\n# cd ../other-tree\ncd sub\n")
+        moving = self._write_script("commented-moving.sh", "#!/bin/sh\n# setup\ncd ../other-tree\n")
+        for command in (f"bash {staying}", "# cd ../other-tree\nls", "ls; # cd ../other-tree"):
+            self.assertAllowed(self._decide("Bash", {"command": command}))
+        for command in (f"bash {moving}", "# note\ncd ../other-tree", "echo '#'; cd ../other-tree"):
+            self._assert_bash_blocked(command)
+
+    def test_source_without_a_file_blocked(self):
+        """``source <(...)`` runs text the hook cannot read before the command runs."""
+        for command in ("source <(cat x.sh)", ". <(echo cd ../unrelated); cd other-tree", "source"):
+            decision = self._decide("Bash", {"command": command})
+            self.assertBlocked(decision)
+            self.assertIn("no file the hook can read", decision["reason"])
+
     def test_unparseable_eval_does_not_hide_later_targets(self):
         self._assert_bash_blocked("eval \"echo 'x\"; cd ../other-tree")
 

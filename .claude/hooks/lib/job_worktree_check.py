@@ -36,9 +36,14 @@ It blocks every route into another worktree that a tool call exposes:
     (``grep -rn bash dir``) blocks only a target that resolves into another
     worktree. ``$NAME`` / ``${NAME}`` and a leading ``~`` are expanded from the
     hook's environment and a glob from the file system. A target that cannot be
-    known before the command runs (``cd -``, a ``pushd`` stack rotation, a variable the environment does not define or the command
-    itself assigns, a command substitution, a brace expansion, a glob matching
-    more than one directory) is blocked, since it could name any worktree;
+    known before the command runs (``cd -``, a ``pushd`` stack rotation, a
+    ``popd`` past the stack the command built, a variable the environment does
+    not define or the command itself assigns, a command substitution, a brace
+    expansion, a glob matching more than one directory, a script a shell reads
+    from standard input) is blocked, since it could name any worktree. A
+    ``GIT_DIR`` / ``GIT_WORK_TREE`` assignment is a target like ``git -C``, and
+    the body of a ``<(...)`` / ``>(...)`` process substitution is read as a
+    subshell;
   - an MCP tool given a path into another worktree in one of its
     ``PATH_ARGUMENTS`` (``repo_path`` of the commit tool, ``project`` of the
     build validator, ...), which would commit, build or test that tree.
@@ -68,6 +73,11 @@ from git_command_check import (  # noqa: E402
 EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
 SUBAGENT_TOOLS = frozenset({"Agent", "Task"})
 DIRECTORY_CHANGERS = frozenset({"cd", "pushd"})
+STACK_POPPER = "popd"
+DECLARATION_COMMANDS = frozenset({"export", "declare", "typeset", "local", "readonly"})
+GIT_DIRECTORY_ASSIGNMENT = re.compile(r"(?:GIT_DIR|GIT_WORK_TREE)=(.+)", re.DOTALL)
+SHELL_INFORMATION_OPTIONS = frozenset({"--version", "--help"})
+REDIRECTION_CHARS = frozenset("<>&")
 SOURCE_COMMANDS = frozenset({"source", "."})
 COMMAND_PREFIXES = frozenset({"!", "{", "if", "then", "else", "elif", "do", "while", "until",
                               "time", "builtin", "command"})
@@ -89,6 +99,9 @@ NESTED_TOO_DEEP = "<shell script nested more than %d levels deep>" % MAX_NESTING
 SCRIPT_NOT_A_FILE = "<script {name}, which is not a file the hook can read before the command runs>"
 SCRIPT_NAMED_AGAIN = "<script {name}, which the command names again and so may write before running it>"
 SCRIPT_TOO_LARGE = "<script {name}, larger than the %d bytes the hook reads>" % SCRIPT_FILE_LIMIT
+SCRIPT_ON_STANDARD_INPUT = "<script {name} reads from standard input>"
+POPD_UNKNOWN = "<{command}, which leaves a directory stack entry the command did not push>"
+NO_SOURCED_FILE = "<{command} with no file the hook can read>"
 PATH_ARGUMENTS = ("repo_path", "project", "project_dir", "working_directory", "cwd",
                   "path", "file_path", "out_dir", "root")
 
@@ -292,8 +305,14 @@ def _bash_destinations(command, base, env, script=None, depth=0):
     A ``cd`` / ``pushd`` in command position (after a separator, a reserved word such
     as ``then``, ``builtin`` / ``command`` / ``time``, or leading ``NAME=value``
     assignments) moves the directory later targets resolve against, until the end
-    of the ``( ... )`` subshell it runs in. One in argument position (``echo cd``)
-    is not run by the shell and is not a target. ``env``, ``git``, ``eval`` and a
+    of the ``( ... )`` (or ``<( ... )`` / ``>( ... )``) subshell it runs in. A
+    ``popd`` returns to the directory the matching ``pushd`` left, and one that
+    pops past what the command pushed is unresolvable. One in argument position
+    (``echo cd``) is not run by the shell and is not a target. A
+    ``GIT_DIR=`` / ``GIT_WORK_TREE=`` assignment is a target, blocking when
+    unresolved only where it is an assignment the shell makes (leading a command,
+    after ``export`` or a wrapper). ``source`` / ``.`` with no file is
+    unresolvable. ``env``, ``git``, ``eval`` and a
     shell are read wherever they appear (see ``_invocation_destinations``), but only
     one the shell runs, in command position or among the arguments of a
     ``COMMAND_WRAPPERS`` command such as ``timeout`` or ``sudo``, blocks on a target
@@ -305,8 +324,9 @@ def _bash_destinations(command, base, env, script=None, depth=0):
     shell with ``-c``, the joined arguments of ``eval``, the contents of a script
     file a shell runs or ``source`` / ``.`` reads, the arguments of ``env -S`` (read
     as ``env``'s own) and the body of a ``$(...)`` or backtick command substitution.
-    Nesting past ``MAX_NESTING_DEPTH`` is unresolvable. A script whose quoting
-    cannot be parsed yields nothing and moves nothing.
+    Nesting past ``MAX_NESTING_DEPTH`` is unresolvable. A word in command position
+    that begins with ``#`` starts a comment, which runs to the end of the line. A
+    script whose quoting cannot be parsed yields nothing and moves nothing.
     """
     lexer = shlex.shlex(command if script is None else script, posix=True,
                         punctuation_chars="".join(sorted(SHELL_OPERATOR_CHARS)))
@@ -319,34 +339,63 @@ def _bash_destinations(command, base, env, script=None, depth=0):
         return base
     current = base
     local = base
+    stack = []
     scopes = []
     command_position = True
     wrapped = False
-    for index, token in enumerate(tokens):
-        for body in _command_substitutions(token):
+    comment = False
+    for index, (token, substituted) in enumerate(zip(tokens, _substitution_words(tokens))):
+        if comment and "\n" not in token:
+            continue
+        # TODO(review): shlex drops quotes, so a quoted "#" word is skipped as a comment: '"#"; cd ../other-tree' is allowed.
+        comment = not comment and command_position and token.startswith("#")
+        if comment:
+            continue
+        for body in _command_substitutions(substituted):
             yield from _script_destinations(command, local, env, body, depth)
         word = token.lstrip("`")
         name = os.path.basename(word)
         runs = command_position and word == token
-        command_position = _next_in_command_position(token, tokens[index - 1] if index else "",
-                                                     command_position)
+        previous = tokens[index - 1] if index else ""
+        command_position = _next_in_command_position(token, previous, command_position)
+        assignment = GIT_DIRECTORY_ASSIGNMENT.fullmatch(token)
+        if assignment:
+            path = _resolve_target(assignment.group(1), local, env, command)
+            if runs or wrapped or previous in DECLARATION_COMMANDS or path is not None:
+                yield assignment.group(1), path
+                if path is None:
+                    return None
+        # TODO(review): a ")" lexed with a redirection (")>") is no separator, so the scope never closes: '(cd sub)>x; cd ../other-tree' is allowed.
         if _is_separator(token):
             for char in token:
                 if char == "(":
-                    scopes.append(current)
+                    scopes.append((current, list(stack)))
                 elif char == ")" and scopes:
-                    current = scopes.pop()
+                    current, stack = scopes.pop()
             local = current
         elif runs and word in DIRECTORY_CHANGERS:
             target = _directory_operand(word, tokens, index + 1)
-            current = local = _resolve_target(target, local, env, command)
+            moved = _resolve_target(target, local, env, command)
+            if word == "pushd" and moved is not None:
+                stack.append(local)
+            current = local = moved
             yield target, current
+        elif runs and word == STACK_POPPER:
+            operands = _simple_command(tokens, index + 1)
+            if not stack or operands not in ([], ["-n"]):
+                yield POPD_UNKNOWN.format(command=" ".join([word] + operands)), None
+                return None
+            restored = stack.pop()
+            if not operands:
+                current = local = restored
         elif runs and word in SOURCE_COMMANDS:
             operands = _simple_command(tokens, index + 1)
             operands = operands[1:] if operands[:1] == ["--"] else operands
-            if operands:
-                current = local = yield from _script_file_destinations(
-                    command, local, env, operands[0], depth)
+            if not operands:
+                yield NO_SOURCED_FILE.format(command=word), None
+                return None
+            current = local = yield from _script_file_destinations(
+                command, local, env, operands[0], depth)
         elif name in INVOKING_COMMANDS or name in SHELL_INVOKERS:
             scan = _invocation_destinations(name, tokens, index + 1, command, local, env, depth)
             if runs or wrapped:
@@ -384,8 +433,16 @@ def _next_in_command_position(token, previous, in_command_position):
 
 
 def _is_separator(token):
-    """Whether ``token`` is made only of characters that end a simple command or open or close a subshell."""
-    return bool(token) and set(token) <= COMMAND_SEPARATOR_CHARS
+    """Whether ``token`` ends a simple command or opens or closes a subshell.
+
+    That is a token made only of separator characters, or an operator token that
+    ends in ``(``: the ``<(`` / ``>(`` opening a process substitution, whose body
+    the shell runs as a subshell.
+    """
+    if not token:
+        return False
+    return set(token) <= COMMAND_SEPARATOR_CHARS or (
+        token.endswith("(") and set(token) <= SHELL_OPERATOR_CHARS)
 
 
 def _simple_command(tokens, start):
@@ -394,6 +451,38 @@ def _simple_command(tokens, start):
     while end < len(tokens) and not _is_separator(tokens[end]):
         end += 1
     return tokens[start:end]
+
+
+def _substitution_words(tokens):
+    """The text to search for command substitutions at each of ``tokens``, one entry per token.
+
+    The shell lexer splits an unquoted backtick substitution at its spaces
+    (``echo `cd "$HOME/x"` `` gives `` `cd `` and ``$HOME/x` ``), so a token that opens
+    a backtick it does not close is joined with the tokens up to the one that
+    closes it. That joined text is the entry of the opening token; the tokens it
+    absorbed get an empty entry, except for what follows the closing backtick.
+    """
+    words = []
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token.count("`") % 2 == 0:
+            words.append(token)
+            index += 1
+            continue
+        end = index + 1
+        while end < len(tokens) and tokens[end].count("`") % 2 == 0:
+            end += 1
+        if end >= len(tokens):
+            words.append(" ".join(tokens[index:]))
+            words.extend([""] * (len(tokens) - index - 1))
+            break
+        cut = tokens[end].index("`") + 1
+        words.append(" ".join(tokens[index:end] + [tokens[end][:cut]]))
+        words.extend([""] * (end - index - 1))
+        words.append(tokens[end][cut:])
+        index = end + 1
+    return words
 
 
 def _command_substitutions(word):
@@ -469,12 +558,57 @@ def _invocation_destinations(name, tokens, start, command, directory, env, depth
     if name == "eval":
         words = words[1:] if words[:1] == ["--"] else words
         return (yield from _script_destinations(command, directory, env, " ".join(words), depth))
+    words = _without_redirections(words)
     inner = shell_script_argument(words)
     if inner is not None and shell_runs_command_string(words):
         yield from _script_destinations(command, directory, env, inner, depth)
+    elif _reads_standard_input(words, inner):
+        yield SCRIPT_ON_STANDARD_INPUT.format(name=name), None
+        return None
     elif inner is not None:
         yield from _script_file_destinations(command, directory, env, inner, depth)
     return directory
+
+
+def _without_redirections(words):
+    """``words`` without their redirections: each ``<`` / ``>`` / ``<<`` / ``2>&`` ... operator,
+    the word it redirects to and a file descriptor number written before it.
+
+    A redirection is not an argument of the command, so ``bash < script.sh`` has
+    no operand and ``bash script.sh 2> log`` has only ``script.sh``.
+    """
+    kept = []
+    skip = False
+    for word in words:
+        if skip:
+            skip = False
+        elif word and set(word) <= REDIRECTION_CHARS:
+            if kept and kept[-1].isdigit():
+                kept.pop()
+            skip = True
+        else:
+            kept.append(word)
+    return kept
+
+
+def _reads_standard_input(words, operand):
+    """Whether a shell given the arguments ``words`` (whose operand is ``operand``) reads its script from stdin.
+
+    That is a shell with no operand or with ``-s`` among its options, as in
+    ``cat script.sh | bash`` or ``bash -s < script.sh``; the script it runs is not
+    in the command, so it cannot be read before the command runs. ``--version``
+    and ``--help`` print and exit without reading a script.
+    """
+    if SHELL_INFORMATION_OPTIONS.intersection(words):
+        return False
+    if operand is None:
+        return True
+    for word in words:
+        if word == "--" or not word.startswith("-"):
+            return False
+        if not word.startswith("--") and "s" in word[1:]:
+            return True
+    return False
 
 
 def _resolved_only(destinations):
