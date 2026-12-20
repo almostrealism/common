@@ -672,11 +672,24 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 		}
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The sidecar file is rewritten before this returns. When it cannot be, the
+	 * removed origins are put back in the in-memory map before the failure is thrown,
+	 * so memory keeps matching the file and a retry rewrites it.</p>
+	 */
 	@Override
 	public void removePendingOrigins(String identifier) {
 		synchronized (writeLock) {
-			if (loadedPendingOrigins().remove(identifier) != null) {
+			List<SampleOrigin> removed = loadedPendingOrigins().remove(identifier);
+			if (removed == null) return;
+
+			try {
 				writePendingOrigins();
+			} catch (RuntimeException e) {
+				pendingOrigins.put(identifier, removed);
+				throw e;
 			}
 		}
 	}

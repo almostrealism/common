@@ -663,4 +663,46 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 			reopened.close();
 		}
 	}
+
+	/**
+	 * A removal whose sidecar rewrite fails keeps the origins in memory, matching the
+	 * file, so a retry once the write can succeed rewrites the file instead of being
+	 * skipped as already removed.
+	 */
+	@Test(timeout = 60000)
+	public void failedPendingOriginRemovalIsRetried() throws IOException {
+		File dir = Files.createTempDirectory("pending-origins-removal-failure").toFile();
+		File blocker = new File(dir, "pending.origins.tmp");
+
+		ProtobufWaveDetailsStore store = new ProtobufWaveDetailsStore(dir);
+		try {
+			store.putPendingOrigin("a", ORIGIN);
+			store.putPendingOrigin("b", ORIGIN);
+
+			Assert.assertTrue(blocker.mkdirs());
+			try {
+				store.removePendingOrigins("a");
+				Assert.fail("the sidecar rewrite should have failed");
+			} catch (UncheckedIOException expected) {
+				// the rewrite is blocked by the directory at the temporary path
+			}
+			Assert.assertEquals("a failed removal keeps the origin pending in memory",
+					List.of(ORIGIN), store.pendingOrigins().get("a"));
+
+			Assert.assertTrue(blocker.delete());
+			store.removePendingOrigins("a");
+			Assert.assertNull(store.pendingOrigins().get("a"));
+		} finally {
+			store.close();
+		}
+
+		ProtobufWaveDetailsStore reopened = new ProtobufWaveDetailsStore(dir);
+		try {
+			Assert.assertNull("the retried removal reached the file",
+					reopened.pendingOrigins().get("a"));
+			Assert.assertEquals(List.of(ORIGIN), reopened.pendingOrigins().get("b"));
+		} finally {
+			reopened.close();
+		}
+	}
 }
