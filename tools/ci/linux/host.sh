@@ -16,24 +16,30 @@ set -euo pipefail
 #      the distribution's is older than 3.9, which jobs need) and the claude
 #      CLI (from npm, under the account's home), and puts the account in the
 #      docker group when the machine has container Nodes.
-#   3. Detects the machine (CPUs, memory, NVIDIA GPU, Docker), proposes how
+#   3. Gives the account GitHub access over SSH, which jobs clone and push
+#      with: records GitHub's host keys (read from its API over HTTPS) and,
+#      when GitHub does not accept the account's key, generates one if there
+#      is none, prints it to be added to GitHub and waits until it is.
+#   4. Detects the machine (CPUs, memory, NVIDIA GPU, Docker), proposes how
 #      many Nodes to run and writes the account's nodes.properties and
 #      agent.env from the answers. GPU Nodes need no configuration: the host
 #      Server labels a Node that runs on a GPU machine itself (gpu=cuda).
-#   4. Installs the account's deploy-agent runner (tools/ci/linux/fleet.sh
+#   5. Installs the account's deploy-agent runner (tools/ci/linux/fleet.sh
 #      install --instance deploy-agent-<server>), which registers it with
 #      GitHub and lists the machine for deploys in its own repository
 #      variable, FLOWTREE_AGENT_HOST_<SERVER>; every deploy installs to each
 #      host so listed.
-#   5. Builds and installs the host Server as the account from a clone of the
+#   6. Builds and installs the host Server as the account from a clone of the
 #      repository, registers its systemd unit (the step that needs root), and
 #      waits until it is connected to the controller.
 #
 # It asks only for what it cannot find out or should not assume: this host's
 # name (proposing the short hostname), the controller's address, the number of
-# Nodes (with a proposal), the Claude token and the GitHub token.
+# Nodes (with a proposal), the Claude token and the GitHub token, and waits
+# for the account's SSH key to be added to GitHub when it is not already.
 # Each can be given up front instead, and --yes accepts every proposal, so a
-# machine can be added unattended.
+# machine can be added unattended (a key GitHub does not accept is then
+# printed with a warning, and the rest of the setup goes on).
 #
 # Re-running it is safe. Files it wrote before are kept (--reconfigure writes
 # them again), the runner install is repeated (which is how it is updated),
@@ -318,6 +324,25 @@ checkout_branch() {
     esac
 }
 
+# The GitHub account the service account's SSH key authenticates as, or
+# nothing when GitHub refuses it or cannot be reached. GitHub's host key must
+# already be known: an unknown one fails here rather than being trusted.
+github_account() {
+    local out
+    out="$(as_service ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20 \
+        -T git@github.com 2>&1 || true)"
+    sed -n "s/^Hi \([^!]*\)! You've successfully authenticated.*/\1/p" <<< "${out}" | head -n 1
+}
+
+# Adds each "github.com <key>" line on stdin that FILE lacks to FILE, as the
+# service account, owner-only; lines already there are left as they are.
+trust_github_host_keys() {
+    as_service /bin/sh -c 'PATH=/usr/bin:/bin; umask 077; touch "$1" || exit 1
+        while IFS= read -r line; do
+            grep -qxF "${line}" "$1" || printf "%s\n" "${line}" >> "$1" || exit 1
+        done' _ "$1"
+}
+
 # ── 1. Account ──────────────────────────────────────────────────────
 
 echo "Setting up ${SERVER} as a FlowTree agent host (service account: ${SERVICE_USER})"
@@ -344,7 +369,7 @@ as_service /bin/sh -c 'umask 022 && mkdir -p "$1"' _ "${AGENT_HOME}"
 
 PACKAGES=()
 [ -n "$(jdk_dir)" ] || PACKAGES+=("openjdk-${EXPECTED_JDK_MAJOR}-jdk-headless")
-for tool in jq:jq ss:iproute2 ps:procps; do
+for tool in jq:jq ss:iproute2 ps:procps ssh:openssh-client; do
     command -v "${tool%%:*}" >/dev/null 2>&1 || PACKAGES+=("${tool#*:}")
 done
 NEED_CLAUDE=false
@@ -415,7 +440,51 @@ if [ "${NEED_CLAUDE}" = true ]; then
 fi
 echo "  ✓ claude $(as_service claude --version 2>/dev/null | head -1)"
 
-# ── 3. Nodes and agent settings ─────────────────────────────────────
+# ── 3. GitHub access ────────────────────────────────────────────────
+
+# Jobs clone and push over SSH as the service account, with its own key. The
+# host keys come from GitHub's API over HTTPS, so a job's first clone neither
+# stops at the unknown-host question nor trusts whatever key it is shown.
+SSH_DIR="${SERVICE_HOME}/.ssh"
+GITHUB_KEY="${SSH_DIR}/id_ed25519"  # temporary-identifier-ok: an SSH key type, not an id
+as_service /bin/sh -c 'umask 077 && mkdir -p "$1"' _ "${SSH_DIR}"
+GITHUB_HOST_KEYS="$(curl -fsSL --connect-timeout 20 --max-time 60 https://api.github.com/meta \
+    | jq -r '.ssh_keys[]? | "github.com " + .' || true)"
+if [ -z "${GITHUB_HOST_KEYS}" ]; then
+    echo "ERROR: could not read GitHub's SSH host keys from https://api.github.com/meta." >&2
+    exit 1
+fi
+trust_github_host_keys "${SSH_DIR}/known_hosts" <<< "${GITHUB_HOST_KEYS}"
+
+GITHUB_ACCOUNT="$(github_account)"
+if [ -z "${GITHUB_ACCOUNT}" ]; then
+    if ! sudo test -f "${GITHUB_KEY}"; then
+        echo "  Generating an SSH key for ${SERVICE_USER} (${GITHUB_KEY})"
+        as_service ssh-keygen -q -t ed25519 -N "" -C "${SERVICE_USER}@${SERVER}" -f "${GITHUB_KEY}"
+    fi
+    echo ""
+    echo "  GitHub does not accept ${SERVICE_USER}'s SSH key yet. Add this public key to the"
+    echo "  account the agents push as (Settings > SSH and GPG keys > New SSH key), or to the"
+    echo "  repository as a deploy key with write access:"
+    echo ""
+    echo "    $(as_service ssh-keygen -y -f "${GITHUB_KEY}") ${SERVICE_USER}@${SERVER}"
+    echo ""
+    while [ -z "${GITHUB_ACCOUNT}" ] && [ "${ASSUME_YES}" != true ] && have_tty; do
+        printf '  Press Enter once it is added, or type skip: ' > /dev/tty
+        REPLY_TEXT=""
+        IFS= read -r REPLY_TEXT < /dev/tty || REPLY_TEXT=skip
+        [ "${REPLY_TEXT}" != skip ] || break
+        GITHUB_ACCOUNT="$(github_account)"
+        [ -n "${GITHUB_ACCOUNT}" ] || echo "  GitHub still refuses the key." >&2
+    done
+fi
+if [ -n "${GITHUB_ACCOUNT}" ]; then
+    echo "  ✓ ${SERVICE_USER} reaches GitHub over SSH as ${GITHUB_ACCOUNT}"
+else
+    echo "  WARNING: jobs here cannot clone until GitHub accepts that key; run this again to check." >&2
+fi
+
+# ── 4. Nodes and agent settings ─────────────────────────────────────
 
 CPUS="$(nproc)"
 MEMORY_GB="$(awk '/^MemTotal:/ { print int($2 / 1048576) }' /proc/meminfo)"
@@ -543,12 +612,12 @@ else
     echo "  ✓ Keeping ${ENV_FILE} (--reconfigure writes it again)"
 fi
 
-# ── 4. Deploy runner ────────────────────────────────────────────────
+# ── 5. Deploy runner ────────────────────────────────────────────────
 
 echo ""
 "${SCRIPT_DIR}/fleet.sh" install --instance "deploy-agent-${SERVER}" --user "${SERVICE_USER}"
 
-# ── 5. First install of the host Server ─────────────────────────────
+# ── 6. First install of the host Server ─────────────────────────────
 
 echo ""
 if [ "$(systemctl show -p ActiveState --value "${AGENT_UNIT}.service" 2>/dev/null)" = active ]; then

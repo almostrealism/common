@@ -30,17 +30,29 @@ reinstalls it there. Nothing else is done on the machine, then or later.
    image builds with, from Apache, when the distribution's is older than 3.9),
    and the claude CLI under the account's own npm prefix. When the machine
    gets container Nodes, the account joins the `docker` group.
-3. Detects the CPUs, memory, NVIDIA GPU and Docker, proposes a number of
+3. Gives that account GitHub access over SSH, which jobs clone and push
+   with. It records GitHub's host keys in `~flowtree/.ssh/known_hosts`, read
+   from `https://api.github.com/meta` so nothing is trusted on first sight.
+   When GitHub does not accept the account's key it generates
+   `~flowtree/.ssh/id_ed25519` (if there is none), prints the public key and <!-- temporary-identifier-ok: an SSH key type, not an id -->
+   waits while you add it to GitHub: to the account the agents push as
+   (Settings > SSH and GPG keys), or to the repository as a deploy key with
+   write access. On a re-run that already reaches GitHub it only says so.
+   This is the key of the host Nodes. Container Nodes clone with the keys in
+   `SSH_KEY_DIR` (see `agent.env.example`), which the setup does not fill: the
+   container's account is not the service account, so it cannot read a key
+   that only the service account may.
+4. Detects the CPUs, memory, NVIDIA GPU and Docker, proposes a number of
    Nodes, and writes `~flowtree/flowtree-agent/nodes.properties` and
    `agent.env`. A host Node on a GPU machine needs no configuration: the
    Server labels it `gpu=cuda` itself (`gpu=metal` on a Mac), so a job that
    requires `gpu:cuda` lands only there.
-4. Installs the deploy-agent runner as that account (the next section), which
+5. Installs the deploy-agent runner as that account (the next section), which
    also lists the machine in its own repository variable,
    `FLOWTREE_AGENT_HOST_<SERVER>`.
    The deploy workflow installs to every host on that list, so adding a
    machine never edits the workflow.
-5. Builds the host Server as the account from a clone of the repository,
+6. Builds the host Server as the account from a clone of the repository,
    registers its systemd unit (the one step that needs root, run from your
    checkout, never the account's), and waits until it is connected. The
    clone is a fresh one of `--ref` (default `master`), not your checkout, so
@@ -57,6 +69,11 @@ machine can be added unattended with `--yes`:
 | the Nodes to run, with a proposal | `--host-nodes N --container-nodes M` |
 | the Claude token for the agent | `--token-file FILE` (or `CLAUDE_CODE_OAUTH_TOKEN`) |
 | the GitHub token for the runner | `GITHUB_PAT` |
+
+When GitHub does not accept the account's SSH key, it also waits while you
+add the key it prints. With `--yes`, or with no terminal, it prints the key
+with a warning and goes on; jobs on the host cannot clone until the key is
+added, and running the setup again checks it.
 
 The GitHub token needs the `repo` scope (classic), or Administration and
 Variables read/write on the repository (fine-grained): the first to register

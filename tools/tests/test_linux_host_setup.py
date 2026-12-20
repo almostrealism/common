@@ -434,5 +434,89 @@ class BuildBranchTests(unittest.TestCase):
         self.assertLess(warning, src.index("\nsudo -v"))
 
 
+def _run_function(name, call, stdin="", path_dir=None):
+    """Runs host.sh's function NAME, with as_service running commands directly, then CALL."""
+    match = re.search(r"^%s\(\) \{\n.*?^\}\n" % name, _source(), re.M | re.S)
+    if match is None:
+        raise AssertionError("no %s in %s" % (name, _HOST))
+    env = dict(os.environ)
+    if path_dir is not None:
+        env["PATH"] = path_dir + os.pathsep + env["PATH"]
+    return subprocess.run(["bash", "-c", 'as_service() { "$@"; }\n' + match.group(0) + call],
+                          input=stdin, capture_output=True, text=True, timeout=30, env=env)
+
+
+class GithubAccessTests(unittest.TestCase):
+    """Jobs clone over SSH as the service account, so the setup gives it GitHub access."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    def _ssh_answers(self, text, code):
+        with open(os.path.join(self.dir, "ssh"), "w") as handle:
+            handle.write("#!/bin/sh\nprintf '%%s\\n' %s >&2\nexit %d\n"
+                         % ("'" + text.replace("'", "'\\''") + "'", code))
+        os.chmod(os.path.join(self.dir, "ssh"), 0o755)
+
+    def test_an_accepted_key_names_the_github_account(self):
+        self._ssh_answers("Hi flowtree-bot! You've successfully authenticated, "
+                          "but GitHub does not provide shell access.", 1)
+        result = _run_function("github_account", "github_account\n", path_dir=self.dir)
+        self.assertEqual("flowtree-bot\n", result.stdout)
+
+    def test_a_refused_key_names_no_account(self):
+        self._ssh_answers("git@github.com: Permission denied (publickey).", 255)
+        result = _run_function("github_account", "github_account\n", path_dir=self.dir)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("", result.stdout)
+
+    def test_an_unknown_host_key_is_refused_not_trusted(self):
+        src = _source()
+        check = src[src.index("github_account() {"):src.index("trust_github_host_keys() {")]
+        self.assertIn("StrictHostKeyChecking=yes", check)
+        self.assertIn("BatchMode=yes", check)
+        self.assertNotIn("accept-new", src)
+        self.assertIn("https://api.github.com/meta", src)
+
+    def test_host_keys_are_added_once_and_existing_lines_kept(self):
+        known = os.path.join(self.dir, "known_hosts")
+        with open(known, "w") as handle:
+            handle.write("other.example ssh-ed25519 AAAAother\ngithub.com ssh-ed25519 AAAAone\n")
+        keys = "github.com ssh-ed25519 AAAAone\ngithub.com ecdsa-sha2-nistp256 AAAAtwo\n"
+        for _ in range(2):
+            result = _run_function("trust_github_host_keys",
+                                   'trust_github_host_keys "%s"\n' % known, stdin=keys)
+            self.assertEqual(0, result.returncode, result.stderr)
+        with open(known) as handle:
+            self.assertEqual(["other.example ssh-ed25519 AAAAother",
+                              "github.com ssh-ed25519 AAAAone",
+                              "github.com ecdsa-sha2-nistp256 AAAAtwo"],
+                             handle.read().splitlines())
+
+    def test_a_new_known_hosts_file_is_owner_only(self):
+        known = os.path.join(self.dir, "known_hosts")
+        result = _run_function("trust_github_host_keys", 'trust_github_host_keys "%s"\n' % known,
+                               stdin="github.com ssh-ed25519 AAAAone\n")  # temporary-identifier-ok: an SSH key type, not an id
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(0o600, os.stat(known).st_mode & 0o777)
+
+    def test_access_is_settled_before_jobs_can_reach_the_host(self):
+        src = _source()
+        step = src.index("# ── 3. GitHub access")
+        self.assertLess(src.index("# ── 2. Tools"), step)
+        self.assertLess(step, src.index('"${SCRIPT_DIR}/fleet.sh" install'))
+        self.assertLess(step, src.index('as_service /bin/bash "${INSTALLER}"'))
+        self.assertIn("ssh:openssh-client", src[:step])
+
+    def test_a_key_is_generated_only_when_there_is_none(self):
+        src = _source()
+        step = src[src.index("# ── 3. GitHub access"):src.index("# ── 4. Nodes")]
+        keygen = step.index("ssh-keygen -q -t ed25519")
+        self.assertIn('if ! sudo test -f "${GITHUB_KEY}"', step[:keygen])
+        self.assertIn('-N ""', step[keygen:keygen + 120])
+        self.assertIn('[ "${ASSUME_YES}" != true ] && have_tty', step)
+
+
 if __name__ == "__main__":
     unittest.main()
