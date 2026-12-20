@@ -115,6 +115,37 @@ class TestPromptIds(_SubmitTestBase):
             f"task id: {_REAL_TASK}, Job `{_JOB}`, commit abcdef0123, tasks deadbeef")
         self.assertEqual([("task", _REAL_TASK), ("job", _JOB), ("task", "deadbeef")], refs)
 
+    def test_references_beyond_the_limit_are_still_returned(self):
+        count = id_guard._MAX_PROMPT_REFERENCES + 5
+        jobs = [str(uuid.uuid4()) for _ in range(count)]
+        refs = id_guard.prompt_references(" ".join(f"job {j}" for j in jobs))
+        self.assertEqual([("job", j) for j in jobs], refs)
+
+    def test_prompt_over_the_limit_is_refused_before_any_lookup(self):
+        jobs = [str(uuid.uuid4()) for _ in range(id_guard._MAX_PROMPT_REFERENCES)]
+        prompt = " ".join(f"job {j}" for j in jobs) + f" then fix task {_INVENTED_TASK}."
+        with patch.object(server, "_controller_get") as controller:
+            result = self.submit(prompt)
+        self.assertFalse(result["ok"])
+        self.assertEqual("too-many-ids", result["refusal"])
+        self.assertEqual(id_guard._MAX_PROMPT_REFERENCES + 1, result["count"])
+        self.assertEqual(id_guard._MAX_PROMPT_REFERENCES, result["limit"])
+        controller.assert_not_called()
+        self.mocks["tracker"].assert_not_called()
+        self.mocks["post"].assert_not_called()
+
+    def test_prompt_at_the_limit_checks_its_last_reference(self):
+        jobs = [str(uuid.uuid4()) for _ in range(id_guard._MAX_PROMPT_REFERENCES - 1)]
+        prompt = " ".join(f"job {j}" for j in jobs) + f" then fix task {_INVENTED_TASK}."
+        with patch.object(server, "_controller_get",
+                          side_effect=lambda path, *a, **k: {"jobId": path.rsplit("/", 1)[-1]}):
+            result = self.submit(prompt)
+        self.assertFalse(result["ok"])
+        self.assertEqual("unknown-id", result["refusal"])
+        self.assertEqual([("task", _INVENTED_TASK)],
+                         [(p["kind"], p["id"]) for p in result["problems"]])
+        self.mocks["post"].assert_not_called()
+
     def test_existing_job_id_is_accepted(self):
         with patch.object(server, "_controller_get",
                           return_value={"jobId": _JOB, "status": "SUCCESS"}):

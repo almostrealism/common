@@ -33,7 +33,8 @@ _PROMPT_REFERENCE = re.compile(
     r"([0-9a-f]{8}(?:-[0-9a-f]{1,12}){0,4})(?![0-9a-z])",
     re.IGNORECASE)
 
-# The most prompt references checked per submission, bounding the lookups.
+# The most prompt references a submission may carry. Each one is looked up, so
+# a prompt naming more is refused whole rather than checked in part.
 _MAX_PROMPT_REFERENCES = 20
 
 _COPY_HINT = "copy ids from a tool result (tracker_list_tasks, workstream_list, " \
@@ -195,16 +196,15 @@ def prompt_references(prompt: str) -> list:
         prompt: The prompt text.
 
     Returns:
-        Distinct pairs in order of appearance, lower-cased kind, at most
-        :data:`_MAX_PROMPT_REFERENCES`.
+        Every distinct pair, in order of appearance, with the kind lower-cased.
+        The list is never truncated: :func:`prompt_id_refusal` refuses a
+        prompt naming more than :data:`_MAX_PROMPT_REFERENCES` of them.
     """
     found = []
     for match in _PROMPT_REFERENCE.finditer(prompt or ""):
         pair = (match.group(1).lower(), match.group(2))
         if pair not in found:
             found.append(pair)
-        if len(found) >= _MAX_PROMPT_REFERENCES:
-            break
     return found
 
 
@@ -215,17 +215,31 @@ def prompt_id_refusal(prompt: str) -> Optional[dict]:
     real record of that kind. A prefix is refused with the full id it
     expands to (the prompt is not rewritten for the caller), and an invented
     completion of a real prefix is refused with the real id sharing that
-    prefix.
+    prefix. A prompt naming more than :data:`_MAX_PROMPT_REFERENCES` ids is
+    refused before any lookup, since checking only some of them would let an
+    invented id through behind the others.
 
     Args:
         prompt: The job prompt.
 
     Returns:
         None when every referenced id resolves, else a failure dict with the
-        refusal code ``unknown-id`` listing each problem under ``problems``.
+        refusal code ``unknown-id`` listing each problem under ``problems``,
+        or ``too-many-ids`` when the prompt names more ids than are checked.
     """
+    references = prompt_references(prompt)
+    if len(references) > _MAX_PROMPT_REFERENCES:
+        return {
+            "ok": False,
+            "refusal": "too-many-ids",
+            "count": len(references),
+            "limit": _MAX_PROMPT_REFERENCES,
+            "error": (f"The prompt names {len(references)} task, job or workstream ids; "
+                      f"at most {_MAX_PROMPT_REFERENCES} are checked per submission. "
+                      "Name fewer records, or split the work into several jobs."),
+        }
     problems = []
-    for kind, value in prompt_references(prompt):
+    for kind, value in references:
         refusal = require_existing(kind, value)
         if refusal:
             problems.append(refusal)

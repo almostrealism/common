@@ -562,6 +562,8 @@ exist. Each refusal carries a machine-readable `refusal` code:
 - `unknown-id` / `unverifiable-id` — the prompt names a task, job or workstream id
   (an id written beside one of those words) that does not resolve. Near matches are
   listed. The prompt is never rewritten.
+- `too-many-ids` — the prompt names more task, job or workstream ids than one
+  submission checks (20); it is refused whole rather than checked in part.
 - `preflight:task-closed`, `preflight:task-declined`, `preflight:task-merged` — the
   `task_id` given is closed, declined, or its workstream's pull request merged after
   the task was last updated. Without `task_id`, every task the prompt names gets the
