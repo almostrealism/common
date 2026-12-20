@@ -139,11 +139,12 @@ public class Qwen3MoeConfig extends Qwen3Config {
 	 * @param text    the decoder's section of {@code config.json}
 	 * @param seqLen  number of positions the key and value caches hold
 	 * @return the configuration
+	 * @throws IllegalArgumentException if a field is absent or does not have its published JSON type
 	 */
 	public static Qwen3MoeConfig fromCheckpoint(WeightGroup weights, JsonNode text, int seqLen) {
-		return fromCheckpoint(weights, text.required("num_experts_per_tok").asInt(),
-				text.required("norm_topk_prob").asBoolean(), text.required("rope_theta").asDouble(),
-				text.required("rms_norm_eps").asDouble(), seqLen);
+		return fromCheckpoint(weights, CheckpointJson.integer(text, "num_experts_per_tok"),
+				CheckpointJson.bool(text, "norm_topk_prob"), CheckpointJson.number(text, "rope_theta"),
+				CheckpointJson.number(text, "rms_norm_eps"), seqLen);
 	}
 
 	/**

@@ -1,7 +1,6 @@
 package org.almostrealism.ml.qwen3;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.ml.tokenization.ByteLevelBPETokenizer;
 import org.almostrealism.ml.tokenization.RegexPreTokenizer;
@@ -94,9 +93,6 @@ public class Qwen3Tokenizer extends ByteLevelBPETokenizer implements ConsoleFeat
 	/** Unknown token ID ({@code <unk>}). */
 	public static final int UNK_TOKEN = 128244;
 
-	/** Reads the JSON files a Hugging Face checkpoint publishes beside its weights. */
-	private static final ObjectMapper JSON = new ObjectMapper();
-
 	/** BPE merge priority scores read from the tokenizer binary; higher is preferred. */
 	private final float[] vocabScores;
 
@@ -160,16 +156,18 @@ public class Qwen3Tokenizer extends ByteLevelBPETokenizer implements ConsoleFeat
 	 * @param directory the checkpoint directory
 	 * @return the tokenizer
 	 * @throws IOException if one of the three files cannot be read
+	 * @throws IllegalArgumentException if {@code vocab.json} is not an object of integer ids, or
+	 *                                  {@code added_tokens_decoder} is not an object of token objects
 	 */
 	public static Qwen3Tokenizer fromCheckpoint(String directory) throws IOException {
 		Path path = Paths.get(directory);
-		JsonNode entries = JSON.readTree(path.resolve("vocab.json").toFile());
-		JsonNode added = JSON.readTree(path.resolve("tokenizer_config.json").toFile())
-				.required("added_tokens_decoder");
+		JsonNode entries = CheckpointJson.read(path.resolve("vocab.json"));
+		JsonNode added = CheckpointJson.object(
+				CheckpointJson.read(path.resolve("tokenizer_config.json")), "added_tokens_decoder");
 
 		Map<String, Integer> ids = new HashMap<>();
-		entries.properties().forEach(e -> ids.put(e.getKey(), e.getValue().asInt()));
-		added.properties().forEach(e -> ids.put(content(e), Integer.parseInt(e.getKey())));
+		entries.properties().forEach(e -> ids.put(e.getKey(), CheckpointJson.integer(entries, e.getKey())));
+		added.properties().forEach(e -> ids.put(content(added, e.getKey()), Integer.parseInt(e.getKey())));
 
 		String[] vocab = new String[ids.values().stream().mapToInt(Integer::intValue).max().orElse(-1) + 1];
 		ids.forEach((token, id) -> vocab[id] = token);
@@ -180,11 +178,11 @@ public class Qwen3Tokenizer extends ByteLevelBPETokenizer implements ConsoleFeat
 		}
 
 		Qwen3Tokenizer tokenizer = new Qwen3Tokenizer(vocab, new float[vocab.length]);
-		for (Map.Entry<String, JsonNode> e : added.properties()) {
-			int id = Integer.parseInt(e.getKey());
-			(flag(e, "normalized") ? tokenizer.normalizedAddedTokens : tokenizer.addedTokens)
-					.put(content(e), id);
-			if (flag(e, "special")) tokenizer.specialAddedTokens.add(id);
+		for (String key : added.properties().stream().map(Map.Entry::getKey).toList()) {
+			int id = Integer.parseInt(key);
+			(flag(added, key, "normalized") ? tokenizer.normalizedAddedTokens : tokenizer.addedTokens)
+					.put(content(added, key), id);
+			if (flag(added, key, "special")) tokenizer.specialAddedTokens.add(id);
 		}
 
 		tokenizer.loadMergesFromFile(path.resolve("merges.txt"));
@@ -213,23 +211,27 @@ public class Qwen3Tokenizer extends ByteLevelBPETokenizer implements ConsoleFeat
 	/**
 	 * Returns the text of one entry of {@code added_tokens_decoder}.
 	 *
-	 * @param entry the entry, keyed by token id
+	 * @param added the {@code added_tokens_decoder} object
+	 * @param id    the entry's key, its token id
 	 * @return its {@code content}
+	 * @throws IllegalArgumentException if the entry is not an object or its content is not a string
 	 */
-	private static String content(Map.Entry<String, JsonNode> entry) {
-		return entry.getValue().required("content").asText();
+	private static String content(JsonNode added, String id) {
+		return CheckpointJson.text(CheckpointJson.object(added, id), "content");
 	}
 
 	/**
 	 * Returns whether one entry of {@code added_tokens_decoder} sets a boolean property, such as
 	 * {@code normalized} or {@code special}; an absent property is false.
 	 *
-	 * @param entry    the entry, keyed by token id
+	 * @param added    the {@code added_tokens_decoder} object
+	 * @param id       the entry's key, its token id
 	 * @param property the property's name
 	 * @return the property's value, or false when it is absent
+	 * @throws IllegalArgumentException if the entry is not an object or the property is not a boolean
 	 */
-	private static boolean flag(Map.Entry<String, JsonNode> entry, String property) {
-		return entry.getValue().path(property).asBoolean(false);
+	private static boolean flag(JsonNode added, String id, String property) {
+		return CheckpointJson.optionalBool(CheckpointJson.object(added, id), property);
 	}
 
 	/**

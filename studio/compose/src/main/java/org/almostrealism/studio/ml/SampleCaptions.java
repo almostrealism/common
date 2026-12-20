@@ -105,9 +105,9 @@ public class SampleCaptions implements ConsoleFeatures {
 		this.captions = new TreeMap<>();
 		if (file.exists()) {
 			JsonNode stored = JSON.readTree(file);
-			if (stored.isObject()) {
+			if (stored != null && stored.isObject()) {
 				captions.putAll(JSON.convertValue(stored, new TypeReference<Map<String, String>>() { }));
-			} else if (!stored.isMissingNode() && !stored.isNull()) {
+			} else if (stored != null && !stored.isMissingNode() && !stored.isNull()) {
 				throw new IOException(file + " does not map sample paths to captions");
 			}
 		}

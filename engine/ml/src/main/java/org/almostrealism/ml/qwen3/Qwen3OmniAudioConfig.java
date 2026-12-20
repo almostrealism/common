@@ -152,11 +152,12 @@ public class Qwen3OmniAudioConfig implements SpectrogramFeatures {
 	 * @param weights the audio tower's weights
 	 * @param encoder the encoder's section of {@code config.json}
 	 * @return the configuration
+	 * @throws IllegalArgumentException if a field is absent or is not an integer
 	 */
 	public static Qwen3OmniAudioConfig fromCheckpoint(WeightGroup weights, JsonNode encoder) {
-		return fromCheckpoint(weights, encoder.required("num_mel_bins").asInt(),
-				encoder.required("encoder_attention_heads").asInt(), encoder.required("n_window").asInt(),
-				encoder.required("n_window_infer").asInt());
+		return fromCheckpoint(weights, CheckpointJson.integer(encoder, "num_mel_bins"),
+				CheckpointJson.integer(encoder, "encoder_attention_heads"),
+				CheckpointJson.integer(encoder, "n_window"), CheckpointJson.integer(encoder, "n_window_infer"));
 	}
 
 	/**
