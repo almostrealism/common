@@ -399,8 +399,10 @@ cheating content; every one is a row in the table below.
 - **Detector scope gaps were named at the time.** In #881 the agent's own
   explanation for an unblocked `evaluate()` was that the detector did not scan
   the module; in #361 and #882 the owner asked for a CI step that fails on the
-  lambda-hiding and manual-isolation patterns. Whether those requests produced a
-  blocking check on `master` is not verified by this inventory.
+  lambda-hiding and manual-isolation patterns. On `master` (see the table
+  below) only the lambda-hiding request became a CI check, and a narrow one;
+  manual isolation is blocked only by an agent-session hook, and the
+  `evaluate()` scan still skips `domain/space`.
 - **Owner rows dominate this batch by design.** Copilot rows are few because the
   readers catalogued owner objections first (see Method). If the plan ranks rules
   by row counts across batches, batch 1's Copilot-heavy counts and this batch's
@@ -412,9 +414,28 @@ cheating content; every one is a row in the table below.
 - **Attribution under the shared login is heuristic.** Rows were attributed by
   reply markers and wording. Rows with `low`/`medium` confidence should be
   re-checked before they are cited as owner evidence.
-- **State on master is not checked here.** Unlike batch 1, this batch does not
-  record whether each objected-to construct still exists on `master`; the
-  "Outcome" in each quote cell is what the PR's own replies say happened.
+- **State on master is checked only for the headline objections.** The
+  outcome in each quote cell (fixed, argued, unknown) is what the PR's own
+  replies say happened. The table below checks the headline objections against
+  `master`; the other rows were not checked.
+
+## State on master for the headline objections
+
+Checked against `origin/master` at the merge of #1401 (2026-12-20). "Not
+merged" means no `Merge pull request #N` commit exists on `master`.
+
+| Objection | PR merged? | On master today |
+|-----------|------------|-----------------|
+| #329 / #330 copies through the default `ComputeContext` | #329 not merged; #330 merged | Resolved in the form the owner asked for: `Assignment`'s runner copies through `Hardware.getComputeContext(Memory)`, the context of the `DataContext` that manages the destination memory, and uses the context selected when the runner was created only when no configured context manages that memory. |
+| #652 `preferDevice` | merged | `preferDevice` does not exist in `base/hardware` main sources. |
+| #361 lambda-hiding from `Process` optimization | merged | A CI check exists: `ProducerPatternDetector` reports `HIDDEN_OPERATION_LAMBDA` in all sources, tests included, and runs in CI through `CodePolicyEnforcementTest`. Its pattern is a single-line regex (`-> () -> ... .get().run(`), so a hidden operation split across lines, or wrapped another way, is not caught. `FirFilterTestFeatures` (#537) no longer contains `.get().run()`. |
+| #882 manual isolation in `SpectralFeatures` | merged | `SpectralFeatures` has no `isolated(` call. Prevention is a session hook only: `.claude/hooks/block-manual-isolation.py` blocks lines an agent's edit adds to `src/main/java`. No CI detector flags `Process.isolated`/`isolate()`, so code that reaches a branch without that hook running is not caught. |
+| #881 `evaluate()` in `domain/space` | merged | The same gap batch 1 records for #1329: `ProducerPatternDetector.COMPUTATION_SOURCE_TREES` is only `/ml/src/main/java/` and `/studio/`. `MeshData.getBoundingVolumeHierarchy` still calls `.evaluate()` (on `meshTriangleBounds`, obtained through `TriangleFeatures.getInstance()`), and no CI check reports it. |
+| #385 host normalization in `SimilarityMetric` | merged | `SimilarityMetric.normalize` takes and returns producers (`CollectionProducer normalize(Producer<PackedCollection>)`). |
+| #758 `SparseMatrix` | merged | `SparseMatrix` does not exist on `master`. |
+| #343 `NativeBufferView` ("duplicates functionality that our NIO memory provider already supports") | merged | Still present in `base/hardware` (`org.almostrealism.nio.NativeBufferView`), now documented as the JNI view that lets `NativeMemory` satisfy `DirectMemory`. Whether this answers the objection was not established. |
+| #382 `SetMemLiteralsDetector` exemptions | merged | The baseline lives in `engine/utils/src/main/resources/org/almostrealism/util/setmem-violation-baseline.tsv`, the file the owner asked for. |
+| #935 optimize by default | merged (2026-11-23) | `Producer.evaluate()` is shorthand for `Process.optimized(this).get().evaluate()`, as the root `CLAUDE.md` states. |
 
 ## Coverage
 

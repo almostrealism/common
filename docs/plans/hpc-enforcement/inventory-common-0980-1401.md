@@ -14,9 +14,10 @@ owner's checks, as called out in review.
 
 This is one of three inventory batches that feed the enforcement plan. Its
 comments date from 2026-11-18 to 2026-12-20, about one month of the six the
-tracker task asks for. The older common PRs (#300 to #979) are another batch,
-not on this branch yet; evidence from the dependent application repository is
-kept in a private tracker artifact, never in this repository.
+tracker task asks for. The older common PRs (#300 to #979) are batch 2,
+[inventory-common-0300-0979.md](inventory-common-0300-0979.md); evidence from
+the dependent application repository is kept in a private tracker artifact,
+never in this repository.
 
 ## Method
 
@@ -347,9 +348,9 @@ than from what a PR once contained. "Not merged" means no
 
 - **The plan this inventory feeds does not exist yet.** The workstream names
   `docs/plans/PLAN-20261219-hpc-design-enforcement.md`, but no such file is on
-  this branch or on `master`; the plan-writing step was blocked waiting for
-  all four inventory batches. This document is evidence only and proposes no
-  mechanism.
+  this branch or on `master`; the plan-writing step was blocked because it
+  started before the three inventory batches had produced their outputs. This
+  document is evidence only and proposes no mechanism.
 - **Copilot rows dominate the counts.** 116 of 200 rows are Copilot's, and
   many are about enforcement tooling in `flowtree/` and `.claude/hooks/`
   rather than HPC design. Ranking the plan's 20 most-violated rules by row count would overweight
