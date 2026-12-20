@@ -205,6 +205,10 @@ final class LibraryRecordChanges implements LibraryOrigins {
 	 * while the flush runs (or after it, by an analysis job still finishing) keeps its pending
 	 * origins held until a later flush.
 	 *
+	 * <p>An identifier stops being tracked only once the store has forgotten its pending
+	 * origins, so when the store fails to forget them the failure is thrown and a later
+	 * call tries again.</p>
+	 *
 	 * @param flush flushes the store
 	 */
 	void releaseAppliedPendingOrigins(Runnable flush) {
@@ -213,9 +217,10 @@ final class LibraryRecordChanges implements LibraryOrigins {
 		if (store == null) return;
 
 		written.forEach((identifier, at) -> writes.locked(identifier, () -> {
-			if (appliedPendingOrigins.remove(identifier, at) && !pendingOrigins.containsKey(identifier)) {
-				store.removePendingOrigins(identifier);
-			}
+			if (!at.equals(appliedPendingOrigins.get(identifier))) return null;
+
+			if (!pendingOrigins.containsKey(identifier)) store.removePendingOrigins(identifier);
+			appliedPendingOrigins.remove(identifier, at);
 			return null;
 		}));
 	}
