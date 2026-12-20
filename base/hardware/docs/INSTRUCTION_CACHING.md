@@ -431,11 +431,14 @@ whose argument map does not reproduce those positions fails as an instruction-ca
 instead of silently recompiling or binding the wrong buffer; a reuse that does reproduce them
 limits its copy-back and copy-in to the recorded slices. The reusing operation obtains its
 positions by replaying scope preparation against its own argument map only when that map
-folds (`MemoryDataArgumentMap.isFoldingEnabled()`). A map that does not fold, which is the
-map of every kernel within its compute context's argument limit, lays out no aggregate
-whatever is prepared against it, so the check is then that the compiled kernel reads no
-aggregate either, and the reuse never walks the computation's scope preparation a second
-time. Both collision checks (this one, and
+performs aggregation (`MemoryDataArgumentMap.isAggregationEnabled()`). A map without
+aggregation, which is the map of every kernel within its compute context's argument limit,
+lays out no aggregate whatever is prepared against it, so the check is then that the
+compiled kernel reads no aggregate either, and the reusing computation is never prepared.
+Nothing the reused kernel reads depends on that preparation: each argument with a process
+tree position is bound to the reusing computation's producer by substitution, and each
+argument without one to the producer the shared scope was compiled with, exactly as when
+the replay ran. Both collision checks (this one, and
 `ProcessArgumentMap.verifySubstitutions` for a process tree that does not supply every argument
 position) throw `InstructionCacheCollisionException`, a `HardwareException` whose `getKind()`
 says which check failed.
@@ -546,7 +549,8 @@ At execution time, when the kernel needs argument N at tree position P:
 When a cached manager compiles a scope, the operation first establishes the manager's
 `CompiledKernelStructureContext`. Scope preparation materializes the series and traversal
 resources through that context. Replaying scope preparation during aggregate-rebinding
-verification, which a reusing operation does only when its argument map folds, reuses the same
+verification, which a reusing operation does only when its argument map performs
+aggregation, reuses the same
 context and cannot create a second set of kernel-owned resources.
 
 ```
@@ -589,7 +593,7 @@ context and cannot create a second set of kernel-owned resources.
     |       +-- Setup argument substitutions via ProcessArgumentMap
     |       +-- Verify the aggregate layout against the compiled one
     |               (scope preparation is replayed only if this operation's
-    |                argument map folds; one that does not fold has no layout)
+    |                argument map performs aggregation; one without it has no layout)
     |
     +-- evaluate() -> Runs SAME kernel with DIFFERENT arguments
 ```

@@ -249,7 +249,7 @@ public class MemoryDataArgumentMap extends SupplierArgumentMap {
 
 			// If aggregation is enabled and this root is small enough, fold it into the
 			// shared aggregate buffer instead of giving it its own kernel argument.
-			if (isFoldingEnabled() && !kernelOwned && isAggregationTarget(md.getRootDelegate())) {
+			if (isAggregationEnabled() && !kernelOwned && isAggregationTarget(md.getRootDelegate())) {
 				var = aggregate(createDelegate(md), md.getRootDelegate());
 			}
 
@@ -350,15 +350,15 @@ public class MemoryDataArgumentMap extends SupplierArgumentMap {
 	public boolean hasReplacements() { return !replacements.isEmpty(); }
 
 	/**
-	 * Returns whether this map folds eligible arguments into an aggregate argument, which it does
-	 * only when it was created with a factory for the aggregate buffer. A map created without one
-	 * gives every argument its own kernel argument, so however many scopes are prepared against it,
-	 * it never {@link #hasReplacements() has replacements} and its
-	 * {@link #describeAggregatePositions() aggregate positions} stay empty.
+	 * Returns whether this map performs argument aggregation, placing eligible arguments in an
+	 * aggregate argument, which it does only when it was created with a factory for the aggregate
+	 * buffer. A map created without one gives every argument its own kernel argument, so however
+	 * many scopes are prepared against it, it never {@link #hasReplacements() has replacements}
+	 * and its {@link #describeAggregatePositions() aggregate positions} stay empty.
 	 *
-	 * @return true if eligible arguments are folded into the aggregate
+	 * @return true if eligible arguments are aggregated
 	 */
-	public boolean isFoldingEnabled() { return aggregateGenerator != null; }
+	public boolean isAggregationEnabled() { return aggregateGenerator != null; }
 
 	/**
 	 * Returns the replacements, by index, whose slice of the aggregate the code {@code kernel}

@@ -593,11 +593,17 @@ public class AcceleratedComputationOperation<T> extends AcceleratedOperation<Mem
 	 * are empty.</p>
 	 *
 	 * <p>The fold is replayed only when this operation's argument map
-	 * {@link MemoryDataArgumentMap#isFoldingEnabled() folds}. A map that does not fold describes no
-	 * positions whatever scope is prepared against it, so the verification is then that the
-	 * compiled kernel reads no aggregate either. Preparing a scope walks the whole computation and
-	 * repeats analysis that only compilation needs, so a kernel within its context's argument
-	 * limit, which never folds, is reused by every new operation without it.</p>
+	 * {@link MemoryDataArgumentMap#isAggregationEnabled() performs aggregation}. A map without
+	 * aggregation describes no positions whatever scope is prepared against it, so the
+	 * verification is then that the compiled kernel reads no aggregate either. Preparing a scope
+	 * walks the whole computation and repeats analysis that only compilation needs, so a kernel
+	 * within its context's argument limit, which never aggregates, is reused by every new
+	 * operation without its computation ever being prepared. Nothing the reused kernel reads
+	 * depends on that preparation: every argument with a process tree position is bound to the
+	 * reusing computation's own producer by substitution, and an argument without one is bound
+	 * to the producer the shared scope was compiled with. A replay against a map without
+	 * aggregation changed neither binding; it only left argument variables on the computation,
+	 * which only compilation reads.</p>
 	 *
 	 * @param manager The shared instruction set manager whose scope is being reused
 	 * @param map     The per-operation argument map for this reused operation
@@ -626,7 +632,7 @@ public class AcceleratedComputationOperation<T> extends AcceleratedOperation<Mem
 		}
 
 		MemoryDataArgumentMap perOperation = createArgumentMap();
-		if (perOperation.isFoldingEnabled()) {
+		if (perOperation.isAggregationEnabled()) {
 			getCompiler().prepareScope(perOperation,
 					manager.getKernelStructureContext(getComputation()));
 		}
