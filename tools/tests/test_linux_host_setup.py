@@ -612,6 +612,15 @@ class ServerLabelTests(unittest.TestCase):
                       "nodes.1.kind=docker\n")
         self.assertEqual("nodes.1.labels.server=dgx-spark\n", self._missing(properties))
 
+    def test_every_properties_separator_is_read_as_java_reads_it(self):
+        """A hand-written label with `:` or spaces is still the Node's label;
+        appending another would replace it, since a later key wins."""
+        properties = ("  nodes.0.kind = native\nnodes.0.labels.server: studio\n"
+                      "nodes.1.kind docker\nnodes.1.labels.server studio\n"
+                      "nodes.2.kind:docker\n"
+                      "# nodes.3.kind=docker\nnodes.4.kinds=docker\n")
+        self.assertEqual("nodes.2.labels.server=dgx-spark\n", self._missing(properties))
+
     def test_a_fully_labelled_file_needs_nothing(self):
         self.assertEqual("", self._missing("nodes.0.kind=native\nnodes.0.labels.server=dgx-spark\n"))
 

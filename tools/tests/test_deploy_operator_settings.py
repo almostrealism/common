@@ -390,6 +390,20 @@ class HostVariableMigrationSnippetTest(unittest.TestCase):
                     '{"server":"mac","os":"macos","account":"worker"}',
                 ])
 
+    def test_a_server_listed_twice_is_copied_once_and_keeps_the_old_variable(self):
+        """Two entries for one server name the same variable; the second would
+        overwrite the first, so it is not copied and the old list is kept."""
+        calls = self._run(hosts='[{"server":"spark","os":"linux","account":"flowtree"},'
+                                '{"server":"mac","os":"macos","account":"worker"},'
+                                '{"server":"spark","os":"linux","account":"other"}]')
+        self.assertEqual(calls, [
+            "variable get FLOWTREE_AGENT_HOSTS --repo OWNER/REPO",
+            "variable set FLOWTREE_AGENT_HOST_SPARK --repo OWNER/REPO --body "
+            '{"server":"spark","os":"linux","account":"flowtree"}',
+            "variable set FLOWTREE_AGENT_HOST_MAC --repo OWNER/REPO --body "
+            '{"server":"mac","os":"macos","account":"worker"}',
+        ])
+
 
 if __name__ == "__main__":
     unittest.main()

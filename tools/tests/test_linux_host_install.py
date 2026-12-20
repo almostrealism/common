@@ -1150,6 +1150,48 @@ class LinuxLauncherReplacementTests(unittest.TestCase):
         self.assertFalse(os.path.lexists(stale))
 
 
+class AgentPropertiesReplacementTests(unittest.TestCase):
+    """``install_agent_properties`` writes a fresh ``agent.properties.new`` of
+    mode 644 and renames it into place, so a temporary file an interrupted
+    install left writable by another account never becomes the
+    ``agent.properties`` the Server trusts."""
+
+    def _install(self, stale_mode=None, nodes_text=None):
+        """Runs ``install_agent_properties`` and returns the installed file's path."""
+        tmp = tempfile.mkdtemp(prefix="agent_properties_")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        module_dir = os.path.join(tmp, "module")
+        agent_home = os.path.join(tmp, "home")
+        os.makedirs(os.path.join(agent_home, "conf"))
+        _write(os.path.join(module_dir, "conf", "agent.properties"), "defaults=1\n")
+        nodes = os.path.join(tmp, "nodes.properties")
+        if nodes_text is not None:
+            _write(nodes, nodes_text)
+        stale = os.path.join(agent_home, "conf", "agent.properties.new")
+        if stale_mode is not None:
+            _write(stale, "stale=1\n")
+            os.chmod(stale, stale_mode)
+        result = subprocess.run(
+            ["bash", "-c", 'set -euo pipefail\numask 022\n. "$1"\ninstall_agent_properties',
+             "bash", os.path.join(_AGENT_DIR, "host", "install-lib.sh")],
+            env=dict(os.environ, MODULE_DIR=module_dir, AGENT_HOME=agent_home, NODES_FILE=nodes),
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertFalse(os.path.lexists(stale))
+        return os.path.join(agent_home, "conf", "agent.properties")
+
+    def test_a_stale_world_writable_temporary_file_does_not_pass_its_mode_on(self):
+        installed = self._install(stale_mode=0o666)
+        self.assertEqual(0o644, os.stat(installed).st_mode & 0o777)
+        self.assertEqual("defaults=1\n", _read(installed))
+
+    def test_without_a_stale_temporary_file_the_mode_is_still_set(self):
+        installed = self._install(nodes_text="nodes.0.kind=native\n")
+        self.assertEqual(0o644, os.stat(installed).st_mode & 0o777)
+        self.assertIn("nodes.0.kind=native\n", _read(installed))
+        self.assertNotIn("stale", _read(installed))
+
+
 class LauncherTests(unittest.TestCase):
     """``run.sh`` builds the JVM command and execs the Server.
 

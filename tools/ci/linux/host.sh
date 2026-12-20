@@ -352,10 +352,13 @@ trust_github_host_keys() {
 
 # Reads a nodes.properties on stdin and echoes a nodes.<i>.labels.server=SERVER
 # line for each Node <i> that has a kind but no server label, in index order.
+# A key ends where java.util.Properties ends it (`=`, `:` or whitespace), so an
+# operator's `nodes.0.labels.server: studio` is seen and never overridden.
 missing_server_labels() {
     awk -v server="$1" '
-        /^nodes\.[0-9]+\.kind=/ { split($0, part, "."); node[part[2]] = 1 }
-        /^nodes\.[0-9]+\.labels\.server=/ { split($0, part, "."); labelled[part[2]] = 1 }
+        { line = $0; sub(/^[ \t]+/, "", line) }
+        line ~ /^nodes\.[0-9]+\.kind([ \t]*[=:]|[ \t])/ { split(line, part, "."); node[part[2]] = 1 }
+        line ~ /^nodes\.[0-9]+\.labels\.server([ \t]*[=:]|[ \t])/ { split(line, part, "."); labelled[part[2]] = 1 }
         END { for (i in node) if (!(i in labelled)) printf "%d nodes.%s.labels.server=%s\n", i, i, server }
     ' | sort -n | cut -d' ' -f2-
 }
