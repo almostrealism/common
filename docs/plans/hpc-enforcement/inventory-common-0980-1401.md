@@ -343,7 +343,7 @@ than from what a PR once contained. "Not merged" means no
 | #1236 `ExplicitScope` | merged | The class does not exist. |
 | #1252 finalizers | merged | `MemoryDataAdapter.finalize()` still exists, behind `enableFinalizer` (default `false`). |
 | #1400 `CudaComputeContext` cache key | not merged | `CudaComputeContext.deliver` keys on scope name and signature only. |
-| #1368 `HostMathDetector` and baseline | not merged | No `HostMathDetector` exists; the Copilot findings on it describe a proposal, not live enforcement. |
+| #1368 `HostMathDetector` and baseline | not merged (still open on `ci/qa-retro-20261214-proposals`) | No `HostMathDetector` exists on master; the Copilot findings on it describe pending work, not live enforcement. The owner accepted this work, the detector change included, in the [2026-12-14 retrospective's decisions](../../qa/retrospectives/RETRO-20261214.md#decisions-2026-12-15). See "Pending work that overlaps" below. |
 | #1008 `ArithmeticIndexSet`, #1014 render-time flattening | not merged | Neither change is on master. |
 | #980 / #990 `evaluateOptimized()` (named in the quotes) | — | No Java method of that name exists on master: `Producer.evaluate()` now optimizes by default (`Process.optimized(this).get().evaluate()`), so read those rows' "fixed with `evaluateOptimized`" as "evaluated through the optimizing path". The name survives only in older plans and in `.claude/hooks/block-manual-isolation.py` messages. |
 
@@ -382,6 +382,27 @@ than from what a PR once contained. "Not merged" means no
   The `WeightedSumComputation.loopThreshold` static can still act as an off
   switch (#611). These are concrete first targets, but fixing them is the
   plan's decision, not this inventory's.
+- **Pending work that overlaps.** The owner already accepted two host-math
+  proposals in the
+  [2026-12-14 QA retrospective](../../qa/retrospectives/RETRO-20261214.md#decisions-2026-12-15):
+  mechanical enforcement of host-side math (accepted, the detector change
+  included) and a migration round for the deprecated `Vector` methods
+  (accepted, deferred until a first migration slice proves the pattern). The
+  enforcement is open, unmerged, as #1368 (`ci/qa-retro-20261214-proposals`),
+  with its own plan, `docs/plans/PLAN-20261215-host-math-enforcement.md`, on
+  that branch only. On that branch `ProducerPatternDetector` scans the `base`,
+  `compute` and `domain` main sources as well as `ml` and `studio`, and adds
+  `HostMathDetector`, a `ViolationBaseline` ledger and an edit hook. The
+  enforcement plan should build on #1368 rather than re-propose it, and should
+  settle two things #1368 leaves open:
+  - #1368's `HOST_BUILD_BOUNDARIES` exempts
+    `MeshData.getBoundingVolumeHierarchy` (and `Mesh.gridSurface`) by name as a
+    host-build boundary. Merging it sanctions batch 2's #881 `evaluate()` gap
+    rather than closing it. Whether that method is a genuine host boundary is
+    the plan's call, not the detector's.
+  - The engine layer apart from `ml`, for example `engine/audio` and
+    `engine/render`, is still outside that scope. Copilot's #1368 row above
+    flags the mismatch with the hook.
 
 ## Coverage
 

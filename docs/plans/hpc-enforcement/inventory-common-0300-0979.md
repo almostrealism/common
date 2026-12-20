@@ -402,7 +402,9 @@ cheating content; every one is a row in the table below.
   lambda-hiding and manual-isolation patterns. On `master` (see the table
   below) only the lambda-hiding request became a CI check, and a narrow one;
   manual isolation is blocked only by an agent-session hook, and the
-  `evaluate()` scan still skips `domain/space`.
+  `evaluate()` scan still skips `domain/space`. The open #1368 would widen that
+  scan to `domain`, but it exempts the #881 method by name; batch 1's open
+  questions cover what that pending work does and does not close.
 - **Owner rows dominate this batch by design.** Copilot rows are few because the
   readers catalogued owner objections first (see Method). If the plan ranks rules
   by row counts across batches, batch 1's Copilot-heavy counts and this batch's
@@ -430,7 +432,7 @@ merged" means no `Merge pull request #N` commit exists on `master`.
 | #652 `preferDevice` | merged | `preferDevice` does not exist in `base/hardware` main sources. |
 | #361 lambda-hiding from `Process` optimization | merged | A CI check exists: `ProducerPatternDetector` reports `HIDDEN_OPERATION_LAMBDA` in all sources, tests included, and runs in CI through `CodePolicyEnforcementTest`. Its pattern is a single-line regex (`-> () -> ... .get().run(`), so a hidden operation split across lines, or wrapped another way, is not caught. `FirFilterTestFeatures` (#537) no longer contains `.get().run()`. |
 | #882 manual isolation in `SpectralFeatures` | merged | `SpectralFeatures` has no `isolated(` call. Prevention is a session hook only: `.claude/hooks/block-manual-isolation.py` blocks lines an agent's edit adds to `src/main/java`. No CI detector flags `Process.isolated`/`isolate()`, so code that reaches a branch without that hook running is not caught. |
-| #881 `evaluate()` in `domain/space` | merged | The same gap batch 1 records for #1329: `ProducerPatternDetector.COMPUTATION_SOURCE_TREES` is only `/ml/src/main/java/` and `/studio/`. `MeshData.getBoundingVolumeHierarchy` still calls `.evaluate()` (on `meshTriangleBounds`, obtained through `TriangleFeatures.getInstance()`), and no CI check reports it. |
+| #881 `evaluate()` in `domain/space` | merged | The same gap batch 1 records for #1329: `ProducerPatternDetector.COMPUTATION_SOURCE_TREES` is only `/ml/src/main/java/` and `/studio/`. `MeshData.getBoundingVolumeHierarchy` still calls `.evaluate()` (on `meshTriangleBounds`, obtained through `TriangleFeatures.getInstance()`), and no CI check reports it. The open, unmerged #1368 would widen the scope to `domain`, but it lists this exact method in its `HOST_BUILD_BOUNDARIES` exemption, so merging it as written sanctions the call rather than flagging it (see batch 1's [open questions](inventory-common-0980-1401.md#open-questions-for-the-enforcement-plan)). |
 | #385 host normalization in `SimilarityMetric` | merged | `SimilarityMetric.normalize` takes and returns producers (`CollectionProducer normalize(Producer<PackedCollection>)`). |
 | #758 `SparseMatrix` | merged | `SparseMatrix` does not exist on `master`. |
 | #347 `SlicingFeatures` computing in Java, and a kernel in the `c(shape, collection, index)` short-circuit | merged | The comment anchored in `SlicingFeatures` was on `cumulativeProduct`, which computed the scan in Java (`toDouble`/`setMem` loop) inside `func`. It is now `AggregationFeatures.cumulativeProduct`, returning a `CumulativeProductComputation` (a `PrefixAccumulationComputation`), so the Computation the owner asked for exists. In `CollectionFeatures.c(TraversalPolicy, Producer, Producer)` the short-circuit now copies with `setFrom`, as asked, rather than `setMem(col.toDouble(...))`. It still calls `collection.get()` and `index.get()` and evaluates both inside the short-circuit, and it reads the index with `toDouble(0)`. Whether that answers "putting a kernel in the short-circuit" was not established. |
