@@ -302,5 +302,39 @@ public interface Destroyable extends AutoCloseable {
 		if (failure instanceof RuntimeException) throw (RuntimeException) failure;
 		if (failure instanceof Error) throw (Error) failure;
 	}
+
+	/**
+	 * Runs the release actions for an operation that has failed, and returns that failure for
+	 * the caller to rethrow, so a release can never replace the reason the operation failed.
+	 *
+	 * <p>Every action is attempted, as by {@link #releaseAll(Iterable)}. A failure of the
+	 * releases is attached to {@code failure} as suppressed, unless it is that very same
+	 * instance (the JVM may throw one preallocated {@link OutOfMemoryError} again), which
+	 * {@link Throwable#addSuppressed} would reject. A constructor or factory that must release
+	 * what it allocated before failing writes the following, rethrowing {@code e} itself so a
+	 * multi-catch keeps its precise rethrow types:</p>
+	 * <pre>{@code
+	 * try {
+	 *     load();
+	 * } catch (RuntimeException | Error e) {
+	 *     Destroyable.releaseOnFailure(e, resource::destroy);
+	 *     throw e;
+	 * }
+	 * }</pre>
+	 *
+	 * @param failure  the failure of the operation, which is what the caller rethrows
+	 * @param releases the release actions to run, in order
+	 * @param <T>      the type of the failure
+	 * @return {@code failure}, carrying any failure of the releases as suppressed
+	 */
+	static <T extends Throwable> T releaseOnFailure(T failure, Runnable... releases) {
+		try {
+			releaseAll(Arrays.asList(releases));
+		} catch (RuntimeException | Error cleanup) {
+			if (cleanup != failure) failure.addSuppressed(cleanup);
+		}
+
+		return failure;
+	}
 }
 

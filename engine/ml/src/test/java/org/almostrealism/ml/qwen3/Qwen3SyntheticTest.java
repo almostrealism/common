@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.fail;
 
 /**
@@ -323,6 +324,123 @@ public class Qwen3SyntheticTest extends TestSuiteBase {
 		} finally {
 			model.destroy();
 		}
+	}
+
+	/**
+	 * {@link Qwen3#generate(int[], int, int...)} feeds the prompt, stops at the first of any of
+	 * the stop tokens (which it includes), and refuses a prompt and limit that would not fit in
+	 * the {@link Qwen3Config#seqLen} positions of the caches before feeding anything.
+	 */
+	@Test(timeout = 60000)
+	public void generateStopsAtAnyStopTokenAndChecksCacheLength() {
+		List<Integer> loaded = new ArrayList<>();
+		Qwen3 model = successorModel(loaded);
+
+		try {
+			assertArrayEquals(new int[] { 11, 12, 13 }, model.generate(new int[] { 9, 10 }, 6, 20, 13));
+			assertEquals(List.of(9, 10, 11, 12, 13), loaded);
+
+			assertArrayEquals(new int[] { 4, 5 }, model.generate(new int[] { 3 }, 2));
+
+			loaded.clear();
+			try {
+				model.generate(new int[] { 1, 2, 3 }, 6, 4);
+				fail("A prompt of 3 tokens and 6 more fit in 8 positions");
+			} catch (IllegalArgumentException expected) {
+				assertTrue("A refused prompt was fed to the model", loaded.isEmpty());
+			}
+
+			try {
+				model.generate(new int[] { 1, 2, 3, 4, 5, 6, 7, 8, 9 }, -1);
+				fail("A negative limit let a prompt of 9 tokens past 8 positions");
+			} catch (IllegalArgumentException expected) {
+				assertTrue("A prompt longer than the caches was fed to the model", loaded.isEmpty());
+			}
+
+			try {
+				model.generate(new int[] { 1, 2, 3 }, Integer.MAX_VALUE);
+				fail("A limit whose sum with the prompt overflows fit in 8 positions");
+			} catch (IllegalArgumentException expected) {
+				assertTrue("A prompt with an overflowing limit was fed to the model", loaded.isEmpty());
+			}
+
+			assertArrayEquals(new int[] { 4, 5, 6, 7, 8 }, model.generate(new int[] { 1, 2, 3 }, 5));
+		} finally {
+			model.destroy();
+		}
+	}
+
+	/**
+	 * {@link Qwen3#requireFits(int, int)} accepts exactly the prompts and limits that fit in the
+	 * 8 positions of the caches, and refuses a negative limit, a prompt longer than the caches and
+	 * a limit whose sum with the prompt would overflow.
+	 */
+	@Test(timeout = 60000)
+	public void requireFitsBoundsPromptAndLimit() {
+		Qwen3 model = successorModel(new ArrayList<>());
+
+		try {
+			model.requireFits(8, 0);
+			model.requireFits(3, 5);
+			model.requireFits(0, 8);
+
+			int[][] refused = { { 3, 6 }, { 9, 0 }, { 0, 9 }, { 3, -1 }, { 0, Integer.MIN_VALUE },
+					{ 3, Integer.MAX_VALUE }, { Integer.MAX_VALUE, 1 } };
+			for (int[] args : refused) {
+				try {
+					model.requireFits(args[0], args[1]);
+					fail("A prompt of " + args[0] + " tokens and a limit of " + args[1] + " fit in 8 positions");
+				} catch (IllegalArgumentException expected) {
+					assertTrue(expected.getMessage(), expected.getMessage().contains(String.valueOf(args[1])));
+				}
+			}
+		} finally {
+			model.destroy();
+		}
+	}
+
+	/**
+	 * {@link Qwen3#requireFits(int, int)} refuses a negative prompt length, including one whose
+	 * negative value would otherwise make room for a limit longer than the 8 positions of the caches.
+	 */
+	@Test(timeout = 60000)
+	public void requireFitsRefusesNegativePromptLength() {
+		Qwen3 model = successorModel(new ArrayList<>());
+
+		try {
+			int[][] refused = { { -1, 0 }, { -5, 11 }, { -1, 8 }, { Integer.MIN_VALUE, Integer.MAX_VALUE } };
+			for (int[] args : refused) {
+				try {
+					model.requireFits(args[0], args[1]);
+					fail("A prompt of " + args[0] + " tokens and a limit of " + args[1] + " fit in 8 positions");
+				} catch (IllegalArgumentException expected) {
+					assertTrue(expected.getMessage(), expected.getMessage().contains(String.valueOf(args[0])));
+				}
+			}
+		} finally {
+			model.destroy();
+		}
+	}
+
+	/**
+	 * Creates a {@link Qwen3} with a {@link Qwen3Config#seqLen} of 8 whose compiled model is
+	 * replaced by a stub: every token fed to it is appended to {@code loaded}, and the token it
+	 * samples is always one more than the last token it was fed.
+	 *
+	 * @param loaded receives every token fed to the stub model, in order
+	 * @return a model that needs no weights and compiles nothing
+	 */
+	private static Qwen3 successorModel(List<Integer> loaded) {
+		Qwen3Config config = new Qwen3Config(64, 192, 2, 4, 4, 100, 8, true, 10000.0);
+		return new Qwen3(config, null, Qwen3Tokenizer.createTestTokenizer()) {
+			@Override
+			protected AutoregressiveModel<Integer> model(OperationProfile profile,
+														 ComputeRequirement... requirements) {
+				return new AutoregressiveModel<>(new PackedCollection(1), loaded::add,
+						() -> new PackedCollection(1), output -> loaded.get(loaded.size() - 1) + 1,
+						new PackedCollection(1));
+			}
+		};
 	}
 
 	/**
