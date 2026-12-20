@@ -16,22 +16,32 @@ set -euo pipefail
 #      the distribution's is older than 3.9, which jobs need) and the claude
 #      CLI (from npm, under the account's home), and puts the account in the
 #      docker group when the machine has container Nodes.
-#   3. Detects the machine (CPUs, memory, NVIDIA GPU, Docker), proposes how
+#   3. Gives the account GitHub access over SSH, which jobs clone and push
+#      with: records GitHub's host keys (read from its API over HTTPS) and,
+#      when GitHub does not accept the account's key, generates one if there
+#      is none, prints it to be added to GitHub and waits until it is.
+#      Container Nodes get a copy of the same key (step 4), owned by the
+#      account their image runs as, through SSH_KEY_DIR.
+#   4. Detects the machine (CPUs, memory, NVIDIA GPU, Docker), proposes how
 #      many Nodes to run and writes the account's nodes.properties and
 #      agent.env from the answers. GPU Nodes need no configuration: the host
 #      Server labels a Node that runs on a GPU machine itself (gpu=cuda).
-#   4. Installs the account's deploy-agent runner (tools/ci/linux/fleet.sh
+#   5. Installs the account's deploy-agent runner (tools/ci/linux/fleet.sh
 #      install --instance deploy-agent-<server>), which registers it with
-#      GitHub and lists the machine in FLOWTREE_AGENT_HOSTS, the list of hosts
-#      every deploy installs to.
-#   5. Builds and installs the host Server as the account from a clone of the
+#      GitHub and lists the machine for deploys in its own repository
+#      variable, FLOWTREE_AGENT_HOST_<SERVER>; every deploy installs to each
+#      host so listed.
+#   6. Builds and installs the host Server as the account from a clone of the
 #      repository, registers its systemd unit (the step that needs root), and
 #      waits until it is connected to the controller.
 #
-# It asks only for what it cannot find out: the controller's address, the
-# number of Nodes (with a proposal), the Claude token and the GitHub token.
+# It asks only for what it cannot find out or should not assume: this host's
+# name (proposing the short hostname), the controller's address, the number of
+# Nodes (with a proposal), the Claude token and the GitHub token, and waits
+# for the account's SSH key to be added to GitHub when it is not already.
 # Each can be given up front instead, and --yes accepts every proposal, so a
-# machine can be added unattended.
+# machine can be added unattended (a key GitHub does not accept is then
+# printed with a warning, and the rest of the setup goes on).
 #
 # Re-running it is safe. Files it wrote before are kept (--reconfigure writes
 # them again), the runner install is repeated (which is how it is updated),
@@ -41,7 +51,8 @@ set -euo pipefail
 # Options:
 #   --user NAME            the service account (default: flowtree)
 #   --server NAME          this host's name in deploys and runner labels
-#                          (default: the short host name, lower-cased)
+#                          (asked otherwise, proposing this checkout's one
+#                          deploy-agent runner or the short host name)
 #   --controller HOST[:PORT]
 #                          the controller's address as this machine reaches
 #                          it (default: FLOWTREE_ROOT_HOST, else asked); the
@@ -52,7 +63,9 @@ set -euo pipefail
 #                          (or set CLAUDE_CODE_OAUTH_TOKEN)
 #   --git-email ADDRESS    the email of the commits the agent makes
 #   --ref BRANCH           the branch the first install builds (default:
-#                          master; deploys always install master)
+#                          master; deploys always install master). Given
+#                          explicitly, it is installed even over a running
+#                          host Server, which is restarted onto it
 #   --reconfigure          write agent.env and nodes.properties again
 #   --yes                  accept every proposal without asking
 #
@@ -85,6 +98,7 @@ CONTAINER_NODES=""
 TOKEN_FILE=""
 GIT_EMAIL=""
 REF="master"
+REF_GIVEN=false
 RECONFIGURE=false
 ASSUME_YES=false
 while [ "$#" -gt 0 ]; do
@@ -102,7 +116,7 @@ while [ "$#" -gt 0 ]; do
                 --container-nodes) CONTAINER_NODES="$2" ;;
                 --token-file) TOKEN_FILE="$2" ;;
                 --git-email) GIT_EMAIL="$2" ;;
-                --ref) REF="$2" ;;
+                --ref) REF="$2"; REF_GIVEN=true ;;
             esac
             shift
             ;;
@@ -169,41 +183,26 @@ changeable_by_others() {
     done
 }
 
-# Root runs REGISTER_SCRIPT from this checkout, so it is screened before the
-# machine is changed at all.
-if [ ! -f "${REGISTER_SCRIPT}" ]; then
-    echo "ERROR: ${REGISTER_SCRIPT} is missing; is this a complete checkout?" >&2
-    exit 1
-fi
-UNTRUSTED="$(changeable_by_others "${REGISTER_SCRIPT}")"
-if [ -n "${UNTRUSTED}" ]; then
-    echo "ERROR: ${UNTRUSTED}, on the path to ${REGISTER_SCRIPT}, can be changed by an account" >&2
-    echo "  other than you and root, and root runs that script; run this from a checkout only you and root can write." >&2
-    exit 1
-fi
-# MAVEN_DOCKERFILE names the Maven release root installs under /opt, so it is
-# screened the same way before it is read.
-if [ ! -f "${MAVEN_DOCKERFILE}" ]; then
-    echo "ERROR: ${MAVEN_DOCKERFILE} is missing; is this a complete checkout?" >&2
-    exit 1
-fi
-UNTRUSTED="$(changeable_by_others "${MAVEN_DOCKERFILE}")"
-if [ -n "${UNTRUSTED}" ]; then
-    echo "ERROR: ${UNTRUSTED}, on the path to ${MAVEN_DOCKERFILE}, can be changed by an account" >&2
-    echo "  other than you and root, and it chooses what root installs; run this from a checkout only you and root can write." >&2
-    exit 1
-fi
+# Root runs REGISTER_SCRIPT, MAVEN_DOCKERFILE chooses what root installs, and
+# fleet.sh (with the files it loads) acts as root through you, so each is screened
+# before the machine is changed at all.
+for TRUSTED_FILE in "${REGISTER_SCRIPT}" "${MAVEN_DOCKERFILE}" "${SCRIPT_DIR}/fleet.sh" \
+        "${CHECKOUT}/tools/ci/runner-role.sh" "${CHECKOUT}/tools/ci/macos/runner.sh"; do
+    if [ ! -f "${TRUSTED_FILE}" ]; then
+        echo "ERROR: ${TRUSTED_FILE} is missing; is this a complete checkout?" >&2
+        exit 1
+    fi
+    UNTRUSTED="$(changeable_by_others "${TRUSTED_FILE}")"
+    if [ -n "${UNTRUSTED}" ]; then
+        echo "ERROR: ${UNTRUSTED}, on the path to ${TRUSTED_FILE}, can be changed by an account" >&2
+        echo "  other than you and root, and this setup runs it with root's authority; run this from a checkout only you and root can write." >&2
+        exit 1
+    fi
+done
 
 case "${SERVICE_USER}" in
     ""|root|*[!a-z0-9_-]*|[!a-z_]*)
         echo "ERROR: --user '${SERVICE_USER}' must be a plain account name, and not root." >&2
-        exit 1
-        ;;
-esac
-SERVER="${SERVER:-$(hostname -s | tr '[:upper:]' '[:lower:]')}"
-case "${SERVER}" in
-    ""|*[!a-z0-9-]*|-*)
-        echo "ERROR: server name '${SERVER}' may use only lower-case letters, digits and '-'; pass --server." >&2
         exit 1
         ;;
 esac
@@ -243,10 +242,46 @@ ask() {
     printf '%s\n' "${answer:-${default}}"
 }
 
+# Whether NAME can be a server name: lower-case letters, digits and '-', not leading.
+valid_server() {
+    case "$1" in
+        ""|*[!a-z0-9-]*|-*) return 1 ;;
+    esac
+}
+
+# The name this host goes by in deploys, runner labels and the controller's
+# node list. It outlives a later hostname change, so it is never taken
+# silently: without --server it is proposed and confirmed. The proposal is the
+# server of this checkout's one deploy-agent runner, when there is exactly
+# one, so a re-run keeps the name the host already has; otherwise the short
+# hostname.
+if [ -z "${SERVER}" ]; then
+    PROPOSED_SERVER="$(hostname -s | tr '[:upper:]' '[:lower:]')"
+    EXISTING_ROLES=("${SCRIPT_DIR}"/deploy-agent-*.env)
+    if [ "${#EXISTING_ROLES[@]}" -eq 1 ] && [ -f "${EXISTING_ROLES[0]}" ]; then
+        PROPOSED_SERVER="$(basename "${EXISTING_ROLES[0]}" .env)"
+        PROPOSED_SERVER="${PROPOSED_SERVER#deploy-agent-}"
+    fi
+    while :; do
+        SERVER="$(ask "This host's name in deploys and on the controller" "${PROPOSED_SERVER}")"
+        valid_server "${SERVER}" && break
+        echo "  '${SERVER}' may use only lower-case letters, digits and '-', not leading." >&2
+        if [ "${ASSUME_YES}" = true ] || ! have_tty; then
+            echo "ERROR: no usable server name; pass --server." >&2
+            exit 1
+        fi
+    done
+elif ! valid_server "${SERVER}"; then
+    echo "ERROR: --server '${SERVER}' may use only lower-case letters, digits and '-', not leading." >&2
+    exit 1
+fi
+
 # Runs a command as the service account, from its home, with a clean
-# environment and the PATH its service will have.
+# environment and the PATH its service will have. The command must not start
+# in the administrator's directory: the account cannot enter a 750 home, and
+# Maven's launcher then loops forever looking for its base directory.
 as_service() {
-    sudo -u "${SERVICE_USER}" -H env -i \
+    sudo -u "${SERVICE_USER}" -H env -i -C "${SERVICE_HOME}" \
         HOME="${SERVICE_HOME}" USER="${SERVICE_USER}" LANG=C.UTF-8 \
         PATH="${SERVICE_HOME}/.local/bin:${SERVICE_HOME}/.npm-global/bin:/usr/local/bin:/usr/bin:/bin" \
         ${JAVA_HOME:+JAVA_HOME="${JAVA_HOME}"} \
@@ -283,9 +318,101 @@ jdk_dir() {
     done
 }
 
+# The branch this checkout has checked out, read from .git/HEAD rather than by
+# running git in it; nothing when HEAD is detached or not a plain file.
+checkout_branch() {
+    local head
+    [ -f "${CHECKOUT}/.git/HEAD" ] || return 0
+    head="$(head -n 1 "${CHECKOUT}/.git/HEAD")"
+    case "${head}" in
+        "ref: refs/heads/"*) printf '%s\n' "${head#ref: refs/heads/}" ;;
+    esac
+}
+
+# The GitHub account the service account's SSH key authenticates as, or
+# nothing when GitHub refuses it or cannot be reached. GitHub's host key must
+# already be known: an unknown one fails here rather than being trusted.
+github_account() {
+    local out
+    out="$(as_service ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20 \
+        -T git@github.com 2>&1 || true)"
+    sed -n "s/^Hi \([^!]*\)! You've successfully authenticated.*/\1/p" <<< "${out}" | head -n 1
+}
+
+# Adds each "github.com <key>" line on stdin that FILE lacks to FILE, as the
+# service account; lines already there are left as they are. FILE is made
+# owner-only even when an earlier run left it looser, and a link is refused.
+trust_github_host_keys() {
+    as_service /bin/sh -c 'PATH=/usr/bin:/bin; umask 077
+        [ ! -L "$1" ] && touch "$1" && chmod 600 "$1" || exit 1
+        while IFS= read -r line; do
+            grep -qxF "${line}" "$1" || printf "%s\n" "${line}" >> "$1" || exit 1
+        done' _ "$1"
+}
+
+# Reads a nodes.properties on stdin and echoes a nodes.<i>.labels.server=SERVER
+# line for each Node <i> that has a kind but no server label, in index order.
+# A key ends where java.util.Properties ends it (`=`, `:` or whitespace), so an
+# operator's `nodes.0.labels.server: studio` is seen and never overridden.
+missing_server_labels() {
+    awk -v server="$1" '
+        { line = $0; sub(/^[ \t]+/, "", line) }
+        line ~ /^nodes\.[0-9]+\.kind([ \t]*[=:]|[ \t])/ { split(line, part, "."); node[part[2]] = 1 }
+        line ~ /^nodes\.[0-9]+\.labels\.server([ \t]*[=:]|[ \t])/ { split(line, part, "."); labelled[part[2]] = 1 }
+        END { for (i in node) if (!(i in labelled)) printf "%d nodes.%s.labels.server=%s\n", i, i, server }
+    ' | sort -n | cut -d' ' -f2-
+}
+
+# Makes the service account's existing private key FILE owner-only before it
+# is used, as the service account. Fails when FILE is a link, is not a plain
+# file, or belongs to another account: a key someone else could have written
+# would make jobs act as a GitHub identity the account never chose. Succeeds
+# without change when there is no FILE yet.
+secure_github_key() {
+    as_service /bin/sh -c 'PATH=/usr/bin:/bin
+        [ ! -L "$1" ] || exit 1
+        [ -e "$1" ] || exit 0
+        [ -f "$1" ] && [ -O "$1" ] && chmod 600 "$1"' _ "$1"
+}
+
+# The numeric user ID that IMAGE's containers run as, or nothing when IMAGE
+# is not on this machine (it is never pulled) or is not a plain image name.
+container_uid() {
+    local uid
+    case "$1" in
+        ""|-*|*[!A-Za-z0-9._/:@-]*) return 0 ;;
+    esac
+    sudo docker image inspect "$1" >/dev/null 2>&1 || return 0
+    uid="$(sudo docker run --rm --network none --entrypoint id "$1" -u 2>/dev/null || true)"
+    case "${uid}" in
+        ""|*[!0-9]*) return 0 ;;
+    esac
+    printf '%s\n' "${uid}"
+}
+
+# Writes stdin to FILE as root, owned by the numeric user ID OWNER (and the
+# group of the same number) with MODE, replacing it. FILE's directory must be
+# one only root can write: the temporary file is then changed and renamed
+# where no other account can swap it for a link.
+write_owned_by() {
+    sudo /bin/sh -c 'PATH=/usr/bin:/bin; umask 077
+        tmp="$(mktemp "$1.XXXXXXXX")" || exit 1
+        if cat > "${tmp}" && chown "$2:$2" "${tmp}" && chmod "$3" "${tmp}" \
+                && mv -fT "${tmp}" "$1"; then exit 0; fi
+        rm -f "${tmp}"; exit 1' _ "$1" "$2" "$3"
+}
+
 # ── 1. Account ──────────────────────────────────────────────────────
 
 echo "Setting up ${SERVER} as a FlowTree agent host (service account: ${SERVICE_USER})"
+# The host Server is built from a fresh clone of --ref, never from this
+# checkout, so a fix on the checkout's branch is not what gets installed.
+CHECKOUT_BRANCH="$(checkout_branch)"
+echo "  The host Server will be built from ${REF}, cloned fresh (not from this checkout)."
+if [ -n "${CHECKOUT_BRANCH}" ] && [ "${CHECKOUT_BRANCH}" != "${REF}" ]; then
+    echo "  WARNING: this checkout is on ${CHECKOUT_BRANCH}, but ${REF} is what will be installed." >&2
+    echo "    To install ${CHECKOUT_BRANCH} instead, stop now (Ctrl-C) and add --ref ${CHECKOUT_BRANCH}." >&2
+fi
 sudo -v
 
 if ! getent passwd "${SERVICE_USER}" >/dev/null; then
@@ -301,7 +428,7 @@ as_service /bin/sh -c 'umask 022 && mkdir -p "$1"' _ "${AGENT_HOME}"
 
 PACKAGES=()
 [ -n "$(jdk_dir)" ] || PACKAGES+=("openjdk-${EXPECTED_JDK_MAJOR}-jdk-headless")
-for tool in jq:jq ss:iproute2 ps:procps; do
+for tool in jq:jq ss:iproute2 ps:procps ssh:openssh-client; do
     command -v "${tool%%:*}" >/dev/null 2>&1 || PACKAGES+=("${tool#*:}")
 done
 NEED_CLAUDE=false
@@ -334,11 +461,25 @@ if [ "${MVN_MAJOR}" -lt 3 ] || { [ "${MVN_MAJOR}" -eq 3 ] && [ "${MVN_MINOR}" -l
         exit 1
     fi
     echo "  Installing Apache Maven ${MAVEN_VERSION} (found: ${MVN_FOUND:-none}, which jobs cannot use)"
-    MAVEN_URL="https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.tar.gz"
     WORK="$(mktemp -d)"
     trap 'rm -rf "${WORK}"' EXIT
-    curl -fsSL -o "${WORK}/maven.tar.gz" "${MAVEN_URL}"
-    curl -fsSL -o "${WORK}/maven.tar.gz.sha512" "${MAVEN_URL}.sha512"
+    # Maven Central's CDN first; archive.apache.org is throttled and can stall for many minutes.
+    MAVEN_FETCHED=false
+    for MAVEN_URL in \
+            "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/${MAVEN_VERSION}/apache-maven-${MAVEN_VERSION}-bin.tar.gz" \
+            "https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.tar.gz"; do
+        echo "    from ${MAVEN_URL%%/maven*}"
+        if curl -fSL --progress-bar --connect-timeout 20 --max-time 900 -o "${WORK}/maven.tar.gz" "${MAVEN_URL}" \
+                && curl -fsSL --connect-timeout 20 --max-time 60 -o "${WORK}/maven.tar.gz.sha512" "${MAVEN_URL}.sha512"; then
+            MAVEN_FETCHED=true
+            break
+        fi
+        echo "    that download failed; trying the next source" >&2
+    done
+    if [ "${MAVEN_FETCHED}" != true ]; then
+        echo "ERROR: Apache Maven ${MAVEN_VERSION} could not be downloaded from any source." >&2
+        exit 1
+    fi
     if [ "$(sha512sum "${WORK}/maven.tar.gz" | cut -d' ' -f1)" != "$(cut -d' ' -f1 "${WORK}/maven.tar.gz.sha512")" ]; then
         echo "ERROR: the Maven download does not match its published checksum." >&2
         exit 1
@@ -358,7 +499,56 @@ if [ "${NEED_CLAUDE}" = true ]; then
 fi
 echo "  ✓ claude $(as_service claude --version 2>/dev/null | head -1)"
 
-# ── 3. Nodes and agent settings ─────────────────────────────────────
+# ── 3. GitHub access ────────────────────────────────────────────────
+
+# Jobs clone and push over SSH as the service account, with its own key. The
+# host keys come from GitHub's API over HTTPS, so a job's first clone neither
+# stops at the unknown-host question nor trusts whatever key it is shown.
+SSH_DIR="${SERVICE_HOME}/.ssh"
+GITHUB_KEY="${SSH_DIR}/id_ed25519"  # temporary-identifier-ok: an SSH key type, not an id
+as_service /bin/sh -c 'umask 077 && mkdir -p "$1" && chmod 700 "$1"' _ "${SSH_DIR}"
+GITHUB_HOST_KEYS="$(curl -fsSL --connect-timeout 20 --max-time 60 https://api.github.com/meta \
+    | jq -r '.ssh_keys[]? | "github.com " + .' || true)"
+if [ -z "${GITHUB_HOST_KEYS}" ]; then
+    echo "ERROR: could not read GitHub's SSH host keys from https://api.github.com/meta." >&2
+    exit 1
+fi
+trust_github_host_keys "${SSH_DIR}/known_hosts" <<< "${GITHUB_HOST_KEYS}"
+if ! secure_github_key "${GITHUB_KEY}"; then
+    echo "ERROR: ${GITHUB_KEY} is a link, not a plain file, or not owned by ${SERVICE_USER}." >&2
+    echo "  Remove it (a new key is then generated) or give it to ${SERVICE_USER}, and run this again." >&2
+    exit 1
+fi
+
+GITHUB_ACCOUNT="$(github_account)"
+if [ -z "${GITHUB_ACCOUNT}" ]; then
+    if ! sudo test -f "${GITHUB_KEY}"; then
+        echo "  Generating an SSH key for ${SERVICE_USER} (${GITHUB_KEY})"
+        as_service ssh-keygen -q -t ed25519 -N "" -C "${SERVICE_USER}@${SERVER}" -f "${GITHUB_KEY}"
+    fi
+    echo ""
+    echo "  GitHub does not accept ${SERVICE_USER}'s SSH key yet. Add this public key to the"
+    echo "  account the agents push as (Settings > SSH and GPG keys > New SSH key), or to the"
+    echo "  repository as a deploy key with write access:"
+    echo ""
+    echo "    $(as_service ssh-keygen -y -f "${GITHUB_KEY}") ${SERVICE_USER}@${SERVER}"
+    echo ""
+    while [ -z "${GITHUB_ACCOUNT}" ] && [ "${ASSUME_YES}" != true ] && have_tty; do
+        printf '  Press Enter once it is added, or type skip: ' > /dev/tty
+        REPLY_TEXT=""
+        IFS= read -r REPLY_TEXT < /dev/tty || REPLY_TEXT=skip
+        [ "${REPLY_TEXT}" != skip ] || break
+        GITHUB_ACCOUNT="$(github_account)"
+        [ -n "${GITHUB_ACCOUNT}" ] || echo "  GitHub still refuses the key." >&2
+    done
+fi
+if [ -n "${GITHUB_ACCOUNT}" ]; then
+    echo "  ✓ ${SERVICE_USER} reaches GitHub over SSH as ${GITHUB_ACCOUNT}"
+else
+    echo "  WARNING: jobs here cannot clone until GitHub accepts that key; run this again to check." >&2
+fi
+
+# ── 4. Nodes and agent settings ─────────────────────────────────────
 
 CPUS="$(nproc)"
 MEMORY_GB="$(awk '/^MemTotal:/ { print int($2 / 1048576) }' /proc/meminfo)"
@@ -369,6 +559,8 @@ fi
 DOCKER="no"
 command -v docker >/dev/null 2>&1 && DOCKER="yes"
 
+# What the host Server takes up only when it restarts, if this run changes it.
+RESTART_FOR=""
 NODES_FILE="${AGENT_HOME}/nodes.properties"
 ENV_FILE="${AGENT_HOME}/agent.env"
 if [ "${RECONFIGURE}" = true ] || ! sudo test -f "${NODES_FILE}"; then
@@ -416,6 +608,20 @@ if [ "${RECONFIGURE}" = true ] || ! sudo test -f "${NODES_FILE}"; then
     echo "  ✓ Wrote ${NODES_FILE}: ${HOST_NODES} host Node(s), ${CONTAINER_NODES} container Node(s)"
 else
     echo "  ✓ Keeping ${NODES_FILE} (--reconfigure writes it again)"
+fi
+
+# Each Node is labelled with this host's name, so a job can require one host's
+# Nodes (server:<name>, with node-kind:docker for its containers alone); a
+# file kept from an earlier run gets the label added to each Node lacking it.
+SERVER_LABELS="$(missing_server_labels "${SERVER}" < <(as_service cat "${NODES_FILE}"))"
+if [ -n "${SERVER_LABELS}" ]; then
+    {
+        as_service cat "${NODES_FILE}"
+        printf '\n# Added by tools/bin/fleet linux host: this host'"'"'s name, on each Node.\n%s\n' \
+            "${SERVER_LABELS}"
+    } | write_as_service "${NODES_FILE}"
+    echo "  ✓ Labelled each Node in ${NODES_FILE} server=${SERVER}"
+    RESTART_FOR="${RESTART_FOR:+${RESTART_FOR} and }the Node labels"
 fi
 
 if sudo grep -q '^nodes\.[0-9]*\.kind=docker' "${NODES_FILE}" \
@@ -486,18 +692,78 @@ else
     echo "  ✓ Keeping ${ENV_FILE} (--reconfigure writes it again)"
 fi
 
-# ── 4. Deploy runner ────────────────────────────────────────────────
+# Container Nodes clone with the same key, through SSH_KEY_DIR, which each
+# container mounts read-only at /home/agent/.ssh. A container runs as its
+# image's account, not the service account, so it gets a copy owned by that
+# account's ID, in a directory only root can write. The key is read as the
+# service account, so a link left in its place yields nothing it cannot read.
+AGENT_SSH_ROOT="/var/lib/flowtree-agent"
+AGENT_SSH_DIR="${AGENT_SSH_ROOT}/${SERVICE_USER}-ssh"
+if sudo grep -q '^nodes\.[0-9]*\.kind=docker' "${NODES_FILE}"; then
+    CONTAINER_IMAGE="$(sudo sed -n 's/^nodes\.[0-9]*\.image=//p' "${NODES_FILE}" | head -n 1)"
+    CONTAINER_UID="$(container_uid "${CONTAINER_IMAGE}")"
+    if [ -z "${CONTAINER_UID}" ]; then
+        echo "  WARNING: the container image '${CONTAINER_IMAGE}' is not on this machine, so container" >&2
+        echo "    Nodes are not given the GitHub key; build it and run this again." >&2
+    elif ! sudo test -f "${GITHUB_KEY}"; then
+        echo "  WARNING: ${GITHUB_KEY} does not exist, so container Nodes are not given a GitHub key." >&2
+    else
+        sudo install -d -o root -g root -m 755 "${AGENT_SSH_ROOT}" "${AGENT_SSH_DIR}"
+        as_service cat "${GITHUB_KEY}" | write_owned_by "${AGENT_SSH_DIR}/id_ed25519" "${CONTAINER_UID}" 600  # temporary-identifier-ok: an SSH key type, not an id
+        write_owned_by "${AGENT_SSH_DIR}/known_hosts" "${CONTAINER_UID}" 644 <<< "${GITHUB_HOST_KEYS}"
+        if ! sudo grep -qxF "SSH_KEY_DIR=${AGENT_SSH_DIR}" "${ENV_FILE}"; then
+            {
+                as_service grep -v '^SSH_KEY_DIR=' "${ENV_FILE}" || true
+                printf 'SSH_KEY_DIR=%q\n' "${AGENT_SSH_DIR}"
+            } | write_as_service "${ENV_FILE}"
+            RESTART_FOR="${RESTART_FOR:+${RESTART_FOR} and }the container Nodes' GitHub key"
+        fi
+        echo "  ✓ Container Nodes clone with the same key (${AGENT_SSH_DIR}, user ID ${CONTAINER_UID})"
+    fi
+fi
+
+# ── 5. Deploy runner ────────────────────────────────────────────────
 
 echo ""
 "${SCRIPT_DIR}/fleet.sh" install --instance "deploy-agent-${SERVER}" --user "${SERVICE_USER}"
 
-# ── 5. First install of the host Server ─────────────────────────────
+# ── 6. First install of the host Server ─────────────────────────────
 
 echo ""
+SERVER_RUNNING=false
 if [ "$(systemctl show -p ActiveState --value "${AGENT_UNIT}.service" 2>/dev/null)" = active ]; then
+    SERVER_RUNNING=true
+fi
+if [ "${SERVER_RUNNING}" = true ] && [ "${REF_GIVEN}" = false ]; then
+    if [ -n "${RESTART_FOR}" ]; then
+        echo "The host Server takes up ${RESTART_FOR} when it restarts."
+        case "$(ask "Restart it now? Jobs running on this host stop (yes/no)" no)" in
+            y|yes)
+                sudo systemctl restart "${AGENT_UNIT}.service"
+                echo "  ✓ Restarted ${AGENT_UNIT}"
+                ;;
+            *)
+                echo "  It restarts at the next deploy, or now with: sudo systemctl restart ${AGENT_UNIT}"
+                ;;
+        esac
+    fi
     echo "The host Server is already running here. Deploys of the Deploy Controller Stack"
     echo "workflow update it, after draining the controller; nothing more to do."
     exit 0
+fi
+
+# An explicit --ref asks for that build here now. The installer restarts the
+# running process onto it, so the Server is never stopped by hand first: a
+# stopped unit stays down, and the installer cannot start it without root.
+if [ "${SERVER_RUNNING}" = true ]; then
+    echo "The host Server is running; installing ${REF} restarts it onto the new build${RESTART_FOR:+, which also takes up ${RESTART_FOR}}."
+    case "$(ask "Install ${REF} and restart it now? Jobs running on this host stop (yes/no)" yes)" in
+        y|yes) ;;
+        *)
+            echo "  Left running as it is. Deploys of the Deploy Controller Stack workflow update it."
+            exit 0
+            ;;
+    esac
 fi
 
 # The origin decides what the service account clones and runs, so it is read

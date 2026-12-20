@@ -241,7 +241,7 @@ class _InstallFixture(unittest.TestCase):
         self.pids.append(pid)
         return pid
 
-    def run_install(self, *args, timeout_seconds="20", build=False, **env_overrides):
+    def run_install(self, *args, timeout_seconds="20", build=False, umask=None, **env_overrides):
         env = {
             "PATH": self.bin + os.pathsep + "/usr/bin:/bin:/usr/sbin:/sbin",
             "HOME": self.home,
@@ -253,7 +253,8 @@ class _InstallFixture(unittest.TestCase):
         env.update(env_overrides)
         flags = [] if build else ["--no-build"]
         return subprocess.run(["bash", self.install_sh, *flags, *args],
-                              capture_output=True, text=True, env=env, timeout=90)
+                              capture_output=True, text=True, env=env, timeout=90,
+                              preexec_fn=None if umask is None else (lambda: os.umask(umask)))
 
     def render(self):
         """Runs an install against an unregistered unit, leaving it rendered."""
@@ -275,6 +276,24 @@ class RenderedUnitTests(_InstallFixture):
         self.assertIn("ExecStart=/bin/bash %s/bin/run.sh\n" % self.agent_home, unit)
         self.assertIn("Environment=FLOWTREE_AGENT_ENV=%s\n" % self.env_file, unit)
         self.assertIn("WorkingDirectory=%s\n" % self.agent_home, unit)
+
+    def test_a_loose_umask_leaves_nothing_registration_would_refuse(self):
+        """register-unit.sh refuses a unit another account could change, so a caller's umask
+        (002 under sudo on Ubuntu) must not reach what the install creates, and a directory an
+        earlier run left group-writable is repaired."""
+        conf = os.path.join(self.agent_home, "conf")
+        os.makedirs(conf)
+        os.chmod(conf, 0o775)
+        _write(self.rendered_unit, "stale\n")
+        os.chmod(self.rendered_unit, 0o664)
+        os.chmod(self.agent_home, 0o775)
+        result = self.run_install(umask=0o002)
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn("is not registered with systemd", result.stderr)
+        for path in (self.agent_home, conf, os.path.join(self.agent_home, "bin"),
+                     os.path.join(self.agent_home, "logs"), os.path.join(self.agent_home, "lib")):
+            self.assertEqual(0, os.stat(path).st_mode & 0o022, path)
+        self.assertEqual(0o644, os.stat(self.rendered_unit).st_mode & 0o777)
 
     def test_jars_are_swapped_in_with_provenance(self):
         self.render()
@@ -1076,6 +1095,101 @@ class ScriptHygieneTests(unittest.TestCase):
                                 capture_output=True, text=True, timeout=30)
         self.assertEqual(0, result.returncode)
         self.assertIn("Operations only", result.stdout)
+
+
+class MacosServiceFileModeTests(unittest.TestCase):
+    """The macOS install replaces run.sh and the plist with fresh files of a set
+    mode, so a file an earlier loose-umask install left writable by another
+    account is not kept: the daemon runs run.sh and root trusts the plist."""
+
+    def setUp(self):
+        self.src = _read(os.path.join(_AGENT_DIR, "macos", "install.sh"))
+
+    def test_run_sh_is_renamed_into_place_with_a_set_mode(self):
+        new = '"${AGENT_HOME}/bin/run.sh.new"'
+        self.assertIn('chmod 755 ' + new, self.src)
+        self.assertIn('mv -f ' + new + ' "${AGENT_HOME}/bin/run.sh"', self.src)
+        self.assertNotIn('cp "${SCRIPT_DIR}/run.sh" "${AGENT_HOME}/bin/run.sh"\n', self.src)
+
+    def test_the_plist_is_renamed_into_place_with_a_set_mode(self):
+        self.assertIn('> "${PLIST}.new"', self.src)
+        self.assertIn('chmod 644 "${PLIST}.new"', self.src)
+        self.assertLess(self.src.index('mv -f "${PLIST}.new" "${PLIST}"'),
+                        self.src.index('plutil -lint -s "${PLIST}"'))
+
+
+class LinuxLauncherReplacementTests(unittest.TestCase):
+    """The Linux install replaces run.sh through a fresh run.sh.new of mode 755,
+    so a run.sh.new an interrupted install left writable by another account
+    does not pass its mode on to the launcher systemd runs."""
+
+    def _replacement(self):
+        src = _read(os.path.join(_LINUX_DIR, "install.sh"))
+        start = src.index('rm -f "${AGENT_HOME}/bin/run.sh.new"')
+        end = src.index('"${AGENT_HOME}/bin/run.sh"\n', start) + len('"${AGENT_HOME}/bin/run.sh"\n')
+        return src[start:end]
+
+    def test_a_stale_loose_run_sh_new_does_not_pass_its_mode_on(self):
+        tmp = tempfile.mkdtemp(prefix="linux_run_sh_")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        script_dir = os.path.join(tmp, "src")
+        agent_home = os.path.join(tmp, "home")
+        os.makedirs(os.path.join(agent_home, "bin"))
+        _write(os.path.join(script_dir, "run.sh"), "#!/bin/bash\necho launcher\n")
+        stale = os.path.join(agent_home, "bin", "run.sh.new")
+        _write(stale, "stale\n")
+        os.chmod(stale, 0o777)
+        result = subprocess.run(
+            ["bash", "-c", "set -euo pipefail\numask 022\n" + self._replacement()],
+            env=dict(os.environ, SCRIPT_DIR=script_dir, AGENT_HOME=agent_home),
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(0, result.returncode, result.stderr)
+        run_sh = os.path.join(agent_home, "bin", "run.sh")
+        self.assertEqual(0o755, os.stat(run_sh).st_mode & 0o777)
+        self.assertEqual("#!/bin/bash\necho launcher\n", _read(run_sh))
+        self.assertFalse(os.path.lexists(stale))
+
+
+class AgentPropertiesReplacementTests(unittest.TestCase):
+    """``install_agent_properties`` writes a fresh ``agent.properties.new`` of
+    mode 644 and renames it into place, so a temporary file an interrupted
+    install left writable by another account never becomes the
+    ``agent.properties`` the Server trusts."""
+
+    def _install(self, stale_mode=None, nodes_text=None):
+        """Runs ``install_agent_properties`` and returns the installed file's path."""
+        tmp = tempfile.mkdtemp(prefix="agent_properties_")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        module_dir = os.path.join(tmp, "module")
+        agent_home = os.path.join(tmp, "home")
+        os.makedirs(os.path.join(agent_home, "conf"))
+        _write(os.path.join(module_dir, "conf", "agent.properties"), "defaults=1\n")
+        nodes = os.path.join(tmp, "nodes.properties")
+        if nodes_text is not None:
+            _write(nodes, nodes_text)
+        stale = os.path.join(agent_home, "conf", "agent.properties.new")
+        if stale_mode is not None:
+            _write(stale, "stale=1\n")
+            os.chmod(stale, stale_mode)
+        result = subprocess.run(
+            ["bash", "-c", 'set -euo pipefail\numask 022\n. "$1"\ninstall_agent_properties',
+             "bash", os.path.join(_AGENT_DIR, "host", "install-lib.sh")],
+            env=dict(os.environ, MODULE_DIR=module_dir, AGENT_HOME=agent_home, NODES_FILE=nodes),
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertFalse(os.path.lexists(stale))
+        return os.path.join(agent_home, "conf", "agent.properties")
+
+    def test_a_stale_world_writable_temporary_file_does_not_pass_its_mode_on(self):
+        installed = self._install(stale_mode=0o666)
+        self.assertEqual(0o644, os.stat(installed).st_mode & 0o777)
+        self.assertEqual("defaults=1\n", _read(installed))
+
+    def test_without_a_stale_temporary_file_the_mode_is_still_set(self):
+        installed = self._install(nodes_text="nodes.0.kind=native\n")
+        self.assertEqual(0o644, os.stat(installed).st_mode & 0o777)
+        self.assertIn("nodes.0.kind=native\n", _read(installed))
+        self.assertNotIn("stale", _read(installed))
 
 
 class LauncherTests(unittest.TestCase):

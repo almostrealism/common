@@ -835,7 +835,7 @@ POST /api/config/accept-automated-jobs {"accept": false}
                                                     -> {"ok": true, "acceptAutomatedJobs": false}
 ```
 
-The MCP equivalent is `controller_update_config accept_automated_jobs:"false"`; call it without arguments to read the current value. It needs an unscoped (superadmin) token, because the switch affects every workspace. The value is held only in memory: a controller restart sets it back to `true`. A POST body without an `accept` field leaves the value unchanged.
+The MCP equivalent is `controller_update_config accept_automated_jobs:"false"`; call it without arguments to read the current value. It needs an unscoped (superadmin) token that is not a job's token, because the switch affects every workspace. The value is held only in memory: a controller restart sets it back to `true`. A POST body without an `accept` field leaves the value unchanged.
 
 **One listener: `dormantForCompletionListeners`.** Set this to `true` on the *listener* (`POST /api/workstreams/{id}/update` with `{"dormantForCompletionListeners": true}`, or in YAML) to drop only the wake-ups aimed at it. Manual submissions to that workstream are not affected. Setting it back to `false` does not replay the wake-ups that were dropped, and it does not reset the coalesce or debounce state: the dormancy gate (gate 3) sits ahead of those gates, so if the listener was woken shortly before it went dormant, a completion arriving soon after you resume it can still be dropped by the per-listener debounce (gate 8) or the coalesce window (gate 4). Once those windows have elapsed, the next completion wakes it. The field defaults to `false` (`Workstream.isDormantForCompletionListeners`).
 
