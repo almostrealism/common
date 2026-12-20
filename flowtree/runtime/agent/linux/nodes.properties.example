@@ -8,7 +8,7 @@
 #
 # Index is the node id; indices must be contiguous from 0. Labels are
 # per Node and are not broadcast to siblings. A native Node takes the host's
-# platform and hostname labels automatically; a container Node takes its
+# platform, hostname and gpu labels automatically; a container Node takes its
 # platform from this file, because that is a property of its image.
 #
 # The `runtime` labels below are what the end-to-end smoke (smoke.sh)

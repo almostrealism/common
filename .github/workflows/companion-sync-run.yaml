@@ -151,6 +151,9 @@ jobs:
           RECORD_STATUS: ${{ inputs.record-status }}
           SYNC_STATUS: ${{ inputs.sync-status }}
           REVIEW_THREADS: ${{ inputs.review-threads }}
+          # Temporary switch: exactly "true" lets any reply answer a review
+          # thread (tools/ci/README.md). vars is the caller repository's.
+          REVIEW_THREADS_ACCEPT_ANY_REPLY: ${{ vars.REVIEW_THREADS_ACCEPT_ANY_REPLY }}
           BRANCH: ${{ inputs.branch }}
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.FLOWTREE_CF_ACCESS_CLIENT_SECRET }}
           DRY_RUN: ${{ inputs.dry-run }}

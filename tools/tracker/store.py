@@ -183,6 +183,18 @@ def _normalized_source(source: object) -> object:
     return source.strip() if isinstance(source, str) else source
 
 
+def _normalized_workstream_id(workstream_id: object) -> object:
+    """Return *workstream_id* as it is stored: an empty string, the natural
+    way for a caller to unlink a task, becomes ``None``.
+
+    Storing ``''`` would link the task to a workstream named ``''``, which then
+    holds a ready slot, appears among the workstreams awaiting close-out and,
+    with two such rows, breaks the ready-slot unique index. Create, update and
+    bulk import all store the value this returns.
+    """
+    return None if workstream_id == "" else workstream_id
+
+
 # A release name is a prefix followed by a two- or three-part version, such as
 # "Common 0.78" or "Common 0.78.1". The prefix is empty or ends in a character
 # that is neither a digit nor a dot, so the version is the whole numeric tail.
@@ -505,7 +517,8 @@ class TrackerStore:
         task_id = task_id or str(uuid.uuid4())
         now = created_at or _now()
         with self._write():
-            if _holds_ready_slot(status, stage, workstream_id or None):
+            workstream_id = _normalized_workstream_id(workstream_id)
+            if _holds_ready_slot(status, stage, workstream_id):
                 self._require_ready_slot_free(workstream_id, task_id)
             if not release_id and project_id:
                 release_id = self._follow_up_release_locked(project_id, source)
@@ -517,7 +530,7 @@ class TrackerStore:
                 (task_id, title, description, status, int(priority), stage,
                  _normalized_source(source),
                  project_id or None, release_id or None,
-                 workstream_id or None, now, now),
+                 workstream_id, now, now),
             )
             self._record_first_closures([task_id])
             if blocked_by:
@@ -688,6 +701,8 @@ class TrackerStore:
                 linked to a workstream whose ready slot another task holds —
                 whether by linking it, moving it to ``ready`` or reopening it.
         """
+        if not isinstance(workstream_id, _Unset):
+            workstream_id = _normalized_workstream_id(workstream_id)
         updates = ["updated_at = ?"]
         params: list = [_now()]
 
@@ -1409,6 +1424,8 @@ class TrackerStore:
             now = _now()
             existing = self.get_task(t["id"])
             base = existing or {"status": "open", "stage": "backlog", "workstream_id": None}
+            if "workstream_id" in t:
+                t = {**t, "workstream_id": _normalized_workstream_id(t["workstream_id"])}
             after = {key: t.get(key, base[key]) for key in ("status", "stage", "workstream_id")}
             if _holds_ready_slot(after["status"], after["stage"], after["workstream_id"]):
                 try:

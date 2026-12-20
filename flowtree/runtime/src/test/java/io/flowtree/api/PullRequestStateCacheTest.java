@@ -114,12 +114,28 @@ public class PullRequestStateCacheTest extends TestSuiteBase {
     private final Set<String> failingPages = ConcurrentHashMap.newKeySet();
 
     /**
+     * Repositories, by {@code owner/repo}, whose repository-wide requests the
+     * stub answers once and then fails with a server error, as when GitHub
+     * goes down part way through a listing.
+     */
+    private final Set<String> failingRefetches = ConcurrentHashMap.newKeySet();
+
+    /** Repository-wide requests received, by {@code owner/repo}. */
+    private final Map<String, AtomicInteger> pageRequests = new ConcurrentHashMap<>();
+
+    /**
      * A request the stub holds back until the test releases it.
      *
      * @param arrived counted down when the request reaches the stub
      * @param release the stub answers once this is counted down
      */
     private record Hold(CountDownLatch arrived, CountDownLatch release) { }
+
+    /**
+     * A clock the stub advances by one second for every request it receives,
+     * standing in for GitHub's latency, or {@code null} for none.
+     */
+    private volatile AtomicLong requestClock;
 
     /** The stub GitHub server. */
     private HttpServer server;
@@ -401,6 +417,73 @@ public class PullRequestStateCacheTest extends TestSuiteBase {
     }
 
     /**
+     * Branch lookups that together outlast {@link PullRequestStateCache#REPOSITORY_TTL_MS}
+     * leave the cache answering the listing that follows: every repository's
+     * page, including that of a repository needing no lookup at all, and every
+     * branch that was looked up, are known after {@link PullRequestStateCache#warm}
+     * rather than reported as unknown because their pages expired mid-warm.
+     */
+    @Test(timeout = 60000)
+    public void pagesThatExpireDuringBranchLookupsStillAnswer() {
+        String complete = seedRepository("ttl-complete", 3);
+        String busy = seedRepository("ttl-busy", 170);
+        AtomicLong now = new AtomicLong(1_000_000L);
+        requestClock = now;
+        PullRequestStateCache cache = new PullRequestStateCache(now::get);
+        List<Workstream> workstreams = new ArrayList<>();
+        workstreams.add(workstream(complete, "feature/b-2"));
+        for (int n = 1; n <= 70; n++) workstreams.add(workstream(busy, "feature/b-" + n));
+
+        long started = now.get();
+        cache.warm(handler, workstreams);
+        assertTrue("the lookups outlast a page's lifetime",
+                now.get() - started > PullRequestStateCache.REPOSITORY_TTL_MS);
+
+        List<JsonNode> completeAnswer = cache.pullRequests(complete, "feature/b-2");
+        assertTrue("the complete page still answers", completeAnswer != null);
+        assertEquals(1, completeAnswer.size());
+        for (int n = 1; n <= 70; n++) {
+            String branch = "feature/b-" + n;
+            assertEquals("each branch off the page is looked up once: " + branch,
+                    1, headRequestCount(busy, branch));
+            List<JsonNode> answer = cache.pullRequests(busy, branch);
+            assertTrue("every branch answers: " + branch, answer != null);
+            assertEquals(1, answer.size());
+        }
+    }
+
+    /**
+     * When a page goes stale during the branch lookups and GitHub then fails
+     * to list it again, the rest of that repository's branches are not looked
+     * up and the page is not asked for again branch by branch: one failed
+     * re-fetch stops the repository, and {@link PullRequestStateCache#warm}
+     * makes no closing attempt for it, so a listing during an outage waits on
+     * at most one failed re-fetch per repository.
+     */
+    @Test(timeout = 60000)
+    public void failedRefetchDuringBranchLookupsStopsTheRepository() {
+        String busy = seedRepository("ttl-refetch-outage", 170);
+        failingRefetches.add(busy);
+        AtomicLong now = new AtomicLong(1_000_000L);
+        requestClock = now;
+        PullRequestStateCache cache = new PullRequestStateCache(now::get);
+        List<Workstream> workstreams = new ArrayList<>();
+        for (int n = 1; n <= 70; n++) workstreams.add(workstream(busy, "feature/b-" + n));
+
+        cache.warm(handler, workstreams);
+
+        assertEquals("the first page and one failed re-fetch, with no closing attempt",
+                2, pageRequests.get(busy).get());
+        assertEquals(1, headRequestCount(busy, "feature/b-1"));
+        assertEquals("branches after the failed re-fetch are not looked up",
+                0, headRequestCount(busy, "feature/b-70"));
+        int lookedUp = 0;
+        for (int n = 1; n <= 70; n++) lookedUp += headRequestCount(busy, "feature/b-" + n);
+        assertTrue("the lookups stopped part way: " + lookedUp, lookedUp > 0 && lookedUp < 70);
+        assertNull("a stale page answers nothing", cache.pullRequests(busy, "feature/b-1"));
+    }
+
+    /**
      * When two listings warm one cache at once, the repository page whose
      * response arrives last is not necessarily the newest: a slow response to
      * an earlier request describes GitHub as it was before. Such a page must
@@ -674,6 +757,8 @@ public class PullRequestStateCacheTest extends TestSuiteBase {
      * {@link #unsortedRequests}.
      */
     private void serve(HttpExchange exchange) throws IOException {
+        AtomicLong latency = requestClock;
+        if (latency != null) latency.addAndGet(1_000L);
         String path = exchange.getRequestURI().getPath();
         String prefix = "/repos/";
         String suffix = "/pulls";
@@ -700,9 +785,12 @@ public class PullRequestStateCacheTest extends TestSuiteBase {
                 respond(exchange, 502, "{\"message\":\"Server Error\"}");
                 return;
             }
-        } else if (failingPages.contains(repo)) {
-            respond(exchange, 502, "{\"message\":\"Server Error\"}");
-            return;
+        } else {
+            int received = pageRequests.computeIfAbsent(repo, k -> new AtomicInteger()).incrementAndGet();
+            if (failingPages.contains(repo) || (received > 1 && failingRefetches.contains(repo))) {
+                respond(exchange, 502, "{\"message\":\"Server Error\"}");
+                return;
+            }
         }
         int perPage = Integer.parseInt(query.getOrDefault("per_page", "30"));
         for (ObjectNode pr : ordered) {

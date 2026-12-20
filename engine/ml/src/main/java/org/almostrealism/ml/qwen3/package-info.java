@@ -36,6 +36,12 @@
  *   <li>{@link org.almostrealism.ml.qwen3.Qwen3Config} - Model hyperparameters</li>
  *   <li>{@link org.almostrealism.ml.qwen3.Qwen3Tokenizer} - Byte-level BPE tokenizer
  *       with Qwen3-specific vocabulary and merge rules</li>
+ *   <li>{@link org.almostrealism.ml.qwen3.Qwen3MoeConfig} - The mixture-of-experts decoder
+ *       of the Qwen3-Omni models</li>
+ *   <li>{@link org.almostrealism.ml.qwen3.Qwen3OmniAudioConfig} - The Qwen3-Omni audio
+ *       encoder and its Whisper features</li>
+ *   <li>{@link org.almostrealism.ml.qwen3.Qwen3OmniCaptioner} - Describes a clip of audio
+ *       in prose with a Qwen3-Omni captioner checkpoint</li>
  * </ul>
  *
  * @see org.almostrealism.ml.qwen3.Qwen3

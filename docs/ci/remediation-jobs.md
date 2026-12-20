@@ -164,10 +164,15 @@ skipped every auto-resolve that followed one (run 36380449113). A skip is a
 successful response, so `submit-agent-job.sh` reports it as a warning and in the
 step summary rather than failing the step.
 
-When a Metal lane (`test-mac`, `test-media-mac`, or any matrix entry of them)
-failed in the attempt being resolved, `auto-resolve-submit.yaml` submits with
-`REQUIRED_LABELS={"platform":"macos"}`, so the agent lands on a Node that can
-reproduce the failure. `tools/ci/remediation-required-labels.sh` decides this
+When a GPU lane failed in the attempt being resolved, `auto-resolve-submit.yaml`
+pins the agent to a Node that can reproduce the failure: a Metal lane
+(`test-mac`, `test-media-mac`, or any matrix entry of them) submits with
+`REQUIRED_LABELS={"platform":"macos"}`, and a CUDA lane (`test-cuda`,
+`test-media-cuda`, or any matrix entry of them) with `{"gpu":"cuda"}`, the
+label a host Server gives its host Nodes on a machine with the NVIDIA driver
+loaded. One agent runs on one Node, so when lanes of both kinds failed the
+Metal pin wins and the step warns that the CUDA failure cannot be reproduced
+there. `tools/ci/remediation-required-labels.sh` decides this
 from the run's job list in the GitHub API, never from the staged request, and
 fails the step if it cannot list the jobs rather than submitting unpinned.
 

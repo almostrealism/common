@@ -1466,6 +1466,104 @@ class PromptBuilderTests(unittest.TestCase):
         self.assertIn("never read, quote, or count anything that belongs to another "
                       "repository", private)
 
+    def _render_agent_autonomy(self):
+        """Renders the agent-autonomy template as qa-round.yaml renders it for
+        the autonomy-qa caller: by path, with that caller's template variables
+        and its 8-day interval, from which the builder derives the window."""
+        env = dict(os.environ)
+        env.update({
+            "BRANCH": "qa/autonomy-20261220-000000",
+            "BASE_BRANCH": "master",
+            "REPO_URL": "git@github.com:example/common.git",
+            "PROMPT": "tools/ci/prompts/agent-autonomy.txt",
+            "TEMPLATE_VARS": '{"REPORT_DIR": "docs/qa/retrospectives/autonomy", '
+                             '"VISION_DOC": "docs/internals/flowtree-agent-autonomy.md"}',
+            "MIN_INTERVAL_DAYS": "8",
+        })
+        env.pop("LEADS_FILE", None)
+        result = subprocess.run(
+            ["bash", os.path.join(_PROMPT_DIR, _GENERIC_QA_BUILDER), _REPO_ROOT, self.output],
+            env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(0, result.returncode, result.stderr)
+        return _read(self.output)
+
+    def test_agent_autonomy_renders_through_the_qa_round_builder(self):
+        """The autonomy round passes its template by path to the generic builder.
+        Rendered with its caller's variables it must name the round's branch,
+        its report directory and vision document, expand the test-runner
+        fragment, and review a window of 12 days: 1.5 times its 8-day interval,
+        inside the 8 to 16 days the round is meant to cover."""
+        text = self._render_agent_autonomy()
+        self.assertNotRegex(text, _PLACEHOLDER)
+        self.assertNotIn("@include", text)
+        self.assertIn('"qa/autonomy-20261220-000000" (created from master)', text)
+        self.assertIn("docs/qa/retrospectives/autonomy/AUTONOMY-<YYYYMMDD-HHMMSS>.md", text)
+        self.assertIn("docs/qa/retrospectives/autonomy/ledger.tsv", text)
+        self.assertIn("Read `docs/internals/flowtree-agent-autonomy.md` completely", text)
+        self.assertIn("Study the last 12 days of agent activity", text)
+        self.assertIn("MCP test runner", text)
+
+    def test_agent_autonomy_passes_the_submit_prompt_lints(self):
+        """The rendered prompt reaches the controller through the same submission
+        path an agent's does, so it must pass the submit-side prompt lints: no
+        commit sequencing, no instruction to open the pull request (the harness
+        opens it), and no broad test run."""
+        import sys
+        sys.path.insert(0, os.path.join(_REPO_ROOT, "tools", "mcp", "manager"))
+        from prompt_linting import (_lint_prompt_for_commit_sequencing,
+                                    _lint_prompt_for_pr_instructions)
+        from prompt_test_lint import lint_prompt_for_broad_test_instructions
+        text = self._render_agent_autonomy()
+        self.assertEqual([], _lint_prompt_for_commit_sequencing(text))
+        self.assertEqual([], _lint_prompt_for_pr_instructions(text))
+        self.assertEqual([], lint_prompt_for_broad_test_instructions(text))
+
+    def test_agent_autonomy_states_its_scope_and_prohibitions(self):
+        """The round's contract lives in its template: it reads the vision and
+        its own history, demonstrates the previous round's improvement against
+        the live controller, reviews recent manual allocation work, checks the
+        overlapping plans (orchestrator guardrails, memory channels), implements
+        exactly one improvement, and leaves a dated report, a ledger row, an
+        extended ladder and follow-ups. It never changes Node composition on a
+        Server, never moves a permission and never weakens a guard."""
+        text = " ".join(_read(os.path.join(_PROMPT_DIR, "agent-autonomy.txt")).split())
+        for phrase in ("Never change the composition of Nodes on a Server",
+                       "Never weaken a safety or test-integrity guard",
+                       "Never widen what an agent is allowed to do by moving a permission",
+                       "This branch cannot change CI",
+                       "Do not delete, disable, skip, loosen or narrow an existing test",
+                       "Do not create a Maven module, and do not modify any `pom.xml`",
+                       "This repository is public",
+                       "Put your report on disk first",
+                       "Demonstrate the previous round's improvement against the live controller",
+                       "A unit test is not a live demonstration",
+                       "Review where people still allocate compute by hand",
+                       "the orchestrator-guardrails plan",
+                       "the memory-channels plan",
+                       "Choose exactly one improvement",
+                       "How to demonstrate",
+                       "tracker_create_task",
+                       "at least one new rung on the ladder",
+                       "The vision document is permanent",
+                       "Exactly one improvement per round"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+        self.assertIn(_VENDOR_LOG, text)
+        self.assertIn("always permitted", text)
+        self.assertNotRegex(text, r"PR #\d+")
+        self.assertNotRegex(text, r"PLAN-\d{8}")
+
+    def test_agent_autonomy_resolves_its_project_before_the_first_tracker_call(self):
+        """The tracker's search and list tools span every repository's project
+        unless given a `project_id`, so the round must resolve this repository's
+        project with `tracker_list_projects` before its first tracker search —
+        the history search in section 1 — not only before filing tasks."""
+        text = _read(os.path.join(_PROMPT_DIR, "agent-autonomy.txt"))
+        self.assertLess(text.index("tracker_list_projects"),
+                        text.index("tracker_search_tasks"))
+        self.assertLess(text.index("tracker_list_projects"),
+                        text.index("tracker_create_task"))
+
 
 if __name__ == "__main__":
     unittest.main()
