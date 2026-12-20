@@ -242,6 +242,31 @@ the same host at once. A Linux machine joins with one command,
 account and Colima are set up (see `tools/ci/macos/README.md`, "Deploying the
 native macOS agent").
 
+**Migrating a fleet listed in `FLOWTREE_AGENT_HOSTS`.** Hosts installed before
+the per-host variables were introduced are listed only in the old shared
+variable `FLOWTREE_AGENT_HOSTS`, a JSON array of the same
+`{"server", "os", "account"}` entries. `deploy` no longer reads it, so until
+each of those hosts has its own variable, a deploy with `DEPLOY_AGENTS` true
+either refuses to start (no host listed) or silently leaves the unmigrated
+hosts out. Migrate once, as an administrator of the repository, by copying
+every entry into the variable named for its server and then deleting the old
+variable:
+
+```bash
+repo=OWNER/REPO
+gh variable get FLOWTREE_AGENT_HOSTS --repo "${repo}" | jq -c '.[]' |
+while read -r entry; do
+    server="$(jq -r .server <<<"${entry}")"
+    name="FLOWTREE_AGENT_HOST_$(printf '%s' "${server//-/_}" | tr '[:lower:]' '[:upper:]')"
+    gh variable set "${name}" --repo "${repo}" --body "${entry}"
+done
+gh variable delete FLOWTREE_AGENT_HOSTS --repo "${repo}"
+```
+
+Re-running a host's deploy-agent runner install writes the same variable for
+that host, so a host can also be migrated by reinstalling its runner. This
+one-time copy is the only time the variables are written by hand.
+
 `deploy-agent` `needs: deploy`, is gated on the same `DEPLOY_AGENTS`
 decision, and shares the `production` environment (one approval covers every
 job). When `DEPLOY_AGENTS` is true, `deploy` refuses to start unless at

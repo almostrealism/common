@@ -450,7 +450,10 @@ reinstalls each agent host's **one FlowTree host Server** — on a Mac, a JVM
 under launchd — on the JARs just merged. It runs once per host listed in a
 repository variable of its own, `FLOWTREE_AGENT_HOST_<SERVER>`, which the
 deploy-agent runner install below writes (see `docs/ci/deployment.md`); Linux
-hosts are listed the same way by `tools/bin/fleet linux host`. That Server runs a native Node (with Metal, for jobs
+hosts are listed the same way by `tools/bin/fleet linux host`. A Mac listed
+only in the older shared `FLOWTREE_AGENT_HOSTS` variable is not deployed
+until it has its own; `docs/ci/deployment.md` ("Migrating a fleet listed in
+`FLOWTREE_AGENT_HOSTS`") gives the one-time copy. That Server runs a native Node (with Metal, for jobs
 that require `platform=macos`) plus Colima Nodes, each of which starts one
 worker container per job from the agent worker image. The job is the whole
 agent deploy for the host: `install.sh` rebuilds the JARs, builds the worker

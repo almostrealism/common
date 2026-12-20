@@ -258,10 +258,15 @@ runner_role_write_env() {
 
 # Echoes the name of the repository variable that lists SERVER for deploys:
 # FLOWTREE_AGENT_HOST_ and the server upper-cased, '-' becoming '_'. The
-# server grammar has no '_', so no two servers share a variable.
+# server grammar has no '_', so no two servers share a variable. The tr that
+# upper-cases it is screened by runner_role_program first, since the name
+# decides which variable the token writes; one that fails the screen is
+# reported on stderr and the status is 1, so no name is echoed.
 runner_role_host_variable() {
-    local server="${1//-/_}"
-    printf 'FLOWTREE_AGENT_HOST_%s\n' "$(printf '%s' "${server}" | LC_ALL=C tr '[:lower:]' '[:upper:]')"
+    local server="${1//-/_}" tr_cmd upper
+    tr_cmd="$(runner_role_program tr "to name this host's deploy variable")" || return 1
+    upper="$(printf '%s' "${server}" | LC_ALL=C "${tr_cmd}" '[:lower:]' '[:upper:]')" || return 1
+    printf 'FLOWTREE_AGENT_HOST_%s\n' "${upper}"
 }
 
 # Lists SERVER for the Deploy Controller Stack workflow, which deploys the
@@ -297,7 +302,7 @@ runner_role_publish_host() {
     jq="$(runner_role_program jq "to list this host for deploys")" || return 1
     sleep="$(runner_role_program sleep "to list this host for deploys")" || return 1
     api="https://api.github.com/repos/${repository}/actions/variables"
-    name="$(runner_role_host_variable "${server}")"
+    name="$(runner_role_host_variable "${server}")" || return 1
     attempts="${RUNNER_ROLE_HOSTS_ATTEMPTS:-5}"
     for (( attempt = 1; ; attempt++ )); do
         if [ "${attempt}" -gt "${attempts}" ]; then
