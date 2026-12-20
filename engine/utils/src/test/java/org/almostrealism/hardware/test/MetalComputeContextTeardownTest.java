@@ -81,6 +81,31 @@ public class MetalComputeContextTeardownTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Destroying the context twice is a no-op the second time: it neither throws nor releases its
+	 * instruction sets, copy kernels or command queues again, and the context stays destroyed with
+	 * its runner closed.
+	 */
+	@Test(timeout = 60000)
+	public void destroyTwiceIsNoOp() {
+		MetalComputeContext shared = SemaphoreChainBatchingTest.metalContext();
+		if (shared == null) {
+			log("skipping, no MetalComputeContext available");
+			return;
+		}
+
+		OwnContext context = new OwnContext(shared);
+		MetalCommandRunner runner = context.getCommandRunner();
+
+		context.destroy();
+		assertTrue(context.isDestroyed());
+		assertTrue("The first destroy must destroy the runner", runner.isClosed());
+
+		context.destroy();
+		assertTrue(context.isDestroyed());
+		Assert.assertSame(runner, context.getCommandRunner());
+	}
+
+	/**
 	 * Every destroyed context takes its runner's thread with it. The thread that encodes a
 	 * dispatch is the runner's confined thread; after each of several create/destroy cycles that
 	 * thread must have terminated, so creating and destroying contexts does not leak a thread

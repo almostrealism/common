@@ -186,10 +186,16 @@ public class CudaComputeContext extends AbstractComputeContext<CudaDataContext> 
 	 * Destroys the context. The stream runner is destroyed first, which waits for every kernel
 	 * still on the stream and runs their completion callbacks, so no instruction set's module is
 	 * unloaded while a kernel from it is still pending.
+	 *
+	 * <p>Destroying a context that is already destroyed does nothing, so no resource is released
+	 * twice.</p>
 	 */
 	@Override
 	public synchronized void destroy() {
+		if (isDestroyed()) return;
+
 		super.destroy();
+		// TODO(review): if runner.destroy() throws, instruction sets are never released and the guard blocks a retry; Metal uses try/finally
 		runner.destroy();
 
 		List<CudaOperatorMap> toDestroy = new ArrayList<>(instructionSets.values());

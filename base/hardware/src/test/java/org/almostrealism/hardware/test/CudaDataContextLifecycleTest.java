@@ -18,9 +18,11 @@ package org.almostrealism.hardware.test;
 
 import org.almostrealism.hardware.HardwareException;
 import org.almostrealism.hardware.ctx.AcceleratorDataContext;
+import org.almostrealism.hardware.cuda.CudaComputeContext;
 import org.almostrealism.hardware.cuda.CudaDataContext;
 import org.almostrealism.hardware.cuda.CudaMemory;
 import org.almostrealism.hardware.cuda.CudaMemoryProvider;
+import org.almostrealism.hardware.cuda.CudaStreamRunner;
 import org.junit.Assert;
 import org.junit.Assume;
 import org.junit.Test;
@@ -212,6 +214,39 @@ public class CudaDataContextLifecycleTest {
 			provider.deallocate(count, reallocated);
 
 			Assert.assertArrayEquals(new double[count], read, 0.0);
+		} finally {
+			context.destroy();
+		}
+	}
+
+	/**
+	 * Destroying a {@link CudaComputeContext} twice is a no-op the second time: it neither throws
+	 * nor releases anything again, and the context stays destroyed with its stream runner closed.
+	 * Constructing the compute context needs the device, so this is skipped through
+	 * {@link Assume} when none is present.
+	 */
+	@Test(timeout = 60000)
+	public void computeContextDestroyTwiceIsNoOp() {
+		CudaDataContext context = newContext();
+
+		try {
+			CudaComputeContext compute;
+
+			try {
+				compute = new CudaComputeContext(context);
+			} catch (LinkageError | HardwareException e) {
+				Assume.assumeNoException("CUDA is unavailable", e);
+				return;
+			}
+
+			CudaStreamRunner runner = compute.getStreamRunner();
+			compute.destroy();
+			Assert.assertTrue(compute.isDestroyed());
+			Assert.assertTrue("The first destroy must close the stream runner", runner.isClosed());
+
+			compute.destroy();
+			Assert.assertTrue(compute.isDestroyed());
+			Assert.assertSame(runner, compute.getStreamRunner());
 		} finally {
 			context.destroy();
 		}

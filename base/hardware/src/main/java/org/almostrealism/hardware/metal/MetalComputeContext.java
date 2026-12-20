@@ -462,9 +462,14 @@ public class MetalComputeContext extends AbstractComputeContext implements Conso
 	 * runner drains: shutting the executor down only refuses new tasks, so a task already submitted
 	 * to it that settles the foreign work a bridged command buffer waits for still runs, signals the
 	 * bridge, and lets the drain complete.</p>
+	 *
+	 * <p>Destroying a context that is already destroyed does nothing, so no instruction set, copy
+	 * kernel or command queue is released twice.</p>
 	 */
 	@Override
 	public synchronized void destroy() {
+		if (isDestroyed()) return;
+
 		super.destroy();
 
 		try {
