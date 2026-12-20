@@ -285,7 +285,10 @@ def github_pr_review_comments(
         reach, newest first; when that leaves any out, ``truncated`` is
         True and ``omitted`` counts them. With ``full_history`` it is one
         page, with ``offset``, ``limit``, ``next_offset`` (``None`` on the
-        last page), ``thread_count``, and on a truncated page
+        last page), ``thread_count``, ``listing_version`` (pages whose
+        versions differ come from different listings, since the history
+        changed between them, and must be read again from offset 0), and on
+        a truncated page
         ``omitted_before``/``omitted_after``; ``complete`` is True only when
         the page is the whole history. With companion PRs, each ``prs``
         entry carries its repository's ``agent_login`` and paging fields,

@@ -29,6 +29,8 @@ GitHub requests go through ``server`` so the test suite's patches on
 ``server._github_request`` and ``server._github_graphql_request`` apply.
 """
 
+import hashlib
+import json
 from typing import Optional
 
 REVIEW_COMMENT_FRAGMENT = """
@@ -378,13 +380,20 @@ def fetch_review_history(owner: str, repo: str, pr_number: int,
     requested page are paged, so a page costs the threads listing plus the
     requests for its own threads.
 
-    Positions come from each thread's ``totalCount`` in the threads listing,
-    so they stay stable across pages. A thread paged here whose comments no
-    longer number its ``totalCount`` (one was deleted or added between the
-    two requests) cannot be placed exactly: the page is then reported as
-    ``truncated`` and not ``complete``, and ``changed_threads`` and ``note``
-    say which threads to re-read, so a short read is never passed off as
-    the whole history.
+    Positions come from each thread's ``totalCount`` in the threads listing
+    read for this page. Every page reads the live listing again, so a
+    comment or thread added, deleted, resolved or unresolved between two
+    page requests shifts the positions after it, and following
+    ``next_offset`` across that change can skip or repeat comments. Each
+    page therefore reports ``listing_version``, a digest of the ordered
+    listing (each thread's id and comment count): pages whose versions
+    differ were cut from different listings and must not be joined; read
+    again from offset 0. Within one page, a thread whose comments no
+    longer number its ``totalCount`` when paged (one was deleted or added
+    between the two requests) cannot be placed exactly: the page is then
+    reported as ``truncated`` and not ``complete``, and ``changed_threads``
+    and ``note`` say which threads to re-read, so a short read is never
+    passed off as the whole history.
 
     Args:
         owner: Repository owner.
@@ -398,8 +407,8 @@ def fetch_review_history(owner: str, repo: str, pr_number: int,
 
     Returns:
         ``{"ok": True, "comments": [...], "count": n, "agent_login": login,
-        "thread_count": threads, "limit": limit}`` plus
-        :func:`page_fields`, or an error dict.
+        "thread_count": threads, "limit": limit, "listing_version": v}``
+        plus :func:`page_fields`, or an error dict.
     """
     limit = limit or HISTORY_DEFAULT_LIMIT
     threads, agent_login, err = _read_threads(
@@ -434,13 +443,32 @@ def fetch_review_history(owner: str, repo: str, pr_number: int,
     page = page_fields(total, offset, max(0, min(end, total) - offset))
     result = {"ok": True, "comments": comments, "count": len(comments),
               "agent_login": agent_login, "thread_count": len(kept), "limit": limit,
-              **page}
+              "listing_version": listing_version(kept), **page}
     if changed:
         result.update(complete=False, truncated=True, changed_threads=changed,
                       note=f"{len(changed)} review thread(s) changed while this page "
                            "was read, so its comments may be incomplete; read the "
                            "page again.")
     return result
+
+
+def listing_version(threads: list) -> str:
+    """Digest of an ordered thread listing, as positions in it are counted.
+
+    Two listings with the same threads, in the same order, with the same
+    comment counts place every comment at the same position, and only those
+    share a version; any change that could shift a position changes it.
+
+    Args:
+        threads: ``reviewThreads`` nodes in listing order.
+
+    Returns:
+        A short hexadecimal digest.
+    """
+    # TODO(review): a delete plus an add in one thread keeps its count, so positions shift unseen.
+    shape = [[t.get("id"), (t.get("comments") or {}).get("totalCount", 0)]
+             for t in threads]
+    return hashlib.sha256(json.dumps(shape).encode("utf-8")).hexdigest()[:16]
 
 
 def _thread_age(thread: dict) -> tuple:

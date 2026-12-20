@@ -231,7 +231,7 @@ def resolve_primary_pr(owner: str, repo: str, branch: str,
 
 PAGE_FIELDS = ("total", "offset", "limit", "next_offset", "complete", "truncated",
                "omitted", "omitted_before", "omitted_after", "thread_count", "author",
-               "changed_threads")
+               "changed_threads", "listing_version")
 """Fields a listing reports about which part of its PR's items it returned;
 :func:`combine` keeps them on that repository's ``prs`` entry."""
 

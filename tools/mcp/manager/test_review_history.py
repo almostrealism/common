@@ -328,6 +328,59 @@ class TestFullReviewHistory(unittest.TestCase):
 
         self.assertEqual({"ok": False, "error": "rate limited"}, result)
 
+    def test_pages_of_an_unchanged_listing_share_a_version(self, *_):
+        pages = self._pages(FakeGitHub(_many_threads(10, recent_from=0)), limit=8)
+
+        versions = {p["listing_version"] for p in pages}
+        self.assertEqual(3, len(pages))
+        self.assertEqual(1, len(versions), "one listing, one version")
+        self.assertRegex(next(iter(versions)), r"^[0-9a-f]{16}$")
+
+    def test_comment_added_before_the_next_page_changes_the_version(self, *_):
+        fake = FakeGitHub(_many_threads(4, recent_from=0))
+        with patch.object(server, "_github_graphql_request", fake):
+            first = server.github_pr_review_comments(
+                pr_number=7, full_history=True, offset=0, limit=4)
+            fake.threads[0]["comments"].append(
+                _comment(10_002, _stamp(1, 30), reply_to=10_000))
+            second = server.github_pr_review_comments(
+                pr_number=7, full_history=True, offset=first["next_offset"], limit=4)
+
+        self.assertEqual([10_000, 10_001, 10_010, 10_011],
+                         [c["id"] for c in first["comments"]])
+        self.assertEqual(10_011, second["comments"][0]["id"],
+                         "the added comment shifts the next page by one")
+        self.assertNotEqual(first["listing_version"], second["listing_version"],
+                            "the repeat is detectable from the version")
+
+    def test_resolving_a_thread_changes_the_version_of_the_unresolved_listing(self, *_):
+        fake = FakeGitHub(_many_threads(3, recent_from=0))
+        with patch.object(server, "_github_graphql_request", fake):
+            before = server.github_pr_review_comments(pr_number=7, full_history=True)
+            fake.threads[0]["resolved"] = True
+            after = server.github_pr_review_comments(pr_number=7, full_history=True)
+            with_resolved = server.github_pr_review_comments(
+                pr_number=7, full_history=True, include_resolved=True)
+
+        self.assertNotEqual(before["listing_version"], after["listing_version"])
+        self.assertEqual(before["listing_version"], with_resolved["listing_version"],
+                         "resolution alone moves no position when resolved are kept")
+
+    def test_listing_version_depends_on_order_and_counts(self, *_):
+        a = {"id": "A", "comments": {"totalCount": 2}}
+        b = {"id": "B", "comments": {"totalCount": 3}}
+        b_grown = {"id": "B", "comments": {"totalCount": 4}}
+
+        self.assertEqual(review_threads.listing_version([a, b]),
+                         review_threads.listing_version([dict(a), dict(b)]))
+        self.assertNotEqual(review_threads.listing_version([a, b]),
+                            review_threads.listing_version([b, a]))
+        self.assertNotEqual(review_threads.listing_version([a, b]),
+                            review_threads.listing_version([a, b_grown]))
+        self.assertNotEqual(review_threads.listing_version([a, b]),
+                            review_threads.listing_version([a]))
+        self.assertRegex(review_threads.listing_version([]), r"^[0-9a-f]{16}$")
+
     def test_offset_and_limit_without_full_history_are_refused(self, *_):
         result = server.github_pr_review_comments(pr_number=7, offset=10)
         self.assertFalse(result["ok"])
@@ -515,6 +568,25 @@ class TestCompanionPaging(unittest.TestCase):
         self.assertTrue(result["truncated"])
         self.assertNotIn("changed_threads", result["prs"][0])
         self.assertEqual(changed, result["prs"][1]["changed_threads"])
+
+    def test_listing_version_is_kept_per_repository(self):
+        listings = {
+            ("owner", "repo"): {"ok": True, "comments": [{"id": 1}],
+                                "listing_version": "aaaa",
+                                **review_threads.page_fields(1, 0, 1)},
+            ("other", "dep"): {"ok": True, "comments": [{"id": 2}],
+                               "listing_version": "bbbb",
+                               **review_threads.page_fields(1, 0, 1)},
+        }
+        with patch.object(companion_prs, "find_prs",
+                          return_value=[{"repo": "other/dep", "found": True, "number": 9}]):
+            result = companion_prs.combine(
+                "comments", "owner", "repo", 7, "feature/x", [("other", "dep")],
+                lambda o, r, n: listings[(o, r)])
+
+        self.assertEqual(["aaaa", "bbbb"],
+                         [p["listing_version"] for p in result["prs"]])
+        self.assertNotIn("listing_version", result)
 
 
 if __name__ == "__main__":
