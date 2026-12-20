@@ -394,6 +394,46 @@ public class SafetensorsReferenceTest extends TestSuiteBase {
 				"length 4294967297");
 	}
 
+	/**
+	 * The largest integer the header parser reads exactly, 2<sup>53</sup>&nbsp;&minus;&nbsp;1, is
+	 * read as itself: the failure names that exact length rather than a rounded one.
+	 */
+	@Test(timeout = 60000)
+	public void readsLargestExactAxis() throws IOException {
+		assertRejected("{\"w\":{\"dtype\":\"F32\",\"shape\":[9007199254740991],\"data_offsets\":[0,4]}}", 4,
+				"length 9007199254740991");
+	}
+
+	/**
+	 * An axis of 2<sup>53</sup> or more cannot be told apart from its rounded neighbour once
+	 * parsed, so it is rejected as malformed rather than read as a different length.
+	 */
+	@Test(timeout = 60000)
+	public void rejectsAxisBeyondExactInteger() throws IOException {
+		assertRejected("{\"w\":{\"dtype\":\"F32\",\"shape\":[9007199254740992],\"data_offsets\":[0,4]}}", 4,
+				"malformed shape");
+		assertRejected("{\"w\":{\"dtype\":\"F32\",\"shape\":[9007199254740993],\"data_offsets\":[0,4]}}", 4,
+				"malformed shape");
+	}
+
+	/** A byte offset of 2<sup>53</sup> or more, positive or negative, is rejected as malformed. */
+	@Test(timeout = 60000)
+	public void rejectsDataOffsetBeyondExactInteger() throws IOException {
+		assertRejected("{\"w\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,9007199254740993]}}", 4,
+				"malformed data_offsets");
+		assertRejected("{\"w\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[-9007199254740992,4]}}", 4,
+				"malformed data_offsets");
+	}
+
+	/** An integer written with an exponent is still a JSON integer and is read as one. */
+	@Test(timeout = 60000)
+	public void readsExponentInteger() throws IOException {
+		Map<String, SafetensorsReference> tensors = SafetensorsReference.locate(
+				writeFile("{\"w\":{\"dtype\":\"F32\",\"shape\":[1e0],\"data_offsets\":[0,4e0]}}", 4));
+		Assert.assertEquals(1, tensors.size());
+		Assert.assertEquals(1, tensors.get("w").getShape().getTotalSize());
+	}
+
 	/** A {@code data_offsets} that is a scalar rather than an array is rejected, naming the field. */
 	@Test(timeout = 60000)
 	public void rejectsScalarDataOffsets() throws IOException {

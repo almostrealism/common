@@ -16,11 +16,11 @@
 
 package org.almostrealism.persist.assets;
 
-import com.google.gson.JsonArray;
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
-import com.google.gson.JsonPrimitive;
+import com.google.protobuf.InvalidProtocolBufferException;
+import com.google.protobuf.ListValue;
+import com.google.protobuf.Struct;
+import com.google.protobuf.Value;
+import com.google.protobuf.util.JsonFormat;
 import io.almostrealism.code.NumberSystem;
 import io.almostrealism.collect.TraversalPolicy;
 
@@ -53,6 +53,9 @@ import java.util.stream.Collectors;
  * or shares are saved as protobuf, which other languages, services and message definitions can
  * use directly. A checkpoint read from safetensors can be saved that way with
  * {@code StateDictionary.save}.</p>
+ *
+ * <p>The header is parsed into a protobuf {@link Struct} with {@link JsonFormat}, so reading it
+ * needs no JSON library beyond the protobuf runtime this module already uses.</p>
  */
 public class SafetensorsReference extends CollectionDataReference {
 
@@ -73,6 +76,14 @@ public class SafetensorsReference extends CollectionDataReference {
 	 * near this cap, which matches the reference safetensors implementation's 100&nbsp;MB limit.
 	 */
 	public static final long MAX_SAFE_HEADER_LENGTH = 100_000_000L;
+
+	/**
+	 * The magnitude every header integer must be below. A {@link Struct} holds each JSON number as
+	 * a {@code double}, which parses every integer below 2<sup>53</sup> exactly; a larger literal
+	 * can round to a neighbour (2<sup>53</sup>&nbsp;+&nbsp;1 reads as 2<sup>53</sup>), so a value
+	 * of this magnitude or more is rejected rather than read as a different number.
+	 */
+	public static final long EXACT_INTEGER_LIMIT = 1L << 53;
 
 	/**
 	 * Creates a reference to a located tensor. The tensor's {@link NumberSystem} decodes each
@@ -105,7 +116,7 @@ public class SafetensorsReference extends CollectionDataReference {
 	 *         tensors' byte ranges do not tile the tensor data exactly (see {@link #requireTiled})
 	 */
 	public static Map<String, SafetensorsReference> locate(File file) throws IOException {
-		JsonObject header;
+		Struct header;
 		long dataStart;
 		long dataLength;
 
@@ -135,8 +146,10 @@ public class SafetensorsReference extends CollectionDataReference {
 			byte[] headerBytes = new byte[(int) headerLength];
 			in.readFully(headerBytes);
 			try {
-				header = JsonParser.parseString(new String(headerBytes, StandardCharsets.UTF_8)).getAsJsonObject();
-			} catch (RuntimeException e) {
+				Struct.Builder parsed = Struct.newBuilder();
+				JsonFormat.parser().merge(new String(headerBytes, StandardCharsets.UTF_8), parsed);
+				header = parsed.build();
+			} catch (InvalidProtocolBufferException | RuntimeException e) {
 				throw new IllegalArgumentException(file + " is not a safetensors file: its header is not a JSON object", e);
 			}
 			dataStart = Long.BYTES + headerLength;
@@ -145,16 +158,14 @@ public class SafetensorsReference extends CollectionDataReference {
 
 		Map<String, SafetensorsReference> tensors = new LinkedHashMap<>();
 		List<Range> ranges = new ArrayList<>();
-		for (Map.Entry<String, JsonElement> entry : header.entrySet()) {
+		for (Map.Entry<String, Value> entry : header.getFieldsMap().entrySet()) {
 			if ("__metadata__".equals(entry.getKey())) continue;
 
-			JsonObject tensorEntry;
-			try {
-				tensorEntry = entry.getValue().getAsJsonObject();
-			} catch (RuntimeException e) {
+			if (!entry.getValue().hasStructValue()) {
 				throw new IllegalArgumentException(entry.getKey() + " in " + file
-						+ " is not described by a JSON object", e);
+						+ " is not described by a JSON object");
 			}
+			Struct tensorEntry = entry.getValue().getStructValue();
 
 			SafetensorsReference tensor = locateTensor(file, entry.getKey(),
 					tensorEntry, dataStart, dataLength, ranges);
@@ -224,9 +235,9 @@ public class SafetensorsReference extends CollectionDataReference {
 	 * @return the converted value
 	 * @throws IllegalArgumentException if {@code entry} has no such field or it cannot be converted
 	 */
-	private static <T> T require(File file, String name, String field, JsonObject entry,
-								 Function<JsonElement, T> read) {
-		JsonElement value = entry.get(field);
+	private static <T> T require(File file, String name, String field, Struct entry,
+								 Function<Value, T> read) {
+		Value value = entry.getFieldsMap().get(field);
 		if (value == null) {
 			throw new IllegalArgumentException(name + " in " + file + " has no " + field);
 		}
@@ -240,24 +251,45 @@ public class SafetensorsReference extends CollectionDataReference {
 	}
 
 	/**
-	 * Reads a JSON array of integers. An element must be a JSON number with no fractional part;
-	 * a numeric string such as {@code "4"} is not a JSON integer and is rejected, so a header that
-	 * quotes its shape or offsets does not pass as a well-formed one.
+	 * Reads a JSON string.
 	 *
-	 * @param element the array
-	 * @return its values
-	 * @throws IllegalStateException if {@code element} is not an array
-	 * @throws RuntimeException if an element is not an integer
+	 * @param value the value
+	 * @return the string
+	 * @throws IllegalArgumentException if {@code value} is not a string
 	 */
-	private static long[] longs(JsonElement element) {
-		JsonArray array = element.getAsJsonArray();
-		long[] values = new long[array.size()];
+	private static String string(Value value) {
+		if (!value.hasStringValue()) {
+			throw new IllegalArgumentException(value + " is not a string");
+		}
+		return value.getStringValue();
+	}
+
+	/**
+	 * Reads a JSON array of integers. An element must be a JSON number with no fractional part and
+	 * a magnitude below {@link #EXACT_INTEGER_LIMIT}; a numeric string such as {@code "4"} is not
+	 * a JSON integer and is rejected, so a header that quotes its shape or offsets does not pass as
+	 * a well-formed one.
+	 *
+	 * @param value the array
+	 * @return its values
+	 * @throws IllegalArgumentException if {@code value} is not an array or an element is not an
+	 *         integer that can be read exactly
+	 */
+	private static long[] longs(Value value) {
+		if (!value.hasListValue()) {
+			throw new IllegalArgumentException(value + " is not an array");
+		}
+
+		ListValue array = value.getListValue();
+		long[] values = new long[array.getValuesCount()];
 		for (int i = 0; i < values.length; i++) {
-			JsonPrimitive value = array.get(i).getAsJsonPrimitive();
-			if (!value.isNumber()) {
-				throw new IllegalArgumentException("element " + i + " (" + value + ") is not an integer");
+			Value element = array.getValues(i);
+			double number = element.getNumberValue();
+			if (!element.hasNumberValue() || number != Math.rint(number)
+					|| Math.abs(number) >= EXACT_INTEGER_LIMIT) {
+				throw new IllegalArgumentException("element " + i + " (" + element + ") is not an integer");
 			}
-			values[i] = value.getAsBigDecimal().longValueExact();
+			values[i] = (long) number;
 		}
 		return values;
 	}
@@ -278,11 +310,11 @@ public class SafetensorsReference extends CollectionDataReference {
 	 *         is not an array of integers), names an unreadable element type, or gives a byte range that
 	 *         is not a {@code [begin, end]} pair within the file's tensor data for its shape
 	 */
-	private static SafetensorsReference locateTensor(File file, String name, JsonObject entry,
+	private static SafetensorsReference locateTensor(File file, String name, Struct entry,
 													 long dataStart, long dataLength,
 													 List<Range> ranges) {
 		NumberSystem encoding;
-		String dtype = require(file, name, "dtype", entry, e -> e.getAsJsonPrimitive().getAsString());
+		String dtype = require(file, name, "dtype", entry, SafetensorsReference::string);
 		try {
 			encoding = NumberSystem.valueOf(dtype);
 		} catch (IllegalArgumentException e) {
