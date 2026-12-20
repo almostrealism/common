@@ -90,9 +90,10 @@ them:
   Revocation is a short certificate lifetime plus a deny list.
 - **Hybrid post-quantum key exchange** (X25519 with ML-KEM-768). This is the
   main reason to terminate TLS ourselves rather than at an edge provider.
-  The quickest route is a TLS sidecar in front of 7766 and 7780 built on
-  OpenSSL 3.5 or later, whose default TLS 1.3 groups include the hybrid; the
-  Java code keeps its plain sockets, bound to loopback. The native route is
+  The quickest route is a TLS sidecar in front of 7766 and 7780 built on an
+  OpenSSL release whose default TLS 1.3 groups include the hybrid (the exact
+  release is pinned in the deployment configuration, not here); the Java code
+  keeps its plain sockets, bound to loopback. The native route is
   JSSE with a provider that offers the hybrid group (Bouncy Castle's TLS
   provider today; the JDK as its support lands), which removes the sidecar.
   The post-quantum cryptography plan already inventories this transport

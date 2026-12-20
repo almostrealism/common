@@ -38,25 +38,37 @@ print("(%d other setting(s) not shown)" % (len(settings) - len(shown)))
 ' "${DAEMON_NETWORK_KEYS}"
 }
 
+# Succeeds when the path $2 exists as root sees it. Otherwise prints, under the
+# label $1, whether it is absent or sudo itself failed, so a failed lookup is
+# never reported as a missing file, and fails.
+sudo_present() {
+    local label="$1" path="$2" status
+    sudo test -e "${path}" && return 0
+    sudo test -e /
+    status=$?
+    if [ "${status}" -ne 0 ]; then
+        printf -- '-- %s (sudo failed with exit %s; rules NOT listed)\n' "${label}" "${status}"
+    else
+        printf -- '-- %s (not found)\n' "${label}"
+    fi
+    return 1
+}
+
 # Prints every rule of the sudoers file $1 and, as sudo itself does, of each
 # file it includes: "#include"/"@include" name a file, "#includedir"/
 # "@includedir" a directory whose names hold no "." and do not end in "~".
 # A relative path is relative to the including file; %h is the short host
 # name. A "#" followed by a digit is a numeric user id, not a comment. A file
 # or directory that cannot be read is reported with its exit status, so an
-# incomplete inventory never reads as a complete one.
+# incomplete inventory never reads as a complete one. What sudo writes to
+# stderr goes to the report, never into the rules or directory entries.
 sudoers_rules() {
     local file="$1" line kind target entry content entries status
     local include_re='^[#@]include(dir)?[[:space:]]+(.*[^[:space:]])[[:space:]]*$'
     case "${SUDOERS_SEEN}" in *"|${file}|"*) return ;; esac
     SUDOERS_SEEN="${SUDOERS_SEEN}${file}|"
-    if ! sudo test -f "${file}"; then
-        printf -- '-- %s (not found)\n' "${file}"
-        return
-    fi
-    # TODO(review): 2>&1 keeps stderr on success (e.g. sudo's "unable to resolve host"), printed as a rule or entry.
-    content="$(sudo cat "${file}" 2>&1)"
-    status=$?
+    sudo_present "${file}" "${file}" || return
+    { content="$(sudo cat "${file}" 2>&3)"; status=$?; } 3>&1
     if [ "${status}" -ne 0 ]; then
         printf -- '-- %s (read failed with exit %s; rules NOT listed)\n%s\n' \
             "${file}" "${status}" "${content}"
@@ -74,9 +86,8 @@ sudoers_rules() {
             case "${target}" in /*) ;; *) target="${file%/*}/${target}" ;; esac
             if [ -z "${kind}" ]; then
                 sudoers_rules "${target}"
-            elif sudo test -d "${target}"; then
-                entries="$(sudo ls -1 "${target}" 2>&1)"
-                status=$?
+            elif sudo_present "${target}/" "${target}"; then
+                { entries="$(sudo ls -1 -- "${target}/" 2>&3)"; status=$?; } 3>&1
                 if [ "${status}" -ne 0 ]; then
                     printf -- '-- %s/ (list failed with exit %s; rules NOT listed)\n%s\n' \
                         "${target}" "${status}" "${entries}"
@@ -86,8 +97,6 @@ sudoers_rules() {
                     case "${entry}" in '' | *.* | *~) continue ;; esac
                     sudoers_rules "${target}/${entry}"
                 done <<< "${entries}"
-            else
-                printf -- '-- %s/ (not found)\n' "${target}"
             fi
             continue
         fi
@@ -172,7 +181,9 @@ fi
 section "Public tunnels"
 if have cloudflared; then
     for config in /etc/cloudflared/config.yml "${HOME}/.cloudflared/config.yml"; do
-        [ -r "${config}" ] && run grep -E 'hostname|service' "${config}"
+        [ -r "${config}" ] || continue
+        printf '$ hostnames and services of %s (URL credentials removed)\n' "${config}"
+        awk '/hostname|service/ { gsub(/:\/\/[^\/@[:space:]]*@/, "://(removed)@"); print }' "${config}"
     done
 else
     echo "cloudflared not installed"
@@ -180,9 +191,22 @@ fi
 
 section "Root-equivalent accounts"
 if [ "${OS}" = Linux ]; then
-    getent passwd | awk -F: '$3 == 0 { print "uid 0: " $1 }'
+    accounts="$(getent passwd)"
+    status=$?
+    if [ "${status}" -ne 0 ]; then
+        printf '(getent passwd failed with exit %s; uid 0 accounts NOT listed)\n' "${status}"
+    else
+        awk -F: '$3 == 0 { print "uid 0: " $1 }' <<< "${accounts}"
+    fi
+    # getent exits 2 only when the key is not found; any other failure is a lookup error.
     for group in sudo wheel admin docker; do
-        getent group "${group}" || echo "no ${group} group"
+        getent group "${group}"
+        status=$?
+        case "${status}" in
+            0) ;;
+            2) echo "no ${group} group" ;;
+            *) printf '(getent group %s failed with exit %s; members NOT listed)\n' "${group}" "${status}" ;;
+        esac
     done
 else
     dscl . -list /Users UniqueID | awk '$2 == 0 { print "uid 0: " $1 }'

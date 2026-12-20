@@ -229,6 +229,85 @@ class LinuxInventoryTests(SecurityInventoryTestBase):
         self.assertIn("erin ALL=(ALL) ALL", out)
         self.assertNotIn("(not found)", out)
 
+    def test_sudo_warning_is_not_taken_for_a_rule_or_entry(self):
+        sudoers_dir = os.path.join(self.root, "sudoers.d")
+        self._stub("sudo", textwrap.dedent("""\
+            echo "sudo: unable to resolve host stubhost: Name or service not known" >&2
+            exec "$@\""""))
+        out = self.run_inventory()
+        self.assertIn("sudo: unable to resolve host stubhost", out)
+        self.assertIn("bob ALL=(ALL) ALL", out)
+        self.assertIn("dave ALL=(ALL) NOPASSWD: ALL", out)
+        self.assertNotIn("(not found)", out)
+        self.assertNotIn("%s/sudo: unable" % sudoers_dir, out)
+        for line in out.splitlines():
+            if "unable to resolve host" in line:
+                self.assertTrue(line.startswith("sudo: "), line)
+
+    def test_sudo_failure_is_not_reported_as_a_missing_file(self):
+        self._write(self.sudoers, "#includedir /nonexistent.d\n@include /nonexistent\n")
+        self._stub("sudo", textwrap.dedent("""\
+            if [ "$1" = test ] && [ "$3" != "%s" ]; then
+                echo "sudo: a password is required" >&2; exit 1
+            fi
+            exec "$@\"""" % self.sudoers))
+        out = self.run_inventory()
+        self.assertIn("-- /nonexistent.d/ (sudo failed with exit 1; rules NOT listed)", out)
+        self.assertIn("-- /nonexistent (sudo failed with exit 1; rules NOT listed)", out)
+        self.assertNotIn("(not found)", out)
+
+    def test_include_of_a_non_directory_is_reported_as_unlisted(self):
+        extra = os.path.join(self.root, "extra")
+        self._write(self.sudoers, "#includedir %s\n" % extra)
+        out = self.run_inventory()
+        self.assertIn("-- %s/ (list failed with exit" % extra, out)
+        self.assertNotIn("dave ALL", out)
+
+    def test_passwd_lookup_failure_is_reported(self):
+        self._stub("getent", textwrap.dedent("""\
+            if [ "$1" = passwd ]; then echo "root:x:0:0::/root:/bin/sh"; exit 1; fi
+            exit 2"""))
+        out = self.run_inventory()
+        self.assertIn("(getent passwd failed with exit 1; uid 0 accounts NOT listed)", out)
+        self.assertNotIn("uid 0: root", out)
+        self.assertIn("no sudo group", out)
+
+    def test_group_lookup_failure_is_not_reported_as_a_missing_group(self):
+        self._stub("getent", textwrap.dedent("""\
+            if [ "$1" = passwd ]; then echo "root:x:0:0::/root:/bin/sh"; exit 0; fi
+            case "$2" in
+                sudo) exit 3 ;;
+                docker) echo "docker:x:999:flowtree" ;;
+                *) exit 2 ;;
+            esac"""))
+        out = self.run_inventory()
+        self.assertIn("(getent group sudo failed with exit 3; members NOT listed)", out)
+        self.assertNotIn("no sudo group", out)
+        self.assertIn("no wheel group", out)
+        self.assertIn("docker:x:999:flowtree", out)
+        self.assertIn("uid 0: root", out)
+
+    def test_tunnel_service_credentials_are_removed(self):
+        self._stub("cloudflared", "exit 0")
+        os.mkdir(os.path.join(self.root, ".cloudflared"))
+        config = os.path.join(self.root, ".cloudflared", "config.yml")
+        self._write(config, textwrap.dedent("""\
+            tunnel: 6ff42ae2
+            credentials-file: /root/.cloudflared/tunnel.json
+            ingress:
+              - hostname: app.example.com
+                service: https://user:tunnel-secret@origin.internal:8443/path
+              - service: http://localhost:7780
+            """))
+        out = self.run_inventory()
+        self.assertIn("hostnames and services of %s" % config, out)
+        self.assertIn("hostname: app.example.com", out)
+        self.assertIn("service: https://(removed)@origin.internal:8443/path", out)
+        self.assertIn("service: http://localhost:7780", out)
+        self.assertNotIn("tunnel-secret", out)
+        self.assertNotIn("user:", out)
+        self.assertNotIn("tunnel.json", out)
+
     def test_reports_every_uid_zero_account_without_password_fields(self):
         out = self.run_inventory()
         self.assertIn("uid 0: root", out)

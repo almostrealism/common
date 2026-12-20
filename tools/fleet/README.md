@@ -225,11 +225,13 @@ owners, through sudo), the ports each Docker context publishes (saying so
 when the contexts cannot be listed) and the network settings of the Docker
 daemon (never the rest of `daemon.json`, which can hold credentials), its
 firewall rules, its Tailscale serve and funnel settings, any public tunnel
-configuration, the accounts with root-equivalent access (every uid 0
+configuration (its hostnames and services, with any credentials in a service
+URL removed), the accounts with root-equivalent access (every uid 0
 account, the `sudo`, `wheel`, `admin` and `docker` groups, and every rule
 sudo reads, with or without a password, following `#include`/`@include`
 and `#includedir`/`@includedir` from `/etc/sudoers` as sudo does, and
-naming any file or directory it could not read), its SSH
+naming any file or directory it could not read, and any account lookup
+that failed rather than found nothing), its SSH
 server settings, and on macOS whether an Apple account is signed in. Run
 it on each host as an administrator:
 
