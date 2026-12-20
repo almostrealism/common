@@ -97,17 +97,17 @@ public class AudioLibrarySimilarityLayoutTest extends TestSuiteBase {
 	 *
 	 * @param id     the item identifier
 	 * @param model  the model that produced the features
-	 * @param values the feature values
+	 * @param values the feature values, as a one-dimensional collection
 	 * @return the item
 	 */
-	private WaveDetails item(String id, String model, double... values) {
-		PackedCollection data = new PackedCollection(1, values.length);
-		for (int i = 0; i < values.length; i++) data.setMem(i, values[i]);
+	private WaveDetails item(String id, String model, PackedCollection values) {
+		int bins = values.getShape().getTotalSize();
+		PackedCollection data = values.reshape(1, bins);
 
 		WaveDetails d = new WaveDetails(id, SAMPLE_RATE);
 		d.setFrameCount(SAMPLE_RATE);
 		d.setFreqData(new PackedCollection(1));
-		d.putFeatures(new WaveFeatures(model, 10.0, 1, values.length, 1, data));
+		d.putFeatures(new WaveFeatures(model, 10.0, 1, bins, 1, data));
 		return d;
 	}
 
@@ -136,10 +136,10 @@ public class AudioLibrarySimilarityLayoutTest extends TestSuiteBase {
 	public void placesCurrentModelSamplesOnly() throws IOException {
 		AudioLibrary library = library();
 
-		library.include(item("kick", CURRENT_MODEL, 1.0, 0.0, 0.0));
-		library.include(item("kick-2", CURRENT_MODEL, 0.9, 0.1, 0.0));
-		library.include(item("hat", CURRENT_MODEL, 0.0, 0.0, 1.0));
-		library.include(item("other-model", "model-b", 1.0, 0.0, 0.0));
+		library.include(item("kick", CURRENT_MODEL, PackedCollection.of(1.0, 0.0, 0.0)));
+		library.include(item("kick-2", CURRENT_MODEL, PackedCollection.of(0.9, 0.1, 0.0)));
+		library.include(item("hat", CURRENT_MODEL, PackedCollection.of(0.0, 0.0, 1.0)));
+		library.include(item("other-model", "model-b", PackedCollection.of(1.0, 0.0, 0.0)));
 
 		SimilarityLayout layout = library.toSimilarityLayout(2);
 
@@ -161,9 +161,9 @@ public class AudioLibrarySimilarityLayoutTest extends TestSuiteBase {
 	public void libraryRecordsKeepTheirFeatures() throws IOException {
 		AudioLibrary library = library();
 
-		library.include(item("a", CURRENT_MODEL, 1.0, 0.0, 0.0));
-		library.include(item("b", CURRENT_MODEL, 0.0, 1.0, 0.0));
-		library.include(item("c", CURRENT_MODEL, 0.0, 0.0, 1.0));
+		library.include(item("a", CURRENT_MODEL, PackedCollection.of(1.0, 0.0, 0.0)));
+		library.include(item("b", CURRENT_MODEL, PackedCollection.of(0.0, 1.0, 0.0)));
+		library.include(item("c", CURRENT_MODEL, PackedCollection.of(0.0, 0.0, 1.0)));
 
 		SimilarityLayout first = library.toSimilarityLayout(2);
 		SimilarityLayout second = library.toSimilarityLayout(2);
