@@ -32,8 +32,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
@@ -355,24 +357,28 @@ public class SamplePackArchive extends Archive {
 				return new PackImportReport(packName, report, CompletableFuture.completedFuture(null));
 			}
 
+			Map<Path, String> indexed = new HashMap<>();
 			for (ArchiveReport.Entry entry : report.extracted()) {
 				try {
 					String libraryId = library.indexFile(entry.file().toFile());
 					if (libraryId != null && !libraryId.equals(entry.identifier())) {
 						archive.warn("Indexed identifier " + libraryId + " for " + entry.file()
-								+ " differs from streamed digest " + entry.identifier());
+								+ " differs from streamed digest " + entry.identifier()
+								+ "; its origin is recorded under the indexed identifier");
 					}
+					if (libraryId != null) indexed.put(entry.file(), libraryId);
 				} catch (RuntimeException e) {
 					archive.warn("Could not index " + entry.file() + "; a later refresh will index it", e);
 				}
 			}
 
-			Set<String> failed = recordOrigins(report);
+			Set<String> failed = recordOrigins(report, indexed);
 			List<ArchiveReport.Entry> unrecorded = new ArrayList<>();
 
 			Set<Path> analysisTargets = new LinkedHashSet<>();
 			for (ArchiveReport.Entry entry : committed(report)) {
-				if (entry.identifier() != null && failed.contains(entry.identifier())) {
+				String identifier = identifierOf(entry, indexed);
+				if (identifier != null && failed.contains(identifier)) {
 					unrecorded.add(entry);
 				} else if (entry.file() != null) {
 					analysisTargets.add(entry.file());
@@ -412,20 +418,38 @@ public class SamplePackArchive extends Archive {
 		}
 
 		/**
-		 * Records this import's origin on every extracted and already-present sample, by
-		 * the content identifier streamed for it. A failure for one sample does not stop
-		 * the others from being recorded; it is returned so the caller reports that
+		 * Returns the identifier the library knows an entry's file by: the one indexing
+		 * the extracted file returned, which analysis also writes the record under, or
+		 * the streamed digest when the file was not indexed here (an already-present
+		 * entry, whose identifier {@link #locateExisting} has already confirmed, or an
+		 * entry whose indexing failed).
+		 *
+		 * @param entry   the committed entry
+		 * @param indexed the identifier indexing returned for each extracted file
+		 * @return the identifier to record the entry's origin under, or {@code null}
+		 */
+		private static String identifierOf(ArchiveReport.Entry entry, Map<Path, String> indexed) {
+			String libraryId = entry.file() == null ? null : indexed.get(entry.file());
+			return libraryId != null ? libraryId : entry.identifier();
+		}
+
+		/**
+		 * Records this import's origin on every extracted and already-present sample,
+		 * under the identifier the library indexed it by ({@link #identifierOf}), so the
+		 * origin lands on the record analysis writes. A failure for one sample does not
+		 * stop the others from being recorded; it is returned so the caller reports that
 		 * sample as failed instead of treating its provenance as recorded.
 		 *
-		 * @param report the extraction report
+		 * @param report  the extraction report
+		 * @param indexed the identifier indexing returned for each extracted file
 		 * @return the identifiers whose origin could not be recorded
 		 */
-		private Set<String> recordOrigins(ArchiveReport report) {
+		private Set<String> recordOrigins(ArchiveReport report, Map<Path, String> indexed) {
 			Set<String> failed = new LinkedHashSet<>();
 			if (origin == null) return failed;
 
 			Set<String> identifiers = new LinkedHashSet<>();
-			for (ArchiveReport.Entry entry : committed(report)) identifiers.add(entry.identifier());
+			for (ArchiveReport.Entry entry : committed(report)) identifiers.add(identifierOf(entry, indexed));
 
 			for (String identifier : identifiers) {
 				if (identifier == null) continue;

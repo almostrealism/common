@@ -38,6 +38,7 @@ import org.junit.Test;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.util.HashMap;
 import java.util.List;
@@ -625,6 +626,41 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 			Assert.assertEquals(List.of(other), again.pendingOrigins().get("b"));
 		} finally {
 			again.close();
+		}
+	}
+
+	/**
+	 * A pending origin whose sidecar write fails is not kept in memory, so retrying once
+	 * the write can succeed writes it to the file instead of being skipped as present.
+	 */
+	@Test(timeout = 60000)
+	public void failedPendingOriginWriteIsRetried() throws IOException {
+		File dir = Files.createTempDirectory("pending-origins-failure").toFile();
+		File blocker = new File(dir, "pending.origins.tmp");
+
+		ProtobufWaveDetailsStore store = new ProtobufWaveDetailsStore(dir);
+		try {
+			Assert.assertTrue(blocker.mkdirs());
+			try {
+				store.putPendingOrigin("a", ORIGIN);
+				Assert.fail("the sidecar write should have failed");
+			} catch (UncheckedIOException expected) {
+				// the write is blocked by the directory at the temporary path
+			}
+			Assert.assertNull("a failed write leaves nothing pending in memory",
+					store.pendingOrigins().get("a"));
+
+			Assert.assertTrue(blocker.delete());
+			store.putPendingOrigin("a", ORIGIN);
+		} finally {
+			store.close();
+		}
+
+		ProtobufWaveDetailsStore reopened = new ProtobufWaveDetailsStore(dir);
+		try {
+			Assert.assertEquals(List.of(ORIGIN), reopened.pendingOrigins().get("a"));
+		} finally {
+			reopened.close();
 		}
 	}
 }

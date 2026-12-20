@@ -648,7 +648,9 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>The sidecar file is rewritten before this returns.</p>
+	 * <p>The sidecar file is rewritten before this returns. When it cannot be, the
+	 * origin is taken back out of the in-memory map before the failure is thrown, so
+	 * memory never claims an origin the file lacks and a retry writes it again.</p>
 	 */
 	@Override
 	public void putPendingOrigin(String identifier, SampleOrigin origin) {
@@ -659,7 +661,14 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 					.computeIfAbsent(identifier, id -> new ArrayList<>());
 			if (origins.contains(origin)) return;
 			origins.add(origin);
-			writePendingOrigins();
+
+			try {
+				writePendingOrigins();
+			} catch (RuntimeException e) {
+				origins.remove(origin);
+				if (origins.isEmpty()) pendingOrigins.remove(identifier);
+				throw e;
+			}
 		}
 	}
 
