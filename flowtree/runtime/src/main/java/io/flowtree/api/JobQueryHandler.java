@@ -136,7 +136,8 @@ public final class JobQueryHandler {
         if (workstreamId == null && derived != null) {
             workstreamId = derived.workstreamId();
         }
-        String json = jobEventToJson(event, workstreamId);
+        String json = withRunDetails(jobEventToJson(event, workstreamId), event,
+                notifiers.findRecentJob(jobId));
 
         if (derived != null) {
             json = withField(json, "state", derived.state());
@@ -148,6 +149,33 @@ public final class JobQueryHandler {
         }
 
         return NanoHTTPD.newFixedLengthResponse(Response.Status.OK, "application/json", json);
+    }
+
+    /**
+     * Adds what the job was asked and what it produced: {@code prompt},
+     * {@code stagedFiles} and {@code numTurns}. Each is read from the recorded
+     * event and, where that lacks it, from the controller's in-memory event
+     * for the same job, which is the richer of the two while the controller
+     * that ran the job is up. A value neither carries is omitted.
+     *
+     * @param json  the job object, ending in its closing brace
+     * @param event the event the object was built from
+     * @param live  the in-memory event for the same job, or {@code null}
+     * @return the object with the available fields added
+     */
+    private static String withRunDetails(String json, JobCompletionEvent event, JobCompletionEvent live) {
+        String prompt = event.getPrompt();
+        if ((prompt == null || prompt.isEmpty()) && live != null) prompt = live.getPrompt();
+        List<String> staged = event.getStagedFiles();
+        if ((staged == null || staged.isEmpty()) && live != null) staged = live.getStagedFiles();
+        int turns = event.getNumTurns() > 0 || live == null ? event.getNumTurns() : live.getNumTurns();
+        StringBuilder extra = new StringBuilder();
+        if (staged != null && !staged.isEmpty()) {
+            extra.append(",\"stagedFiles\":").append(JsonFieldExtractor.toJsonArray(staged));
+        }
+        if (turns > 0) extra.append(",\"numTurns\":").append(turns);
+        String withExtra = json.substring(0, json.length() - 1) + extra + "}";
+        return withField(withExtra, "prompt", prompt);
     }
 
     /**
