@@ -134,6 +134,10 @@ def workspace_update_config(
         ``ok=False`` with an error.
     """
     server._require_scope("write")
+    server._require_person(
+        "workspace_update_config",
+        "a workspace's configuration applies to every job in it, so the"
+        " operator changes it.")
     # Resolve the workspace identifier, accepting the legacy alias.
     if slack_workspace_id:
         return {
@@ -167,6 +171,9 @@ def workspace_update_config(
     )
     if err:
         return err
+    # A workspace-scoped token may change only its own workspace, as with
+    # workspace_get_config; the check precedes any controller round-trip.
+    server._require_workspace(workspace_id)
     parsed_default_phase_config, default_pc_err = server._parse_default_phase_config_json(default_phase_config)
     if default_pc_err:
         return default_pc_err
@@ -372,9 +379,11 @@ def workspace_secret_render_file(
 
     The file lands on the machine that runs ar-manager — the result names
     it in ``host`` — which is the caller's machine only when they are the
-    same. Coding-agent jobs are not granted this tool for that reason:
-    inside a job, render credentials with the ``ar-secrets`` MCP server's
-    ``secret_render_file``, which writes into the job's own filesystem.
+    same. Coding-agent jobs are not granted this tool for that reason, and a
+    job's token is refused here as well: inside a job, render credentials
+    with the ``ar-secrets`` MCP server's ``secret_render_file``, which writes
+    into the job's own filesystem. Because the call writes a file on the
+    ar-manager host, the token needs the ``write`` scope as well as ``read``.
 
     Args:
         workstream_id: The workstream whose workspace owns the secret.
@@ -388,6 +397,12 @@ def workspace_secret_render_file(
         error. The rendered content is never included in the response.
     """
     server._require_scope("read")
+    server._require_scope("write")
+    server._require_person(
+        "workspace_secret_render_file",
+        "it writes on the ar-manager host; inside a job, use the ar-secrets"
+        " server's secret_render_file, which writes into the job's own"
+        " filesystem.")
     server._require_workstream_in_scope(workstream_id)
     # Deliberately omit template from audit log — it may contain partial secrets
     # or structural hints. Log only identifying metadata.

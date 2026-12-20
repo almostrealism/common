@@ -33,6 +33,12 @@ from workstream_submit_tools import _agent_dispatched_labels
 # the ``state`` field is absent from the controller's response.
 _STALLED_WARNING_SECONDS = 6 * 3600
 
+# Why archiving, restoring and deleting a workstream are left to people. The
+# harnesses grant none of them to an agent, not even a dispatch-capable one.
+_WORKSTREAM_LIFECYCLE_REASON = (
+    "archiving, restoring and deleting workstreams are the operator's; an agent"
+    " job may submit work to a workstream but not end or revive one.")
+
 
 def _is_unresponsive(job: dict) -> bool:
     """Return whether an active-job entry should be flagged to the operator.
@@ -527,6 +533,7 @@ def workstream_archive(
         ``slackChannelArchived``, and optionally ``slackChannelArchiveError``.
     """
     server._require_scope("write")
+    server._require_person("workstream_archive", _WORKSTREAM_LIFECYCLE_REASON)
     err = server._check_short_strings(workstream_id=workstream_id)
     if err:
         return err
@@ -555,6 +562,7 @@ def workstream_unarchive(workstream_id: str) -> dict:
         Dictionary with ``ok`` and ``workstreamId``.
     """
     server._require_scope("write")
+    server._require_person("workstream_unarchive", _WORKSTREAM_LIFECYCLE_REASON)
     err = server._check_short_strings(workstream_id=workstream_id)
     if err:
         return err
@@ -654,6 +662,7 @@ def workstream_delete(workstream_id: str, force: bool = False) -> dict:
         because the workstream itself was deleted successfully.
     """
     server._require_scope("write")
+    server._require_person("workstream_delete", _WORKSTREAM_LIFECYCLE_REASON)
     err = server._check_short_strings(workstream_id=workstream_id)
     if err:
         return err

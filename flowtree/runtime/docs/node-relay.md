@@ -245,6 +245,16 @@ own `nodes.<i>.labels.platform` and never inherits the host's `platform`
 or `hostname`. There is no default platform label: a container Node with
 no configured `platform` simply has none.
 
+Every Node of a typed configuration, container kinds included, also gets
+`node-kind` set to its `nodes.<i>.kind` value (`native`, `docker`,
+`colima` or `account`; `NodeKind.LABEL`), unless `nodes.<i>.labels.node-kind`
+already sets it. Several runtimes can share a platform, so this is what
+tells them apart: `platform:linux,node-kind:docker` reaches a Linux host's
+Docker containers and not a Mac's Colima ones. A host set up with
+`tools/bin/fleet linux host` also labels each Node it configures
+`server=<the host's name>`, so `server:dgx-spark,node-kind:docker` reaches
+the containers of that one host.
+
 Labels that describe the machine rather than the configuration are the
 `AutomaticLabel` constants. Each knows how to `detect()` its own value
 and to `applyTo(Node)` it, and detection never overwrites a configured

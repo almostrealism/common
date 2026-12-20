@@ -201,7 +201,7 @@ class DeployWorkflowWiringTest(unittest.TestCase):
 
 
 class AgentHostMatrixTest(unittest.TestCase):
-    """deploy-agent installs the host Server on every host FLOWTREE_AGENT_HOSTS lists.
+    """deploy-agent installs the host Server on every host a FLOWTREE_AGENT_HOST_<SERVER> variable lists.
 
     Hosts join the list when their deploy-agent runner is installed, so adding
     a machine never edits the workflow; each leg runs on its own host's runner
@@ -212,7 +212,7 @@ class AgentHostMatrixTest(unittest.TestCase):
         self.job = DeployWorkflowWiringTest._jobs()["deploy-agent"]
 
     def test_the_hosts_come_from_the_repository_variable(self):
-        self.assertIn("vars.FLOWTREE_AGENT_HOSTS", self.job["strategy"]["matrix"]["host"])
+        self.assertIn("needs.deploy.outputs.agent_hosts", self.job["strategy"]["matrix"]["host"])
 
     def test_each_leg_runs_on_its_own_hosts_runner(self):
         self.assertEqual(["self-hosted", "ar-deploy-agent",
