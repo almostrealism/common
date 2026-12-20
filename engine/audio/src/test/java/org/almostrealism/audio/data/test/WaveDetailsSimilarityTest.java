@@ -20,6 +20,7 @@ import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.WaveDetailsFactory;
 import org.almostrealism.audio.data.WaveFeatures;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -35,7 +36,7 @@ import java.util.function.IntFunction;
  * itself, and unrelated features score near zero. The pairwise and the batched
  * paths must agree.
  */
-public class WaveDetailsSimilarityTest extends TestSuiteBase {
+public class WaveDetailsSimilarityTest extends TestSuiteBase implements AllocationTestFeatures {
 
 	/** Audio sample rate of the test items. */
 	private static final int SAMPLE_RATE = 44100;
@@ -84,6 +85,42 @@ public class WaveDetailsSimilarityTest extends TestSuiteBase {
 			Assert.assertEquals("batched rescaled similarity " + label, 1.0, batch[1], 1e-4);
 			Assert.assertEquals("batched and pairwise agree " + label, unrelated, batch[2], 1e-4);
 		}
+	}
+
+	/**
+	 * Each batch of {@link WaveDetailsFactory#batchSimilarity} stacks the query and the targets
+	 * into two native buffers of {@link WaveDetailsFactory#SIMILARITY_BATCH_SIZE} items each. They
+	 * belong to that batch alone, so repeating a search must leave the memory the backends hold
+	 * where the first search left it, without waiting for the garbage collector; a search that
+	 * kept them would grow by two stacked buffers per run.
+	 */
+	@Test(timeout = 120000)
+	public void batchSimilarityReleasesItsStackedBuffers() {
+		int frames = 64;
+		int bins = 64;
+		int runs = 10;
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		WaveDetails query = item("query", frames, bins, 11, 1.0);
+		List<WaveDetails> targets = List.of(query,
+				item("t1", frames, bins, 12, 1.0), item("t2", frames, bins, 13, 1.0));
+
+		// The first run compiles the kernel, so its buffers are part of the baseline
+		double[] first = factory.batchSimilarity(query, targets);
+		long baseline = allocatedMemory();
+
+		for (int i = 0; i < runs; i++) {
+			double[] again = factory.batchSimilarity(query, targets);
+			Assert.assertArrayEquals("run " + i + " repeats the first", first, again, 1e-9);
+		}
+
+		// Smaller than one stacked buffer at the narrowest number size, and still larger
+		// than the per-run results (one value per frame, not per bin) of every run
+		long stackedBytes = (long) WaveDetailsFactory.SIMILARITY_BATCH_SIZE * frames * bins * Float.BYTES;
+		long allocated = settledAllocatedMemory(baseline + stackedBytes, 5000);
+		Assert.assertTrue(runs + " searches grew native memory by " + (allocated - baseline)
+						+ " bytes; one stacked buffer is " + stackedBytes,
+				allocated - baseline < stackedBytes);
+		Assert.assertEquals("self-similarity", 1.0, first[0], 1e-4);
 	}
 
 	/** Frames of features per clip in {@link #oneShotsAndLoopsStaySeparate}, as for a fixed-length clip. */

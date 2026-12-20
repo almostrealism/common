@@ -800,25 +800,34 @@ public class WaveDetailsFactory implements CodeFeatures {
 			PackedCollection queryRange = frames < queryFrames
 					? queryData.range(rangeShape) : queryData;
 
+			// The stacked inputs are native memory owned by this batch alone; they are
+			// released once evaluated so repeated searches do not accumulate them
 			PackedCollection stackedQuery = new PackedCollection(shape(totalFrames, bins, 1));
-			for (int b = 0; b < batchSize; b++) {
-				stackedQuery.setFrom(b * elementsPerItem, queryRange, 0, elementsPerItem);
-			}
-
 			PackedCollection stackedTargets = new PackedCollection(shape(totalFrames, bins, 1));
-			for (int b = 0; b < actualBatch; b++) {
-				PackedCollection targetData = targets.get(batchStart + b).getFeatureData();
-				if (targetData == null) continue;
+			double[] allValues;
 
-				int targetFrames = targetData.getShape().length(0);
-				PackedCollection targetRange = frames < targetFrames
-						? targetData.range(rangeShape) : targetData;
-				stackedTargets.setFrom(b * elementsPerItem, targetRange, 0, elementsPerItem);
+			try {
+				for (int b = 0; b < batchSize; b++) {
+					stackedQuery.setFrom(b * elementsPerItem, queryRange, 0, elementsPerItem);
+				}
+
+				for (int b = 0; b < actualBatch; b++) {
+					PackedCollection targetData = targets.get(batchStart + b).getFeatureData();
+					if (targetData == null) continue;
+
+					int targetFrames = targetData.getShape().length(0);
+					PackedCollection targetRange = frames < targetFrames
+							? targetData.range(rangeShape) : targetData;
+					stackedTargets.setFrom(b * elementsPerItem, targetRange, 0, elementsPerItem);
+				}
+
+				allValues = cosineSimilarityEvaluable(totalFrames, bins)
+						.evaluate(stackedQuery, stackedTargets)
+						.doubleStream().toArray();
+			} finally {
+				stackedQuery.destroy();
+				stackedTargets.destroy();
 			}
-
-			double[] allValues = cosineSimilarityEvaluable(totalFrames, bins)
-					.evaluate(stackedQuery, stackedTargets)
-					.doubleStream().toArray();
 
 			for (int b = 0; b < actualBatch; b++) {
 				WaveDetails target = targets.get(batchStart + b);
