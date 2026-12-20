@@ -92,6 +92,13 @@ class SetupOrderTests(unittest.TestCase):
                 continue
             self.assertIn("as_service /bin/bash", line)
 
+    def test_service_commands_start_in_the_service_accounts_home(self):
+        """Run from the administrator's 750 home, Maven's launcher loops forever as the account."""
+        src = _source()
+        body = src[src.index("as_service() {"):]
+        body = body[:body.index("\n}\n")]
+        self.assertIn('sudo -u "${SERVICE_USER}" -H env -i -C "${SERVICE_HOME}"', body)
+
     def test_a_running_host_server_is_left_to_the_deploy_workflow(self):
         src = _source()
         running = src.index('= active ]; then')
@@ -140,11 +147,21 @@ class SetupOrderTests(unittest.TestCase):
         self.assertIn('"${MAVEN_URL}.sha512"', src)
         self.assertLess(src.index("sha512sum"), src.index("sudo tar -xzf"))
 
+    @staticmethod
+    def _screen_of(src, path):
+        """Where the screen loop that covers PATH starts; fails when no screened list names it."""
+        loop = src.index("for TRUSTED_FILE in ")
+        listed = src[loop:src.index("; do", loop)]
+        if path not in listed:
+            raise AssertionError("%s is not in the screened files: %s" % (path, listed))
+        src.index('UNTRUSTED="$(changeable_by_others "${TRUSTED_FILE}")"', loop)
+        return loop
+
     def test_the_registration_script_is_screened_before_the_machine_is_changed(self):
         """Root runs register-unit.sh, so its path is screened before any sudo step."""
         src = _source()
         definition = src.index("changeable_by_others() {")
-        screen = src.index('UNTRUSTED="$(changeable_by_others "${REGISTER_SCRIPT}")"')
+        screen = self._screen_of(src, '"${REGISTER_SCRIPT}"')
         self.assertLess(screen, src.index("sudo", definition))
         self.assertNotIn("sudo", src[src.index("\n", definition):screen])
         self.assertLess(screen, src.index('sudo "${REGISTER_SCRIPT}"'))
@@ -153,10 +170,20 @@ class SetupOrderTests(unittest.TestCase):
         """MAVEN_DOCKERFILE chooses the release root installs under /opt, so it is screened too."""
         src = _source()
         definition = src.index("changeable_by_others() {")
-        screen = src.index('UNTRUSTED="$(changeable_by_others "${MAVEN_DOCKERFILE}")"')
+        screen = self._screen_of(src, '"${MAVEN_DOCKERFILE}"')
         self.assertLess(screen, src.index("sudo", definition))
         self.assertNotIn("sudo", src[src.index("\n", definition):screen])
         self.assertLess(screen, src.index('sed -n \'s/^ARG MAVEN_VERSION=//p\''))
+
+    def test_the_runner_install_and_what_it_loads_are_screened_before_they_run(self):
+        """fleet.sh calls sudo as the administrator, so it and the files it sources are screened."""
+        src = _source()
+        for path in ('"${SCRIPT_DIR}/fleet.sh"', '"${CHECKOUT}/tools/ci/runner-role.sh"',
+                     '"${CHECKOUT}/tools/ci/macos/runner.sh"'):
+            with self.subTest(path=path):
+                screen = self._screen_of(src, path)
+                self.assertLess(screen, src.index('"${SCRIPT_DIR}/fleet.sh" install'))
+                self.assertLess(screen, src.index('"${SCRIPT_DIR}/fleet.sh" repository'))
 
     def test_only_a_plain_maven_version_reaches_the_root_install(self):
         """The version becomes a path under /opt that root extracts into and chowns."""
@@ -291,6 +318,403 @@ class WriteAsServiceTests(unittest.TestCase):
         result = _write_as_service(self.target, "TOKEN=secret\n")
         self.assertNotEqual(0, result.returncode)
         self.assertEqual([], os.listdir(self.dir))
+
+
+def _choose_server(script_dir, hostname, server="", assume_yes=True):
+    """Runs host.sh's server-name choice with a stand-in hostname; prints the name chosen."""
+    src = _source()
+    start = src.index("# Whether there is a terminal to ask on.")
+    end = src.index("# Runs a command as the service account")
+    bin_dir = tempfile.mkdtemp()
+    with open(os.path.join(bin_dir, "hostname"), "w") as handle:
+        handle.write("#!/bin/sh\nprintf '%s\\n' \"$HOSTNAME_STUB\"\n")
+    os.chmod(os.path.join(bin_dir, "hostname"), 0o755)
+    block = src[start:end]
+    probe = "have_tty() { { : < /dev/tty; } 2>/dev/null; }"
+    if probe not in block:
+        raise AssertionError("host.sh no longer probes the terminal with: " + probe)
+    block = block.replace(probe, "have_tty() { return 1; }")
+    script = "SCRIPT_DIR=\"$1\"; SERVER=\"$2\"; ASSUME_YES=\"$3\"\n" + block + 'echo "SERVER=${SERVER}"\n'
+    try:
+        return subprocess.run(
+            ["bash", "-c", script, "_", script_dir, server, "true" if assume_yes else "false"],
+            capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL,
+            env=dict(os.environ, PATH=bin_dir + os.pathsep + os.environ["PATH"],
+                     HOSTNAME_STUB=hostname))
+    finally:
+        shutil.rmtree(bin_dir, ignore_errors=True)
+
+
+class ServerNameTests(unittest.TestCase):
+    """The host's name outlives a hostname change, so it is proposed and confirmed, never assumed."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    def _role(self, server):
+        open(os.path.join(self.dir, "deploy-agent-%s.env" % server), "w").close()
+
+    def test_the_short_hostname_is_proposed_in_lower_case(self):
+        result = _choose_server(self.dir, "DGX-Spark")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("SERVER=dgx-spark", result.stdout)
+
+    def test_a_rerun_keeps_the_name_of_this_checkouts_runner(self):
+        self._role("dgx-spark")
+        result = _choose_server(self.dir, "spark-c69f")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("SERVER=dgx-spark", result.stdout)
+
+    def test_several_runners_leave_the_hostname_as_the_proposal(self):
+        self._role("one")
+        self._role("two")
+        self.assertIn("SERVER=spark", _choose_server(self.dir, "spark").stdout)
+
+    def test_a_given_server_is_used_as_is(self):
+        self._role("dgx-spark")
+        self.assertIn("SERVER=studio", _choose_server(self.dir, "spark", server="studio").stdout)
+
+    def test_an_unusable_given_server_is_refused(self):
+        result = _choose_server(self.dir, "spark", server="Studio_1")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("--server 'Studio_1'", result.stderr)
+
+    def test_an_unusable_hostname_without_a_terminal_asks_for_server(self):
+        for assume_yes in (True, False):
+            with self.subTest(assume_yes=assume_yes):
+                result = _choose_server(self.dir, "spark_1", assume_yes=assume_yes)
+                self.assertEqual(1, result.returncode)
+                self.assertIn("pass --server", result.stderr)
+
+    def test_the_name_is_settled_before_anything_uses_it(self):
+        src = _source()
+        chosen = src.index('SERVER="$(ask ')
+        self.assertLess(chosen, src.index('echo "Setting up ${SERVER}'))
+        self.assertNotIn("${SERVER}", src[:src.index("# Whether NAME can be")])
+
+
+def _checkout_branch(checkout):
+    """Runs host.sh's checkout_branch against CHECKOUT and returns its output."""
+    match = re.search(r"^checkout_branch\(\) \{\n.*?^\}\n", _source(), re.M | re.S)
+    if match is None:
+        raise AssertionError("no checkout_branch in %s" % _HOST)
+    return subprocess.run(["bash", "-c", 'CHECKOUT="$1"\n' + match.group(0) + "checkout_branch\n",
+                           "_", checkout], capture_output=True, text=True, timeout=30).stdout
+
+
+class BuildBranchTests(unittest.TestCase):
+    """The host Server is built from a fresh clone of --ref, which need not be the checkout's branch."""
+
+    def setUp(self):
+        self.checkout = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.checkout, True)
+        os.makedirs(os.path.join(self.checkout, ".git"))
+
+    def _head(self, content):
+        with open(os.path.join(self.checkout, ".git", "HEAD"), "w") as handle:
+            handle.write(content)
+
+    def test_the_checkouts_branch_is_read_from_head(self):
+        self._head("ref: refs/heads/ci/fleet-agent-hosts-followup\n")
+        self.assertEqual("ci/fleet-agent-hosts-followup\n", _checkout_branch(self.checkout))
+
+    def test_a_detached_or_missing_head_names_no_branch(self):
+        self._head("0123456789abcdef0123456789abcdef01234567\n")
+        self.assertEqual("", _checkout_branch(self.checkout))
+        os.remove(os.path.join(self.checkout, ".git", "HEAD"))
+        self.assertEqual("", _checkout_branch(self.checkout))
+
+    def test_the_build_branch_is_announced_and_a_mismatch_warned_before_anything_runs(self):
+        src = _source()
+        warning = src.index("but ${REF} is what will be installed")
+        self.assertIn('[ "${CHECKOUT_BRANCH}" != "${REF}" ]', src[:warning])
+        self.assertIn("add --ref ${CHECKOUT_BRANCH}", src[warning:warning + 300])
+        self.assertLess(src.index("will be built from ${REF}"), src.index("\nsudo -v"))
+        self.assertLess(warning, src.index("\nsudo -v"))
+
+
+def _run_function(name, call, stdin="", path_dir=None):
+    """Runs host.sh's function NAME, with as_service running commands directly, then CALL."""
+    match = re.search(r"^%s\(\) \{\n.*?^\}\n" % name, _source(), re.M | re.S)
+    if match is None:
+        raise AssertionError("no %s in %s" % (name, _HOST))
+    env = dict(os.environ)
+    if path_dir is not None:
+        env["PATH"] = path_dir + os.pathsep + env["PATH"]
+    return subprocess.run(["bash", "-c", 'as_service() { "$@"; }\n' + match.group(0) + call],
+                          input=stdin, capture_output=True, text=True, timeout=30, env=env)
+
+
+class GithubAccessTests(unittest.TestCase):
+    """Jobs clone over SSH as the service account, so the setup gives it GitHub access."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    def _ssh_answers(self, text, code):
+        with open(os.path.join(self.dir, "ssh"), "w") as handle:
+            handle.write("#!/bin/sh\nprintf '%%s\\n' %s >&2\nexit %d\n"
+                         % ("'" + text.replace("'", "'\\''") + "'", code))
+        os.chmod(os.path.join(self.dir, "ssh"), 0o755)
+
+    def test_an_accepted_key_names_the_github_account(self):
+        self._ssh_answers("Hi flowtree-bot! You've successfully authenticated, "
+                          "but GitHub does not provide shell access.", 1)
+        result = _run_function("github_account", "github_account\n", path_dir=self.dir)
+        self.assertEqual("flowtree-bot\n", result.stdout)
+
+    def test_a_refused_key_names_no_account(self):
+        self._ssh_answers("git@github.com: Permission denied (publickey).", 255)
+        result = _run_function("github_account", "github_account\n", path_dir=self.dir)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("", result.stdout)
+
+    def test_an_unknown_host_key_is_refused_not_trusted(self):
+        src = _source()
+        check = src[src.index("github_account() {"):src.index("trust_github_host_keys() {")]
+        self.assertIn("StrictHostKeyChecking=yes", check)
+        self.assertIn("BatchMode=yes", check)
+        self.assertNotIn("accept-new", src)
+        self.assertIn("https://api.github.com/meta", src)
+
+    def test_host_keys_are_added_once_and_existing_lines_kept(self):
+        known = os.path.join(self.dir, "known_hosts")
+        with open(known, "w") as handle:
+            handle.write("other.example ssh-ed25519 AAAAother\ngithub.com ssh-ed25519 AAAAone\n")
+        keys = "github.com ssh-ed25519 AAAAone\ngithub.com ecdsa-sha2-nistp256 AAAAtwo\n"
+        for _ in range(2):
+            result = _run_function("trust_github_host_keys",
+                                   'trust_github_host_keys "%s"\n' % known, stdin=keys)
+            self.assertEqual(0, result.returncode, result.stderr)
+        with open(known) as handle:
+            self.assertEqual(["other.example ssh-ed25519 AAAAother",
+                              "github.com ssh-ed25519 AAAAone",
+                              "github.com ecdsa-sha2-nistp256 AAAAtwo"],
+                             handle.read().splitlines())
+
+    def test_a_new_known_hosts_file_is_owner_only(self):
+        known = os.path.join(self.dir, "known_hosts")
+        result = _run_function("trust_github_host_keys", 'trust_github_host_keys "%s"\n' % known,
+                               stdin="github.com ssh-ed25519 AAAAone\n")  # temporary-identifier-ok: an SSH key type, not an id
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(0o600, os.stat(known).st_mode & 0o777)
+
+    def test_a_loose_known_hosts_file_is_made_owner_only(self):
+        known = os.path.join(self.dir, "known_hosts")
+        with open(known, "w") as handle:
+            handle.write("github.com ssh-ed25519 AAAAone\n")  # temporary-identifier-ok: an SSH key type, not an id
+        os.chmod(known, 0o666)
+        result = _run_function("trust_github_host_keys", 'trust_github_host_keys "%s"\n' % known,
+                               stdin="github.com ssh-ed25519 AAAAone\n")  # temporary-identifier-ok: an SSH key type, not an id
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(0o600, os.stat(known).st_mode & 0o777)
+
+    def test_a_linked_known_hosts_file_is_refused(self):
+        target = os.path.join(self.dir, "elsewhere")
+        open(target, "w").close()
+        known = os.path.join(self.dir, "known_hosts")
+        os.symlink(target, known)
+        result = _run_function("trust_github_host_keys", 'trust_github_host_keys "%s"\n' % known,
+                               stdin="github.com ssh-ed25519 AAAAone\n")  # temporary-identifier-ok: an SSH key type, not an id
+        self.assertNotEqual(0, result.returncode)
+        with open(target) as handle:
+            self.assertEqual("", handle.read())
+
+    def _secure_key(self, key):
+        return _run_function("secure_github_key", 'secure_github_key "%s"\n' % key)
+
+    def test_a_loose_existing_key_is_made_owner_only(self):
+        key = os.path.join(self.dir, "id_ed25519")  # temporary-identifier-ok: an SSH key type, not an id
+        with open(key, "w") as handle:
+            handle.write("private\n")
+        os.chmod(key, 0o666)
+        result = self._secure_key(key)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(0o600, os.stat(key).st_mode & 0o777)
+        with open(key) as handle:
+            self.assertEqual("private\n", handle.read())
+
+    def test_a_linked_key_is_refused_and_its_target_left_alone(self):
+        target = os.path.join(self.dir, "elsewhere")
+        with open(target, "w") as handle:
+            handle.write("someone else's key\n")
+        os.chmod(target, 0o644)
+        key = os.path.join(self.dir, "id_ed25519")  # temporary-identifier-ok: an SSH key type, not an id
+        os.symlink(target, key)
+        self.assertNotEqual(0, self._secure_key(key).returncode)
+        self.assertEqual(0o644, os.stat(target).st_mode & 0o777)
+
+    def test_a_dangling_linked_key_is_refused(self):
+        key = os.path.join(self.dir, "id_ed25519")  # temporary-identifier-ok: an SSH key type, not an id
+        os.symlink(os.path.join(self.dir, "missing"), key)
+        self.assertNotEqual(0, self._secure_key(key).returncode)
+
+    def test_a_key_that_is_not_a_plain_file_is_refused(self):
+        key = os.path.join(self.dir, "id_ed25519")  # temporary-identifier-ok: an SSH key type, not an id
+        os.mkdir(key)
+        self.assertNotEqual(0, self._secure_key(key).returncode)
+
+    def test_no_key_yet_passes_without_creating_one(self):
+        key = os.path.join(self.dir, "id_ed25519")  # temporary-identifier-ok: an SSH key type, not an id
+        result = self._secure_key(key)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertFalse(os.path.lexists(key))
+
+    def test_the_key_is_secured_before_it_is_used_or_reused(self):
+        src = _source()
+        step = src[src.index("# ── 3. GitHub access"):src.index("# ── 4. Nodes")]
+        secured = step.index('if ! secure_github_key "${GITHUB_KEY}"; then')
+        self.assertLess(secured, step.index('GITHUB_ACCOUNT="$(github_account)"'))
+        self.assertLess(secured, step.index("ssh-keygen -q -t ed25519"))
+        self.assertIn("exit 1", step[secured:secured + 300])
+
+    def test_an_existing_ssh_directory_is_made_owner_only(self):
+        self.assertIn("""mkdir -p "$1" && chmod 700 "$1"' _ "${SSH_DIR}\"""", _source())
+
+    def test_access_is_settled_before_jobs_can_reach_the_host(self):
+        src = _source()
+        step = src.index("# ── 3. GitHub access")
+        self.assertLess(src.index("# ── 2. Tools"), step)
+        self.assertLess(step, src.index('"${SCRIPT_DIR}/fleet.sh" install'))
+        self.assertLess(step, src.index('as_service /bin/bash "${INSTALLER}"'))
+        self.assertIn("ssh:openssh-client", src[:step])
+
+    def test_a_key_is_generated_only_when_there_is_none(self):
+        src = _source()
+        step = src[src.index("# ── 3. GitHub access"):src.index("# ── 4. Nodes")]
+        keygen = step.index("ssh-keygen -q -t ed25519")
+        self.assertIn('if ! sudo test -f "${GITHUB_KEY}"', step[:keygen])
+        self.assertIn('-N ""', step[keygen:keygen + 120])
+        self.assertIn('[ "${ASSUME_YES}" != true ] && have_tty', step)
+
+
+class ServerLabelTests(unittest.TestCase):
+    """Each Node carries the host's name, so a job can require one host's Nodes."""
+
+    def _missing(self, properties, server="dgx-spark"):
+        result = _run_function("missing_server_labels",
+                               'missing_server_labels "%s"\n' % server, stdin=properties)
+        self.assertEqual(0, result.returncode, result.stderr)
+        return result.stdout
+
+    def test_each_node_without_the_label_gets_it_in_index_order(self):
+        properties = ("nodes.0.kind=native\n\n"
+                      "nodes.10.kind=docker\nnodes.10.labels.platform=linux\n\n"
+                      "nodes.2.kind=docker\n")
+        self.assertEqual("nodes.0.labels.server=dgx-spark\n"
+                         "nodes.2.labels.server=dgx-spark\n"
+                         "nodes.10.labels.server=dgx-spark\n", self._missing(properties))
+
+    def test_a_node_already_labelled_is_left_alone(self):
+        properties = ("nodes.0.kind=native\nnodes.0.labels.server=studio\n"
+                      "nodes.1.kind=docker\n")
+        self.assertEqual("nodes.1.labels.server=dgx-spark\n", self._missing(properties))
+
+    def test_every_properties_separator_is_read_as_java_reads_it(self):
+        """A hand-written label with `:` or spaces is still the Node's label;
+        appending another would replace it, since a later key wins."""
+        properties = ("  nodes.0.kind = native\nnodes.0.labels.server: studio\n"
+                      "nodes.1.kind docker\nnodes.1.labels.server studio\n"
+                      "nodes.2.kind:docker\n"
+                      "# nodes.3.kind=docker\nnodes.4.kinds=docker\n")
+        self.assertEqual("nodes.2.labels.server=dgx-spark\n", self._missing(properties))
+
+    def test_a_fully_labelled_file_needs_nothing(self):
+        self.assertEqual("", self._missing("nodes.0.kind=native\nnodes.0.labels.server=dgx-spark\n"))
+
+    def test_kept_and_new_files_both_get_the_label_and_a_restart_is_offered(self):
+        src = _source()
+        kept = src.index("(--reconfigure writes it again)\"\nfi\n")
+        label = src.index('missing_server_labels "${SERVER}" < <(as_service cat "${NODES_FILE}")')
+        self.assertLess(kept, label)
+        self.assertLess(label, src.index('"${SCRIPT_DIR}/fleet.sh" install'))
+        self.assertIn('RESTART_FOR="${RESTART_FOR:+${RESTART_FOR} and }the Node labels"',
+                      src[label:label + 600])
+
+
+class ContainerKeyTests(unittest.TestCase):
+    """Container Nodes clone with a copy of the service account's key that their account can read."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.log = os.path.join(self.dir, "docker.log")
+        with open(os.path.join(self.dir, "sudo"), "w") as handle:
+            handle.write('#!/bin/sh\nexec "$@"\n')
+        os.chmod(os.path.join(self.dir, "sudo"), 0o755)
+
+    def _docker(self, has_image=True, uid="1000"):
+        with open(os.path.join(self.dir, "docker"), "w") as handle:
+            handle.write('#!/bin/sh\necho "$*" >> "%s"\n' % self.log)
+            handle.write('[ "$1 $2" = "image inspect" ] && exit %d\n' % (0 if has_image else 1))
+            handle.write("printf '%%s\\n' '%s'\n" % uid)
+        os.chmod(os.path.join(self.dir, "docker"), 0o755)
+
+    def _uid(self, image):
+        return _run_function("container_uid", 'container_uid "%s"\n' % image, path_dir=self.dir)
+
+    def test_the_uid_is_read_from_the_image_without_a_network(self):
+        self._docker()
+        result = self._uid("flowtree/agent:latest")
+        self.assertEqual("1000\n", result.stdout, result.stderr)
+        with open(self.log) as handle:
+            self.assertIn("run --rm --network none --entrypoint id flowtree/agent:latest -u",
+                          handle.read())
+
+    def test_an_image_not_on_the_machine_is_never_pulled(self):
+        self._docker(has_image=False)
+        self.assertEqual("", self._uid("flowtree/agent:latest").stdout)
+        with open(self.log) as handle:
+            self.assertNotIn("run", handle.read())
+
+    def test_an_unusable_image_name_or_answer_gives_no_uid(self):
+        self._docker()
+        self.assertEqual("", self._uid("--privileged").stdout)
+        self.assertEqual("", self._uid("agent;rm").stdout)
+        self._docker(uid="agent")
+        self.assertEqual("", self._uid("flowtree/agent:latest").stdout)
+
+    @unittest.skipUnless(platform.system() == "Linux", "mv -T is GNU")
+    def test_the_copy_replaces_the_file_with_the_given_mode(self):
+        target = os.path.join(self.dir, "id_key")
+        with open(target, "w") as handle:
+            handle.write("old\n")
+        call = 'write_owned_by "%s" "%d" 600\n' % (target, os.getuid())
+        result = _run_function("write_owned_by", call, stdin="secret\n", path_dir=self.dir)
+        self.assertEqual(0, result.returncode, result.stderr)
+        with open(target) as handle:
+            self.assertEqual("secret\n", handle.read())
+        self.assertEqual(0o600, os.stat(target).st_mode & 0o777)
+        self.assertEqual(["id_key", "sudo"], sorted(os.listdir(self.dir)))
+
+    def test_the_copy_is_made_only_for_container_nodes_under_a_root_only_directory(self):
+        src = _source()
+        step = src[src.index("# Container Nodes clone with the same key"):src.index("# ── 5. Deploy runner")]
+        self.assertIn("^nodes\\.[0-9]*\\.kind=docker", step)
+        self.assertIn('install -d -o root -g root -m 755 "${AGENT_SSH_ROOT}" "${AGENT_SSH_DIR}"', step)
+        self.assertIn('as_service cat "${GITHUB_KEY}" | write_owned_by', step)
+        self.assertIn('"${CONTAINER_UID}" 600', step)
+        self.assertIn("SSH_KEY_DIR=", step)
+        self.assertLess(src.index('ENV_FILE="${AGENT_HOME}/agent.env"'), src.index(step))
+
+    def test_a_running_server_is_restarted_only_when_asked(self):
+        src = _source()
+        running = src[src.index('ActiveState --value "${AGENT_UNIT}.service"'):]
+        offer = running[:running.index("nothing more to do")]
+        self.assertIn('[ -n "${RESTART_FOR}" ]', offer)
+        self.assertIn('stop (yes/no)" no)', offer)
+        self.assertIn("y|yes)", offer)
+
+    def test_an_explicit_ref_is_installed_over_a_running_server(self):
+        src = _source()
+        self.assertIn('--ref) REF="$2"; REF_GIVEN=true ;;', src)
+        self.assertIn('[ "${SERVER_RUNNING}" = true ] && [ "${REF_GIVEN}" = false ]', src)
+        step = src[src.index("nothing more to do"):src.index('INSTALLER="${SOURCE}')]
+        self.assertIn('if [ "${SERVER_RUNNING}" = true ]; then', step)
+        self.assertIn('stop (yes/no)" yes)', step)
+        self.assertNotIn("systemctl stop", step)
 
 
 if __name__ == "__main__":
