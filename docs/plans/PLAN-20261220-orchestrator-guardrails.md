@@ -184,8 +184,9 @@ whether step 4's inputs existed, and resubmitted step 4 on a timer rather than o
 - **Routing:**
   - The controller runs no worker nodes (`FlowTreeController.start` sets `nodes.initial=0`), so a
     job goes to the relay node.
-  - The relay forwards it to `Node.getRandomPeer()`. That choice is random and ignores labels and
-    busy state, unless the `Node.weightPeers` field is set, which it is not by default.
+  - The relay forwards it to `Node.getRandomPeer()`. That choice is random and always ignores
+    labels. The `Node.weightPeers` field (off by default) would weight the choice by each
+    connection's reported activity rating, but no default configuration sets it.
   - The receiving host picks a matching child node (`NodeGroupMetrics.findNodeForJob`). If all of
     its children are busy, the job **waits in that host's queue** while other hosts sit idle.
   - Each node runs one job at a time (the `Node` class javadoc, and the single worker thread its
@@ -333,8 +334,9 @@ for completeness and would land on a `ci/` branch.
 in flight per caller, and no submission-rate cap. The 60-per-minute `RateLimitMiddleware` is the
 only throttle. The other submit-time checks limit what a single job may run, not how many jobs a
 caller may start: `execution_limits.py` refuses broad test runs in `post_completion_command` and
-the prompt, and `test_submit_resource_limits.py` covers forwarding of the per-job
-`maxTurns`/`maxBudgetUsd`/inactivity values that the controller clamps.
+the prompt, and `test_submit_resource_limits.py` covers forwarding of the per-job `maxTurns` and
+inactivity-timeout values and the controller's report of clamped limits (`maxBudgetUsd` is
+clamped too, but only the module docstring mentions it; no test exercises it).
 
 ### 2.11 Existing plans this one builds on or overlaps
 
@@ -570,9 +572,11 @@ that caused the wait, so the design also changes routing.
   - `delayed-until:<t>`
 - **`waitReason` is also returned by `workstream_get_job`** for a SUBMITTED job.
 - **Busy-aware relay.** The relay forwards to a peer that has an idle node matching the job's
-  labels, falling back to the shortest queue. Today it picks a random peer (`weightPeers` on, with
-  weights from the reported node states). A job must never wait on one host while a matching node
-  elsewhere is idle.
+  labels, falling back to the shortest queue. Today it picks a uniformly random peer (§2.3).
+  Turning on the existing `weightPeers` is not enough by itself, because it weights by a
+  per-connection activity rating and still ignores labels; the per-node reports above are what
+  the choice has to read. A job must never wait on one host while a matching node elsewhere is
+  idle.
 - **Host admission.** A server joins the dispatchable pool only after a self-test: clone the
   primary repository read-only, then report the result. A host that fails it reports
   `state: quarantined` with the error, and is never sent jobs.
