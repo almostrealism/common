@@ -26,7 +26,7 @@ on:
     branches:
       - master
   # Starts a TEST run for a branch head. See "Validate runs and test runs"
-  # below and "Validate and Test Runs" in .github/CLAUDE.md. Every deployment
+  # below and "Validate and Test Runs" in docs/ci/test-runs.md. Every deployment
   # in the repository fires this event; only one to the "test" environment
   # starts a test run (see the `changes` and `all-checks` conditions).
   deployment:
@@ -51,7 +51,7 @@ on:
 #   create a GitHub deployment for the branch (environment "test"). The
 #   FlowTree controller does so when a workstream's review loop ends; a
 #   person does so with the "Start Tests" workflow or one REST call (see
-#   .github/CLAUDE.md). CI never waits on the controller.
+#   docs/ci/test-runs.md). CI never waits on the controller.
 #
 # Backend subset. A pull request's test run (a deployment) runs the lanes of
 # one backend: Metal (test-mac, test-media-mac), which covers every module the
@@ -527,8 +527,9 @@ jobs:
           fi
 
           # Host install script detection. The native host install scripts
-          # under flowtree/runtime/agent/linux and the shared
-          # flowtree/runtime/agent/host/install-lib.sh are run and linted
+          # under flowtree/runtime/agent/linux, the shared
+          # flowtree/runtime/agent/host/install-lib.sh, the macOS installer,
+          # the worker image's entrypoint.sh and rebuild.sh are run and linted
           # (shellcheck -x) by tools/tests/test_linux_host_install.py's
           # ScriptHygieneTests, which python-tests discovers. None of those
           # scripts (nor the flowtree-agent.service template that suite also
@@ -537,7 +538,10 @@ jobs:
           # their own flag, the same reason the guard and classifier flags exist.
           HOST_INSTALL_FILES=$(git diff --name-only "$BASE" HEAD -- \
             'flowtree/runtime/agent/linux/' \
-            'flowtree/runtime/agent/host/' | filter_ignored)
+            'flowtree/runtime/agent/host/' \
+            'flowtree/runtime/agent/macos/install.sh' \
+            'flowtree/runtime/agent/entrypoint.sh' \
+            'flowtree/runtime/rebuild.sh' | filter_ignored)
           if [ -n "$HOST_INSTALL_FILES" ]; then
             echo "host_install_changed=true" >> "$GITHUB_OUTPUT"
             echo "::notice::Host install scripts changed — running their regression suite"
@@ -548,12 +552,16 @@ jobs:
           # Agent volume isolation detection. The agent-volume-isolation job
           # validates the FlowTree agent docker-compose configuration and its
           # validator. Gate it on the specific inputs it checks so it is
-          # skipped (treated as passing) when none of them change. This is a
-          # path-based flag, not a layer flag — it does not participate in the
-          # Maven layer graph.
+          # skipped (treated as passing) when none of them change. DockerNode
+          # and DockerCliContainerLauncher own the per-job launch isolation the
+          # compose file used to express, so a change to them runs it too. This
+          # is a path-based flag, not a layer flag — it does not participate in
+          # the Maven layer graph.
           ISO_FILES=$(git diff --name-only "$BASE" HEAD -- \
             'flowtree/runtime/agent/docker-compose.yml' \
             'flowtree/runtime/agent/entrypoint.sh' \
+            'flowtree/runtime/src/main/java/io/flowtree/node/DockerNode.java' \
+            'flowtree/runtime/src/main/java/io/flowtree/node/DockerCliContainerLauncher.java' \
             'tools/ci/validate_agent_volume_isolation.py' \
             'tools/ci/test_validate_agent_volume_isolation.py' \
             '.github/workflows/analysis.yaml' | filter_ignored)
@@ -663,7 +671,7 @@ jobs:
   # the fleets busy) and falls back to GitHub-hosted otherwise. It runs only
   # inline shell over one API call, checks out no pull-request code, and never
   # fails build: any problem emits ["ubuntu-latest"]. See "Controller-driven
-  # build-runner selection" in .github/CLAUDE.md.
+  # build-runner selection" in docs/ci/analysis-jobs.md.
   select-build-runner:
     needs: changes
     if: needs.changes.outputs.code_changed == 'true'
@@ -730,7 +738,7 @@ jobs:
     # and falls back to ["ubuntu-latest"] on any problem. build therefore reads
     # an opaque JSON label list here; its JDK and Maven steps are keyed on
     # runner.environment so both runners work. See "Controller-driven
-    # build-runner selection" in .github/CLAUDE.md.
+    # build-runner selection" in docs/ci/analysis-jobs.md.
     runs-on: ${{ fromJSON(needs.select-build-runner.outputs.runs_on) }}
     steps:
       - name: Checkout Code
@@ -776,7 +784,7 @@ jobs:
 
       # Every job that needs the project's artifacts restores them from this
       # job rather than running its own `mvn install` (see "Sharing the build"
-      # in .github/CLAUDE.md). The repository Maven uses may carry artifacts
+      # in docs/ci/analysis-jobs.md). The repository Maven uses may carry artifacts
       # installed by an earlier commit — the restored hosted cache, or a
       # self-hosted runner's persistent per-runner repository — so clear them
       # first; the upload then holds this commit's artifacts and nothing else.
@@ -977,7 +985,7 @@ jobs:
           cache-version: ${{ env.HOSTED_MAVEN_CACHE_VERSION }}
 
       # `build`'s installed artifacts, not a rebuild — see "Sharing the build"
-      # in .github/CLAUDE.md.
+      # in docs/ci/analysis-jobs.md.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -1028,7 +1036,7 @@ jobs:
   # Every step reads git history and sources with bash and python3; none
   # uses Java or the project's artifacts. So it needs `changes`, not `build`,
   # and runs in parallel with `build` (see "Branch checks that need no
-  # build" in .github/CLAUDE.md). The code_changed gate is the one it used
+  # build" in docs/ci/analysis-jobs.md). The code_changed gate is the one it used
   # to inherit by way of `build`.
   test-integrity-check:
     needs: changes
@@ -1800,7 +1808,7 @@ jobs:
           cache-version: ${{ env.HOSTED_MAVEN_CACHE_VERSION }}
 
       # `build`'s installed artifacts, not a rebuild — see "Sharing the build"
-      # in .github/CLAUDE.md.
+      # in docs/ci/analysis-jobs.md.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -1876,7 +1884,7 @@ jobs:
           cache-version: ${{ env.HOSTED_MAVEN_CACHE_VERSION }}
 
       # `build`'s installed artifacts, not a rebuild — see "Sharing the build"
-      # in .github/CLAUDE.md.
+      # in docs/ci/analysis-jobs.md.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -2351,16 +2359,27 @@ jobs:
           # test_migrate_workstreams.py needs pyyaml.
           python3 -m pip install -r tools/mcp/requirements.txt pyyaml
 
-      # The Linux host install scripts (flowtree/runtime/agent/linux plus the
-      # shared host/install-lib.sh) are linted by
+      # The host install scripts (flowtree/runtime/agent/linux, the shared
+      # host/install-lib.sh, macos/install.sh), the worker image's
+      # entrypoint.sh and rebuild.sh are linted by
       # tools/tests/test_linux_host_install.py's ScriptHygieneTests, which skip
       # themselves when shellcheck is not on PATH. Install it so that lint runs
       # here rather than silently skipping. tools/tests/test_shellcheck_in_ci.py
       # pins this step to the job that discovers tools/tests.
+      #
+      # The runner image often ships shellcheck already. When it does not, an
+      # unrelated third-party apt source that fails `apt-get update` (an
+      # unsigned repository) must not stop the install: the Ubuntu archive
+      # lists still refresh, and `apt-get install` fails on its own if
+      # shellcheck cannot be installed. The final `shellcheck --version` fails
+      # the step whenever shellcheck is still missing, so the lint never skips.
       - name: Install shellcheck
         run: |
-          sudo apt-get update
-          sudo apt-get install -y shellcheck
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get update || echo "::warning::apt-get update reported errors; installing shellcheck from the package lists it did refresh"
+            sudo apt-get install -y shellcheck
+          fi
+          shellcheck --version
 
       - name: Run ar-manager MCP tests
         run: python3 -m unittest discover -v -s tools/mcp/manager -p "test_*.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
@@ -2554,8 +2573,12 @@ jobs:
   # share data through a mounted volume (a shared writable directory is both
   # a cross-workstream git-collision hazard and a data-exfiltration channel
   # between unrelated workstreams). Parses the agent docker-compose.yml and
-  # fails if any two agents could share a writable source, or if any writable
-  # mount targets something other than the sanctioned /agent-transcripts sink.
+  # fails if an agent service is anything but a build of the worker image
+  # (volumes, restart, command or entrypoint mark a Server-in-a-container
+  # service), if any two agents could share a writable source, or if any
+  # writable mount targets something other than the sanctioned
+  # /agent-transcripts sink. Per-job launch isolation is asserted in Java by
+  # DockerNodeTest.
   #
   # Validates compose/CI configuration, not the Maven module graph, so it does
   # not participate in layer-gating. Gated on the specific files it checks
@@ -2797,7 +2820,7 @@ jobs:
           cache-version: ${{ env.HOSTED_MAVEN_CACHE_VERSION }}
 
       # `build`'s installed artifacts, not a rebuild — see "Sharing the build"
-      # in .github/CLAUDE.md.
+      # in docs/ci/analysis-jobs.md.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -2915,7 +2938,7 @@ jobs:
           cache-version: ${{ env.HOSTED_MAVEN_CACHE_VERSION }}
 
       # `build`'s installed artifacts, not a rebuild — see "Sharing the build"
-      # in .github/CLAUDE.md.
+      # in docs/ci/analysis-jobs.md.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -3032,7 +3055,7 @@ jobs:
           fallback: home-default
 
       # `build`'s installed artifacts, not a rebuild — see "Sharing the build"
-      # in .github/CLAUDE.md.
+      # in docs/ci/analysis-jobs.md.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -3259,7 +3282,7 @@ jobs:
           cache-version: ${{ env.HOSTED_MAVEN_CACHE_VERSION }}
 
       # `build`'s installed artifacts, not a rebuild — see "Sharing the build"
-      # in .github/CLAUDE.md.
+      # in docs/ci/analysis-jobs.md.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -3462,7 +3485,7 @@ jobs:
         uses: ./.github/actions/select-maven-repo
 
       # `build`'s installed artifacts, not a rebuild — see "Sharing the build"
-      # in .github/CLAUDE.md.
+      # in docs/ci/analysis-jobs.md.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -3663,7 +3686,7 @@ jobs:
         uses: ./.github/actions/select-maven-repo
 
       # `build`'s installed artifacts, not a rebuild — see "Sharing the build"
-      # in .github/CLAUDE.md.
+      # in docs/ci/analysis-jobs.md.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -3845,7 +3868,7 @@ jobs:
         uses: ./.github/actions/select-maven-repo
 
       # `build`'s installed artifacts, not a rebuild — see "Sharing the build"
-      # in .github/CLAUDE.md.
+      # in docs/ci/analysis-jobs.md.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -4045,7 +4068,7 @@ jobs:
         uses: ./.github/actions/select-maven-repo
 
       # `build`'s installed artifacts, not a rebuild — see "Sharing the build"
-      # in .github/CLAUDE.md.
+      # in docs/ci/analysis-jobs.md.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -4279,7 +4302,7 @@ jobs:
         uses: ./.github/actions/select-maven-repo
 
       # `build`'s installed artifacts, not a rebuild — see "Sharing the build"
-      # in .github/CLAUDE.md.
+      # in docs/ci/analysis-jobs.md.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -4504,7 +4527,7 @@ jobs:
         uses: ./.github/actions/select-maven-repo
 
       # `build`'s installed artifacts, not a rebuild — see "Sharing the build"
-      # in .github/CLAUDE.md.
+      # in docs/ci/analysis-jobs.md.
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:

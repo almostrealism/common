@@ -7,7 +7,7 @@ Tools for audio synthesis and the design and optimization of signal generators a
 The `ar-audio` module provides comprehensive tools for:
 - **Audio Synthesis**: Generate sine waves, noise, and complex waveforms
 - **Signal Processing**: Apply filters, delays, and effects
-- **Audio I/O**: Read/write WAV files and interface with audio hardware
+- **Audio I/O**: Read WAV, AIFF, FLAC and MP3 files, write WAV files, and interface with audio hardware
 - **Musical Tuning**: Western chromatic scale, keyboard tuning, and musical scales
 - **Sample-Based Playback**: Note-based audio with caching and filtering
 
@@ -63,6 +63,12 @@ ar-audio
 |   +-- WaveDetailsFactory - Computes WaveDetails (frequency, features, tags, key, tempo)
 |   +-- WaveDetailsJobQueue - Background analysis worker
 |   +-- ContentIndex      - Identifier -> recorded paths; duplicate ContentGroups
+|
++-- format/               - Audio File Formats (see docs/internals/audio-file-formats.md)
+|   +-- AudioFileType     - Supported formats/extensions; dispatches to a decoder
+|   +-- AudioFileDecoder  - Header probe + full decode into planar, normalised PCM
+|   +-- WavFileDecoder, AiffFileDecoder, FlacFileDecoder, Mp3FileDecoder
+|   +-- PcmStaging        - Stages decoded PCM into WaveData
 |
 +-- line/                 - Hardware Audio I/O
 |   +-- AudioLine         - Full-duplex audio interface
@@ -192,6 +198,12 @@ double duration = data.getDuration();
 
 // Get sample data
 PackedCollection samples = data.getCollection();
+
+// Mix down to one channel at a model's rate, low-passed first when the rate is lower
+WaveData mono = data.mono(16000);
+
+// The same, converting only as much of the beginning as the first 480000 frames need
+WaveData clip = data.mono(16000, 480000);
 
 // Perform FFT analysis (1024 bins)
 PackedCollection spectrum = data.getFrequencyDomain(position);

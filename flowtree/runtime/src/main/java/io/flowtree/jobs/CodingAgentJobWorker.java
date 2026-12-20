@@ -17,6 +17,7 @@
 package io.flowtree.jobs;
 
 import io.flowtree.job.Job;
+import org.almostrealism.io.JobOutput;
 
 import java.io.InputStream;
 import java.io.PrintStream;
@@ -41,8 +42,9 @@ import java.util.function.Consumer;
  *   <li><b>Output transport.</b> A native Node wires the job to
  *       {@code OutputServer.getCurrentServer()}; with no Server that singleton is
  *       {@code null}. The worker installs its own {@link Consumer} instead, captures
- *       the job's output, and writes it as a single framed {@link ContainerWorkerResult}
- *       line to standard output for the host Node to forward. A job that emits no
+ *       whatever {@link JobOutput} the job emits, of any type, and writes its encoding
+ *       as a single framed {@link ContainerWorkerResult} line to standard output for
+ *       the host Node to forward. A job that emits no
  *       output produces no result line, so the host forwards nothing, exactly as a
  *       native run would fire no output event.</li>
  *   <li><b>Success/failure signal.</b> {@link GitManagedJob#run()} is {@code final},
@@ -133,12 +135,8 @@ public final class CodingAgentJobWorker {
 
 		System.setProperty(GitManagedJob.WORKING_DIRECTORY_PROPERTY, containerRoot());
 
-		AtomicReference<CodingAgentJobOutput> captured = new AtomicReference<>();
-		job.setOutputConsumer(output -> {
-			if (output instanceof CodingAgentJobOutput) {
-				captured.set((CodingAgentJobOutput) output);
-			}
-		});
+		AtomicReference<JobOutput> captured = new AtomicReference<>();
+		job.setOutputConsumer(captured::set);
 
 		Thread heartbeat = startHeartbeat(out);
 		ExecutorService pool = Executors.newCachedThreadPool();
@@ -154,8 +152,8 @@ public final class CodingAgentJobWorker {
 			pool.shutdownNow();
 		}
 
-		CodingAgentJobOutput output = captured.get();
-		if (output != null) out.println(ContainerWorkerResult.of(output).encodeLine());
+		JobOutput output = captured.get();
+		if (output != null) out.println(new ContainerWorkerResult(output).encodeLine());
 		return EXIT_COMPLETED;
 	}
 

@@ -22,15 +22,17 @@ name: "Deploy Controller Stack"
 # corpus that grounds memory_recall. Under hand-run deploys that corpus drifts
 # from the repository with no signal — answers stay confident while going stale.
 #
-# Two jobs, two runners, one approval gate. `deploy` rebuilds the containers
-# and needs Docker, so it runs as the account that administers Docker on the
-# host. `deploy-macos-agent` redeploys a native agent that runs as `worker`:
-# it writes worker's install directory and restarts worker's process, and
-# only the owner of each can do that, so the job has to run as `worker` —
+# Two kinds of job, separate runners, one approval gate. `deploy` rebuilds the
+# containers and needs Docker, so it runs as the account that administers
+# Docker on the controller's host. `deploy-agent` reinstalls the host Server
+# of each agent host, once per host, on that host's own runner: it writes the
+# service account's install directory and restarts its process, and only the
+# owner of each can do that, so each leg runs as the host's service account —
 # which is not the Docker account and must not be. The agent itself is a
-# LaunchDaemon an administrator registers once; the job needs no launchd
-# privilege. Each job therefore has its own runner label, and the macOS
-# runner README explains how to register a runner as the right account.
+# LaunchDaemon or systemd unit an administrator registers once; the job needs
+# no privilege. A host joins with one command (tools/ci/linux/README.md and
+# tools/ci/macos/README.md), which registers its runner and lists it in its
+# own FLOWTREE_AGENT_HOST_<SERVER> variable, which this workflow reads.
 #
 # Manual only: dispatch this workflow deliberately when you intend to deploy.
 
@@ -38,7 +40,7 @@ on:
   workflow_dispatch:
     inputs:
       redeploy_agents:
-        description: 'Rebuild and recreate the agent pool (flowtree-agent-1/-2 and the native macOS agent) as well as the controller stack'
+        description: 'Rebuild the agent worker image, retire any Server-in-a-container agents, and reinstall the host Server on every agent host (deploy-agent)'
         required: false
         default: 'true'
         type: choice
@@ -69,12 +71,14 @@ jobs:
     runs-on: [self-hosted, macos, ar-deploy]
     # Approval gate. Configure under: Settings -> Environments -> production
     environment: production
+    outputs:
+      agent_hosts: ${{ steps.hosts.outputs.hosts }}
     permissions:
       contents: read
       # Reads the rehearsal result of the commit being deployed.
       actions: read
     env:
-      # The agent pool is rebuilt alongside the controller stack by default;
+      # The agent deploy runs alongside the controller stack by default;
       # answer 'false' to the redeploy_agents input to deploy the stack alone.
       DEPLOY_AGENTS: ${{ github.event.inputs.redeploy_agents }}
     steps:
@@ -94,6 +98,55 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 tools/ci/require_rehearsed_commit.py "$(git rev-parse HEAD)"
+
+      # deploy-agent is a matrix over the agent hosts, one repository variable
+      # per host: FLOWTREE_AGENT_HOST_<SERVER>, written by the install of that
+      # host's deploy-agent runner (runner_role_publish_host in
+      # tools/ci/runner-role.sh). This step gathers them into the matrix, and
+      # refuses here, before anything is touched, rather than after the stack
+      # is rebuilt, when there are none or one is malformed. Each must be
+      # exactly server, os (macos or linux) and account, the server in the
+      # fleet scripts' --instance grammar and matching the variable's name,
+      # the account in their --user grammar and never root. While the old shared
+      # FLOWTREE_AGENT_HOSTS variable still exists its migration is unfinished,
+      # so the hosts it lists may be missing here: that refuses too.
+      - name: Collect the agent hosts to deploy to
+        id: hosts
+        if: env.DEPLOY_AGENTS == 'true'
+        env:
+          REPOSITORY_VARIABLES: ${{ toJSON(vars) }}
+        run: |
+          status=0
+          python3 - 2>/dev/null <<'PY' || status=$?
+          import json, os, re, sys
+          prefix = "FLOWTREE_AGENT_HOST_"
+          variables = json.loads(os.environ["REPOSITORY_VARIABLES"])
+          if any(k.upper() == "FLOWTREE_AGENT_HOSTS" for k in variables):
+              sys.exit(2)
+          found = {k: v for k, v in variables.items() if k.upper().startswith(prefix)}
+          def valid(name, h):
+              return (isinstance(h, dict) and sorted(h) == ["account", "os", "server"]
+                      and isinstance(h["server"], str)
+                      and re.fullmatch(r"[a-z0-9][a-z0-9-]*", h["server"]) is not None
+                      and name.upper() == prefix + h["server"].upper().replace("-", "_")
+                      and isinstance(h["account"], str)
+                      and re.fullmatch(r"[a-z_][a-z0-9._-]*", h["account"]) is not None
+                      and h["account"] != "root"
+                      and h["os"] in ("macos", "linux"))
+          hosts = [json.loads(v) for v in found.values()]
+          if not hosts or not all(valid(n, h) for n, h in zip(found, hosts)):
+              sys.exit(1)
+          hosts.sort(key=lambda h: h["server"])
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write("hosts=" + json.dumps(hosts, separators=(",", ":")) + "\n")
+          PY
+          if [ "${status}" -eq 2 ]; then
+            echo "::error::The old FLOWTREE_AGENT_HOSTS variable still exists, so its migration to FLOWTREE_AGENT_HOST_<SERVER> variables is unfinished and a deploy could leave unmigrated hosts on the old build. Run the migration in docs/ci/deployment.md until it deletes FLOWTREE_AGENT_HOSTS, or dispatch with redeploy_agents=false to deploy the controller stack alone." >&2
+            exit 1
+          elif [ "${status}" -ne 0 ]; then
+            echo "::error::No agent host is listed, or a FLOWTREE_AGENT_HOST_<SERVER> variable is not {\"server\", \"os\": macos or linux, \"account\"} for that server, so deploy-agent cannot reinstall them. Install a host's deploy-agent runner (tools/ci/linux/README.md, tools/ci/macos/README.md), which lists the host, fix or delete the variable, or dispatch with redeploy_agents=false to deploy the controller stack alone." >&2
+            exit 1
+          fi
 
       - name: Stop accepting new agent jobs
         id: quiesce
@@ -122,23 +175,16 @@ jobs:
           DRAIN_TIMEOUT_SECONDS: '1800'
         run: ./tools/ci/drain-agent-jobs.sh
 
-      - name: Record the agent containers being replaced
-        # force-recreate always yields a NEW container id, so comparing ids
-        # across the rebuild is what proves the pool was actually replaced
-        # rather than left running on the previous image. Timestamps would be
-        # equally valid but need RFC3339 parsing that differs between BSD and
-        # GNU date.
-        id: agents_before
-        if: env.DEPLOY_AGENTS == 'true'
-        run: |
-          for n in 1 2; do
-            name="flowtree-agent-${n}"
-            id="$(docker inspect -f '{{.Id}}' "$name" 2>/dev/null || echo none)"
-            # Underscored output names: GitHub expressions read a hyphen in a
-            # property name as subtraction.
-            echo "agent_${n}=${id}" >> "$GITHUB_OUTPUT"
-            echo "::notice::${name} before deploy: ${id}"
-          done
+      # Belt and braces: re-read the in-flight count once, strictly, so a
+      # drain that read an unreadable answer as zero never proceeds into live
+      # work. A drain that timed out has already failed the job.
+      - name: Confirm no agent job is in flight
+        if: >-
+          steps.quiesce.outputs.reopen == 'true' &&
+          github.event.inputs.skip_drain != 'true'
+        env:
+          CONTROLLER_URL: ${{ vars.FLOWTREE_LOCAL_CONTROLLER_URL || 'http://localhost:7780' }}
+        run: ./tools/ci/drain-agent-jobs.sh --confirm
 
       - name: Rebuild and restart the controller stack
         # rebuild.sh owns the whole build: it runs `mvn install -pl
@@ -154,11 +200,10 @@ jobs:
         # docs layer would leave ar-manager answering from an old corpus while
         # reporting a successful deploy.
         #
-        # --agents extends the same rebuild to the agent pool. The agent image
-        # bundles the flowtree JARs, so any change under flowtree/agents (the
-        # tool policy an agent session runs under, for instance) reaches a
-        # running agent ONLY through this flag; a controller-only deploy leaves
-        # flowtree-agent-1/-2 on the JARs they were last built with.
+        # --agents builds the worker image and retires old agent containers
+        # (the flowtree-agent-N Server containers of the retired layout). A
+        # running agent changes only when deploy-agent reinstalls the
+        # host Server.
         #
         # rebuild.sh stops nothing until every image is built and the new
         # controller-stack images have passed a preflight in an isolated
@@ -166,10 +211,6 @@ jobs:
         # rolled back to the previous images and fails this step, so a
         # failed deploy leaves the previous stack running.
         env:
-          # The agent .env is gitignored and therefore absent from this
-          # checkout. Point rebuild.sh at the host's copy, which lives beside
-          # the other deploy secrets.
-          FLOWTREE_AGENT_ENV: ${{ vars.FLOWTREE_AGENT_ENV }}
           # The controller stack's operator settings (AR_CONSULTANT_BACKEND and
           # the rest) live in a file outside the checkout, beside the deploy
           # secrets, so a checkout clean does not erase them the way it erases
@@ -178,14 +219,10 @@ jobs:
           # unset, rebuild.sh defaults to ${SECRETS_DIR}/controller.env.
           FLOWTREE_CONTROLLER_ENV: ${{ vars.FLOWTREE_CONTROLLER_ENV }}
         run: |
-          if [ -z "${FLOWTREE_AGENT_ENV}" ] \
-             && [ -f /Users/Shared/flowtree/secrets/agent.env ]; then
-            export FLOWTREE_AGENT_ENV=/Users/Shared/flowtree/secrets/agent.env
-          fi
           if [ "${DEPLOY_AGENTS}" = 'true' ]; then
             ./flowtree/runtime/rebuild.sh --agents
           else
-            echo "::notice::Agent pool left untouched (DEPLOY_AGENTS=${DEPLOY_AGENTS})"
+            echo "::notice::Agent worker image left untouched (DEPLOY_AGENTS=${DEPLOY_AGENTS})"
             ./flowtree/runtime/rebuild.sh
           fi
 
@@ -273,34 +310,20 @@ jobs:
           report ar-manager AR_CONSULTANT_OPENROUTER_URL
           report flowtree-controller AR_MANAGER_URL
 
-      - name: Verify the agent pool was replaced
+      - name: Verify no Server-in-a-container agent remains
         if: env.DEPLOY_AGENTS == 'true'
-        env:
-          BEFORE_AGENT_1: ${{ steps.agents_before.outputs.agent_1 }}
-          BEFORE_AGENT_2: ${{ steps.agents_before.outputs.agent_2 }}
         run: |
-          # A rebuild that "succeeded" while the old containers kept running is
-          # the failure this option exists to fix; assert the replacement
-          # instead of trusting the exit code.
-          status=0
-          for name in flowtree-agent-1 flowtree-agent-2; do
-            case "$name" in
-              flowtree-agent-1) before="$BEFORE_AGENT_1" ;;
-              flowtree-agent-2) before="$BEFORE_AGENT_2" ;;
-            esac
-            after="$(docker inspect -f '{{.Id}}' "$name" 2>/dev/null || echo none)"
-            running="$(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null || echo false)"
-            if [ "$after" = none ] || [ "$running" != true ]; then
-              echo "::error::$name is not running after the deploy"
-              status=1
-            elif [ "$after" = "$before" ]; then
-              echo "::error::$name was not recreated — still container $after, running the previous image"
-              status=1
-            else
-              echo "::notice::$name recreated as $after"
-            fi
-          done
-          exit $status
+          # Agents run as one host Server per machine, whose container Nodes
+          # start one container per job. rebuild.sh --agents retires the
+          # flowtree-agent-N Server containers of the old layout; assert that
+          # none is left rather than trusting the script's exit code.
+          remaining="$(docker ps -aq --filter 'name=^/?flowtree-agent-')"
+          if [ -n "$remaining" ]; then
+            echo "::error::Server-in-a-container agents remain after the deploy:"
+            docker ps -a --filter 'name=^/?flowtree-agent-' --format '{{.Names}} {{.ID}} {{.Status}}'
+            exit 1
+          fi
+          echo "::notice::No flowtree-agent-N container remains"
 
       - name: Resume accepting agent jobs
         # always(): intake must be reopened even when a step above failed,
@@ -314,59 +337,75 @@ jobs:
             && echo "::notice::Job intake reopened" \
             || echo "::error::FAILED to reopen job intake — do this manually: POST {\"accept\":true} to $CONTROLLER_URL/api/config/accept-automated-jobs"
 
-  # ── Native macOS agent ────────────────────────────────────────────
-  # The Docker pool has no GPU. This job keeps a third agent — a plain JVM
-  # under launchd on a Mac, with Metal — on the same JARs as the pool, so
-  # jobs that require `platform=macos` (the performance round, anything
-  # that must measure on a GPU) have somewhere to run without anyone
-  # starting an agent by hand after every deploy or reboot.
+  # ── FlowTree host Servers ─────────────────────────────────────────
+  # Every agent host runs ONE FlowTree host Server — a JVM under launchd (a
+  # LaunchDaemon) on macOS, under systemd on Linux — with the Nodes its node
+  # list names: native or account Nodes, which run jobs on the host with its
+  # GPU (Metal, CUDA), and container Nodes that start one worker container per
+  # job. This job is the whole agent deploy, once per host: the platform's
+  # install.sh rebuilds the JARs and the worker image and restarts the host
+  # Server, so no one restarts an agent by hand after a deploy or reboot.
   #
-  # It follows `deploy` rather than running beside it. Both jobs drain the
-  # controller before replacing an agent, and two drains racing each other
-  # would let the first job reopen intake while the second is still
-  # rebuilding — a fresh job would then land on the native agent moments
-  # before it was restarted. Sequenced, each quiesce sees a settled
-  # controller. Skipped, like the pool rebuild, when DEPLOY_AGENTS is
-  # false; a controller-only deploy leaves every agent alone.
+  # The hosts come from the FLOWTREE_AGENT_HOST_<SERVER> repository variables,
+  # one {"server", "os", "account"} object per host, which `deploy` gathers
+  # (its "Collect the agent hosts" step). Nobody writes them by hand: the
+  # install of a host's deploy-agent runner (`tools/bin/fleet <macos|linux>
+  # install --instance deploy-agent-<server>`, or `tools/bin/fleet linux host`,
+  # which runs it) adds the host once its runner is online. Adding a machine
+  # to the deploy therefore never changes this workflow.
   #
-  # The runner label is the load-bearing part. `ar-deploy-agent` is
-  # carried only by a runner registered as the `worker` account (see
-  # tools/ci/macos/README.md, "Deploying the native macOS agent"). Nothing
-  # in this job elevates or switches user: whichever account the runner
-  # runs as is the account the agent is installed for, so the job checks
-  # that account against EXPECTED_AGENT_ACCOUNT before install.sh runs and
-  # fails rather than installing for the wrong account.
-  deploy-macos-agent:
+  # Each host's leg runs on that host's own runner (`ar-deploy-agent-<server>`)
+  # and brackets its install with the same quiesce/drain/reopen as `deploy`.
+  # The legs run one at a time (max-parallel: 1), after `deploy`, for the
+  # reason `deploy` itself runs first: a leg reopening intake while another
+  # is still rebuilding would let a fresh job land on a host Server moments
+  # before it is restarted. Run one at a time, intake is closed only while a
+  # host is actually being replaced, and a host whose runner is offline only
+  # holds up the legs behind it, never job intake. Skipped, like the
+  # worker-image build, when DEPLOY_AGENTS is false; a controller-only deploy
+  # leaves every agent alone.
+  #
+  # Nothing in this job elevates or switches user: whichever account the
+  # runner runs as is the account the agent is installed for, so each leg
+  # checks that account against the one its entry names before install.sh
+  # runs, and fails rather than installing for the wrong account.
+  deploy-agent:
     needs: deploy
     if: >-
       needs.deploy.result == 'success' &&
       github.event.inputs.redeploy_agents == 'true'
-    runs-on: [self-hosted, macos, ar-deploy-agent]
+    name: deploy-agent (${{ matrix.host.server }})
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        host: ${{ fromJSON(needs.deploy.outputs.agent_hosts || '[]') }}
+    runs-on: [self-hosted, ar-deploy-agent, "ar-deploy-agent-${{ matrix.host.server }}"]
     # Same approval gate as the container deploy. Approving the run
-    # approves both jobs; there is no second prompt.
+    # approves every job that waits on it; there is no second prompt.
     environment: production
     permissions:
       contents: read
-    # The commit this job actually installed, published so the canary can
-    # check the install against it. Re-reading master in the later job would
-    # race: master advancing between the two would look like a stale deploy.
-    outputs:
-      deployed-sha: ${{ steps.provenance.outputs.sha }}
     env:
-      CONTROLLER_URL: ${{ vars.FLOWTREE_LOCAL_CONTROLLER_URL || 'http://localhost:7780' }}
-      # Where the agent is installed, as seen by the runner's account. The
-      # env file the service loads lives beside it (agent.env) unless
-      # FLOWTREE_MACOS_AGENT_ENV points elsewhere. Both are locations
-      # outside the checkout, like the pool's agent.env.
-      FLOWTREE_AGENT_HOME: ${{ vars.FLOWTREE_MACOS_AGENT_HOME || '' }}
-      FLOWTREE_AGENT_ENV: ${{ vars.FLOWTREE_MACOS_AGENT_ENV || '' }}
-      # The account the runner is documented to run as (see
-      # tools/ci/macos/README.md, "Deploying the native macOS agent"). This
-      # job never elevates or switches user, so a runner mis-registered under
+      # The controller as seen from the host Server's machine, which need not
+      # be the controller's: FLOWTREE_AGENT_CONTROLLER_URL names it when the
+      # agent host is another machine, where localhost is not the controller.
+      CONTROLLER_URL: ${{ vars.FLOWTREE_AGENT_CONTROLLER_URL || vars.FLOWTREE_LOCAL_CONTROLLER_URL || 'http://localhost:7780' }}
+      # Which installer the leg runs: flowtree/runtime/agent/<os>/install.sh.
+      AGENT_OS: ${{ matrix.host.os }}
+      # Where the host Server is installed, as seen by the runner's account.
+      # The env file the service loads lives beside it (agent.env) unless
+      # FLOWTREE_MACOS_AGENT_ENV points elsewhere. Both are locations outside
+      # the checkout, and empty means the installer's default, under the
+      # runner account's home — the only choice on Linux hosts.
+      FLOWTREE_AGENT_HOME: ${{ matrix.host.os == 'macos' && vars.FLOWTREE_MACOS_AGENT_HOME || '' }}
+      FLOWTREE_AGENT_ENV: ${{ matrix.host.os == 'macos' && vars.FLOWTREE_MACOS_AGENT_ENV || '' }}
+      # The account the host's runner was installed as, recorded with the host.
+      # This job never elevates or switches user, so a runner registered under
       # a different account would otherwise stage the install into that
-      # account's home and be unable to restart the agent — or, worse, be
-      # told to register a second daemon for it.
-      EXPECTED_AGENT_ACCOUNT: ${{ vars.FLOWTREE_MACOS_AGENT_ACCOUNT || 'worker' }}
+      # account's home and be unable to restart the agent — or, worse, be told
+      # to register a second service for it.
+      EXPECTED_AGENT_ACCOUNT: ${{ matrix.host.account }}
     steps:
       - name: Checkout master
         uses: actions/checkout@v4
@@ -375,17 +414,27 @@ jobs:
           fetch-depth: 0
 
       # The same quiesce/drain/reopen bracket as `deploy`, for the same
-      # reason: restarting the agent kills whatever job it is running.
+      # reason: restarting the agent kills whatever job it is running. Unlike
+      # `deploy`, intake that could not be closed fails the job unless
+      # skip_drain is set: with intake open, a job can start after any
+      # confirmation and still be killed by the restart. A reachable
+      # controller answering an error is no different from an unreachable one.
       - name: Stop accepting new agent jobs
         id: quiesce
+        env:
+          SKIP_DRAIN: ${{ github.event.inputs.skip_drain }}
         run: |
           if curl -fsS -X POST "$CONTROLLER_URL/api/config/accept-automated-jobs" \
                -H 'Content-Type: application/json' -d '{"accept":false}' >/dev/null; then
             echo "reopen=true" >> "$GITHUB_OUTPUT"
             echo "::notice::Job intake closed for the duration of the agent install"
+          elif [ "${SKIP_DRAIN}" = 'true' ]; then
+            echo "reopen=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Could not close job intake; skip_drain is set, so the install proceeds without a drain"
           else
             echo "reopen=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Controller unreachable — skipping drain"
+            echo "::error::Could not close job intake at $CONTROLLER_URL. Not installing: with intake open a job can start before the host Server restarts and be killed by it. Fix the controller, or re-run with skip_drain=true to proceed deliberately."
+            exit 1
           fi
 
       - name: Wait for in-flight agent jobs to finish
@@ -396,33 +445,58 @@ jobs:
           DRAIN_TIMEOUT_SECONDS: '1800'
         run: ./tools/ci/drain-agent-jobs.sh
 
+      # Gated on skip_drain alone, never on reopen: restarting the host Server
+      # kills its running jobs, so only a deliberate skip_drain may bypass
+      # this guard. --confirm fails on an unreachable controller.
+      - name: Confirm no agent job is in flight
+        if: github.event.inputs.skip_drain != 'true'
+        run: ./tools/ci/drain-agent-jobs.sh --confirm
+
       - name: Verify the runner account and report the host
         run: |
           ACCOUNT="$(id -un)"
           echo "::notice::Installing the native agent as ${ACCOUNT} on $(hostname)"
           if [ "${ACCOUNT}" != "${EXPECTED_AGENT_ACCOUNT}" ]; then
-            echo "::error::This runner is registered as '${ACCOUNT}', not the documented service account '${EXPECTED_AGENT_ACCOUNT}'. Installing here would stage the agent in the wrong account's home, and that account cannot restart the agent's process. See tools/ci/macos/README.md, 'Deploying the native macOS agent'." >&2
+            echo "::error::This runner is registered as '${ACCOUNT}', not '${EXPECTED_AGENT_ACCOUNT}', the account this host's FLOWTREE_AGENT_HOST_<SERVER> variable records. Installing here would stage the agent in the wrong account's home, and that account cannot restart the agent's process. Re-run the host's deploy-agent runner install to correct the record." >&2
             exit 1
           fi
 
       # install.sh builds the JARs, swaps them into FLOWTREE_AGENT_HOME/lib,
-      # re-renders the daemon plist and checks it against the registered
-      # copy, restarts the agent (signal the JVM; launchd's KeepAlive starts
-      # it on the new classpath), and fails unless the new process opens its
-      # connection to the controller. On a host where the daemon was never
-      # registered it fails with the one-time `sudo register-daemon.sh` instead — that
-      # step is an administrator's, and the runner account cannot do it.
-      # Empty FLOWTREE_AGENT_HOME / FLOWTREE_AGENT_ENV fall through to the
-      # script's defaults under the runner account's home.
+      # re-renders the service definition (a launchd plist, a systemd unit) and
+      # checks it against the registered copy, restarts the agent (signal the
+      # JVM; launchd's KeepAlive or systemd's Restart=always starts it on the
+      # new classpath), and fails unless the new process opens its connection
+      # to the controller. On a host where the service was never registered it
+      # fails with the one-time registration command instead — that step is an
+      # administrator's, and the runner account cannot do it. Empty
+      # FLOWTREE_AGENT_HOME / FLOWTREE_AGENT_ENV fall through to the script's
+      # defaults under the runner account's home.
       - name: Build, install and restart the native agent
         run: |
+          case "${AGENT_OS}" in
+            macos|linux) ;;
+            *)
+              echo "::error::This host's FLOWTREE_AGENT_HOST_<SERVER> variable names os '${AGENT_OS}' for this host; it must be macos or linux." >&2
+              exit 1
+              ;;
+          esac
           [ -n "${FLOWTREE_AGENT_HOME}" ] || unset FLOWTREE_AGENT_HOME
           [ -n "${FLOWTREE_AGENT_ENV}" ] || unset FLOWTREE_AGENT_ENV
-          ./flowtree/runtime/agent/macos/install.sh
+          "./flowtree/runtime/agent/${AGENT_OS}/install.sh"
 
-      - name: Record the commit that was installed
-        id: provenance
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Prove the deployed-build check discriminates
+        run: ./tools/ci/agent-e2e/verify-deployed-build.sh selftest
+
+      # Before the canary asks whether the fleet works, establish that this
+      # host is running what was merged. A host on last week's build can pass
+      # the canary perfectly well and still not contain the change the deploy
+      # was run for — which is exactly what "merged and deployed and nothing
+      # changed" looks like from outside. Checked here, on the host, against
+      # the commit this leg checked out and installed.
+      - name: Verify the deployed build is the one that was installed
+        run: |
+          [ -n "${FLOWTREE_AGENT_HOME}" ] || unset FLOWTREE_AGENT_HOME
+          EXPECTED_SHA="$(git rev-parse HEAD)" ./tools/ci/agent-e2e/verify-deployed-build.sh verify
 
       - name: Resume accepting agent jobs
         if: always() && steps.quiesce.outputs.reopen == 'true'
@@ -443,17 +517,20 @@ jobs:
   # outage continued unchanged for a full working day. No layer of testing
   # short of running a real job could have caught it, and none did.
   #
-  # Separate from deploy-macos-agent rather than a step inside it, because
-  # that job closes job intake for the duration of the install. The canary has
-  # to submit after intake reopens, which is only true once that job is done.
+  # Separate from deploy-agent rather than a step inside it, because each of
+  # its legs closes job intake for the duration of its install. The canary has
+  # to submit after intake reopens, which is only true once every leg is done.
+  # Any agent host's runner will do: the job it submits may run on any host.
   verify-agent-canary:
-    needs: deploy-macos-agent
-    if: needs.deploy-macos-agent.result == 'success'
-    runs-on: [self-hosted, macos, ar-deploy-agent]
+    needs: deploy-agent
+    if: needs.deploy-agent.result == 'success'
+    runs-on: [self-hosted, ar-deploy-agent]
     permissions:
       contents: read
     env:
-      CONTROLLER_URL: ${{ vars.FLOWTREE_LOCAL_CONTROLLER_URL || 'http://localhost:7780' }}
+      # Runs on an agent host's runner, so it reaches the controller the same
+      # way deploy-agent does.
+      CONTROLLER_URL: ${{ vars.FLOWTREE_AGENT_CONTROLLER_URL || vars.FLOWTREE_LOCAL_CONTROLLER_URL || 'http://localhost:7780' }}
       CANARY_BRANCH: ${{ vars.FLOWTREE_CANARY_BRANCH || 'agent-canary' }}
       CANARY_BASE_BRANCH: master
       # The marker the canary job commits. It lives outside tools/ci/ (and every
@@ -476,22 +553,6 @@ jobs:
       # fleet on every deploy, which is worse than having no canary at all.
       - name: Prove the canary verifier discriminates
         run: ./tools/ci/agent-e2e/post-deploy-canary.sh selftest
-
-      - name: Prove the deployed-build check discriminates
-        run: ./tools/ci/agent-e2e/verify-deployed-build.sh selftest
-
-      # Before asking whether the fleet works, establish that the fleet is
-      # running what was merged. A host on last week's build can pass the
-      # canary perfectly well and still not contain the change the deploy
-      # was run for — which is exactly what "merged and deployed and nothing
-      # changed" looks like from outside.
-      - name: Verify the deployed build is the one that was installed
-        env:
-          EXPECTED_SHA: ${{ needs.deploy-macos-agent.outputs.deployed-sha }}
-          FLOWTREE_AGENT_HOME: ${{ vars.FLOWTREE_MACOS_AGENT_HOME || '' }}
-        run: |
-          [ -n "${FLOWTREE_AGENT_HOME}" ] || unset FLOWTREE_AGENT_HOME
-          ./tools/ci/agent-e2e/verify-deployed-build.sh verify
 
       # The oracle is the git remote, never the job's own status. A job that
       # reports success while publishing nothing is reported as its own

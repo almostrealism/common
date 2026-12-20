@@ -88,21 +88,16 @@ def _caller_job() -> tuple:
 
 
 def _require_person(tool: str) -> None:
-    """Raise :class:`PermissionError` when an agent job calls a tool left to
-    people.
+    """Raise :class:`PermissionError` when an agent job calls a tracker tool
+    left to people.
 
     Neither harness offers these tools to an agent, since neither allowlist
-    names them, but the server does not rely on every harness honouring the
-    allowlist, so the refusal is made here as well. A token carrying either
-    half of an agent binding (a workstream or a job) is refused: only a caller
-    with neither is a person.
+    names them, and the refusal is made by the server as well; see
+    ``auth._require_person``, which this supplies with the tracker's reason.
     """
-    workstream_id, job_id = _caller_job()
-    if workstream_id or job_id:
-        raise PermissionError(
-            f"{tool} is left to people: agent jobs may read tasks, create tasks and"
-            " edit the ones they hold, but not delete them or reorganise projects"
-            " and releases.")
+    server._require_person(
+        tool, "agent jobs may read tasks, create tasks and edit the ones they"
+        " hold, but not delete them or reorganise projects and releases.")
 
 
 def _job_provenance(workstream_id: str, job_id: str) -> str:

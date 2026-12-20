@@ -202,6 +202,12 @@ Notes on the grammar:
 
 ### AST node types
 
+`PdslNode` implements `Tree<PdslNode>` (`base/relation`): `getChildren()` returns a node's
+sub-statements and sub-expressions in source order, so the tree operations every `Tree` has —
+`children()` (the whole subtree in source pre-order), `countNodes()`, `treeDepth()` — walk a parsed
+`Program` without per-node-type code. See the graphs family of
+[the concept map](concept-map.md).
+
 Every `PdslNode` subclass and the source construct that produces it:
 
 | Node | Kind | Produced by |
@@ -796,11 +802,14 @@ Each limit below is recorded with its evidence. Fixing any of them changes this 
 - **A `mixture` routes one row per run.** The routing stage makes one decision for its whole input,
   which is right for a model that processes one position at a time (as the decoders in this module
   do) and wrong for a batch of positions, each of which should be routed on its own.
-- **A `mixture` reads every member through one concatenation.** Each weight the body reads is
-  [stacked](#statements-and-their-block-semantics) as a `concat` producer over the members' own
-  tensors, not copied into a new collection; the chosen member's row is gathered from that producer
-  in place. The compiled kernel therefore takes every member's tensor as an argument, even though
-  only the chosen rows are read.
+- **A `mixture` over separate tensors takes every member as a kernel argument.** Each weight the
+  body reads is [stacked](#statements-and-their-block-semantics) without a copy, and the chosen
+  member's row is gathered in place. When the members' tensors are separate collections, the stack
+  is a `concat` producer over them, and the compiled kernel takes every member's tensor as an
+  argument, even though only the chosen rows are read. Metal accepts 29 arguments, so a group of
+  128 experts must be laid out first: `StateDictionary.stackMembers` puts a group's tensors in
+  one collection, row by row, and the stack then reads that collection as one argument.
+  `Qwen3MoeConfig.stackExperts` does this for every layer of a Qwen3 MoE checkpoint.
 - **A checkpoint path cannot name a numeric segment.** After a `.` the parser accepts an
   identifier or a keyword, and `0` lexes as a number, so `weights.ff.0.proj.weight` (the index of a
   module in a PyTorch `nn.Sequential`) is a parse error. Only `stack` reaches numbered members, and

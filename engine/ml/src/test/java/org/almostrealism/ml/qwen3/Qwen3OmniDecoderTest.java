@@ -99,9 +99,11 @@ public class Qwen3OmniDecoderTest extends TestSuiteBase {
 		Assume.assumeTrue("Checkpoint not available at " + CHECKPOINT, Files.exists(Paths.get(CHECKPOINT)));
 
 		try (StateDictionary checkpoint = new StateDictionary(CHECKPOINT)) {
-			StateDictionary thinker = checkpoint.group("thinker");
-			Qwen3MoeConfig config = Qwen3MoeConfig.fromCheckpoint(thinker, 8, true, 1e6, 1e-6, SEQ_LEN);
+			Qwen3MoeConfig config = Qwen3MoeConfig.fromCheckpoint(checkpoint.group("thinker"),
+					8, true, 1e6, 1e-6, SEQ_LEN);
 			log("config=" + config);
+			config.stackExperts(checkpoint, "thinker.");
+			StateDictionary thinker = checkpoint.group("thinker");
 
 			long start = System.currentTimeMillis();
 			try (Qwen3 decoder = new Qwen3(config, thinker, null)) {

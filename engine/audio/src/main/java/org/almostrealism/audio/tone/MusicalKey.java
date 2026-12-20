@@ -16,7 +16,10 @@
 
 package org.almostrealism.audio.tone;
 
+import java.util.Collections;
 import java.util.Objects;
+import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * A musical key: a tonic pitch class within a {@link PitchSystem}, a scale shape
@@ -122,5 +125,87 @@ public record MusicalKey(PitchSystem<?> system, int tonicClass, ScaleShape scale
 	 */
 	public static MusicalKey userSet(PitchSystem<?> system, int tonicClass, ScaleShape scaleShape) {
 		return new MusicalKey(system, tonicClass, scaleShape, null);
+	}
+
+	/**
+	 * Returns this key's display name in its pitch system's default naming
+	 * (for example {@code A minor}).
+	 *
+	 * @return the display name
+	 */
+	public String name() {
+		return system.defaultNaming().name(this);
+	}
+
+	/**
+	 * Returns this key's compact display name in its pitch system's default
+	 * naming (for example {@code Am}), for places with little room.
+	 *
+	 * @return the compact display name
+	 */
+	public String shortName() {
+		return system.defaultNaming().shortName(this);
+	}
+
+	/**
+	 * Returns this key with no confidence: its identity. Because a record's
+	 * equality includes the confidence, two estimates of one key at different
+	 * confidences are unequal; their identities are equal, so the identity is the
+	 * value to group or compare keys by (and is usable as a map key). Scale shapes
+	 * compare by interval pattern only, so the advisory scale name does not split
+	 * an identity either.
+	 *
+	 * @return this key without its confidence; this instance when it has none
+	 */
+	public MusicalKey withoutConfidence() {
+		return confidence == null ? this : new MusicalKey(system, tonicClass, scaleShape, null);
+	}
+
+	/**
+	 * Returns whether the given key is the same key as this one, ignoring confidence
+	 * (see {@link #withoutConfidence()}).
+	 *
+	 * @param other the key to compare with, or {@code null}
+	 * @return true if both keys have the same system, tonic class and scale shape
+	 */
+	public boolean sameKey(MusicalKey other) {
+		return other != null && withoutConfidence().equals(other.withoutConfidence());
+	}
+
+	/**
+	 * Returns the pitch classes of this key's scale: the tonic and each class
+	 * reached by walking the scale shape's steps from it, reduced into
+	 * {@code [0, system.period())}. Empty when the scale shape is unknown.
+	 *
+	 * @return the pitch classes in ascending order, unmodifiable
+	 */
+	public Set<Integer> pitchClasses() {
+		if (scaleShape == null) return Collections.emptySet();
+
+		Set<Integer> classes = new TreeSet<>();
+		int position = tonicClass;
+		for (int step : scaleShape.intervals()) {
+			classes.add(Math.floorMod(position, system.period()));
+			position += step;
+		}
+
+		return Collections.unmodifiableSet(classes);
+	}
+
+	/**
+	 * Returns whether this key and the given key use exactly the same pitch
+	 * classes in the same pitch system, as relative keys do (a minor key and the
+	 * major key a minor third above it in the Western system). This is a
+	 * system-general test with no rule specific to one system. A key whose scale
+	 * shape is unknown shares pitch classes with no key.
+	 *
+	 * @param other the key to compare with, or {@code null}
+	 * @return true if both keys have known scales over the same pitch classes
+	 */
+	public boolean sharesPitchClasses(MusicalKey other) {
+		if (other == null || !system.equals(other.system)) return false;
+
+		Set<Integer> mine = pitchClasses();
+		return !mine.isEmpty() && mine.equals(other.pitchClasses());
 	}
 }

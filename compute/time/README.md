@@ -518,7 +518,8 @@ TemporalRunner.enableIsolation = false;
 
 ### Core Interfaces
 - `Temporal` - Tick-based execution interface
-- `TemporalFeatures` - Convenience methods for creating operations
+- `TemporalFeatures` - Convenience methods for creating operations (extends `SpectrogramFeatures`)
+- `SpectrogramFeatures` - 1-D FFT/IFFT, DFT, STFT, mel filterbanks, log-mel spectrograms (HTK and Whisper), onset strength
 - `SpectralFeatures` - N-D FFT, power and radial spectra, dominant wavelength, spectral Poisson solve, chroma filter bank, autocorrelation
 - `ResynthesisFeatures` - Window-sum-normalised inverse STFT (`istft`) and phase vocoder (`phaseVocoder`)
 - `Updatable` - Simple periodic update interface (legacy)
@@ -583,7 +584,7 @@ High-capacity (10M+ entries) GPU-accelerated time-series. Features:
 
 ### TemporalFeatures
 Feature interface providing factory methods for:
-- FFT and IFFT operations (and, through `SpectralFeatures`, N-D FFTs and spectral analysis)
+- FFT, IFFT, STFT and spectrogram operations (inherited from `SpectrogramFeatures`, and through `SpectralFeatures`, N-D FFTs and spectral analysis)
 - Low-pass and high-pass filters
 - Interpolation with various configurations
 - Coefficient generation (Hamming window)

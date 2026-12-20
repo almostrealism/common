@@ -9,6 +9,8 @@ This module owns everything that touches a request's security context:
   with ``SHARED_SECRET`` from :mod:`config`).
 * ``_require_scope`` / ``_audit`` / ``_check_length`` / ``_check_short_strings``
   — the four guards called at the top of every MCP tool handler.
+* ``_require_person`` — the refusal of an agent job's token by a tool that is
+  left to people.
 * ``BearerAuthMiddleware`` — ASGI middleware that validates Bearer tokens
   and populates the per-request scope context before the tool handler runs.
 * ``RateLimitMiddleware`` — sliding-window per-client rate limiter.
@@ -425,6 +427,31 @@ def _require_scope(scope: str) -> None:
         raise PermissionError(
             f"Token does not have required scope: {scope}"
         )
+
+
+def _require_person(tool: str, reason: str) -> None:
+    """Raise :class:`PermissionError` when an agent job calls a tool left to
+    people.
+
+    The harnesses withhold such tools from agent sessions (``EXCLUDED_TOOLS``
+    in :mod:`tool_capabilities`, mirrored by ``McpConfigBuilder``), but a
+    job's token reaches this server over HTTP whatever its harness offers, so
+    the refusal is made here as well: the allowlist decides what an agent is
+    shown, and this decides what a job's token may do. A token carrying
+    either half of an agent binding (a workstream or a job) is refused; only
+    a caller with neither is a person.
+
+    Args:
+        tool: Name of the tool being called, for the error message.
+        reason: Why the operation is left to people, or what an agent job
+            should do instead, appended to the error message.
+
+    Raises:
+        PermissionError: When the request's token is bound to a workstream
+            or a job.
+    """
+    if _get_token_workstream_id() or _get_token_job_id():
+        raise PermissionError(f"{tool} is left to people: {reason}")
 
 
 def _audit(tool_name: str, **params) -> None:

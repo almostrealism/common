@@ -18,7 +18,7 @@ name: "Conflict Resolution"
 # workstream with a job already in flight, a head commit that reached the per-PR
 # remediation cap, and a head SHA it has already dispatched for. A submission is
 # automated, so the controller's accept-automated-jobs switch still governs it.
-# See .github/CLAUDE.md, "What the `Conflict Resolution` workflow does".
+# See docs/ci/pr-workflows.md, "What the `Conflict Resolution` workflow does".
 #
 # Like PR Status Labels it holds the controller credential and runs no pull
 # request code: it is triggered only by the schedule, a master push and manual

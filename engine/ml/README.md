@@ -246,6 +246,32 @@ For the end-to-end worked example — the audio tower's fixed-window segmentatio
 and cache-lifetime contracts — see
 [CLAP2 Audio–Text Tagging](../../docs/internals/clap-audio-text-tagging.md).
 
+### 8. Qwen3-Omni Audio Captioning
+
+`Qwen3OmniCaptioner` (`org.almostrealism.ml.qwen3`) describes a clip of audio in prose with a
+Qwen3-Omni captioner checkpoint (such as Qwen3-Omni-30B-A3B-Captioner), read directly from its
+directory: `config.json`, the safetensors shards, and the tokenizer files, which
+`Qwen3Tokenizer.fromCheckpoint` reads.
+
+```java
+try (Qwen3OmniCaptioner captioner = Qwen3OmniCaptioner.load(checkpointDirectory, 30.0, 512)) {
+    // mono samples at captioner.getAudioConfig().sampleRate (16 kHz)
+    String caption = captioner.caption(waveform, 512);
+}
+```
+
+The clip's Whisper features (`SpectrogramFeatures.whisperLogMelSpectrogram`) and the audio
+encoder (`/pdsl/qwen3_omni_audio.pdsl`) are compiled together for each clip length. The prompt is
+the checkpoint's chat template for a user message holding the clip, with one `<|audio_pad|>` per
+encoder row, and the captioner extends `Qwen3` by feeding those rows in place of the
+placeholders' embeddings. The decoder (`/pdsl/qwen3_moe.pdsl`, 48 layers of 128 experts) is
+compiled once and holds about 116 GB of 32-bit weights, so it needs
+`AR_HARDWARE_MEMORY_SCALE=10`. On a large Apple silicon host it decodes about three tokens per
+second, though decoding sometimes slows to about 1.8 s per token for minutes at a time, for a
+reason not yet found.
+`engine/ml/scripts/qwen3_omni_caption_reference.py` computes the same caption with numpy alone.
+For describing a whole sample library, see `SampleCaptions` in `studio/compose`.
+
 ## Key Interfaces and Classes
 
 ### StateDictionary
@@ -360,6 +386,22 @@ Block block = transformerBlock(
 );
 ```
 
+### DiffusionFeatures
+
+`DiffusionFeatures` (extends `LayerFeatures`) supplies building blocks of diffusion models: the
+timestep-embedding MLP and the resampling stages of a U-Net. Their structure lives in PDSL assets,
+and the Java methods only create weights and build the asset layers:
+
+- `timestepEmbeddings` / `siluMlp` — the `dense -> silu -> dense` projection head, the `silu_mlp`
+  layer of `/pdsl/silu_mlp.pdsl`.
+- `upsample(dim, dimOut)` / `downsample(dim, dimOut)` — the U-Net resampling stages, the
+  `unet_upsample` and `unet_downsample` layers of `/pdsl/unet_resampling.pdsl`. Upsampling is
+  nearest-neighbour 2x (two `repeat_each` stages over reshaped views) followed by a 3x3 convolution
+  with padding 1. Downsampling is a pixel unshuffle (`reshape`, `permute`, `reshape`: input channel
+  `c` at `(2i + p, 2j + q)` becomes channel `4c + 2p + q` at `(i, j)`) followed by a 1x1
+  convolution. The methods create the convolution's randomly initialized `[dimOut, in, k, k]`
+  weight and `[dimOut]` bias. The asset's `conv2d` rejects a map whose channel count is not `dim`.
+
 ### AutoregressiveModel
 
 ```java
@@ -435,17 +477,26 @@ uses for T5Gemma text conditioning. See [Text Tokenization](../../docs/internals
 ### Configuration
 
 ```java
-Qwen3Config config = new Qwen3Config();
-config.vocabSize = 151669;      // Vocabulary size
-config.dim = 3584;              // Model dimension
-config.hiddenDim = 11008;       // FFN hidden dimension
-config.nLayers = 36;            // Number of transformer layers
-config.nHeads = 32;             // Query heads
-config.nKVHeads = 8;            // KV heads (GQA 4:1 ratio)
-config.headDim = 112;           // Dimension per head
-config.maxSeqLen = 128000;      // Maximum context length
-config.ropeTheta = 1000000.0;   // RoPE base frequency
+Qwen3Config config = new Qwen3Config(
+    3584,        // dim: model dimension
+    11008,       // hiddenDim: FFN hidden dimension
+    36,          // layerCount: number of transformer layers
+    32,          // headCount: query heads
+    8,           // kvHeadCount: KV heads (GQA 4:1 ratio)
+    151669,      // vocabSize
+    128000,      // seqLen: positions the key/value caches hold
+    true,        // sharedWeights: output projection is the embedding table
+    1000000.0);  // ropeTheta: RoPE base frequency
+// config.headSize is derived as dim / headCount (112 here)
 ```
+
+The fields are final and named as in `TransformerConfig` (`dim`, `hiddenDim`, `layerCount`,
+`headCount`, `kvHeadCount`, `vocabSize`, `seqLen`, `headSize`); a checkpoint's binary header is
+read with `new Qwen3Config(ByteBuffer)`. `Qwen3Config.pdslModel(WeightGroup)` names the PDSL model
+that computes the configuration (`qwen3`, or `qwen2` for a checkpoint without QK-norm weights).
+`Qwen3MoeConfig` configures the mixture-of-experts decoder (`qwen3_moe.pdsl`) with a head size
+given explicitly rather than derived from `dim`, and `Qwen3OmniAudioConfig` configures the
+Qwen3-Omni audio encoder.
 
 ### Special Features
 

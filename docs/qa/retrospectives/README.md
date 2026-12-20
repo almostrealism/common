@@ -20,7 +20,14 @@ repository, so each repository's history stays private to it.
 
 Each run of the retrospective produces one docs-only branch and, on it, one new
 report plus one appended row in the survey ledger. A person reviews each report
-and decides whether to act on any of its proposals.
+and decides whether to act on any of its proposals. Those decisions may be
+recorded on the report's own branch as a closing `## Decisions (<date>)` section
+with one row per proposal: the decision, the reason for it where the person gave
+one (a proposal accepted as written may cite its finding instead), and the tracker
+task or branch that carries it. That section is added after the run, by the person
+triaging the report or by a job they dispatch for it; the run itself still edits
+only its report and the ledger (see "Conventions" below). The ledger has no
+decisions column, so its row is left unchanged.
 
 ## What a report is — and is not
 
@@ -63,6 +70,7 @@ derived or enforced by this check at all.
 | `RETRO-<YYYYMMDD>.md` | One run's findings report |
 | `ledger.tsv` | One row per run: window, counts, newest activity seen, proposal slugs, report path |
 | `ASSESSMENT-<YYYYMMDD>-<slug>.md` | A one-off investigation of a single automation incident, written outside the retrospective round; its open questions are tracked as tracker tasks, not carried out from the file |
+| `autonomy/` | The reports and ledger of the agent-autonomy round, a separate recurring round that looks back over the same activity for compute-allocation work people still do by hand; see `autonomy/README.md` |
 
 ### The survey ledger
 

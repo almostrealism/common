@@ -196,6 +196,113 @@ def test_anonymous_volumes_are_not_shared():
     assert any("/agent-transcripts" in m for m in violations)
 
 
+# --- The compose file may only build the worker image. ---
+
+def _validate_text(tmp_path, yaml_text):
+    path = tmp_path / "docker-compose.yml"
+    path.write_text(yaml_text)
+    return v.validate_file(str(path))
+
+
+BUILD_ONLY = """
+services:
+  agent:
+    build:
+      context: ../../..
+      dockerfile: flowtree/runtime/agent/Dockerfile
+"""
+
+
+def test_build_only_agent_service_passes(tmp_path):
+    assert _validate_text(tmp_path, BUILD_ONLY) == []
+
+
+SERVER_WITH_TRANSCRIPT_VOLUME = """
+services:
+  agent-1:
+    build: {dockerfile: flowtree/runtime/agent/Dockerfile}
+    volumes:
+      - "/host/transcripts/agent-1:/agent-transcripts:rw"
+"""
+
+
+def test_agent_service_with_a_transcript_volume_is_a_server_in_a_container(tmp_path):
+    # The mount passes the cross-agent and guard-drift checks on its own;
+    # only the retired-layout check rejects it.
+    assert v.find_violations(_compose(SERVER_WITH_TRANSCRIPT_VOLUME)) == []
+    violations = _validate_text(tmp_path, SERVER_WITH_TRANSCRIPT_VOLUME)
+    assert any("a Server-in-a-container service" in m and "agent-1" in m
+               and "volumes" in m for m in violations)
+
+
+SERVER_WITH_RESTART = """
+services:
+  agent-1:
+    build: {dockerfile: flowtree/runtime/agent/Dockerfile}
+    restart: unless-stopped
+"""
+
+
+def test_agent_service_with_a_restart_policy_is_a_server_in_a_container(tmp_path):
+    violations = _validate_text(tmp_path, SERVER_WITH_RESTART)
+    assert any("a Server-in-a-container service" in m and "restart" in m
+               for m in violations)
+
+
+SERVER_WITH_COMMAND = """
+services:
+  worker:
+    build: {dockerfile: flowtree/runtime/agent/Dockerfile}
+    command: ["java", "io.flowtree.Server"]
+"""
+
+
+def test_agent_service_with_a_command_is_a_server_in_a_container(tmp_path):
+    # Recognised as an agent by its Dockerfile, not by its name.
+    violations = _validate_text(tmp_path, SERVER_WITH_COMMAND)
+    assert any("a Server-in-a-container service" in m and "worker" in m
+               and "command" in m for m in violations)
+
+
+SERVER_WITH_ENTRYPOINT = """
+services:
+  agent:
+    build: {dockerfile: flowtree/runtime/agent/Dockerfile}
+    entrypoint: ["/entrypoint.sh", "server"]
+"""
+
+
+def test_agent_service_with_an_entrypoint_is_a_server_in_a_container(tmp_path):
+    violations = _validate_text(tmp_path, SERVER_WITH_ENTRYPOINT)
+    assert any("a Server-in-a-container service" in m and "entrypoint" in m
+               for m in violations)
+
+
+NO_AGENTS = """
+services:
+  controller:
+    image: flowtree/controller
+"""
+
+
+def test_a_file_with_no_agent_services_is_an_error(tmp_path):
+    violations = _validate_text(tmp_path, NO_AGENTS)
+    assert any("no agent services found" in m for m in violations)
+
+
+IMAGE_ONLY_AGENT = """
+services:
+  agent:
+    image: flowtree/agent
+"""
+
+
+def test_agent_service_that_does_not_build_the_worker_image_is_flagged(tmp_path):
+    violations = _validate_text(tmp_path, IMAGE_ONLY_AGENT)
+    assert any("does not build the worker image" in m and "agent" in m
+               for m in violations)
+
+
 # --- Cross-agent sharing is found whichever agent holds the writable mount. ---
 
 def _writer_reader(writer, reader):
@@ -231,3 +338,36 @@ def test_root_overlaps_every_absolute_path():
     assert v.paths_overlap("/data", "/data/sub")
     assert not v.paths_overlap("/data", "/database")
     assert not v.paths_overlap("/data", "data")
+
+
+def test_paths_overlap_current_dir_is_ancestor_of_relative():
+    assert v.paths_overlap(".", "./data")
+    assert v.paths_overlap("./", "./data/x")
+    assert v.paths_overlap("data", ".")
+    assert not v.paths_overlap(".", "../elsewhere")
+    assert not v.paths_overlap(".", "/data")
+    compose = {"services": {
+        "agent-1": {"volumes": ["./:/agent-transcripts"]},
+        "agent-2": {"volumes": ["./data:/data:ro"]},
+    }}
+    violations = v.find_violations(compose)
+    assert len(violations) == 1
+    assert "agent-1 (writable" in violations[0]
+
+
+def test_paths_overlap_parent_dir_is_ancestor_of_compose_dir():
+    assert v.paths_overlap("..", ".")
+    assert v.paths_overlap(".", "..")
+    assert v.paths_overlap("../", "data")
+    assert v.paths_overlap("../..", "../sibling/x")
+    assert v.paths_overlap("..", "../sibling")
+    assert not v.paths_overlap("../a", "../b")
+    assert not v.paths_overlap("../elsewhere", "data")
+    assert not v.paths_overlap("..", "/data")
+    compose = {"services": {
+        "agent-1": {"volumes": ["..:/agent-transcripts"]},
+        "agent-2": {"volumes": [".:/data:ro"]},
+    }}
+    violations = v.find_violations(compose)
+    assert len(violations) == 1
+    assert "agent-1 (writable" in violations[0]

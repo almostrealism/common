@@ -413,7 +413,7 @@ public class PdslParser {
 		consume(PdslToken.Type.LBRACE);
 		List<PdslNode.Statement> body = parseBody();
 		consume(PdslToken.Type.RBRACE);
-		return new PdslNode.MixtureStatement(group, name, router, body, kw.getLine(), kw.getColumn());
+		return span(new PdslNode.MixtureStatement(group, name, router, body, kw.getLine(), kw.getColumn()));
 	}
 
 	/**

@@ -21,7 +21,7 @@ name: "Master Agent Dispatch"
 # workflow per lifecycle event keeps the Actions UI navigable; a separate file
 # per job multiplies the sidebar without separating anything. Every job added
 # since — test coverage, consolidation, concept alignment, performance, PDSL migration,
-# retrospective — belongs
+# retrospective, agent autonomy — belongs
 # here for the same reason.
 #
 # Each job keeps its own concurrency group, so they still serialize
@@ -85,6 +85,7 @@ on:
           - "retrospective"
           - "backlog-triage"
           - "security"
+          - "autonomy"
       force:
         description: "Submit even if at capacity or one ran recently"
         required: false
@@ -146,6 +147,11 @@ on:
         type: boolean
       ignore_interval_security:
         description: "Run the security QA even if its minimum interval has not passed (a round still in progress blocks it)"
+        required: false
+        default: false
+        type: boolean
+      ignore_interval_autonomy:
+        description: "Run the agent-autonomy round even if its minimum interval has not passed (a round still in progress blocks it)"
         required: false
         default: false
         type: boolean
@@ -1216,7 +1222,7 @@ jobs:
       force: ${{ github.event.inputs.force || 'false' }}
       ignore-interval: ${{ github.event.inputs.ignore_interval_retrospective || 'false' }}
       prompt: retrospective
-      template-vars: '{"REVIEW_SINCE": "14 days ago", "QA_PREFIXES": "qa/docs- qa/defect- qa/flaky- qa/coverage- qa/consolidate- qa/concept- qa/generalize- qa/performance- qa/pdsl- qa/retro- qa/backlog-triage- qa/security- qa/master-fix- ci/qa-"}'
+      template-vars: '{"REVIEW_SINCE": "14 days ago", "QA_PREFIXES": "qa/docs- qa/defect- qa/flaky- qa/coverage- qa/consolidate- qa/concept- qa/generalize- qa/performance- qa/pdsl- qa/retro- qa/backlog-triage- qa/security- qa/autonomy- qa/master-fix- ci/qa-"}'
       protect-test-files: "true"
       enforce-changes: "true"
       max-enforce-changes-retries: "0"
@@ -1232,14 +1238,19 @@ jobs:
   # out-of-scope work into, which nothing processes, so duplicates pile up,
   # already-fixed tasks stay open, and master-blocking failures are lost among
   # the rest. Tracker-only and reversible: it folds duplicates into their oldest
-  # task with tracker_add_artifact (never closing), lists candidate already-fixed
-  # tasks against origin/master with their fixing commit for a person to close,
-  # raises master-blocking and recurring tasks (giving master blockers the active
-  # release and the `ready` stage, as master-fix does), files backlog tasks for
-  # review comments left unresolved on PRs merged within a window derived from
-  # min-interval-days (the builder's LOOKBACK_DAYS/LOOKBACK_SINCE), and posts a
-  # ranked shortlist with send_message. Closing a task and promoting a non-blocking one
-  # to `ready` stay with a person. It holds the `planner` role so it can edit
+  # task with tracker_add_artifact (never closing), closes an already-fixed task
+  # only when it cites the fixing commit on master (read in its code) and, for a
+  # task naming a test, a master run that includes the fix where that test
+  # passed, recording both in a dated "Closed by backlog triage:" note
+  # (reopening reverses it), lists the other already-fixed candidates for a
+  # person to close, raises master-blocking and recurring tasks (giving master
+  # blockers the active release and the `ready` stage, as master-fix does),
+  # files backlog tasks for review comments left unresolved on PRs merged
+  # within a window derived from min-interval-days (the builder's
+  # LOOKBACK_DAYS/LOOKBACK_SINCE), and posts a
+  # ranked shortlist with send_message, every closure reported with its evidence.
+  # Any other closing, declining, and promoting a non-blocking task to `ready`
+  # stay with a person. It holds the `planner` role so it can edit
   # tasks it does not own (it owns none). Daily, because the backlog grows every
   # day; a pilot like flaky-qa/concept-qa/generalization-qa, gated by the shared
   # MAX_OPEN_PRS so it does not raise the open-PR limit. It makes no file change:
@@ -1274,7 +1285,7 @@ jobs:
       # It edits tasks it does not own (it owns none), so it holds the planner
       # role — the deliberate, role-bearing home for the master-blocking raise.
       tracker-capabilities: planner
-      description: "Triage the tracker backlog: fold duplicates, raise blockers, shortlist"
+      description: "Triage the tracker backlog: fold duplicates, close proven fixes, raise blockers, shortlist"
       controller-url: ${{ vars.FLOWTREE_CONTROLLER_URL }}
       cf-access-client-id: ${{ vars.FLOWTREE_CF_ACCESS_CLIENT_ID }}
     secrets:
@@ -1338,6 +1349,70 @@ jobs:
       protect-test-files: "true"
       phase-configs: '{"primary": {"runner": "claude", "model": "opus", "effort": "max", "provider": "anthropic"}}'
       description: "Review one security area of our own code and fix what it finds"
+      controller-url: ${{ vars.FLOWTREE_CONTROLLER_URL }}
+      cf-access-client-id: ${{ vars.FLOWTREE_CF_ACCESS_CLIENT_ID }}
+    secrets:
+      FLOWTREE_CF_ACCESS_CLIENT_SECRET: ${{ secrets.FLOWTREE_CF_ACCESS_CLIENT_SECRET }}
+
+  # ── Agent Autonomy over Compute Allocation (pilot) ───────
+  # Moves FlowTree one step a round toward agents that allocate compute for
+  # themselves: re-targeting a workstream to the Node kind the work needs,
+  # waking after review or CI, launching a training job on a CUDA Node and
+  # attaching its artifacts to a tracker task, handing off to the dependent
+  # workstream when a task closes. Each round reads the vision document
+  # (docs/internals/flowtree-agent-autonomy.md) and the earlier rounds' reports,
+  # reviews the recent activity in which a person still did allocation work by
+  # hand, picks exactly one improvement, implements it, and demonstrates the
+  # previous round's improvement against the live controller once it is
+  # deployed. Its dated report and ledger row go under
+  # docs/qa/retrospectives/autonomy/, a plan directory, so a report may cite the
+  # job ids it rests on. Changing which Nodes a Server hosts is out of scope.
+  #
+  # Every 8 days. GitHub cron cannot say "every 8 days", and no QA round uses
+  # cron for its interval: this workflow is evaluated hourly and on every merge,
+  # and the shared cadence gate (tools/ci/qa-cadence.sh) starts a round only
+  # when the newest qa/autonomy- branch is at least min-interval-days old. That
+  # is the technique every round here uses, so a round that ran late moves the
+  # next one later instead of firing on a fixed calendar. A manual run selects
+  # it with agent=autonomy; ignore_interval_autonomy lifts only the interval.
+  #
+  # A pilot like the security round, gated by the shared MAX_OPEN_PRS. Pins
+  # claude/opus at max effort: the round's judgement (which one gap matters
+  # most, and what the platform must offer to close it) is synthesis. The test
+  # lock stays on, since an improvement adds tests and must not weaken any.
+  # Every round must change files (at least its report and ledger row), so an
+  # empty result is reported DEGRADED without paying for a re-run. It files its
+  # follow-ups as backlog tasks, which needs no tracker role.
+  autonomy-qa:
+    if: >-
+      github.event_name != 'workflow_dispatch' ||
+      github.event.inputs.agent == 'all' ||
+      github.event.inputs.agent == 'autonomy'
+    permissions:
+      contents: write
+      pull-requests: write
+
+    # Serialize so two merges landing together cannot both pass the gate.
+    concurrency:
+      group: autonomy-qa
+      cancel-in-progress: false
+
+    uses: ./.github/workflows/qa-round.yaml
+    with:
+      round-name: "autonomy-qa"
+      branch-prefix: "qa/autonomy-"
+      min-interval-days: 8
+      # The workflow's MAX_OPEN_PRS; see the note above the jobs.
+      max-open-prs: 14
+      force: ${{ github.event.inputs.force || 'false' }}
+      ignore-interval: ${{ github.event.inputs.ignore_interval_autonomy || 'false' }}
+      prompt: tools/ci/prompts/agent-autonomy.txt
+      template-vars: '{"REPORT_DIR": "docs/qa/retrospectives/autonomy", "VISION_DOC": "docs/internals/flowtree-agent-autonomy.md"}'
+      protect-test-files: "true"
+      enforce-changes: "true"
+      max-enforce-changes-retries: "0"
+      phase-configs: '{"primary": {"runner": "claude", "model": "opus", "effort": "max", "provider": "anthropic"}}'
+      description: "Give agents one more piece of control over their own compute allocation"
       controller-url: ${{ vars.FLOWTREE_CONTROLLER_URL }}
       cf-access-client-id: ${{ vars.FLOWTREE_CF_ACCESS_CLIENT_ID }}
     secrets:

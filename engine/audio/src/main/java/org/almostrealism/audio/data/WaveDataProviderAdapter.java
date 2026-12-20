@@ -69,10 +69,12 @@ public abstract class WaveDataProviderAdapter implements WaveDataProvider, CodeF
 
 	/**
 	 * Removes the cached WaveData entry for the given key, forcing a reload on next access.
+	 * Static because the cache is shared by every provider with the same key, so a
+	 * subclass can evict a key it no longer has a provider instance for.
 	 *
 	 * @param key the provider key to evict from the cache
 	 */
-	protected void clearKey(String key) {
+	protected static void clearKey(String key) {
 		loaded.remove(key);
 	}
 
