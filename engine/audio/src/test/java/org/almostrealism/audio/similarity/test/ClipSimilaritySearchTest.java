@@ -16,6 +16,8 @@
 
 package org.almostrealism.audio.similarity.test;
 
+import io.almostrealism.compute.Process;
+import org.almostrealism.CodeFeatures;
 import org.almostrealism.audio.AudioLibrary;
 import org.almostrealism.audio.data.FileWaveDataProvider;
 import org.almostrealism.audio.data.FileWaveDataProviderNode;
@@ -26,6 +28,7 @@ import org.almostrealism.audio.data.WaveDetailsFactory;
 import org.almostrealism.audio.data.WaveDetailsNode;
 import org.almostrealism.audio.data.WaveDetailsStore;
 import org.almostrealism.audio.similarity.SimilaritySearch;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.After;
@@ -336,38 +339,22 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 	 * @param frequency the frequency in Hz
 	 * @return the samples
 	 */
-	private static PackedCollection tone(double frequency) {
-		double[] samples = new double[AUDIO_FRAMES];
-		for (int i = 0; i < samples.length; i++) {
-			samples[i] = 0.5 * Math.sin(2 * Math.PI * frequency * i / SAMPLE_RATE);
-		}
-
-		return collection(samples);
+	private PackedCollection tone(double frequency) {
+		return sin(integers(0, AUDIO_FRAMES).multiply(2 * Math.PI * frequency / SAMPLE_RATE))
+				.multiply(0.5).evaluate();
 	}
 
 	/**
-	 * Returns white noise of {@link #AUDIO_FRAMES} frames.
+	 * Returns white noise of {@link #AUDIO_FRAMES} frames, centred on zero.
 	 *
 	 * @param random the source of the noise
 	 * @return the samples
 	 */
-	private static PackedCollection noise(Random random) {
-		double[] samples = new double[AUDIO_FRAMES];
-		for (int i = 0; i < samples.length; i++) {
-			samples[i] = random.nextDouble() - 0.5;
-		}
-
-		return collection(samples);
-	}
-
-	/**
-	 * Wraps samples in a collection.
-	 *
-	 * @param samples the samples
-	 * @return the collection, shape {@code [samples]}
-	 */
-	private static PackedCollection collection(double[] samples) {
-		return PackedCollection.of(samples);
+	private PackedCollection noise(Random random) {
+		PackedCollection uniform = new PackedCollection(AUDIO_FRAMES).randFill(random);
+		PackedCollection samples = cp(uniform).subtract(0.5).evaluate();
+		uniform.destroy();
+		return samples;
 	}
 
 	/**
@@ -375,33 +362,41 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 	 * of the frame's spectrum at eight octave-spaced frequencies, so sounds of a similar pitch
 	 * have features pointing the same way and a tone and noise do not.
 	 */
-	private static final class SpectralFeatureProvider implements WaveDataFeatureProvider {
+	private static final class SpectralFeatureProvider implements WaveDataFeatureProvider, CodeFeatures {
 		/** Audio frames per feature frame. */
 		private static final int HOP = 2048;
 
-		/** The frequencies measured, in Hz. */
-		private static final double[] BANDS = { 110, 220, 440, 880, 1760, 3520, 7040, 14080 };
+		/** The number of frequencies measured, octaves apart from {@link #LOWEST_BAND}. */
+		private static final int BANDS = 8;
 
+		/** The lowest frequency measured, in Hz. */
+		private static final double LOWEST_BAND = 110.0;
+
+		/**
+		 * Measures each band as the magnitude of the correlation of a frame's samples with a
+		 * cosine and a sine at the band's frequency.
+		 */
 		@Override
 		public PackedCollection computeFeatures(WaveData waveData) {
-			double[] audio = waveData.getChannelData(0).toArray(0, waveData.getFrameCount());
-			int frames = Math.max(1, audio.length / HOP);
-			PackedCollection features = new PackedCollection(frames, BANDS.length);
+			int totalFrames = waveData.getFrameCount();
+			int window = Math.min(HOP, totalFrames);
+			int frames = Math.max(1, totalFrames / HOP);
 
-			for (int f = 0; f < frames; f++) {
-				for (int b = 0; b < BANDS.length; b++) {
-					double re = 0, im = 0;
-					for (int n = 0; n < HOP && f * HOP + n < audio.length; n++) {
-						double phase = 2 * Math.PI * BANDS[b] * n / SAMPLE_RATE;
-						re += audio[f * HOP + n] * Math.cos(phase);
-						im -= audio[f * HOP + n] * Math.sin(phase);
-					}
+			PackedCollection windows = waveData.getChannelData(0)
+					.range(shape(frames * window), 0)
+					.reshape(frames, 1, window);
 
-					features.setMem(f * BANDS.length + b, Math.hypot(re, im) + 1e-6);
-				}
-			}
+			CollectionProducer bands = exp(integers(0, BANDS).multiply(Math.log(2.0))).multiply(LOWEST_BAND);
+			CollectionProducer angle = repeat(1, window, bands.reshape(BANDS, 1))
+					.multiply(repeat(0, BANDS, integers(0, window).reshape(1, window)))
+					.multiply(2.0 * Math.PI / SAMPLE_RATE)
+					.reshape(1, BANDS, window);
 
-			return features;
+			CollectionProducer samples = repeat(1, BANDS, cp(windows));
+			CollectionProducer real = samples.multiply(repeat(0, frames, cos(angle))).sum(2);
+			CollectionProducer imaginary = samples.multiply(repeat(0, frames, sin(angle))).sum(2);
+			CollectionProducer magnitude = real.pow(2.0).add(imaginary.pow(2.0)).sqrt().add(1e-6);
+			return Process.optimized(magnitude).get().evaluate().reshape(frames, BANDS);
 		}
 
 		@Override
