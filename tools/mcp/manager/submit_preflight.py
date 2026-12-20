@@ -67,6 +67,13 @@ def submitter_identity() -> str:
     session). When the client sent an MCP session id it is appended, so two
     sessions sharing one static token can still be told apart.
 
+    The value is attribution, not authentication. The label comes from the
+    verified token, but the session id is whatever the client sent: the server
+    runs stateless HTTP, so the header is neither issued nor validated, and a
+    client may omit it or reuse another's. No isolation or enforcement may key
+    on the session part, and the controller stores the field without
+    authenticating it.
+
     Returns:
         ``ar-manager:<label>`` optionally followed by ``#<session id>``.
     """

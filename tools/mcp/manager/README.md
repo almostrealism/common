@@ -577,7 +577,10 @@ exist. Each refusal carries a machine-readable `refusal` code:
   FAILED with `deliverableMissing=` in its error.
 
 Every submission records `submittedBy` (the caller's token label and MCP session id),
-so the controller's job record tells an orchestrator's jobs apart from CI's.
+so the controller's job record tells an orchestrator's jobs apart from CI's. It is
+attribution only: the session id is client-chosen (the server is stateless and does not
+validate it) and `/api/submit` stores the field unauthenticated, so nothing may isolate
+sessions or enforce limits by it.
 
 ### Action log
 

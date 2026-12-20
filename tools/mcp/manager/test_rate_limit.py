@@ -120,6 +120,16 @@ class TestRateLimit(unittest.TestCase):
         self.assertGreater(json.loads(body)["retry_after"], 0)
         self.assertEqual(200, _call(limiter, token=_STATIC, session="other-token")[0])
 
+    def test_repeated_refusals_keep_the_full_buckets(self):
+        limiter = _limiter(rpm=2)
+        for _ in range(2):
+            self.assertEqual(200, _call(limiter, token=_SHARED, session="s-1")[0])
+        for _ in range(5):
+            self.assertEqual(429, _call(limiter, token=_SHARED, session="s-1")[0])
+        token_key = f"token:{auth._token_digest(_SHARED)}"
+        self.assertEqual(2, len(limiter._buckets[f"{token_key}/session:s-1"]))
+        self.assertEqual(2, len(limiter._buckets[token_key]))
+
     def test_refused_session_requests_leave_no_bucket_behind(self):
         limiter = _limiter(rpm=1)
         for i in range(auth.SESSIONS_PER_STATIC_TOKEN):

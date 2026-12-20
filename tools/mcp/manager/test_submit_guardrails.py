@@ -12,7 +12,7 @@ import sys
 import secrets
 import unittest
 import uuid
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 _MANAGER_DIR = os.path.dirname(os.path.abspath(__file__))
 if _MANAGER_DIR not in sys.path:
@@ -22,6 +22,7 @@ from manager_test_support import (  # noqa: E402
     server, _grant_all_scopes, neutralize_submit_collision_guard,
 )
 import id_guard  # noqa: E402
+import submit_preflight  # noqa: E402
 
 # Ids are generated per run. The invented task shares the real one's first
 # eight characters, as a completion of a remembered prefix would.
@@ -349,6 +350,17 @@ class TestSubmitter(_SubmitTestBase):
         self.assertTrue(self.submit("Fix.")["ok"])
         payload = self.mocks["post"].call_args[0][1]
         self.assertEqual("ar-manager:test", payload["submittedBy"])
+
+    def test_submitter_identity_appends_the_client_session_id(self):
+        request = MagicMock()
+        request.headers = {"mcp-session-id": "sess-1"}
+        context = MagicMock()
+        context.request_context.request = request
+        with patch.object(server.mcp, "get_context", return_value=context):
+            self.assertEqual("ar-manager:test#sess-1", submit_preflight.submitter_identity())
+        request.headers = {}
+        with patch.object(server.mcp, "get_context", return_value=context):
+            self.assertEqual("ar-manager:test", submit_preflight.submitter_identity())
 
     def test_schema_offers_the_new_arguments(self):
         properties = server.mcp._tool_manager._tools[

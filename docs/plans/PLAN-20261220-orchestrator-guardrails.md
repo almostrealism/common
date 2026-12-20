@@ -507,10 +507,15 @@ session waits on, plus a server-side rule that makes repeated launches pointless
 
 - **Every terminal job status is posted to the submitter's mailbox.** The *submitter* is the
   `submittedBy` identity from F6.
-  - For an orchestrator token, that is an "inbox" mailbox keyed by the full `submittedBy`
-    identity, which includes the MCP session id (F6), not by the token alone. Several sessions
-    may share one static token (F9), and a per-token inbox would let them consume each other's
-    events. The message carries
+  - Events are stored durably **per job id**, not in a consumable per-submitter inbox. The MCP
+    session id in `submittedBy` cannot isolate sessions: ar-manager runs stateless HTTP
+    (`startup.py` sets `stateless_http`), so the transport neither issues nor validates that
+    header, a client may omit it or reuse another session's value, and every session that omits
+    it collapses to one identity. Reading an event therefore never consumes it: each
+    `await_job_events` call names the job ids it waits on and returns their events, so sessions
+    sharing one static token (F9) cannot take each other's events. Access is checked against the
+    authenticated part of the identity only (the verified token label), never the session id.
+    The message carries
     `{jobId, status, deliverable, deliverableMet, commitHash, prUrl, blockedCategory, cost}`.
   - It is posted from `completeJob`, next to `CompletionListenerFanout`.
 - **A new tool, `await_job_events(job_ids, timeout_seconds)`, blocks on that inbox.** It is built
@@ -670,7 +675,12 @@ session, not to individual jobs, which already have caps.
 
 **Design.**
 
-- **Controller-side limits per `submittedBy`**, set by the owner in workspace config. The defaults
+- **Controller-side limits per authenticated submitter**, set by the owner in workspace config.
+  The `submittedBy` body field is attribution only and is never an enforcement key: `/api/submit`
+  stores whatever the body carries without authenticating it, and the MCP session id inside it
+  is chosen by the client. Limits key on the identity the controller derives from the request's
+  own credential (the verified token label behind ar-manager, or the direct submitter's
+  credential); a body value that disagrees with it is recorded, not trusted. The defaults
   are open questions (§7):
   - a rolling 24-hour spend ceiling, computed from job costs in `JobStatsStore`;
   - the most jobs in flight at once;
@@ -807,7 +817,9 @@ not wrapped fails startup. Each record has:
 bypasses ar-manager is still recorded.
 
 **`submittedBy` set on every job** from the caller identity, and shown in `workstream_get_job` and
-`workstream_context`. Job records also gain `node`, `requiredLabels`, `deliverable`,
+`workstream_context`. It is attribution, not authentication: its token label is verified by
+ar-manager, but its session suffix is client-chosen and a direct `/api/submit` caller can write
+any value, so no isolation (F3) or limit (F9) may key on it. Job records also gain `node`, `requiredLabels`, `deliverable`,
 `deliverableMet`, `task_id`, `after_job_ids` and `promptSha256`.
 
 **Client-side tool calls.** A `PostToolUse` hook in the orchestrator's environment posts every
