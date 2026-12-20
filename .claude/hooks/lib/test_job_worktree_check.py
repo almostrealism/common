@@ -81,7 +81,7 @@ class JobWorktreeTests(unittest.TestCase):
 
     def assertBlocked(self, decision):
         self.assertEqual(decision["action"], "block", decision)
-        self.assertIn("FlowTree job", decision["reason"])
+        self.assertIn("BLOCKED: no session may work in another git worktree", decision["reason"])
 
     def assertAllowed(self, decision):
         self.assertEqual(decision["action"], "allow", decision)
@@ -727,6 +727,17 @@ class JobWorktreeTests(unittest.TestCase):
                         "ENV=production ls"):
             self.assertAllowed(self._decide("Bash", {"command": command}))
 
+    def test_bash_env_startup_script_that_changes_directory_is_unresolvable(self):
+        """A ``BASH_ENV`` script that moves the shell moves the ``-c`` command run after it."""
+        mover = self._write_script("startup-mover.sh", "cd ..\n")
+        returner = self._write_script("startup-returner.sh", "cd .. && cd project\n")
+        for command in (f"BASH_ENV={mover} bash -c 'cd other-tree && git push'",
+                        f"env BASH_ENV={mover} bash -c true", f"export BASH_ENV={mover}; ls"):
+            decision = self._decide("Bash", {"command": command})
+            self.assertBlocked(decision)
+            self.assertIn("changes the directory a later shell starts in", decision["reason"], command)
+        self.assertAllowed(self._decide("Bash", {"command": f"BASH_ENV={returner} bash -c 'ls'"}))
+
     def test_trap_action_is_read_as_commands(self):
         """A ``trap`` action runs later, and an ``EXIT`` one from the directory the command ends in."""
         for command in ("trap 'cd ../other-tree && git push' EXIT", "trap -- 'git -C ../other-tree push' EXIT",
@@ -751,8 +762,23 @@ class JobWorktreeTests(unittest.TestCase):
                         "trap 'cd other-tree' sigint; pushd ..; popd",
                         "trap 'cd other-tree' EXIT RETURN; cd ..; cd project"):
             self._assert_bash_blocked(command)
-        for command in ("trap 'rm -f tmp' DEBUG; cd ..; cd project", "trap 'cd other-tree' DEBUG; cd sub",
+        for command in ("trap 'rm -f tmp' DEBUG; cd ..; cd project",
                         "trap 'cd other-tree' EXIT; cd ..; cd project"):
+            self.assertAllowed(self._decide("Bash", {"command": command}))
+
+    def test_non_exit_trap_that_changes_directory_is_unresolvable(self):
+        """A ``DEBUG`` / ``ERR`` / signal action that moves the shell moves every later target with it."""
+        for command in ("trap 'cd ..' DEBUG; cd other-tree && git push",
+                        "trap 'cd ..' ERR; cd other-tree",
+                        "trap 'pushd ..' DEBUG; ls",
+                        "trap 'cd other-tree' DEBUG; cd sub",
+                        f"cd ..; trap 'cd {self.project}' DEBUG; ls",
+                        "(trap 'cd ..' DEBUG; true); ls"):
+            decision = self._decide("Bash", {"command": command})
+            self.assertBlocked(decision)
+            self.assertIn("changes the directory between later commands", decision["reason"], command)
+        for command in ("trap 'cd ..' EXIT; ls", "trap 'cd sub && cd ..' DEBUG; ls",
+                        f"trap 'cd {self.project}' DEBUG; ls", "trap 'echo cd ..' DEBUG; cd sub"):
             self.assertAllowed(self._decide("Bash", {"command": command}))
 
     def test_trap_runs_only_on_exit(self):

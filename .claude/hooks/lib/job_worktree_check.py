@@ -122,6 +122,8 @@ SCRIPT_ON_STANDARD_INPUT = "<script {name} reads from standard input>"
 POPD_UNKNOWN = "<{command}, which leaves a directory stack entry the command did not push>"
 NO_SOURCED_FILE = "<{command} with no file the hook can read>"
 DYNAMIC_COMMAND = "<command {word}, whose name only the shell can expand>"
+TRAP_MOVES = "<trap {action}, which changes the directory between later commands>"
+STARTUP_MOVES = "<BASH_ENV script {name}, which changes the directory a later shell starts in>"
 UNPARSEABLE = "<shell script whose quoting the hook cannot parse>"
 PATH_ARGUMENTS = ("repo_path", "project", "project_dir", "working_directory", "cwd",
                   "path", "file_path", "out_dir", "root")
@@ -388,7 +390,8 @@ def _bash_destinations(command, base, env, script=None, depth=0):
     ``trap`` is read as a script where the ``trap`` is set and again from each
     directory it may run in (see ``_trap_destinations``): an ``EXIT`` action from
     the directory its shell, or the ``( ... )`` subshell it was set in, ends in, and
-    any other from every directory the shell is in after it is set.
+    any other from every directory the shell is in after it is set. A non-``EXIT``
+    action or a ``BASH_ENV`` script that changes the directory is unresolvable.
     """
     try:
         tokens = _tokens(command if script is None else script)
@@ -431,6 +434,9 @@ def _bash_destinations(command, base, env, script=None, depth=0):
             moved = yield from _script_file_destinations(command, local, env, startup.group(1), depth)
             if moved is None:
                 return None
+            if moved != local:
+                yield STARTUP_MOVES.format(name=startup.group(1)), None
+                return None
         if _is_separator(token) or _closes_subshell(token):
             for char in token:
                 if char == "(":
@@ -451,11 +457,10 @@ def _bash_destinations(command, base, env, script=None, depth=0):
             current = local = moved
             yield target, current
         elif runs and word == TRAP_COMMAND:
-            # TODO(review): a DEBUG trap's own cd moves later targets: trap 'cd ..' DEBUG; cd other-tree is allowed.
             body = _trap_action(tokens, index + 1)
             if body:
-                traps.append((body, _trap_runs_only_on_exit(tokens, index + 1), {local}))
-                yield from _script_destinations(command, local, env, body, depth)
+                traps.append((body, _trap_runs_only_on_exit(tokens, index + 1), set()))
+                yield from _trap_destinations(command, local, env, traps[-1:], depth)
         elif runs and word == STACK_POPPER:
             operands = _simple_command(tokens, index + 1)
             if not stack or operands not in ([], ["-n"]):
@@ -506,13 +511,18 @@ def _trap_destinations(command, directory, env, traps, depth, signals_only=False
     extends. An ``EXIT`` action runs where its shell or subshell ends, which the
     caller reaches with ``signals_only`` False. Any other action (``DEBUG``,
     ``ERR``, ``RETURN``, a signal) may run between any two commands, so it is read
-    from every directory the shell is in after it is set.
+    from every directory the shell is in after it is set. Such an action that
+    changes the directory moves every command after it to a directory that depends
+    on how many times it has run, so it is unresolvable.
     """
     for action, exit_only, scanned in traps:
         if (exit_only and signals_only) or directory in scanned:
             continue
         scanned.add(directory)
-        yield from _script_destinations(command, directory, env, action, depth)
+        moved = yield from _script_destinations(command, directory, env, action, depth)
+        if not exit_only and moved is not None and moved != directory:
+            yield TRAP_MOVES.format(action=action), None
+            return
 
 
 def _set_variable(env, name, value):
