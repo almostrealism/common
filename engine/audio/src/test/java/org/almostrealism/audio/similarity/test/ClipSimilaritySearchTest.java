@@ -129,6 +129,55 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Describing a provider's audio at another rate destroys the resampled copy made for the
+	 * description, which nothing else holds, and leaves the provider's own audio intact; audio
+	 * already at the factory's rate is the provider's shared data and is never destroyed.
+	 */
+	@Test(timeout = 60000)
+	public void providerClipReleasesOnlyItsResampledCopy() throws IOException {
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		factory.setFeatureProvider(new SpectralFeatureProvider());
+
+		File halfRate = tempDir.resolve("HalfRate.wav").toFile();
+		Assert.assertTrue(new WaveData(tone(233.0).reshape(1, AUDIO_FRAMES), SAMPLE_RATE / 2).save(halfRate));
+		RecordingProvider resampling = new RecordingProvider(halfRate);
+		WaveDetails resampled = factory.forClip(resampling);
+		Assert.assertNotNull("audio at another rate is described", resampled);
+		Assert.assertEquals(SAMPLE_RATE, resampled.getSampleRate());
+		Assert.assertEquals("the copy is twice as long at twice the rate", 2 * AUDIO_FRAMES, resampled.getFrameCount());
+		Assert.assertNotNull(resampled.getFeatures(MODEL));
+		Assert.assertNotSame("a resampled copy was made", resampling.get(), resampling.supplied);
+		Assert.assertNull("the resampled copy is destroyed", resampling.supplied.getData());
+		Assert.assertNotNull("the provider's own audio is kept", resampling.get().getData());
+
+		RecordingProvider sameRate = new RecordingProvider(write(tempDir.resolve("SameRate.wav"), tone(233.0)));
+		Assert.assertNotNull(factory.forClip(sameRate));
+		Assert.assertSame("audio at the factory's rate is the provider's own", sameRate.get(), sameRate.supplied);
+		Assert.assertNotNull("the provider's shared audio is not destroyed", sameRate.supplied.getData());
+	}
+
+	/** A file provider that remembers the audio it last supplied for a given sample rate. */
+	private static final class RecordingProvider extends FileWaveDataProvider {
+		/** The audio last returned by {@link #get(int)}. */
+		private WaveData supplied;
+
+		/**
+		 * Creates a provider for the given file.
+		 *
+		 * @param file the audio file
+		 */
+		RecordingProvider(File file) {
+			super(file);
+		}
+
+		@Override
+		public WaveData get(int sampleRate) {
+			supplied = super.get(sampleRate);
+			return supplied;
+		}
+	}
+
+	/**
 	 * Asserts that an action throws an exception of the given type.
 	 *
 	 * @param type   the expected exception type

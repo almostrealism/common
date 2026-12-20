@@ -459,8 +459,9 @@ public class WaveDetailsFactory implements CodeFeatures {
 	/**
 	 * Describes the audio supplied by a provider for use as a similarity query, as
 	 * {@link #forClip(WaveData)} does, reading it at this factory's
-	 * {@link #getSampleRate() sample rate}. The audio is not released here: a provider may
-	 * share it with other readers of the same source.
+	 * {@link #getSampleRate() sample rate}. Audio the provider supplies at its own rate is not
+	 * released here, since a provider may share it with other readers of the same source; a
+	 * copy resampled for this call is owned by it alone and is destroyed once described.
 	 *
 	 * @param provider the audio to describe
 	 * @return the query details, or {@code null} if the provider is {@code null},
@@ -470,8 +471,16 @@ public class WaveDetailsFactory implements CodeFeatures {
 	public WaveDetails forClip(WaveDataProvider provider) {
 		if (provider == null || !provider.isReadable()) return null;
 
+		// WaveDataProvider.get(int) returns the shared native data at the same rate, else a new copy
+		boolean resampled = provider.getSampleRate() != getSampleRate();
 		WaveData data = provider.get(getSampleRate());
-		return data == null ? null : forClip(data);
+		if (data == null) return null;
+
+		try {
+			return forClip(data);
+		} finally {
+			if (resampled) data.destroy();
+		}
 	}
 
 	/**

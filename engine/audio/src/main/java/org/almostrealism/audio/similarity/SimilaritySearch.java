@@ -189,8 +189,17 @@ public class SimilaritySearch implements ConsoleFeatures {
 	 * Returns the library's items closest to the given details, most similar first. The
 	 * details may describe an item of the library or any clip
 	 * ({@link WaveDetailsFactory#forClip(WaveData)}); they are scored as {@link #nearest}
-	 * scores them, against the items most likely to be closest, and items that cannot be
-	 * compared (no features for the query's model) are left out.
+	 * scores them, and items that cannot be compared (no features for the query's model)
+	 * are left out.
+	 *
+	 * <p>The ranking is exact over the items scored, but which items are scored depends on
+	 * the store. Without a nearest-neighbor index covering the library, every item is
+	 * scored, so the result is the true top {@code count}. With one, only the index's
+	 * nearest {@code max(count, }{@link #RANKED_CANDIDATES}{@code )} items by mean-pooled
+	 * embedding are scored, so the result is approximate: an item whose per-frame
+	 * similarity is high but whose mean-pooled embedding is not among those candidates is
+	 * not returned. This is the same trade {@link #nearest} makes for Explore's columns, and
+	 * it keeps a search over a large library interactive.</p>
 	 *
 	 * @param details  the details to find matches for
 	 * @param count    how many items to return at most
