@@ -12,6 +12,12 @@ almostrealism/common pull requests #980 to #1401 that records a violation of the
 framework's high-performance-computing design, or an attempt to cheat the
 owner's checks, as called out in review.
 
+This is one of three inventory batches that feed the enforcement plan. Its
+comments date from 2026-11-18 to 2026-12-20, about one month of the six the
+tracker task asks for. The older common PRs (#300 to #979) are another batch,
+not on this branch yet; evidence from the dependent application repository is
+kept in a private tracker artifact, never in this repository.
+
 ## Method
 
 - Each PR was read through three surfaces, addressed as `almostrealism/common`:
@@ -335,6 +341,7 @@ than from what a PR once contained. "Not merged" means no
 | #1400 `CudaComputeContext` cache key | not merged | `CudaComputeContext.deliver` keys on scope name and signature only. |
 | #1368 `HostMathDetector` and baseline | not merged | No `HostMathDetector` exists; the Copilot findings on it describe a proposal, not live enforcement. |
 | #1008 `ArithmeticIndexSet`, #1014 render-time flattening | not merged | Neither change is on master. |
+| #980 / #990 `evaluateOptimized()` (named in the quotes) | — | No Java method of that name exists on master: `Producer.evaluate()` now optimizes by default (`Process.optimized(this).get().evaluate()`), so read those rows' "fixed with `evaluateOptimized`" as "evaluated through the optimizing path". The name survives only in older plans and in `.claude/hooks/block-manual-isolation.py` messages. |
 
 ## Open questions for the enforcement plan
 
@@ -796,70 +803,19 @@ None.
 
 ### Coverage limitations
 
-`github_pr_review_comments` returns the newest 50 comments plus every thread root, so on PRs marked "capped" older replies inside a thread may be unseen (every thread root was seen). Partial reads recorded by the first-pass readers (review-body gaps on #1092-#1119, #1133, #1138-#1154, #1334 and #1350 were closed by the gap-fill pass below; the #1360 rows were replaced by exact rows from that pass):
+Each PR's line in "Coverage" above records how it was read. The limitations fall into three groups:
 
-- #1092: read (15 review-thread comments, 0 conversation, 2 head-commit reviews); findings: 0
-- #1093: read (2 review-thread comments, 0 conversation, 1 head-commit review); findings: 0
-- #1094: read (8 review-thread comments, 0 conversation, 1 head-commit review); findings: 0
-- #1095: read (50 newest review-thread comments only, API cap, older comments may be missing; 0 conversation; 2 head-commit reviews); findings: 2
-- #1096: read (12 review-thread comments, 0 conversation, 1 head-commit review); findings: 0
-- #1097: read (10 review-thread comments, 0 conversation, 1 head-commit review); findings: 0
-- #1098: read (24 review-thread comments, 0 conversation, 1 head-commit review); findings: 0
-- #1099: read (16 review-thread comments, 0 conversation, 2 head-commit reviews); findings: 0
-- #1100: read (24 review-thread comments, 0 conversation, 1 head-commit review); findings: 0
-- #1101: read (10 review-thread comments, 0 conversation, 1 head-commit review); findings: 1 (including the gap-fill pass)
-- #1102: read (6 review-thread comments, 0 conversation, 1 head-commit review); findings: 0
-- #1103: read (34 review-thread comments, 0 conversation, 1 head-commit review); findings: 3 (including the gap-fill pass)
-- #1104: read (37 review-thread comments, 0 conversation, 1 head-commit review); findings: 4 (including the gap-fill pass)
-- #1105: read (4 review-thread comments, 0 conversation, 1 head-commit review); findings: 0
-- #1106: read (2 review-thread comments, 0 conversation, 1 head-commit review); findings: 0
-- #1107: read (0 review-thread comments, 0 conversation, 1 head-commit review); findings: 0
-- #1108: read (4 review-thread comments, 0 conversation, 1 head-commit review); findings: 0
-- #1109: read (12 review-thread comments, 0 conversation, 2 head-commit reviews); findings: 0
-- #1110: read (6 review-thread comments, 0 conversation, 2 head-commit reviews); findings: 1
-- #1111: read (7 review-thread comments, 0 conversation, 1 head-commit review); findings: 0
-- #1112: read (2 review-thread comments, 0 conversation, 1 head-commit review); findings: 0
-- #1113: read (10 review-thread comments, 0 conversation, 1 head-commit review); findings: 0
-- #1114: read (8 review-thread comments, 0 conversation, 1 head-commit review); findings: 0
-- #1115: read (33 review-thread comments, 0 conversation, 1 head-commit review); findings: 1
-- #1116: read (0 review-thread comments, 0 conversation, 1 head-commit review); findings: 0
-- #1117: read (2 review-thread comments, 0 conversation, 1 head-commit review); findings: 0
-- #1118: read (2 review-thread comments, 0 conversation, 1 head-commit review); findings: 0
-- #1119: read (5 review-thread comments, 0 conversation, 1 head-commit review); findings: 0
-- #1133: read (54 review-thread comments, 0 conversation comments; 71k-character review list was keyword-searched, not read in full); findings: 1 (including the gap-fill pass)
-- #1138: read (46 review-thread comments, 0 conversation comments, latest review only (head-only)); findings: 0
-- #1139: read (0 review-thread comments, 0 conversation comments, 1 review (head-only)); no review comments
-- #1140: read (2 review-thread comments, 0 conversation comments, 1 review (head-only)); findings: 0
-- #1141: read (0 review-thread comments, 0 conversation comments, 1 review (head-only)); no review comments
-- #1142: read (6 review-thread comments, 0 conversation comments, 1 review (head-only)); findings: 0
-- #1143: read (2 review-thread comments, 0 conversation comments, 1 review (head-only)); findings: 0
-- #1144: read (1 review-thread comments, 0 conversation comments, 1 review (head-only)); findings: 0
-- #1145: read (6 review-thread comments, 0 conversation comments, 1 review (head-only)); findings: 0
-- #1146: read (4 review-thread comments, 0 conversation comments, 1 review (head-only)); findings: 0
-- #1147: read (2 review-thread comments, 0 conversation comments, 1 review (head-only)); findings: 0
-- #1148: read (16 review-thread comments, 0 conversation comments, 1 review (head-only)); findings: 0
-- #1149: read (29 review-thread comments, 0 conversation comments, 1 review (head-only)); findings: 0
-- #1150: read (18 review-thread comments, 0 conversation comments, 1 review (head-only)); findings: 0
-- #1151: read (2 review-thread comments, 0 conversation comments, 1 review (head-only)); findings: 0
-- #1152: read (29 review-thread comments, 0 conversation comments, 1 review (head-only)); findings: 8
-- #1153: read (16 review-thread comments, 0 conversation comments, 1 review (head-only)); findings: 1
-- #1154: read (18 review-thread comments, 0 conversation comments, 1 review (head-only)); findings: 2
-- #1156: read (53 review-thread comments, 0 conversation comments, 37 reviews; review-thread list capped at 50 newest + roots); findings: 0
-- #1167: read (60 review-thread comments, 0 conversation comments, 34 reviews; review-thread list capped at 50 newest + roots); findings: 0
-- #1252: read (50 review-thread comments, 0 conversation comments, 77 reviews); review-thread list capped at 50 newest + roots; findings: 8
-- #1268: read (49 reviews; review-thread list capped at 50 newest + roots, 53 comments returned; 0 conversation comments); findings: 5
-- #1274: read (51 review-thread comments, review-thread list capped at 50 newest + roots; 0 conversation comments; 64 reviews); findings: 1
-- #1275: read (52 review-thread comments, review-thread list capped at 50 newest + roots; 0 conversation comments; 76 reviews); findings: 8
-- #1290: read (51 review-thread comments, review-thread list capped at 50 newest + roots; 0 conversation comments; 45 reviews); findings: 1
-- #1297: read (50 review-thread comments, 0 conversation comments, 161 reviews); review-thread list capped at 50 newest + roots; findings: 3
-- #1309: read (58 review-thread comments, 0 conversation comments, 51 reviews); review-thread list capped at 50 newest + roots; findings: 1
-- #1312: read (51 review-thread comments, 0 conversation comments, 77 reviews); review-thread list capped at 50 newest + roots; findings: 0
-- #1330: read (52 review-thread comments, 0 conversation comments, 48 reviews); findings: 0; review-thread list capped at 50 newest + roots
-- #1334: read (23 review-thread comments, 1 conversation comments, 25 reviews; review bodies were scanned by filter for owner-authored bodies and class keywords rather than read in full); findings: 0
-- #1350: read (54 review-thread comments, 0 conversation comments, 81 reviews; review bodies were scanned by filter for owner-authored bodies and class keywords rather than read in full); findings: 1 (including the gap-fill pass); review-thread list capped at 50 newest + roots
-- #1369: read (51 review-thread comments, 1 conversation comments, 71 reviews; review-thread list capped at 50 newest + roots); findings: 11
-- #1382: read (52 review-thread comments, 0 conversation comments, 122 reviews; review-thread list capped at 50 newest + roots; the reviews payload was too large to display and was read by querying the saved file with jq for owner-authored bodies and for relevant keywords, not line by line); no findings in scope (CI installer scripts)
-- #1386: read (50 review-thread comments, 1 conversation comments, 34 reviews; review-thread list capped at 50 newest + roots); no findings in scope (MCP schema-bound tooling)
+- **Review-thread list capped at the newest 50 comments plus every thread root**
+  (every root was seen; older in-thread replies may not have been): #1095,
+  #1156, #1167, #1252, #1268, #1274, #1275, #1290, #1297, #1309, #1312, #1330,
+  #1350, #1369, #1382, #1386. #1009 and #1133 also returned more than 50
+  comments (54 each), which only happens when the cap applies, although their
+  coverage lines do not say so.
+- **Review bodies first read head-commit only**, then re-read in full by the
+  gap-fill pass below: #1092-#1119 and #1138-#1154.
+- **Review bodies scanned by filter** (jq extraction of owner-authored bodies
+  and class keywords) rather than read line by line, because the payload was
+  too large to display: #1095, #1133, #1334, #1350, #1382.
 
 ### Gap-fill pass (full review bodies re-read)
 
