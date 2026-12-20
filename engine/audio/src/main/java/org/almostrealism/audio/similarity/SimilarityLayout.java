@@ -1,0 +1,238 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.almostrealism.audio.similarity;
+
+import org.almostrealism.algebra.VectorFeatures;
+import org.almostrealism.collect.CollectionProducer;
+import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.stats.PrincipalComponents;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.stream.Collectors;
+
+/**
+ * Places a set of audio samples in a low-dimensional space (three dimensions by
+ * default) so that samples with similar embeddings sit near each other, for
+ * display as a map of a collection.
+ *
+ * <h2>Method</h2>
+ * <ol>
+ *   <li>Each sample's embedding (typically its mean-pooled feature vector, see
+ *       {@link org.almostrealism.audio.data.WaveDetails#meanPooledEmbedding(String)})
+ *       is scaled to unit length, so the distance between two samples depends
+ *       only on the angle between their embeddings, which is what cosine
+ *       similarity measures: {@code |a - b|^2 = 2 - 2 cos(a, b)}.</li>
+ *   <li>The unit embeddings are projected onto their leading
+ *       {@link PrincipalComponents principal components}.</li>
+ *   <li>The coordinates are divided by their largest absolute value, the same
+ *       factor on every axis, so the layout fits in {@code [-1, 1]} on each axis
+ *       without stretching any axis relative to another.</li>
+ * </ol>
+ *
+ * <p>Samples are ordered by identifier before the layout is computed, so the
+ * same embeddings always give the same layout, whatever order they arrive in.
+ * Only embeddings of the most common width take part (ties go to the larger
+ * width); a sample whose embedding has another width (for example one analysed by
+ * a different feature extractor) is reported by {@link #getUnplaced()} instead
+ * of being placed.</p>
+ *
+ * <h2>Distortions</h2>
+ * <p>A linear projection to three dimensions keeps only the three directions of
+ * greatest variation, so the layout is an approximation:</p>
+ * <ul>
+ *   <li>Samples that are far apart in the full space can land close together when
+ *       they differ mainly along directions that were dropped. Nearness on the map
+ *       suggests similarity; it does not prove it. Distance along the map is more
+ *       trustworthy than the absence of distance.</li>
+ *   <li>The embedding is an average over a sample's whole duration, so two samples
+ *       whose average character matches but whose development over time differs
+ *       can land together, and a similarity ranking that compares samples frame by
+ *       frame can order neighbours differently from the map.</li>
+ *   <li>The axes have no fixed meaning, and adding or removing samples changes the
+ *       components and so can rotate, reflect or rescale the whole layout.</li>
+ * </ul>
+ */
+public class SimilarityLayout implements VectorFeatures {
+	/** The number of dimensions of a layout unless another is requested. */
+	public static final int DEFAULT_DIMENSIONS = 3;
+
+	/** Added to every length a value is divided by, so a zero vector stays zero. */
+	private static final double EPSILON = 1e-12;
+
+	/** The identifiers of the placed samples, in layout order. */
+	private final List<String> identifiers;
+
+	/** The row of each placed identifier. */
+	private final Map<String, Integer> rows;
+
+	/** The identifiers given that could not be placed. */
+	private final List<String> unplaced;
+
+	/** The number of dimensions of the layout. */
+	private final int dimensions;
+
+	/** The position of every placed sample, row by row, each value in {@code [-1, 1]}. */
+	private final double[] coordinates;
+
+	/**
+	 * Lays out the given samples in {@link #DEFAULT_DIMENSIONS} dimensions.
+	 *
+	 * @param embeddings the embedding of each sample, keyed by identifier
+	 */
+	public SimilarityLayout(Map<String, PackedCollection> embeddings) {
+		this(embeddings, DEFAULT_DIMENSIONS);
+	}
+
+	/**
+	 * Lays out the given samples.
+	 *
+	 * @param embeddings the embedding of each sample, keyed by identifier; a
+	 *                   {@code null} embedding leaves its sample unplaced
+	 * @param dimensions the number of dimensions of the layout
+	 */
+	public SimilarityLayout(Map<String, PackedCollection> embeddings, int dimensions) {
+		Map<String, PackedCollection> ordered = new TreeMap<>();
+		embeddings.forEach((id, embedding) -> {
+			if (id != null) ordered.put(id, embedding);
+		});
+
+		int width = commonWidth(ordered);
+		this.dimensions = dimensions;
+		this.identifiers = new ArrayList<>();
+		this.unplaced = new ArrayList<>();
+		ordered.forEach((id, embedding) -> {
+			if (embedding != null && embedding.getMemLength() == width) {
+				identifiers.add(id);
+			} else {
+				unplaced.add(id);
+			}
+		});
+
+		this.rows = new HashMap<>();
+		for (int i = 0; i < identifiers.size(); i++) rows.put(identifiers.get(i), i);
+
+		this.coordinates = layout(identifiers.stream().map(ordered::get).toList(), width);
+	}
+
+	/**
+	 * Returns the number of placed samples.
+	 *
+	 * @return the number of samples with a position
+	 */
+	public int size() { return identifiers.size(); }
+
+	/**
+	 * Returns the number of dimensions of the layout.
+	 *
+	 * @return the number of coordinates of each position
+	 */
+	public int getDimensions() { return dimensions; }
+
+	/**
+	 * Returns the identifiers of the placed samples, in layout order.
+	 *
+	 * @return the placed identifiers
+	 */
+	public List<String> getIdentifiers() { return Collections.unmodifiableList(identifiers); }
+
+	/**
+	 * Returns the identifiers that were given but could not be placed, because they
+	 * had no embedding or one of a different width from the rest.
+	 *
+	 * @return the unplaced identifiers, in identifier order
+	 */
+	public List<String> getUnplaced() { return Collections.unmodifiableList(unplaced); }
+
+	/**
+	 * Returns the row of a placed sample.
+	 *
+	 * @param identifier the sample's identifier
+	 * @return its row, or {@code -1} if it is not placed
+	 */
+	public int indexOf(String identifier) {
+		Integer row = rows.get(identifier);
+		return row == null ? -1 : row;
+	}
+
+	/**
+	 * Returns one coordinate of a placed sample.
+	 *
+	 * @param row       the sample's row
+	 * @param dimension the axis, from {@code 0} to {@link #getDimensions()} - 1
+	 * @return the coordinate, in {@code [-1, 1]}
+	 */
+	public double coordinate(int row, int dimension) {
+		return coordinates[row * dimensions + dimension];
+	}
+
+	/**
+	 * Returns the position of a placed sample.
+	 *
+	 * @param row the sample's row
+	 * @return its coordinates, each in {@code [-1, 1]}
+	 */
+	public double[] position(int row) {
+		double[] position = new double[dimensions];
+		System.arraycopy(coordinates, row * dimensions, position, 0, dimensions);
+		return position;
+	}
+
+	/**
+	 * Returns the embedding width shared by the most samples, preferring the larger
+	 * width when two are equally common.
+	 *
+	 * @param embeddings the embeddings
+	 * @return the width, or {@code 0} if there are no embeddings
+	 */
+	private static int commonWidth(Map<String, PackedCollection> embeddings) {
+		Map<Integer, Long> counts = embeddings.values().stream()
+				.filter(e -> e != null && e.getMemLength() > 0)
+				.collect(Collectors.groupingBy(PackedCollection::getMemLength, Collectors.counting()));
+		return counts.entrySet().stream()
+				.max(Map.Entry.<Integer, Long>comparingByValue().thenComparing(Map.Entry.comparingByKey()))
+				.map(Map.Entry::getKey)
+				.orElse(0);
+	}
+
+	/**
+	 * Computes the layout of the given embeddings as described on this class.
+	 *
+	 * @param embeddings the embeddings, in layout order, each of the given width
+	 * @param width      the width of every embedding
+	 * @return the coordinates, row by row
+	 */
+	private double[] layout(List<PackedCollection> embeddings, int width) {
+		int n = embeddings.size();
+		if (n == 0) return new double[0];
+		if (n == 1 || width < dimensions) return new double[n * dimensions];
+
+		PackedCollection matrix = new PackedCollection(shape(n, width));
+		for (int i = 0; i < n; i++) matrix.setFrom(i * width, embeddings.get(i), 0, width);
+
+		CollectionProducer stacked = cp(matrix);
+		PackedCollection unit = scale(stacked, length(stacked).add(EPSILON).pow(-1.0)).evaluate()
+				.reshape(shape(n, width));
+		CollectionProducer projected = new PrincipalComponents(unit, dimensions).project(cp(unit))
+				.reshape(shape(n * dimensions));
+		return projected.divide(projected.abs().max().add(EPSILON)).evaluate().toArray();
+	}
+}

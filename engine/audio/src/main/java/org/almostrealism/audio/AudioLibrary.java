@@ -33,6 +33,7 @@ import org.almostrealism.audio.similarity.AudioSimilarityGraph;
 import org.almostrealism.audio.similarity.IncrementalSimilarityComputation;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.audio.similarity.PrototypeIndexData;
+import org.almostrealism.audio.similarity.SimilarityLayout;
 import org.almostrealism.audio.similarity.SimilaritySearch;
 import org.almostrealism.io.ConsoleFeatures;
 
@@ -518,6 +519,28 @@ public class AudioLibrary implements ConsoleFeatures {
 	 */
 	public AudioSimilarityGraph toSimilarityGraph() {
 		return new AudioSimilarityGraph(allDetails().toList());
+	}
+
+	/**
+	 * Lays out this library's complete samples so that similar samples sit near
+	 * each other, from the mean-pooled embedding of the current model's features.
+	 * Samples with no features for that model are left unplaced. The layout is
+	 * computed when this is called; nothing in the library changes.
+	 *
+	 * @param dimensions the number of dimensions of the layout
+	 * @return the layout
+	 * @see SimilarityLayout
+	 */
+	public SimilarityLayout toSimilarityLayout(int dimensions) {
+		String modelId = currentModelId();
+		Map<String, PackedCollection> embeddings = new HashMap<>();
+		allDetails().forEach(d -> embeddings.put(d.getIdentifier(), d.meanPooledEmbedding(modelId)));
+
+		try {
+			return new SimilarityLayout(embeddings, dimensions);
+		} finally {
+			embeddings.values().stream().filter(Objects::nonNull).forEach(PackedCollection::destroy);
+		}
 	}
 
 	/**

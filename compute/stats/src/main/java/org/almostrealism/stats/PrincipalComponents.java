@@ -1,0 +1,267 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.almostrealism.stats;
+
+import io.almostrealism.relation.Producer;
+import org.almostrealism.algebra.MatrixFeatures;
+import org.almostrealism.collect.CollectionProducer;
+import org.almostrealism.collect.PackedCollection;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Random;
+
+/**
+ * The leading principal components of a set of row vectors: the directions along
+ * which the rows vary most, found from the rows' covariance, together with the
+ * mean the rows are centred on. Projecting rows onto these directions gives the
+ * linear low-dimensional view of the data that keeps as much of its variance as
+ * any linear view can, which is the usual way to place high-dimensional vectors
+ * in two or three dimensions for display.
+ *
+ * <h2>Method</h2>
+ * <p>For {@code n} rows of {@code d} values the covariance is the {@code (d, d)}
+ * product of the centred rows with themselves, divided by {@code n}. Each
+ * component is the dominant eigenvector of that matrix, found by
+ * <em>repeated squaring</em>: the matrix is squared {@link #DEFAULT_SQUARINGS}
+ * times (raising it to the power {@code 2^squarings}), rescaled to unit
+ * Frobenius norm after every product so that its values stay finite in single
+ * precision, and then applied to a fixed starting vector. The result is
+ * normalised to unit length. Its variance (eigenvalue) is the Rayleigh quotient
+ * {@code v'Cv}; the component is then removed from the covariance
+ * ({@code C - lambda v v'}) before the next is found.</p>
+ *
+ * <p>Every step is a {@link CollectionProducer} computation; Java only orders
+ * the steps (one evaluation per squaring and per component), so the work runs
+ * wherever the framework compiles it. The starting vector comes from a fixed
+ * seed, so fitting the same rows always gives the same components, signs
+ * included.</p>
+ *
+ * <h2>Accuracy</h2>
+ * <ul>
+ *   <li>Squaring converges with the ratio {@code (lambda2/lambda1)^(2^squarings)};
+ *       when two variances are nearly equal, the component found is some unit
+ *       direction within their shared plane, and the next one is the rest of that
+ *       plane. The projection is then still a faithful view of the plane, rotated
+ *       arbitrarily within it.</li>
+ *   <li>Components are found one after another, so small errors in the first are
+ *       inherited by the ones after it; they are orthogonal only to within that
+ *       error.</li>
+ *   <li>A component of the data with no remaining variance (fewer distinct rows
+ *       than components requested) comes out as the zero vector, so every
+ *       projection onto it is zero rather than undefined.</li>
+ *   <li>The sign of a component is arbitrary in the mathematics; here it is fixed
+ *       by the seed, so it is stable for a fixed input but may flip when the
+ *       input changes.</li>
+ * </ul>
+ */
+public class PrincipalComponents implements MatrixFeatures {
+	/** Number of squarings applied to the covariance for each component. */
+	public static final int DEFAULT_SQUARINGS = 8;
+
+	/** Seed of the fixed starting vector, so a fit is reproducible. */
+	private static final long SEED = 0x5eedL;
+
+	/** Added to every norm a value is divided by, so a zero matrix or vector stays zero. */
+	private static final double EPSILON = 1e-20;
+
+	/** The mean of the fitted rows, shape {@code (d)}. */
+	private final PackedCollection mean;
+
+	/** The unit components, one per row, shape {@code (k, d)}. */
+	private final PackedCollection components;
+
+	/** The variance of the fitted rows along each component, shape {@code (k)}. */
+	private final PackedCollection variances;
+
+	/**
+	 * Finds the leading {@code count} principal components of the given rows with
+	 * {@link #DEFAULT_SQUARINGS} squarings per component.
+	 *
+	 * @param rows  the rows, shape {@code (n, d)} with {@code n >= 1}
+	 * @param count the number of components to find, at most {@code d}
+	 */
+	public PrincipalComponents(PackedCollection rows, int count) {
+		this(rows, count, DEFAULT_SQUARINGS);
+	}
+
+	/**
+	 * Finds the leading {@code count} principal components of the given rows.
+	 *
+	 * @param rows      the rows, shape {@code (n, d)} with {@code n >= 1}
+	 * @param count     the number of components to find, at most {@code d}
+	 * @param squarings the number of times the covariance is squared per component
+	 * @throws IllegalArgumentException if the rows are not two-dimensional or
+	 *                                  {@code count} is not between 1 and {@code d}
+	 */
+	public PrincipalComponents(PackedCollection rows, int count, int squarings) {
+		if (rows.getShape().getDimensions() != 2) {
+			throw new IllegalArgumentException("Rows must be (n, d), not " + rows.getShape());
+		}
+
+		int n = rows.getShape().length(0);
+		int d = rows.getShape().length(1);
+		if (n < 1 || count < 1 || count > d) {
+			throw new IllegalArgumentException("Cannot find " + count + " components of " + rows.getShape());
+		}
+
+		this.mean = cp(rows).transpose().sum(1).divide(n).reshape(shape(d)).evaluate();
+
+		PackedCollection start = startingVector(d);
+		PackedCollection covariance = covariance(rows);
+		List<Producer<PackedCollection>> found = new ArrayList<>();
+		List<Producer<PackedCollection>> spread = new ArrayList<>();
+
+		for (int c = 0; c < count; c++) {
+			PackedCollection component = dominantDirection(covariance, start, squarings);
+			PackedCollection variance = matmul(cp(covariance), cp(component).reshape(shape(d, 1)))
+					.reshape(shape(d)).multiply(cp(component)).sum().evaluate();
+
+			found.add(cp(component).reshape(shape(1, d)));
+			spread.add(cp(variance).reshape(shape(1)));
+			covariance = cp(covariance).subtract(outer(component, d).multiply(cp(variance)))
+					.evaluate();
+		}
+
+		this.components = stack(found);
+		this.variances = stack(spread);
+	}
+
+	/**
+	 * Joins the given pieces end to end along their first axis.
+	 *
+	 * @param pieces the pieces, each with the same trailing shape
+	 * @return the joined collection
+	 */
+	private PackedCollection stack(List<Producer<PackedCollection>> pieces) {
+		return pieces.size() == 1 ? c(pieces.get(0)).evaluate()
+				: concat(0, pieces.toArray(new Producer[0])).evaluate();
+	}
+
+	/**
+	 * Returns the mean of the fitted rows.
+	 *
+	 * @return the mean, shape {@code (d)}
+	 */
+	public PackedCollection getMean() { return mean; }
+
+	/**
+	 * Returns the components, strongest first.
+	 *
+	 * @return the unit components, one per row, shape {@code (k, d)}
+	 */
+	public PackedCollection getComponents() { return components; }
+
+	/**
+	 * Returns the variance of the fitted rows along each component, strongest first.
+	 *
+	 * @return the variances, shape {@code (k)}
+	 */
+	public PackedCollection getVariances() { return variances; }
+
+	/**
+	 * Returns the number of components.
+	 *
+	 * @return {@code k}
+	 */
+	public int getCount() { return components.getShape().length(0); }
+
+	/**
+	 * Projects rows onto the components: each row is centred on the fitted mean
+	 * and its coordinate along each component is its dot product with it.
+	 *
+	 * @param rows the rows to project, shape {@code (m, d)}
+	 * @return the coordinates, shape {@code (m, k)}
+	 */
+	public CollectionProducer project(Producer<PackedCollection> rows) {
+		int m = shape(rows).length(0);
+		int d = mean.getShape().length(0);
+		CollectionProducer centered = c(rows).subtract(cp(mean).reshape(shape(1, d)).repeat(0, m)
+				.reshape(shape(m, d)));
+		return matmul(centered, cp(components).transpose());
+	}
+
+	/**
+	 * Computes the covariance of the rows about their mean.
+	 *
+	 * @param rows the rows, shape {@code (n, d)}
+	 * @return the covariance, shape {@code (d, d)}
+	 */
+	private PackedCollection covariance(PackedCollection rows) {
+		int n = rows.getShape().length(0);
+		CollectionProducer centeredColumns = cp(rows).transpose().subtractMean(1)
+				.reshape(shape(rows.getShape().length(1), n));
+		int d = rows.getShape().length(1);
+		return matmul(centeredColumns, centeredColumns.transpose()).divide(n).reshape(shape(d, d)).evaluate();
+	}
+
+	/**
+	 * Finds the dominant eigenvector of a symmetric positive semi-definite matrix
+	 * by repeated squaring, as described on this class.
+	 *
+	 * @param matrix    the matrix, shape {@code (d, d)}
+	 * @param start     the fixed starting vector, shape {@code (d)}
+	 * @param squarings the number of squarings
+	 * @return the unit eigenvector, or zero when the matrix is zero, shape {@code (d)}
+	 */
+	private PackedCollection dominantDirection(PackedCollection matrix, PackedCollection start, int squarings) {
+		int d = start.getShape().length(0);
+		PackedCollection power = unitFrobenius(cp(matrix), d).evaluate();
+
+		for (int s = 0; s < squarings; s++) {
+			power = unitFrobenius(matmul(cp(power), cp(power)), d).evaluate();
+		}
+
+		CollectionProducer direction = matmul(cp(power), cp(start).reshape(shape(d, 1))).reshape(shape(d));
+		return direction.divide(direction.magnitude().add(EPSILON)).evaluate();
+	}
+
+	/**
+	 * Scales a square matrix to unit Frobenius norm (or leaves a zero matrix zero).
+	 *
+	 * @param matrix the matrix
+	 * @param d      the number of rows and columns of the matrix
+	 * @return the scaled matrix, shape {@code (d, d)}
+	 */
+	private CollectionProducer unitFrobenius(CollectionProducer matrix, int d) {
+		CollectionProducer square = matrix.reshape(shape(d, d));
+		return square.divide(square.reshape(shape(d * d)).magnitude().add(EPSILON));
+	}
+
+	/**
+	 * Returns the outer product {@code v v'} of a vector with itself.
+	 *
+	 * @param vector the vector, shape {@code (d)}
+	 * @param d      the length of the vector
+	 * @return the outer product, shape {@code (d, d)}
+	 */
+	private CollectionProducer outer(PackedCollection vector, int d) {
+		return matmul(cp(vector).reshape(shape(d, 1)), cp(vector).reshape(shape(1, d)));
+	}
+
+	/**
+	 * Returns the fixed starting vector of the squaring: Gaussian values from a
+	 * fixed seed, so that it is almost surely not orthogonal to the dominant
+	 * eigenvector and a fit is reproducible.
+	 *
+	 * @param d the length of the vector
+	 * @return the starting vector, shape {@code (d)}
+	 */
+	private PackedCollection startingVector(int d) {
+		return randn(shape(d), new Random(SEED)).evaluate();
+	}
+}

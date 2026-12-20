@@ -1,0 +1,158 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.almostrealism.audio.similarity.test;
+
+import org.almostrealism.audio.similarity.SimilarityLayout;
+import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
+import org.junit.Test;
+
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+
+/**
+ * Verifies that {@link SimilarityLayout} places samples with similar embeddings
+ * closer together than dissimilar ones, gives the same layout every time for the
+ * same embeddings, keeps every coordinate within {@code [-1, 1]}, and leaves
+ * samples it cannot place unplaced.
+ */
+public class SimilarityLayoutTest extends TestSuiteBase {
+	/** Width of the synthetic embeddings. */
+	private static final int WIDTH = 16;
+
+	/** Number of clusters in the synthetic set. */
+	private static final int CLUSTERS = 3;
+
+	/** Number of samples in each cluster. */
+	private static final int MEMBERS = 5;
+
+	/**
+	 * Builds a synthetic set: {@link #CLUSTERS} random directions, each with
+	 * {@link #MEMBERS} samples that differ from it by a little noise.
+	 *
+	 * @return the embedding of each sample, keyed by {@code c<cluster>-<member>}
+	 */
+	private Map<String, PackedCollection> clusteredEmbeddings() {
+		Random random = new Random(11);
+		Map<String, PackedCollection> embeddings = new LinkedHashMap<>();
+
+		for (int c = 0; c < CLUSTERS; c++) {
+			PackedCollection center = randn(shape(WIDTH), random).evaluate();
+
+			for (int m = 0; m < MEMBERS; m++) {
+				embeddings.put("c" + c + "-" + m,
+						cp(center).add(randn(shape(WIDTH), random).multiply(0.05)).evaluate());
+			}
+		}
+
+		return embeddings;
+	}
+
+	/**
+	 * Returns the squared distance between two placed samples.
+	 *
+	 * @param layout the layout
+	 * @param a      the identifier of one sample
+	 * @param b      the identifier of the other
+	 * @return the squared distance between their positions
+	 */
+	private static double distanceSquared(SimilarityLayout layout, String a, String b) {
+		double[] p = layout.position(layout.indexOf(a));
+		double[] q = layout.position(layout.indexOf(b));
+		double total = 0.0;
+		for (int i = 0; i < p.length; i++) total += (p[i] - q[i]) * (p[i] - q[i]);
+		return total;
+	}
+
+	/** Every sample of a cluster is closer to the others of its cluster than to any sample of another. */
+	@Test(timeout = 120000)
+	public void similarSamplesAreCloserThanDissimilarOnes() {
+		SimilarityLayout layout = new SimilarityLayout(clusteredEmbeddings());
+		Assert.assertEquals(CLUSTERS * MEMBERS, layout.size());
+		Assert.assertEquals(3, layout.getDimensions());
+
+		List<String> ids = layout.getIdentifiers();
+		for (String a : ids) {
+			double farthestSame = 0.0;
+			double nearestOther = Double.MAX_VALUE;
+
+			for (String b : ids) {
+				if (a.equals(b)) continue;
+				double d = distanceSquared(layout, a, b);
+				if (a.charAt(1) == b.charAt(1)) {
+					farthestSame = Math.max(farthestSame, d);
+				} else {
+					nearestOther = Math.min(nearestOther, d);
+				}
+			}
+
+			Assert.assertTrue(a + ": same cluster up to " + farthestSame + ", other from " + nearestOther,
+					farthestSame < nearestOther);
+		}
+	}
+
+	/** The same embeddings give the same layout, whatever order they are supplied in. */
+	@Test(timeout = 120000)
+	public void layoutIsDeterministic() {
+		Map<String, PackedCollection> embeddings = clusteredEmbeddings();
+		Map<String, PackedCollection> reversed = new LinkedHashMap<>();
+		List<String> keys = List.copyOf(embeddings.keySet());
+		for (int i = keys.size() - 1; i >= 0; i--) reversed.put(keys.get(i), embeddings.get(keys.get(i)));
+
+		SimilarityLayout first = new SimilarityLayout(embeddings);
+		SimilarityLayout second = new SimilarityLayout(reversed);
+
+		Assert.assertEquals(first.getIdentifiers(), second.getIdentifiers());
+		for (int row = 0; row < first.size(); row++) {
+			Assert.assertArrayEquals(first.position(row), second.position(row), 0.0);
+		}
+	}
+
+	/** Every coordinate lies in [-1, 1] and at least one reaches the boundary. */
+	@Test(timeout = 120000)
+	public void coordinatesFitTheUnitCube() {
+		SimilarityLayout layout = new SimilarityLayout(clusteredEmbeddings());
+		double largest = 0.0;
+
+		for (int row = 0; row < layout.size(); row++) {
+			for (double value : layout.position(row)) {
+				Assert.assertTrue(value + " outside [-1, 1]", Math.abs(value) <= 1.0 + 1e-6);
+				largest = Math.max(largest, Math.abs(value));
+			}
+		}
+
+		Assert.assertEquals(1.0, largest, 1e-3);
+	}
+
+	/** A sample with no embedding, or one of another width, is left unplaced rather than placed wrongly. */
+	@Test(timeout = 120000)
+	public void mismatchedSamplesAreUnplaced() {
+		Map<String, PackedCollection> embeddings = new HashMap<>(clusteredEmbeddings());
+		embeddings.put("missing", null);
+		embeddings.put("narrow", PackedCollection.of(1.0, 2.0));
+
+		SimilarityLayout layout = new SimilarityLayout(embeddings);
+
+		Assert.assertEquals(CLUSTERS * MEMBERS, layout.size());
+		Assert.assertEquals(List.of("missing", "narrow"), layout.getUnplaced());
+		Assert.assertEquals(-1, layout.indexOf("narrow"));
+	}
+}
