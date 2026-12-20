@@ -113,7 +113,7 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 		details.setTempoOverride(USER_TEMPO);
 		details.setComputedInstrument(COMPUTED_INSTRUMENT);
 		details.setInstrumentOverride(USER_INSTRUMENT);
-		details.setOrigin(ORIGIN);
+		details.getOrigins().set(ORIGIN);
 		return details;
 	}
 
@@ -136,7 +136,7 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 		Assert.assertEquals(USER_INSTRUMENT, details.getInstrumentOverride());
 		Assert.assertEquals(USER_INSTRUMENT, details.getInstrument());
 		Assert.assertTrue(details.isInstrumentUserSet());
-		Assert.assertEquals(ORIGIN, details.getOrigin());
+		Assert.assertEquals(ORIGIN, details.getOrigins().first());
 	}
 
 	/**
@@ -151,7 +151,7 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 		Assert.assertTrue(details.getKeyValue().isEmpty());
 		Assert.assertTrue(details.getTempoValue().isEmpty());
 		Assert.assertTrue(details.getInstrumentValue().isEmpty());
-		Assert.assertFalse(details.hasOrigin());
+		Assert.assertTrue(details.getOrigins().isEmpty());
 	}
 
 	/** Every new field, in both slots, survives an encode/decode round-trip. */
@@ -379,20 +379,20 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 	@Test(timeout = 10000)
 	public void originRecordedVerbatim() {
 		WaveDetails details = completeDetails("id");
-		details.setOrigin(new SampleOrigin("", null, ORIGIN.sourceUrl()));
+		details.getOrigins().set(new SampleOrigin("", null, ORIGIN.sourceUrl()));
 
 		Audio.WaveDetailData encoded = AudioLibraryPersistence.encode(details, null);
 		Assert.assertTrue(encoded.getOrigin().hasSourceName());
 		Assert.assertFalse(encoded.getOrigin().hasPackName());
 
-		SampleOrigin decoded = AudioLibraryPersistence.decode(encoded).getOrigin();
+		SampleOrigin decoded = AudioLibraryPersistence.decode(encoded).getOrigins().first();
 		Assert.assertEquals("", decoded.sourceName());
 		Assert.assertNull(decoded.packName());
 		Assert.assertEquals(ORIGIN.sourceUrl(), decoded.sourceUrl());
 
-		details.setOrigin(ORIGIN);
+		details.getOrigins().set(ORIGIN);
 		Assert.assertEquals(ORIGIN,
-				AudioLibraryPersistence.decode(AudioLibraryPersistence.encode(details, null)).getOrigin());
+				AudioLibraryPersistence.decode(AudioLibraryPersistence.encode(details, null)).getOrigins().first());
 	}
 
 	/**
@@ -568,14 +568,14 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 
 		for (int count = 1; count <= all.size(); count++) {
 			WaveDetails details = completeDetails("id" + count);
-			all.subList(0, count).forEach(details::addOrigin);
+			all.subList(0, count).forEach(details.getOrigins()::add);
 
 			Audio.WaveDetailData encoded = AudioLibraryPersistence.encode(details, null);
 			Assert.assertEquals(ORIGIN.packName(), encoded.getOrigin().getPackName());
 			Assert.assertEquals(count - 1, encoded.getAdditionalOriginsCount());
 
 			WaveDetails decoded = AudioLibraryPersistence.decode(encoded);
-			Assert.assertEquals(all.subList(0, count), decoded.getOrigins());
+			Assert.assertEquals(all.subList(0, count), decoded.getOrigins().all());
 		}
 	}
 
@@ -587,7 +587,7 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 				.setOrigin(Audio.SampleOrigin.newBuilder().setSourceName("s").setPackName("p"))
 				.build();
 		Assert.assertEquals(List.of(new SampleOrigin("s", "p", null)),
-				AudioLibraryPersistence.decode(legacy).getOrigins());
+				AudioLibraryPersistence.decode(legacy).getOrigins().all());
 	}
 
 	/**

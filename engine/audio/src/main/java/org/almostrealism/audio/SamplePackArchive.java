@@ -64,7 +64,7 @@ import java.util.concurrent.CompletableFuture;
  * <h2>Origin</h2>
  * <p>{@link #importInto(AudioLibrary, Path, SampleOrigin, ArchiveLimits)} records where
  * every imported and already-present sample came from through
- * {@link AudioLibrary#recordOrigin(String, SampleOrigin)}: the given source, with the
+ * {@link LibraryOrigins#record(String, SampleOrigin)}: the given source, with the
  * pack name filled in from the archive when the source leaves it {@code null}. Because
  * the library keys records by content, a sample already present from another pack keeps
  * its earlier origin first and gains this one; importing the same archive again adds
@@ -140,7 +140,7 @@ public class SamplePackArchive extends Archive {
 	 * {@code source} leaves the pack name {@code null}; a {@code null} source records no
 	 * origin at all. Origins are recorded before analysis is queued, so a sample whose
 	 * record does not exist yet receives its origin when analysis creates it (see
-	 * {@link AudioLibrary#recordOrigin(String, SampleOrigin)}). A sample whose origin
+	 * {@link LibraryOrigins#record(String, SampleOrigin)}). A sample whose origin
 	 * cannot be recorded is listed in {@link PackImportReport#unrecorded()} and is not
 	 * analysed; the caller should report that import as failed and import it again.
 	 *
@@ -430,7 +430,7 @@ public class SamplePackArchive extends Archive {
 			for (String identifier : identifiers) {
 				if (identifier == null) continue;
 				try {
-					library.recordOrigin(identifier, origin);
+					library.getOrigins().record(identifier, origin);
 				} catch (RuntimeException e) {
 					archive.warn("Could not record the origin of " + identifier, e);
 					failed.add(identifier);

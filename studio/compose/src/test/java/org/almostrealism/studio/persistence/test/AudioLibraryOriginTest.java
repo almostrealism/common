@@ -17,6 +17,7 @@
 package org.almostrealism.studio.persistence.test;
 
 import org.almostrealism.audio.AudioLibrary;
+import org.almostrealism.audio.LibraryOrigins;
 import org.almostrealism.audio.WavFile;
 import org.almostrealism.audio.data.FileWaveDataProvider;
 import org.almostrealism.audio.data.FileWaveDataProviderNode;
@@ -37,7 +38,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Verifies {@link AudioLibrary#recordOrigin(File, SampleOrigin)} over a
+ * Verifies {@link LibraryOrigins#record(File, SampleOrigin)} over a
  * {@link ProtobufWaveDetailsStore}: an origin is added to an existing record, is held
  * pending for content not yet analysed and applied when analysis creates the record,
  * survives the library being closed and reopened before that analysis, and survives a
@@ -74,13 +75,13 @@ public class AudioLibraryOriginTest extends TestSuiteBase {
 		try {
 			Assert.assertNotNull(library.getDetailsForFileAwait(file.getPath(), false));
 
-			Assert.assertTrue(library.recordOrigin(file, ORIGIN));
-			Assert.assertFalse("an equal origin adds nothing", library.recordOrigin(file, ORIGIN));
-			Assert.assertTrue(library.recordOrigin(file, SECOND));
+			Assert.assertTrue(library.getOrigins().record(file, ORIGIN));
+			Assert.assertFalse("an equal origin adds nothing", library.getOrigins().record(file, ORIGIN));
+			Assert.assertTrue(library.getOrigins().record(file, SECOND));
 
 			String id = identifier(file);
-			Assert.assertEquals(List.of(ORIGIN, SECOND), library.get(id).getOrigins());
-			Assert.assertTrue(library.getPendingOrigins(id).isEmpty());
+			Assert.assertEquals(List.of(ORIGIN, SECOND), library.get(id).getOrigins().all());
+			Assert.assertTrue(library.getOrigins().pending(id).isEmpty());
 		} finally {
 			library.stop();
 			store.close();
@@ -101,14 +102,14 @@ public class AudioLibraryOriginTest extends TestSuiteBase {
 		AudioLibrary library = new AudioLibrary(new FileWaveDataProviderNode(root), SAMPLE_RATE, store);
 		try {
 			String id = identifier(file);
-			Assert.assertTrue(library.recordOrigin(file, ORIGIN));
+			Assert.assertTrue(library.getOrigins().record(file, ORIGIN));
 			Assert.assertNull(store.get(id));
-			Assert.assertEquals(List.of(ORIGIN), library.getPendingOrigins(id));
+			Assert.assertEquals(List.of(ORIGIN), library.getOrigins().pending(id));
 
 			WaveDetails details = library.getDetailsForFileAwait(file.getPath(), false);
-			Assert.assertEquals(List.of(ORIGIN), details.getOrigins());
-			Assert.assertEquals(List.of(ORIGIN), store.get(id).getOrigins());
-			Assert.assertTrue(library.getPendingOrigins(id).isEmpty());
+			Assert.assertEquals(List.of(ORIGIN), details.getOrigins().all());
+			Assert.assertEquals(List.of(ORIGIN), store.get(id).getOrigins().all());
+			Assert.assertTrue(library.getOrigins().pending(id).isEmpty());
 		} finally {
 			library.stop();
 			store.close();
@@ -133,7 +134,7 @@ public class AudioLibraryOriginTest extends TestSuiteBase {
 		AudioLibrary library = new AudioLibrary(new FileWaveDataProviderNode(root), SAMPLE_RATE, store);
 		try {
 			library.pause();
-			Assert.assertTrue(library.recordOrigin(file, ORIGIN));
+			Assert.assertTrue(library.getOrigins().record(file, ORIGIN));
 		} finally {
 			library.stop();
 			store.close();
@@ -143,10 +144,10 @@ public class AudioLibraryOriginTest extends TestSuiteBase {
 		AudioLibrary reopened = new AudioLibrary(new FileWaveDataProviderNode(root), SAMPLE_RATE, reopenedStore);
 		try {
 			Assert.assertNull("no record was written before quitting", reopenedStore.get(id));
-			Assert.assertEquals(List.of(ORIGIN), reopened.getPendingOrigins(id));
+			Assert.assertEquals(List.of(ORIGIN), reopened.getOrigins().pending(id));
 
 			WaveDetails details = reopened.getDetailsForFileAwait(file.getPath(), false);
-			Assert.assertEquals(List.of(ORIGIN), details.getOrigins());
+			Assert.assertEquals(List.of(ORIGIN), details.getOrigins().all());
 		} finally {
 			reopened.stop();
 			reopenedStore.close();
@@ -154,7 +155,7 @@ public class AudioLibraryOriginTest extends TestSuiteBase {
 
 		ProtobufWaveDetailsStore finalStore = new ProtobufWaveDetailsStore(storeDir);
 		try {
-			Assert.assertEquals(List.of(ORIGIN), finalStore.get(id).getOrigins());
+			Assert.assertEquals(List.of(ORIGIN), finalStore.get(id).getOrigins().all());
 			Assert.assertTrue("applied and flushed, so no longer pending", finalStore.pendingOrigins().isEmpty());
 		} finally {
 			finalStore.close();
@@ -197,12 +198,12 @@ public class AudioLibraryOriginTest extends TestSuiteBase {
 			CompletableFuture<WaveDetails> job = library.getDetailsForFile(file.getPath(), true);
 			Assert.assertTrue(jobHoldsStaleCopy.await(60, TimeUnit.SECONDS));
 
-			Assert.assertTrue(library.recordOrigin(file, ORIGIN));
+			Assert.assertTrue(library.getOrigins().record(file, ORIGIN));
 			originRecorded.countDown();
 
 			job.get(60, TimeUnit.SECONDS);
 			Assert.assertEquals("the job's write-back kept the origin recorded after it read the record",
-					List.of(ORIGIN), store.get(id).getOrigins());
+					List.of(ORIGIN), store.get(id).getOrigins().all());
 		} finally {
 			originRecorded.countDown();
 			library.stop();

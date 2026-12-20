@@ -119,11 +119,22 @@ public class SamplePackArchiveOriginTest extends TestSuiteBase {
 		AtomicReference<String> failing = new AtomicReference<>();
 		AudioLibrary library = new AudioLibrary(root, 44100) {
 			@Override
-			public boolean recordOrigin(String identifier, SampleOrigin origin) {
-				if (failing.compareAndSet(null, identifier)) {
-					throw new IllegalStateException("simulated persistence failure");
-				}
-				return super.recordOrigin(identifier, origin);
+			public LibraryOrigins getOrigins() {
+				LibraryOrigins origins = super.getOrigins();
+				return new LibraryOrigins() {
+					@Override
+					public boolean record(String identifier, SampleOrigin origin) {
+						if (failing.compareAndSet(null, identifier)) {
+							throw new IllegalStateException("simulated persistence failure");
+						}
+						return origins.record(identifier, origin);
+					}
+
+					@Override
+					public List<SampleOrigin> pending(String identifier) {
+						return origins.pending(identifier);
+					}
+				};
 			}
 		};
 		try {
@@ -188,7 +199,7 @@ public class SamplePackArchiveOriginTest extends TestSuiteBase {
 		for (Entry entry : samples) {
 			WaveDetails details = library.getDetailsForFileAwait(entry.file().toString(), false);
 			Assert.assertNotNull(details);
-			Assert.assertEquals(entry.file().toString(), expected, details.getOrigins());
+			Assert.assertEquals(entry.file().toString(), expected, details.getOrigins().all());
 		}
 	}
 }

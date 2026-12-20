@@ -43,6 +43,25 @@ public final class SampleOrigins {
 	}
 
 	/**
+	 * Returns whether no origin has been recorded.
+	 *
+	 * @return {@code true} when there is no origin
+	 */
+	public boolean isEmpty() {
+		return origins.isEmpty();
+	}
+
+	/**
+	 * Returns whether an origin equal to the given one (all three components equal) is held.
+	 *
+	 * @param origin the origin to look for
+	 * @return {@code true} if an equal origin is held; {@code false} for {@code null}
+	 */
+	public boolean contains(SampleOrigin origin) {
+		return origin != null && origins.contains(origin);
+	}
+
+	/**
 	 * Returns every recorded origin, the first recorded first.
 	 *
 	 * @return an unmodifiable copy of the origins; empty when none was recorded

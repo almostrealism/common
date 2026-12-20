@@ -16,7 +16,7 @@ tracker: [a51e22b8-dac4-4318-8d38-de51c2a04637]
 > `importInto(library, destination, SampleOrigin source, ArchiveLimits)`. Each extracted
 > and already-present entry has its origin (the given source, with the archive's base
 > name as pack name when the source names none) recorded through
-> `AudioLibrary.recordOrigin` before analysis is queued; an entry whose origin cannot be
+> `AudioLibrary.getOrigins().record` before analysis is queued; an entry whose origin cannot be
 > recorded is reported in `PackImportReport.unrecorded()` and not analysed, so the caller
 > treats it as failed and retries. One change from §11: a record
 > keeps **every** origin rather than the first one only (`WaveDetails.getOrigins()`), so

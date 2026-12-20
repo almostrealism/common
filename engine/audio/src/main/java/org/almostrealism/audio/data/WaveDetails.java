@@ -27,7 +27,6 @@ import org.almostrealism.io.Console;
 
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -1474,20 +1473,17 @@ public class WaveDetails implements CodeFeatures, Node {
 	 */
 	public void setTempoEstimatorVersion(String version) { tempo.setEstimatorVersion(version); }
 
-	/** Returns whether an origin has been recorded for this sample. */
-	public boolean hasOrigin() { return origins.first() != null; }
-
-	/** Returns where this sample came from (the first origin recorded), or {@code null} when none was. */
-	public SampleOrigin getOrigin() { return origins.first(); }
-
-	/** Replaces every origin of this sample with the given one, exactly as provided; {@code null} clears them all. */
-	public void setOrigin(SampleOrigin origin) { origins.set(origin); }
-
-	/** Returns every place this sample's content was obtained from, the first ({@link #getOrigin()}) first. */
-	public List<SampleOrigin> getOrigins() { return origins.all(); }
-
-	/** Records one more place this sample's content came from, unless an equal one is recorded; returns whether it was added. */
-	public boolean addOrigin(SampleOrigin added) { return origins.add(added); }
+	/**
+	 * Returns every place this sample's content was obtained from, as recorded by the importer.
+	 * The origins are held by this record and are read and changed through the returned
+	 * {@link SampleOrigins}: its {@linkplain SampleOrigins#first() first} origin is the one an
+	 * earlier release, which knew only one origin per sample, stored and reads.
+	 *
+	 * @return this record's origins, changed in place; empty when none was recorded
+	 */
+	public SampleOrigins getOrigins() {
+		return origins;
+	}
 
 	/**
 	 * Returns the number of frames in the given PackedCollection (first dimension).

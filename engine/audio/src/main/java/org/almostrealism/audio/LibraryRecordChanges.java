@@ -31,8 +31,8 @@ import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 /**
- * The origins an {@link AudioLibrary} records on a person's behalf, kept consistent with the
- * records its analysis jobs write.
+ * The {@link LibraryOrigins} of an {@link AudioLibrary}: the origins it records on a person's
+ * behalf, kept consistent with the records its analysis jobs write.
  *
  * <p>Every change here runs under the record's lock in the library's {@link RecordWrites}, the
  * same lock an analysis write-back takes, so an origin is never lost between a job's read and
@@ -48,7 +48,7 @@ import java.util.function.Predicate;
  * flushed, so quitting at any point loses nothing: a library reopened over the store
  * applies whatever is still held.</p>
  */
-final class LibraryRecordChanges {
+final class LibraryRecordChanges implements LibraryOrigins {
 	/** The library's store, or {@code null} when it keeps records in memory only. */
 	private final WaveDetailsStore store;
 
@@ -114,7 +114,7 @@ final class LibraryRecordChanges {
 	void writeWithPendingOrigins(WaveDetails details, Consumer<WaveDetails> write) {
 		String identifier = details.getIdentifier();
 		List<SampleOrigin> pending = identifier == null ? null : pendingOrigins.get(identifier);
-		if (pending != null) pending.forEach(details::addOrigin);
+		if (pending != null) pending.forEach(details.getOrigins()::add);
 
 		write.accept(details);
 
@@ -130,21 +130,14 @@ final class LibraryRecordChanges {
 	}
 
 	/**
-	 * Records where the given content came from. If it has a record, the origin is added to
-	 * it (an equal origin already present adds nothing). If it has none yet, the origin is
-	 * held as pending and written into the record when analysis first creates it.
+	 * {@inheritDoc}
 	 *
-	 * <p>When this returns the origin is durable, provided the store persists pending
-	 * origins: a caller may delete the only other copy of the origin (an import's sidecar,
-	 * say) as soon as this returns. Without such a store, a pending origin is applied only if
-	 * the record is created in this session.</p>
-	 *
-	 * @param identifier the content identifier the origin belongs to
-	 * @param origin     where the content came from; {@code null} records nothing
-	 * @return {@code true} if an origin was added or became pending, {@code false} if it was
-	 *         already recorded or nothing was given
+	 * <p>The record is changed, or the origin held pending, under the record's lock. With a
+	 * store that persists pending origins, an origin added to an existing record is held
+	 * durably too, until the updated record has been flushed.</p>
 	 */
-	boolean recordOrigin(String identifier, SampleOrigin origin) {
+	@Override
+	public boolean record(String identifier, SampleOrigin origin) {
 		if (identifier == null || origin == null) return false;
 
 		return writes.locked(identifier, () -> {
@@ -156,7 +149,7 @@ final class LibraryRecordChanges {
 
 				// Held durably until the updated record has been flushed
 				if (durable) store.putPendingOrigin(identifier, origin);
-				return details.addOrigin(origin);
+				return details.getOrigins().add(origin);
 			});
 
 			// Released only after the record carrying the origin was written
@@ -172,13 +165,9 @@ final class LibraryRecordChanges {
 		});
 	}
 
-	/**
-	 * Returns the origins recorded for content that has no record yet.
-	 *
-	 * @param identifier the content identifier
-	 * @return the pending origins, in the order recorded; empty when none
-	 */
-	List<SampleOrigin> pendingOrigins(String identifier) {
+	/** {@inheritDoc} */
+	@Override
+	public List<SampleOrigin> pending(String identifier) {
 		if (identifier == null) return List.of();
 		return writes.locked(identifier,
 				() -> List.copyOf(pendingOrigins.getOrDefault(identifier, List.of())));
@@ -197,7 +186,7 @@ final class LibraryRecordChanges {
 			change(identifier, details -> {
 				exists[0] = true;
 				boolean changed = false;
-				for (SampleOrigin o : origins) changed |= details.addOrigin(o);
+				for (SampleOrigin o : origins) changed |= details.getOrigins().add(o);
 				return changed;
 			});
 
