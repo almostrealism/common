@@ -12,8 +12,8 @@
 # opencode (.opencode/plugins/block-git-worktree.ts).
 #
 # Behavior preserved bit-for-bit vs. the previous inline-grep version:
-#   - exit 2 with "BLOCKED: 'git worktree add' is not permitted in a FlowTree job..."
-#     on stderr on a `git worktree add ...` invocation in a job session
+#   - exit 2 with "BLOCKED: 'git worktree add' is not permitted in any session..."
+#     on stderr on a `git worktree add ...` invocation in any session
 #   - exit 0 (no output) on other worktree subcommands
 #
 # Why exec: the wrapper has no business doing anything but forwarding

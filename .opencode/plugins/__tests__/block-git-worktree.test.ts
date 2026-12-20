@@ -18,9 +18,9 @@ const PLUGIN_PATH = path.resolve(HERE, "..", "block-git-worktree.ts")
 const PYTHON_HERE = path.resolve(HERE, "..", "..", "..", ".claude", "hooks", "lib")
 const PYTHON_CORE = path.join(PYTHON_HERE, "git_command_check.py")
 
-// The policy holds only in a FlowTree job session. The plugin's core inherits
-// this process's environment, so the cases below run as a job unless a case
-// clears the marker itself.
+// The policy holds in every session. The plugin's core inherits this
+// process's environment; the job marker is kept only so the cases exercise
+// both a FlowTree job and, where a case clears it, an interactive session.
 delete process.env.AR_WORKSTREAM_URL
 process.env.AR_FLOWTREE_JOB = "1"
 
