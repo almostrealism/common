@@ -166,6 +166,66 @@ class JobWorktreeTests(unittest.TestCase):
                                             env=self.interactive))
             self.assertAllowed(self._decide("Write", {"file_path": "~/unrelated/c"}))
 
+    def _assert_bash_blocked(self, command, env=None):
+        self.assertBlocked(self._decide("Bash", {"command": command}, env=env))
+
+    def test_cd_double_dash_into_other_worktree_blocked(self):
+        self._assert_bash_blocked("cd -- ../other-tree && git push")
+
+    def test_cd_physical_option_into_other_worktree_blocked(self):
+        self._assert_bash_blocked("cd -P ../other-tree")
+        self._assert_bash_blocked(f"cd -Pe {self.tree} && git push")
+
+    def test_cd_logical_option_into_other_worktree_blocked(self):
+        self._assert_bash_blocked(f"cd -L {self.tree}")
+
+    def test_cd_exit_status_option_into_other_worktree_blocked(self):
+        self._assert_bash_blocked("cd -P -e -- ../other-tree && git add -A")
+
+    def test_cd_xattr_option_into_other_worktree_blocked(self):
+        self._assert_bash_blocked(f"cd -@ {self.tree}")
+
+    def test_pushd_no_change_option_into_other_worktree_blocked(self):
+        self._assert_bash_blocked(f"pushd -n {self.tree}; git push")
+
+    def test_cd_previous_directory_blocked_as_unresolvable(self):
+        """``cd -`` goes to the previous directory, which the hook cannot know."""
+        self._assert_bash_blocked("cd - && git push")
+        self._assert_bash_blocked("cd -")
+
+    def test_pushd_stack_rotation_blocked_as_unresolvable(self):
+        self._assert_bash_blocked("pushd +1 && git push")
+
+    def test_cd_options_into_own_tree_allowed(self):
+        for command in (f"cd -P {self.project}/sub && ls", f"cd -- {self.project}",
+                        f"cd -L {self.unrelated}", "cd && ls"):
+            self.assertAllowed(self._decide("Bash", {"command": command}))
+
+    def test_cd_dollar_home_into_other_worktree_blocked(self):
+        env = dict(self.job, HOME=self.root)
+        self._assert_bash_blocked('cd "$HOME/other-tree" && git push', env=env)
+
+    def test_cd_braced_home_into_other_worktree_blocked(self):
+        env = dict(self.job, HOME=self.root)
+        self._assert_bash_blocked("cd ${HOME}/other-tree && git push", env=env)
+
+    def test_git_dash_c_with_known_variable_into_other_worktree_blocked(self):
+        env = dict(self.job, SCRATCH=self.root)
+        self._assert_bash_blocked('git -C "$SCRATCH/other-tree" push', env=env)
+
+    def test_unexpanded_variable_target_blocked_as_unresolvable(self):
+        env = dict(self.job)
+        env.pop("UNSET_WORKTREE_VAR", None)
+        for command in ('git -C "$UNSET_WORKTREE_VAR/x" push',
+                        "cd ${UNSET_WORKTREE_VAR}/x && git push",
+                        'cd "$(git rev-parse --show-toplevel)/../other-tree"'):
+            self._assert_bash_blocked(command, env=env)
+
+    def test_known_variable_into_own_tree_allowed(self):
+        env = dict(self.job, HOME=self.root, SCRATCH=self.root)
+        for command in ('cd "$HOME/project/sub" && ls', "git -C ${SCRATCH}/unrelated status"):
+            self.assertAllowed(self._decide("Bash", {"command": command}, env=env))
+
     def test_mcp_tool_in_own_tree_or_elsewhere_allowed(self):
         for path in (self.project, os.path.join(self.project, "sub"), self.unrelated, ""):
             self.assertAllowed(self._decide("mcp__ar-commit__commit", {"repo_path": path},
