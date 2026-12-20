@@ -20,14 +20,17 @@ It blocks every route into another worktree that a tool call exposes:
   - ``Edit`` / ``Write`` / ``MultiEdit`` / ``NotebookEdit`` on a file inside
     another worktree of the same repository;
   - ``Bash`` run from inside another worktree, or that moves into one with
-    ``cd`` / ``pushd`` or points git at one with ``-C`` / ``--work-tree`` among
-    its global options, or runs a command there with ``env -C``. Builtin options
-    (``-P``, ``-L``, ``-e``, ``-@``, ``-n``, ``--``) are skipped to reach the
-    directory operand; ``cd`` alone goes home.
+    ``cd`` / ``pushd`` or points git at one with ``-C`` / ``--work-tree`` /
+    ``--git-dir`` among its global options, or runs a command there with
+    ``env -C``. Builtin options (``-P``, ``-L``, ``-e``, ``-@``, ``-n``, ``--``) are
+    skipped to reach the directory operand; ``cd`` alone goes home.
     Each ``cd`` / ``pushd`` moves the directory later targets resolve against,
-    and a script handed to a shell (``bash -c '...'``, ``eval '...'``) is read
-    as a command of its own. ``$NAME`` / ``${NAME}`` and a leading ``~`` are
-    expanded from the hook's environment and a glob from the file system. A
+    until the end of the ``( ... )`` subshell it runs in. A script handed to a
+    shell (``bash -c '...'``, the arguments of ``eval``, a script file ``bash``
+    is given, the arguments of ``env -S``) and the body of a command
+    substitution are read as commands of their own. ``$NAME`` / ``${NAME}`` and
+    a leading ``~`` are expanded from the hook's environment and a glob from the
+    file system. A
     target that cannot be known before the command runs (``cd -``, a ``pushd``
     stack rotation, a variable the environment does not define or the command
     itself assigns, a command substitution, a brace expansion, a glob matching
@@ -55,18 +58,20 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from git_command_check import (  # noqa: E402
-    GIT_GLOBAL_OPTS_WITH_ARG, MAX_NESTING_DEPTH, SHELL_INVOKERS, shell_script_argument)
+    GIT_GLOBAL_OPTS_WITH_ARG, MAX_NESTING_DEPTH, SHELL_INVOKERS, shell_runs_command_string,
+    shell_script_argument)
 
 EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
 SUBAGENT_TOOLS = frozenset({"Agent", "Task"})
 DIRECTORY_CHANGERS = frozenset({"cd", "pushd"})
-GIT_DIRECTORY_OPTIONS = frozenset({"-C", "--work-tree"})
+GIT_DIRECTORY_OPTIONS = frozenset({"-C", "--work-tree", "--git-dir"})
 SHELL_OPERATOR_CHARS = frozenset("();<>|&")
 COMMAND_SEPARATOR_CHARS = frozenset("();|&")
 ENV_SHORT_OPTS_WITH_ARG = frozenset("uCSa")
 ENV_LONG_OPTS_WITH_ARG = {"--unset": "-u", "--chdir": "-C", "--split-string": "-S", "--argv0": "-a"}
 VARIABLE_REFERENCE = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
 BRACE_EXPANSION = re.compile(r"\{[^{}]*(?:,|\.\.)[^{}]*\}")
+SCRIPT_FILE_LIMIT = 1 << 20
 NESTED_TOO_DEEP = "<shell script nested more than %d levels deep>" % MAX_NESTING_DEPTH
 PATH_ARGUMENTS = ("repo_path", "project", "project_dir", "working_directory", "cwd",
                   "path", "file_path", "out_dir", "root")
@@ -267,12 +272,16 @@ def _bash_destinations(command, base, env, script=None, depth=0):
     ``target`` is as written and ``path`` is what it resolves to, or None when that
     cannot be known before the command runs, after which nothing later can be
     resolved and the caller stops.
-    ``cd`` / ``pushd`` move the directory later targets resolve against; successive
-    ``git -C`` options chain. ``env -C`` / ``--chdir`` is a target that moves only
-    the rest of its own simple command. ``script`` is the text being scanned when it
-    is a script handed to a shell (or to ``env -S``) inside ``command``, which is
-    read with the directory the shell starts in; nesting past ``MAX_NESTING_DEPTH``
-    is unresolvable. A command whose quoting cannot be parsed yields nothing.
+    ``cd`` / ``pushd`` move the directory later targets resolve against, until the
+    end of the ``( ... )`` subshell they run in; successive ``git -C`` options chain.
+    ``env -C`` / ``--chdir`` is a target that moves only the rest of its own simple
+    command. ``script`` is the text being scanned when it is nested inside
+    ``command`` and read with the directory it starts in: a script handed to a
+    shell with ``-c``, the joined arguments of ``eval``, the contents of a script
+    file a shell is given, the arguments of ``env -S`` (read as ``env``'s own) and
+    the body of a ``$(...)`` or backtick command substitution. Nesting past
+    ``MAX_NESTING_DEPTH`` is unresolvable. A command whose quoting cannot be parsed
+    yields nothing.
     """
     lexer = shlex.shlex(command if script is None else script, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
@@ -282,19 +291,28 @@ def _bash_destinations(command, base, env, script=None, depth=0):
         return
     current = base
     local = base
+    scopes = []
     for index, token in enumerate(tokens):
-        name = os.path.basename(token)
-        if set(token) <= COMMAND_SEPARATOR_CHARS:
+        for body in _command_substitutions(token):
+            yield from _script_destinations(command, local, env, body, depth)
+        word = token.lstrip("`")
+        name = os.path.basename(word)
+        if _is_separator(token):
+            for char in token:
+                if char == "(":
+                    scopes.append(current)
+                elif char == ")" and scopes:
+                    current = scopes.pop()
             local = current
-        elif token in DIRECTORY_CHANGERS:
-            target = _directory_operand(token, tokens, index + 1)
+        elif word in DIRECTORY_CHANGERS:
+            # TODO(review): a cd word in argument position (`echo cd; cd ../wt`) moves current to HOME, so the next cd misresolves.
+            target = _directory_operand(word, tokens, index + 1)
             current = local = _resolve_target(target, local, env, command)
             yield target, current
         elif name == "env":
             for option, value in _env_options(tokens, index + 1):
                 if option == "-S":
-                    # TODO(review): GNU env reads -S words as env args too, so `env -S '-C ../wt git push'` is not caught.
-                    yield from _script_destinations(command, local, env, value, depth)
+                    yield from _script_destinations(command, local, env, "env " + value, depth)
                 elif option == "-C":
                     local = _resolve_target(value, local, env, command)
                     yield value, local
@@ -309,12 +327,60 @@ def _bash_destinations(command, base, env, script=None, depth=0):
                     return
                 if option == "-C":
                     directory = path
+        elif name == "eval":
+            words = _simple_command(tokens, index + 1)
+            if words[:1] == ["--"]:
+                words = words[1:]
+            yield from _script_destinations(command, local, env, " ".join(words), depth)
         elif name in SHELL_INVOKERS:
-            inner = shell_script_argument(tokens[index + 1:])
-            if inner is not None:
+            arguments = _simple_command(tokens, index + 1)
+            inner = shell_script_argument(arguments)
+            if inner is not None and shell_runs_command_string(arguments):
                 yield from _script_destinations(command, local, env, inner, depth)
+            elif inner is not None:
+                yield from _script_file_destinations(command, local, env, inner, depth)
         if current is None:
             return
+
+
+def _is_separator(token):
+    """Whether ``token`` is made only of characters that end a simple command or open or close a subshell."""
+    return bool(token) and set(token) <= COMMAND_SEPARATOR_CHARS
+
+
+def _simple_command(tokens, start):
+    """The tokens from ``tokens[start]`` up to the end of the simple command they belong to."""
+    end = start
+    while end < len(tokens) and not _is_separator(tokens[end]):
+        end += 1
+    return tokens[start:end]
+
+
+def _command_substitutions(word):
+    """Bodies of the ``$(...)`` and backtick command substitutions written in ``word``.
+
+    A substitution left open runs to the end of ``word``, since the shell lexer has
+    already split an unquoted one across several words.
+    """
+    bodies = []
+    index = 0
+    while index < len(word):
+        if word.startswith("$(", index):
+            end, nesting = index + 1, 0
+            while end < len(word):
+                nesting += {"(": 1, ")": -1}.get(word[end], 0)
+                if nesting == 0:
+                    break
+                end += 1
+            bodies.append(word[index + 2:end])
+        elif word[index] == "`":
+            end = word.find("`", index + 1)
+            end = len(word) if end < 0 else end
+            bodies.append(word[index + 1:end])
+        else:
+            end = index
+        index = end + 1
+    return [body for body in bodies if body.strip()]
 
 
 def _script_destinations(command, directory, env, script, depth):
@@ -326,6 +392,27 @@ def _script_destinations(command, directory, env, script, depth):
         yield NESTED_TOO_DEEP, None
     else:
         yield from _bash_destinations(command, directory, env, script, depth + 1)
+
+
+def _script_file_destinations(command, directory, env, name, depth):
+    """``_bash_destinations`` of the script file ``name`` a shell inside ``command`` runs from ``directory``.
+
+    A name that cannot be resolved is unresolvable. A regular file is read (up to
+    ``SCRIPT_FILE_LIMIT`` bytes) and scanned as a nested script whose assignments
+    count as the command's own; anything else is not a script the shell can run.
+    """
+    path = _resolve_target(name, directory, env, command)
+    if path is None:
+        yield name, None
+        return
+    if not os.path.isfile(path):
+        return
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            text = handle.read(SCRIPT_FILE_LIMIT)
+    except OSError:
+        return
+    yield from _script_destinations(command + "\n" + text, directory, env, text, depth)
 
 
 def _block(message, project):

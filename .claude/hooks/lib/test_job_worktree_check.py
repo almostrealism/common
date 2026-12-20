@@ -298,6 +298,73 @@ class JobWorktreeTests(unittest.TestCase):
         self.assertBlocked(decision)
         self.assertIn("cannot be resolved", decision["reason"])
 
+    def test_env_split_string_read_as_env_arguments(self):
+        """GNU ``env -S`` splits its string into arguments of ``env`` itself, options included."""
+        for command in ("env -S '-C ../other-tree git push'",
+                        "env -S'--chdir=../other-tree git push'",
+                        "env --split-string '-i -C .. git -C other-tree push'"):
+            self._assert_bash_blocked(command)
+        self.assertAllowed(self._decide("Bash", {"command": "env -S '-C sub git status'"}))
+
+    def test_git_dir_option_into_other_worktree_blocked(self):
+        for command in ("git --git-dir=../other-tree/.git status",
+                        "git --git-dir ../other-tree/.git log",
+                        "git -C .. --git-dir=other-tree/.git status"):
+            self._assert_bash_blocked(command)
+        for command in ("git --git-dir=.git status",
+                        f"git --git-dir={self.unrelated}/.git status"):
+            self.assertAllowed(self._decide("Bash", {"command": command}))
+
+    def test_command_substitution_into_other_worktree_blocked(self):
+        for command in ('echo "$(git -C ../other-tree add -A)"',
+                        "echo $(git -C ../other-tree add -A)",
+                        'x="$(cd ../other-tree && git push)"',
+                        'echo "`git -C ../other-tree add -A`"',
+                        "echo `git -C ../other-tree add -A`",
+                        'echo "$(echo "$(cd ../other-tree)")"',
+                        "cd .. && echo \"$(git -C other-tree push)\""):
+            self._assert_bash_blocked(command)
+        for command in ('echo "$(git rev-parse HEAD)"', "echo `pwd`",
+                        f'echo "$(git -C {self.unrelated} status)"'):
+            self.assertAllowed(self._decide("Bash", {"command": command}))
+
+    def test_subshell_directory_does_not_leak(self):
+        """A ``cd`` inside ``( ... )`` ends with the subshell; the next command starts where the shell is."""
+        self._assert_bash_blocked("(cd ../unrelated); cd ../other-tree")
+        self._assert_bash_blocked("(cd .. && ls) && git -C ../other-tree push")
+        self._assert_bash_blocked("( (cd ../unrelated) ; cd .. ) ; cd ../other-tree")
+        self._assert_bash_blocked("(cd .. && cd other-tree)")
+        for command in ("(cd ..) && cd other-tree", "(cd ../unrelated); cd sub"):
+            self.assertAllowed(self._decide("Bash", {"command": command}))
+
+    def test_eval_joins_its_arguments(self):
+        """``eval`` joins all its arguments into one script, so an unquoted ``cd`` is still read."""
+        for command in ("eval cd ../other-tree", "eval -- cd ../other-tree && ls",
+                        "eval git -C ../other-tree push", "eval 'cd ..;' cd other-tree"):
+            self._assert_bash_blocked(command)
+        for command in ("eval cd sub", "eval echo cd; cd sub"):
+            self.assertAllowed(self._decide("Bash", {"command": command}))
+
+    def test_shell_script_file_is_read(self):
+        """``bash file`` runs the file, so the file's own commands are scanned."""
+        scripts = os.path.join(self.root, "scripts")
+        os.makedirs(scripts, exist_ok=True)
+        moving = os.path.join(scripts, "moving.sh")
+        staying = os.path.join(scripts, "staying.sh")
+        with open(moving, "w", encoding="utf-8") as handle:
+            handle.write("#!/bin/sh\nset -e\ncd ../other-tree\ngit push\n")
+        with open(staying, "w", encoding="utf-8") as handle:
+            handle.write("#!/bin/sh\ncd sub && ls\n")
+        for command in (f"bash {moving}", f"sh -e {moving}", f"bash -o pipefail -- {moving} a b",
+                        f"ls; zsh {moving}"):
+            self._assert_bash_blocked(command)
+        decision = self._decide("Bash", {"command": "bash $NO_SUCH_SCRIPT_VARIABLE"})
+        self.assertBlocked(decision)
+        self.assertIn("cannot be resolved", decision["reason"])
+        for command in (f"bash {staying}", "bash no-such-file.sh", f"bash {scripts}",
+                        "which bash && ls", "bash -c 'ls'"):
+            self.assertAllowed(self._decide("Bash", {"command": command}))
+
     def test_shell_wrapper_nested_too_deep_blocked_as_unresolvable(self):
         command = "ls"
         for _ in range(self.core.MAX_NESTING_DEPTH + 2):

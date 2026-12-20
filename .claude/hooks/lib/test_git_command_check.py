@@ -158,6 +158,19 @@ class BlockGitCommitTests(unittest.TestCase):
         self.assertIsNone(argument(["-o", "pipefail"]))
         self.assertIsNone(argument(["--"]))
 
+    def test_shell_runs_command_string(self):
+        runs = self.core.shell_runs_command_string
+        self.assertTrue(runs(["-c", "s"]))
+        self.assertTrue(runs(["-lc", "s"]))
+        self.assertTrue(runs(["-euo", "pipefail", "-c", "s"]))
+        self.assertTrue(runs(["-co", "pipefail", "s"]))
+        self.assertFalse(runs(["script.sh"]))
+        self.assertFalse(runs(["-e", "script.sh", "-c"]))
+        self.assertFalse(runs(["-o", "noclobber", "script.sh"]))
+        self.assertFalse(runs(["-C", "script.sh"]))
+        self.assertFalse(runs(["--rcfile", "c", "script.sh"]))
+        self.assertFalse(runs([]))
+
     def test_command_position_variants_still_block(self):
         for command in ("git add -A && git commit -m x",
                         "cd /tmp; git commit",

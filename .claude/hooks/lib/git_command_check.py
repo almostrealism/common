@@ -305,19 +305,42 @@ def shell_script_argument(args):
     together with the value of those that take one (``-o pipefail``,
     ``+O extglob``, ``--rcfile file``, and a cluster ending in one of them such
     as ``-euo pipefail``), so the value is never mistaken for the script.
-    ``--`` and a lone ``-`` end the options.
+    ``--`` and a lone ``-`` end the options. Whether that argument is a command
+    string or the name of a script file is :func:`shell_runs_command_string`.
+    """
+    index, _ = _shell_operand(args)
+    return args[index] if index < len(args) else None
+
+
+def shell_runs_command_string(args):
+    """Whether a shell invoker given ``args`` runs its operand as a command string (``-c``).
+
+    Without ``-c`` among its options, the operand :func:`shell_script_argument`
+    returns is the name of a script file the shell reads and runs.
+    """
+    return _shell_operand(args)[1]
+
+
+def _shell_operand(args):
+    """``(index, command_string)``: where the operand of a shell invoker given ``args`` is, and
+    whether ``-c`` was among the options before it.
+
+    ``index`` is ``len(args)`` when there is no operand.
     """
     index = 0
+    command_string = False
     while index < len(args):
         arg = args[index]
         if arg in ("--", "-"):
-            return args[index + 1] if index + 1 < len(args) else None
+            return index + 1, command_string
         if not arg or arg[0] not in "-+":
-            return arg
+            return index, command_string
+        if arg[0] == "-" and not arg.startswith("--") and "c" in arg[1:]:
+            command_string = True
         if arg in SHELL_OPTS_WITH_ARG or (not arg.startswith("--") and arg[-1] in "oO"):
             index += 1
         index += 1
-    return None
+    return min(index, len(args)), command_string
 
 
 def git_subcommand_invoked(command, verb, fallback, follow=None, depth=0):
