@@ -141,8 +141,11 @@ another syndication (§7.6).
   long-polls served by `MailboxEndpointHandler`. `mailbox_peek` reads the tail without blocking.
 - **Slack.** Each workstream has exactly one Slack channel (`Workstream.channelId` /
   `channelName`), created at registration by `WorkstreamRegistrationHandler.findOrCreate`.
-  `SlackListener.handleMessage` turns a mention with a prompt in that channel into a job. Nothing
-  copies inbound Slack messages into a mailbox.
+  `SlackListener.handleMessage` turns a mention with a prompt in that channel into a job, and so
+  does a message of the form `/task`, `/do` or `/run` followed by a prompt (`handleCommand`;
+  `/status` posts status, and `/cancel` only posts a "not yet implemented" notice). Nothing copies
+  inbound Slack messages into a mailbox.
+  <!-- TODO(review): handleMessage is reached only from app_mention and DM events, so the /do path needs a bot mention too; fix here, §6.2 and Stage 4. -->
 - **Name collision.** The word "channel" is already taken on the configuration surface:
   `workstream_register(channel_name=...)` names the Slack channel, and `WorkspaceEntry` has
   `defaultChannel`. The new parameters must not collide with these (§4.3).
@@ -500,8 +503,8 @@ ends on that case. The rule is:
 **Notes from other repositories.** A workspace spans several repositories, so a subscribed
 channel holds notes written about code the consult snapshot does not contain.
 `classify_mentions` already leaves another repository's slash-bearing paths unchecked, but it
-checks every UpperCamel type name and every bare `*.java`/`*.py`/`*.md` file name against the
-snapshot. A note naming its own repository's classes, written before the snapshot was built
+checks every UpperCamel type name (other than its `PROPER_NOUNS`) and every bare
+`*.java`/`*.sh`/`*.py`/`*.md`/`*.yml`/`*.yaml` file name against the snapshot. A note naming its own repository's classes, written before the snapshot was built
 (`tier` judges only those notes stale on an absence), would therefore be tiered `C✗`, and
 `select_notes` keeps at most one historical or stale note. So for a channel note whose
 `origin_repo_url` differs from the snapshot's repository, mentions are treated as unchecked, as
@@ -549,12 +552,15 @@ in: `subscribed_channels` entries may carry a `+slack` suffix (`ci-health+slack`
 copy is posted to that workstream's Slack channel as a bot message. A suffix is used rather than
 a second parameter so the subscription and its delivery option cannot get out of step. Stage 4
 also verifies that a bot-posted message is never turned into a job by
-`SlackListener.handleMessage`, which acts on any mention with a prompt in a workstream channel.
+`SlackListener.handleMessage`, which acts on any mention with a prompt in a workstream channel
+and on any message that begins `/task`, `/do` or `/run` (§1.3). The copy's text is whatever an
+agent anywhere in the workspace sent to the channel, so it can take either form by accident or on
+purpose.
 A guard already exists one level up: the `app_mention` and DM handlers that
 `FlowTreeController.registerEventHandlers` registers drop an event whose `user` equals the
 connection's `botUserId`. That guard compares the `user` field only, and an event with no
 `user` passes it. So Stage 4 must test the guard against a copy posted exactly the way
-`SlackNotifier` will post it. If such an event can arrive without the bot's user id, Stage 4
+`SlackNotifier` will post it, with texts that begin with a bot mention and with `/do`. If such an event can arrive without the bot's user id, Stage 4
 extends the guard (for example to the event's `bot_id`). It does not add a second check inside
 `SlackListener`.
 
@@ -905,7 +911,8 @@ against the deployed service and its response); the baseline file exists.
 - Fan-out to subscribers.
 - `+slack` opt-in.
 - The limits of §6.3.
-- The bot-message check in `SlackListener`.
+- The test of the existing bot-event guard in `FlowTreeController.registerEventHandlers` against
+  copies posted as `SlackNotifier` posts them, and its extension if the test shows a gap (§6.2).
 
 **Acceptance on the live system:**
 1. Two concurrently running jobs on different workstreams, both subscribed to a channel, exchange
@@ -913,7 +920,8 @@ against the deployed service and its response); the baseline file exists.
    `await_message`.
 2. `mailbox_peek(channel=...)` shows the whole exchange.
 3. The `+slack` subscriber's Slack channel shows the copies, and the other subscriber's does not.
-4. No job is submitted as a result of any of those Slack posts.
+4. No job is submitted as a result of any of those Slack posts, including a channel message whose
+   text begins with `/do` and one that begins with a mention of the bot.
 
 ### Stage 5: syndication
 
