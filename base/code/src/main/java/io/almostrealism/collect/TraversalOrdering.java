@@ -141,6 +141,20 @@ public interface TraversalOrdering extends IndexSet, Signature {
 	}
 
 	/**
+	 * Returns the number of logical indices this ordering maps to a position, or empty if every
+	 * non-negative index is mapped. An ordering that looks each index up in a table with one
+	 * entry per index maps only as many indices as the table has entries: an index beyond them
+	 * has no position, and reading it would read past the table. This is unrelated to the
+	 * {@link #getLength() length}, which is the extent of the positions, not the number of
+	 * indices, so data read through this ordering must have no more elements than this.
+	 *
+	 * @return the number of logical indices mapped, or empty if there is no limit
+	 */
+	default OptionalInt getMappedIndexCount() {
+		return OptionalInt.empty();
+	}
+
+	/**
 	 * Returns an enumeration of the members of this ordering in segments of the given number of
 	 * consecutive logical indices, if this ordering stores the members of each such segment
 	 * contiguously and can locate them directly. A computation that needs only the members of

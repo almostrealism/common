@@ -120,6 +120,18 @@ public class DelegatedTraversalOrdering implements TraversalOrdering, Delegated<
 	/**
 	 * {@inheritDoc}
 	 *
+	 * <p>Every logical index of the composition is an index of the first ordering, so the
+	 * composition maps the indices the first ordering maps.</p>
+	 */
+	// TODO(review): ignores the second ordering's limit, e.g. from(offset) over a lookup reports no limit
+	@Override
+	public OptionalInt getMappedIndexCount() {
+		return order.getMappedIndexCount();
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
 	 * <p>The first ordering maps each logical element of the matrix to a position that the
 	 * second ordering then maps to memory. The transpose reads the same elements, so it is the
 	 * transpose of the first ordering followed by the same second ordering. When the first

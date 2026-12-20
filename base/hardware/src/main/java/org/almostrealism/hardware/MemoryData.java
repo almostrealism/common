@@ -38,6 +38,7 @@ import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.Objects;
+import java.util.OptionalInt;
 import java.util.function.DoublePredicate;
 import java.util.function.Supplier;
 import java.util.stream.DoubleStream;
@@ -722,18 +723,27 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	 * <p>A view of ordered data reads only its logical elements, so the elements of this data the
 	 * view reaches, {@code offset} plus the {@link TraversalOrdering#getLength() length} of
 	 * {@code order} (or {@code count} when it has no length), must lie within
-	 * {@link #getMemLength()}.</p>
+	 * {@link #getMemLength()}. The view's own ordering must also
+	 * {@link TraversalOrdering#getMappedIndexCount() map} each of its {@code count} elements: a
+	 * lookup table with fewer entries would be read past its end.</p>
 	 *
 	 * @param order  the view's own ordering, or {@code null}
 	 * @param offset the logical element of this data at which the view starts
 	 * @param count  the number of logical elements of the view
 	 * @return the ordering of the view, or {@code null} if it has none
 	 * @throws HardwareException if this data is ordered and the view reaches beyond its logical
-	 *                           elements, as a view of any data that reaches beyond it is rejected
+	 *                           elements, as a view of any data that reaches beyond it is rejected,
+	 *                           or if {@code order} maps fewer than {@code count} logical indices
 	 */
 	default TraversalOrdering getViewOrdering(TraversalOrdering order, int offset, long count) {
 		TraversalOrdering layout = getMemOrdering();
 		if (layout == null) return order;
+
+		OptionalInt mapped = order == null ? OptionalInt.empty() : order.getMappedIndexCount();
+		if (mapped.isPresent() && count > mapped.getAsInt()) {
+			throw new HardwareException("The ordering of a view maps only " + mapped.getAsInt() +
+					" of its " + count + " elements");
+		}
 
 		long required = order == null || order.getLength().isEmpty() ? count : order.getLength().getAsInt();
 		if (offset < 0 || offset + required > getMemLength()) {

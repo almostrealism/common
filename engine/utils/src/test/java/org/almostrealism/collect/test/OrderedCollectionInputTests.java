@@ -617,6 +617,58 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 	}
 
 	/**
+	 * A view of an ordered collection whose own lookup table has fewer entries than the view has
+	 * elements is refused, even when the positions the table does name lie within the collection:
+	 * the view's later elements would be looked up past the end of its table.
+	 */
+	@Test(timeout = 60000)
+	public void orderedViewLongerThanItsIndexTableIsRefused() {
+		PackedCollection permutation = permutation();
+
+		try {
+			new PackedCollection(shape(3), 0, permutation, 3, new ExplicitIndexTraversalOrdering(pack(0)));
+			Assert.fail("a view of three elements cannot be read through a table of one entry");
+		} catch (HardwareException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("1 of its 3 elements"));
+		}
+
+		try {
+			new PackedCollection(shape(3), 0, permutation, 0, SplitIndexTraversalOrdering.of(1, 0));
+			Assert.fail("a view of three elements cannot be read through two split positions");
+		} catch (HardwareException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("2 of its 3 elements"));
+		}
+
+		PackedCollection last = new PackedCollection(shape(1), 0, permutation, 3,
+				new ExplicitIndexTraversalOrdering(pack(0)));
+		assertEquals(20.0, last.toDouble(0));
+	}
+
+	/**
+	 * Each lookup ordering maps as many logical indices as its table has entries, independent of
+	 * the extent of the positions it names, and a composition maps the indices its first ordering
+	 * maps. An ordering that computes its positions maps every index.
+	 */
+	@Test(timeout = 60000)
+	public void lookupOrderingsMapOnlyTheirEntries() {
+		ExplicitIndexTraversalOrdering explicit = new ExplicitIndexTraversalOrdering(pack(5, -1, 0));
+		assertEquals(3, explicit.getMappedIndexCount().getAsInt());
+		assertEquals(6, explicit.getLength().getAsInt());
+
+		SplitIndexTraversalOrdering split = SplitIndexTraversalOrdering.of(7, 6, 5, 4);
+		assertEquals(4, split.getMappedIndexCount().getAsInt());
+
+		CompressedRowTraversalOrdering sparse = CompressedRowTraversalOrdering.of(6,
+				new int[] { 0, 2, 2, 7, 8 }, new int[] { 3, 0, 0, 1, 2, 3, 4, 2 });
+		assertEquals(24, sparse.getMappedIndexCount().getAsInt());
+		assertEquals(8, sparse.getLength().getAsInt());
+
+		assertEquals(3, explicit.compose(split).getMappedIndexCount().getAsInt());
+		assertEquals(4, split.compose(explicit).getMappedIndexCount().getAsInt());
+		assertFalse(new DefaultTraversalOrdering(4).getMappedIndexCount().isPresent());
+	}
+
+	/**
 	 * Filling a view of an ordered collection writes only the view's own stored elements, through
 	 * the layout: the other elements of the collection it views are left untouched, and an element
 	 * the layout leaves absent stays absent.
