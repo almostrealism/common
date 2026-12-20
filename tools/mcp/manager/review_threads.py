@@ -90,6 +90,9 @@ query($owner: String!, $repo: String!, $pr: Int!, $cursor: String) {
             pageInfo { hasNextPage endCursor }
             nodes { ...ReviewComment }
           }
+          newest: comments(last: 1) {
+            nodes { databaseId }
+          }
         }
       }
     }
@@ -97,10 +100,12 @@ query($owner: String!, $repo: String!, $pr: Int!, $cursor: String) {
 }
 """ + REVIEW_COMMENT_FRAGMENT
 """Every review thread of a pull request with its comment count, its root
-comment (which orders the threads) and the cursor after the root. Only the
-root is read here, so the listing costs the same whatever the threads'
-lengths; the rest of a thread that overlaps the requested page is read by
-:data:`THREAD_COMMENTS_QUERY`, so no comment in its middle is skipped."""
+comment (which orders the threads), the cursor after the root and the id of
+its newest comment (``newest``, read only for :func:`listing_version`). Only
+the root is read in full here, so the listing costs the same whatever the
+threads' lengths; the rest of a thread that overlaps the requested page is
+read by :data:`THREAD_COMMENTS_QUERY`, so no comment in its middle is
+skipped."""
 
 THREAD_COMMENTS_QUERY = """
 query($id: ID!, $cursor: String, $commentPage: Int!) {
@@ -386,7 +391,8 @@ def fetch_review_history(owner: str, repo: str, pr_number: int,
     page requests shifts the positions after it, and following
     ``next_offset`` across that change can skip or repeat comments. Each
     page therefore reports ``listing_version``, a digest of the ordered
-    listing (each thread's id and comment count): pages whose versions
+    listing (each thread's id, comment count and newest comment's id):
+    pages whose versions
     differ were cut from different listings and must not be joined; read
     again from offset 0. Within one page, a thread whose comments no
     longer number its ``totalCount`` when paged (one was deleted or added
@@ -455,18 +461,23 @@ def fetch_review_history(owner: str, repo: str, pr_number: int,
 def listing_version(threads: list) -> str:
     """Digest of an ordered thread listing, as positions in it are counted.
 
-    Two listings with the same threads, in the same order, with the same
-    comment counts place every comment at the same position, and only those
-    share a version; any change that could shift a position changes it.
+    Each thread contributes its id, its comment count and the id of its
+    newest comment. Two listings that agree on all three for the same
+    threads, in the same order, place every comment at the same position,
+    and only those share a version; any change that could shift a position
+    changes it. A deletion alone changes a count. A deletion matched by an
+    addition in the same thread keeps the count, but a reply is always
+    appended to its thread, so the newest comment's id changes instead.
 
     Args:
-        threads: ``reviewThreads`` nodes in listing order.
+        threads: ``reviewThreads`` nodes in listing order, as read by
+            :data:`REVIEW_HISTORY_QUERY`.
 
     Returns:
         A short hexadecimal digest.
     """
-    # TODO(review): a delete plus an add in one thread keeps its count, so positions shift unseen.
-    shape = [[t.get("id"), (t.get("comments") or {}).get("totalCount", 0)]
+    shape = [[t.get("id"), (t.get("comments") or {}).get("totalCount", 0),
+              (((t.get("newest") or {}).get("nodes") or [{}])[-1] or {}).get("databaseId")]
              for t in threads]
     return hashlib.sha256(json.dumps(shape).encode("utf-8")).hexdigest()[:16]
 

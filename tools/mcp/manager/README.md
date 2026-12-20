@@ -200,7 +200,8 @@ out), and any answer that leaves comments out says how many (`omitted`, or
 only threads overlapping the page are paged in full, and one whose comment
 count changed between the two reads is named in `changed_threads` and leaves
 the page not `complete`. Each page reads the live listing, so it also carries
-`listing_version`, a digest of every thread's id and comment count in order:
+`listing_version`, a digest of every thread's id, comment count and newest
+comment id in order (so a deletion and an addition in one thread still change it):
 when it differs between two pages the history changed in between, positions may
 have shifted, and the listing must be read again from offset 0. `github_pr_reviews` pages the same way with
 `offset`/`limit` (up to 100; `0` returns every review, as before; each page

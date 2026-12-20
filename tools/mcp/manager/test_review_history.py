@@ -84,6 +84,8 @@ class FakeGitHub:
                 "pageInfo": {"hasNextPage": len(comments) > 1, "endCursor": "1"},
                 "nodes": comments[:1],
             }
+            node["newest"] = {"nodes": [{"databaseId": c["databaseId"]}
+                                        for c in comments[-1:]]}
         else:
             node["comments"] = {"totalCount": len(comments), "nodes": comments[:1]}
             node["latest"] = {"nodes": comments[-variables["threadPage"]:]}
@@ -365,6 +367,58 @@ class TestFullReviewHistory(unittest.TestCase):
         self.assertNotEqual(before["listing_version"], after["listing_version"])
         self.assertEqual(before["listing_version"], with_resolved["listing_version"],
                          "resolution alone moves no position when resolved are kept")
+
+    def test_delete_and_add_in_one_thread_changes_the_version(self, *_):
+        fake = FakeGitHub(_many_threads(4, recent_from=0))
+        fake.threads[0]["comments"].append(
+            _comment(10_002, _stamp(1, 30), reply_to=10_000))
+        with patch.object(server, "_github_graphql_request", fake):
+            first = server.github_pr_review_comments(
+                pr_number=7, full_history=True, offset=0, limit=4)
+            del fake.threads[0]["comments"][1]
+            fake.threads[0]["comments"].append(
+                _comment(10_003, _stamp(1, 31), reply_to=10_000))
+            second = server.github_pr_review_comments(
+                pr_number=7, full_history=True, offset=first["next_offset"], limit=4)
+
+        self.assertEqual(first["total"], second["total"], "the count is unchanged")
+        self.assertEqual([10_000, 10_001, 10_002, 10_010],
+                         [c["id"] for c in first["comments"]])
+        returned = [c["id"] for p in (first, second) for c in p["comments"]]
+        self.assertEqual(10_011, second["comments"][0]["id"])
+        self.assertNotIn(10_003, returned,
+                         "the added reply lands before next_offset and is skipped")
+        self.assertNotEqual(first["listing_version"], second["listing_version"],
+                            "the skip is detectable from the version")
+
+    def test_editing_a_comment_keeps_the_version(self, *_):
+        fake = FakeGitHub(_many_threads(3, recent_from=0))
+        with patch.object(server, "_github_graphql_request", fake):
+            before = server.github_pr_review_comments(pr_number=7, full_history=True)
+            fake.threads[1]["comments"][1]["body"] = "edited"
+            after = server.github_pr_review_comments(pr_number=7, full_history=True)
+
+        self.assertEqual(before["listing_version"], after["listing_version"],
+                         "an edit moves no position")
+        self.assertEqual("edited", after["comments"][3]["body"])
+
+    def test_listing_query_reads_the_newest_comment_id(self, *_):
+        self.assertIn("newest: comments(last: 1)", review_threads.REVIEW_HISTORY_QUERY)
+
+    def test_listing_version_depends_on_newest_comment(self, *_):
+        a = {"id": "A", "comments": {"totalCount": 2},
+             "newest": {"nodes": [{"databaseId": 11}]}}
+        a_replaced = dict(a, newest={"nodes": [{"databaseId": 12}]})
+        no_newest = {"id": "A", "comments": {"totalCount": 2}}
+
+        self.assertNotEqual(review_threads.listing_version([a]),
+                            review_threads.listing_version([a_replaced]))
+        self.assertNotEqual(review_threads.listing_version([a]),
+                            review_threads.listing_version([no_newest]))
+        self.assertEqual(review_threads.listing_version([no_newest]),
+                         review_threads.listing_version(
+                             [dict(no_newest, newest={"nodes": []})]),
+                         "an empty newest connection reads as no newest comment")
 
     def test_listing_version_depends_on_order_and_counts(self, *_):
         a = {"id": "A", "comments": {"totalCount": 2}}
