@@ -17,6 +17,26 @@ have() { command -v "$1" >/dev/null 2>&1; }
 run() { printf '$ %s\n' "$*"; "$@" 2>&1 || printf '(exit %s)\n' "$?"; }
 
 OS="$(uname -s)"
+DOCKER_DAEMON_JSON="${DOCKER_DAEMON_JSON:-/etc/docker/daemon.json}"
+SUDOERS_PATHS="${SUDOERS_PATHS:-/etc/sudoers /etc/sudoers.d}"
+read -r -a SUDOERS <<< "${SUDOERS_PATHS}"
+
+# Daemon settings that decide what the Docker daemon exposes. Anything else in
+# daemon.json (registry auth, proxy URLs with credentials) is never printed.
+DAEMON_NETWORK_KEYS="hosts ip bip ipv6 fixed-cidr fixed-cidr-v6 default-address-pools
+iptables ip6tables userland-proxy icc userns-remap live-restore no-new-privileges tls tlsverify"
+
+# Prints only the DAEMON_NETWORK_KEYS settings of the daemon.json on stdin.
+daemon_network_settings() {
+    python3 -c '
+import json, sys
+keys = sys.argv[1].split()
+settings = json.load(sys.stdin)
+shown = {key: settings[key] for key in keys if key in settings}
+print(json.dumps(shown, indent=2, sort_keys=True))
+print("(%d other setting(s) not shown)" % (len(settings) - len(shown)))
+' "${DAEMON_NETWORK_KEYS}"
+}
 
 section "Host"
 run uname -srm
@@ -27,15 +47,16 @@ if [ "${OS}" = Linux ]; then
     run ip -brief address
     run ip route
 else
-    ifconfig | awk '/^[a-z]/ { iface = $1 } /inet / { print iface, $2 }'
+    ifconfig | awk '/^[a-z]/ { iface = $1 } $1 == "inet" || $1 == "inet6" { print iface, $2 }'
     run route -n get default
 fi
 
-section "Listening TCP sockets"
+section "Listening sockets (TCP and UDP)"
 if [ "${OS}" = Linux ]; then
-    run sudo ss -Htlnp
+    run sudo ss -Htulnp
 else
     run sudo lsof -nP -iTCP -sTCP:LISTEN
+    run sudo lsof -nP -iUDP
 fi
 
 section "Container ports"
@@ -44,8 +65,14 @@ if have docker; then
         printf -- '-- docker context %s\n' "${context}"
         docker --context "${context}" ps --format '{{.Names}}\t{{.Ports}}' 2>&1 || true
     done
-    if [ "${OS}" = Linux ]; then
-        run sudo cat /etc/docker/daemon.json
+    if [ "${OS}" = Linux ] && sudo test -e "${DOCKER_DAEMON_JSON}"; then
+        printf '$ network settings of %s\n' "${DOCKER_DAEMON_JSON}"
+        if have python3; then
+            sudo cat "${DOCKER_DAEMON_JSON}" | daemon_network_settings 2>/dev/null \
+                || echo "(not valid JSON; not printed)"
+        else
+            echo "(python3 not installed; not printed, since it may hold credentials)"
+        fi
     fi
 else
     echo "docker not installed"
@@ -83,13 +110,14 @@ fi
 
 section "Root-equivalent accounts"
 if [ "${OS}" = Linux ]; then
-    run getent group sudo
-    run getent group docker
-    run sudo grep -rh NOPASSWD /etc/sudoers /etc/sudoers.d
+    for group in sudo wheel admin docker; do
+        getent group "${group}" || echo "no ${group} group"
+    done
 else
     run dscl . -read /Groups/admin GroupMembership
-    run sudo grep -rh NOPASSWD /etc/sudoers /etc/sudoers.d
 fi
+# Every sudoers rule, with or without a password: either grants root.
+run sudo grep -rhvE '^[[:space:]]*(#|$)' "${SUDOERS[@]}"
 
 section "SSH server"
 if have sshd; then

@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+# Copyright 2026 Michael Murray
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#    http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""Tests for ``tools/fleet/security-inventory.sh``.
+
+The script reads a host's exposure through system commands (``ss``,
+``lsof``, ``getent``, ``docker``, ``sudo`` ...). Each test runs it with a
+``PATH`` holding only stub versions of those commands, plus the few real
+tools the script itself needs, so the report is deterministic and nothing
+on the machine running the tests is consulted. The stub ``sudo`` runs its
+command unprivileged; the sudoers files and Docker daemon configuration are
+fixtures, located through the ``SUDOERS_PATHS`` and ``DOCKER_DAEMON_JSON``
+overrides.
+
+What is pinned is what the inventory must not miss and must not leak:
+IPv6 addresses on macOS, UDP listeners, every root-equivalent group and
+every sudoers rule (not only passwordless ones), and only the network
+settings of ``daemon.json``, never credentials stored beside them.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import textwrap
+import unittest
+
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+_SCRIPT = os.path.join(_REPO_ROOT, "tools", "fleet", "security-inventory.sh")
+
+_REAL_TOOLS = ("awk", "cat", "grep", "id", "test")
+
+_LINUX_STUBS = {
+    "uname": 'if [ "$1" = -s ]; then echo Linux; else echo "Linux 6.0 x86_64"; fi',
+    "hostname": "echo stubhost",
+    "ip": 'echo "ip $*"',
+    "ss": 'echo "ss $*"; echo "udp UNCONN 0 0 0.0.0.0:5353 users:((\\"mdns\\"))"',
+    "sudo": 'exec "$@"',
+    "getent": textwrap.dedent("""\
+        case "$2" in
+            sudo) echo "sudo:x:27:alice" ;;
+            docker) echo "docker:x:999:flowtree" ;;
+            *) exit 2 ;;
+        esac"""),
+    "docker": textwrap.dedent("""\
+        if [ "$1" = context ]; then echo default; exit 0; fi
+        printf 'controller\\t0.0.0.0:7780->7780/tcp\\n'"""),
+}
+
+_DARWIN_STUBS = {
+    "uname": 'if [ "$1" = -s ]; then echo Darwin; else echo "Darwin 24.0 arm64"; fi',
+    "hostname": "echo stubmac",
+    "ifconfig": textwrap.dedent("""\
+        printf 'en0: flags=8863<UP> mtu 1500\\n'
+        printf '\\tinet6 fe80::1%%en0 prefixlen 64 scopeid 0x4\\n'
+        printf '\\tinet 192.0.2.10 netmask 0xffffff00 broadcast 192.0.2.255\\n'
+        printf '\\tinet6 2001:db8::10 prefixlen 64 autoconf secured\\n'
+        printf '\\tether 00:00:5e:00:53:01\\n'"""),
+    "route": 'echo "route $*"',
+    "lsof": 'echo "lsof $*"',
+    "sudo": 'exec "$@"',
+    "dscl": 'echo "GroupMembership: root alice"',
+    "defaults": "exit 1",
+}
+
+
+class SecurityInventoryTestBase(unittest.TestCase):
+    """Builds a stub ``PATH`` and the sudoers fixtures, and runs the script."""
+
+    stubs = _LINUX_STUBS
+    with_python = True
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="security-inventory-")
+        self.addCleanup(shutil.rmtree, self.root)
+        self.bin = os.path.join(self.root, "bin")
+        os.mkdir(self.bin)
+        real_tools = _REAL_TOOLS + (("python3",) if self.with_python else ())
+        for tool in real_tools:
+            path = shutil.which(tool)
+            self.assertIsNotNone(path, "the test needs %s on PATH" % tool)
+            os.symlink(path, os.path.join(self.bin, tool))
+        for name, body in self.stubs.items():
+            self._stub(name, body)
+
+        sudoers_dir = os.path.join(self.root, "sudoers.d")
+        os.mkdir(sudoers_dir)
+        self.sudoers = os.path.join(self.root, "sudoers")
+        self._write(self.sudoers, textwrap.dedent("""\
+            # User privilege specification
+            root ALL=(ALL:ALL) ALL
+
+            %wheel ALL=(ALL) ALL
+              alice ALL=(ALL) NOPASSWD: ALL
+            """))
+        self._write(os.path.join(sudoers_dir, "flowtree"), "bob ALL=(ALL) ALL\n")
+        self.sudoers_paths = "%s %s" % (self.sudoers, sudoers_dir)
+        self.daemon_json = os.path.join(self.root, "daemon.json")
+
+    def _write(self, path, content):
+        with open(path, "w") as handle:
+            handle.write(content)
+
+    def _stub(self, name, body):
+        path = os.path.join(self.bin, name)
+        self._write(path, "#!%s\n%s\n" % (shutil.which("bash"), body))
+        os.chmod(path, 0o755)
+
+    def run_inventory(self):
+        """Runs the script on the stub ``PATH`` and returns its stdout."""
+        env = {
+            "PATH": self.bin,
+            "HOME": self.root,
+            "SUDOERS_PATHS": self.sudoers_paths,
+            "DOCKER_DAEMON_JSON": self.daemon_json,
+        }
+        result = subprocess.run(
+            [shutil.which("bash"), _SCRIPT], capture_output=True, text=True,
+            timeout=60, env=env, cwd=self.root)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("== Done ==", result.stdout)
+        return result.stdout
+
+
+class LinuxInventoryTests(SecurityInventoryTestBase):
+
+    def test_lists_tcp_and_udp_listeners(self):
+        out = self.run_inventory()
+        self.assertIn("== Listening sockets (TCP and UDP) ==", out)
+        self.assertIn("ss -Htulnp", out)
+        self.assertIn("0.0.0.0:5353", out)
+
+    def test_reports_every_root_equivalent_group(self):
+        out = self.run_inventory()
+        self.assertIn("sudo:x:27:alice", out)
+        self.assertIn("docker:x:999:flowtree", out)
+        self.assertIn("no wheel group", out)
+        self.assertIn("no admin group", out)
+
+    def test_reports_password_and_passwordless_sudoers_rules(self):
+        out = self.run_inventory()
+        self.assertIn("root ALL=(ALL:ALL) ALL", out)
+        self.assertIn("%wheel ALL=(ALL) ALL", out)
+        self.assertIn("alice ALL=(ALL) NOPASSWD: ALL", out)
+        self.assertIn("bob ALL=(ALL) ALL", out)
+        self.assertNotIn("User privilege specification", out)
+
+    def test_reports_published_container_ports(self):
+        out = self.run_inventory()
+        self.assertIn("-- docker context default", out)
+        self.assertIn("0.0.0.0:7780->7780/tcp", out)
+
+    def test_daemon_json_shows_network_settings_and_withholds_the_rest(self):
+        self._write(self.daemon_json, json.dumps({
+            "hosts": ["unix:///var/run/docker.sock", "tcp://0.0.0.0:2375"],
+            "userns-remap": "default",
+            "proxies": {"http-proxy": "http://user:proxy-secret@proxy:3128"},
+            "registry-mirrors": ["https://mirror-user:mirror-secret@mirror"],
+        }))
+        out = self.run_inventory()
+        self.assertIn("tcp://0.0.0.0:2375", out)
+        self.assertIn('"userns-remap": "default"', out)
+        self.assertIn("(2 other setting(s) not shown)", out)
+        self.assertNotIn("proxy-secret", out)
+        self.assertNotIn("mirror-secret", out)
+        self.assertNotIn("proxies", out)
+
+    def test_daemon_json_with_no_network_settings_shows_none(self):
+        self._write(self.daemon_json, json.dumps({"auths": {"r": {"auth": "c2VjcmV0"}}}))
+        out = self.run_inventory()
+        self.assertIn("(1 other setting(s) not shown)", out)
+        self.assertNotIn("c2VjcmV0", out)
+
+    def test_invalid_daemon_json_is_not_printed(self):
+        self._write(self.daemon_json, '{"proxies": "http://u:broken-secret@p", ')
+        out = self.run_inventory()
+        self.assertIn("(not valid JSON; not printed)", out)
+        self.assertNotIn("broken-secret", out)
+
+    def test_missing_daemon_json_prints_no_settings(self):
+        out = self.run_inventory()
+        self.assertNotIn("network settings of", out)
+
+
+class LinuxInventoryWithoutPythonTests(SecurityInventoryTestBase):
+
+    with_python = False
+
+    def test_daemon_json_is_withheld_when_it_cannot_be_filtered(self):
+        self._write(self.daemon_json, '{"proxies": "http://u:nopython-secret@p"}')
+        out = self.run_inventory()
+        self.assertIn("python3 not installed; not printed", out)
+        self.assertNotIn("nopython-secret", out)
+
+
+class DarwinInventoryTests(SecurityInventoryTestBase):
+
+    stubs = _DARWIN_STUBS
+
+    def test_lists_ipv4_and_ipv6_addresses(self):
+        out = self.run_inventory()
+        self.assertIn("en0: 192.0.2.10", out)
+        self.assertIn("en0: 2001:db8::10", out)
+        self.assertIn("en0: fe80::1%en0", out)
+        self.assertNotIn("00:00:5e:00:53:01", out)
+
+    def test_lists_tcp_and_udp_listeners(self):
+        out = self.run_inventory()
+        self.assertIn("lsof -nP -iTCP -sTCP:LISTEN", out)
+        self.assertIn("lsof -nP -iUDP", out)
+
+    def test_reports_admin_group_and_every_sudoers_rule(self):
+        out = self.run_inventory()
+        self.assertIn("GroupMembership: root alice", out)
+        self.assertIn("%wheel ALL=(ALL) ALL", out)
+        self.assertIn("bob ALL=(ALL) ALL", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

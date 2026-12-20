@@ -25,28 +25,30 @@ general terms. Facts about a particular deployment (host names, addresses,
 which hosts hold what) do not belong in it, or anywhere else in this public
 repository.
 
-## Where the system stands
+## Where the platform stands
 
-Verified against the code on master:
+What the code on master does by default, as any reader of this repository
+can see; how a particular deployment is configured on top of it stays in
+the operator's own records:
 
-| Surface | Today |
+| Surface | Platform default |
 |---|---|
-| Controller HTTP API (`FlowTreeApiEndpoint`, port 7780) | No authentication of its own; it relies on whatever fronts it. The controller compose file publishes it on every interface of the controller host, not only loopback. Submitting a job here runs code on the fleet. |
-| Node transport (`NodeProxy`, port 7766) | Plaintext TCP. Only the controller listens (host Servers set `server.port=-1` and connect outbound), and the controller compose file publishes 7766 on every interface. Confidentiality rests on the network underneath (today, the tailnet's WireGuard). The optional `group.proxy.password` mode is `PBEWithMD5AndDES`, which is classically weak and not a fix. Deserialization is locked down (`PeerObjectInputStream` refuses every class descriptor), so the exposure is impersonation, not object injection: anyone who can connect can act as a peer, receive jobs and the credentials serialized with them, and possibly send jobs. |
-| ar-manager | Public, through a tunnel, for remote MCP clients and for agents (which cannot see the tailnet). Jobs authenticate with an HMAC temporary token; interactive clients with OAuth. It is the real front door for remote submission. |
-| Tailnet | Carries FlowTree traffic today, and is the only encryption 7766 has. It also holds every personal device, old machines and devices shared from other accounts, so without access rules any of them can reach 7766 and 7780. Peers on the same switch already talk directly over the LAN (Tailscale reports a direct LAN endpoint), but the tailnet's reach is far wider than the switch. |
-| GitHub | Public repository. Agents act on PR descriptions, review comments, Copilot threads and CI output: text that strangers can write. Self-hosted runners serve this repository; several workflows check `head.repo.full_name == github.repository`, but not all have been audited. Every merge to master is installed on every host automatically. |
+| Controller HTTP API (`FlowTreeApiEndpoint`) | No authentication of its own; it relies on whatever fronts it. The controller compose file publishes it on every interface of the controller host, not only loopback. Submitting a job here runs code on the fleet. |
+| Node transport (`NodeProxy`) | Plaintext TCP. Only the controller listens (host Servers set `server.port=-1` and connect outbound), and the controller compose file publishes the port on every interface. Confidentiality rests on the network underneath. The optional `group.proxy.password` mode is `PBEWithMD5AndDES`, which is classically weak and not a fix. Deserialization is locked down (`PeerObjectInputStream` refuses every class descriptor), so the exposure is impersonation, not object injection: anyone who can connect can act as a peer, receive jobs and the credentials serialized with them, and possibly send jobs. |
+| ar-manager | Built to be reachable from outside the operator's network, by remote MCP clients and by agents. Jobs authenticate with an HMAC temporary token; interactive clients with OAuth. It is the front door for remote submission. |
+| Overlay network | A deployment that carries FlowTree traffic over an overlay VPN inherits that network's reach: without access rules, every device on it can reach the controller's ports. |
+| GitHub | Agents act on PR descriptions, review comments, Copilot threads and CI output: text that strangers can write to a public repository. Several workflows that reach self-hosted runners check `head.repo.full_name == github.repository`, but not all have been audited. The fleet's deploy path installs what merges to master. |
 | Slack | Messages can start jobs. |
-| Host privilege | On Linux, the service account is in the `docker` group (root-equivalent), and native Nodes run jobs as that account. The agent image grants `agent ALL=(ALL) NOPASSWD:ALL`. |
-| Credentials | One SSH key per host with push access; the Claude token serialized into each job. |
+| Host privilege | On Linux, the service account the host install creates is in the `docker` group (root-equivalent), and native Nodes run jobs as that account. The agent image grants its agent account passwordless sudo. |
+| Credentials | Hosts push with SSH keys of their own; the Claude token is serialized into each job. |
 | Egress | Unrestricted. The exfiltration guard is a hook inside the agent's tools, not a network control. |
 
 ## Direction
 
 ### 1. The switch is the network
 
-The hosts share a physical switch, yet FlowTree traffic uses tailnet names
-and can leave the switch when it does not have to. The target is a mode in
+When the hosts share a physical switch, FlowTree traffic addressed by
+overlay-network names can still leave the switch when it does not have to. The target is a mode in
 which a FlowTree host talks only on its wired interface, only to the private
 subnet, and reaches the internet (where it must) only through a proxy that
 the operator controls.
@@ -61,21 +63,20 @@ the operator controls.
 - **Binding.** The controller compose file publishes 7766 and 7780 on the
   wired address and loopback only, not on every interface. Host Servers
   already listen on nothing. How a specific host address behaves under the
-  controller host's container runtime (Colima forwards published ports
-  through its own process) is checked before this changes; a host firewall
-  rule achieves the same and does not depend on it.
+  controller host's container runtime (some runtimes forward published
+  ports through a process of their own) is checked before this changes; a
+  host firewall rule achieves the same and does not depend on it.
 - **Host firewall.** Inbound: only the private subnet, only the ports in use.
   Outbound: only the private subnet. nftables on Linux, pf on macOS, both
   written by `fleet linux host` / its macOS counterpart. Docker publishes
   ports through its own iptables chains, which bypass ordinary INPUT rules,
   so the Linux rules go in `DOCKER-USER`.
-- **Plaintext on the switch.** Leaving the tailnet removes the only
-  encryption 7766 has today. The owner has decided the switch is trusted
-  for this until section 2 lands: every device on it is a lab machine, and
-  its one path out is a mobile router that connects outbound to the ISP's
-  router over Wi-Fi and accepts nothing inbound. That router is the
-  subnet's gateway and the natural place for the egress controls of
-  section 7.
+- **Plaintext on the switch.** Leaving an overlay network removes the only
+  encryption the Node transport has in such a deployment. That is sound
+  only where every device on the switch is trusted and the switch's path
+  out accepts nothing inbound; the owner has decided that holds until
+  section 2 lands. The subnet's gateway is the natural place for the
+  egress controls of section 7.
 
 ### 2. Mutual TLS, with post-quantum key exchange
 
@@ -193,14 +194,16 @@ practical:
 **Phase 0: now, mostly configuration.**
 
 1. Inventory exposure on every host with `tools/fleet/security-inventory.sh`
-   (read-only: listening sockets, published container ports, firewall,
-   tailnet serve/funnel, public tunnels, root-equivalent accounts, SSH
-   settings), and check from outside the network that nothing answers.
-2. Tailnet access rules: only the operator's administration devices and the
-   fleet reach the fleet, and only the fleet reaches 7766 and 7780.
+   (read-only: TCP and UDP listeners, published container ports, firewall,
+   overlay-network serve/funnel, public tunnels, root-equivalent accounts,
+   SSH settings), keep its output in the operator's own records, and check
+   from outside the network that nothing answers.
+2. Overlay-network access rules: only the operator's administration devices
+   and the fleet reach the fleet, and only the fleet reaches the
+   controller's ports.
 3. Bind the controller's published ports to the addresses that need them.
-4. Host firewalls: inbound from the private subnet (and the tailnet, while
-   it carries administration) only.
+4. Host firewalls: inbound from the private subnet (and the overlay
+   network, while it carries administration) only.
 5. Hardware-key two-factor authentication on the owner's GitHub account;
    remove long-lived write tokens from fleet hosts.
 6. Audit workflows for fork guards.
