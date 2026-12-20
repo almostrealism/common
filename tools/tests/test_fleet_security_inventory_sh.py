@@ -20,13 +20,15 @@ The script reads a host's exposure through system commands (``ss``,
 tools the script itself needs, so the report is deterministic and nothing
 on the machine running the tests is consulted. The stub ``sudo`` runs its
 command unprivileged; the sudoers files and Docker daemon configuration are
-fixtures, located through the ``SUDOERS_PATHS`` and ``DOCKER_DAEMON_JSON``
+fixtures, located through the ``SUDOERS_FILE`` and ``DOCKER_DAEMON_JSON``
 overrides.
 
 What is pinned is what the inventory must not miss and must not leak:
-IPv6 addresses on macOS, UDP listeners, every root-equivalent group and
-every sudoers rule (not only passwordless ones), and only the network
-settings of ``daemon.json``, never credentials stored beside them.
+IPv6 addresses on macOS, UDP listeners, every uid 0 account, every
+root-equivalent group and every sudoers rule (not only passwordless ones,
+and including those reached through ``#include``/``@include`` directives),
+a failure to list Docker contexts, and only the network settings of
+``daemon.json``, never credentials stored beside them.
 """
 
 import json
@@ -40,7 +42,7 @@ import unittest
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 _SCRIPT = os.path.join(_REPO_ROOT, "tools", "fleet", "security-inventory.sh")
 
-_REAL_TOOLS = ("awk", "cat", "grep", "id", "test")
+_REAL_TOOLS = ("awk", "cat", "grep", "id", "ls", "test")
 
 _LINUX_STUBS = {
     "uname": 'if [ "$1" = -s ]; then echo Linux; else echo "Linux 6.0 x86_64"; fi',
@@ -49,6 +51,12 @@ _LINUX_STUBS = {
     "ss": 'echo "ss $*"; echo "udp UNCONN 0 0 0.0.0.0:5353 users:((\\"mdns\\"))"',
     "sudo": 'exec "$@"',
     "getent": textwrap.dedent("""\
+        if [ "$1" = passwd ]; then
+            echo "root:x:0:0:root:/root:/bin/bash"
+            echo "alice:x:1000:1000::/home/alice:/bin/bash"
+            echo "toor:pw-hash-secret:0:0::/root:/bin/sh"
+            exit 0
+        fi
         case "$2" in
             sudo) echo "sudo:x:27:alice" ;;
             docker) echo "docker:x:999:flowtree" ;;
@@ -71,7 +79,9 @@ _DARWIN_STUBS = {
     "route": 'echo "route $*"',
     "lsof": 'echo "lsof $*"',
     "sudo": 'exec "$@"',
-    "dscl": 'echo "GroupMembership: root alice"',
+    "dscl": textwrap.dedent("""\
+        if [ "$2" = -list ]; then printf 'root 0\\nalice 501\\nbackdoor 0\\n'; exit 0; fi
+        echo 'GroupMembership: root alice'"""),
     "defaults": "exit 1",
 }
 
@@ -101,12 +111,21 @@ class SecurityInventoryTestBase(unittest.TestCase):
         self._write(self.sudoers, textwrap.dedent("""\
             # User privilege specification
             root ALL=(ALL:ALL) ALL
+            #includes are not a directive without whitespace
 
             %wheel ALL=(ALL) ALL
               alice ALL=(ALL) NOPASSWD: ALL
-            """))
+            #1001 ALL=(ALL) ALL
+            #includedir sudoers.d
+            @include "EXTRA"
+            @include host-%h
+            """).replace("EXTRA", os.path.join(self.root, "extra")))
         self._write(os.path.join(sudoers_dir, "flowtree"), "bob ALL=(ALL) ALL\n")
-        self.sudoers_paths = "%s %s" % (self.sudoers, sudoers_dir)
+        self._write(os.path.join(sudoers_dir, "disabled.bak"), "mallory ALL=(ALL) ALL\n")
+        self._write(os.path.join(sudoers_dir, "flowtree~"), "trudy ALL=(ALL) ALL\n")
+        self._write(os.path.join(self.root, "extra"),
+                    "dave ALL=(ALL) NOPASSWD: ALL\n#include sudoers\n")
+        self._write(os.path.join(self.root, "host-stubhost"), "carol ALL=(ALL) ALL\n")
         self.daemon_json = os.path.join(self.root, "daemon.json")
 
     def _write(self, path, content):
@@ -123,7 +142,7 @@ class SecurityInventoryTestBase(unittest.TestCase):
         env = {
             "PATH": self.bin,
             "HOME": self.root,
-            "SUDOERS_PATHS": self.sudoers_paths,
+            "SUDOERS_FILE": self.sudoers,
             "DOCKER_DAEMON_JSON": self.daemon_json,
         }
         result = subprocess.run(
@@ -156,11 +175,59 @@ class LinuxInventoryTests(SecurityInventoryTestBase):
         self.assertIn("alice ALL=(ALL) NOPASSWD: ALL", out)
         self.assertIn("bob ALL=(ALL) ALL", out)
         self.assertNotIn("User privilege specification", out)
+        self.assertNotIn("#includes are not", out)
+
+    def test_numeric_user_id_rule_is_not_taken_for_a_comment(self):
+        out = self.run_inventory()
+        self.assertIn("#1001 ALL=(ALL) ALL", out)
+
+    def test_follows_sudoers_includes_as_sudo_does(self):
+        out = self.run_inventory()
+        self.assertIn("-- %s/flowtree\n" % os.path.join(self.root, "sudoers.d"), out)
+        self.assertIn("dave ALL=(ALL) NOPASSWD: ALL", out)
+        self.assertIn("carol ALL=(ALL) ALL", out)
+        self.assertNotIn("mallory", out)
+        self.assertNotIn("trudy", out)
+        self.assertEqual(1, out.count("root ALL=(ALL:ALL) ALL"),
+                         "an include cycle must be read once")
+
+    def test_missing_include_targets_are_reported(self):
+        self._write(self.sudoers, "#includedir /nonexistent.d\n@include /nonexistent\n")
+        out = self.run_inventory()
+        self.assertIn("-- /nonexistent.d/ (not found)", out)
+        self.assertIn("-- /nonexistent (not found)", out)
+
+    def test_reports_every_uid_zero_account_without_password_fields(self):
+        out = self.run_inventory()
+        self.assertIn("uid 0: root", out)
+        self.assertIn("uid 0: toor", out)
+        self.assertNotIn("uid 0: alice", out)
+        self.assertNotIn("pw-hash-secret", out)
 
     def test_reports_published_container_ports(self):
         out = self.run_inventory()
         self.assertIn("-- docker context default", out)
         self.assertIn("0.0.0.0:7780->7780/tcp", out)
+
+    def test_docker_context_failure_is_reported(self):
+        self._stub("docker", 'echo "cannot read context store" >&2; exit 3')
+        out = self.run_inventory()
+        self.assertIn("(docker context ls failed with exit 3; container ports NOT listed)", out)
+        self.assertIn("cannot read context store", out)
+
+    def test_no_docker_contexts_is_reported(self):
+        self._stub("docker", "exit 0")
+        out = self.run_inventory()
+        self.assertIn("(no docker contexts; container ports NOT listed)", out)
+
+    def test_failing_context_is_reported(self):
+        self._stub("docker", textwrap.dedent("""\
+            if [ "$1" = context ]; then echo remote; exit 0; fi
+            echo "cannot connect" >&2; exit 1"""))
+        out = self.run_inventory()
+        self.assertIn("-- docker context remote", out)
+        self.assertIn("cannot connect", out)
+        self.assertIn("(exit 1; container ports NOT listed)", out)
 
     def test_daemon_json_shows_network_settings_and_withholds_the_rest(self):
         self._write(self.daemon_json, json.dumps({
@@ -224,6 +291,9 @@ class DarwinInventoryTests(SecurityInventoryTestBase):
     def test_reports_admin_group_and_every_sudoers_rule(self):
         out = self.run_inventory()
         self.assertIn("GroupMembership: root alice", out)
+        self.assertIn("uid 0: root", out)
+        self.assertIn("uid 0: backdoor", out)
+        self.assertNotIn("uid 0: alice", out)
         self.assertIn("%wheel ALL=(ALL) ALL", out)
         self.assertIn("bob ALL=(ALL) ALL", out)
 

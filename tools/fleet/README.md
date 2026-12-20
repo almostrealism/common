@@ -221,14 +221,16 @@ existing `python-tests` CI step, which already discovers
 
 `security-inventory.sh` prints, without changing anything, what one host
 exposes: its IPv4 and IPv6 addresses, listening TCP and UDP sockets (with
-owners, through sudo), the ports each Docker context publishes and the
-network settings of the Docker daemon (never the rest of `daemon.json`,
-which can hold credentials), its firewall rules, its Tailscale serve and
-funnel settings, any public tunnel configuration, the accounts with
-root-equivalent access (the `sudo`, `wheel`, `admin` and `docker` groups,
-and every sudoers rule, with or without a password), its SSH server
-settings, and on macOS whether an Apple account is signed in. Run it on
-each host as an administrator:
+owners, through sudo), the ports each Docker context publishes (saying so
+when the contexts cannot be listed) and the network settings of the Docker
+daemon (never the rest of `daemon.json`, which can hold credentials), its
+firewall rules, its Tailscale serve and funnel settings, any public tunnel
+configuration, the accounts with root-equivalent access (every uid 0
+account, the `sudo`, `wheel`, `admin` and `docker` groups, and every rule
+sudo reads, with or without a password, following `#include`/`@include`
+and `#includedir`/`@includedir` from `/etc/sudoers` as sudo does), its SSH
+server settings, and on macOS whether an Apple account is signed in. Run
+it on each host as an administrator:
 
 ```bash
 tools/fleet/security-inventory.sh > inventory-$(hostname -s).txt

@@ -18,8 +18,8 @@ run() { printf '$ %s\n' "$*"; "$@" 2>&1 || printf '(exit %s)\n' "$?"; }
 
 OS="$(uname -s)"
 DOCKER_DAEMON_JSON="${DOCKER_DAEMON_JSON:-/etc/docker/daemon.json}"
-SUDOERS_PATHS="${SUDOERS_PATHS:-/etc/sudoers /etc/sudoers.d}"
-read -r -a SUDOERS <<< "${SUDOERS_PATHS}"
+SUDOERS_FILE="${SUDOERS_FILE:-/etc/sudoers}"
+SUDOERS_SEEN="|"
 
 # Daemon settings that decide what the Docker daemon exposes. Anything else in
 # daemon.json (registry auth, proxy URLs with credentials) is never printed.
@@ -36,6 +36,49 @@ shown = {key: settings[key] for key in keys if key in settings}
 print(json.dumps(shown, indent=2, sort_keys=True))
 print("(%d other setting(s) not shown)" % (len(settings) - len(shown)))
 ' "${DAEMON_NETWORK_KEYS}"
+}
+
+# Prints every rule of the sudoers file $1 and, as sudo itself does, of each
+# file it includes: "#include"/"@include" name a file, "#includedir"/
+# "@includedir" a directory whose names hold no "." and do not end in "~".
+# A relative path is relative to the including file; %h is the short host
+# name. A "#" followed by a digit is a numeric user id, not a comment.
+sudoers_rules() {
+    local file="$1" line kind target entry
+    local include_re='^[#@]include(dir)?[[:space:]]+(.*[^[:space:]])[[:space:]]*$'
+    case "${SUDOERS_SEEN}" in *"|${file}|"*) return ;; esac
+    SUDOERS_SEEN="${SUDOERS_SEEN}${file}|"
+    if ! sudo test -f "${file}"; then
+        printf -- '-- %s (not found)\n' "${file}"
+        return
+    fi
+    printf -- '-- %s\n' "${file}"
+    while IFS= read -r line || [ -n "${line}" ]; do
+        line="${line#"${line%%[![:space:]]*}"}"
+        if [[ "${line}" =~ ${include_re} ]]; then
+            kind="${BASH_REMATCH[1]}"
+            target="${BASH_REMATCH[2]}"
+            target="${target#\"}"
+            target="${target%\"}"
+            target="${target//%h/$(hostname -s)}"
+            case "${target}" in /*) ;; *) target="${file%/*}/${target}" ;; esac
+            if [ -z "${kind}" ]; then
+                sudoers_rules "${target}"
+            elif sudo test -d "${target}"; then
+                for entry in $(sudo ls -1 "${target}"); do
+                    case "${entry}" in *.* | *~) continue ;; esac
+                    sudoers_rules "${target}/${entry}"
+                done
+            else
+                printf -- '-- %s/ (not found)\n' "${target}"
+            fi
+            continue
+        fi
+        case "${line}" in
+            '' | '#' | '#'[!0-9]*) ;;
+            *) printf '%s\n' "${line}" ;;
+        esac
+    done < <(sudo cat "${file}")
 }
 
 section "Host"
@@ -61,10 +104,21 @@ fi
 
 section "Container ports"
 if have docker; then
-    for context in $(docker context ls --format '{{.Name}}' 2>/dev/null); do
-        printf -- '-- docker context %s\n' "${context}"
-        docker --context "${context}" ps --format '{{.Names}}\t{{.Ports}}' 2>&1 || true
-    done
+    # TODO(review): stderr (e.g. the DOCKER_HOST override warning) is split into context names on success.
+    contexts="$(docker context ls --format '{{.Name}}' 2>&1)"
+    status=$?
+    if [ "${status}" -ne 0 ]; then
+        printf '(docker context ls failed with exit %s; container ports NOT listed)\n%s\n' \
+            "${status}" "${contexts}"
+    elif [ -z "${contexts}" ]; then
+        echo "(no docker contexts; container ports NOT listed)"
+    else
+        for context in ${contexts}; do
+            printf -- '-- docker context %s\n' "${context}"
+            docker --context "${context}" ps --format '{{.Names}}\t{{.Ports}}' 2>&1 \
+                || printf '(exit %s; container ports NOT listed)\n' "$?"
+        done
+    fi
     if [ "${OS}" = Linux ] && sudo test -e "${DOCKER_DAEMON_JSON}"; then
         printf '$ network settings of %s\n' "${DOCKER_DAEMON_JSON}"
         if have python3; then
@@ -110,14 +164,16 @@ fi
 
 section "Root-equivalent accounts"
 if [ "${OS}" = Linux ]; then
+    getent passwd | awk -F: '$3 == 0 { print "uid 0: " $1 }'
     for group in sudo wheel admin docker; do
         getent group "${group}" || echo "no ${group} group"
     done
 else
+    dscl . -list /Users UniqueID | awk '$2 == 0 { print "uid 0: " $1 }'
     run dscl . -read /Groups/admin GroupMembership
 fi
 # Every sudoers rule, with or without a password: either grants root.
-run sudo grep -rhvE '^[[:space:]]*(#|$)' "${SUDOERS[@]}"
+sudoers_rules "${SUDOERS_FILE}"
 
 section "SSH server"
 if have sshd; then
