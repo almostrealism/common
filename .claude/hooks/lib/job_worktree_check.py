@@ -43,12 +43,14 @@ It blocks every route into another worktree that a tool call exposes:
     from standard input, a command name such as ``$cmd`` or the ``"$script"`` of
     ``eval`` / ``bash -c`` that expands such a variable) is blocked, since it could name any worktree. A
     ``GIT_DIR`` / ``GIT_WORK_TREE`` assignment is a target like ``git -C``, as is
-    one the session inherits from its environment, and
-    the body of a ``<(...)`` / ``>(...)`` process substitution is read as a
+    one the session inherits from its environment (a relative one from every
+    directory the command moves to), and a tree's git directory, including a
+    linked tree's ``.git/worktrees/<name>``, counts as that tree. The body of a
+    ``<(...)`` / ``>(...)`` process substitution is read as a
     subshell. A here-document body is data, read only for the command
     substitutions it expands, and a ``<<`` shift in arithmetic starts none; a
     ``trap`` action is read as commands from each directory it may run in, and a
-    ``BASH_ENV`` startup script as commands; ``source`` searches ``PATH``;
+    ``BASH_ENV`` startup script, assigned or inherited, as commands; ``source`` searches ``PATH``;
     ``$PWD`` / ``$OLDPWD`` follow each move and ``cd``
     searches ``CDPATH`` as the shell does; a script whose quoting cannot be parsed
     is blocked;
@@ -66,6 +68,7 @@ the hook payload on stdin; exits 2 with the reason on stderr to block.
 """
 
 import glob
+import itertools
 import json
 import os
 import re
@@ -83,7 +86,6 @@ SUBAGENT_TOOLS = frozenset({"Agent", "Task"})
 DIRECTORY_CHANGERS = frozenset({"cd", "pushd"})
 STACK_POPPER = "popd"
 DECLARATION_COMMANDS = frozenset({"export", "declare", "typeset", "local", "readonly"})
-# TODO(review): a GIT_DIR naming a linked tree's admin dir (.git/worktrees/<name>) may not resolve to that tree.
 GIT_DIRECTORY_VARIABLES = ("GIT_DIR", "GIT_WORK_TREE")
 GIT_DIRECTORY_ASSIGNMENT = re.compile(r"(?:GIT_DIR|GIT_WORK_TREE)=(.+)", re.DOTALL)
 STARTUP_SCRIPT_ASSIGNMENT = re.compile(r"BASH_ENV=(.+)", re.DOTALL)
@@ -196,12 +198,46 @@ def other_worktree(path, project):
     if directory is None:
         return None
     own = _git_paths(project)
+    if own is None:
+        return None
+    administered = _administered_tree(directory, own[1])
+    if administered is not None:
+        return administered if administered != own[0] else None
     there = _git_paths(directory)
-    if own is None or there is None:
+    if there is None:
         return None
     if there[0] != own[0] and there[1] == own[1]:
         return there[0]
     return None
+
+
+def _administered_tree(directory, common):
+    """Top level of the working tree whose git directory holds ``directory``, else None.
+
+    A git directory is not inside any working tree, so ``git rev-parse`` finds no
+    top level there, yet ``GIT_DIR`` / ``--git-dir`` naming it selects that tree's
+    ``HEAD`` and index. Under the shared ``common`` directory, ``worktrees/<name>``
+    is a linked tree's git directory and names the tree in its ``gitdir`` file; the
+    rest of ``common`` is the main tree's, whose top level is its parent unless the
+    repository is bare. Returns None for a path outside ``common``, and for a linked
+    tree whose ``gitdir`` file cannot be read.
+    """
+    common = os.path.realpath(common)
+    directory = os.path.realpath(directory)
+    if os.path.commonpath([directory, common]) != common:
+        return None
+    linked = os.path.relpath(directory, os.path.join(common, "worktrees"))
+    if linked != os.curdir and not linked.startswith(os.pardir):
+        name = linked.split(os.sep)[0]
+        try:
+            with open(os.path.join(common, "worktrees", name, "gitdir"), encoding="utf-8") as handle:
+                gitdir = handle.read().strip()
+        except OSError:
+            return None
+        return os.path.realpath(os.path.dirname(gitdir)) if gitdir else None
+    if os.path.basename(common) != ".git":
+        return None
+    return os.path.dirname(common)
 
 
 def _directory_operand(changer, tokens, start):
@@ -508,6 +544,32 @@ def _bash_destinations(command, base, env, script=None, depth=0):
     env["PWD"] = current
     yield from _trap_destinations(command, current, env, traps, depth)
     return current
+
+
+def _inherited_startup_destinations(command, directory, env):
+    """``(target, path)`` for each directory the ``BASH_ENV`` script the session inherits reaches.
+
+    Every non-interactive shell the command starts runs that script first, so it is
+    read like one the command assigns: from ``directory``, and unresolvable when
+    it changes the directory the shell's own commands then start in. A command that
+    names the file, or ``BASH_ENV`` itself, may rewrite it first, so it is
+    unresolvable. Otherwise a name that is not a file is skipped, as the shell
+    skips it.
+    """
+    name = env.get("BASH_ENV")
+    if not name:
+        return
+    path = _resolve_target(name, directory, env, command)
+    # TODO(review): the basename test is a raw substring, unlike the word-bounded mention in _script_file_destinations.
+    named = "BASH_ENV" in command or (path is not None and os.path.basename(path) in command)
+    if path is not None and not os.path.isfile(path) and not named:
+        return
+    if named:
+        yield SCRIPT_NAMED_AGAIN.format(name=name), None
+        return
+    moved = yield from _script_file_destinations(command, directory, env, name, 0)
+    if moved is not None and moved != directory:
+        yield STARTUP_MOVES.format(name=name), None
 
 
 def _trap_destinations(command, directory, env, traps, depth, signals_only=False):
@@ -1160,14 +1222,12 @@ def decide(payload, environ=None):
         tree = other_worktree(cwd, project)
         if tree:
             return _block(REASON_BASH_CWD.format(tree=tree, project=project), project)
-        for name in GIT_DIRECTORY_VARIABLES:
-            value = env.get(name)
-            tree = other_worktree(os.path.join(cwd or project, value), project) if value else None
-            if tree:
-                return _block(REASON_BASH_INHERITED.format(name=name, value=value, tree=tree,
-                                                           project=project), project)
-        for target, resolved in _bash_destinations(tool_input.get("command") or "",
-                                                   cwd or project, env):
+        inherited = [(name, env[name]) for name in GIT_DIRECTORY_VARIABLES if env.get(name)]
+        command = tool_input.get("command") or ""
+        start = cwd or project
+        bases = [start]
+        for target, resolved in itertools.chain(_inherited_startup_destinations(command, start, env),
+                                                _bash_destinations(command, start, env)):
             if resolved is None:
                 return _block(REASON_BASH_UNRESOLVED.format(target=target, project=project),
                               project)
@@ -1175,6 +1235,13 @@ def decide(payload, environ=None):
             if tree:
                 return _block(REASON_BASH_TARGET.format(target=target, tree=tree,
                                                         project=project), project)
+            bases.append(resolved)
+        for base in bases:
+            for name, value in inherited:
+                tree = other_worktree(os.path.join(base, os.path.expanduser(value)), project)
+                if tree:
+                    return _block(REASON_BASH_INHERITED.format(name=name, value=value, tree=tree,
+                                                               project=project), project)
     if tool.startswith("mcp__"):
         for argument in PATH_ARGUMENTS:
             path = tool_input.get(argument)

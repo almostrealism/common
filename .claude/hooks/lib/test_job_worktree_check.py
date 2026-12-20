@@ -547,6 +547,74 @@ class JobWorktreeTests(unittest.TestCase):
             self.assertAllowed(self._decide("Bash", {"command": "git status"},
                                             env=dict(self.job, **{name: value})))
 
+    def test_git_directory_of_other_worktree_blocked(self):
+        """A linked tree's git directory (``.git/worktrees/<name>``) selects that tree's HEAD and index."""
+        admin = os.path.join(self.project, ".git", "worktrees", os.path.basename(self.tree))
+        self.assertEqual(self.core.other_worktree(admin, self.project), self.tree)
+        self.assertEqual(self.core.other_worktree(os.path.join(admin, "HEAD"), self.project), self.tree)
+        for command in ("GIT_DIR=.git/worktrees/other-tree git status",
+                        "git --git-dir=.git/worktrees/other-tree commit -m x",
+                        f"git --git-dir {admin} log"):
+            self._assert_bash_blocked(command)
+        decision = self._decide("Bash", {"command": "git status"}, env=dict(self.job, GIT_DIR=admin))
+        self.assertBlocked(decision)
+        self.assertIn("GIT_DIR", decision["reason"])
+        self.assertBlocked(self._decide("Write", {"file_path": os.path.join(admin, "HEAD")}))
+        for command in ("GIT_DIR=.git git status", "git --git-dir=.git/worktrees log",
+                        "GIT_DIR=.git/objects git status"):
+            self.assertAllowed(self._decide("Bash", {"command": command}))
+
+    def test_main_git_directory_from_linked_worktree_blocked(self):
+        """From a linked tree, the main tree's ``.git`` selects the main tree."""
+        env = {"AR_FLOWTREE_JOB": "1", "CLAUDE_PROJECT_DIR": self.tree}
+        main_git = os.path.join(self.project, ".git")
+        decision = self._decide("Bash", {"command": f"GIT_DIR={main_git} git status"},
+                                cwd=self.tree, env=env)
+        self.assertBlocked(decision)
+        self.assertIn(self.project, decision["reason"])
+        admin = os.path.join(main_git, "worktrees", os.path.basename(self.tree))
+        self.assertAllowed(self._decide("Bash", {"command": f"GIT_DIR={admin} git status"},
+                                        cwd=self.tree, env=env))
+
+    def test_administered_tree_without_gitdir_file_is_none(self):
+        """A ``worktrees/<name>`` entry whose ``gitdir`` file is missing names no tree."""
+        common = os.path.join(self.root, "bare-common")
+        os.makedirs(os.path.join(common, "worktrees", "gone"), exist_ok=True)
+        self.assertIsNone(self.core._administered_tree(os.path.join(common, "worktrees", "gone"), common))
+        self.assertIsNone(self.core._administered_tree(os.path.join(common, "objects"), common))
+        self.assertIsNone(self.core._administered_tree(self.unrelated, common))
+
+    def test_relative_inherited_git_variable_follows_directory_changes(self):
+        """A relative inherited ``GIT_WORK_TREE`` / ``GIT_DIR`` resolves from wherever the command moves to."""
+        for name, value in (("GIT_WORK_TREE", "other-tree"), ("GIT_DIR", "other-tree/.git")):
+            env = dict(self.job, **{name: value})
+            for command in ("cd .. && git status", "pushd .. && git add -A", "git -C .. status"):
+                decision = self._decide("Bash", {"command": command}, env=env)
+                self.assertBlocked(decision)
+                self.assertIn(name, decision["reason"], command)
+            for command in ("git status", "cd sub && git status", "ls .."):
+                self.assertAllowed(self._decide("Bash", {"command": command}, env=env))
+
+    def test_inherited_bash_env_startup_script_is_read(self):
+        """Every shell the command starts runs the ``BASH_ENV`` file the session inherits."""
+        escape = self._write_script("inherited-escape.sh", "cd ../other-tree && git push\n")
+        mover = self._write_script("inherited-mover.sh", "cd ..\n")
+        harmless = self._write_script("inherited-harmless.sh", "set -u\n")
+        decision = self._decide("Bash", {"command": "bash -c 'git status'"},
+                                env=dict(self.job, BASH_ENV=escape))
+        self.assertBlocked(decision)
+        decision = self._decide("Bash", {"command": "bash -c 'cd other-tree && git push'"},
+                                env=dict(self.job, BASH_ENV=mover))
+        self.assertBlocked(decision)
+        self.assertIn("changes the directory a later shell starts in", decision["reason"])
+        for command in (f"echo 'cd ..' > {harmless}; bash -c true", "echo 'cd ..' >> $BASH_ENV"):
+            decision = self._decide("Bash", {"command": command}, env=dict(self.job, BASH_ENV=harmless))
+            self.assertBlocked(decision)
+            self.assertIn("may write before running it", decision["reason"], command)
+        for value in (harmless, os.path.join(self.root, "no-such-startup.sh")):
+            self.assertAllowed(self._decide("Bash", {"command": "bash -c 'git status'"},
+                                            env=dict(self.job, BASH_ENV=value)))
+
     def test_popd_returns_to_the_directory_pushd_left(self):
         """``popd`` restores the directory before the matching ``pushd``; one past that stack is unknown."""
         for command in ("pushd ../unrelated; popd; cd ../other-tree",
