@@ -17,7 +17,6 @@
 package org.almostrealism.hardware.test;
 
 import io.almostrealism.concurrent.DefaultLatchSemaphore;
-import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.streams.Semaphore;
 import org.almostrealism.hardware.HardwareException;
 import org.almostrealism.hardware.ctx.SubmissionStream;
@@ -62,7 +61,6 @@ import static org.junit.Assert.assertNull;
  */
 public class MetalCommandRunnerSignalWaitTest extends TestSuiteBase {
 	/** Keeps each buffer open until its wait closes it (see the class documentation). */
-	// TODO(review): per-test overrideQuietCommit calls here and in SemaphoreChainBatchingTest are now redundant with this rule.
 	@Rule
 	public final QuietCommitPin quietCommit = new QuietCommitPin();
 
@@ -156,15 +154,14 @@ public class MetalCommandRunnerSignalWaitTest extends TestSuiteBase {
 	 * <p>The second buffer is committed with nothing waiting for it, so its completed handler may
 	 * drain it before it is waited for, which leaves the wait nothing to settle; what that wait must
 	 * never do is fall back to waiting for the buffer's completion. The third buffer stays open
-	 * until it is waited for, because the quiet delay is set longer than the test, so its wait
-	 * registers before the buffer is committed and is always settled by the signal, which keeps
-	 * the signal path covered deterministically.</p>
+	 * until it is waited for, because {@link QuietCommitPin} holds the quiet delay longer than the
+	 * test, so its wait registers before the buffer is committed and is always settled by the
+	 * signal, which keeps the signal path covered deterministically.</p>
 	 */
 	@Test(timeout = 120000)
 	public void laterClosedBufferDefersToCompletion() {
 		boolean bridges = MetalCommandRunner.enableHostSignaledBridges;
 		MetalCommandRunner.enableHostSignaledBridges = true;
-		Destroyable quiet = SubmissionStream.overrideQuietCommit((int) TimeUnit.SECONDS.toMicros(120));
 
 		try {
 			withRunner(WINDOW_MICROS, MetalCommandRunner::new, runner -> {
@@ -200,7 +197,6 @@ public class MetalCommandRunnerSignalWaitTest extends TestSuiteBase {
 			});
 		} finally {
 			MetalCommandRunner.enableHostSignaledBridges = bridges;
-			quiet.destroy();
 		}
 	}
 
@@ -217,7 +213,6 @@ public class MetalCommandRunnerSignalWaitTest extends TestSuiteBase {
 	public void heldBufferIsSettledBySignalOnceCommitted() {
 		boolean bridges = MetalCommandRunner.enableHostSignaledBridges;
 		MetalCommandRunner.enableHostSignaledBridges = true;
-		Destroyable quiet = SubmissionStream.overrideQuietCommit((int) TimeUnit.SECONDS.toMicros(120));
 
 		try {
 			withRunner(WINDOW_MICROS, MetalCommandRunner::new, runner -> {
@@ -252,7 +247,6 @@ public class MetalCommandRunnerSignalWaitTest extends TestSuiteBase {
 			});
 		} finally {
 			MetalCommandRunner.enableHostSignaledBridges = bridges;
-			quiet.destroy();
 		}
 	}
 
