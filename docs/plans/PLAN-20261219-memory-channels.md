@@ -463,13 +463,22 @@ quota is added.
 
 Results are de-duplicated before they are cut to `limit`:
 - by id;
-- then by near-identity, using cosine similarity at or above the store's merge threshold between
-  the reconstructed vectors. ar-memory does this on the result set, where it already holds the
-  vectors. Of a near-identical pair, the workstream's own row is kept; otherwise the newer row is
-  kept.
+- then by near-identity, using cosine similarity at or above the store's merge threshold
+  (`NEAR_DUPLICATE_SIMILARITY_THRESHOLD`). ar-memory does this on the result set. `search` keeps
+  only FAISS positions and distances today, not vectors, so it fetches each hit's vector with
+  `index.reconstruct` (the indexes are `IndexFlatL2`), as `_find_near_duplicates` already does.
+  Of a near-identical pair, the workstream's own row is kept; otherwise the newer row is kept.
 
 The pair an agent creates by storing the same note to its branch and to a channel therefore
 appears once.
+
+**Reformulated rows.** A reformulated (dual-text) row is indexed by its rewrite, which is why
+store-time merging never merges one (§1.1). Read-time de-duplication only hides a row from one
+result set, so it may compare them, but two separate rewrites of the same note need not land
+within the threshold of each other. With reformulation on (`reformulateOnStore`), a note stored
+to both a branch and a channel can therefore still appear twice. Stage 3 acceptance 5 is run
+with the origin repository's real `reformulateOnStore` setting so this case is measured, not
+assumed away.
 
 ### 5.3 `workstream_context` and `consult`
 
@@ -815,9 +824,11 @@ against the deployed service and its response); the baseline file exists.
    controller's count. It reports the count, not the ids, because health answers without
    authentication and an unauthenticated caller should not be able to enumerate workspaces
    (§11, Q15).
-2. With a token scoped to a test workspace, a store, search, list, branch lookup and delete
-   against a channel row of the main workspace are each refused (403 or 404), and the same calls
-   with the main workspace's scope succeed.
+2. With a token scoped to a test workspace, a call to each of the seven scoped endpoints (store,
+   search, branch lookup, namespaces, list, delete and import) against a channel row of the main
+   workspace is refused (403 or 404) or, for the read endpoints, returns no channel rows. The
+   same calls with the main workspace's scope succeed. Stage 1 has no channel tools yet, so the
+   channel row is written directly through ar-memory with the controller's token.
 3. The Stage 0 replay set returns identical ids in identical order.
 4. A message sent by a live job is archived (visible in `workstream_context`) with authentication
    on.
