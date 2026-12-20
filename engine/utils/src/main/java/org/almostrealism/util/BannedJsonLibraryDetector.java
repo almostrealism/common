@@ -19,6 +19,7 @@ package org.almostrealism.util;
 import org.almostrealism.io.Console;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -147,8 +148,12 @@ public class BannedJsonLibraryDetector extends PolicyViolationDetector {
 	/**
 	 * Scans one source file for each of the three rules.
 	 *
+	 * <p>A file that cannot be read fails the scan rather than being skipped, since an
+	 * unread file could hold a banned reference.</p>
+	 *
 	 * @param file the file to scan
 	 * @return this detector for chaining
+	 * @throws UncheckedIOException if the file cannot be read
 	 */
 	@Override
 	public BannedJsonLibraryDetector scanFile(Path file) {
@@ -156,8 +161,7 @@ public class BannedJsonLibraryDetector extends PolicyViolationDetector {
 		try {
 			source = Files.readString(file);
 		} catch (IOException e) {
-			warn("Could not read file " + file, e);
-			return this;
+			throw new UncheckedIOException("Could not read source file " + file, e);
 		}
 
 		List<String> lines = source.lines().toList();
@@ -465,6 +469,7 @@ public class BannedJsonLibraryDetector extends PolicyViolationDetector {
 	 *
 	 * @param args the root directory to scan; the current directory if none is given
 	 * @throws IOException           if the tree cannot be walked
+	 * @throws UncheckedIOException  if a source file cannot be read
 	 * @throws IllegalStateException if any violation is found, which fails the build
 	 */
 	public static void main(String[] args) throws IOException {
