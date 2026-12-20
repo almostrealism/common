@@ -477,7 +477,9 @@ question.
   - Dispatch refuses to start a job whose target branch already has a non-terminal job
     (SUBMITTED, WAITING or STARTED) that was submitted earlier, anywhere in the fleet. Jobs on one
     branch start in submission order (FIFO), so a later job cannot overtake a queued earlier one.
-    A held job stays SUBMITTED with `waitReason=branch-busy:<jobId>` (see F7).
+    A held job is stored in the same persisted WAITING state as an `after_job_ids` job, with
+    `waitReason=branch-busy:<jobId>` (see F7), so `recoverPendingJobs` does not re-dispatch it
+    after a restart. It is released when that job reaches a terminal status.
   - This replaces the host-local `WorkspaceLock` as the correctness mechanism; the lock stays as a
     local safety net.
   - An explicit `concurrent_on_branch=true` exists for the rare case of jobs that are known to
@@ -634,14 +636,15 @@ that caused the wait, so the design also changes routing.
   and identifies each server by a host identity, not by the connection's source address. Today
   every server behind the NAT shows as `/192.168.65.1`.
 - **A new tool, `fleet_status()`** (read-only, safe for agents), lists hosts → nodes with labels,
-  state, current job, queue and report age. For each SUBMITTED job it gives `waitReason`, one of:
+  state, current job, queue and report age. For each SUBMITTED or WAITING job it gives
+  `waitReason`, one of:
   - `no-node-matches-labels:<labels>`
   - `all-matching-nodes-busy:<nodes>`
   - `queued-on:<node>-behind:<jobId>`
   - `branch-busy:<jobId>` (F2)
   - `waiting-for:<jobIds>` (F2)
   - `delayed-until:<t>`
-- **`waitReason` is also returned by `workstream_get_job`** for a SUBMITTED job.
+- **`waitReason` is also returned by `workstream_get_job`** for a SUBMITTED or WAITING job.
 - **Busy-aware relay.** The relay forwards to a peer that has an idle node matching the job's
   labels, falling back to the shortest queue. Today it picks a uniformly random peer (§2.3).
   Turning on the existing `weightPeers` is not enough by itself, because it weights by a
@@ -961,7 +964,9 @@ ar-manager, not mocked tests. Stage 0 comes first so that every later stage can 
 - Submit two jobs to one branch with no dependency. The second does not start until the first
   finishes, on any combination of hosts, and the log shows its `waitReason`.
 - Restart the controller while B is WAITING. B is still WAITING afterwards (it was not
-  re-dispatched by `recoverPendingJobs`) and is released when A finishes.
+  re-dispatched by `recoverPendingJobs`) and is released when A finishes. The same holds for a
+  job held only by `branch-busy`: after a restart it is still WAITING and does not start before
+  the earlier job on its branch finishes.
 - Merge or close the pull request of B's branch while B is WAITING. B ends CANCELLED, like the
   branch's SUBMITTED and STARTED jobs.
 - Pass `queue_behind_inflight`. The call is refused at the schema boundary.

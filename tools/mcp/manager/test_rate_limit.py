@@ -152,6 +152,33 @@ class TestRateLimit(_LimiterTestCase):
             self.assertEqual(429, _call(limiter, token=_SHARED, session=f"drop-{i}")[0])
         self.assertEqual(before, len(limiter._buckets))
 
+    def test_sweep_drops_admitted_buckets_whose_window_has_closed(self):
+        limiter = _limiter(rpm=5)
+        clock = [1000.0]
+        with patch.object(auth.time, "monotonic", side_effect=lambda: clock[0]):
+            for i in range(20):
+                self.assertEqual(200, _call(limiter, token=_SHARED, session=f"rot-{i}")[0])
+                clock[0] += 61.0
+            token_key = f"token:{auth._token_digest(_SHARED)}"
+            self.assertEqual({f"{token_key}/session:rot-19", token_key},
+                             set(limiter._buckets))
+
+    def test_sweep_keeps_buckets_with_a_request_inside_the_window(self):
+        limiter = _limiter(rpm=2)
+        clock = [1000.0]
+        with patch.object(auth.time, "monotonic", side_effect=lambda: clock[0]):
+            self.assertEqual(200, _call(limiter, token=_STATIC, session="live")[0])
+            self.assertEqual(200, _call(limiter, token=_STATIC, session="live")[0])
+            clock[0] += 30.0
+            self.assertEqual(200, _call(limiter, token=_SHARED, session="other")[0])
+            clock[0] += 31.0
+            self.assertEqual(200, _call(limiter, token=_SHARED, session="other")[0])
+            self.assertNotIn(f"token:{auth._token_digest(_STATIC)}/session:live",
+                             limiter._buckets)
+            self.assertEqual(2, len(limiter._buckets[
+                f"token:{auth._token_digest(_SHARED)}/session:other"]))
+            self.assertEqual(429, _call(limiter, token=_SHARED, session="other")[0])
+
     def test_session_request_counts_against_session_and_token_buckets(self):
         limiter = _limiter(rpm=3)
         scope = {"headers": [(b"authorization", f"Bearer {_SHARED}".encode()),

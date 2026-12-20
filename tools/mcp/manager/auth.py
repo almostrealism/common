@@ -892,7 +892,10 @@ class RateLimitMiddleware:
         other caller is checked by a sweep that runs at most once a window,
         so a caller that is refused and then goes quiet has its counted
         refusals written within two windows of its last record, by the next
-        request any caller makes.
+        request any caller makes. The same sweep drops every admission bucket
+        whose newest request is older than the window, so a client that keeps
+        changing its session id or source address cannot grow the limiter's
+        state without bound.
 
         Args:
             key: The rate-limit key of the request being handled.
@@ -907,6 +910,9 @@ class RateLimitMiddleware:
             if self._last_sweep is None or now - self._last_sweep >= self.window:
                 self._last_sweep = now
                 keys = list(self._refusals)
+                cutoff = now - self.window
+                for k in [k for k, ts in self._buckets.items() if not ts or ts[-1] <= cutoff]:
+                    del self._buckets[k]
             flushed = []
             for k in keys:
                 entry = self._refusals.get(k)

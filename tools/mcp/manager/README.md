@@ -1129,7 +1129,9 @@ unscoped/superadmin token.
   temporary token and per token and MCP session for a static token, so one busy
   session does not throttle another. The session id is client-chosen, so every
   session of a static token also counts against a token-wide bucket of four times
-  the per-caller limit, which rotating session ids cannot lift. A refused call gets a structured 429 body
+  the per-caller limit, which rotating session ids cannot lift. A once-a-minute sweep drops
+  every bucket with no request inside the window, so rotating session ids or addresses cannot
+  grow the limiter's memory either. A refused call gets a structured 429 body
   (`rate_limited`, `retry_after`, `limit_per_minute`). A GitHub rate limit reached
   through the controller proxy is returned the same way, never as an empty success.
 - Tools withheld from agent jobs that change shared state (workspace and
