@@ -71,8 +71,8 @@ public class ReusableInstructionSetTests extends TestSuiteBase {
 	 * second operation must share the instruction set of the first, so exactly one kernel is compiled;
 	 * with it off, each operation compiles its own. Reuse is decided by the shared instruction cache of
 	 * {@link org.almostrealism.hardware.DefaultComputer}, keyed by signature, before any compute
-	 * context is asked to compile, so the key a context files its compiled instruction sets under
-	 * cannot change this count.
+	 * context is asked to compile, so the key under which a context stores its compiled instruction
+	 * sets cannot change this count.
 	 *
 	 * <p>The first operation is evaluated again after the second has been compiled, so a context
 	 * that replaced or destroyed the first instruction set when compiling the second would fail
