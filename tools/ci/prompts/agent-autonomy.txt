@@ -60,8 +60,15 @@ Then fill the report in as you go.
 2. Read `${REPORT_DIR}/README.md`, every row of `${REPORT_DIR}/ledger.tsv` and the newest
    `${REPORT_DIR}/AUTONOMY-*.md` reports. Note which improvement each earlier round made, and
    whether its live demonstration was done or is still pending.
-3. Call `memory_recall` with namespace "qa-autonomy" and `tracker_search_tasks` for the follow-up
-   tasks earlier rounds filed, so you continue from them rather than start over.
+3. Before any other tracker call, call `tracker_list_projects` and take this repository's
+   project: the one whose releases are named for it (for example `Common` followed by a
+   version). The tracker's list and search tools span every repository's project unless given a
+   `project_id`, and task creation refuses a call without one, so pass that `project_id` on
+   every `tracker_create_task`, `tracker_search_tasks` and `tracker_list_tasks` call this round
+   makes, starting with the search below.
+4. Call `memory_recall` with namespace "qa-autonomy" and `tracker_search_tasks`, with that
+   `project_id`, for the follow-up tasks earlier rounds filed, so you continue from them rather
+   than start over.
 
 ## 2. Demonstrate the previous round's improvement against the live controller
 
@@ -172,12 +179,8 @@ the improvement needs a Node of a particular kind, say which label.
 
 Also file one tracker task with `tracker_create_task` titled "Demonstrate the agent-autonomy
 round's improvement live: <what>", in this repository's project, carrying the same steps, so the
-demonstration is tracked even if the next round is late. `tracker_create_task` refuses a call
-without a `project_id`, and the tracker's list and search tools span every repository's project
-unless given one. So before your first tracker call, resolve this repository's project id with
-`tracker_list_projects` (the project whose releases are named for this repository, for example
-`Common` followed by a version) and pass that `project_id` on every `tracker_create_task`,
-`tracker_search_tasks` and `tracker_list_tasks` call this round makes.
+demonstration is tracked even if the next round is late. Pass it the `project_id` you resolved
+in section 1.
 
 ## 8. File follow-ups for the next candidates
 

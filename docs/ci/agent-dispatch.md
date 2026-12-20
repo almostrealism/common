@@ -177,9 +177,11 @@ count of QA rounds, so adding a round does not raise it. `flaky-qa`,
 `test_the_concept_pilot_does_not_raise_the_open_pr_limit`,
 `test_the_generalization_pilot_does_not_raise_the_open_pr_limit`,
 `test_the_backlog_triage_pilot_does_not_raise_the_open_pr_limit`,
-`test_the_security_pilot_does_not_raise_the_open_pr_limit` and
-`test_the_autonomy_pilot_does_not_raise_the_open_pr_limit` (which read the
-pilots from the test file's `_PILOTS` list) pin the value, so it changes on purpose.
+`test_the_security_pilot_does_not_raise_the_open_pr_limit` (which read the
+pilots from the test file's `_PILOTS` list) and
+`test_the_autonomy_pilot_does_not_raise_the_open_pr_limit` (in
+`tools/tests/test_autonomy_qa_dispatch.py`, with the autonomy round's other
+checks) pin the value, so it changes on purpose.
 
 `plan-next-task` keeps **exactly one** planning round open, because every round
 rewrites the single `docs/plans/MANAGER_LOG.md` and two open at once cannot both

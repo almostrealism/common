@@ -1538,6 +1538,17 @@ class PromptBuilderTests(unittest.TestCase):
         self.assertNotRegex(text, r"PR #\d+")
         self.assertNotRegex(text, r"PLAN-\d{8}")
 
+    def test_agent_autonomy_resolves_its_project_before_the_first_tracker_call(self):
+        """The tracker's search and list tools span every repository's project
+        unless given a `project_id`, so the round must resolve this repository's
+        project with `tracker_list_projects` before its first tracker search —
+        the history search in section 1 — not only before filing tasks."""
+        text = _read(os.path.join(_PROMPT_DIR, "agent-autonomy.txt"))
+        self.assertLess(text.index("tracker_list_projects"),
+                        text.index("tracker_search_tasks"))
+        self.assertLess(text.index("tracker_list_projects"),
+                        text.index("tracker_create_task"))
+
 
 if __name__ == "__main__":
     unittest.main()
