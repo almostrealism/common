@@ -27,9 +27,10 @@ the owner. This plan does three things:
    live acceptance criteria, and an observability layer so the next round of failures can be
    studied from records rather than from the orchestrator's recollection.
 
-<!-- TODO(review): docs/CLAUDE.md forbids citing source line numbers; consider dropping the ~50 `File:NNN` suffixes in favour of class/method names. -->
-No production code changes on this branch. Code references are to `origin/master` at
-`e89d826f52`. Paths abbreviated `…/` are under `flowtree/runtime/src/main/java/io/flowtree/`.
+No production code changes on this branch. Code references name the class and method (or the
+Python function) and were checked against `origin/master` at `e89d826f52`; following
+`docs/CLAUDE.md`, they carry no line numbers. Paths abbreviated `…/` are under
+`flowtree/runtime/src/main/java/io/flowtree/`.
 Times are UTC. The dependent application repository is referred to only by that description.
 The two Mac agent hosts seen in the records are called **Mac host A** and **Mac host B**.
 
@@ -38,19 +39,19 @@ The two Mac agent hosts seen in the records are called **Mac host A** and **Mac 
 The investigation itself ran into the observability gap the owner describes:
 
 - **Nothing records who submitted a job.** The controller has a `submittedBy` column
-  (`…/controller/JobStatsStore.java:165-188`, `…/controller/PendingJob.java:126-127`), but
+  (`JobStatsStore.recordJobSubmitted`, `PendingJob.toJson`), but
   `workstream_submit_task` never sends it (no `submittedBy` anywhere in
-  `tools/mcp/manager/*.py`). Only Slack submissions fill it (`…/slack/StandardJob.java:209`).
+  `tools/mcp/manager/*.py`). Only Slack submissions fill it (`…/slack/StandardJob.request`).
   An orchestrator job and a CI auto-review job cannot be told apart, except by guessing from the
   prompt text.
 - **Refused calls leave no record.** A submission refused by the collision guard
-  (`workstream_submit_tools.py:1410-1461`) returns an error to the caller and nothing else. So the
+  (`_collision_rejection` in `workstream_submit_tools.py`) returns an error to the caller and nothing else. So the
   refused HPC resubmission in incident 2 cannot be seen anywhere.
 - **Tool calls are logged only to stderr, before the call runs, and without the outcome.**
-  `_audit` (`tools/mcp/manager/auth.py:457-462`) writes `tool=… token=… params=…` with strings cut
-  at 80 characters. It goes to a `StreamHandler(sys.stderr)` (`tools/mcp/manager/config.py:55-60`)
-  and is called by hand in each tool. Submit logs `prompt_len`, not the prompt
-  (`workstream_submit_tools.py:907-910`).
+  `_audit` (`tools/mcp/manager/auth.py`) writes `tool=… token=… params=…` with strings cut
+  at 80 characters. It goes to a `StreamHandler(sys.stderr)` (the `ar-manager.audit` logger in
+  `tools/mcp/manager/config.py`) and is called by hand in each tool. Submit logs `prompt_len`,
+  not the prompt (the `_audit` call in `workstream_submit_task`).
 - **Calls made inside the client are invisible to the server.** The orchestrator's
   self-scheduled wake-ups (incident 4) are scheduled by the client session and never reach
   ar-manager.
@@ -69,7 +70,7 @@ fetch them. PR links are to the public repository.
 | # | Date | Incident | Verdict | Evidence |
 |---|------|----------|---------|----------|
 | 1 | 12-20 | HPC inventory job ran 79 min and cost $32.68. It kept its findings in gitignored `target/`, committed nothing and opened no PR, yet was recorded as **SUCCESS**. `enforce_changes` was not set. | **Confirmed** | Job `11c08598-9e0a-41ae-8c89-b238a75497de`: started 07:10:34, finished 08:29:52, `totalCostUsd` 32.68, `state` SUCCESS, no `commitHash` or `pullRequestUrl`. Harness status at 08:29:48: "Review phase skipped: the primary phase made no changes". Its own memory: scratch in `target/hpc-inventory/` (gitignored). |
-| 1a | 12-20 | The "`commit_error` 404, `pr_error` 503" the owner was shown are not job outcomes. | **Clarified** | They come from `workstream_context` (`workstream_tools.py:995-1094`): `commit_error` is the GitHub Compare call failing with 404 because the branch never reached origin. The 503 is a `github_pr_find` failure the job recorded in its own memory. Neither has any effect on job status. |
+| 1a | 12-20 | The "`commit_error` 404, `pr_error` 503" the owner was shown are not job outcomes. | **Clarified** | They come from `workstream_context` (`tools/mcp/manager/workstream_tools.py`): `commit_error` is the GitHub Compare call failing with 404 because the branch never reached origin. The 503 is a `github_pr_find` failure the job recorded in its own memory. Neither has any effect on job status. |
 | 2 | 12-20 | Four HPC steps were submitted in sequence with `queue_behind_inflight=true`, intended to run one after another. Steps 1 and 2 ran concurrently on the same branch. Step 4 started at once, found no inputs and BLOCKED. A later delayed resubmission was refused by the collision guard, whose suggested fix was the same flag. | **Confirmed** (the refused resubmission is **unconfirmed**: refusals are not recorded) | `30e4ec54-d5b2-4fc3-8743-617b76f1393c` submitted 11:29:16, started 11:29:21. `0ca66c48-38d4-4513-8d3f-cf1fcf7d5dd4` submitted 11:29:23, started 11:29:31. `b66084b6-0cbe-4717-8b01-f1816dab47bc` submitted 11:29:28, started 11:33:57. `86a7849d-57fc-4f56-9e12-1dbd4e5b7f13` submitted 11:29:42, started 11:29:45, BLOCKED 11:30:27 (`missing_resource`, $0.69). Steps 1-3 ran on Mac host B (agent accounts 0, 2 and 1); step 4 ran on Mac host A. |
 | 3 | 12-20 | The orchestrator told the owner jobs were "waiting for a free Mac" and running "on the same Mac". `b66084b6` stayed SUBMITTED for 4.5 minutes while step 4, submitted 14 s later, started on another Mac within 3 s. | **Partly confirmed** | Timings as in row 2. `agent_options` (the only fleet view) returned, at 11:50 on 12-20, three nodes, all with address `/192.168.65.1`, `busy: null` and `labels: null`. The owner's figure of 8 Mac nodes cannot be checked from any tool. The routing decision behind the 4.5-minute wait is not recorded (§2.3). |
 | 4 | 12-18..20 | Eight self-scheduled checks on a pair of PRs, 40-60 minutes apart and not requested by the owner, launched a fix job on almost every pass. There is no completion notification to the orchestrator. | **Partly confirmed** | The self-scheduling happens inside the client and is not recorded anywhere the investigation can read. Candidate PRs: [#1382](https://github.com/almostrealism/common/pull/1382) (36 jobs from 12-18 00:09 to 12-19 23:14) and [#1401](https://github.com/almostrealism/common/pull/1401) (10 jobs from 12-20 00:22 to 06:51). Most of those are CI auto-review jobs; because MCP submissions carry no `submittedBy`, the orchestrator's share cannot be separated. That there is no completion path to an interactive session is **confirmed in code** (§2.4). |
@@ -83,7 +84,7 @@ fetch them. PR links are to the public repository.
 | 11 | 12-18 | **(new)** Two jobs ran concurrently on one branch and the push failed. | **Confirmed** | On `project/mcp-schema-bound-arguments`, `e9da374b-6c85-4830-ba6d-463d15fba529` ("The owner has rejected this branch. Independent…", an orchestrator-style prompt) finished 16:15:35. `0a269348-0375-43c1-9f95-a676270dba90` FAILED at 16:17:02: "Unresolved conflicts remain after onPushConflict()". Its work was pushed to a `rescue/` branch. Same root cause as incident 2. |
 | 12 | 12-20 | **(new)** A probe job and two review jobs were routed to a newly added fleet host that could not clone the repository. | **Confirmed**; the submitter of the probe is **unconfirmed** | `129a6506-d720-42ad-84da-747acfea335f` (description `hostname; id -un; nvidia-smi -L; …`) at 00:50, `a9493387-641f-4a04-bb4b-ab317cccabfb` at 01:38 and `3121d03e-dc01-45d1-b5f9-45965f743de1` at 02:33 all FAILED with `Permission denied (publickey)`. A node is given jobs before it has proved it can clone. |
 | 13 | 12-20 | **(new)** An implementation job was dispatched against a plan whose status was `proposed`, whose owner questions were unanswered and whose required Maven modules did not exist. | **Confirmed** | `1ed29329-d682-4132-9e23-426ec25d3e3e` (`project/java-mcp-servers`) BLOCKED `missing_resource` after 1 min ($1.24), citing the plan's `status: proposed` and unanswered §8 questions. |
-| 14 | 12-20 | **(new, observability)** The harness status line reports the wrong duration, and the token totals cannot be reconciled with the cost. | **Confirmed** (cause unconfirmed) | `11c08598` ran 79 minutes, yet its harness message reads "PRIMARY complete — success in 3s" (08:29:47). `throughput_window` for its workstream reports `coverage: full` but `output: 3221` tokens and 13 turns for $33.37 of spend. The duration is taken from the CLI's final `result` line (`flowtree/agents/.../agent/ClaudeCodeRunner.java:550-616`); a long session that ends with a short resumed segment, or a subagent's `result` object, would explain it. Not verified. |
+| 14 | 12-20 | **(new, observability)** The harness status line reports the wrong duration, and the token totals cannot be reconciled with the cost. | **Confirmed** (cause unconfirmed) | `11c08598` ran 79 minutes, yet its harness message reads "PRIMARY complete — success in 3s" (08:29:47). `throughput_window` for its workstream reports `coverage: full` but `output: 3221` tokens and 13 turns for $33.37 of spend. The duration is taken from the `duration_ms` of the last `result` object in the CLI output (`ClaudeCodeRunner.parseClaudeNdjson` in `flowtree/agents`); a long session that ends with a short resumed segment, or a subagent's `result` object, would explain it. Not verified. The completed plan `PLAN-20261123-killed-primary-degraded-not-failed.md` added a measured wall-clock fallback there, but only for a signal-like exit with no reported duration, so it does not cover a clean exit that reports a short one. |
 
 Not counted as orchestrator incidents, but they share platform causes: CI auto-review re-ran
 on #1382 in loops of 4, 9 and 4 "No quality gate reported a finding" jobs (`workstream_context`
@@ -98,20 +99,21 @@ Each subsection separates the **platform cause** from the **judgement error**.
 ### 2.1 SUCCESS means "the process exited cleanly", not "the job delivered" (incidents 1, 6, 7)
 
 **Platform.** The job's status is decided in `CodingAgentJobEvent.statusFor`
-(`…/jobs/CodingAgentJobEvent.java:821-899`):
+(`…/jobs/CodingAgentJobEvent.java`):
 
 - A job that committed nothing and left nothing uncommitted is SUCCESS unless `enforceChanges` was
   set. `GitCommitHandler.handle` logs "Nothing committed in the primary repository" and sets
-  `successful = true` (`…/jobs/GitCommitHandler.java:189-193`).
-- `enforce_changes` defaults to `False` in the tool (`workstream_submit_tools.py:63`) and to off in
-  the controller (`EnforceChangesConfig`). Even when it is set, a job that never commits ends
-  DEGRADED, not FAILED (`CodingAgentJobEvent.java:874-879`).
+  `successful = true`.
+- `enforce_changes` defaults to `False` in the tool (`workstream_submit_task`'s signature) and to
+  off in the controller (`EnforceChangesConfig`). Even when it is set, a job that never commits
+  ends DEGRADED, not FAILED (the `isEnforceChanges() && workOutcome().publishedNothing()` branch of
+  `statusFor`).
 - Change detection uses `git status --porcelain -uall` without `--ignored`
-  (`flowtree/base/.../git/GitOperations.java:333, 530`), and `isExcludedPath` explicitly drops
-  `target/` (`GitOperations.java:1283-1293`). Eighty minutes of output under `target/` cannot be
-  seen.
+  (`GitOperations.getChangedFiles` → `queryChangedFiles` in `flowtree/base`), and
+  `GitOperations.isExcludedPath` explicitly drops `target/`. Eighty minutes of output under
+  `target/` cannot be seen.
 - A failed PR creation never changes status. `AutoPullRequestPublisher.openPrimaryPullRequest`
-  (`…/api/AutoPullRequestPublisher.java:210-230`) only logs.
+  only logs.
 - The harness knew the job had produced nothing: it said so ("primary phase made no changes") and
   skipped review. It still recorded SUCCESS.
 - No submission parameter says what the job is supposed to deliver. A research job, a fix job and
@@ -126,28 +128,33 @@ produced.
 **Platform.**
 
 - `queue_behind_inflight` does exactly one thing: it skips the MCP-side collision guard
-  (`workstream_submit_tools.py:902-906`). It is not sent to the controller and causes no waiting
-  anywhere. Its docstring says so ("it does not reorder or wait, it simply submits now",
-  `:529-544`). Its **name** says "queue", though, and the **collision refusal** tells the caller:
-  "If the new work must run after the in-flight work, resubmit with queue_behind_inflight=true"
-  (`:1449-1451`, repeated in `next_steps` at `:1458-1459`). The tool's own error message points to
-  the wrong fix. That is a platform defect, not just a misreading.
+  (the `if not queue_behind_inflight:` branch of `workstream_submit_task`). It is not sent to the
+  controller and causes no waiting anywhere. Its docstring entry says so ("it does not reorder or
+  wait, it simply submits now"). Its **name** says "queue", though, and the **collision refusal**
+  (`_collision_rejection`) tells the caller: "If the new work must run after the in-flight work,
+  resubmit with queue_behind_inflight=true", and repeats it in `next_steps`. The tool's own error
+  message points to the wrong fix. That is a platform defect, not just a misreading. The wording
+  was specified by the completed plan `PLAN-20261210-submit-collision-guard.md`, which introduced
+  both the guard and the flag; F2 reverses that part of it.
 - **The controller has no job dependencies.** There is no `after_job_ids`/`depends_on` field. The
   alternatives each fall short:
-  - `delay_seconds` is an in-memory timer (`…/api/DelayedJobQueue.java:55, 75-90`). It knows
-    nothing about other jobs and is lost on a restart.
-  - Tracker `blocked_by` gates only which task a CI planning round may claim
-    (`tools/tracker/store.py:86-92, 953-979`). It never gates or submits a job.
+  - `delay_seconds` is an in-memory timer (`…/api/DelayedJobQueue.submit`, backed by a map of
+    `ScheduledFuture`s). It knows nothing about other jobs and is lost on a restart.
+  - Tracker `blocked_by` gates only which task a CI planning round may claim (the `_CLAIMABLE`
+    predicate and `count_claimable` in `tools/tracker/store.py`). It never gates or submits a job.
   - `completion_listeners` submit a "wake-up" coding job into another *workstream* on every
-    terminal status (`…/jobs/CompletionListenerFanout.java:556-561, 858`). They are
+    terminal status (`CompletionListenerFanout.fanout` → `dispatchToListener`). They are
     workstream-wide, persistent and fire on failure too, so they cannot express "this job, after
     that job succeeded".
+  - `self_notify` (`CompletionListenerFanout.fanoutSelf`) wakes the job's *own* workstream once
+    when that job finishes, but `workstream_submit_task` accepts it only for shell jobs, and it
+    submits a wake-up job rather than releasing a held one.
   - `started_after` skips a submission; it does not wait for anything.
 - **There is no per-branch serialization.** `NodeGroup.routeJob` → `findNodeForJob`
-  (`…/node/NodeGroup.java:1333-1337, 560`) knows nothing of branches. The only lock is
-  `WorkspaceLock`, an OS file lock on the host's clone directory (`…/jobs/WorkspaceLock.java:30-43`).
-  Jobs on different hosts or accounts are not serialized at all, and if the lock cannot be taken
-  the job runs unlocked anyway (`:41-42, 75-80`). Steps 1 and 2 ran under different accounts on
+  (`…/node/NodeGroup.java`) knows nothing of branches. The only lock is `WorkspaceLock`, an OS
+  file lock on the host's clone directory (`…/jobs/WorkspaceLock.java`). Jobs on different hosts
+  or accounts are not serialized at all, and if the lock cannot be taken the job runs unlocked
+  anyway (its class javadoc: "failures are logged but never abort the job"). Steps 1 and 2 ran under different accounts on
   Mac host B, so the lock never applied. Collisions surface only at push time
   (`GitPushReconciler`), which is how incident 11 ended on a `rescue/` branch.
 - On 12-18 the owner also found that `queue_behind_inflight` was accepted while missing from the
@@ -160,33 +167,33 @@ whether step 4's inputs existed, and resubmitted step 4 on a timer rather than o
 
 **Platform.**
 
-- **The only fleet view is `agent_options`.** It reads `/api/agents` (`…/api/AgentsQueryHandler.java:80-86`)
+- **The only fleet view is `agent_options`.** It reads `/api/agents` (`…/api/AgentsQueryHandler.handle`)
   and returns one entry per connected *server*, with `{address, busy, labels}` as the server
-  reports them (`…/node/NodeStatusReport.java:311-330`). `busy` is true if any child node is
-  working (`NodeGroup.java:395-397`). `labels` are the host group's labels only
-  (`NodeGroup.java:742-747`), not the child nodes'. There are no slots, no queue depth and no
+  reports them (`…/node/NodeStatusReport.toJson`). `busy` is true if any child node is
+  working (`NodeGroup.isWorking`). `labels` are the host group's labels only
+  (`NodeGroup.applyHostLabelsToGroup`), not the child nodes'. There are no slots, no queue depth and no
   per-node state. On 12-20 it showed three entries, all at the same NAT address with `null` busy
   and labels, so it could not answer "how many Macs, and which are free".
-- `controller_health` returns only `{status, server_time}` (`FlowTreeApiEndpoint.java:699-704`).
+- `controller_health` returns only `{status, server_time}` (the `/api/health` case of
+  `FlowTreeApiEndpoint.serve`).
   `github_list_runners` lists GitHub Actions runners, not FlowTree nodes. `throughput_window`'s
   `busyMsByNode` is history, not current load. There is no `/api/nodes`.
 - **Routing:**
-  - The controller runs no worker nodes (`…/controller/FlowTreeController.java:645-646`), so a
+  - The controller runs no worker nodes (`FlowTreeController.start` sets `nodes.initial=0`), so a
     job goes to the relay node.
-  - The relay forwards it to `getRandomPeer()` (`…/node/Node.java:1165-1209`). That choice is
-    random and ignores labels and busy state, unless `weightPeers` is set, which it is not by
-    default (`Node.java:120`).
-  - The receiving host picks a matching child node (`NodeGroupMetrics.java:249-271`). If all of
+  - The relay forwards it to `Node.getRandomPeer()`. That choice is random and ignores labels and
+    busy state, unless the `Node.weightPeers` field is set, which it is not by default.
+  - The receiving host picks a matching child node (`NodeGroupMetrics.findNodeForJob`). If all of
     its children are busy, the job **waits in that host's queue** while other hosts sit idle.
-  - Each node runs one job at a time (`Node.java:55, 384-459`). `nodes.jobs.max` is queue depth,
-    not concurrency.
+  - Each node runs one job at a time (the `Node` class javadoc, and the single worker thread its
+    constructor starts). `nodes.jobs.max` is queue depth, not concurrency.
 - This explains incident 3. The pattern fits steps 1-3 landing on Mac host B: steps 1 and 2 took
   two of its nodes and step 3 waited behind the third. Step 4 meanwhile landed on the idle Mac
   host A. The controller records no routing decision, so this is **consistent with the code but
   not proven by a record**.
-- `PendingJob` has no reason field (`…/controller/PendingJob.java:118-139`). "Why is this job not
-  running?" has no answer anywhere. `AutomaticLabel.java:175-178` says: "The controller never sees
-  a worker's labels".
+- `PendingJob` has no reason field (see `…/controller/PendingJob.toJson`). "Why is this job not
+  running?" has no answer anywhere. The javadoc of `AutomaticLabel.detect` says: "The controller
+  never sees a worker's labels".
 - Nothing checks that a new host can clone the repository before it accepts jobs (incident 12).
 
 **Judgement.** The orchestrator described the fleet to the owner ("waiting for a free Mac", "on
@@ -197,10 +204,13 @@ the same Mac") without any tool that could have told it that.
 **Platform.**
 
 - A job's completion is written to Slack notifiers and to completion-listener wake-up jobs
-  (`CompletionListenerFanout`). It is never written to the mailbox (`completeJob`,
-  `FlowTreeApiEndpoint.java:1401-1424`).
-- `await_message` (`messaging_tools.py:568-699`) blocks on a workstream mailbox, but nothing posts
-  a completion there.
+  (`CompletionListenerFanout.fanout`, and `fanoutSelf` for a shell job submitted with
+  `self_notify`). It is never written to the mailbox (`FlowTreeApiEndpoint.completeJob`).
+  Both wake-up paths start a new *job*; neither can reach a session that is already running.
+- `await_message` (`tools/mcp/manager/messaging_tools.py`) blocks on a workstream mailbox, but
+  nothing posts a completion there. The completed plan
+  `PLAN-20261127-mailbox-stream-json-delivery.md` delivers mailbox messages into a *job's*
+  running session; it does not apply to an interactive client.
 - An interactive session cannot be pushed to at all, so its only options are to poll or to
   schedule its own wake-ups. Both happen in the client, where the server can neither see nor
   limit them.
@@ -215,16 +225,17 @@ on each pass launched work without checking whether the previous pass's job had 
 **Platform.**
 
 - `tracker_create_task`/`tracker_update_task` check a `workstream_id` only for workspace *scope*:
-  `_require_workstream_in_scope` (`tracker_tools.py:641, 864`). For an unscoped token that is a
-  no-op (`workspace_map.py:369`).
-- `_merged_branch_refusal` explicitly lets an unknown workstream through: `if not ws … return None`
-  (`tracker_tools.py:231`).
-- The tracker service does not check it either. `tools/tracker/api.py:173-175` checks only the
-  type, and `workstream_id` is not a foreign key in `migrate.py`. By contrast, `blocked_by` *is*
-  checked (`api.py:182-186`, with a foreign key at `migrate.py:114-116`).
-- On the controller, `resolveOrRegister` silently ignores an unknown body `workstreamId` and falls
-  through to `targetBranch` (`…/api/WorkstreamRegistrationHandler.java:342-349`).
-- `send_message` puts `job_id` into the URL without checking it (`messaging_tools.py:330-333`).
+  `_require_workstream_in_scope` (called from both tools in `tracker_tools.py`). For an unscoped
+  token that is a no-op (its early return in `workspace_map.py`).
+- `_merged_branch_refusal` (`tracker_tools.py`) explicitly lets an unknown workstream through:
+  `if not ws … return None`.
+- The tracker service does not check it either. `_task_field_error` in `tools/tracker/api.py`
+  checks only the type, and `workstream_id` is not a foreign key in `tools/tracker/migrate.py`. By
+  contrast, `blocked_by` *is* checked (the `blocked_by` loop of `_task_field_error`, with a foreign
+  key on the `task_blockers` table).
+- On the controller, `WorkstreamRegistrationHandler.resolveOrRegister` silently ignores an unknown
+  body `workstreamId` and falls through to `targetBranch`.
+- `send_message` (`messaging_tools.py`) puts `job_id` into the URL without checking it.
 - `workstream_get_job` forwards any string.
 - Prompts are free text. No linter looks for task UUIDs (`prompt_linting.py`,
   `prompt_test_lint.py`). `workstream_submit_task` has no `task_id` parameter, so the link between
@@ -243,7 +254,7 @@ on each pass launched work without checking whether the previous pass's job had 
   has merged, that the same task's last job ended BLOCKED `already_done`, or that the target
   branch's last job ended BLOCKED on a guardrail no agent can lift (incident 10).
 - The guards that do exist do not cover this case:
-  - the archived-workstream refusal (`workstream_submit_tools.py:869-892`);
+  - the archived-workstream refusal (in `workstream_submit_task`);
   - the in-flight collision guard;
   - tracker `_merged_branch_refusal`, which applies only to ready-slot links;
   - `TaskCloseOutReconciler`, which closes tasks *after* a merge.
@@ -257,15 +268,15 @@ reproduce" check needs judgement only in part; most of it is a mechanical lookup
 **Platform.**
 
 - Job setup merges `origin/<base>` *before* the pre-work HEAD is recorded
-  (`…/jobs/GitRepositorySetup.java:599-601`, `GitManagedJob.java:498-512`), so the merge is part
-  of the baseline.
-- `GitCommitHandler.handle` pushes only when the agent's staged work produced a commit
-  (`:187-198`). A job whose only effect is "bring master in" therefore pushes nothing and reports
-  SUCCESS.
+  (`GitRepositorySetup.synchronize`, called from `prepare`, runs before
+  `GitTamperingDetector.recordPreWorkState` in `GitManagedJob.run`), so the merge is part of the
+  baseline.
+- `GitCommitHandler.handle` pushes only when the agent's staged work produced a commit. A job
+  whose only effect is "bring master in" therefore pushes nothing and reports SUCCESS.
 - If the agent runs `git merge` itself, `GitTamperingDetector` reverts it as unauthorised commits
-  (`…/jobs/GitTamperingDetector.java:174-209, 253-287`).
+  (its `detect` and `revert` methods).
 - Dependent repositories are the one place where a base-sync merge *is* pushed
-  (`GitCommitHandler.java:735-777`).
+  (`GitCommitHandler.recordSyncedDependent`).
 - So an operation the orchestrator needs often ("refresh this PR against master") cannot be
   expressed through a job, and when it is attempted it is reported as success.
 
@@ -281,17 +292,18 @@ reproduce" check needs judgement only in part; most of it is a mechanical lookup
   (`GitHubProxyHandler`), so a single research job's 3,300 calls draw on the same GitHub quota as
   CI tooling and every other agent.
 - **The proxy handles GitHub's limits poorly:**
-  - It has no GitHub-aware backoff. A 403 or 429 is passed back as text (`github_api.py:151-154`).
-  - It has no bulk endpoint. `github_list_open_prs` makes one unpaged call
-    (`github_tools.py:515-560`), and reviews and comments are per-PR only. The controller's own
+  - It has no GitHub-aware backoff. A 403 or 429 is passed back as text
+    (`_github_proxy_request` in `tools/mcp/manager/github_api.py`).
+  - It has no bulk endpoint. `github_list_open_prs` (`github_tools.py`) makes one unpaged call,
+    and reviews and comments are per-PR only. The controller's own
     `listPullRequestsByRepo` (`state=all&per_page=100`) is not exposed as a tool.
-- **ar-manager's only limiter is inbound.** `RateLimitMiddleware` (`auth.py:699-755`) allows 60
+- **ar-manager's only limiter is inbound.** `RateLimitMiddleware` (`tools/mcp/manager/auth.py`) allows 60
   requests a minute per key, where the key is the first 16 characters of the bearer token. Every
   subagent of one job shares that job's token, so 19 subagents shared one 60-per-minute bucket,
   and the same bucket throttled the job's `memory_store` and `send_message` calls.
 - **Nothing durable survives a job except commits, memories, mailbox messages and tracker
-  artifacts.** The clone is stashed or `clean -fd`'d on reuse (`GitRepositorySetup.java:250-253,
-  700-724`). A long research job has nowhere to put intermediate results except the git tree.
+  artifacts.** The clone is stashed or `clean -fd`'d on reuse (`GitRepositorySetup.prepare` and
+  `wipeWorkingTree`). A long research job has nowhere to put intermediate results except the git tree.
 
 **Judgement.** The orchestrator scoped a job that needed thousands of GitHub reads without
 checking how those reads would be served, and the job then fanned out to 19 subagents.
@@ -318,6 +330,21 @@ for completeness and would land on a `ci/` branch.
 in flight per caller, and no submission-rate cap. The 60-per-minute middleware is the only
 throttle (`execution_limits.py`, `test_submit_resource_limits.py`).
 
+### 2.11 Existing plans this one builds on or overlaps
+
+Read these before implementing any stage. Each one already decided something this plan touches:
+
+| Plan | Status | Relation to this plan |
+|------|--------|-----------------------|
+| `PLAN-20261210-submit-collision-guard.md` | completed | Introduced the collision guard and `queue_behind_inflight`, including the refusal text §2.2 objects to. F2 removes the flag and rewrites the text, so it partly reverses that plan's decision. |
+| `PLAN-20261204-pr-dependency-hold.md` | in-progress | Lets a PR declare that it depends on another open PR, holds auto-review dispatch while it waits, and re-runs it when the dependency merges. It overlaps F3's "do not re-dispatch into a known block" rule and F11's re-validation. The two should share one hold mechanism rather than add two. |
+| `PLAN-20261126-flowtree-host-nodes.md` | in-progress | Makes containers a node kind inside one host server. That changes what a "node" and a "host" are, which F7's per-node status, host identity and admission test are defined in terms of. F7 should be designed against that plan's node model, not today's one-server-per-container layout. |
+| `PLAN-20261123-killed-primary-degraded-not-failed.md` | completed | Grades a killed primary by what it delivered, and added the measured wall-clock fallback in `ClaudeCodeRunner.parseClaudeNdjson` (incident 14). F1 extends the same principle ("grade by what was delivered") to every job. |
+| `AGENT_JOB_END_TO_END_VERIFICATION.md` | in-progress | Specifies live, unmocked verification for agent jobs. The live acceptance criteria in §6 belong in the same harness, not in a second one. |
+| `PLAN-20261127-mailbox-stream-json-delivery.md` | completed | Delivers mailbox messages into a running *job* session. F3's inbox for interactive sessions is separate from it (§2.4). |
+| `GITHUB_APP_CREDENTIALS.md` | proposed | Per-job GitHub App tokens, the long-term answer to incident 8 (F10). |
+| `RUNNER_FLEET_MONITORING.md` | in-progress | Covers GitHub Actions runners, not FlowTree nodes. It is not a substitute for F7, despite the similar name. |
+
 ---
 
 ## 3. Structural fixes, ranked by failure removed
@@ -327,7 +354,7 @@ them by cost: incident 1 at $32.68, incident 9 at 16 hours of red master for eve
 Each fix states what becomes **impossible**, what it only **discourages**, and how the
 owner's suggested example holds up.
 
-### F1. Declared deliverable contract, with SUCCESS earned rather than defaulted (incidents 1, 6, 7, 13; part of 2)
+### F1. Declared deliverable contract, with SUCCESS earned rather than defaulted (incidents 1, 7; part of 2 and 6)
 
 **Owner example evaluated:** "`enforce_changes` or a declared-deliverable contract, required for
 planning and research jobs; mark a job that produced none as failed." Adopt the contract, not the
@@ -523,7 +550,7 @@ that caused the wait, so the design also changes routing.
 
 - **Servers report per child node:** `{nodeId, host, kind, labels (including automatic and
   container labels), state: idle|busy|draining, currentJobId, queuedJobIds}`. This extends
-  `NodeStatusReport`/`ServerStatus`. The controller keeps the last report per node with its age,
+  `NodeStatusReport` and the `Message.ServerStatus` peer message. The controller keeps the last report per node with its age,
   and identifies each server by a host identity, not by the connection's source address. Today
   every server behind the NAT shows as `/192.168.65.1`.
 - **A new tool, `fleet_status()`** (read-only, safe for agents), lists hosts → nodes with labels,
@@ -640,7 +667,7 @@ prevented the most expensive incident in the period.
 
 | Rank | Fix | Incidents made impossible | Incidents made cheaper or visible |
 |------|-----|---------------------------|----------------------------------|
-| 1 | F1 deliverable contract | 1, 7, 13 | 6 |
+| 1 | F1 deliverable contract | 1, 7 | 6 |
 | 2 | F2 dependencies and branch serialization | 2, 11 | — |
 | 3 | F3 completion events and head-keyed fix jobs | 10 | 4 |
 | 4 | F4 id validation | 5a, 5b | — |
@@ -932,3 +959,29 @@ ar-manager, not mocked tests. Stage 0 comes first so that every later stage can 
 10. **Incident 5a.** Does the owner hold a copy of the original `tracker_create_task` call (for
     example in the orchestrator's transcript)? The tracker no longer shows the invented id, and
     without the call it cannot be confirmed from records.
+
+### Concerns raised in review
+
+These were raised by a documentation review of this plan. They do not change what it proposes;
+they are for the owner to weigh before approving.
+
+11. **A required `deliverable` is a breaking change for every submitter** (F1). Besides the
+    orchestrator, CI auto-review, auto-resolve, planning rounds, completion-listener wake-ups and
+    Slack all submit jobs. Stage 1 should list each submitter and the deliverable it will pass,
+    or the first deploy refuses CI's own dispatches. An alternative is to require the argument
+    only for orchestrator tokens (identified via F6) and give other submitters a default per
+    job kind.
+12. **The prompt id scan has a real false-positive risk** (F4). An 8-hex prefix is the same
+    shape as a short git SHA, and job prompts routinely carry short SHAs (this plan's own
+    incident table quotes several). Rewriting a prompt's text automatically is also a change to
+    the job the submitter did not write. Consider scanning only strings next to the words
+    "task", "job" or "workstream", and refusing on a mismatch rather than rewriting.
+13. **Incident 14 has no fix.** The misreported duration and token totals are listed as
+    confirmed, but no F-item addresses them, and the action log's cost figures (§5.4 rule 8)
+    would inherit the error. Either add a small fix (use the measured wall-clock for every exit,
+    not only signal-like exits, and sum `result` objects across resumed segments) or state that
+    it is out of scope.
+14. **Scope.** Ten stages that span ar-manager, the controller, the node relay, the tracker
+    service, CI and a client hook are a large commitment for one plan. Stages 0-2 remove most of
+    the cost measured here. Consider approving those and filing the rest as tracker tasks, as
+    `docs/plans/CLAUDE.md` prefers.
