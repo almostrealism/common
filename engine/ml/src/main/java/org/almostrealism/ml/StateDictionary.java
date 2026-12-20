@@ -20,8 +20,6 @@ import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.Ops;
 import org.almostrealism.collect.PackedCollection;
-import io.almostrealism.code.MemoryProvider;
-import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.model.WeightGroup;
@@ -525,36 +523,6 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 				weights.put(path, rows.get(i)).destroy();
 			}
 		}
-	}
-
-	/**
-	 * Moves every weight of a group into the memory the local hardware's kernels read, so that no
-	 * kernel has to stage it there when it runs. A weight read from a checkpoint stays in the
-	 * checkpoint's own memory until a kernel needs it; one larger than the
-	 * {@link org.almostrealism.hardware.mem.MemoryReplacementManager staging threshold} then moves
-	 * for good, but a smaller one (a norm, a router, a narrow projection) is copied in again for
-	 * every dispatch that reads it. A model that runs many steps moves its weights first.
-	 *
-	 * <p>The tensors move in place, so every {@link #group} that shares them sees the move. A weight
-	 * already in kernel memory, such as a row {@link #stackMembers laid out} on a device, is left
-	 * where it is.</p>
-	 *
-	 * @param name a name, or dotted path of names, of a group within this dictionary, or empty for
-	 *             every weight
-	 * @throws IllegalStateException if this dictionary is a non-owning {@link #group} view
-	 */
-	public void moveToKernelMemory(String name) {
-		if (!owning) {
-			throw new IllegalStateException("Only the dictionary that owns its weights can move them");
-		}
-
-		MemoryProvider<?> kernel = Hardware.getLocalHardware().getDataContext().getKernelMemoryProvider();
-		String prefix = name.isEmpty() ? "" : name + ".";
-		weights.forEach((key, weight) -> {
-			if (key.startsWith(prefix) && weight.getRootDelegate().getMem().getProvider() != kernel) {
-				weight.getRootDelegate().reallocate(kernel);
-			}
-		});
 	}
 
 	/**

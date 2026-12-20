@@ -180,7 +180,6 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 			Qwen3MoeConfig decoder = Qwen3MoeConfig.fromCheckpoint(checkpoint.group("thinker"),
 					thinker.getAsJsonObject("text_config"), seqLen);
 			decoder.stackExperts(checkpoint, "thinker.");
-			checkpoint.moveToKernelMemory("thinker");
 			return new Qwen3OmniCaptioner(checkpoint, audio, decoder, tokenizer, encoderProgram,
 					maxSamples, audioToken, endToken);
 		} catch (RuntimeException | Error e) {

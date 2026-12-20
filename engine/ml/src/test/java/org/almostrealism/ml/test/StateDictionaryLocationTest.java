@@ -16,9 +16,7 @@
 
 package org.almostrealism.ml.test;
 
-import io.almostrealism.code.MemoryProvider;
 import io.almostrealism.code.Precision;
-import org.almostrealism.hardware.Hardware;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.persist.assets.CollectionEncoder;
@@ -182,24 +180,5 @@ public class StateDictionaryLocationTest extends TestSuiteBase {
 				valuesOf(located, "first"), 0.0);
 		Assert.assertArrayEquals(valuesOf(parsed, "second"),
 				valuesOf(located, "second"), 0.0);
-	}
-
-	/**
-	 * Weights left in the file move into the memory kernels read, keeping their values, so no
-	 * kernel stages them on every dispatch.
-	 */
-	@Test(timeout = 60000)
-	public void weightsMoveToKernelMemory() throws IOException {
-		MemoryProvider<?> kernel = Hardware.getLocalHardware().getDataContext().getKernelMemoryProvider();
-		try (StateDictionary weights = new StateDictionary(library(Precision.FP64).getAbsolutePath())) {
-			Assert.assertNotSame(kernel, weights.get("first").getRootDelegate().getMem().getProvider());
-
-			weights.moveToKernelMemory("");
-			for (String key : new String[] { "first", "second" }) {
-				Assert.assertSame(key, kernel, weights.get(key).getRootDelegate().getMem().getProvider());
-			}
-			Assert.assertArrayEquals(valuesOf(first()), valuesOf(weights, "first"), 0.0);
-			Assert.assertArrayEquals(valuesOf(second()), valuesOf(weights, "second"), 0.0);
-		}
 	}
 }
