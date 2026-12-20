@@ -17,6 +17,7 @@
 package org.almostrealism.hardware.test;
 
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.profile.CompilationTimingListener;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.scope.ScopeSettings;
@@ -24,8 +25,11 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.AcceleratedComputationOperation;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.computations.HardwareEvaluable;
+import org.almostrealism.hardware.ctx.AbstractComputeContext;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
+
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Tests for reusable instruction sets and hardware operations.
@@ -58,6 +62,57 @@ public class ReusableInstructionSetTests extends TestSuiteBase {
 
 		for (int i = 0; i < n; i++) {
 			assertEquals(alt.toDouble(i) + b.toDouble(i), out.toDouble(i));
+		}
+	}
+
+	/**
+	 * Compiles two distinct operations with the same structure and counts how many times a compute
+	 * context compiles a kernel for them. With {@link ScopeSettings#enableInstructionSetReuse} on, the
+	 * second operation must share the instruction set of the first, so exactly one kernel is compiled;
+	 * with it off, each operation compiles its own. Reuse is decided by the shared instruction cache of
+	 * {@link org.almostrealism.hardware.DefaultComputer}, keyed by signature, before any compute
+	 * context is asked to compile, so the key a context files its compiled instruction sets under
+	 * cannot change this count.
+	 *
+	 * <p>The first operation is evaluated again after the second has been compiled, so a context
+	 * that replaced or destroyed the first instruction set when compiling the second would fail
+	 * here as well.</p>
+	 */
+	@Test(timeout = 30000)
+	public void structurallyIdenticalOperationsCompileOnce() {
+		int n = 6;
+
+		PackedCollection a = new PackedCollection(shape(n)).randFill().traverseEach();
+		PackedCollection b = new PackedCollection(shape(n)).randFill().traverseEach();
+		PackedCollection c = new PackedCollection(shape(n)).randFill().traverseEach();
+
+		AtomicInteger compilations = new AtomicInteger();
+		CompilationTimingListener previous = AbstractComputeContext.compilationTimingListener;
+		AbstractComputeContext.compilationTimingListener =
+				(metadata, arguments, code, nanos) -> compilations.incrementAndGet();
+
+		Hardware.getLocalHardware().getComputer().evictAllInstructions();
+
+		try {
+			Evaluable<PackedCollection> first = add(cp(a), cp(b)).get();
+			assertSum(a, b, first.evaluate());
+
+			Evaluable<PackedCollection> second = add(cp(c), cp(b)).get();
+			assertSum(c, b, second.evaluate());
+
+			assertSum(a, b, first.evaluate());
+		} finally {
+			AbstractComputeContext.compilationTimingListener = previous;
+		}
+
+		int expected = ScopeSettings.enableInstructionSetReuse ? 1 : 2;
+		assertEquals(expected, compilations.get());
+	}
+
+	/** Asserts that {@code out} holds the element-wise sum of {@code x} and {@code y}. */
+	private void assertSum(PackedCollection x, PackedCollection y, PackedCollection out) {
+		for (int i = 0; i < x.getMemLength(); i++) {
+			assertEquals(x.toDouble(i) + y.toDouble(i), out.toDouble(i));
 		}
 	}
 
