@@ -34,8 +34,8 @@ the merge history on `master`:
   was merged on 2026-06-27. It was read and is flagged as the boundary PR. It
   produced no findings, so the boundary question does not change any row.
 
-**The window begins at #312 (boundary) / #313 (certain).** 668 PRs (#312 to
-#979) are in range and were read.
+**The window begins at #312 (boundary) / #313 (certain).** 668 PRs
+(#312 to #979) are in range and were read.
 
 ## Method
 

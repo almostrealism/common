@@ -557,7 +557,7 @@ than from what a PR once contained. "Not merged" means no
 - #1149: read (29 review-thread comments, 0 conversation comments, 1 review (head-only)); findings: 0
 - #1150: read (18 review-thread comments, 0 conversation comments, 1 review (head-only)); findings: 0
 - #1151: read (2 review-thread comments, 0 conversation comments, 1 review (head-only)); findings: 0
-- #1152: read (29 review-thread comments, 0 conversation comments, 1 review (head-only)); findings: 8
+- #1152: read (29 review-thread comments, 0 conversation comments, 1 review (head-only)); findings: 8 (including the gap-fill pass)
 - #1153: read (16 review-thread comments, 0 conversation comments, 1 review (head-only)); findings: 1
 - #1154: read (18 review-thread comments, 0 conversation comments, 1 review (head-only)); findings: 2
 - #1155: read (8 review-thread comments, 0 conversation comments, 7 reviews); findings: 0
