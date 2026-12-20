@@ -97,7 +97,8 @@ A host installed while the fleet was still listed in the shared
 `FLOWTREE_AGENT_HOSTS` variable is not deployed until it has a variable of
 its own: re-run this command on it, or copy the whole old list over once as
 `docs/ci/deployment.md` ("Migrating a fleet listed in `FLOWTREE_AGENT_HOSTS`")
-describes.
+describes. Agent deploys are refused while the old variable exists, so delete
+it (the copy does) once every host it lists has its own.
 
 To take a machine out of the fleet, uninstall its runner (below) and remove
 its `FLOWTREE_AGENT_HOST_<SERVER>` variable (Settings → Secrets and variables →

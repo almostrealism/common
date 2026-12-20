@@ -193,8 +193,11 @@ install_account_worker
 require_account_access "${AGENT_HOME}/lib.staging"
 stage_runtime
 install_agent_properties
-cp "${SCRIPT_DIR}/run.sh" "${AGENT_HOME}/bin/run.sh"
-chmod +x "${AGENT_HOME}/bin/run.sh"
+# Written fresh and renamed into place, so a file a looser umask left writable by others is replaced.
+rm -f "${AGENT_HOME}/bin/run.sh.new"
+cp "${SCRIPT_DIR}/run.sh" "${AGENT_HOME}/bin/run.sh.new"
+chmod 755 "${AGENT_HOME}/bin/run.sh.new"
+mv -f "${AGENT_HOME}/bin/run.sh.new" "${AGENT_HOME}/bin/run.sh"
 
 shopt -s nullglob
 INSTALLED_JARS=("${AGENT_HOME}"/lib/*.jar)
@@ -219,12 +222,15 @@ plist_value() {
         | sed -e 's/[\\&|]/\\&/g'
 }
 
+rm -f "${PLIST}.new"
 sed -e "s|@AGENT_HOME@|$(plist_value "${AGENT_HOME}")|g" \
     -e "s|@ENV_FILE@|$(plist_value "${ENV_FILE}")|g" \
     -e "s|@AGENT_USER@|$(plist_value "$(id -un)")|g" \
     -e "s|@AGENT_GROUP@|$(plist_value "$(id -gn)")|g" \
     -e "s|@AGENT_USER_HOME@|$(plist_value "${HOME}")|g" \
-    "${SCRIPT_DIR}/${LABEL}.plist" > "${PLIST}"
+    "${SCRIPT_DIR}/${LABEL}.plist" > "${PLIST}.new"
+chmod 644 "${PLIST}.new"
+mv -f "${PLIST}.new" "${PLIST}"
 # A definition launchd would reject is caught here, not when root loads it.
 plutil -lint -s "${PLIST}"
 

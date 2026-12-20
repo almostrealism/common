@@ -253,6 +253,14 @@ class AgentHostListCheckTest(_DeployWorkflow):
                 value = '{"server":"%s","os":"linux","account":"flowtree"}' % server
                 self.assertEqual(self._one(value, server).returncode, 1)
 
+    def test_an_unfinished_migration_is_refused(self):
+        """While the old shared variable exists, hosts it lists may have no variable of their own."""
+        result = self._run({"FLOWTREE_AGENT_HOST_SPARK": self.SPARK,
+                            "FLOWTREE_AGENT_HOSTS": "[" + self.SPARK + "]"})
+        self.assertEqual(result.returncode, 1)
+        self.assertIsNone(result.hosts)
+        self.assertIn("migration", result.stderr)
+
     def test_a_server_listed_twice_is_refused(self):
         """A variable whose name is not its own server's could list a server twice."""
         result = self._run({"FLOWTREE_AGENT_HOST_SPARK": self.SPARK,
@@ -368,6 +376,19 @@ class HostVariableMigrationSnippetTest(unittest.TestCase):
     def test_an_empty_list_deletes_nothing(self):
         calls = self._run(hosts="[]")
         self.assertEqual(calls, ["variable get FLOWTREE_AGENT_HOSTS --repo OWNER/REPO"])
+
+    def test_a_malformed_entry_is_not_copied_and_keeps_the_old_variable(self):
+        for entry in ('{"os":"linux","account":"flowtree"}',
+                      '{"server":"spark","os":"linux"}',
+                      '{"server":"spark","os":"windows","account":"flowtree"}',
+                      '{"server":"spark","os":"linux","account":"root"}'):
+            with self.subTest(entry=entry):
+                calls = self._run(hosts='[' + entry + ',{"server":"mac","os":"macos","account":"worker"}]')
+                self.assertEqual(calls, [
+                    "variable get FLOWTREE_AGENT_HOSTS --repo OWNER/REPO",
+                    "variable set FLOWTREE_AGENT_HOST_MAC --repo OWNER/REPO --body "
+                    '{"server":"mac","os":"macos","account":"worker"}',
+                ])
 
 
 if __name__ == "__main__":
