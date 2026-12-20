@@ -40,6 +40,7 @@ import org.almostrealism.hardware.metal.MetalCommandRunner;
 import org.almostrealism.hardware.metal.MetalComputeContext;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assume;
+import org.junit.Rule;
 import org.junit.Test;
 
 import java.util.List;
@@ -59,9 +60,15 @@ import static org.junit.Assert.assertSame;
  * {@link io.almostrealism.relation.Provider} of a collection, which is bound as a handle, and a
  * compiled computation, which is requested in order after the previous member and delivers
  * its result together with the completion of its dispatch. The results must still reflect the
- * order of the list, and on Metal the whole list must share one command buffer.</p>
+ * order of the list, and on Metal the whole list must share one command buffer. Every test runs
+ * with the quiet delay lengthened by {@link QuietCommitPin}, so a pause of the host between two
+ * members cannot commit the buffer and add a commit the list did not cause.</p>
  */
 public class MemoryDataCopyChainingTest extends TestSuiteBase {
+	/** Keeps the open command buffer open until the list closes it (see the class documentation). */
+	@Rule
+	public final QuietCommitPin quietCommit = new QuietCommitPin();
+
 	/** Number of elements in each buffer. */
 	private static final int SIZE = 16;
 
