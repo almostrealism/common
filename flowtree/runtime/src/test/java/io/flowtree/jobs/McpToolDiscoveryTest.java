@@ -756,6 +756,25 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 				+ " (default value present) so default behaviour is unchanged",
 			McpToolDiscovery.isOptionalToolParameter(
 				managerSources, "github_pr_review_comments", "include_resolved"));
+		for (String param : List.of("full_history", "offset", "limit")) {
+			assertTrue("github_pr_review_comments must declare " + param + " in its"
+					+ " signature; without it, paging through the full review history"
+					+ " is absent from the MCP schema",
+				prReviewCommentsParams.contains(param));
+			assertTrue("github_pr_review_comments " + param + " must be optional so"
+					+ " default behaviour is unchanged",
+				McpToolDiscovery.isOptionalToolParameter(
+					managerSources, "github_pr_review_comments", param));
+		}
+		for (String param : List.of("offset", "limit", "author")) {
+			assertTrue("github_pr_reviews must declare " + param + " in its signature;"
+					+ " without it, paging review bodies is absent from the MCP schema",
+				prReviewsParams.contains(param));
+			assertTrue("github_pr_reviews " + param + " must be optional so default"
+					+ " behaviour is unchanged",
+				McpToolDiscovery.isOptionalToolParameter(
+					managerSources, "github_pr_reviews", param));
+		}
 
 		List<String> listRunsParams =
 			McpToolDiscovery.discoverToolParameters(managerSources, "github_list_workflow_runs");
