@@ -425,8 +425,25 @@ question.
     `PullRequestEventHandler` does) rather than adding a second one, so completion listeners and
     F3's inbox see it like any other terminal status. A WAITING job was never dispatched, so the
     fact that this path sends no signal to a worker does not matter here.
-    <!-- TODO(review): cancelIfInFlight only matches status SUBMITTED/STARTED; reusing it for a WAITING job means widening that predicate. -->
-  - Unknown job ids are refused at submit (F4).
+  - **Reusing that path needs `JobStatsStore` changes, not just a new status value.** Every
+    "not finished" query in the store names `SUBMITTED` and `STARTED` explicitly, so a new
+    `WAITING` value is invisible to all of them unless each is widened:
+    - `cancelIfInFlight` updates only `WHERE … completed_at IS NULL AND status IN ('SUBMITTED',
+      'STARTED')`. A WAITING row would not match, the call would return `false`, and no
+      CANCELLED event would be sent. The predicate has to include `WAITING`.
+    - `PullRequestEventHandler` finds the jobs to cancel through `getActiveJobs` (`status =
+      'STARTED'`) and `getPendingJobs` (`status = 'SUBMITTED'`). A job WAITING on a branch whose
+      PR merges would be left behind and later released onto a merged branch. One of those
+      listings (or a new `getWaitingJobs`) has to return it; the same listings feed the Slack
+      and `StatsQueryHandler` views of a workstream's queue.
+    - `getActiveWorkstreams` and the `WeeklyStatsAggregator` queries treat any status `NOT IN
+      ('STARTED', 'SUBMITTED')` as finished, so they would count a WAITING job as completed.
+    - The alternative, storing a WAITING job as `SUBMITTED` with a separate hold column, avoids
+      those edits but is worse: `FlowTreeApiEndpoint.recoverPendingJobs` re-dispatches every
+      `SUBMITTED` row after a restart, which would release held jobs early (the exact failure
+      the persisted state is meant to prevent), and `LostJobRecovery` would escalate a long wait
+      as a lost job. Either both of those learn to skip held rows or a distinct status is used;
+      the plan prefers the distinct status. See open question 16.
   - Cycles are impossible, because a job can only depend on jobs that already exist.
   - The release check runs in `completeJob`, next to `CompletionListenerFanout`.
 - `after_job_ids` combines with F1: step 4 of the HPC work would have declared
@@ -852,8 +869,10 @@ ar-manager, not mocked tests. Stage 0 comes first so that every later stage can 
 - Make A fail. B ends CANCELLED with `dependencyFailed=A:FAILED`.
 - Submit two jobs to one branch with no dependency. The second does not start until the first
   finishes, on any combination of hosts, and the log shows its `waitReason`.
-- Restart the controller while B is WAITING. B is still WAITING afterwards and is released when A
-  finishes.
+- Restart the controller while B is WAITING. B is still WAITING afterwards (it was not
+  re-dispatched by `recoverPendingJobs`) and is released when A finishes.
+- Merge or close the pull request of B's branch while B is WAITING. B ends CANCELLED, like the
+  branch's SUBMITTED and STARTED jobs.
 - Pass `queue_behind_inflight`. The call is refused at the schema boundary.
 
 ### Stage 3 — Id validation (F4) and task preflight (F5)
@@ -1019,3 +1038,10 @@ they are for the owner to weigh before approving.
     `queue_behind_inflight` refusal in Stage 2 has to be an explicit argument check. That check
     has a working precedent: `_reject_removed_config_params` already refuses the removed
     `model`/`effort`/`default_runner`/`runners` arguments without #1386 (see question 9).
+16. **How a WAITING job is stored** (F2). A new `WAITING` status needs every status-filtered
+    query in `JobStatsStore` (and `WeeklyStatsAggregator`) widened, or merged-PR cancellation and
+    the weekly statistics silently mishandle held jobs. Keeping held jobs as `SUBMITTED` with a
+    hold flag needs fewer query edits but puts restart recovery and lost-job escalation at risk
+    instead. The plan proposes the distinct status; the owner should confirm before Stage 2,
+    because the choice decides which existing tests (`JobStatsStoreLifecycleTest`,
+    `PullRequestEventHandlerTest`) have to be extended.
