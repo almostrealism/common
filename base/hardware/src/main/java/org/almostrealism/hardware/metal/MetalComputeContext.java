@@ -439,12 +439,15 @@ public class MetalComputeContext extends AbstractComputeContext implements Conso
 	 * instruction set that {@link #deliver(Scope)} has already replaced with a recompilation of the
 	 * same scope cannot remove the replacement.</p>
 	 *
+	 * <p>An instruction set that is no longer cached is ignored. A map reports its release only
+	 * after leaving its own monitor, so a concurrent {@link #deliver(Scope)} can find the map
+	 * already released and replace its entry before the report arrives here.</p>
+	 *
 	 * @param instructions the destroyed instruction set
-	 * @throws IllegalArgumentException if the instruction set is not cached
 	 */
 	protected synchronized void destroyed(MetalOperatorMap instructions) {
-		if (instructionSets != null && !instructionSets.values().removeIf(cached -> cached == instructions)) {
-			throw new IllegalArgumentException("No instruction set found for " + instructions.getName());
+		if (instructionSets != null) {
+			instructionSets.values().removeIf(cached -> cached == instructions);
 		}
 	}
 

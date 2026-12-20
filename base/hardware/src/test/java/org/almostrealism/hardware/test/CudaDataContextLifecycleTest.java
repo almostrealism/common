@@ -16,12 +16,14 @@
 
 package org.almostrealism.hardware.test;
 
+import io.almostrealism.profile.OperationMetadata;
 import org.almostrealism.hardware.HardwareException;
 import org.almostrealism.hardware.ctx.AcceleratorDataContext;
 import org.almostrealism.hardware.cuda.CudaComputeContext;
 import org.almostrealism.hardware.cuda.CudaDataContext;
 import org.almostrealism.hardware.cuda.CudaMemory;
 import org.almostrealism.hardware.cuda.CudaMemoryProvider;
+import org.almostrealism.hardware.cuda.CudaOperatorMap;
 import org.almostrealism.hardware.cuda.CudaStreamRunner;
 import org.junit.Assert;
 import org.junit.Assume;
@@ -247,6 +249,45 @@ public class CudaDataContextLifecycleTest {
 			compute.destroy();
 			Assert.assertTrue(compute.isDestroyed());
 			Assert.assertSame(runner, compute.getStreamRunner());
+		} finally {
+			context.destroy();
+		}
+	}
+
+	/**
+	 * Destroying an instruction set that its compute context no longer caches neither throws nor
+	 * touches the cache. A map reports its release only after leaving its own monitor, so a
+	 * concurrent recompilation can replace its entry before that report arrives; a map built
+	 * directly, never delivered through the context, is absent in the same way.
+	 */
+	@Test(timeout = 60000)
+	public void destroyUncachedInstructionSetIsNoOp() {
+		CudaDataContext context = newContext();
+
+		try {
+			CudaComputeContext compute;
+
+			try {
+				compute = new CudaComputeContext(context);
+			} catch (LinkageError | HardwareException e) {
+				Assume.assumeNoException("CUDA is unavailable", e);
+				return;
+			}
+
+			try {
+				CudaOperatorMap map = new CudaOperatorMap(compute,
+						new OperationMetadata("uncached", "uncached instruction set"), "uncached",
+						"extern \"C\" __global__ void uncached(float *a) { }\n");
+				Assert.assertFalse(map.isDestroyed());
+
+				map.destroy();
+				Assert.assertTrue("The map must be released", map.isDestroyed());
+
+				map.destroy();
+				Assert.assertTrue(map.isDestroyed());
+			} finally {
+				compute.destroy();
+			}
 		} finally {
 			context.destroy();
 		}
