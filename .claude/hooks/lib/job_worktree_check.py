@@ -92,9 +92,15 @@ def _existing_directory(path):
 
 
 def other_worktree(path, project):
-    """Top level of the other worktree of ``project``'s repository holding ``path``, else None."""
+    """Top level of the other worktree of ``project``'s repository holding ``path``, else None.
+
+    A leading ``~`` is expanded first, as the shell and the MCP servers that take
+    a path (the commit tool's ``repo_path``) expand it; a relative path is then
+    resolved against ``project``.
+    """
     if not path or not project:
         return None
+    path = os.path.expanduser(path)
     directory = _existing_directory(path if os.path.isabs(path) else os.path.join(project, path))
     if directory is None:
         return None
@@ -152,7 +158,8 @@ def decide(payload, environ=None):
             return _block(REASON_BASH_CWD.format(tree=tree, project=project), project)
         base = cwd or project
         for target in _bash_targets(tool_input.get("command") or ""):
-            resolved = target if os.path.isabs(target) else os.path.join(base, target)
+            expanded = os.path.expanduser(target)
+            resolved = expanded if os.path.isabs(expanded) else os.path.join(base, expanded)
             tree = other_worktree(resolved, project)
             if tree:
                 return _block(REASON_BASH_TARGET.format(target=target, tree=tree,

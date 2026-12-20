@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CORE_PATH = os.path.join(HERE, "job_worktree_check.py")
@@ -150,6 +151,20 @@ class JobWorktreeTests(unittest.TestCase):
             self.assertIn(argument, decision["reason"])
         self.assertBlocked(self._decide("mcp__ar-commit__commit", {"repo_path": "../other-tree"},
                                         env=self.interactive))
+
+    def test_home_relative_path_into_other_worktree_blocked(self):
+        """A leading ``~`` is expanded, as the commit tool and the shell expand it, rather
+        than being joined under the project as a literal directory named ``~``."""
+        with mock.patch.dict(os.environ, {"HOME": self.root}):
+            decision = self._decide("mcp__ar-commit__commit", {"repo_path": "~/other-tree"},
+                                    env=self.interactive)
+            self.assertBlocked(decision)
+            self.assertIn(self.tree, decision["reason"])
+            self.assertBlocked(self._decide("Write", {"file_path": "~/other-tree/a.txt"}))
+            self.assertBlocked(self._decide("Bash", {"command": "cd ~/other-tree && git add -A"}))
+            self.assertAllowed(self._decide("mcp__ar-commit__commit", {"repo_path": "~/project"},
+                                            env=self.interactive))
+            self.assertAllowed(self._decide("Write", {"file_path": "~/unrelated/c"}))
 
     def test_mcp_tool_in_own_tree_or_elsewhere_allowed(self):
         for path in (self.project, os.path.join(self.project, "sub"), self.unrelated, ""):
