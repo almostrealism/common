@@ -17,6 +17,7 @@
 package org.almostrealism.audio.similarity.test;
 
 import io.almostrealism.compute.Process;
+import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.audio.AudioLibrary;
 import org.almostrealism.audio.data.FileWaveDataProvider;
@@ -75,6 +76,12 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 	/** The library under test. */
 	private AudioLibrary library;
 
+	/** Audio a test allocated, destroyed in {@link #tearDown()}. */
+	private final List<Destroyable> audio = new ArrayList<>();
+
+	/** Clip descriptions a test made, whose tensors are released in {@link #tearDown()}. */
+	private final List<WaveDetails> descriptions = new ArrayList<>();
+
 	/**
 	 * Creates the temporary directory.
 	 *
@@ -86,13 +93,19 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Stops the library and deletes the temporary directory.
+	 * Stops the library, releases the native memory behind the audio and clip descriptions the
+	 * test made, and deletes the temporary directory.
 	 *
 	 * @throws IOException if the directory cannot be walked
 	 */
 	@After
 	public void tearDown() throws IOException {
 		if (library != null) library.stop();
+
+		descriptions.forEach(WaveDetails::releaseAllData);
+		descriptions.clear();
+		audio.forEach(data -> data.destroy());
+		audio.clear();
 
 		if (tempDir != null && Files.exists(tempDir)) {
 			try (Stream<Path> walk = Files.walk(tempDir)) {
@@ -110,7 +123,7 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
 		factory.setFeatureProvider(new SpectralFeatureProvider());
 
-		WaveDetails query = factory.forClip(new WaveData(tone(233.0), SAMPLE_RATE));
+		WaveDetails query = described(factory.forClip(clip(tone(233.0))));
 		Assert.assertNull("a described clip has no identifier", query.getIdentifier());
 		Assert.assertNotNull("the clip has features for the current model", query.getFeatures(MODEL));
 		Assert.assertEquals(MODEL, query.getActiveModelIdentifier());
@@ -125,12 +138,12 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 	@Test(timeout = 60000)
 	public void clipDescriptionRequiresFeaturesAtTheFactoryRate() {
 		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
-		WaveData clip = new WaveData(tone(233.0), SAMPLE_RATE);
+		WaveData clip = clip(tone(233.0));
 		assertRejects(IllegalStateException.class, () -> factory.forClip(clip));
 
 		factory.setFeatureProvider(new SpectralFeatureProvider());
 		assertRejects(IllegalArgumentException.class,
-				() -> factory.forClip(new WaveData(tone(233.0), 22050)));
+				() -> factory.forClip(track(new WaveData(tone(233.0), 22050))));
 	}
 
 	/**
@@ -144,9 +157,9 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 		factory.setFeatureProvider(new SpectralFeatureProvider());
 
 		File halfRate = tempDir.resolve("HalfRate.wav").toFile();
-		Assert.assertTrue(new WaveData(tone(233.0).reshape(1, AUDIO_FRAMES), SAMPLE_RATE / 2).save(halfRate));
+		write(halfRate.toPath(), tone(233.0), SAMPLE_RATE / 2);
 		RecordingProvider resampling = new RecordingProvider(halfRate);
-		WaveDetails resampled = factory.forClip(resampling);
+		WaveDetails resampled = described(factory.forClip(resampling));
 		Assert.assertNotNull("audio at another rate is described", resampled);
 		Assert.assertEquals(SAMPLE_RATE, resampled.getSampleRate());
 		Assert.assertEquals("the copy is twice as long at twice the rate", 2 * AUDIO_FRAMES, resampled.getFrameCount());
@@ -156,7 +169,7 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 		Assert.assertNotNull("the provider's own audio is kept", resampling.get().getData());
 
 		RecordingProvider sameRate = new RecordingProvider(write(tempDir.resolve("SameRate.wav"), tone(233.0)));
-		Assert.assertNotNull(factory.forClip(sameRate));
+		Assert.assertNotNull(described(factory.forClip(sameRate)));
 		Assert.assertSame("audio at the factory's rate is the provider's own", sameRate.get(), sameRate.supplied);
 		Assert.assertNotNull("the provider's shared audio is not destroyed", sameRate.supplied.getData());
 	}
@@ -176,7 +189,7 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 		library = new AudioLibrary(new FileWaveDataProviderNode(samples.toFile()), SAMPLE_RATE, store);
 		library.getWaveDetailsFactory().setFeatureProvider(new SpectralFeatureProvider());
 
-		WaveDetails query = library.getWaveDetailsFactory().forClip(new WaveData(tone(233.0), SAMPLE_RATE));
+		WaveDetails query = described(library.getWaveDetailsFactory().forClip(clip(tone(233.0))));
 		Assert.assertTrue("an empty index answers nothing",
 				new SimilaritySearch(library).ranked(query, 4, Set.of()).isEmpty());
 
@@ -288,7 +301,7 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 		Assert.assertEquals("asking for fewer returns the best ones",
 				List.of(matches.get(0)), library.findSimilar(new FileWaveDataProvider(query.getPath()), 1));
 
-		WaveDetails clip = library.describeClip(new FileWaveDataProvider(query.getPath()));
+		WaveDetails clip = described(library.describeClip(new FileWaveDataProvider(query.getPath())));
 		WaveDetailsNode root = new WaveDetailsNode(library, clip, query.getPath(), 20, Set.of());
 		root.prepareChildren();
 		List<String> children = root.getChildren().stream().map(WaveDetailsNode::getResourcePath).toList();
@@ -320,7 +333,8 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Writes a mono WAV file of the given samples.
+	 * Writes a mono WAV file of the given samples at {@link #SAMPLE_RATE}, destroying the
+	 * samples once they are written.
 	 *
 	 * @param file    where to write the file
 	 * @param samples the samples
@@ -328,9 +342,62 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 	 * @throws IOException if the folder cannot be created
 	 */
 	private static File write(Path file, PackedCollection samples) throws IOException {
+		return write(file, samples, SAMPLE_RATE);
+	}
+
+	/**
+	 * Writes a mono WAV file of the given samples at the given rate, destroying the samples
+	 * once they are written.
+	 *
+	 * @param file       where to write the file
+	 * @param samples    the samples
+	 * @param sampleRate the rate the file declares
+	 * @return the file
+	 * @throws IOException if the folder cannot be created
+	 */
+	private static File write(Path file, PackedCollection samples, int sampleRate) throws IOException {
 		Files.createDirectories(file.getParent());
-		Assert.assertTrue(new WaveData(samples.reshape(1, AUDIO_FRAMES), SAMPLE_RATE).save(file.toFile()));
+		WaveData data = new WaveData(samples.reshape(1, AUDIO_FRAMES), sampleRate);
+		try {
+			Assert.assertTrue(data.save(file.toFile()));
+		} finally {
+			data.destroy();
+		}
+
 		return file.toFile();
+	}
+
+	/**
+	 * Wraps samples as a clip at {@link #SAMPLE_RATE} that is destroyed when the test ends.
+	 *
+	 * @param samples the samples
+	 * @return the clip
+	 */
+	private WaveData clip(PackedCollection samples) {
+		return track(new WaveData(samples, SAMPLE_RATE));
+	}
+
+	/**
+	 * Records audio to be destroyed when the test ends.
+	 *
+	 * @param data the audio
+	 * @param <T>  the type of the audio
+	 * @return {@code data}
+	 */
+	private <T extends Destroyable> T track(T data) {
+		audio.add(data);
+		return data;
+	}
+
+	/**
+	 * Records a clip description whose tensors are released when the test ends.
+	 *
+	 * @param details the description, possibly {@code null}
+	 * @return {@code details}
+	 */
+	private WaveDetails described(WaveDetails details) {
+		if (details != null) descriptions.add(details);
+		return details;
 	}
 
 	/**
