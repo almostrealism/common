@@ -216,3 +216,20 @@ total, per-runner utilization over the range, and hours per workflow step.
 Tests live in `tools/tests/test_fleet_*.py` (not beside these modules) so the
 existing `python-tests` CI step, which already discovers
 `tools/tests/test_*.py`, picks them up with no workflow change.
+
+## Security inventory of a host
+
+`security-inventory.sh` prints, without changing anything, what one host
+exposes: its addresses, listening sockets (with owners, through sudo), the
+ports each Docker context publishes, its firewall rules, its Tailscale serve
+and funnel settings, any public tunnel configuration, the accounts with
+root-equivalent access (sudo, `docker`, passwordless sudo rules), its SSH
+server settings, and on macOS whether an Apple account is signed in. Run it
+on each host as an administrator:
+
+```bash
+tools/fleet/security-inventory.sh > inventory-$(hostname -s).txt
+```
+
+The output names the host's addresses and accounts, so it belongs to the
+operator and not to a public issue or pull request.
