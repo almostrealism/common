@@ -29,7 +29,9 @@ import java.util.Map;
 /**
  * Tests for how {@link AutoregressiveModel#next()} begins a sequence that has no prompt: the
  * token given to {@link AutoregressiveModel#setCurrentToken(Object)} is fed first, so the first
- * generated token is sampled from a real model output rather than from nothing.
+ * generated token is sampled from a real model output rather than from nothing. Also covers
+ * {@link AutoregressiveModel#generate(Object[], int, java.util.function.Predicate)}, which feeds
+ * a prompt and continues it until a stop token or a limit.
  */
 public class AutoregressiveModelTest extends TestSuiteBase {
 
@@ -168,6 +170,105 @@ public class AutoregressiveModelTest extends TestSuiteBase {
 			Assert.assertEquals(Integer.valueOf(12), model.next());
 			Assert.assertEquals(List.of(1, 11, 21, 2, 12), generator.loaded);
 			Assert.assertEquals(2, model.getCurrentStep());
+		} finally {
+			model.destroy();
+		}
+	}
+
+	/**
+	 * {@link AutoregressiveModel#generate(Object[], int, java.util.function.Predicate)} feeds the
+	 * whole prompt, then returns the generated tokens up to and including the first one the stop
+	 * predicate accepts, even when the limit would allow more.
+	 */
+	@Test(timeout = 60000)
+	public void generateStopsAtAndIncludesStopToken() {
+		RecordingGenerator generator = new RecordingGenerator();
+		AutoregressiveModel<Integer> model = generator.model;
+
+		try {
+			List<Integer> generated = model.generate(new Integer[] { 1, 5 }, 10, t -> t == 35);
+			Assert.assertEquals(List.of(15, 25, 35), generated);
+			Assert.assertEquals(List.of(1, 5, 15, 25, 35), generator.loaded);
+			Assert.assertEquals(5, model.getCurrentStep());
+		} finally {
+			model.destroy();
+		}
+	}
+
+	/**
+	 * Without a stop token, generation ends after exactly {@code limit} tokens, and a limit of
+	 * zero feeds the prompt but generates nothing.
+	 */
+	@Test(timeout = 60000)
+	public void generateEndsAtLimit() {
+		RecordingGenerator generator = new RecordingGenerator();
+		AutoregressiveModel<Integer> model = generator.model;
+
+		try {
+			Assert.assertEquals(List.of(13, 23, 33),
+					model.generate(new Integer[] { 3 }, 3, t -> false));
+
+			Assert.assertEquals(List.of(), model.generate(new Integer[] { 4, 6 }, 0, t -> true));
+			Assert.assertEquals(List.of(3, 13, 23, 33, 4, 6), generator.loaded);
+		} finally {
+			model.destroy();
+		}
+	}
+
+	/**
+	 * Each call starts a new sequence: the position and step are reset, and a current token left
+	 * by an earlier call never precedes the new prompt.
+	 */
+	@Test(timeout = 60000)
+	public void generateResetsBetweenCalls() {
+		RecordingGenerator generator = new RecordingGenerator();
+		AutoregressiveModel<Integer> model = generator.model;
+
+		try {
+			model.generate(new Integer[] { 1, 2, 3 }, 2, t -> false);
+			Assert.assertEquals(5, model.getCurrentStep());
+
+			generator.loaded.clear();
+			Assert.assertEquals(List.of(17), model.generate(new Integer[] { 7 }, 1, t -> false));
+			Assert.assertEquals(List.of(7, 17), generator.loaded);
+			Assert.assertEquals(2, model.getCurrentStep());
+			Assert.assertEquals(2.0, model.getPosition().toDouble(0), 0.0);
+		} finally {
+			model.destroy();
+		}
+	}
+
+	/** An empty prompt is rejected before anything is fed to the model. */
+	@Test(timeout = 60000)
+	public void generateRejectsEmptyPrompt() {
+		RecordingGenerator generator = new RecordingGenerator();
+		AutoregressiveModel<Integer> model = generator.model;
+
+		try {
+			try {
+				model.generate(new Integer[0], 4, t -> false);
+				Assert.fail("Generation started from an empty prompt");
+			} catch (IllegalArgumentException expected) {
+				Assert.assertTrue(generator.loaded.isEmpty());
+			}
+		} finally {
+			model.destroy();
+		}
+	}
+
+	/** A negative limit is rejected before any prompt token is fed to the model. */
+	@Test(timeout = 60000)
+	public void generateRejectsNegativeLimit() {
+		RecordingGenerator generator = new RecordingGenerator();
+		AutoregressiveModel<Integer> model = generator.model;
+
+		try {
+			try {
+				model.generate(new Integer[] { 1, 2 }, -1, t -> false);
+				Assert.fail("Generation started with a negative limit");
+			} catch (IllegalArgumentException expected) {
+				Assert.assertTrue(generator.loaded.isEmpty());
+			}
 		} finally {
 			model.destroy();
 		}
