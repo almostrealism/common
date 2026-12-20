@@ -557,7 +557,8 @@ reviews the recent activity for allocation work people still do; checks the open
 plans and pull requests so it does not duplicate them; and picks exactly **one**
 improvement, implements and tests it, writes down how to demonstrate it, files
 follow-ups for the runners-up and extends the vision document. Its dated report
-(`AUTONOMY-<YYYYMMDD>.md`) and ledger row go under
+(`AUTONOMY-<YYYYMMDD-HHMMSS>.md`, named by its branch's timestamp so two
+rounds started on one day do not collide) and ledger row go under
 `docs/qa/retrospectives/autonomy/`, inside a plan directory, so a report may cite
 the job ids it rests on while the vision document stays free of them. Its
 `MIN_INTERVAL_DAYS` is 8, the longest of any round: an improvement is

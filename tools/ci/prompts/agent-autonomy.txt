@@ -42,8 +42,10 @@ promotes the vendor of the agent, add a new entry file to the vendor-promotion l
 The harness commits whatever is in the working tree when you stop. A round that studies for an
 hour and stalls before writing anything leaves nothing to review. So your FIRST action is:
 
-1. Create `${REPORT_DIR}/AUTONOMY-<YYYYMMDD>.md` (today's UTC date) with the section headings
-   listed under "What to produce" and, under each, a one-line "in progress" note.
+1. Create `${REPORT_DIR}/AUTONOMY-<YYYYMMDD-HHMMSS>.md`, named by the UTC timestamp that ends
+   your branch name ("${BRANCH}"), not by today's date: a forced round can start on the same
+   day as another, and each round needs its own report. Give it the section headings listed
+   under "What to produce" and, under each, a one-line "in progress" note.
 2. Append your row to `${REPORT_DIR}/ledger.tsv`, filling in what you already know (run_utc,
    branch, window_since, report_path) and leaving the rest as "tbd". Correct it as the last thing
    you do.
@@ -170,7 +172,12 @@ the improvement needs a Node of a particular kind, say which label.
 
 Also file one tracker task with `tracker_create_task` titled "Demonstrate the agent-autonomy
 round's improvement live: <what>", in this repository's project, carrying the same steps, so the
-demonstration is tracked even if the next round is late.
+demonstration is tracked even if the next round is late. `tracker_create_task` refuses a call
+without a `project_id`, and the tracker's list and search tools span every repository's project
+unless given one. So before your first tracker call, resolve this repository's project id with
+`tracker_list_projects` (the project whose releases are named for this repository, for example
+`Common` followed by a version) and pass that `project_id` on every `tracker_create_task`,
+`tracker_search_tasks` and `tracker_list_tasks` call this round makes.
 
 ## 8. File follow-ups for the next candidates
 
@@ -183,7 +190,7 @@ with `tracker_add_artifact` instead.
 ## What to produce
 
 1. The improvement and its tests.
-2. `${REPORT_DIR}/AUTONOMY-<YYYYMMDD>.md`, with these sections:
+2. `${REPORT_DIR}/AUTONOMY-<YYYYMMDD-HHMMSS>.md` (your branch's timestamp), with these sections:
    - Window and sources: the window, and how many workstreams and jobs you studied.
    - Previous round's demonstration: what you ran against the live controller and what it
      showed, or why it could not be done yet.

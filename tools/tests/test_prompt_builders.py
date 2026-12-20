@@ -1482,7 +1482,7 @@ class PromptBuilderTests(unittest.TestCase):
         self.assertNotRegex(text, _PLACEHOLDER)
         self.assertNotIn("@include", text)
         self.assertIn('"qa/autonomy-20261220-000000" (created from master)', text)
-        self.assertIn("docs/qa/retrospectives/autonomy/AUTONOMY-<YYYYMMDD>.md", text)
+        self.assertIn("docs/qa/retrospectives/autonomy/AUTONOMY-<YYYYMMDD-HHMMSS>.md", text)
         self.assertIn("docs/qa/retrospectives/autonomy/ledger.tsv", text)
         self.assertIn("Read `docs/internals/flowtree-agent-autonomy.md` completely", text)
         self.assertIn("Study the last 12 days of agent activity", text)
