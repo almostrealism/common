@@ -113,6 +113,23 @@ class TestPromptIds(_SubmitTestBase):
             f"task id: {_REAL_TASK}, Job `{_JOB}`, commit abcdef0123, tasks deadbeef")
         self.assertEqual([("task", _REAL_TASK), ("job", _JOB), ("task", "deadbeef")], refs)
 
+    def test_existing_job_id_is_accepted(self):
+        with patch.object(server, "_controller_get",
+                          return_value={"jobId": _JOB, "status": "SUCCESS"}):
+            self.assertIsNone(id_guard.require_existing("job", _JOB))
+
+    def test_job_answer_without_the_record_is_unverifiable(self):
+        other = str(uuid.uuid4())
+        for answer in ({}, None, [], {"jobId": other}, {"error": "HTTP 500"}):
+            with patch.object(server, "_controller_get", return_value=answer):
+                refusal = id_guard.require_existing("job", _JOB)
+            self.assertIsNotNone(refusal, answer)
+            self.assertEqual("unverifiable-id", refusal["refusal"], answer)
+        with patch.object(server, "_controller_get", return_value={}):
+            result = self.submit(f"Follow up on job {_JOB}.")
+        self.assertFalse(result["ok"])
+        self.mocks["post"].assert_not_called()
+
     def test_unreachable_tracker_refuses_as_unverifiable(self):
         self.mocks["tracker"].side_effect = None
         self.mocks["tracker"].return_value = {"ok": False,
@@ -161,6 +178,44 @@ class TestTaskPreflight(_SubmitTestBase):
     def test_open_task_is_submitted(self):
         self._task()
         self.assertTrue(self.submit("Fix.", task_id=_REAL_TASK)["ok"])
+
+    def test_failed_merged_pr_lookup_is_refused_as_unverifiable(self):
+        self._task(workstream_id="ws-9")
+        with patch.object(server, "_resolve_github_repo",
+                          return_value=("org", "repo", "feature/x", None)), \
+                patch.object(server, "_find_pr_by_branch", return_value={
+                    "ok": False, "error": "GitHub API error 502"}):
+            result = self.submit("Fix.", task_id=_REAL_TASK)
+        self.assertFalse(result["ok"])
+        self.assertEqual("preflight:unverifiable", result["refusal"])
+        self.assertIn("GitHub API error 502", result["error"])
+        self.mocks["post"].assert_not_called()
+
+    def test_unresolvable_repository_is_refused_as_unverifiable(self):
+        self._task(workstream_id="ws-9")
+        with patch.object(server, "_resolve_github_repo", return_value=(
+                "", "", "", {"ok": False, "error": "Could not determine repository"})):
+            result = self.submit("Fix.", task_id=_REAL_TASK)
+        self.assertEqual("preflight:unverifiable", result["refusal"])
+        self.assertIn("Could not determine repository", result["error"])
+        self.mocks["post"].assert_not_called()
+
+    def test_confirmed_absence_of_a_merge_is_submitted(self):
+        self._task(workstream_id="ws-9")
+        with patch.object(server, "_resolve_github_repo",
+                          return_value=("org", "repo", "feature/x", None)), \
+                patch.object(server, "_find_pr_by_branch", return_value={
+                    "ok": True, "found": False, "branch": "feature/x"}):
+            self.assertTrue(self.submit("Fix.", task_id=_REAL_TASK)["ok"])
+
+    def test_merge_before_last_update_is_submitted(self):
+        self._task(workstream_id="ws-9", updated_at="2026-12-19T09:00:00Z")
+        with patch.object(server, "_resolve_github_repo",
+                          return_value=("org", "repo", "feature/x", None)), \
+                patch.object(server, "_find_pr_by_branch", return_value={
+                    "ok": True, "found": True,
+                    "pr": {"number": 1378, "merged_at": "2026-12-19T05:00:00Z"}}):
+            self.assertTrue(self.submit("Fix.", task_id=_REAL_TASK)["ok"])
 
 
 class TestPlanStatus(_SubmitTestBase):

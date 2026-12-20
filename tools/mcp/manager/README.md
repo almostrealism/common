@@ -564,7 +564,9 @@ exist. Each refusal carries a machine-readable `refusal` code:
   listed. The prompt is never rewritten.
 - `preflight:task-closed`, `preflight:task-declined`, `preflight:task-merged` — the
   `task_id` given is closed, declined, or its workstream's pull request merged after
-  the task was last updated.
+  the task was last updated. `preflight:unverifiable` — that pull request lookup could
+  not be made (GitHub or the controller did not answer), so the job is not dispatched
+  on an unchecked assumption.
 - `preflight:plan-not-approved` — the prompt asks to implement a `docs/plans/` document
   whose header status is not `approved` or `in-progress`.
 - `invalid-deliverable` — `deliverable` is not `commit`, `commit:<path-glob>` or

@@ -35,9 +35,9 @@ What a record holds:
   joined to job records
 """
 
-import asyncio
 import functools
 import hashlib
+import inspect
 import json
 import os
 import sys
@@ -333,7 +333,7 @@ def logged(fn: Callable, tool: str) -> Callable:
     Returns:
         The wrapping function, marked as logged.
     """
-    if asyncio.iscoroutinefunction(fn):
+    if inspect.iscoroutinefunction(fn):
         @functools.wraps(fn)
         async def async_wrapper(*args, **kwargs):
             started = time.time()

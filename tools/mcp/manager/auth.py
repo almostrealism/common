@@ -703,6 +703,11 @@ def _token_digest(token_value: str) -> str:
     return hashlib.sha256(token_value.encode("utf-8")).hexdigest()[:16]
 
 
+# How many sessions' worth of requests one static token may make in a window,
+# across all of its sessions together.
+SESSIONS_PER_STATIC_TOKEN = 4
+
+
 class RateLimitMiddleware:
     """ASGI middleware implementing a per-caller sliding-window rate limiter.
 
@@ -712,7 +717,10 @@ class RateLimitMiddleware:
     matches one of the configured static tokens is keyed by its digest
     together with the MCP session id the client sends, so two sessions
     holding one shared static token are throttled separately; only a holder
-    of a valid token can open a session bucket. Anything else, including an
+    of a valid token can open a session bucket. The session id is chosen by
+    the client, so a session request also counts against a token-wide bucket
+    of :data:`SESSIONS_PER_STATIC_TOKEN` times the per-caller limit: rotating
+    the session id cannot lift a token above that ceiling. Anything else, including an
     unknown token, a forged job token or no token at all, is keyed by source
     IP, which is what keeps brute-force token guessing limited: a guess
     cannot buy itself a fresh bucket by changing its payload or session id.
@@ -744,37 +752,57 @@ class RateLimitMiddleware:
 
     def _client_key(self, scope) -> str:
         """Extract the caller's rate-limit key from the ASGI scope."""
+        return self._client_buckets(scope)[0][0]
+
+    def _client_buckets(self, scope) -> list:
+        """Return every ``(key, limit)`` bucket a request counts against.
+
+        The first entry is the caller's own bucket (see :meth:`_client_key`).
+        A request on a static token that names a session is also counted
+        against the token-wide bucket, whose limit is
+        :data:`SESSIONS_PER_STATIC_TOKEN` times the per-caller limit.
+        """
         headers = dict(scope.get("headers", []))
         auth = headers.get(b"authorization", b"").decode("utf-8", errors="replace")
         if auth.startswith("Bearer "):
             token = auth[7:].strip()
             temp = _validate_temp_token(token)
             if temp is not None:
-                return f"job:{temp[2]}/{temp[3]}"
+                return [(f"job:{temp[2]}/{temp[3]}", self.rpm)]
             if hashlib.sha256(token.encode("utf-8")).digest() in self._static_digests:
                 session = headers.get(b"mcp-session-id", b"").decode(
                     "utf-8", errors="replace")
                 key = f"token:{_token_digest(token)}"
-                return key + (f"/session:{session[:64]}" if session else "")
+                if not session:
+                    return [(key, self.rpm)]
+                return [(f"{key}/session:{session[:64]}", self.rpm),
+                        (key, self.rpm * SESSIONS_PER_STATIC_TOKEN)]
         client = scope.get("client")
         if client:
-            return f"ip:{client[0]}"
-        return "unknown"
+            return [(f"ip:{client[0]}", self.rpm)]
+        return [("unknown", self.rpm)]
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
 
-        key = self._client_key(scope)
+        buckets = self._client_buckets(scope)
         now = time.monotonic()
+        cutoff = now - self.window
         with self._lock:
-            timestamps = self._buckets.get(key, [])
-            cutoff = now - self.window
-            timestamps = [t for t in timestamps if t > cutoff]
-            if len(timestamps) >= self.rpm:
-                self._buckets[key] = timestamps
-                retry_after = int(self.window - (now - timestamps[0])) + 1
+            live = []
+            retry_after = 0
+            for key, limit in buckets:
+                timestamps = [t for t in self._buckets.pop(key, []) if t > cutoff]
+                if timestamps:
+                    self._buckets[key] = timestamps
+                live.append((key, timestamps))
+                if len(timestamps) >= limit:
+                    retry_after = max(retry_after, int(
+                        self.window - (now - timestamps[len(timestamps) - limit])) + 1)
+            if retry_after:
+                # TODO(review): this awaits send() while holding a threading.Lock; record the refusal under the lock and send the 429 after releasing it.
                 await send({
                     "type": "http.response.start",
                     "status": 429,
@@ -793,8 +821,9 @@ class RateLimitMiddleware:
                     }).encode("utf-8"),
                 })
                 return
-            timestamps.append(now)
-            self._buckets[key] = timestamps
+            for key, timestamps in live:
+                timestamps.append(now)
+                self._buckets[key] = timestamps
 
         await self.app(scope, receive, send)
 

@@ -93,6 +93,39 @@ class TestRateLimit(unittest.TestCase):
         self.assertEqual(429, _call(limiter, token=_SHARED, session="s-1")[0])
         self.assertEqual(200, _call(limiter, token=_SHARED, session="s-2")[0])
 
+    def test_rotating_session_ids_cannot_exceed_the_token_wide_ceiling(self):
+        limiter = _limiter(rpm=1)
+        ceiling = auth.SESSIONS_PER_STATIC_TOKEN
+        for i in range(ceiling):
+            self.assertEqual(200, _call(limiter, token=_SHARED, session=f"rot-{i}")[0])
+        status, headers, body = _call(limiter, token=_SHARED, session="rot-fresh")
+        self.assertEqual(429, status)
+        self.assertGreater(json.loads(body)["retry_after"], 0)
+        self.assertEqual(200, _call(limiter, token=_STATIC, session="other-token")[0])
+
+    def test_refused_session_requests_leave_no_bucket_behind(self):
+        limiter = _limiter(rpm=1)
+        for i in range(auth.SESSIONS_PER_STATIC_TOKEN):
+            _call(limiter, token=_SHARED, session=f"keep-{i}")
+        before = len(limiter._buckets)
+        for i in range(10):
+            self.assertEqual(429, _call(limiter, token=_SHARED, session=f"drop-{i}")[0])
+        self.assertEqual(before, len(limiter._buckets))
+
+    def test_session_request_counts_against_session_and_token_buckets(self):
+        limiter = _limiter(rpm=3)
+        scope = {"headers": [(b"authorization", f"Bearer {_SHARED}".encode()),
+                             (b"mcp-session-id", b"s-1")]}
+        buckets = limiter._client_buckets(scope)
+        self.assertEqual(2, len(buckets))
+        self.assertTrue(buckets[0][0].endswith("/session:s-1"))
+        self.assertEqual(3, buckets[0][1])
+        self.assertEqual(buckets[0][0].split("/session:")[0], buckets[1][0])
+        self.assertEqual(3 * auth.SESSIONS_PER_STATIC_TOKEN, buckets[1][1])
+        no_session = limiter._client_buckets(
+            {"headers": [(b"authorization", f"Bearer {_SHARED}".encode())]})
+        self.assertEqual([(buckets[1][0], 3)], no_session)
+
     def test_jobs_are_throttled_separately_and_a_job_shares_one_bucket(self):
         limiter = _limiter(rpm=1)
         first = self._temp_token("ws-1", "job-1")

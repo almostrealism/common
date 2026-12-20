@@ -138,16 +138,21 @@ def _check_task(value: str) -> Optional[dict]:
 
 
 def _check_job(value: str) -> Optional[dict]:
-    """Check a job id against the controller (see :func:`require_existing`)."""
+    """Check a job id against the controller (see :func:`require_existing`).
+
+    Only a job record whose ``jobId`` is *value* accepts the id. Any other
+    answer, such as an empty body or an error without "not found", is refused
+    as unverifiable rather than taken as proof the job exists."""
     if not is_uuid(value):
         return _refusal("job", value, f"{value} is not a complete job id (jobs cannot "
                                       "be looked up by prefix)")
     result = server._controller_get(f"/api/jobs/{value}")
     if _not_found(result):
         return _refusal("job", value, f"unknown job id {value}")
-    if isinstance(result, dict) and result.get("ok") is False:
-        return _unverifiable("job", value, result.get("error", "no answer"))
-    return None
+    if isinstance(result, dict) and str(result.get("jobId", "")).lower() == value.lower():
+        return None
+    detail = result.get("error") if isinstance(result, dict) else None
+    return _unverifiable("job", value, detail or "the controller returned no job record")
 
 
 _CHECKS = {

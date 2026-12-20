@@ -676,7 +676,9 @@ session, not to individual jobs, which already have caps.
 - **Per-caller inbound rate.** The ar-manager limiter keys on the authenticated caller (the job id
   for a job token whose signature verifies; for a configured static token, its digest plus the
   MCP session id that §5.1 records as part of `caller`) rather than a token
-  prefix. Every other request (an unknown token, a forged job token, no token) is keyed by source
+  prefix. The session id is chosen by the client, so each session request also counts against a
+  token-wide bucket of four times the per-caller limit, which rotating session ids cannot exceed.
+  Every other request (an unknown token, a forged job token, no token) is keyed by source
   address, because a key taken from unverified input lets a token guesser open a fresh bucket per
   request. For job tokens this changes little, because the prefix is already unique per job
   (§2.8); what it adds is a separate bucket per orchestrator session instead of one per shared

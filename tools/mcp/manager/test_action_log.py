@@ -6,6 +6,7 @@ the module-level function, which the decorator leaves unwrapped.
 """
 
 import asyncio
+import inspect
 import json
 import os
 import shutil
@@ -145,7 +146,7 @@ class TestRecords(ActionLogTestBase):
             """Async probe."""
             return {"ok": True}
         wrapped = action_log.logged(ping, "ping")
-        self.assertTrue(asyncio.iscoroutinefunction(wrapped))
+        self.assertTrue(inspect.iscoroutinefunction(wrapped))
         self.assertEqual(asyncio.run(wrapped(value="v")), {"ok": True})
         (record,) = self.records()
         self.assertEqual((record["tool"], record["arguments"]), ("ping", {"value": "v"}))

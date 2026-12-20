@@ -109,24 +109,43 @@ def removed_queue_flag_refusal(value) -> Optional[dict]:
     }
 
 
-def _merged_since(task: dict) -> Optional[dict]:
-    """Return the merged pull request of the task's linked workstream when it
-    merged after the task was last updated, else None."""
+def _merged_lookup_refusal(task: dict, detail: str) -> dict:
+    """Build the refusal for a task whose merged-PR check could not be made."""
+    return {"ok": False, "refusal": "preflight:unverifiable", "task_id": task.get("id"),
+            "error": f"Could not check whether workstream {task.get('workstream_id')} "
+                     f"of task {task.get('id')} already merged its work ({detail}). "
+                     "Retry once GitHub and the controller answer."}
+
+
+def _merged_since(task: dict) -> tuple:
+    """Look for a merge that may already have done the task's work.
+
+    Returns:
+        ``(pr, refusal)``: the merged pull request of the task's linked
+        workstream when it merged after the task was last updated, and a
+        ``preflight:unverifiable`` refusal when the repository or its pull
+        requests could not be read. Both are None when the lookup confirmed
+        there is no such merge, or when the task has no linked workstream.
+    """
     workstream_id = task.get("workstream_id")
     if not workstream_id:
-        return None
+        return None, None
     owner, repo, branch, err = server._resolve_github_repo(workstream_id=workstream_id)
     if err or not owner or not branch:
-        return None
+        detail = (err or {}).get("error") or "its repository could not be resolved"
+        return None, _merged_lookup_refusal(task, detail)
     lookup = server._find_pr_by_branch(owner, repo, branch, state="merged")
-    if not isinstance(lookup, dict) or not lookup.get("found"):
-        return None
+    if not isinstance(lookup, dict) or lookup.get("ok") is False:
+        detail = (lookup or {}).get("error") if isinstance(lookup, dict) else None
+        return None, _merged_lookup_refusal(task, detail or "pull request lookup failed")
+    if not lookup.get("found"):
+        return None, None
     pr = lookup.get("pr") or {}
     merged_at = pr.get("merged_at") or ""
     updated_at = task.get("updated_at") or task.get("created_at") or ""
     if merged_at and updated_at and merged_at > updated_at:
-        return pr
-    return None
+        return pr, None
+    return None, None
 
 
 def task_preflight(task_id: str) -> Optional[dict]:
@@ -135,7 +154,9 @@ def task_preflight(task_id: str) -> Optional[dict]:
     Refused when the id does not name a real task (see
     :func:`id_guard.require_existing`), when the task is closed or declined,
     or when the task's linked workstream already has a pull request that
-    merged after the task was last updated.
+    merged after the task was last updated. When that pull request lookup
+    cannot be made the submission is refused as ``preflight:unverifiable``:
+    an unanswered lookup is not evidence that nothing merged.
 
     Args:
         task_id: The complete id of the tracker task the job serves.
@@ -157,7 +178,9 @@ def task_preflight(task_id: str) -> Optional[dict]:
     if task.get("stage") == "declined":
         return {"ok": False, "refusal": "preflight:task-declined", "task_id": task_id,
                 "error": f"Task {task_id} ({task.get('title')}) was declined."}
-    merged = _merged_since(task)
+    merged, unverifiable = _merged_since(task)
+    if unverifiable:
+        return unverifiable
     if merged:
         return {"ok": False, "refusal": "preflight:task-merged", "task_id": task_id,
                 "merged_pr": merged.get("number"),
