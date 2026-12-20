@@ -239,6 +239,46 @@ public class MixdownRoutingResolverTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Returns an adapter configuration for the stub shape with the given filter order.
+	 *
+	 * @param filterOrder the FIR filter order
+	 * @return the configuration
+	 */
+	private static MixdownManagerPdslAdapter.Config stubConfig(int filterOrder) {
+		return new MixdownManagerPdslAdapter.Config(new int[] { 0, 1 }, 256, OutputLine.sampleRate,
+				filterOrder, AudioSceneRealtimeRunner.pdslWetLevel, AudioSceneRealtimeRunner.pdslDelaySamples);
+	}
+
+	/**
+	 * Outcomes are kept per build configuration as well as per shape: an equal configuration
+	 * is a cache hit, a different one (here the filter order) is validated afresh, and a
+	 * runtime failure recorded for one configuration does not force the default for another.
+	 */
+	@Test(timeout = 60000)
+	public void validationIsCachedPerBuildConfiguration() {
+		MixdownRouting routing = MixdownRouting.of(MixdownRouting.FORMAT_VERSION, bundledText());
+		AtomicInteger calls = new AtomicInteger();
+		MixdownRoutingResolution first = MixdownRoutingResolver.resolve(
+				routing, LAYER, SHAPE, stubConfig(40), CHANNELS, countingArgs(calls));
+		Assert.assertSame("an equal configuration must hit the cache", first,
+				MixdownRoutingResolver.resolve(routing, LAYER, SHAPE, stubConfig(40), CHANNELS,
+						countingArgs(calls)));
+		Assert.assertEquals(1, calls.get());
+
+		MixdownRoutingResolver.resolve(routing, LAYER, SHAPE, stubConfig(20), CHANNELS, countingArgs(calls));
+		Assert.assertEquals("another configuration must be validated", 2, calls.get());
+
+		assertFallback(MixdownRoutingResolver.recordRuntimeFailure(routing, LAYER, SHAPE, stubConfig(40),
+				new IllegalStateException("compile failed")), MixdownRoutingCheck.RUNTIME);
+		assertFallback(MixdownRoutingResolver.resolve(routing, LAYER, SHAPE, stubConfig(40), CHANNELS,
+				countingArgs(calls)), MixdownRoutingCheck.RUNTIME);
+		// The other configuration keeps its own (BUILD, from the empty stub map) outcome
+		assertFallback(MixdownRoutingResolver.resolve(routing, LAYER, SHAPE, stubConfig(20), CHANNELS,
+				countingArgs(calls)), MixdownRoutingCheck.BUILD);
+		Assert.assertEquals(2, calls.get());
+	}
+
+	/**
 	 * A routing whose version check fails, distinct per index, so each fills one cache slot
 	 * without a dry-run.
 	 *
@@ -377,6 +417,17 @@ public class MixdownRoutingResolverTest extends TestSuiteBase {
 			assertFallback(unsupported, MixdownRoutingCheck.CAPABILITY);
 			Assert.assertSame(unsupported, scene.getMixdownRouting().getStatus());
 			Assert.assertEquals(2, heard.size());
+
+			// With the PDSL mixdown switched off no routing document is built, so the valid
+			// routing is reported as not in use rather than as accepted
+			boolean pdsl = MixdownManager.enablePdslMixdown;
+			MixdownManager.enablePdslMixdown = false;
+			try {
+				assertFallback(scene.validateMixdownRouting(), MixdownRoutingCheck.CAPABILITY);
+			} finally {
+				MixdownManager.enablePdslMixdown = pdsl;
+			}
+			Assert.assertSame(resolution, scene.validateMixdownRouting());
 		} finally {
 			scene.destroy();
 		}

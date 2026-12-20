@@ -24,6 +24,7 @@ import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.dsl.PdslNode;
 import org.almostrealism.model.Block;
 import org.almostrealism.studio.arrange.MixdownManager;
+import org.almostrealism.studio.arrange.MixdownManagerPdslAdapter;
 import org.almostrealism.studio.dsl.audio.AudioDspPrimitives;
 
 import java.util.Collections;
@@ -51,8 +52,9 @@ import java.util.stream.Collectors;
  *   <li>{@link MixdownRoutingCheck#BUILD} — a dry-run build of that layer at the scene's shape
  *       with the caller's argument map succeeds. The block is never compiled or run, and
  *       nothing of the caller's live audio graph is touched.</li>
- *   <li>{@link MixdownRoutingCheck#CAPABILITY} — the channel selection is one the mixdown
- *       supports ({@link MixdownManager#supportsPdslMixdown}).</li>
+ *   <li>{@link MixdownRoutingCheck#CAPABILITY} — the mixdown is built from a routing
+ *       document at all ({@link MixdownManager#enablePdslMixdown}), and the channel selection
+ *       is one it supports ({@link MixdownManager#supportsPdslMixdown}).</li>
  * </ol>
  *
  * <p><b>Never throws into the render path.</b> Every failure, including an exception from
@@ -61,14 +63,16 @@ import java.util.stream.Collectors;
  * {@link #recordRuntimeFailure}, so later builds go straight to the default.</p>
  *
  * <p><b>Parse once, validate once.</b> The outcome of the first four checks is cached,
- * keyed by the routing (version and document text), the layer name and the dry-run input
- * shape (which carries the channel rows and the buffer size), so rebuilding a runner — per
- * genome, per cycle, or on a cloned scene — repeats none of it, while an outcome found at
- * one buffer size is never applied to another. The cache holds at most
+ * keyed by the routing (version and document text), the layer name, the dry-run input
+ * shape (which carries the channel rows and the buffer size) and the caller's build
+ * configuration (everything else the argument map is built from, such as the filter order,
+ * delay length and channel selection), so rebuilding a runner — per genome, per cycle, or
+ * on a cloned scene — repeats none of it, while an outcome found for one build is never
+ * applied to a different one. The cache holds at most
  * {@link #CACHE_CAPACITY} outcomes, evicting the least recently used, so a session that
  * loads or edits many routings does not grow it without bound; an evicted routing is simply
  * validated again. The capability check is a cheap pure function of the channel selection
- * and runs on each call. The bundled default is never validated: it is trusted, parsed
+ * and the mixdown switch, and runs on each call. The bundled default is never validated: it is trusted, parsed
  * through the loader's resource cache, and resolved exactly as it was before routings were
  * selectable.</p>
  *
@@ -94,15 +98,18 @@ public final class MixdownRoutingResolver {
 			});
 
 	/**
-	 * Cache key: the routing, the layer built from it, and the input shape it is built at.
-	 * The shape carries both the channel rows and the buffer size, so a build or runtime
-	 * failure found at one size never forces the default at another.
+	 * Cache key: the routing, the layer built from it, the input shape it is built at, and the
+	 * configuration its argument map is built from. The shape carries both the channel rows and
+	 * the buffer size, and the configuration everything else a build depends on, so a build or
+	 * runtime failure found for one build never forces the default for another.
 	 *
-	 * @param routing    the routing
-	 * @param layerName  the mixdown layer
-	 * @param inputShape the layer's input shape
+	 * @param routing            the routing
+	 * @param layerName          the mixdown layer
+	 * @param inputShape         the layer's input shape
+	 * @param buildConfiguration the argument-map configuration, or {@code null} for none
 	 */
-	private record Key(MixdownRouting routing, String layerName, TraversalPolicy inputShape) { }
+	private record Key(MixdownRouting routing, String layerName, TraversalPolicy inputShape,
+					   Object buildConfiguration) { }
 
 	/** Not instantiable. */
 	private MixdownRoutingResolver() { }
@@ -126,25 +133,47 @@ public final class MixdownRoutingResolver {
 	}
 
 	/**
-	 * Resolves a routing for building {@code layerName} over {@code channels}.
+	 * Resolves a routing for building {@code layerName} over {@code channels} with no build
+	 * configuration beyond the input shape; see
+	 * {@link #resolve(MixdownRouting, String, TraversalPolicy, Object, List, Function)}.
 	 *
 	 * @param routing     the routing to resolve; {@code null} means the bundled default
 	 * @param layerName   the mixdown layer that will be built
 	 * @param inputShape  the layer's input shape for the dry-run build
 	 * @param channels    the channel selection that will be rendered
 	 * @param argsFactory produces the argument map for a layer, as the runner will supply it
+	 * @return the resolution; never {@code null}
+	 */
+	public static MixdownRoutingResolution resolve(MixdownRouting routing, String layerName,
+												   TraversalPolicy inputShape, List<Integer> channels,
+												   Function<String, Map<String, Object>> argsFactory) {
+		return resolve(routing, layerName, inputShape, null, channels, argsFactory);
+	}
+
+	/**
+	 * Resolves a routing for building {@code layerName} over {@code channels}.
+	 *
+	 * @param routing            the routing to resolve; {@code null} means the bundled default
+	 * @param layerName          the mixdown layer that will be built
+	 * @param inputShape         the layer's input shape for the dry-run build
+	 * @param buildConfiguration the configuration {@code argsFactory} builds from (must
+	 *                           define {@code equals} and {@code hashCode}), or {@code null}
+	 * @param channels           the channel selection that will be rendered
+	 * @param argsFactory        produces the argument map for a layer, as the runner will
+	 *                           supply it
 	 * @return the resolution; never {@code null}, and its program is always buildable
 	 *         as far as validation can tell
 	 */
 	public static MixdownRoutingResolution resolve(MixdownRouting routing, String layerName,
-												   TraversalPolicy inputShape, List<Integer> channels,
+												   TraversalPolicy inputShape, Object buildConfiguration,
+												   List<Integer> channels,
 												   Function<String, Map<String, Object>> argsFactory) {
 		MixdownRouting requested = routing == null ? MixdownRouting.bundledDefault() : routing;
 		if (requested.isDefault()) {
 			return MixdownRoutingResolution.accepted(requested, defaultProgram());
 		}
 
-		Key key = new Key(requested, layerName, inputShape);
+		Key key = new Key(requested, layerName, inputShape, buildConfiguration);
 		MixdownRoutingResolution validated = CACHE.get(key);
 		if (validated == null) {
 			// Validated outside the cache's lock, so one slow dry-run never blocks another
@@ -156,20 +185,37 @@ public final class MixdownRoutingResolver {
 		}
 		if (validated.isFallback()) return validated;
 
-		if (!MixdownManager.supportsPdslMixdown(channels)) {
+		String unsupported = capabilityViolation(channels);
+		if (unsupported != null) {
 			return MixdownRoutingResolution.fallback(requested, defaultProgram(),
-					MixdownRoutingCheck.CAPABILITY,
-					"channel selection " + channels + " is not supported by the mixdown");
+					MixdownRoutingCheck.CAPABILITY, unsupported);
 		}
 
 		return validated;
 	}
 
 	/**
-	 * Records that an accepted routing failed when a runner compiled or first ran it. The
-	 * cached outcome for that routing, layer and input shape becomes a
-	 * {@link MixdownRoutingCheck#RUNTIME} fallback, so later builds at that shape use the
-	 * default directly; builds at other shapes are unaffected.
+	 * Returns why the mixdown cannot render a routing for a channel selection, or
+	 * {@code null} when it can: the PDSL mixdown must be switched on (the Java mixdown is
+	 * not built from a routing document, so a routing would be silently ignored) and must
+	 * support the selection.
+	 *
+	 * @param channels the channel selection
+	 * @return the violation, or {@code null}
+	 */
+	private static String capabilityViolation(List<Integer> channels) {
+		if (!MixdownManager.enablePdslMixdown) {
+			return "the PDSL mixdown is disabled (AR_PDSL_MIXDOWN), so no routing document is used";
+		}
+		if (!MixdownManager.supportsPdslMixdown(channels)) {
+			return "channel selection " + channels + " is not supported by the mixdown";
+		}
+		return null;
+	}
+
+	/**
+	 * Records a runtime failure for a build with no configuration beyond the input shape; see
+	 * {@link #recordRuntimeFailure(MixdownRouting, String, TraversalPolicy, Object, Throwable)}.
 	 *
 	 * @param routing    the routing that failed
 	 * @param layerName  the layer being built
@@ -179,9 +225,28 @@ public final class MixdownRoutingResolver {
 	 */
 	public static MixdownRoutingResolution recordRuntimeFailure(MixdownRouting routing, String layerName,
 																TraversalPolicy inputShape, Throwable failure) {
+		return recordRuntimeFailure(routing, layerName, inputShape, null, failure);
+	}
+
+	/**
+	 * Records that an accepted routing failed when a runner compiled or first ran it. The
+	 * cached outcome for that routing, layer, input shape and build configuration becomes a
+	 * {@link MixdownRoutingCheck#RUNTIME} fallback, so later identical builds use the default
+	 * directly; builds at other shapes or configurations are unaffected.
+	 *
+	 * @param routing            the routing that failed
+	 * @param layerName          the layer being built
+	 * @param inputShape         the layer's input shape it was built at
+	 * @param buildConfiguration the configuration it was built from, or {@code null}
+	 * @param failure            what went wrong
+	 * @return the fallback resolution to use instead
+	 */
+	public static MixdownRoutingResolution recordRuntimeFailure(MixdownRouting routing, String layerName,
+																TraversalPolicy inputShape,
+																Object buildConfiguration, Throwable failure) {
 		MixdownRoutingResolution fallback = MixdownRoutingResolution.fallback(routing, defaultProgram(),
 				MixdownRoutingCheck.RUNTIME, describe(failure));
-		CACHE.put(new Key(routing, layerName, inputShape), fallback);
+		CACHE.put(new Key(routing, layerName, inputShape, buildConfiguration), fallback);
 		return fallback;
 	}
 
@@ -240,6 +305,23 @@ public final class MixdownRoutingResolver {
 	}
 
 	/**
+	 * Destroys every {@link PackedCollection} value of a mixdown argument map (as
+	 * {@link MixdownManagerPdslAdapter#buildArgsMap()} builds it). Every such collection is
+	 * allocated fresh for that map, so a caller that abandons a map (a dry-run, or a runner
+	 * build that failed before the map was put to use) can release its native storage at
+	 * once. Producer values are left alone: they may read state the scene owns.
+	 *
+	 * @param args the argument map, or {@code null} for nothing to release
+	 */
+	public static void releaseArguments(Map<String, Object> args) {
+		if (args == null) return;
+		args.values().stream()
+				.filter(PackedCollection.class::isInstance)
+				.map(PackedCollection.class::cast)
+				.forEach(PackedCollection::destroy);
+	}
+
+	/**
 	 * Releases what a dry-run build allocated: the built block (when it holds resources) and
 	 * every {@link PackedCollection} value of the argument map the factory produced for it. A
 	 * failure to release is logged rather than thrown, since validation never throws into
@@ -251,12 +333,7 @@ public final class MixdownRoutingResolver {
 	private static void releaseDryRun(Map<String, Object> args, Block block) {
 		try {
 			Destroyable.destroy(block);
-			if (args != null) {
-				args.values().stream()
-						.filter(PackedCollection.class::isInstance)
-						.map(PackedCollection.class::cast)
-						.forEach(PackedCollection::destroy);
-			}
+			releaseArguments(args);
 		} catch (RuntimeException e) {
 			Console.root().warn("Could not release the mixdown routing dry-run", e);
 		}

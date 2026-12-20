@@ -260,17 +260,19 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 		List<Integer> resolved = channels != null ? channels :
 				IntStream.range(0, scene.getChannelCount()).boxed().collect(Collectors.toList());
 
+		if (MixdownManager.enablePdslMixdown && MixdownManager.supportsPdslMixdown(resolved)) {
+			return createPdsl(output, resolved, bufferSize, options);
+		}
+
+		// The CellList runner is not built from a routing document, so a scene-supplied
+		// routing is not used: record that as a capability fallback (PDSL mixdown switched
+		// off, or a selection it cannot render) rather than leave it looking accepted. The
+		// default routing needs no record, since nothing it asked for is being replaced
+		if (!scene.getMixdownRouting().getSource().isDefault()) {
+			resolveRouting(resolved, bufferSize);
+		}
+
 		if (MixdownManager.enablePdslMixdown) {
-			if (MixdownManager.supportsPdslMixdown(resolved)) {
-				return createPdsl(output, resolved, bufferSize, options);
-			}
-
-			// Records the capability fallback of a scene-supplied routing; the default
-			// routing needs no record, since nothing it asked for is being replaced
-			if (!scene.getMixdownRouting().getSource().isDefault()) {
-				resolveRouting(resolved, bufferSize);
-			}
-
 			log("channels=" + resolved + " is outside the PDSL mixdown's supported"
 					+ " configurations; using the CellList runner for this build");
 		}
@@ -329,7 +331,7 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 		MixdownManagerPdslAdapter.Config config = pdslConfig(channels, bufferSize);
 		MixdownRoutingResolution resolution = MixdownRoutingResolver.resolve(
 				scene.getMixdownRouting().getSource(), mixdownLayerName(),
-				new TraversalPolicy(perSideRows(channels.size()), bufferSize), channels,
+				new TraversalPolicy(perSideRows(channels.size()), bufferSize), config, channels,
 				layer -> new MixdownManagerPdslAdapter(scene.getMixdownManager(),
 						MixdownManager.enableEfx ? scene.getEfxManager() : null,
 						config, ChannelInfo.StereoChannel.LEFT).buildArgsMap());
@@ -667,7 +669,7 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 
 		// One complete mixdown per stereo side (see buildSide): LEFT reads the region's
 		// first rows, RIGHT the next, each with its own state and pan gain.
-		PdslSide[] sides = buildSidesWithFallback(routing, layerName, perSideShape, rollback,
+		PdslSide[] sides = buildSidesWithFallback(routing, layerName, perSideShape, config, rollback,
 				(program, sideRollback) -> new PdslSide[] {
 						buildSide(ChannelInfo.StereoChannel.LEFT, mixdown, efx, config,
 								loader, program, layerName, perSideShape,
@@ -914,13 +916,16 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 	 * @param routing      the resolved routing
 	 * @param layerName    the layer being built
 	 * @param inputShape   the per-side input shape being built
+	 * @param config       the adapter configuration the sides are built from
 	 * @param rollback     the runner's construction rollback list; the successful build's
 	 *                     releases are added to it
 	 * @param build        builds both sides from a program, registering releases in the given list
 	 * @return the LEFT and RIGHT sides
 	 */
 	private PdslSide[] buildSidesWithFallback(MixdownRoutingResolution routing, String layerName,
-											  TraversalPolicy inputShape, List<Runnable> rollback,
+											  TraversalPolicy inputShape,
+											  MixdownManagerPdslAdapter.Config config,
+											  List<Runnable> rollback,
 											  BiFunction<PdslNode.Program, List<Runnable>, PdslSide[]> build) {
 		if (!routing.isCustom()) return build.apply(routing.getProgram(), rollback);
 
@@ -934,7 +939,7 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 			if (failure instanceof Error) throw (Error) failure;
 
 			MixdownRoutingResolution fallback = MixdownRoutingResolver.recordRuntimeFailure(
-					routing.getRequested(), layerName, inputShape, failure);
+					routing.getRequested(), layerName, inputShape, config, failure);
 			scene.getMixdownRouting().record(fallback);
 			return build.apply(fallback.getProgram(), rollback);
 		}
@@ -1099,9 +1104,10 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 	 * Builds one stereo side's mixdown: an adapter carrying the side's pan gain, its
 	 * argument map, the compiled model, the automation refresh, and the stable output
 	 * handle captured by a throwaway build-time forward over {@code sideInput}. The
-	 * compiled model is registered in {@code rollback} so a later construction failure
-	 * releases it; the adapter holds no native storage of its own and needs no rollback
-	 * entry.
+	 * argument map's collections are registered in {@code rollback} as soon as the map
+	 * exists, and the compiled model as soon as it is compiled, so a construction failure at
+	 * any later point (including this side's own compile) releases them; the adapter holds
+	 * no native storage of its own and needs no rollback entry.
 	 *
 	 * @param side       the stereo side this mixdown renders
 	 * @param mixdown    the scene mixdown manager
@@ -1124,6 +1130,7 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 		MixdownManagerPdslAdapter adapter =
 				new MixdownManagerPdslAdapter(mixdown, efx, config, side);
 		Map<String, Object> args = buildTime.measure(BUILD_ARGS, adapter::buildArgsMap);
+		rollback.add(() -> MixdownRoutingResolver.releaseArguments(args));
 		CompiledModel compiled = compileMixdownModel(loader, program, layerName, shape, args);
 		rollback.add(compiled::destroy);
 		Supplier<Runnable> automationRefresh = adapter.automationRefresh(args);
@@ -1150,14 +1157,26 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 	 * @param inputShape the model input shape
 	 * @param args       the argument map
 	 * @return the compiled model
+	 * @throws RuntimeException if the layer cannot be built or compiled; a block built
+	 *                          before the compile failed is released first
 	 */
 	private CompiledModel compileMixdownModel(PdslLoader loader, PdslNode.Program program,
 											  String layerName, TraversalPolicy inputShape,
 											  Map<String, Object> args) {
 		Block block = buildTime.measure(BUILD_LAYER,
 				() -> loader.buildLayer(program, layerName, inputShape, args));
-		Model model = new Model(inputShape);
-		model.add(block);
-		return buildTime.measure(BUILD_MODEL_COMPILE, () -> model.compile(false));
+		try {
+			Model model = new Model(inputShape);
+			model.add(block);
+			return buildTime.measure(BUILD_MODEL_COMPILE, () -> model.compile(false));
+		} catch (RuntimeException | Error compileFailure) {
+			// Not yet owned by a compiled model, so nothing else will release it
+			try {
+				Destroyable.destroy(block);
+			} catch (RuntimeException | Error cleanupFailure) {
+				compileFailure.addSuppressed(cleanupFailure);
+			}
+			throw compileFailure;
+		}
 	}
 }
