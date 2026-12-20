@@ -182,6 +182,12 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	/**
 	 * Initializes the weight map and loads all weight tensors from the underlying assets.
 	 *
+	 * <p>A dictionary whose loading fails is never returned to a caller who could destroy it, so
+	 * whatever the failure, including an {@link Error} such as running out of memory part way
+	 * through a large checkpoint, the tensors located before it are released here; otherwise they
+	 * would keep their files mapped. A failure of that release is attached to the original one as
+	 * a suppressed exception.</p>
+	 *
 	 * @throws IOException if any asset cannot be read or decoded
 	 */
 	protected void init() throws IOException {
@@ -190,10 +196,13 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 
 		try {
 			loadWeights();
-		} catch (IOException | RuntimeException e) {
-			// The dictionary is never returned to a caller who could destroy it, so the
-			// tensors located before the failure would otherwise keep their files mapped.
-			destroy();
+		} catch (IOException | RuntimeException | Error e) {
+			try {
+				destroy();
+			} catch (RuntimeException | Error cleanup) {
+				e.addSuppressed(cleanup);
+			}
+
 			throw e;
 		}
 	}
