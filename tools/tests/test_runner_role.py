@@ -20,6 +20,7 @@ contacted: the token check runs against a stand-in ``curl`` on PATH, and the
 fleet's ``untrusted_program`` screen is stubbed.
 """
 
+import json
 import os
 import shutil
 import stat
@@ -570,16 +571,25 @@ printf '%s' "$status"
 
 
 class RolePublishHostTests(unittest.TestCase):
-    """A deploy-agent install lists its host in FLOWTREE_AGENT_HOSTS, which deploys read.
+    """A deploy-agent install lists its host in its own FLOWTREE_AGENT_HOST_<SERVER>
+    variable, which deploys gather.
 
     GitHub is a stand-in curl that logs each request and keeps the variable in
     a file, so a write changes what the next read returns; jq is the real one,
     since it decides what the variable holds. GET_STATUS 200 starts with the
     variable holding GET_BODY, 404 with no variable, and any other status
-    refuses every read. RIVAL is a body another install writes over the
-    variable just after this install's first write, RIVAL_BEFORE one it
-    writes just before it.
+    refuses every read. RIVAL is a body another install of the same host
+    writes over the variable just after this install's first write,
+    RIVAL_BEFORE one it writes just before it.
     """
+
+    SPARK = {"server": "spark", "os": "linux", "account": "flowtree"}
+    URL = "https://api.github.com/repos/o/r/actions/variables/FLOWTREE_AGENT_HOST_SPARK"
+
+    @staticmethod
+    def _body(entry):
+        """The body GitHub answers a read of a variable holding ENTRY with."""
+        return json.dumps({"value": entry if isinstance(entry, str) else json.dumps(entry)})
 
     def _publish(self, get_status, get_body="", write_status="204",
                  call="runner_role_publish_host o/r tok spark linux flowtree",
@@ -611,8 +621,12 @@ class RolePublishHostTests(unittest.TestCase):
 
     @staticmethod
     def _hosts(request):
-        import json
+        """The entry a write REQUEST sends as the variable's value."""
         return json.loads(json.loads(request[2])["value"])
+
+    def _other_install(self):
+        """A body another install of spark, with another account, writes."""
+        return self._body(dict(self.SPARK, account="worker"))
 
     def test_a_repository_without_the_variable_gets_one(self):
         result, requests = self._publish("404", write_status="201")
@@ -621,46 +635,41 @@ class RolePublishHostTests(unittest.TestCase):
         method, url = requests[1][0], requests[1][1]
         self.assertEqual("POST", method)
         self.assertEqual("https://api.github.com/repos/o/r/actions/variables", url)
-        self.assertEqual([{"server": "spark", "os": "linux", "account": "flowtree"}],
-                         self._hosts(requests[1]))
+        self.assertEqual(self.SPARK, self._hosts(requests[1]))
         self.assertIn("spark added", result.stdout)
+        self.assertEqual("FLOWTREE_AGENT_HOST_SPARK", json.loads(requests[1][2])["name"])
 
     def test_every_write_is_read_back(self):
         """The write is confirmed by a fresh read, which lists the host, so nothing more is written."""
-        body = '{"value": "[{\\"server\\":\\"xl\\",\\"os\\":\\"macos\\",\\"account\\":\\"worker\\"}]"}'
-        result, requests = self._publish("200", body)
+        result, requests = self._publish("200", self._other_install())
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(["GET", "PATCH", "GET"], [r[0] for r in requests])
         self.assertIn("spark added", result.stdout)
         self.assertNotIn("is listed", result.stdout)
 
     def test_a_concurrent_install_that_drops_this_host_is_repaired(self):
-        """Another install read the list before this one wrote and wrote its own list after it."""
-        xl = '{\\"server\\":\\"xl\\",\\"os\\":\\"macos\\",\\"account\\":\\"worker\\"}'
-        rival = '{"value": "[%s]"}' % xl
-        result, requests = self._publish("404", write_status="201", rival=rival)
+        """Another install of this host read before this one wrote and wrote its own entry after it."""
+        result, requests = self._publish("404", write_status="201", rival=self._other_install())
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(["GET", "POST", "GET", "PATCH", "GET"], [r[0] for r in requests])
-        self.assertEqual(["spark", "xl"], [h["server"] for h in self._hosts(requests[3])])
+        self.assertEqual("flowtree", self._hosts(requests[3])["account"])
 
     def test_a_variable_created_concurrently_is_updated_not_refused(self):
         """A POST answered 409 means another install created the variable since the read."""
-        xl = '{\\"server\\":\\"xl\\",\\"os\\":\\"macos\\",\\"account\\":\\"worker\\"}'
         result, requests = self._publish(
-            "404", write_status="201", rival_before='{"value": "[%s]"}' % xl)
+            "404", write_status="201", rival_before=self._other_install())
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(["GET", "POST", "GET", "PATCH", "GET"], [r[0] for r in requests])
-        self.assertEqual(["spark", "xl"], [h["server"] for h in self._hosts(requests[3])])
+        self.assertEqual(self.SPARK, self._hosts(requests[3]))
         self.assertNotIn("refused", result.stderr)
 
     def test_a_host_that_never_reads_back_fails_the_install(self):
         """When every write is overwritten, the install says so rather than leave the host out silently."""
-        xl = '{\\"server\\":\\"xl\\",\\"os\\":\\"macos\\",\\"account\\":\\"worker\\"}'
         result, requests = self._publish(
-            "404", write_status="201", rival='{"value": "[%s]"}' % xl, attempts="1")
+            "404", write_status="201", rival=self._other_install(), attempts="1")
         self.assertEqual(1, result.returncode)
         self.assertEqual(["GET", "POST", "GET"], [r[0] for r in requests])
-        self.assertIn("written to o/r's FLOWTREE_AGENT_HOSTS 1 time(s)", result.stderr)
+        self.assertIn("written to o/r's FLOWTREE_AGENT_HOST_SPARK 1 time(s)", result.stderr)
         self.assertIn("run this install again", result.stderr)
 
     def test_the_last_allowed_write_is_read_back_before_failing(self):
@@ -692,12 +701,11 @@ class RolePublishHostTests(unittest.TestCase):
                 "404", write_status="201",
                 call="runner_role_publish_host o/r tok %s linux flowtree" % server)
             self.assertEqual(1, result.returncode, server)
-            self.assertEqual(1, len(requests), server)
+            self.assertEqual(0, len(requests), server)
 
     def test_a_409_on_patch_is_refused(self):
         """Only a POST can lose a creation race; a PATCH answered 409 is a refusal."""
-        body = '{"value": "[]"}'
-        result, requests = self._publish("200", body, write_status="409")
+        result, requests = self._publish("200", self._other_install(), write_status="409")
         self.assertEqual(1, result.returncode)
         self.assertEqual(["GET", "PATCH"], [r[0] for r in requests])
         self.assertIn("HTTP 409", result.stderr)
@@ -712,59 +720,54 @@ class RolePublishHostTests(unittest.TestCase):
         self.assertIn("it is needed to list this host for deploys", result.stderr)
 
     def test_a_new_host_is_added_beside_the_others_in_server_order(self):
-        body = '{"value": "[{\\"server\\":\\"xl\\",\\"os\\":\\"macos\\",\\"account\\":\\"worker\\"}]"}'
-        result, requests = self._publish("200", body)
+        """Each host writes only its own variable, so other hosts' entries are never rewritten."""
+        result, requests = self._publish("200", self._other_install())
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual("PATCH", requests[1][0])
-        self.assertEqual("https://api.github.com/repos/o/r/actions/variables/FLOWTREE_AGENT_HOSTS",
-                         requests[1][1])
-        self.assertEqual(["spark", "xl"], [h["server"] for h in self._hosts(requests[1])])
+        self.assertEqual(self.URL, requests[1][1])
+        self.assertEqual({self.URL}, {r[1] for r in requests})
 
     def test_a_reinstalled_host_replaces_its_own_entry(self):
-        body = '{"value": "[{\\"server\\":\\"spark\\",\\"os\\":\\"linux\\",\\"account\\":\\"worker\\"}]"}'
-        result, requests = self._publish("200", body)
+        result, requests = self._publish("200", self._other_install())
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual([{"server": "spark", "os": "linux", "account": "flowtree"}],
-                         self._hosts(requests[1]))
+        self.assertEqual(self.SPARK, self._hosts(requests[1]))
 
     def test_a_host_already_listed_writes_nothing(self):
-        body = '{"value": "[{\\"server\\":\\"spark\\",\\"os\\":\\"linux\\",\\"account\\":\\"flowtree\\"}]"}'
-        result, requests = self._publish("200", body)
+        result, requests = self._publish("200", self._body(self.SPARK))
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(1, len(requests))
         self.assertIn("spark is listed", result.stdout)
 
     def test_a_variable_that_is_not_a_host_list_is_left_alone(self):
+        """A host variable set by hand to something else is the administrator's to fix."""
         result, requests = self._publish("200", '{"value": "mac-studio-xl"}')
         self.assertEqual(1, result.returncode)
         self.assertEqual(1, len(requests))
-        self.assertIn("not a JSON array of hosts", result.stderr)
+        self.assertIn("not an agent host entry for spark", result.stderr)
 
     def test_an_array_with_a_malformed_entry_is_left_alone(self):
         """The deploy matrix reads server, os and account from every entry, so each is checked."""
-        for entry in ('1', '{\\"server\\":\\"xl\\"}',
-                      '{\\"server\\":\\"xl\\",\\"os\\":\\"windows\\",\\"account\\":\\"worker\\"}',
-                      '{\\"server\\":\\"x l\\",\\"os\\":\\"macos\\",\\"account\\":\\"worker\\"}',
-                      '{\\"server\\":\\"xl\\",\\"os\\":\\"macos\\",\\"account\\":1}'):
-            result, requests = self._publish("200", '{"value": "[%s]"}' % entry)
+        for entry in ('1', '[]', '{\\"server\\":\\"spark\\"}',
+                      '{\\"server\\":\\"spark\\",\\"os\\":\\"windows\\",\\"account\\":\\"worker\\"}',
+                      '{\\"server\\":\\"spark\\",\\"os\\":\\"macos\\",\\"account\\":1}'):
+            result, requests = self._publish("200", '{"value": "%s"}' % entry)
             self.assertEqual(1, result.returncode, entry)
             self.assertEqual(1, len(requests), entry)
-            self.assertIn("not a JSON array of hosts", result.stderr, entry)
+            self.assertIn("not an agent host entry for spark", result.stderr, entry)
 
     def test_a_variable_listing_another_server_twice_is_left_alone(self):
-        """The deploy preflight refuses a server listed twice, so the writer refuses it too."""
-        entry = '{\\"server\\":\\"xl\\",\\"os\\":\\"macos\\",\\"account\\":\\"worker\\"}'
-        result, requests = self._publish("200", '{"value": "[%s,%s]"}' % (entry, entry))
+        """The deploy refuses a variable naming another server, which could list it twice."""
+        result, requests = self._publish("200", self._body(dict(self.SPARK, server="xl")))
         self.assertEqual(1, result.returncode)
         self.assertEqual(1, len(requests))
-        self.assertIn("no server listed twice", result.stderr)
+        self.assertIn("not an agent host entry for spark", result.stderr)
 
     def test_a_host_whose_own_entry_would_be_malformed_is_not_written(self):
         result, requests = self._publish(
             "404", write_status="201",
             call="runner_role_publish_host o/r tok spark solaris flowtree")
         self.assertEqual(1, result.returncode)
-        self.assertEqual(1, len(requests))
+        self.assertEqual(0, len(requests))
 
     def test_a_root_or_uppercase_account_is_not_written(self):
         """The deploy preflight refuses an account the fleet installers reject, so the writer does too."""
@@ -773,7 +776,7 @@ class RolePublishHostTests(unittest.TestCase):
                 "404", write_status="201",
                 call="runner_role_publish_host o/r tok spark linux " + account)
             self.assertEqual(1, result.returncode, account)
-            self.assertEqual(1, len(requests), account)
+            self.assertEqual(0, len(requests), account)
 
     def test_a_token_without_variable_access_says_what_it_needs(self):
         result, requests = self._publish("403")
@@ -796,7 +799,7 @@ class RolePublishHostTests(unittest.TestCase):
             "404", write_status="201",
             call="runner_role_publish_instance deploy-agent-spark macos o/r tok worker")
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual([{"server": "spark", "os": "macos", "account": "worker"}],
+        self.assertEqual({"server": "spark", "os": "macos", "account": "worker"},
                          self._hosts(requests[1]))
 
     def test_both_fleets_publish_after_the_runner_is_online(self):
