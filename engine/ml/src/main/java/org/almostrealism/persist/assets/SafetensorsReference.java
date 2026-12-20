@@ -74,10 +74,13 @@ public class SafetensorsReference extends CollectionDataReference {
 
 	/**
 	 * Parses headers as strict JSON, rejecting anything after the header's single value (apart
-	 * from the whitespace the format pads a header with).
+	 * from the whitespace the format pads a header with). A number written with a fraction or
+	 * exponent is kept as a {@link java.math.BigDecimal} rather than a {@code double}, so an
+	 * integral offset or extent beyond 2<sup>53</sup> keeps every digit.
 	 */
 	private static final ObjectMapper JSON = new ObjectMapper()
-			.enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+			.enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+			.enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
 
 	/**
 	 * Creates a reference to a located tensor. The tensor's {@link NumberSystem} decodes each

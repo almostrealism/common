@@ -130,7 +130,7 @@ public abstract class CellTypeRateChecks extends TestSuiteBase {
 	 */
 	protected static List<String> names(JsonNode names) {
 		return StreamSupport.stream(names.spliterator(), false)
-				.map(JsonNode::getAsString).collect(Collectors.toList());
+				.map(JsonNode::asText).collect(Collectors.toList());
 	}
 
 	/**
