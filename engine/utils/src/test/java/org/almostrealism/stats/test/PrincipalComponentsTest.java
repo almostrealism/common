@@ -39,13 +39,21 @@ public class PrincipalComponentsTest extends TestSuiteBase {
 	 * axis, {@code +-2} along the second and {@code +-1} along the third, and not at
 	 * all along the fourth.
 	 *
-	 * @return the rows, shape {@code (6, 4)}
+	 * <p>The rows are written into a collection of their own, rather than a
+	 * reshaped view of another, so that a test can release them with
+	 * {@link PackedCollection#destroy()}.</p>
+	 *
+	 * @return the rows, shape {@code (6, 4)}, owned by the caller
 	 */
 	private static PackedCollection axisRows() {
-		return PackedCollection.of(
+		PackedCollection rows = new PackedCollection(6, 4);
+		try (PackedCollection values = PackedCollection.of(
 				4, 1, 1, 1, -2, 1, 1, 1,
 				1, 3, 1, 1, 1, -1, 1, 1,
-				1, 1, 2, 1, 1, 1, 0, 1).reshape(6, 4);
+				1, 1, 2, 1, 1, 1, 0, 1)) {
+			rows.setFrom(0, values);
+		}
+		return rows;
 	}
 
 	/**
@@ -54,10 +62,16 @@ public class PrincipalComponentsTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 120000)
 	public void componentsAreTheAxesOfGreatestSpread() {
-		PrincipalComponents pca = new PrincipalComponents(axisRows(), 3);
+		double[] components;
+		double[] variances;
+		double[] mean;
 
-		double[] components = pca.getComponents().toArray();
-		double[] variances = pca.getVariances().toArray();
+		try (PackedCollection rows = axisRows();
+			 PrincipalComponents pca = new PrincipalComponents(rows, 3)) {
+			components = pca.getComponents().toArray();
+			variances = pca.getVariances().toArray();
+			mean = pca.getMean().toArray();
+		}
 
 		for (int c = 0; c < 3; c++) {
 			for (int i = 0; i < 4; i++) {
@@ -70,7 +84,7 @@ public class PrincipalComponentsTest extends TestSuiteBase {
 		Assert.assertEquals(18.0 / 6, variances[0], TOLERANCE);
 		Assert.assertEquals(8.0 / 6, variances[1], TOLERANCE);
 		Assert.assertEquals(2.0 / 6, variances[2], TOLERANCE);
-		Assert.assertArrayEquals(new double[] { 1, 1, 1, 1 }, pca.getMean().toArray(), TOLERANCE);
+		Assert.assertArrayEquals(new double[] { 1, 1, 1, 1 }, mean, TOLERANCE);
 	}
 
 	/**
@@ -79,9 +93,13 @@ public class PrincipalComponentsTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 120000)
 	public void projectionGivesOffsetsAlongComponents() {
-		PackedCollection rows = axisRows();
-		PrincipalComponents pca = new PrincipalComponents(rows, 3);
-		double[] coordinates = pca.project(cp(rows)).evaluate().toArray();
+		double[] coordinates;
+
+		try (PackedCollection rows = axisRows();
+			 PrincipalComponents pca = new PrincipalComponents(rows, 3);
+			 PackedCollection projected = pca.project(cp(rows)).evaluate()) {
+			coordinates = projected.toArray();
+		}
 
 		Assert.assertEquals(18, coordinates.length);
 		Assert.assertEquals(3.0, Math.abs(coordinates[0]), TOLERANCE);
@@ -94,12 +112,11 @@ public class PrincipalComponentsTest extends TestSuiteBase {
 	/** Fitting the same rows twice gives the same components, signs included. */
 	@Test(timeout = 120000)
 	public void fitIsDeterministic() {
-		PackedCollection rows = new PackedCollection(12, 6).randFill(new Random(7));
-
-		double[] first = new PrincipalComponents(rows, 3).getComponents().toArray();
-		double[] second = new PrincipalComponents(rows, 3).getComponents().toArray();
-
-		Assert.assertArrayEquals(first, second, 0.0);
+		try (PackedCollection rows = new PackedCollection(12, 6).randFill(new Random(7));
+			 PrincipalComponents first = new PrincipalComponents(rows, 3);
+			 PrincipalComponents second = new PrincipalComponents(rows, 3)) {
+			Assert.assertArrayEquals(first.getComponents().toArray(), second.getComponents().toArray(), 0.0);
+		}
 	}
 
 	/**
@@ -108,12 +125,16 @@ public class PrincipalComponentsTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 120000)
 	public void missingSpreadGivesZeroComponent() {
-		PackedCollection rows = new PackedCollection(2, 3);
-		rows.setMem(0, 1.0);
-		rows.setMem(3, -1.0);
+		double[] components;
 
-		PrincipalComponents pca = new PrincipalComponents(rows, 2);
-		double[] components = pca.getComponents().toArray();
+		try (PackedCollection rows = new PackedCollection(2, 3)) {
+			rows.setMem(0, 1.0);
+			rows.setMem(3, -1.0);
+
+			try (PrincipalComponents pca = new PrincipalComponents(rows, 2)) {
+				components = pca.getComponents().toArray();
+			}
+		}
 
 		Assert.assertEquals(1.0, Math.abs(components[0]), TOLERANCE);
 		for (int i = 3; i < 6; i++) {
@@ -125,7 +146,9 @@ public class PrincipalComponentsTest extends TestSuiteBase {
 	/** A fit needs at least one squaring per component; zero squarings are rejected. */
 	@Test(timeout = 120000, expected = IllegalArgumentException.class)
 	public void zeroSquaringsAreRejected() {
-		new PrincipalComponents(axisRows(), 2, 0);
+		try (PackedCollection rows = axisRows()) {
+			new PrincipalComponents(rows, 2, 0);
+		}
 	}
 
 	/**
@@ -145,5 +168,6 @@ public class PrincipalComponentsTest extends TestSuiteBase {
 		Assert.assertNull(pca.getComponents());
 		Assert.assertNull(pca.getVariances());
 		Assert.assertEquals(4.0, rows.toArray()[0], 0.0);
+		rows.destroy();
 	}
 }

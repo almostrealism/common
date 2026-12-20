@@ -26,6 +26,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Random;
 
 /**
@@ -48,6 +49,9 @@ public class SimilarityLayoutTest extends TestSuiteBase {
 	 * Builds a synthetic set: {@link #CLUSTERS} random directions, each with
 	 * {@link #MEMBERS} samples that differ from it by a little noise.
 	 *
+	 * <p>The embeddings belong to the caller, which releases them with
+	 * {@link #destroyAll(Map)}; each cluster's center is released here.</p>
+	 *
 	 * @return the embedding of each sample, keyed by {@code c<cluster>-<member>}
 	 */
 	private Map<String, PackedCollection> clusteredEmbeddings() {
@@ -61,9 +65,22 @@ public class SimilarityLayoutTest extends TestSuiteBase {
 				embeddings.put("c" + c + "-" + m,
 						cp(center).add(randn(shape(WIDTH), random).multiply(0.05)).evaluate());
 			}
+
+			center.destroy();
 		}
 
 		return embeddings;
+	}
+
+	/**
+	 * Releases every embedding of a set. A {@link SimilarityLayout} copies the
+	 * values it needs and does not own the embeddings it was given, so the test
+	 * that supplied them releases them once its last layout is built.
+	 *
+	 * @param embeddings the set to release; {@code null} values are skipped
+	 */
+	private static void destroyAll(Map<String, PackedCollection> embeddings) {
+		embeddings.values().stream().filter(Objects::nonNull).forEach(PackedCollection::destroy);
 	}
 
 	/**
@@ -85,7 +102,14 @@ public class SimilarityLayoutTest extends TestSuiteBase {
 	/** Every sample of a cluster is closer to the others of its cluster than to any sample of another. */
 	@Test(timeout = 120000)
 	public void similarSamplesAreCloserThanDissimilarOnes() {
-		SimilarityLayout layout = new SimilarityLayout(clusteredEmbeddings());
+		Map<String, PackedCollection> embeddings = clusteredEmbeddings();
+		SimilarityLayout layout;
+		try {
+			layout = new SimilarityLayout(embeddings);
+		} finally {
+			destroyAll(embeddings);
+		}
+
 		Assert.assertEquals(CLUSTERS * MEMBERS, layout.size());
 		Assert.assertEquals(3, layout.getDimensions());
 
@@ -117,8 +141,14 @@ public class SimilarityLayoutTest extends TestSuiteBase {
 		List<String> keys = List.copyOf(embeddings.keySet());
 		for (int i = keys.size() - 1; i >= 0; i--) reversed.put(keys.get(i), embeddings.get(keys.get(i)));
 
-		SimilarityLayout first = new SimilarityLayout(embeddings);
-		SimilarityLayout second = new SimilarityLayout(reversed);
+		SimilarityLayout first;
+		SimilarityLayout second;
+		try {
+			first = new SimilarityLayout(embeddings);
+			second = new SimilarityLayout(reversed);
+		} finally {
+			destroyAll(embeddings);
+		}
 
 		Assert.assertEquals(first.getIdentifiers(), second.getIdentifiers());
 		for (int row = 0; row < first.size(); row++) {
@@ -129,7 +159,14 @@ public class SimilarityLayoutTest extends TestSuiteBase {
 	/** Every coordinate lies in [-1, 1] and at least one reaches the boundary. */
 	@Test(timeout = 120000)
 	public void coordinatesFitTheUnitCube() {
-		SimilarityLayout layout = new SimilarityLayout(clusteredEmbeddings());
+		Map<String, PackedCollection> embeddings = clusteredEmbeddings();
+		SimilarityLayout layout;
+		try {
+			layout = new SimilarityLayout(embeddings);
+		} finally {
+			destroyAll(embeddings);
+		}
+
 		double largest = 0.0;
 
 		for (int row = 0; row < layout.size(); row++) {
@@ -149,7 +186,12 @@ public class SimilarityLayoutTest extends TestSuiteBase {
 		embeddings.put("missing", null);
 		embeddings.put("narrow", PackedCollection.of(1.0, 2.0));
 
-		SimilarityLayout layout = new SimilarityLayout(embeddings);
+		SimilarityLayout layout;
+		try {
+			layout = new SimilarityLayout(embeddings);
+		} finally {
+			destroyAll(embeddings);
+		}
 
 		Assert.assertEquals(CLUSTERS * MEMBERS, layout.size());
 		Assert.assertEquals(List.of("missing", "narrow"), layout.getUnplaced());
@@ -173,7 +215,12 @@ public class SimilarityLayoutTest extends TestSuiteBase {
 		embeddings.put("north", PackedCollection.of(0.0, 1.0));
 		embeddings.put("west", PackedCollection.of(-1.0, 0.0));
 
-		SimilarityLayout layout = new SimilarityLayout(embeddings);
+		SimilarityLayout layout;
+		try {
+			layout = new SimilarityLayout(embeddings);
+		} finally {
+			destroyAll(embeddings);
+		}
 
 		Assert.assertEquals(3, layout.size());
 		Assert.assertEquals(3, layout.getDimensions());
