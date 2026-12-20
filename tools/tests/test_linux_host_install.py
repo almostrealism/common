@@ -1118,6 +1118,38 @@ class MacosServiceFileModeTests(unittest.TestCase):
                         self.src.index('plutil -lint -s "${PLIST}"'))
 
 
+class LinuxLauncherReplacementTests(unittest.TestCase):
+    """The Linux install replaces run.sh through a fresh run.sh.new of mode 755,
+    so a run.sh.new an interrupted install left writable by another account
+    does not pass its mode on to the launcher systemd runs."""
+
+    def _replacement(self):
+        src = _read(os.path.join(_LINUX_DIR, "install.sh"))
+        start = src.index('rm -f "${AGENT_HOME}/bin/run.sh.new"')
+        end = src.index('"${AGENT_HOME}/bin/run.sh"\n', start) + len('"${AGENT_HOME}/bin/run.sh"\n')
+        return src[start:end]
+
+    def test_a_stale_loose_run_sh_new_does_not_pass_its_mode_on(self):
+        tmp = tempfile.mkdtemp(prefix="linux_run_sh_")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        script_dir = os.path.join(tmp, "src")
+        agent_home = os.path.join(tmp, "home")
+        os.makedirs(os.path.join(agent_home, "bin"))
+        _write(os.path.join(script_dir, "run.sh"), "#!/bin/bash\necho launcher\n")
+        stale = os.path.join(agent_home, "bin", "run.sh.new")
+        _write(stale, "stale\n")
+        os.chmod(stale, 0o777)
+        result = subprocess.run(
+            ["bash", "-c", "set -euo pipefail\numask 022\n" + self._replacement()],
+            env=dict(os.environ, SCRIPT_DIR=script_dir, AGENT_HOME=agent_home),
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(0, result.returncode, result.stderr)
+        run_sh = os.path.join(agent_home, "bin", "run.sh")
+        self.assertEqual(0o755, os.stat(run_sh).st_mode & 0o777)
+        self.assertEqual("#!/bin/bash\necho launcher\n", _read(run_sh))
+        self.assertFalse(os.path.lexists(stale))
+
+
 class LauncherTests(unittest.TestCase):
     """``run.sh`` builds the JVM command and execs the Server.
 

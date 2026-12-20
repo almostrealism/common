@@ -347,6 +347,18 @@ trust_github_host_keys() {
         done' _ "$1"
 }
 
+# Makes the service account's existing private key FILE owner-only before it
+# is used, as the service account. Fails when FILE is a link, is not a plain
+# file, or belongs to another account: a key someone else could have written
+# would make jobs act as a GitHub identity the account never chose. Succeeds
+# without change when there is no FILE yet.
+secure_github_key() {
+    as_service /bin/sh -c 'PATH=/usr/bin:/bin
+        [ ! -L "$1" ] || exit 1
+        [ -e "$1" ] || exit 0
+        [ -f "$1" ] && [ -O "$1" ] && chmod 600 "$1"' _ "$1"
+}
+
 # The numeric user ID that IMAGE's containers run as, or nothing when IMAGE
 # is not on this machine (it is never pulled) or is not a plain image name.
 container_uid() {
@@ -486,6 +498,11 @@ if [ -z "${GITHUB_HOST_KEYS}" ]; then
     exit 1
 fi
 trust_github_host_keys "${SSH_DIR}/known_hosts" <<< "${GITHUB_HOST_KEYS}"
+if ! secure_github_key "${GITHUB_KEY}"; then
+    echo "ERROR: ${GITHUB_KEY} is a link, not a plain file, or not owned by ${SERVICE_USER}." >&2
+    echo "  Remove it (a new key is then generated) or give it to ${SERVICE_USER}, and run this again." >&2
+    exit 1
+fi
 
 GITHUB_ACCOUNT="$(github_account)"
 if [ -z "${GITHUB_ACCOUNT}" ]; then

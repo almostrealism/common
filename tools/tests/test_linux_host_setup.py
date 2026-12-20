@@ -522,6 +522,54 @@ class GithubAccessTests(unittest.TestCase):
         with open(target) as handle:
             self.assertEqual("", handle.read())
 
+    def _secure_key(self, key):
+        return _run_function("secure_github_key", 'secure_github_key "%s"\n' % key)
+
+    def test_a_loose_existing_key_is_made_owner_only(self):
+        key = os.path.join(self.dir, "id_ed25519")  # temporary-identifier-ok: an SSH key type, not an id
+        with open(key, "w") as handle:
+            handle.write("private\n")
+        os.chmod(key, 0o666)
+        result = self._secure_key(key)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(0o600, os.stat(key).st_mode & 0o777)
+        with open(key) as handle:
+            self.assertEqual("private\n", handle.read())
+
+    def test_a_linked_key_is_refused_and_its_target_left_alone(self):
+        target = os.path.join(self.dir, "elsewhere")
+        with open(target, "w") as handle:
+            handle.write("someone else's key\n")
+        os.chmod(target, 0o644)
+        key = os.path.join(self.dir, "id_ed25519")  # temporary-identifier-ok: an SSH key type, not an id
+        os.symlink(target, key)
+        self.assertNotEqual(0, self._secure_key(key).returncode)
+        self.assertEqual(0o644, os.stat(target).st_mode & 0o777)
+
+    def test_a_dangling_linked_key_is_refused(self):
+        key = os.path.join(self.dir, "id_ed25519")  # temporary-identifier-ok: an SSH key type, not an id
+        os.symlink(os.path.join(self.dir, "missing"), key)
+        self.assertNotEqual(0, self._secure_key(key).returncode)
+
+    def test_a_key_that_is_not_a_plain_file_is_refused(self):
+        key = os.path.join(self.dir, "id_ed25519")  # temporary-identifier-ok: an SSH key type, not an id
+        os.mkdir(key)
+        self.assertNotEqual(0, self._secure_key(key).returncode)
+
+    def test_no_key_yet_passes_without_creating_one(self):
+        key = os.path.join(self.dir, "id_ed25519")  # temporary-identifier-ok: an SSH key type, not an id
+        result = self._secure_key(key)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertFalse(os.path.lexists(key))
+
+    def test_the_key_is_secured_before_it_is_used_or_reused(self):
+        src = _source()
+        step = src[src.index("# ── 3. GitHub access"):src.index("# ── 4. Nodes")]
+        secured = step.index('if ! secure_github_key "${GITHUB_KEY}"; then')
+        self.assertLess(secured, step.index('GITHUB_ACCOUNT="$(github_account)"'))
+        self.assertLess(secured, step.index("ssh-keygen -q -t ed25519"))
+        self.assertIn("exit 1", step[secured:secured + 300])
+
     def test_an_existing_ssh_directory_is_made_owner_only(self):
         self.assertIn("""mkdir -p "$1" && chmod 700 "$1"' _ "${SSH_DIR}\"""", _source())
 

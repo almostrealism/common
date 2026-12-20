@@ -232,10 +232,12 @@ require_account_access "${AGENT_HOME}/lib.staging"
 stage_runtime
 install_agent_properties
 # The launcher is replaced the same way: Restart=always may start it at any
-# moment, and must never execute a partially copied script.
+# moment, and must never execute a partially copied script. A run.sh.new an
+# interrupted install left is removed first, since cp would keep its mode.
+rm -f "${AGENT_HOME}/bin/run.sh.new"
 cp "${SCRIPT_DIR}/run.sh" "${AGENT_HOME}/bin/run.sh.new"
-chmod +x "${AGENT_HOME}/bin/run.sh.new"
-mv "${AGENT_HOME}/bin/run.sh.new" "${AGENT_HOME}/bin/run.sh"
+chmod 755 "${AGENT_HOME}/bin/run.sh.new"
+mv -f "${AGENT_HOME}/bin/run.sh.new" "${AGENT_HOME}/bin/run.sh"
 
 INSTALLED_JARS=("${AGENT_HOME}"/lib/*.jar)
 echo "Installed ${#INSTALLED_JARS[@]} JARs to ${AGENT_HOME}/lib"
