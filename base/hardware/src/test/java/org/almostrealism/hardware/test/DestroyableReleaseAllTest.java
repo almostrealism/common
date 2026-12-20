@@ -217,6 +217,65 @@ public class DestroyableReleaseAllTest {
 		Assert.assertEquals(List.of("run"), events);
 	}
 
+	/**
+	 * {@link Destroyable#releaseOnFailure} runs every release, in order, and returns the failure
+	 * it was given unchanged when none of them fails.
+	 */
+	@Test(timeout = 10000)
+	public void releaseOnFailureRunsEveryReleaseAndReturnsTheFailure() {
+		List<Integer> ran = new ArrayList<>();
+		OutOfMemoryError failure = new OutOfMemoryError("simulated");
+
+		OutOfMemoryError returned = Destroyable.releaseOnFailure(failure, () -> ran.add(1), () -> ran.add(2));
+
+		Assert.assertSame(failure, returned);
+		Assert.assertEquals(0, returned.getSuppressed().length);
+		Assert.assertEquals(List.of(1, 2), ran);
+	}
+
+	/**
+	 * A failing release is attached to the operation's failure as suppressed rather than
+	 * replacing it, and does not stop the later releases.
+	 */
+	@Test(timeout = 10000)
+	public void releaseOnFailureSuppressesAFailedRelease() {
+		List<Integer> ran = new ArrayList<>();
+		IllegalStateException failure = new IllegalStateException("operation failed");
+		LinkageError cleanup = new LinkageError("release failed");
+
+		IllegalStateException returned = Destroyable.releaseOnFailure(failure,
+				() -> { ran.add(1); throw cleanup; },
+				() -> ran.add(2));
+
+		Assert.assertSame(failure, returned);
+		Assert.assertArrayEquals(new Throwable[] { cleanup }, returned.getSuppressed());
+		Assert.assertEquals(List.of(1, 2), ran);
+	}
+
+	/**
+	 * Regression: a release that throws the operation's own failure again, as the JVM does when
+	 * it reuses a preallocated {@link OutOfMemoryError}, leaves that failure as it was instead of
+	 * failing with the {@link IllegalArgumentException} that self-suppression raises.
+	 */
+	@Test(timeout = 10000)
+	public void releaseOnFailureDoesNotSuppressTheFailureOntoItself() {
+		OutOfMemoryError failure = new OutOfMemoryError("simulated");
+
+		OutOfMemoryError returned = Destroyable.releaseOnFailure(failure, () -> { throw failure; });
+
+		Assert.assertSame(failure, returned);
+		Assert.assertEquals(0, returned.getSuppressed().length);
+	}
+
+	/** {@link Destroyable#releaseOnFailure} with no releases returns the failure unchanged. */
+	@Test(timeout = 10000)
+	public void releaseOnFailureWithNoReleasesReturnsTheFailure() {
+		RuntimeException failure = new RuntimeException("operation failed");
+
+		Assert.assertSame(failure, Destroyable.releaseOnFailure(failure));
+		Assert.assertEquals(0, failure.getSuppressed().length);
+	}
+
 	/** A {@link Destroyable} operation that records when it is run and destroyed. */
 	private static final class OneShot implements Runnable, Destroyable {
 		/** Receives "run" and "destroy" as they happen. */
