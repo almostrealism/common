@@ -103,7 +103,10 @@ public class SimilaritySearch implements ConsoleFeatures {
 	 * a score is already stored, in batches of
 	 * {@link WaveDetailsFactory#SIMILARITY_BATCH_SIZE}. Each score is stored in
 	 * both items' maps, replacing any stored score. The details' own identifier
-	 * and targets with no record are skipped.
+	 * and targets with no record are skipped. In a store-backed library each target
+	 * is read as a snapshot this method owns, so a score stored on the target is
+	 * discarded with it, and each batch's snapshots are released once the batch is
+	 * scored (or fails), so repeated searches do not accumulate their tensors.
 	 *
 	 * @param details   the details to compute similarities for
 	 * @param targetIds identifiers of the items to compare against
@@ -119,25 +122,36 @@ public class SimilaritySearch implements ConsoleFeatures {
 			int batchSize = WaveDetailsFactory.SIMILARITY_BATCH_SIZE;
 
 			for (int start = 0; start < targets.size(); start += batchSize) {
-				List<WaveDetails> batch = targets.subList(start, Math.min(start + batchSize, targets.size()))
-						.stream().map(library::get).filter(Objects::nonNull).toList();
-				if (batch.isEmpty()) continue;
+				List<WaveDetails> batch = new ArrayList<>();
 
-				double[] similarities = library.getWaveDetailsFactory().batchSimilarity(details, batch);
-
-				for (int i = 0; i < batch.size(); i++) {
-					WaveDetails target = batch.get(i);
-					double similarity = similarities[i];
-
-					if (details.getIdentifier() != null && Math.abs(similarity - 1.0) < 1e-5) {
-						warn("Identical features for distinct files");
+				try {
+					for (String id : targets.subList(start, Math.min(start + batchSize, targets.size()))) {
+						WaveDetails target = library.get(id);
+						if (target != null) batch.add(target);
 					}
 
-					scores.put(target.getIdentifier(), similarity);
-					details.getSimilarities().put(target.getIdentifier(), similarity);
+					if (batch.isEmpty()) continue;
 
-					if (details.getIdentifier() != null)
-						target.getSimilarities().put(details.getIdentifier(), similarity);
+					double[] similarities = library.getWaveDetailsFactory().batchSimilarity(details, batch);
+
+					for (int i = 0; i < batch.size(); i++) {
+						WaveDetails target = batch.get(i);
+						double similarity = similarities[i];
+
+						if (details.getIdentifier() != null && Math.abs(similarity - 1.0) < 1e-5) {
+							warn("Identical features for distinct files");
+						}
+
+						scores.put(target.getIdentifier(), similarity);
+						details.getSimilarities().put(target.getIdentifier(), similarity);
+
+						if (details.getIdentifier() != null)
+							target.getSimilarities().put(details.getIdentifier(), similarity);
+					}
+				} finally {
+					// A store hands out a caller-owned snapshot per read (WaveDetailsStore#get), so
+					// they are released here; an in-memory library's shared records are kept
+					if (library.getStore() != null) batch.forEach(WaveDetails::releaseAllData);
 				}
 			}
 		} catch (Exception e) {

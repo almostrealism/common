@@ -28,6 +28,7 @@ import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.WaveDetailsFactory;
 import org.almostrealism.audio.data.WaveDetailsNode;
 import org.almostrealism.audio.data.WaveDetailsStore;
+import org.almostrealism.audio.data.WaveFeatures;
 import org.almostrealism.audio.similarity.SimilaritySearch;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -44,7 +45,9 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.stream.Stream;
@@ -197,6 +200,102 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 		Assert.assertTrue("the index saw a live embedding", store.liveWhenQueried.get(0));
 		Assert.assertTrue("the pooled embedding is released after the search", store.queries.get(0).isDestroyed());
 		Assert.assertNotNull("the query's own features are untouched", query.getFeatureData());
+	}
+
+	/**
+	 * Searching a store-backed library reads each candidate as a snapshot the search alone owns,
+	 * so the search must release every snapshot it scored once it has ranked them, rather than
+	 * leave their feature tensors for the collector; the records the store holds are untouched
+	 * and the ranking is unaffected.
+	 *
+	 * @throws IOException if the library folder cannot be created
+	 */
+	@Test(timeout = 60000)
+	public void storeBackedSearchReleasesTheSnapshotsItScores() throws IOException {
+		Path samples = tempDir.resolve("stored");
+		Files.createDirectories(samples);
+
+		WaveDetailsFactory describer = new WaveDetailsFactory(SAMPLE_RATE);
+		describer.setFeatureProvider(new SpectralFeatureProvider());
+		Map<String, WaveDetails> stored = new LinkedHashMap<>();
+		for (double frequency : new double[] { 220.0, 880.0, 3520.0 }) {
+			stored.put("tone-" + (int) frequency, described(describer.forClip(clip(tone(frequency)))));
+		}
+
+		SnapshotStore store = new SnapshotStore(stored);
+		library = new AudioLibrary(new FileWaveDataProviderNode(samples.toFile()), SAMPLE_RATE, store);
+		library.getWaveDetailsFactory().setFeatureProvider(new SpectralFeatureProvider());
+		Assert.assertEquals(stored.keySet(), library.getAllIdentifiers());
+
+		WaveDetails query = described(library.getWaveDetailsFactory().forClip(clip(tone(233.0))));
+		for (int run = 0; run < 2; run++) {
+			List<SimilaritySearch.Match> matches = new SimilaritySearch(library).ranked(query, 3, Set.of());
+			Assert.assertEquals("every stored sound is ranked: " + matches, 3, matches.size());
+			Assert.assertEquals("the closest pitch ranks first: " + matches, "tone-220", matches.get(0).identifier());
+		}
+
+		Assert.assertEquals("each search reads every stored sound once", 6, store.snapshots.size());
+		for (WaveDetails snapshot : store.snapshots) {
+			Assert.assertTrue(snapshot.getIdentifier() + " snapshot's features are released",
+					snapshot.getFeatures(MODEL).getFeatureData().isDestroyed());
+		}
+
+		for (Map.Entry<String, WaveDetails> record : stored.entrySet()) {
+			Assert.assertFalse("the stored features of " + record.getKey() + " are kept",
+					record.getValue().getFeatures(MODEL).getFeatureData().isDestroyed());
+		}
+
+		Assert.assertNotNull("the query's own features are untouched", query.getFeatureData());
+	}
+
+	/**
+	 * A {@link WaveDetailsStore} over fixed records with no nearest-neighbor index, which, like a
+	 * persistent store, hands out a new caller-owned snapshot (with its own copy of the features)
+	 * on every read and remembers each one.
+	 */
+	private static final class SnapshotStore implements WaveDetailsStore {
+		/** The records, by identifier; never handed out themselves. */
+		private final Map<String, WaveDetails> records;
+		/** Every snapshot returned by {@link #get}. */
+		private final List<WaveDetails> snapshots = new ArrayList<>();
+
+		/**
+		 * Creates a store over the given records.
+		 *
+		 * @param records the records, by identifier
+		 */
+		SnapshotStore(Map<String, WaveDetails> records) {
+			this.records = records;
+		}
+
+		@Override
+		public WaveDetails get(String identifier) {
+			WaveDetails record = records.get(identifier);
+			if (record == null) return null;
+
+			WaveFeatures features = record.getFeatures(MODEL);
+			WaveDetails snapshot = new WaveDetails(identifier, record.getSampleRate());
+			snapshot.setFrameCount(record.getFrameCount());
+			snapshot.putFeatures(new WaveFeatures(MODEL, features.getFeatureSampleRate(),
+					features.getFeatureChannelCount(), features.getFeatureBinCount(),
+					features.getFeatureFrameCount(), features.getFeatureData().clone()));
+			snapshot.setActiveModelIdentifier(MODEL);
+			snapshots.add(snapshot);
+			return snapshot;
+		}
+
+		@Override public List<NeighborResult> searchNeighbors(PackedCollection queryVector, int topK) { return List.of(); }
+		@Override public int indexedEmbeddingCount() { return 0; }
+		@Override public Set<String> allIdentifiers() { return records.keySet(); }
+		@Override public int size() { return records.size(); }
+		@Override public boolean containsKey(String identifier) { return records.containsKey(identifier); }
+		@Override public void put(String identifier, WaveDetails details) { }
+		@Override public void put(String identifier, WaveDetails details, PackedCollection embeddingVector) { }
+		@Override public void delete(String identifier) { }
+		@Override public boolean hasEmbedding(String identifier) { return false; }
+		@Override public void insertEmbedding(String identifier, PackedCollection embeddingVector) { }
+		@Override public void flush() { }
+		@Override public void close() { }
 	}
 
 	/**
