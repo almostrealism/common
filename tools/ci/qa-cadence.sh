@@ -75,6 +75,10 @@
 #   GITHUB_TOKEN        - token for the open-PR query
 #   GITHUB_API_URL      - GitHub API base (default: https://api.github.com)
 #   REMOTE              - git remote to inspect (default: origin)
+#   CADENCE_NOW_EPOCH   - seconds since the epoch to treat as the current
+#                         time (default: the clock, read once). A caller
+#                         that dates its branches from its own clock passes
+#                         that clock, so both sides agree across a midnight.
 #
 # Outputs (to stdout, and to $GITHUB_OUTPUT when set):
 #   run=true|false
@@ -99,11 +103,16 @@ MAX_ROUNDS="${MAX_ROUNDS:-1}"
 GITHUB_API_URL="${GITHUB_API_URL:-https://api.github.com}"
 REMOTE="${REMOTE:-origin}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+NOW_EPOCH="${CADENCE_NOW_EPOCH:-$(date -u "+%s")}"
 
 # A value `[ -lt ]` cannot read would make condition 3's test error out, and
 # the `if` would take its else branch: the round would always be due.
 if ! [[ "$MIN_INTERVAL_DAYS" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
     echo "ERROR: MIN_INTERVAL_DAYS must be a non-negative number of days: '${MIN_INTERVAL_DAYS}'" >&2
+    exit 1
+fi
+if ! [[ "$NOW_EPOCH" =~ ^[0-9]+$ ]]; then
+    echo "ERROR: CADENCE_NOW_EPOCH must be whole seconds since the epoch: '${NOW_EPOCH}'" >&2
     exit 1
 fi
 
@@ -236,7 +245,6 @@ ALL_BRANCHES=$(git ls-remote --heads "$REMOTE" "${BRANCH_PREFIX}*" 2>/dev/null \
 # As in condition 1, a failed query is read as "a round is open".
 if [ "$PR_GRACE_HOURS" -gt 0 ]; then
     if [ -n "${GITHUB_REPOSITORY:-}" ] && [ -n "${GITHUB_TOKEN:-}" ]; then
-        NOW_EPOCH=$(date -u "+%s")
         OWNER="${GITHUB_REPOSITORY%%/*}"
         for BRANCH in $ALL_BRANCHES; do
             FULL_STAMP=$(echo "${BRANCH#"$BRANCH_PREFIX"}" | grep -oE '[0-9]{8}-[0-9]{6}' | head -1 || true)
@@ -321,7 +329,6 @@ DAY="${STAMP:0:8}"
 # Ages are counted in whole days from midnight, not from the run's time.
 LAST_EPOCH=$(stamp_epoch "$DAY" 000000)
 
-NOW_EPOCH=$(date -u "+%s")
 AGE_DAYS=$(( (NOW_EPOCH - LAST_EPOCH) / 86400 ))
 
 echo "::notice::Most recent run: ${LATEST_BRANCH} (${AGE_DAYS} days ago); minimum interval ${MIN_INTERVAL_DAYS} days"
