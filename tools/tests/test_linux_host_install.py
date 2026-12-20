@@ -241,7 +241,7 @@ class _InstallFixture(unittest.TestCase):
         self.pids.append(pid)
         return pid
 
-    def run_install(self, *args, timeout_seconds="20", build=False, **env_overrides):
+    def run_install(self, *args, timeout_seconds="20", build=False, umask=None, **env_overrides):
         env = {
             "PATH": self.bin + os.pathsep + "/usr/bin:/bin:/usr/sbin:/sbin",
             "HOME": self.home,
@@ -253,7 +253,8 @@ class _InstallFixture(unittest.TestCase):
         env.update(env_overrides)
         flags = [] if build else ["--no-build"]
         return subprocess.run(["bash", self.install_sh, *flags, *args],
-                              capture_output=True, text=True, env=env, timeout=90)
+                              capture_output=True, text=True, env=env, timeout=90,
+                              preexec_fn=None if umask is None else (lambda: os.umask(umask)))
 
     def render(self):
         """Runs an install against an unregistered unit, leaving it rendered."""
@@ -275,6 +276,24 @@ class RenderedUnitTests(_InstallFixture):
         self.assertIn("ExecStart=/bin/bash %s/bin/run.sh\n" % self.agent_home, unit)
         self.assertIn("Environment=FLOWTREE_AGENT_ENV=%s\n" % self.env_file, unit)
         self.assertIn("WorkingDirectory=%s\n" % self.agent_home, unit)
+
+    def test_a_loose_umask_leaves_nothing_registration_would_refuse(self):
+        """register-unit.sh refuses a unit another account could change, so a caller's umask
+        (002 under sudo on Ubuntu) must not reach what the install creates, and a directory an
+        earlier run left group-writable is repaired."""
+        conf = os.path.join(self.agent_home, "conf")
+        os.makedirs(conf)
+        os.chmod(conf, 0o775)
+        _write(self.rendered_unit, "stale\n")
+        os.chmod(self.rendered_unit, 0o664)
+        os.chmod(self.agent_home, 0o775)
+        result = self.run_install(umask=0o002)
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn("is not registered with systemd", result.stderr)
+        for path in (self.agent_home, conf, os.path.join(self.agent_home, "bin"),
+                     os.path.join(self.agent_home, "logs"), os.path.join(self.agent_home, "lib")):
+            self.assertEqual(0, os.stat(path).st_mode & 0o022, path)
+        self.assertEqual(0o644, os.stat(self.rendered_unit).st_mode & 0o777)
 
     def test_jars_are_swapped_in_with_provenance(self):
         self.render()

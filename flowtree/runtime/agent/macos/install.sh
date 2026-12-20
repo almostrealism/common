@@ -80,6 +80,8 @@
 #       did not connect
 
 set -euo pipefail
+# Nothing this installs may be writable by another account, whatever umask the caller passed on.
+umask 022
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MODULE_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
@@ -381,7 +383,7 @@ DEADLINE=$(( $(date +%s) + CONNECT_TIMEOUT_SECONDS ))
 while [ "$(date +%s)" -lt "${DEADLINE}" ]; do
     PID="$(service_pid)"
     if [ -n "${PID}" ] && new_process "${PID}" \
-       && lsof -nP -a -p "${PID}" -iTCP -sTCP:ESTABLISHED 2>/dev/null | grep -q ":${ROOT_PORT}"; then
+       && grep -q ":${ROOT_PORT}" <<< "$(lsof -nP -a -p "${PID}" -iTCP -sTCP:ESTABLISHED 2>/dev/null)"; then
         echo "Agent is running (pid ${PID}) and connected to the controller."
         echo "  Logs: ${AGENT_HOME}/logs/agent.log"
         exit 0

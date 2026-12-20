@@ -154,6 +154,8 @@ assemble_runtime() {
     fi
 
     mkdir -p "${AGENT_HOME}/bin" "${AGENT_HOME}/conf" "${AGENT_HOME}/logs"
+    # Repairs a directory an earlier run made under a looser umask; register-unit.sh refuses those.
+    chmod go-w "${AGENT_HOME}" "${AGENT_HOME}/bin" "${AGENT_HOME}/conf" "${AGENT_HOME}/logs"
 
     staging="${AGENT_HOME}/lib.staging"
     rm -rf "${staging}"

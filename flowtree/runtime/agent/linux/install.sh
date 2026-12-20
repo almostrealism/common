@@ -72,6 +72,8 @@
 #       connect
 
 set -euo pipefail
+# Nothing this installs may be writable by another account, whatever umask the caller passed on.
+umask 022
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MODULE_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
@@ -254,6 +256,7 @@ sed -e "s|@AGENT_HOME@|${AGENT_HOME}|g" \
     -e "s|@AGENT_GROUP@|$(id -gn)|g" \
     -e "s|@AGENT_USER_HOME@|${HOME}|g" \
     "${SCRIPT_DIR}/flowtree-agent.service" > "${UNIT}"
+chmod 644 "${UNIT}"
 
 # Printed whenever the administrator has to act. register-unit.sh validates
 # the unit (it must run the service as the account that wrote it, and
@@ -387,7 +390,7 @@ new_process() {
     [ "$1" != "${OLD_PID}" ] || [ "$(process_start "$1")" != "${OLD_START}" ]
 }
 connected_to_controller() {
-    ss -Htnp state established "( dport = :${ROOT_PORT} )" 2>/dev/null | grep -q "pid=$1,"
+    grep -q "pid=$1," <<< "$(ss -Htnp state established "( dport = :${ROOT_PORT} )" 2>/dev/null)"
 }
 
 echo "Waiting up to ${CONNECT_TIMEOUT_SECONDS}s for the agent to connect to ${ROOT_HOST}:${ROOT_PORT}..."
