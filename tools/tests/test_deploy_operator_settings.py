@@ -300,5 +300,75 @@ class AgentHostListCheckTest(_DeployWorkflow):
                 self.assertEqual(self._one(value).returncode, 1)
 
 
+_DEPLOYMENT_DOC = os.path.join(_REPO_ROOT, "docs", "ci", "deployment.md")
+
+_STUB_GH = """#!/bin/bash
+printf '%s\\n' "$*" >> "${GH_LOG}"
+case "$1 $2" in
+    "variable get") [ -n "${GH_FAIL_GET}" ] && exit 1; printf '%s\\n' "${GH_HOSTS}" ;;
+    "variable set") [ "$3" = "${GH_FAIL_SET}" ] && exit 1 ;;
+esac
+exit 0
+"""
+
+
+class HostVariableMigrationSnippetTest(unittest.TestCase):
+    """The one-time ``FLOWTREE_AGENT_HOSTS`` migration in ``docs/ci/deployment.md``
+    copies each entry into its per-host variable and deletes the old variable
+    only when it was read and every copy succeeded, so a failure never removes
+    the last copy of a host. The snippet is run as written against a stub
+    ``gh`` that records its calls."""
+
+    HOSTS = ('[{"server":"dgx-spark","os":"linux","account":"flowtree"},'
+             '{"server":"mac","os":"macos","account":"worker"}]')
+
+    @classmethod
+    def setUpClass(cls):
+        doc = _read(_DEPLOYMENT_DOC)
+        section = doc[doc.index("**Migrating a fleet listed in `FLOWTREE_AGENT_HOSTS`.**"):]
+        start = section.index("```bash\n") + len("```bash\n")
+        cls.snippet = section[start:section.index("```", start)]
+
+    def _run(self, hosts=HOSTS, fail_get=False, fail_set=""):
+        """Runs the snippet with the stub ``gh`` and returns the calls it made."""
+        with tempfile.TemporaryDirectory() as directory:
+            stub = os.path.join(directory, "gh")
+            with open(stub, "w", encoding="utf-8") as handle:
+                handle.write(_STUB_GH)
+            os.chmod(stub, 0o755)
+            log = os.path.join(directory, "gh.log")
+            open(log, "w", encoding="utf-8").close()
+            env = dict(os.environ, PATH=directory + os.pathsep + os.environ.get("PATH", ""),
+                       GH_LOG=log, GH_HOSTS=hosts, GH_FAIL_GET="1" if fail_get else "",
+                       GH_FAIL_SET=fail_set)
+            subprocess.run(["bash", "-c", self.snippet], env=env, capture_output=True,
+                           text=True, timeout=30, check=False)
+            return _read(log).splitlines()
+
+    def test_every_entry_is_copied_and_then_the_old_variable_deleted(self):
+        calls = self._run()
+        self.assertEqual(calls, [
+            "variable get FLOWTREE_AGENT_HOSTS --repo OWNER/REPO",
+            "variable set FLOWTREE_AGENT_HOST_DGX_SPARK --repo OWNER/REPO --body "
+            '{"server":"dgx-spark","os":"linux","account":"flowtree"}',
+            "variable set FLOWTREE_AGENT_HOST_MAC --repo OWNER/REPO --body "
+            '{"server":"mac","os":"macos","account":"worker"}',
+            "variable delete FLOWTREE_AGENT_HOSTS --repo OWNER/REPO",
+        ])
+
+    def test_a_failed_copy_keeps_the_old_variable(self):
+        calls = self._run(fail_set="FLOWTREE_AGENT_HOST_DGX_SPARK")
+        self.assertEqual(len([c for c in calls if c.startswith("variable set ")]), 2)
+        self.assertFalse([c for c in calls if c.startswith("variable delete")])
+
+    def test_a_failed_read_copies_and_deletes_nothing(self):
+        calls = self._run(fail_get=True)
+        self.assertEqual(calls, ["variable get FLOWTREE_AGENT_HOSTS --repo OWNER/REPO"])
+
+    def test_an_empty_list_deletes_nothing(self):
+        calls = self._run(hosts="[]")
+        self.assertEqual(calls, ["variable get FLOWTREE_AGENT_HOSTS --repo OWNER/REPO"])
+
+
 if __name__ == "__main__":
     unittest.main()

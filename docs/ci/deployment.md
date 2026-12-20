@@ -250,17 +250,28 @@ each of those hosts has its own variable, a deploy with `DEPLOY_AGENTS` true
 either refuses to start (no host listed) or silently leaves the unmigrated
 hosts out. Migrate once, as an administrator of the repository, by copying
 every entry into the variable named for its server and then deleting the old
-variable:
+variable. The old variable is deleted only when it was read and every copy
+succeeded; otherwise it is kept, so a failed or partial copy can simply be
+run again:
 
 ```bash
 repo=OWNER/REPO
-gh variable get FLOWTREE_AGENT_HOSTS --repo "${repo}" | jq -c '.[]' |
-while read -r entry; do
-    server="$(jq -r .server <<<"${entry}")"
-    name="FLOWTREE_AGENT_HOST_$(printf '%s' "${server//-/_}" | tr '[:lower:]' '[:upper:]')"
-    gh variable set "${name}" --repo "${repo}" --body "${entry}"
-done
-gh variable delete FLOWTREE_AGENT_HOSTS --repo "${repo}"
+copied=no
+if entries="$(set -o pipefail
+              gh variable get FLOWTREE_AGENT_HOSTS --repo "${repo}" | jq -c '.[]')" &&
+   [ -n "${entries}" ]; then
+    copied=yes
+    while read -r entry; do
+        server="$(jq -r .server <<<"${entry}")" || { copied=no; continue; }
+        name="FLOWTREE_AGENT_HOST_$(printf '%s' "${server//-/_}" | tr '[:lower:]' '[:upper:]')"
+        gh variable set "${name}" --repo "${repo}" --body "${entry}" || copied=no
+    done <<<"${entries}"
+fi
+if [ "${copied}" = yes ]; then
+    gh variable delete FLOWTREE_AGENT_HOSTS --repo "${repo}"
+else
+    echo "FLOWTREE_AGENT_HOSTS kept: it could not be read or a copy failed" >&2
+fi
 ```
 
 Re-running a host's deploy-agent runner install writes the same variable for
