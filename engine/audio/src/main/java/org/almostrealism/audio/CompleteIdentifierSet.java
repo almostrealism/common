@@ -16,6 +16,8 @@
 
 package org.almostrealism.audio;
 
+import org.almostrealism.audio.data.WaveDetailsStore;
+
 import java.util.AbstractSet;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -142,6 +144,45 @@ final class CompleteIdentifierSet extends AbstractSet<String> {
 	void restore(Collection<String> identifiers, String validatedModel) {
 		this.identifiers.addAll(identifiers);
 		this.modelId = validatedModel;
+	}
+
+	/**
+	 * Seeds this set from the given store when a library is opened over it: every
+	 * stored identifier, under the combined validation key of the analysis versions
+	 * the store was last fully validated against (see {@link #restore(Collection, String)}).
+	 *
+	 * @param store the store the library is opened over
+	 */
+	void restore(WaveDetailsStore store) {
+		String[] validated = store.getValidatedAnalysisVersions();
+		restore(store.allIdentifiers(),
+				TagValidationKeys.validationKey(validated[0], validated[1], validated[2], validated[3]));
+	}
+
+	/**
+	 * Records in the given store the feature model and analysis versions it was validated
+	 * against, so a relaunch with all of them unchanged can skip re-reading every stored
+	 * record. This is the counterpart of {@link #restore(WaveDetailsStore)}, invoked once
+	 * an {@link AudioLibrary#refresh()} has fully drained.
+	 *
+	 * <p>The marker is recorded only when this set {@link #covers vouches} for every stored
+	 * identifier under the combined {@code validationKey}. A stale record that could not be
+	 * recomputed, or a refresh that drains after a newer one revalidated the set for another
+	 * key, vouches for nothing; the marker is then cleared so the next launch rescans. The
+	 * store flushes and tests this atomically with its writes (see
+	 * {@link WaveDetailsStore#setValidatedModel(String, String, Predicate)}).</p>
+	 *
+	 * @param store         the store to record the marker in
+	 * @param modelId       the feature model validated against, or {@code null}
+	 * @param tagVersion    the tag version validated against, or {@code null}
+	 * @param keyVersion    the key-estimator version validated against, or {@code null}
+	 * @param tempoVersion  the tempo-estimator version validated against, or {@code null}
+	 * @param validationKey the combined key this set was revalidated under
+	 */
+	void recordValidated(WaveDetailsStore store, String modelId, String tagVersion,
+						 String keyVersion, String tempoVersion, String validationKey) {
+		store.setValidatedModel(modelId, tagVersion, keyVersion, tempoVersion,
+				ids -> covers(validationKey, ids));
 	}
 
 	/**

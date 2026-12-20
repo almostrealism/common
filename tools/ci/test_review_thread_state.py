@@ -167,5 +167,54 @@ class UnansweredTest(unittest.TestCase):
         self.assertIsNone(state.read_unanswered(lambda q, v: missing_page_info, "o/r", 5))
 
 
+
+class AcceptAnyReplyTest(unittest.TestCase):
+    """The temporary ``REVIEW_THREADS_ACCEPT_ANY_REPLY`` switch."""
+
+    UNMARKED = ["Rename this.", "Renamed."]
+
+    def test_only_exact_true_turns_it_on(self):
+        self.assertTrue(state.accepts_any_reply("true"))
+        for value in (None, "", "false", "TRUE", "True", " true", "true ", "yes", "1"):
+            self.assertFalse(state.accepts_any_reply(value), repr(value))
+
+    def test_on_a_reply_without_the_marker_answers(self):
+        self.assertTrue(state.is_answered(self.UNMARKED, accept_any_reply=True))
+        self.assertEqual([], state.unanswered([_node(self.UNMARKED)], accept_any_reply=True))
+        self.assertTrue(state.is_answered(["root", ""], accept_any_reply=True))
+
+    def test_off_the_same_thread_waits(self):
+        self.assertFalse(state.is_answered(self.UNMARKED))
+        self.assertEqual(1, len(state.unanswered([_node(self.UNMARKED)])))
+        for value in (None, "", "false", "TRUE", "yes"):
+            self.assertEqual(1, len(state.unanswered(
+                [_node(self.UNMARKED)], state.accepts_any_reply(value))), repr(value))
+
+    def test_single_comment_thread_is_never_answered(self):
+        for on in (True, False):
+            self.assertFalse(state.is_answered(["root"], accept_any_reply=on))
+            self.assertFalse(state.is_answered([], accept_any_reply=on))
+            self.assertEqual(1, len(state.unanswered([_node(["root"])], on)))
+
+    def test_resolved_and_coderabbit_threads_are_unchanged(self):
+        for on in (True, False):
+            self.assertEqual([], state.unanswered([_node(["root"], resolved=True)], on))
+            self.assertEqual([], state.unanswered(
+                [_node(["root"], author="coderabbitai[bot]")], on))
+
+    def test_shared_cases_still_pass_with_it_off(self):
+        for case in _fixtures()["cases"]:
+            bodies = [c["body"] for c in case["comments"]]
+            self.assertEqual(case["answered"],
+                             state.is_answered(bodies, accept_any_reply=False), case["name"])
+
+    def test_read_unanswered_passes_it_on(self):
+        page = {"data": {"repository": {"pullRequest": {"reviewThreads": {
+            "pageInfo": {"hasNextPage": False, "endCursor": None},
+            "nodes": [_node(self.UNMARKED)]}}}}}
+        self.assertEqual([], state.read_unanswered(lambda q, v: page, "o/r", 5, True))
+        self.assertEqual(1, len(state.read_unanswered(lambda q, v: page, "o/r", 5)))
+
+
 if __name__ == "__main__":
     unittest.main()

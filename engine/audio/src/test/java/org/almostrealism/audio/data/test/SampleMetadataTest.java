@@ -431,26 +431,6 @@ public class SampleMetadataTest extends TestSuiteBase {
 		Assert.assertEquals(List.of(c, a), details.getOrigins());
 	}
 
-	/** Carrying origins over adds only those missing, in the other record's order. */
-	@Test(timeout = 10000)
-	public void copyOriginsFromAddsOnlyMissing() {
-		SampleOrigin a = new SampleOrigin("a", null, null);
-		SampleOrigin b = new SampleOrigin("b", null, null);
-		SampleOrigin c = new SampleOrigin("c", null, null);
-
-		WaveDetails stale = new WaveDetails("id");
-		stale.addOrigin(a);
-		WaveDetails current = new WaveDetails("id");
-		current.addOrigin(a);
-		current.addOrigin(b);
-		current.addOrigin(c);
-
-		Assert.assertTrue(stale.copyOriginsFrom(current));
-		Assert.assertEquals(current.getOrigins(), stale.getOrigins());
-		Assert.assertFalse(stale.copyOriginsFrom(current));
-		Assert.assertFalse(stale.copyOriginsFrom(null));
-	}
-
 	/**
 	 * Key identity is {@code (system, tonicClass, scaleShape)}: it ignores the
 	 * octave a tonic is rendered at and the spelling the scale is named with, but

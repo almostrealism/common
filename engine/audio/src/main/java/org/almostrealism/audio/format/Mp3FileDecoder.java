@@ -41,7 +41,13 @@ import java.io.InputStream;
  * carries a few milliseconds of extra silence at its start and end compared
  * with the source it was encoded from. If the decoder stops early on a damaged
  * frame, the remaining frames are silence, so the decoded length still matches
- * the header.</p>
+ * the header; {@link #validate(File)} decodes the payload and rejects such a
+ * file instead.</p>
+ *
+ * <p>A file whose frame structure is damaged mid-stream is rejected by every
+ * operation rather than read up to the damage, and an ID3v2 tag between runs
+ * of frames is skipped, so the frames on both sides of it are decoded (see
+ * {@link MpegFrameScanner}).</p>
  */
 final class Mp3FileDecoder implements AudioFileDecoder {
 	/** Number of decoded bytes requested from the decoder per read. */
@@ -56,10 +62,47 @@ final class Mp3FileDecoder implements AudioFileDecoder {
 	@Override
 	public WaveData decode(File file) throws IOException {
 		MpegFrameScanner.Scan scan = scan(file);
+		float[][] samples = new float[scan.getChannels()][Math.toIntExact(scan.getSampleFrames())];
+		read(file, scan, samples);
+		return PcmStaging.stage(samples, scan.getSampleRate());
+	}
+
+	/**
+	 * Decodes every frame the scan found, discarding the samples, and fails if
+	 * the decoder stops before producing the frame count the header reports,
+	 * where {@link #decode(File)} would fill the rest with silence.
+	 *
+	 * @param file the file to check
+	 * @return the header of the file
+	 * @throws IOException if the file cannot be read, its frame structure is
+	 *                     damaged, or its frames do not all decode
+	 */
+	@Override
+	public AudioFileHeader validate(File file) throws IOException {
+		MpegFrameScanner.Scan scan = scan(file);
+		long decoded = read(file, scan, null);
+		if (decoded < scan.getSampleFrames()) {
+			throw new IOException("MPEG audio in " + file.getName() + " stopped decoding after "
+					+ decoded + " of " + scan.getSampleFrames() + " frames");
+		}
+
+		return new AudioFileHeader(scan.getSampleRate(), scan.getChannels(), scan.getSampleFrames());
+	}
+
+	/**
+	 * Decodes the frames a scan found.
+	 *
+	 * @param file    the file, for messages
+	 * @param scan    the scan of the file
+	 * @param samples planar destination of the scan's channels and frame count,
+	 *                or null to decode without keeping the samples
+	 * @return the number of frames the decoder produced, at most the scan's
+	 * @throws IOException if the file cannot be read or the audio is malformed
+	 */
+	private static long read(File file, MpegFrameScanner.Scan scan, float[][] samples) throws IOException {
 		int channels = scan.getChannels();
 		int frames = Math.toIntExact(scan.getSampleFrames());
 		int frameBytes = 2 * channels;
-		float[][] samples = new float[channels][frames];
 
 		try (InputStream stream = scan.openFrames(); Sound sound = new Sound(stream)) {
 			if (sound.getSamplingFrequency() != scan.getSampleRate()
@@ -75,14 +118,17 @@ final class Mp3FileDecoder implements AudioFileDecoder {
 				int count = read / frameBytes;
 				if (count == 0) break;
 
-				PcmEncoding.SIGNED_LITTLE_ENDIAN.deinterleave(buffer, count, 2, samples, done);
+				if (samples != null) {
+					PcmEncoding.SIGNED_LITTLE_ENDIAN.deinterleave(buffer, count, 2, samples, done);
+				}
+
 				done += count;
 			}
+
+			return done;
 		} catch (RuntimeException e) {
 			throw new IOException("Malformed MPEG audio in " + file.getName(), e);
 		}
-
-		return PcmStaging.stage(samples, scan.getSampleRate());
 	}
 
 	/**

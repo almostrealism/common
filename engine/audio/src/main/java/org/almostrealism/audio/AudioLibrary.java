@@ -265,9 +265,7 @@ public class AudioLibrary implements ConsoleFeatures {
 		this.changes = new LibraryRecordChanges(store, writes, this::updateIf, ownership::releaseRead);
 
 		if (store != null) {
-			String[] validated = store.getValidatedAnalysisVersions();
-			completeIdentifiers.restore(store.allIdentifiers(),
-					TagValidationKeys.validationKey(validated[0], validated[1], validated[2], validated[3]));
+			completeIdentifiers.restore(store);
 			changes.restorePendingOrigins();
 		}
 
@@ -640,6 +638,23 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
+	 * Forgets a file that has been deleted or moved since it was indexed, so the index
+	 * stops recording it now rather than at the next full {@link #refresh()}. This is
+	 * the undo of {@link #indexFile(File)} for a caller that removes a file it added.
+	 *
+	 * <p>The content identity {@link FileWaveDataProvider} cached for the path is
+	 * forgotten too, so a file later written at the same path is identified by its
+	 * own bytes rather than by those of the file that was removed.</p>
+	 *
+	 * @param file the file to forget; {@code null} forgets nothing
+	 */
+	public void forgetFile(File file) {
+		if (file == null) return;
+		FileWaveDataProvider.forgetFile(file);
+		fileIndex.forget(file);
+	}
+
+	/**
 	 * Discards the identifier index, returning {@link #fileFor} to searching
 	 * the tree for every lookup.
 	 */
@@ -865,34 +880,16 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * Resolves a {@link WaveDataProvider} for the given identifier.
 	 *
 	 * <p>Checks the file tree first (for file-backed samples), then falls
-	 * back to cached {@link WaveDetails}. For cached entries, a provider is
-	 * created if the entry has either raw audio data or frequency data —
-	 * the latter is sufficient because {@link WaveDetailsFactory#forExisting}
-	 * can synthesize audio from frequency magnitudes transparently.</p>
+	 * back to the stored {@link WaveDetails}, carried by
+	 * {@link DynamicWaveDataProvider#forStoredDetails(String, WaveDetails)} when it
+	 * holds audio or frequency data.</p>
 	 *
 	 * @param identifier the content identifier
 	 * @return a provider, or null if no data is available for this identifier
 	 */
 	protected WaveDataProvider resolveProvider(String identifier) {
 		WaveDataProvider provider = find(identifier);
-		if (provider != null) return provider;
-
-		WaveDetails existing = resolveDetails(identifier);
-		if (existing == null) return null;
-
-		if (existing.getData() != null) {
-			return new DynamicWaveDataProvider(identifier, existing.getWaveData());
-		}
-
-		// Entry has frequency data but no audio waveform (e.g., a drawing).
-		// WaveDetailsFactory.forExisting() will synthesize audio from the
-		// frequency data, so we just need a provider that carries the
-		// identifier through the job system.
-		if (existing.getFreqData() != null) {
-			return new DynamicWaveDataProvider(identifier, existing.getSampleRate());
-		}
-
-		return null;
+		return provider != null ? provider : DynamicWaveDataProvider.forStoredDetails(identifier, resolveDetails(identifier));
 	}
 
 	/**
@@ -1498,8 +1495,11 @@ public class AudioLibrary implements ConsoleFeatures {
 			// The validated model is recorded only once these recompute jobs drain,
 			// so an interrupted run rescans on the next launch instead of trusting it.
 			WaveDetailsJob last = new WaveDetailsJob(this::processJob, null, false, -1.0);
-			last.getFuture().thenRun(() ->
-					recordValidatedModel(modelId, tagVersion, keyVersion, tempoVersion, validationKey)).whenComplete((v, e) -> {
+			last.getFuture().thenRun(() -> {
+				if (store != null) {
+					completeIdentifiers.recordValidated(store, modelId, tagVersion, keyVersion, tempoVersion, validationKey);
+				}
+			}).whenComplete((v, e) -> {
 				if (e == null) future.complete(null);
 				else future.completeExceptionally(e);
 			});
@@ -1508,32 +1508,6 @@ public class AudioLibrary implements ConsoleFeatures {
 			return future;
 		} finally {
 			reportProgress();
-		}
-	}
-
-	/**
-	 * Records the feature model and tag version this library's store was validated
-	 * against, so a same-model, same-vocabulary relaunch can skip re-reading every
-	 * stored record. Invoked once a {@link #refresh()} has fully drained.
-	 *
-	 * <p>The marker is recorded only when {@link #completeIdentifiers} vouches for every
-	 * stored identifier under the combined {@code validationKey}. A stale record that
-	 * could not be recomputed, or a refresh that drains after a newer one revalidated the
-	 * set for another key, vouches for nothing; the marker is then cleared so the next
-	 * launch rescans. The store flushes and tests this atomically with its writes (see
-	 * {@link WaveDetailsStore#setValidatedModel(String, String, java.util.function.Predicate)}).</p>
-	 *
-	 * @param modelId       the feature model validated against, or {@code null}
-	 * @param tagVersion    the tag version validated against, or {@code null}
-	 * @param keyVersion    the key-estimator version validated against, or {@code null}
-	 * @param tempoVersion  the tempo-estimator version validated against, or {@code null}
-	 * @param validationKey the combined key the completeness set was revalidated under
-	 */
-	private void recordValidatedModel(String modelId, String tagVersion, String keyVersion,
-									  String tempoVersion, String validationKey) {
-		if (store != null) {
-			store.setValidatedModel(modelId, tagVersion, keyVersion, tempoVersion,
-					ids -> completeIdentifiers.covers(validationKey, ids));
 		}
 	}
 

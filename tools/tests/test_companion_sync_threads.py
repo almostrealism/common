@@ -116,5 +116,46 @@ class CompanionThreadRestartTest(unittest.TestCase):
         self.assertEqual("current", base.reasons(summary)["feature"])
 
 
+class RepositoryConstructorTest(unittest.TestCase):
+    """``Repository`` keeps the inherited ``api`` argument and takes the
+    any-reply switch only by keyword, so an API host is never read as the
+    switch."""
+
+    def test_defaults_to_the_public_api_with_the_switch_off(self):
+        repository = sync.Repository("o/r", "t")
+        self.assertEqual("https://api.github.com", repository.api)
+        self.assertEqual("o/r", repository.repo)
+        self.assertEqual("t", repository.token)
+        self.assertIs(False, repository.accept_any_reply)
+
+    def test_a_positional_api_is_the_host_not_the_switch(self):
+        repository = sync.Repository("o/r", "t", "https://ghe.example/api/v3/")
+        self.assertEqual("https://ghe.example/api/v3", repository.api)
+        self.assertIs(False, repository.accept_any_reply)
+
+    def test_api_and_switch_by_keyword(self):
+        repository = sync.Repository("o/r", "t", api="https://ghe.example",
+                                     accept_any_reply=True)
+        self.assertEqual("https://ghe.example", repository.api)
+        self.assertIs(True, repository.accept_any_reply)
+
+    def test_the_switch_cannot_be_passed_positionally(self):
+        with self.assertRaises(TypeError):
+            sync.Repository("o/r", "t", "https://ghe.example", True)
+
+    def test_thread_reads_apply_the_switch(self):
+        seen = []
+        original = sync.threads.read_unanswered
+        sync.threads.read_unanswered = lambda *a: seen.append(a) or []
+        try:
+            for switch in (False, True):
+                repository = sync.Repository("o/r", "t", accept_any_reply=switch)
+                self.assertEqual([], repository.unanswered_threads("b", 7))
+        finally:
+            sync.threads.read_unanswered = original
+        self.assertEqual([("o/r", 7, False), ("o/r", 7, True)],
+                         [a[1:] for a in seen])
+
+
 if __name__ == "__main__":
     unittest.main()

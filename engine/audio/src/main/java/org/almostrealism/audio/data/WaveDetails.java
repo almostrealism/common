@@ -1489,9 +1489,6 @@ public class WaveDetails implements CodeFeatures, Node {
 	/** Records one more place this sample's content came from, unless an equal one is recorded; returns whether it was added. */
 	public boolean addOrigin(SampleOrigin added) { return origins.add(added); }
 
-	/** Adds each origin {@code other} (may be {@code null}) has and this lacks, in order; person-owned, so never dropped. */
-	public boolean copyOriginsFrom(WaveDetails other) { return other != null && other != this && origins.addAll(other.origins); }
-
 	/**
 	 * Returns the number of frames in the given PackedCollection (first dimension).
 	 *

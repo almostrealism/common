@@ -83,18 +83,4 @@ public final class SampleOrigins {
 		origins.clear();
 		origins.addAll(replacement);
 	}
-
-	/**
-	 * Records every origin of {@code other} that these lack, in {@code other}'s order.
-	 *
-	 * @param other the origins to carry over
-	 * @return {@code true} if the recorded origins changed
-	 */
-	public boolean addAll(SampleOrigins other) {
-		boolean changed = false;
-		for (SampleOrigin o : other.all()) {
-			changed |= add(o);
-		}
-		return changed;
-	}
 }
