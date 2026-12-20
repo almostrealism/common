@@ -94,8 +94,9 @@ another syndication (§7.6).
 - **`memory_recall`** turns `scope` into filters with `server._resolve_scope_context`:
   - `repo` is the repository on every branch;
   - `branch` is one branch;
-  - `all` is everything, and is refused for workspace-scoped tokens because "Memory entries carry
-    no workspace, so there is nothing to filter on".
+  - `all` is everything. A workspace-scoped token that asks for `all` without naming a repository
+    or workstream is refused, because memory entries carry no workspace and so there is nothing
+    to filter on (the reason given in the comment above that refusal in `_resolve_scope_context`).
 
   It searches one namespace and, with `include_messages`, appends recent `messages` rows for the
   branch. It then grounds an LLM summary in documentation and the retrieved notes using
@@ -295,8 +296,10 @@ because read-time de-duplication (§5.2) collapses them.
 **Relation to `SCHEMA_EVOLUTION_PROPOSAL.md`.** That proposal's `origin` column has a different
 vocabulary (`interactive-remember`, `job`, `import`, `passthrough-fallback`) and defaults to
 `'unknown'`, not `NULL`. Adopting it for `origin_kind` means picking one vocabulary and one
-default. This plan uses its own values and a `NULL` default. The proposal must be updated in the
-same change so the two documents do not describe the same column differently (§11, Q14).
+default. This plan uses its own values and a `NULL` default. The proposal also has a
+`session_id` column ("the session/job that created the memory"), which is the same fact as
+`origin_job_id`. The proposal must be updated in the same change so that neither `origin` nor
+`session_id` becomes a second column for a fact this plan already records (§11, Q14).
 
 **The FAISS layout does not change.** A namespace's index holds branch and channel rows alike;
 scoping stays a post-filter (§5.1).
@@ -770,8 +773,10 @@ decide the timing:
 - **ar-memory is not ported.** It treats ar-memory and ar-tracker as plain REST services, out of
   scope, and leaves them for its own open question Q6.
 - **The memory and consult tools are ported last.** They move to Java in Stage 7e, the last
-  sub-stage, about four weeks long and well over twenty weeks into a 20–24-week critical path.
-  The Java service is not deployed for agents until 7e is done.
+  sub-stage, about four weeks long. On that plan's own estimates (Stages 0–3 about 7.5 weeks,
+  then Stage 7 about 13 weeks), 7e starts about 16 weeks in and ends about 20 weeks in, before
+  the Stage 8 cut-over and its soak. The Java service is not deployed for agents until 7e is
+  done.
 - **The port is meant to be strict-parity.** Its Q13 recommends keeping tool names and schemas
   unchanged during the port, and it verifies each tool with a `ContractSuite` that runs every
   case against both the Python and the Java implementation.
@@ -1047,10 +1052,12 @@ never-read measurement directly; adopting them is left to the QA round.
     workstream mailboxes, and their archive copies are kept indefinitely. Channel memories are
     kept like branch memories. Expiring syndication summaries is left to the QA round's findings.
 14. **`origin_kind` and `SCHEMA_EVOLUTION_PROPOSAL.md`.** The proposal already defines an `origin`
-    column with other values and a `'unknown'` default (§2.2). *Recommended:* use the
-    `origin_kind` values of this plan with a `NULL` default, and amend the proposal in the Stage 1
-    change so it no longer proposes a second provenance column. The alternative is to adopt the
-    proposal's column and add `syndication` and `message` to its vocabulary.
+    column with other values and a `'unknown'` default, and a `session_id` column that duplicates
+    `origin_job_id` (§2.2). *Recommended:* use the `origin_kind` values of this plan with a `NULL`
+    default, and amend the proposal in the Stage 1 change so it no longer proposes a second
+    provenance column or a second job-id column. The alternative is to adopt the proposal's
+    columns (`origin` with `syndication` and `message` added to its vocabulary, and `session_id`
+    in place of `origin_job_id`).
 15. **What unauthenticated `/api/health` may reveal.** It answers without a token today and
     already lists every namespace and its row count. Once channel rows exist, those counts would
     include every workspace's channel rows, so any caller could watch another workspace's
