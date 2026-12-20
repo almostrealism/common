@@ -271,9 +271,26 @@ columns are added to `entries`. All are nullable, and existing rows keep `NULL`:
 
 **A channel memory has `repo_url` and `branch` set to `NULL`.** Its origin repository and branch
 are derivable from `origin_workstream_id`, and response payloads add them as `origin_repo_url` /
-`origin_branch`. Keeping the destination single is what makes the migration safe. Every existing
-query filters on `repo_url` and `branch`, so none of them can return a channel memory by
-accident. A branch's `workstream_context` stays exactly what it is today.
+`origin_branch`. Keeping the destination single is what makes the migration safe. Every query
+that names a repository or branch filters on those columns, so none of them can return a channel
+memory by accident, and a branch's `workstream_context` stays exactly what it is today.
+
+**Unfiltered reads are the exception.** `MemoryStore.search` treats `repo_url` and `branch` as
+optional post-filters, so a search without them (`memory_recall(scope="all")` from an unscoped
+token) returns every row. `MemoryStore.list_entries` (`GET /api/memory/list`) filters only on
+namespace and tag, and `GET /api/memory/namespaces` without parameters counts every row. Once
+channel rows exist (Stage 1 already writes one) these return them too: §3.2 hides other
+workspaces' rows from a scoped caller, but a `"*"` caller, such as the QA census reading
+`/api/memory/list`, sees all of them. Each of these three reads therefore excludes
+`channel IS NOT NULL` rows unless the request asks for channels, and the Stage 0 replay set
+includes unfiltered calls so the Stage 1 comparison covers them.
+
+**Writes must accept a channel destination.** Today `/api/memory/store` answers 400 without
+`repo_url` and `branch`, `/api/memory/import` rejects such an entry, `MemoryHTTPClient.store` and
+`store_dual` declare both as required, and `MemoryStore.store` attempts a near-duplicate merge
+only when both are set. Stage 1 changes the rule to "a branch (`repo_url` and `branch`) or a
+channel (`workspace_id` and `channel`), never both", and gives channel rows the merge scope
+below instead of skipping the merge.
 
 **An agent that wants a note in both places stores it twice.** The two rows are de-duplicated on
 read (§5.2). The single-destination rule is kept because a multi-destination row would make
@@ -320,9 +337,10 @@ workstream and job, and its `activity`.
   and no FAISS index is rebuilt. Every legacy row has `channel IS NULL`, so it is a branch memory
   exactly as before.
 - **Proof that nothing changed.** Before Stage 1 deploys, a fixed set of 50 recall queries and 20
-  `workstream_context` calls, chosen from real recent calls, is run against the live service and
-  their result ids are saved. The same set is replayed after deployment. Identical ids and order
-  is the acceptance criterion (§9, Stage 1).
+  `workstream_context` calls, chosen from real recent calls, plus the unfiltered reads of §2.2
+  (a `"*"` search with no repository, `/api/memory/list` and `/api/memory/namespaces` with no
+  parameters), is run against the live service and their result ids are saved. The same set is
+  replayed after deployment. Identical ids and order is the acceptance criterion (§9, Stage 1).
 - **Optional backfill of `workspace_id`.** A one-off script, in the style of
   `backfill_qc_metadata.py`, sets `workspace_id` on legacy rows whose `repo_url` is owned by
   exactly one workspace in the controller's workstream list. Rows whose repository belongs to
@@ -581,10 +599,12 @@ extends the guard (for example to the event's `bot_id`). It does not add a secon
 |---|---|---|
 | Subscriptions per workstream | 20 | Configuration rejected with an error naming the limit. |
 | Subscribers per channel | 50 | Further subscriptions rejected. |
-| Channel message size | `MAX_CONTENT_LEN`, as `send_message` | Rejected. |
+| Channel message size | `MAX_CONTENT_LEN` (100,000 characters, ar-manager's `config.py`), as `send_message` | Rejected. |
 | Channel sends per workstream per minute | 30 | `ok=false` with a retry-after. Fan-out multiplies writes, so channel sends get their own limit. |
 
-All four are named constants on the controller.
+The size limit is the one `send_message` already applies in ar-manager. The other three are new
+named constants on the controller, which also enforces the size limit so a direct POST to the
+channel route cannot exceed it.
 
 ## 7. Syndication
 
@@ -847,6 +867,10 @@ against the deployed service and its response); the baseline file exists.
 
 **Deliverables:**
 - The `entries` columns and indexes (§2.2).
+- ar-memory's store and import accept a channel destination in place of `repo_url`/`branch`,
+  with the channel near-duplicate merge scope, and the unfiltered search, list and namespaces
+  reads exclude channel rows unless asked for them (§2.2). Acceptance 2 below writes a channel
+  row, so both are needed in this stage.
 - `PUT /api/workspaces` and the rename endpoint.
 - The token file with `workspaceScopes` and `delegating` (§3.2).
 - Scope enforcement for channel rows on the seven scoped endpoints, and the `"*"`-only rule on
