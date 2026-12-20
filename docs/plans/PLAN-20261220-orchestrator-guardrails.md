@@ -112,11 +112,13 @@ Each subsection separates the **platform cause** from the **judgement error**.
   ends DEGRADED, not FAILED (the `isEnforceChanges() && workOutcome().publishedNothing()` branch of
   `statusFor`).
 - Change detection uses `git status --porcelain -uall` without `--ignored`
-  (`GitOperations.getChangedFiles` → `queryChangedFiles` in `flowtree/base`), and
-  `GitOperations.isExcludedPath` explicitly drops `target/`. Eighty minutes of output under
-  `target/` cannot be seen.
+  (`GitOperations.getChangedFiles` → `queryChangedFiles` in `flowtree/base`), so gitignored
+  output is never listed. `GitOperations.isExcludedPath` also drops the repository-root
+  `target/` explicitly (it matches by prefix, so a module's `target/` is hidden only by
+  `.gitignore`). Eighty minutes of output under `target/` cannot be seen.
 - A failed PR creation never changes status. `AutoPullRequestPublisher.openPrimaryPullRequest`
-  only logs.
+  logs a missing token or repository and returns; when `createPullRequestFromCommit` returns no
+  URL it simply records none. Nothing it does reaches the job's status.
 - The harness knew the job had produced nothing: it said so ("primary phase made no changes") and
   skipped review. It still recorded SUCCESS.
 - No submission parameter says what the job is supposed to deliver. A research job, a fix job and
@@ -176,8 +178,10 @@ whether step 4's inputs existed, and resubmitted step 4 on a timer rather than o
 **Platform.**
 
 - **The only fleet view is `agent_options`.** It reads `/api/agents` (`…/api/AgentsQueryHandler.handle`)
-  and returns one entry per connected *server*, with `{address, busy, labels}` as the server
-  reports them (`…/node/NodeStatusReport.toJson`). `busy` is true if any child node is
+  and returns one entry per connected *server*, rendered by `…/msg/NodeProxy.toJson`: `address` is the
+  peer connection's own address (`NodeProxy.toString`), which is why every server behind the NAT
+  shows the same one, and `{busy, labels}` are what the server last reported
+  (`…/node/NodeStatusReport.toJson`). `busy` is true if any child node is
   working (`NodeGroup.isWorking`). `labels` are the host group's labels only
   (`NodeGroup.applyHostLabelsToGroup`), not the child nodes'. There are no slots, no queue depth and no
   per-node state. On 12-20 it showed three entries, all at the same NAT address with `null` busy
