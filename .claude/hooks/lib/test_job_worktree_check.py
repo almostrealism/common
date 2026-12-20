@@ -552,6 +552,29 @@ class JobWorktreeTests(unittest.TestCase):
         for command in (f"bash {moving}", "# note\ncd ../other-tree", "echo '#'; cd ../other-tree"):
             self._assert_bash_blocked(command)
 
+    def test_quoted_hash_is_a_word_not_a_comment(self):
+        """A quoted or escaped ``#`` is a word the shell runs, so the commands after it are still read."""
+        for command in ('"#"; cd ../other-tree', "'#x' && cd ../other-tree", "\\#; cd ../other-tree",
+                        "echo \\ #; cd ../other-tree", "ls a#b; cd ../other-tree",
+                        'echo "a # b"; cd ../other-tree'):
+            self._assert_bash_blocked(command)
+
+    def test_comment_quotes_do_not_hide_later_lines(self):
+        """A quote inside a comment opens nothing, and a comment after a command ends at its line."""
+        for command in ("# don't\ncd ../other-tree", "ls # it's fine\ncd ../other-tree",
+                        "ls #; cd ../unrelated\ncd ../other-tree"):
+            self._assert_bash_blocked(command)
+        for command in ("# don't\ncd sub", "ls # cd ../other-tree", "echo $# ${#x}; cd sub"):
+            self.assertAllowed(self._decide("Bash", {"command": command}))
+
+    def test_subshell_closed_next_to_a_redirection_ends_its_scope(self):
+        """``)>`` is one operator token, but the subshell it closes still ends there."""
+        for command in ("(cd sub)>/dev/null; cd ../other-tree", "(cd sub)<x; cd ../other-tree",
+                        "(cd sub)>>log && cd ../other-tree", "cat <(cd sub)>x; cd ../other-tree"):
+            self._assert_bash_blocked(command)
+        for command in ("(cd sub)>/dev/null; cd sub", "(cd ..)>x; cd other-tree"):
+            self.assertAllowed(self._decide("Bash", {"command": command}))
+
     def test_source_without_a_file_blocked(self):
         """``source <(...)`` runs text the hook cannot read before the command runs."""
         for command in ("source <(cat x.sh)", ". <(echo cd ../unrelated); cd other-tree", "source"):

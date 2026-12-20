@@ -90,6 +90,7 @@ ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
 GIT_DIRECTORY_OPTIONS = frozenset({"-C", "--work-tree", "--git-dir"})
 SHELL_OPERATOR_CHARS = frozenset("();<>|&\n")
 COMMAND_SEPARATOR_CHARS = frozenset("();|&\n")
+WORD_BOUNDARY_CHARS = SHELL_OPERATOR_CHARS | frozenset(" \t\r")
 ENV_SHORT_OPTS_WITH_ARG = frozenset("uCSa")
 ENV_LONG_OPTS_WITH_ARG = {"--unset": "-u", "--chdir": "-C", "--split-string": "-S", "--argv0": "-a"}
 VARIABLE_REFERENCE = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
@@ -324,11 +325,13 @@ def _bash_destinations(command, base, env, script=None, depth=0):
     shell with ``-c``, the joined arguments of ``eval``, the contents of a script
     file a shell runs or ``source`` / ``.`` reads, the arguments of ``env -S`` (read
     as ``env``'s own) and the body of a ``$(...)`` or backtick command substitution.
-    Nesting past ``MAX_NESTING_DEPTH`` is unresolvable. A word in command position
-    that begins with ``#`` starts a comment, which runs to the end of the line. A
+    Nesting past ``MAX_NESTING_DEPTH`` is unresolvable. A word that begins with an
+    unquoted ``#`` starts a comment, which runs to the end of the line (see
+    ``_without_comments``). The ``)`` closing a subshell ends its scope even when a
+    redirection follows it in the same operator token (``)>``). A
     script whose quoting cannot be parsed yields nothing and moves nothing.
     """
-    lexer = shlex.shlex(command if script is None else script, posix=True,
+    lexer = shlex.shlex(_without_comments(command if script is None else script), posix=True,
                         punctuation_chars="".join(sorted(SHELL_OPERATOR_CHARS)))
     lexer.whitespace_split = True
     lexer.whitespace = " \t\r"
@@ -343,14 +346,7 @@ def _bash_destinations(command, base, env, script=None, depth=0):
     scopes = []
     command_position = True
     wrapped = False
-    comment = False
     for index, (token, substituted) in enumerate(zip(tokens, _substitution_words(tokens))):
-        if comment and "\n" not in token:
-            continue
-        # TODO(review): shlex drops quotes, so a quoted "#" word is skipped as a comment: '"#"; cd ../other-tree' is allowed.
-        comment = not comment and command_position and token.startswith("#")
-        if comment:
-            continue
         for body in _command_substitutions(substituted):
             yield from _script_destinations(command, local, env, body, depth)
         word = token.lstrip("`")
@@ -365,8 +361,7 @@ def _bash_destinations(command, base, env, script=None, depth=0):
                 yield assignment.group(1), path
                 if path is None:
                     return None
-        # TODO(review): a ")" lexed with a redirection (")>") is no separator, so the scope never closes: '(cd sub)>x; cd ../other-tree' is allowed.
-        if _is_separator(token):
+        if _is_separator(token) or _closes_subshell(token):
             for char in token:
                 if char == "(":
                     scopes.append((current, list(stack)))
@@ -408,7 +403,7 @@ def _bash_destinations(command, base, env, script=None, depth=0):
                     local = moved
             else:
                 yield from _resolved_only(scan)
-        if _is_separator(token):
+        if _is_separator(token) or _closes_subshell(token):
             wrapped = False
         elif runs and name in COMMAND_WRAPPERS:
             wrapped = True
@@ -443,6 +438,51 @@ def _is_separator(token):
         return False
     return set(token) <= COMMAND_SEPARATOR_CHARS or (
         token.endswith("(") and set(token) <= SHELL_OPERATOR_CHARS)
+
+
+def _closes_subshell(token):
+    """Whether ``token`` is an operator that closes a subshell without being a separator.
+
+    The lexer joins adjacent operator characters, so the ``)`` closing a subshell
+    or process substitution that is followed straight away by a redirection is one
+    token such as ``)>`` or ``)<``. The subshell still ends there, but the word
+    after it is the redirection's operand, not a command.
+    """
+    return ")" in token and set(token) <= SHELL_OPERATOR_CHARS
+
+
+def _without_comments(script):
+    """``script`` with its comments removed, keeping the newline that ends each one.
+
+    A comment starts at a ``#`` that begins a word, outside quotes and not escaped,
+    and runs to the end of the line. This is read on the raw text because the
+    lexer drops quotes: a quoted ``"#"`` is a word the shell runs, and a quote
+    inside a comment (``# don't``) opens nothing.
+    """
+    # TODO(review): ANSI-C $'\'' flips quote parity, so "$'\'' ' #'; cd ../other-tree" strips the cd that bash runs.
+    kept = []
+    quote = None
+    boundary = True
+    index = 0
+    while index < len(script):
+        char = script[index]
+        if quote is None and char == "#" and boundary:
+            end = script.find("\n", index)
+            index = len(script) if end < 0 else end
+            continue
+        if char == "\\" and quote != "'":
+            kept.append(script[index:index + 2])
+            index += 2
+            boundary = False
+            continue
+        if char == quote:
+            quote = None
+        elif quote is None and char in "'\"":
+            quote = char
+        kept.append(char)
+        boundary = quote is None and (char in WORD_BOUNDARY_CHARS)
+        index += 1
+    return "".join(kept)
 
 
 def _simple_command(tokens, start):
