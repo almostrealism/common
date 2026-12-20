@@ -63,7 +63,9 @@ set -euo pipefail
 #                          (or set CLAUDE_CODE_OAUTH_TOKEN)
 #   --git-email ADDRESS    the email of the commits the agent makes
 #   --ref BRANCH           the branch the first install builds (default:
-#                          master; deploys always install master)
+#                          master; deploys always install master). Given
+#                          explicitly, it is installed even over a running
+#                          host Server, which is restarted onto it
 #   --reconfigure          write agent.env and nodes.properties again
 #   --yes                  accept every proposal without asking
 #
@@ -96,6 +98,7 @@ CONTAINER_NODES=""
 TOKEN_FILE=""
 GIT_EMAIL=""
 REF="master"
+REF_GIVEN=false
 RECONFIGURE=false
 ASSUME_YES=false
 while [ "$#" -gt 0 ]; do
@@ -113,7 +116,7 @@ while [ "$#" -gt 0 ]; do
                 --container-nodes) CONTAINER_NODES="$2" ;;
                 --token-file) TOKEN_FILE="$2" ;;
                 --git-email) GIT_EMAIL="$2" ;;
-                --ref) REF="$2" ;;
+                --ref) REF="$2"; REF_GIVEN=true ;;
             esac
             shift
             ;;
@@ -724,7 +727,11 @@ echo ""
 # ── 6. First install of the host Server ─────────────────────────────
 
 echo ""
+SERVER_RUNNING=false
 if [ "$(systemctl show -p ActiveState --value "${AGENT_UNIT}.service" 2>/dev/null)" = active ]; then
+    SERVER_RUNNING=true
+fi
+if [ "${SERVER_RUNNING}" = true ] && [ "${REF_GIVEN}" = false ]; then
     if [ -n "${RESTART_FOR}" ]; then
         echo "The host Server takes up ${RESTART_FOR} when it restarts."
         case "$(ask "Restart it now? Jobs running on this host stop (yes/no)" no)" in
@@ -740,6 +747,20 @@ if [ "$(systemctl show -p ActiveState --value "${AGENT_UNIT}.service" 2>/dev/nul
     echo "The host Server is already running here. Deploys of the Deploy Controller Stack"
     echo "workflow update it, after draining the controller; nothing more to do."
     exit 0
+fi
+
+# An explicit --ref asks for that build here now. The installer restarts the
+# running process onto it, so the Server is never stopped by hand first: a
+# stopped unit stays down, and the installer cannot start it without root.
+if [ "${SERVER_RUNNING}" = true ]; then
+    echo "The host Server is running; installing ${REF} restarts it onto the new build${RESTART_FOR:+, which also takes up ${RESTART_FOR}}."
+    case "$(ask "Install ${REF} and restart it now? Jobs running on this host stop (yes/no)" yes)" in
+        y|yes) ;;
+        *)
+            echo "  Left running as it is. Deploys of the Deploy Controller Stack workflow update it."
+            exit 0
+            ;;
+    esac
 fi
 
 # The origin decides what the service account clones and runs, so it is read

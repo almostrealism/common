@@ -698,6 +698,15 @@ class ContainerKeyTests(unittest.TestCase):
         self.assertIn('stop (yes/no)" no)', offer)
         self.assertIn("y|yes)", offer)
 
+    def test_an_explicit_ref_is_installed_over_a_running_server(self):
+        src = _source()
+        self.assertIn('--ref) REF="$2"; REF_GIVEN=true ;;', src)
+        self.assertIn('[ "${SERVER_RUNNING}" = true ] && [ "${REF_GIVEN}" = false ]', src)
+        step = src[src.index("nothing more to do"):src.index('INSTALLER="${SOURCE}')]
+        self.assertIn('if [ "${SERVER_RUNNING}" = true ]; then', step)
+        self.assertIn('stop (yes/no)" yes)', step)
+        self.assertNotIn("systemctl stop", step)
+
 
 if __name__ == "__main__":
     unittest.main()

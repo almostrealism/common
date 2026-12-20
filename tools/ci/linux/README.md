@@ -66,8 +66,8 @@ reinstalls it there. Nothing else is done on the machine, then or later.
    registers its systemd unit (the one step that needs root, run from your
    checkout, never the account's), and waits until it is connected. The
    clone is a fresh one of `--ref` (default `master`), not your checkout, so
-   to install a branch that is not yet merged pass `--ref <branch>`; the
-   setup warns at the start when your checkout is on another branch.
+   to install a branch that is not yet merged pass `--ref <branch>`, which
+   also replaces a host Server that is already running; the setup warns at the start when your checkout is on another branch.
 
 It asks for five things, each of which can be given up front so that a
 machine can be added unattended with `--yes`:
@@ -91,7 +91,11 @@ the runner, the second to list the host for deploys.
 
 Re-running it is safe: it keeps the files it wrote (`--reconfigure` writes
 them again), updates the runner, and leaves a running host Server to the
-deploy workflow, which drains the controller before it restarts one.
+deploy workflow, which drains the controller before it restarts one. Given
+`--ref` explicitly, it installs that branch over a running host Server too,
+after asking (jobs running on the host stop), and the installer restarts the
+Server onto it. Never stop the Server by hand to get a new build: a stopped
+unit stays down, and the installer cannot start it.
 
 A host installed while the fleet was still listed in the shared
 `FLOWTREE_AGENT_HOSTS` variable is not deployed until it has a variable of
