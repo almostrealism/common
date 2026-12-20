@@ -369,6 +369,50 @@ def record_call(tool: str, arguments: dict, started: float, result=None,
     return record
 
 
+def record_rate_limited(caller: dict, retry_after: int, limit_per_minute: int,
+                        refusals: int = 1) -> dict:
+    """Append the record of requests the HTTP rate limiter refused.
+
+    The limiter answers before the request body is read, so the tool and its
+    arguments are unknown: ``tool`` is None and ``arguments`` is empty. The
+    record is otherwise an ordinary ``tool-call`` record with outcome
+    ``refused`` and code ``rate-limited``, so ``action_log_query`` returns it
+    beside the refusals tools report themselves.
+
+    Args:
+        caller: The caller as the limiter knows it (``label``, ``session_id``,
+            ``address`` and ``rate_limit_key``, each when known).
+        retry_after: The seconds the caller was told to wait.
+        limit_per_minute: The per-caller limit that was exceeded.
+        refusals: How many refused requests this record accounts for: this
+            one and those the limiter refused without a record since the
+            caller's previous one.
+
+    Returns:
+        The record that was appended.
+    """
+    now = _now()
+    record = {
+        "event": "tool-call",
+        "ts_start": now,
+        "ts_end": now,
+        "latency_ms": 0,
+        "caller": caller,
+        "tool": None,
+        "arguments": {},
+        "outcome": "refused",
+        "code": "rate-limited",
+        "message": f"Rate limit exceeded ({limit_per_minute} requests a minute); "
+                   f"retry after {retry_after}s.",
+        "refusals": refusals,
+        "ids_created": {},
+        "ids_read": {},
+        "job_ids_affected": [],
+    }
+    append(record)
+    return record
+
+
 def logged(fn: Callable, tool: str) -> Callable:
     """Wrap a tool function so that every call is recorded.
 

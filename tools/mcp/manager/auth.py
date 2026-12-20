@@ -43,6 +43,7 @@ import threading
 import time
 from typing import Optional
 
+import action_log
 from config import (
     SHARED_SECRET,
     TOKEN_FILE,
@@ -726,6 +727,10 @@ def _token_digest(token_value: str) -> str:
 # across all of its sessions together.
 SESSIONS_PER_STATIC_TOKEN = 4
 
+# How many refused callers the limiter tracks before it forgets those with
+# nothing left to report (see RateLimitMiddleware._refusals_to_record).
+REFUSAL_TRACKING_LIMIT = 1024
+
 
 class RateLimitMiddleware:
     """ASGI middleware implementing a per-caller sliding-window rate limiter.
@@ -747,6 +752,10 @@ class RateLimitMiddleware:
     A refused request gets HTTP 429 with a ``retry-after`` header and a body a
     client can act on: ``{"ok": false, "rate_limited": true, "retry_after":
     <seconds>, "error": ...}``.
+
+    The refusal happens before the tool wrapper runs, so the limiter writes
+    its own action-log record (:func:`action_log.record_rate_limited`): at
+    most one per caller per window, counting the refusals in between.
     """
 
     def __init__(self, app, requests_per_minute: int = 60,
@@ -766,8 +775,10 @@ class RateLimitMiddleware:
         self._buckets: dict = {}
         self._lock = threading.Lock()
         self._static_digests = {
-            hashlib.sha256(t["value"].encode("utf-8")).digest()
+            hashlib.sha256(t["value"].encode("utf-8")).digest(): t.get("label")
             for t in (tokens or []) if t.get("value")}
+        # Per rate-limit key: [time of its last refusal record, refusals since].
+        self._refusals: dict = {}
 
     def _client_key(self, scope) -> str:
         """Extract the caller's rate-limit key from the ASGI scope."""
@@ -807,9 +818,13 @@ class RateLimitMiddleware:
             return
 
         buckets = self._client_buckets(scope)
-        retry_after = self._admit(buckets, time.monotonic())
+        now = time.monotonic()
+        retry_after = self._admit(buckets, now)
         if retry_after:
-            # TODO(review): this 429 never reaches the tool wrapper, so it leaves no action-log record.
+            refusals = self._refusals_to_record(buckets[0][0], now)
+            if refusals:
+                action_log.record_rate_limited(
+                    self._caller(scope, buckets[0][0]), retry_after, self.rpm, refusals)
             await send({
                 "type": "http.response.start",
                 "status": 429,
@@ -830,6 +845,71 @@ class RateLimitMiddleware:
             return
 
         await self.app(scope, receive, send)
+
+    def _refusals_to_record(self, key: str, now: float) -> int:
+        """Decide whether a refusal for the caller *key* gets its own record.
+
+        A caller is given at most one action-log record per window, so a
+        client that keeps calling while refused cannot grow the log without
+        bound. Refusals inside the window are counted, and the caller's next
+        record reports them in its ``refusals`` count. Tracking for callers
+        whose last record is older than a window and who have nothing pending
+        is dropped once more than :data:`REFUSAL_TRACKING_LIMIT` callers are
+        tracked.
+
+        Args:
+            key: The caller's own rate-limit key.
+            now: The current :func:`time.monotonic` reading.
+
+        Returns:
+            The number of refusals the record should account for, including
+            this one, or ``0`` when this refusal is only counted.
+        """
+        with self._lock:
+            entry = self._refusals.get(key)
+            if entry is not None and now - entry[0] < self.window:
+                # TODO(review): counted refusals reach the log only if this caller is refused again later.
+                entry[1] += 1
+                return 0
+            refusals = (entry[1] if entry is not None else 0) + 1
+            self._refusals[key] = [now, 0]
+            if len(self._refusals) > REFUSAL_TRACKING_LIMIT:
+                for stale in [k for k, (at, pending) in self._refusals.items()
+                              if not pending and now - at >= self.window]:
+                    del self._refusals[stale]
+            return refusals
+
+    def _caller(self, scope, key: str) -> dict:
+        """Describe a refused caller for the action log.
+
+        Args:
+            scope: The ASGI scope of the refused request.
+            key: The caller's own rate-limit key, which never holds a token.
+
+        Returns:
+            ``rate_limit_key`` and, when known, the token ``label``
+            (``tmp:<workstream>/<job>`` for a job, the static token's
+            configured label otherwise), the MCP ``session_id`` and the
+            client ``address``.
+        """
+        caller = {"rate_limit_key": key}
+        headers = dict(scope.get("headers", []))
+        if key.startswith("job:"):
+            caller["label"] = "tmp:" + key[len("job:"):]
+        elif key.startswith("token:"):
+            token = _bearer_token(headers.get(b"authorization", b"").decode(
+                "utf-8", errors="replace"))
+            label = self._static_digests.get(
+                hashlib.sha256((token or "").encode("utf-8")).digest())
+            if label:
+                caller["label"] = label
+        session = headers.get(b"mcp-session-id", b"").decode("utf-8", errors="replace")
+        if session:
+            caller["session_id"] = session[:64]
+        client = scope.get("client")
+        if client:
+            caller["address"] = client[0]
+        return caller
 
     def _admit(self, buckets: list, now: float) -> int:
         """Decide whether a request counting against *buckets* may proceed.

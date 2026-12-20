@@ -6,6 +6,7 @@ import base64
 import json
 import os
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -14,6 +15,7 @@ if _MANAGER_DIR not in sys.path:
     sys.path.insert(0, _MANAGER_DIR)
 
 from manager_test_support import server  # noqa: E402,F401
+import action_log  # noqa: E402
 import auth  # noqa: E402
 import github_api  # noqa: E402
 
@@ -64,12 +66,23 @@ def _forged_temp_token(workstream, job):
     return "armt_tmp_sig:" + payload.decode().rstrip("=")
 
 
-class TestRateLimit(unittest.TestCase):
+class _LimiterTestCase(unittest.TestCase):
+    """Signs job tokens with a test secret and points the action log, which a
+    refusal writes to, at a temporary file."""
 
     def setUp(self):
         patcher = patch.object(server, "SHARED_SECRET", _SECRET)
         patcher.start()
         self.addCleanup(patcher.stop)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        env = patch.dict(os.environ, {
+            "AR_MANAGER_ACTION_LOG": os.path.join(self.tmp.name, "log.jsonl")})
+        env.start()
+        self.addCleanup(env.stop)
+
+
+class TestRateLimit(_LimiterTestCase):
 
     def _temp_token(self, workstream, job):
         """A correctly signed temp token for *workstream* and *job*."""
@@ -216,6 +229,85 @@ class TestRateLimit(unittest.TestCase):
                              (b"mcp-session-id", b"mix-fresh")],
                  "client": ("10.0.0.99", 1)}
         self.assertGreater(limiter._admit(limiter._client_buckets(scope), 1.0), 0)
+
+
+class TestRateLimitActionLog(_LimiterTestCase):
+    """A request the limiter refuses is recorded in the action log, at most
+    once per caller per window, with the refusals in between counted."""
+
+    def _limiter(self, rpm=1):
+        """A limiter whose static token carries a configured label."""
+        return auth.RateLimitMiddleware(_ok_app, requests_per_minute=rpm,
+                                        tokens=[{"value": _STATIC, "label": "orchestrator"}])
+
+    def test_admitted_requests_leave_no_record(self):
+        limiter = self._limiter(rpm=2)
+        for _ in range(2):
+            self.assertEqual(200, _call(limiter, token=_STATIC)[0])
+        self.assertEqual([], action_log.query(outcome="refused"))
+
+    def test_refusal_is_recorded_with_the_static_token_label(self):
+        limiter = self._limiter()
+        _call(limiter, token=_STATIC, session="s-1")
+        self.assertEqual(429, _call(limiter, token=_STATIC, session="s-1")[0])
+        records = action_log.query(outcome="refused")
+        self.assertEqual(1, len(records))
+        record = records[0]
+        self.assertEqual("rate-limited", record["code"])
+        self.assertIsNone(record["tool"])
+        self.assertEqual({}, record["arguments"])
+        self.assertEqual(1, record["refusals"])
+        self.assertEqual("orchestrator", record["caller"]["label"])
+        self.assertEqual("s-1", record["caller"]["session_id"])
+        self.assertEqual("10.0.0.1", record["caller"]["address"])
+        self.assertNotIn(_STATIC, json.dumps(record))
+        self.assertEqual(1, len(action_log.query(caller="orchestrator")))
+
+    def test_job_refusal_names_the_job(self):
+        limiter = self._limiter()
+        token = auth._mint_temp_token("ws-7", "job-7", ttl_seconds=600)
+        _call(limiter, token=token)
+        self.assertEqual(429, _call(limiter, token=token)[0])
+        record = action_log.query(outcome="refused")[0]
+        self.assertEqual("tmp:ws-7/job-7", record["caller"]["label"])
+        self.assertEqual("job:ws-7/job-7", record["caller"]["rate_limit_key"])
+
+    def test_unknown_token_is_recorded_without_a_label(self):
+        limiter = self._limiter()
+        _call(limiter, token="guess-1")
+        self.assertEqual(429, _call(limiter, token="guess-2")[0])
+        caller = action_log.query(outcome="refused")[0]["caller"]
+        self.assertNotIn("label", caller)
+        self.assertEqual("ip:10.0.0.1", caller["rate_limit_key"])
+        self.assertNotIn("guess", json.dumps(caller))
+
+    def test_repeated_refusals_write_one_record_per_window(self):
+        limiter = self._limiter()
+        _call(limiter, token=_STATIC)
+        for _ in range(5):
+            self.assertEqual(429, _call(limiter, token=_STATIC)[0])
+        self.assertEqual(1, len(action_log.query(outcome="refused")))
+
+    def test_next_record_counts_the_refusals_not_recorded(self):
+        limiter = self._limiter()
+        key = "token:" + auth._token_digest(_STATIC)
+        self.assertEqual(1, limiter._refusals_to_record(key, 100.0))
+        for offset in (1.0, 2.0, 59.0):
+            self.assertEqual(0, limiter._refusals_to_record(key, 100.0 + offset))
+        self.assertEqual(4, limiter._refusals_to_record(key, 160.0))
+        self.assertEqual(0, limiter._refusals_to_record(key, 161.0))
+        self.assertEqual(1, limiter._refusals_to_record("ip:10.0.0.2", 161.0))
+
+    def test_tracking_forgets_only_stale_callers_with_nothing_pending(self):
+        limiter = self._limiter()
+        limiter._refusals_to_record("pending", 0.0)
+        limiter._refusals_to_record("pending", 1.0)
+        with patch.object(auth, "REFUSAL_TRACKING_LIMIT", 3):
+            for i in range(3):
+                limiter._refusals_to_record(f"stale-{i}", 0.0)
+            limiter._refusals_to_record("fresh", 100.0)
+        self.assertEqual({"pending", "fresh"}, set(limiter._refusals))
+        self.assertEqual(2, limiter._refusals_to_record("pending", 200.0))
 
 
 class TestBearerScheme(unittest.TestCase):

@@ -590,7 +590,9 @@ Every tool call is appended to a JSONL action log (`AR_MANAGER_ACTION_LOG`, defa
 `~/.config/ar/action-log.jsonl`): caller, tool, arguments (long strings recorded as a
 hash, length and head; secret templates redacted), outcome (`ok`, `refused` or
 `error`) with the refusal code (a rate-limited call is `refused` with code
-`rate-limited`) and text, the ids the call read (every `*_id`/`*_ids` argument and
+`rate-limited`; a request the HTTP limiter refuses before any tool runs is
+recorded with `tool` null, no arguments, and a `refusals` count, at most once
+per caller per minute) and text, the ids the call read (every `*_id`/`*_ids` argument and
 `blocked_by`, string, integer or list) and created, and the FlowTree job ids it
 named or created. The file is created owner-only (`0600`, a wider existing file is narrowed).
 The server refuses to start when a registered tool is not wrapped by the log.
