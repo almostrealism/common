@@ -357,14 +357,9 @@ public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 
 			return AutoregressiveModel.of(compiledModel, position, this::embedding);
 		} catch (RuntimeException | Error e) {
-			try {
-				Destroyable.releaseAll(List.<Runnable>of(
-						() -> Destroyable.destroy(compiledModel),
-						() -> Destroyable.destroy(position)));
-			} catch (RuntimeException | Error cleanup) {
-				e.addSuppressed(cleanup);
-			}
-
+			Destroyable.releaseOnFailure(e,
+					() -> Destroyable.destroy(compiledModel),
+					() -> Destroyable.destroy(position));
 			compiledModel = null;
 			position = null;
 			throw e;

@@ -183,12 +183,7 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 			return new Qwen3OmniCaptioner(checkpoint, audio, decoder, tokenizer, encoderProgram,
 					maxSamples, audioToken, endToken);
 		} catch (RuntimeException | Error e) {
-			try {
-				checkpoint.destroy();
-			} catch (RuntimeException | Error cleanup) {
-				e.addSuppressed(cleanup);
-			}
-
+			Destroyable.releaseOnFailure(e, checkpoint::destroy);
 			throw e;
 		}
 	}

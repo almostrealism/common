@@ -198,12 +198,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 		try {
 			loadWeights();
 		} catch (IOException | RuntimeException | Error e) {
-			try {
-				destroy();
-			} catch (RuntimeException | Error cleanup) {
-				if (cleanup != e) e.addSuppressed(cleanup);
-			}
-
+			Destroyable.releaseOnFailure(e, this::destroy);
 			throw e;
 		}
 	}
