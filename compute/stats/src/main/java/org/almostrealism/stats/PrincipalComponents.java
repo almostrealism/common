@@ -108,8 +108,9 @@ public class PrincipalComponents implements MatrixFeatures, Destroyable {
 
 	/**
 	 * Finds the leading {@code count} principal components of the given rows. Every
-	 * intermediate the fit creates is released before this returns; the rows are
-	 * neither changed nor released.
+	 * intermediate the fit creates is released before this returns; if the fit
+	 * throws, the mean, components and variances already created are released
+	 * too. The rows are neither changed nor released.
 	 *
 	 * @param rows      the rows, shape {@code (n, d)} with {@code n >= 1}
 	 * @param count     the number of components to find, at most {@code d}
@@ -134,14 +135,17 @@ public class PrincipalComponents implements MatrixFeatures, Destroyable {
 			throw new IllegalArgumentException("At least one squaring is needed, not " + squarings);
 		}
 
-		this.mean = cp(rows).transpose().sum(1).divide(n).reshape(shape(d)).evaluate();
-		this.components = new PackedCollection(shape(count, d));
-		this.variances = new PackedCollection(shape(count));
-
-		PackedCollection start = startingVector(d);
-		PackedCollection covariance = covariance(rows);
+		PackedCollection start = null;
+		PackedCollection covariance = null;
 
 		try {
+			this.mean = cp(rows).transpose().sum(1).divide(n).reshape(shape(d)).evaluate();
+			this.components = new PackedCollection(shape(count, d));
+			this.variances = new PackedCollection(shape(count));
+
+			start = startingVector(d);
+			covariance = covariance(rows);
+
 			for (int c = 0; c < count; c++) {
 				PackedCollection component = dominantDirection(covariance, start, squarings);
 				PackedCollection variance = null;
@@ -161,9 +165,13 @@ public class PrincipalComponents implements MatrixFeatures, Destroyable {
 					if (variance != null) variance.destroy();
 				}
 			}
+		} catch (RuntimeException | Error e) {
+			// The caller never receives this object, so it releases what it owns here
+			destroy();
+			throw e;
 		} finally {
-			start.destroy();
-			covariance.destroy();
+			if (start != null) start.destroy();
+			if (covariance != null) covariance.destroy();
 		}
 	}
 

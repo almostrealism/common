@@ -525,7 +525,11 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * Lays out this library's complete samples so that similar samples sit near
 	 * each other, from the mean-pooled embedding of the current model's features.
 	 * Samples with no features for that model are left unplaced. The layout is
-	 * computed when this is called; nothing in the library changes.
+	 * computed when this is called. The records are read as every other read of
+	 * this library reads them (resolved and marked with the current model, see
+	 * {@link #allDetails()}); a store snapshot is released as soon as its
+	 * embedding has been pooled, and every pooled embedding is released before
+	 * this returns or throws.
 	 *
 	 * @param dimensions the number of dimensions of the layout
 	 * @return the layout
@@ -534,9 +538,16 @@ public class AudioLibrary implements ConsoleFeatures {
 	public SimilarityLayout toSimilarityLayout(int dimensions) {
 		String modelId = currentModelId();
 		Map<String, PackedCollection> embeddings = new HashMap<>();
-		allDetails().forEach(d -> embeddings.put(d.getIdentifier(), d.meanPooledEmbedding(modelId)));
 
 		try {
+			allDetails().forEach(d -> {
+				try {
+					embeddings.put(d.getIdentifier(), d.meanPooledEmbedding(modelId));
+				} finally {
+					ownership.releaseRead(d);
+				}
+			});
+
 			return new SimilarityLayout(embeddings, dimensions);
 		} finally {
 			embeddings.values().stream().filter(Objects::nonNull).forEach(PackedCollection::destroy);
