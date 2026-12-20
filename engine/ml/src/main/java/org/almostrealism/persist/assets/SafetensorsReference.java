@@ -16,11 +16,9 @@
 
 package org.almostrealism.persist.assets;
 
-import com.google.gson.JsonArray;
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
-import com.google.gson.JsonPrimitive;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.almostrealism.code.NumberSystem;
 import io.almostrealism.collect.TraversalPolicy;
 
@@ -75,6 +73,13 @@ public class SafetensorsReference extends CollectionDataReference {
 	public static final long MAX_SAFE_HEADER_LENGTH = 100_000_000L;
 
 	/**
+	 * Parses headers as strict JSON, rejecting anything after the header's single value (apart
+	 * from the whitespace the format pads a header with).
+	 */
+	private static final ObjectMapper JSON = new ObjectMapper()
+			.enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+
+	/**
 	 * Creates a reference to a located tensor. The tensor's {@link NumberSystem} decodes each
 	 * value, so this inherits {@link CollectionDataReference}'s reading of them unchanged.
 	 *
@@ -105,7 +110,7 @@ public class SafetensorsReference extends CollectionDataReference {
 	 *         tensors' byte ranges do not tile the tensor data exactly (see {@link #requireTiled})
 	 */
 	public static Map<String, SafetensorsReference> locate(File file) throws IOException {
-		JsonObject header;
+		JsonNode header;
 		long dataStart;
 		long dataLength;
 
@@ -135,9 +140,12 @@ public class SafetensorsReference extends CollectionDataReference {
 			byte[] headerBytes = new byte[(int) headerLength];
 			in.readFully(headerBytes);
 			try {
-				header = JsonParser.parseString(new String(headerBytes, StandardCharsets.UTF_8)).getAsJsonObject();
-			} catch (RuntimeException e) {
+				header = JSON.readTree(new String(headerBytes, StandardCharsets.UTF_8));
+			} catch (IOException e) {
 				throw new IllegalArgumentException(file + " is not a safetensors file: its header is not a JSON object", e);
+			}
+			if (header == null || !header.isObject()) {
+				throw new IllegalArgumentException(file + " is not a safetensors file: its header is not a JSON object");
 			}
 			dataStart = Long.BYTES + headerLength;
 			dataLength = fileLength - dataStart;
@@ -145,19 +153,16 @@ public class SafetensorsReference extends CollectionDataReference {
 
 		Map<String, SafetensorsReference> tensors = new LinkedHashMap<>();
 		List<Range> ranges = new ArrayList<>();
-		for (Map.Entry<String, JsonElement> entry : header.entrySet()) {
+		for (Map.Entry<String, JsonNode> entry : header.properties()) {
 			if ("__metadata__".equals(entry.getKey())) continue;
 
-			JsonObject tensorEntry;
-			try {
-				tensorEntry = entry.getValue().getAsJsonObject();
-			} catch (RuntimeException e) {
+			if (!entry.getValue().isObject()) {
 				throw new IllegalArgumentException(entry.getKey() + " in " + file
-						+ " is not described by a JSON object", e);
+						+ " is not described by a JSON object");
 			}
 
 			SafetensorsReference tensor = locateTensor(file, entry.getKey(),
-					tensorEntry, dataStart, dataLength, ranges);
+					entry.getValue(), dataStart, dataLength, ranges);
 			if (tensor != null) tensors.put(entry.getKey(), tensor);
 		}
 
@@ -224,9 +229,9 @@ public class SafetensorsReference extends CollectionDataReference {
 	 * @return the converted value
 	 * @throws IllegalArgumentException if {@code entry} has no such field or it cannot be converted
 	 */
-	private static <T> T require(File file, String name, String field, JsonObject entry,
-								 Function<JsonElement, T> read) {
-		JsonElement value = entry.get(field);
+	private static <T> T require(File file, String name, String field, JsonNode entry,
+								 Function<JsonNode, T> read) {
+		JsonNode value = entry.get(field);
 		if (value == null) {
 			throw new IllegalArgumentException(name + " in " + file + " has no " + field);
 		}
@@ -246,20 +251,40 @@ public class SafetensorsReference extends CollectionDataReference {
 	 *
 	 * @param element the array
 	 * @return its values
-	 * @throws IllegalStateException if {@code element} is not an array
-	 * @throws RuntimeException if an element is not an integer
+	 * @throws IllegalArgumentException if {@code element} is not an array or an element is not a
+	 *                                  number
+	 * @throws ArithmeticException if an element has a fractional part or does not fit in a long
 	 */
-	private static long[] longs(JsonElement element) {
-		JsonArray array = element.getAsJsonArray();
-		long[] values = new long[array.size()];
+	private static long[] longs(JsonNode element) {
+		if (!element.isArray()) {
+			throw new IllegalArgumentException(element + " is not an array");
+		}
+
+		long[] values = new long[element.size()];
 		for (int i = 0; i < values.length; i++) {
-			JsonPrimitive value = array.get(i).getAsJsonPrimitive();
+			JsonNode value = element.get(i);
 			if (!value.isNumber()) {
 				throw new IllegalArgumentException("element " + i + " (" + value + ") is not an integer");
 			}
-			values[i] = value.getAsBigDecimal().longValueExact();
+			values[i] = value.decimalValue().longValueExact();
 		}
 		return values;
+	}
+
+	/**
+	 * Reads a JSON scalar as text, as a {@code dtype} is read: a string is its own text, and a
+	 * number or boolean is its literal, which then names no element type.
+	 *
+	 * @param element the scalar
+	 * @return its text
+	 * @throws IllegalArgumentException if {@code element} is an object, an array or {@code null}
+	 */
+	private static String text(JsonNode element) {
+		if (!element.isValueNode() || element.isNull()) {
+			throw new IllegalArgumentException(element + " is not a JSON scalar");
+		}
+
+		return element.asText();
 	}
 
 	/**
@@ -278,11 +303,11 @@ public class SafetensorsReference extends CollectionDataReference {
 	 *         is not an array of integers), names an unreadable element type, or gives a byte range that
 	 *         is not a {@code [begin, end]} pair within the file's tensor data for its shape
 	 */
-	private static SafetensorsReference locateTensor(File file, String name, JsonObject entry,
+	private static SafetensorsReference locateTensor(File file, String name, JsonNode entry,
 													 long dataStart, long dataLength,
 													 List<Range> ranges) {
 		NumberSystem encoding;
-		String dtype = require(file, name, "dtype", entry, e -> e.getAsJsonPrimitive().getAsString());
+		String dtype = require(file, name, "dtype", entry, SafetensorsReference::text);
 		try {
 			encoding = NumberSystem.valueOf(dtype);
 		} catch (IllegalArgumentException e) {

@@ -16,10 +16,8 @@
 
 package org.almostrealism.ml.clap;
 
-import com.google.gson.JsonArray;
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
@@ -179,10 +177,10 @@ public class Clap2TaggingTest extends TestSuiteBase {
 	 * @return the captions, each an object with its {@code text} and {@code ids}
 	 * @throws IOException if the resource cannot be read
 	 */
-	private static JsonArray referenceCaptions() throws IOException {
+	private static JsonNode referenceCaptions() throws IOException {
 		try (InputStream in = Clap2TaggingTest.class.getResourceAsStream("/clap2/r50k_probe_ids.json")) {
-			JsonObject root = JsonParser.parseReader(new InputStreamReader(in, StandardCharsets.UTF_8)).getAsJsonObject();
-			return root.getAsJsonArray("captions");
+			JsonNode root = new ObjectMapper().readTree(new InputStreamReader(in, StandardCharsets.UTF_8));
+			return root.required("captions");
 		}
 	}
 
@@ -197,15 +195,12 @@ public class Clap2TaggingTest extends TestSuiteBase {
 	@Test(timeout = 60000)
 	public void tokenizerReproducesReferenceIds() throws IOException {
 		Clap2Tokenizer tokenizer = probeTokenizer();
-		JsonArray captions = referenceCaptions();
+		JsonNode captions = referenceCaptions();
 		assertTrue("the probe must hold captions", captions.size() > 20);
 
-		for (JsonElement element : captions) {
-			JsonObject caption = element.getAsJsonObject();
-			String text = caption.get("text").getAsString();
-			JsonArray ids = caption.getAsJsonArray("ids");
-			int[] expected = new int[ids.size()];
-			for (int i = 0; i < expected.length; i++) expected[i] = ids.get(i).getAsInt();
+		for (JsonNode caption : captions) {
+			String text = caption.required("text").asText();
+			int[] expected = referenceIds(caption);
 
 			int[] actual = tokenizer.encode(text, true);
 			Assert.assertArrayEquals("ids of \"" + text + "\"", expected, actual);
@@ -219,10 +214,10 @@ public class Clap2TaggingTest extends TestSuiteBase {
 	 * @param caption an element of {@link #referenceCaptions()}
 	 * @return its {@code ids}
 	 */
-	private static int[] referenceIds(JsonObject caption) {
-		JsonArray ids = caption.getAsJsonArray("ids");
+	private static int[] referenceIds(JsonNode caption) {
+		JsonNode ids = caption.required("ids");
 		int[] expected = new int[ids.size()];
-		for (int i = 0; i < expected.length; i++) expected[i] = ids.get(i).getAsInt();
+		for (int i = 0; i < expected.length; i++) expected[i] = ids.get(i).asInt();
 		return expected;
 	}
 
@@ -238,15 +233,14 @@ public class Clap2TaggingTest extends TestSuiteBase {
 	 * @throws IOException if the reference ids cannot be read
 	 */
 	private void assertCaptionFraming(Clap2Tokenizer tokenizer) throws IOException {
-		JsonArray captions = referenceCaptions();
+		JsonNode captions = referenceCaptions();
 		assertTrue("the probe must hold the probe vocabulary and edge cases", captions.size() > PROBE_CAPTIONS);
 
 		boolean digits = false;
 		boolean punctuation = false;
 		boolean nonAscii = false;
-		for (JsonElement element : captions) {
-			JsonObject caption = element.getAsJsonObject();
-			String text = caption.get("text").getAsString();
+		for (JsonNode caption : captions) {
+			String text = caption.required("text").asText();
 			digits |= text.chars().anyMatch(Character::isDigit);
 			punctuation |= text.chars().anyMatch(c -> "!?&()".indexOf(c) >= 0);
 			nonAscii |= text.chars().anyMatch(c -> c > 127);
@@ -778,7 +772,7 @@ public class Clap2TaggingTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 900000)
 	public void compiledScoresAreReleasedWithTheirVocabulary() throws IOException {
-		JsonArray captions = referenceCaptions();
+		JsonNode captions = referenceCaptions();
 		StateDictionary weights = new Clap2WeightFixture().weights(53);
 		Clap2 model = new Clap2(weights, probeTokenizer(), TEXT_LENGTH, WINDOW);
 		boolean destroyed = false;
@@ -790,7 +784,7 @@ public class Clap2TaggingTest extends TestSuiteBase {
 
 			TagVocabulary newest = null;
 			for (int v = 0; v < Clap2.TAG_EMBEDDING_CACHE_SIZE; v++) {
-				newest = TagVocabulary.of(List.of(captions.get(v).getAsJsonObject().get("text").getAsString()));
+				newest = TagVocabulary.of(List.of(captions.get(v).required("text").asText()));
 				model.embed(newest);
 			}
 
@@ -840,12 +834,12 @@ public class Clap2TaggingTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 900000)
 	public void tagEmbeddingCacheReleasesLeastRecentlyUsed() throws IOException {
-		JsonArray captions = referenceCaptions();
+		JsonNode captions = referenceCaptions();
 		int size = Clap2.TAG_EMBEDDING_CACHE_SIZE;
 		List<TagVocabulary> vocabularies = new ArrayList<>();
 		for (int v = 0; v <= size; v++) {
 			vocabularies.add(TagVocabulary.of(List.of(
-					captions.get(v).getAsJsonObject().get("text").getAsString())));
+					captions.get(v).required("text").asText())));
 		}
 
 		StateDictionary weights = new Clap2WeightFixture().weights(41);

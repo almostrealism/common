@@ -127,6 +127,59 @@
 					</annotationProcessorPaths>
 				</configuration>
 			</plugin>
+			<!--
+			The project reads and writes JSON with Jackson only; Gson must not reach
+			any module's compile or test classpath. ban-gson refuses Gson declared
+			directly by any module, in any scope. ban-gson-transitive refuses it
+			arriving through another library. Three modules skip only that execution,
+			because a library they use needs Gson at runtime: flowtree/runtime (the
+			Slack SDK), extern/ml-djl (DJL's api) and studio/experiments (through
+			ar-ml-djl). BannedJsonLibraryDetector, run by the engine/utils build,
+			refuses any use of the library in every module's sources, those included.
+			-->
+			<plugin>
+				<groupId>org.apache.maven.plugins</groupId>
+				<artifactId>maven-enforcer-plugin</artifactId>
+				<version>3.5.0</version>
+				<executions>
+					<execution>
+						<id>ban-gson</id>
+						<goals>
+							<goal>enforce</goal>
+						</goals>
+						<configuration>
+							<rules>
+								<bannedDependencies>
+									<searchTransitive>false</searchTransitive>
+									<excludes>
+										<exclude>com.google.code.gson</exclude>
+										<exclude>*:gson</exclude>
+									</excludes>
+									<message>Gson must not be a dependency of any module: use Jackson (com.fasterxml.jackson) for JSON.</message>
+								</bannedDependencies>
+							</rules>
+						</configuration>
+					</execution>
+					<execution>
+						<id>ban-gson-transitive</id>
+						<goals>
+							<goal>enforce</goal>
+						</goals>
+						<configuration>
+							<rules>
+								<bannedDependencies>
+									<searchTransitive>true</searchTransitive>
+									<excludes>
+										<exclude>com.google.code.gson</exclude>
+										<exclude>*:gson</exclude>
+									</excludes>
+									<message>A dependency brings Gson onto this module's classpath: exclude com.google.code.gson:gson from it and use Jackson for JSON.</message>
+								</bannedDependencies>
+							</rules>
+						</configuration>
+					</execution>
+				</executions>
+			</plugin>
 			<plugin>
 				<groupId>org.apache.maven.plugins</groupId>
 				<artifactId>maven-surefire-plugin</artifactId>
@@ -250,10 +303,20 @@
 				<version>${protobuf.version}</version>
 			</dependency>
 
+			<!--
+			Gson is only needed by JsonFormat, which no module uses. Excluding it
+			here applies to every module that declares protobuf-java-util.
+			-->
 			<dependency>
 				<groupId>com.google.protobuf</groupId>
 				<artifactId>protobuf-java-util</artifactId>
 				<version>${protobuf.version}</version>
+				<exclusions>
+					<exclusion>
+						<groupId>com.google.code.gson</groupId>
+						<artifactId>gson</artifactId>
+					</exclusion>
+				</exclusions>
 			</dependency>
 
 			<dependency>
