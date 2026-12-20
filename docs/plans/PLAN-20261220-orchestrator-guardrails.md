@@ -306,10 +306,18 @@ reproduce" check needs judgement only in part; most of it is a mechanical lookup
   - It has no bulk endpoint. `github_list_open_prs` (`github_tools.py`) makes one unpaged call,
     and reviews and comments are per-PR only. The controller's own
     `listPullRequestsByRepo` (`state=all&per_page=100`) is not exposed as a tool.
-- **ar-manager's only limiter is inbound.** `RateLimitMiddleware` (`tools/mcp/manager/auth.py`) allows 60
-  requests a minute per key, where the key is the first 16 characters of the bearer token. Every
-  subagent of one job shares that job's token, so 19 subagents shared one 60-per-minute bucket,
-  and the same bucket throttled the job's `memory_store` and `send_message` calls.
+- **ar-manager's only limiter is inbound.** `RateLimitMiddleware` (`tools/mcp/manager/auth.py`) allows
+  `RATE_LIMIT` requests a minute per key (`tools/mcp/manager/config.py`: the `AR_MANAGER_RATE_LIMIT`
+  environment variable, default 60), where the key is the first 16 characters of the bearer
+  token. Every subagent of one job shares that job's token, so 19 subagents shared one
+  60-per-minute bucket, and the same bucket throttled the job's `memory_store` and
+  `send_message` calls. A refused request already gets HTTP 429 with a `retry-after` header.
+- **That key is already per job.** A job token has the form `armt_tmp_<hmac>:<payload>`, and the
+  HMAC covers the workstream id, job id and expiry (minted by the controller in
+  `…/api/SecretsRequestHandler`, and by ar-manager's `_mint_temp_token` in the same format), so its
+  first 16 characters (`armt_tmp_` plus 7 HMAC characters) differ from job to job. One job's
+  burst therefore cannot throttle another job. Static tokens are the exception: every caller
+  holding the same static token, for example every orchestrator session, shares one bucket.
 - **Nothing durable survives a job except commits, memories, mailbox messages and tracker
   artifacts.** The clone is stashed or `clean -fd`'d on reuse (`GitRepositorySetup.prepare` and
   `wipeWorkingTree`). A long research job has nowhere to put intermediate results except the git tree.
@@ -647,8 +655,15 @@ session, not to individual jobs, which already have caps.
   `/api/submit` refuses with the exact limit and the current value. Exceeding a limit needs a
   short-lived approval token that only the owner can mint, through Slack or the operator
   endpoint, and the approval is logged.
-- **Per-job inbound rate.** The ar-manager limiter keys on the job's id rather than a token
-  prefix, and returns `retry-after`. A job's subagents share the job's budget by design.
+- **Per-caller inbound rate.** The ar-manager limiter keys on the authenticated caller (the job id
+  for a job token; for a static token, its label plus the MCP session id that §5.1 records as
+  part of `caller`) rather than a token
+  prefix. For job tokens this changes little, because the prefix is already unique per job
+  (§2.8); what it adds is a separate bucket per orchestrator session instead of one per shared
+  static token, and a key that does not depend on the token's encoding. The 429 and its
+  `retry-after` header already exist; the change is that the MCP tool result the agent sees
+  carries them as a structured `rate_limited` result. A job's subagents share the job's budget
+  by design.
 - **Per-job outbound GitHub budget, enforced by the proxy.** The proxy honours GitHub's
   `x-ratelimit-remaining`/`retry-after` and returns a structured `rate_limited` result instead of
   an error string.
@@ -933,8 +948,12 @@ ar-manager, not mocked tests. Stage 0 comes first so that every later stage can 
 
 - With a test token's in-flight limit set to 2, a third submission is refused with the limit
   named. With an owner approval token it is accepted, and the approval is logged.
-- A job that runs 20 concurrent subagents hitting ar-manager throttles only itself: a second job's
-  `memory_store` calls in the same minute all succeed.
+- Two orchestrator sessions holding the same static token are throttled separately: one session
+  exceeding the limit does not refuse the other's calls in the same minute. (The equivalent check
+  between two *jobs* already passes on today's code, because job-token prefixes differ, so it
+  cannot serve as acceptance for this stage; keep it as a regression check.)
+- A throttled call reaches the agent as a structured `rate_limited` result carrying
+  `retry_after`, and the refusal is in the action log.
 - Simulated GitHub 403 secondary-limit responses produce `rate_limited` results with
   `retry_after`, not error strings.
 
