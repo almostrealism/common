@@ -103,8 +103,8 @@ another syndication (§7.6).
   - Notes come from `consult_engine.search_memories`, which searches every semantic namespace the
     repository has written (up to `MAX_NAMESPACES`) with the same repository filter and merges
     them by distance.
-  - `consult_tiers.tier` tiers each note by its branch state relative to the caller (`B` current,
-    `B'` branch-local, `C` historical, `C✗` stale).
+  - `consult_tiers.tier` (`tools/mcp/common/consult_tiers.py`) tiers each note by its branch
+    state relative to the caller (`B` current, `B'` branch-local, `C` historical, `C✗` stale).
   - `select_notes` ranks by tier, then the caller's own branch, then distance.
   - Conversations are bound to the token that started them (`consult_conversations.py`).
 - **Inference.** `tools/mcp/common/inference.py` picks a backend from `AR_CONSULTANT_BACKEND`:
@@ -251,7 +251,7 @@ columns are added to `entries`. All are nullable, and existing rows keep `NULL`:
 | `channel` | Channel name when the destination is a channel, else `NULL`. |
 | `origin_workstream_id` | Workstream of the writer, taken from the request token or an explicit argument. |
 | `origin_job_id` | Job of the writer, from the request token. This is also what lets syndication find the memories a job wrote (§7.2). |
-| `origin_kind` | `agent`, `message`, `syndication` or `import`. This is the `origin` column of `SCHEMA_EVOLUTION_PROPOSAL.md`, adopted for this purpose. |
+| `origin_kind` | `agent`, `message`, `syndication` or `import`. This plays the role of the `origin` column in `SCHEMA_EVOLUTION_PROPOSAL.md`, but with different values (see below). |
 
 **A channel memory has `repo_url` and `branch` set to `NULL`.** Its origin repository and branch
 are derivable from `origin_workstream_id`, and response payloads add them as `origin_repo_url` /
@@ -266,12 +266,22 @@ delete, merge and scoping ambiguous.
 **Indexes.** `(workspace_id, channel)` and `(origin_job_id)` are added next to
 `idx_entries_repo_branch`.
 
-**Near-duplicate merging is scoped by destination.** Branch memories keep the current repository
-and branch scope. Channel memories merge only within the same `(workspace_id, channel)`.
-`origin_kind = 'syndication'` rows merge only with each other, so a loop's repeated summaries
-collapse without deleting an agent's own note.
-<!-- TODO(review): merging channel rows from different origin workstreams keeps one origin; the §5.1 own-origin drop could then hide another workstream's note. -->
+**Near-duplicate merging is scoped by destination and origin.** Branch memories keep the current
+repository and branch scope. Channel memories merge only within the same
+`(workspace_id, channel, origin_workstream_id)`. `origin_kind = 'syndication'` rows merge only
+with each other, so a loop's repeated summaries collapse without deleting an agent's own note.
 
+The origin is part of the channel merge key because a merged row keeps a single origin. If two
+workstreams' near-identical notes were merged into one row, it could carry the origin of the
+caller's workstream, and the own-origin drop of §5.1 would then hide the other workstream's note
+from that caller. Near-identical notes from different workstreams are still shown only once,
+because read-time de-duplication (§5.2) collapses them.
+
+**Relation to `SCHEMA_EVOLUTION_PROPOSAL.md`.** That proposal's `origin` column has a different
+vocabulary (`interactive-remember`, `job`, `import`, `passthrough-fallback`) and defaults to
+`'unknown'`, not `NULL`. Adopting it for `origin_kind` means picking one vocabulary and one
+default. This plan uses its own values and a `NULL` default. The proposal must be updated in the
+same change so the two documents do not describe the same column differently (§11, Q14).
 
 **The FAISS layout does not change.** A namespace's index holds branch and channel rows alike;
 scoping stays a post-filter (§5.1).
@@ -335,8 +345,15 @@ about.
    unscoped operator. ar-memory computes the effective scope as the token's scope intersected
    with the asserted scope. A non-delegating token's header is ignored. A delegating token
    without the header gets an empty scope, not the token's full scope.
-3. **Every endpoint enforces it.** A channel row whose `workspace_id` is not in the effective
-   scope is invisible:
+3. **Every data endpoint enforces it.** ar-memory serves eight routes today
+   (`create_http_app` in `http_api.py`). Seven of them read or write rows:
+   `POST /api/memory/store`, `POST /api/memory/search`, `POST /api/memory/branch`,
+   `GET /api/memory/namespaces`, `GET /api/memory/list`, `DELETE /api/memory/{id}` and
+   `POST /api/memory/import`. These are the **seven scoped endpoints**. The eighth,
+   `GET /api/health`, returns no rows, only per-namespace counts (§11, Q15). The two new routes, `PUT /api/workspaces` and
+   `POST /api/workspaces/{oldId}/rename`, accept only a token whose `workspaceScopes` is `"*"`
+   (the controller's), and refuse every other token with 403. A channel row whose
+   `workspace_id` is not in the effective scope is invisible:
    - `search`, `branch`, `list` and `namespaces` filter it out;
    - `DELETE /api/memory/{id}` answers 404, the same answer as for a missing row, so there is no
      existence oracle;
@@ -348,11 +365,11 @@ about.
    is the request's own workspace: the token's resolved workspace, or, for an unscoped static
    token, a required `workspace_id` argument. A scoped caller has nothing to pass, so it cannot
    name another workspace. Its channels are simply "the channels".
-   <!-- TODO(review): "eight endpoints" counts /api/health; item 3 lists seven scoped ones. Name the set explicitly. -->
-5. **A contract test per endpoint.** For each of the eight ar-memory endpoints, there are cases
-   for a W1-scoped token against a W2 channel, an unscoped token, a delegating token without a
-   header, and a non-delegating token with a forged header. These live with the ar-memory tests
-   and are shaped so the Java plan's `ContractSuite` can run them as well.
+5. **A contract test per endpoint.** For each of the seven scoped endpoints of item 3, there are
+   cases for a W1-scoped token against a W2 channel, an unscoped token, a delegating token
+   without a header, and a non-delegating token with a forged header. The two workspace routes
+   get cases for a `"*"` token (accepted) and a scoped token (403). These live with the
+   ar-memory tests and are shaped so the Java plan's `ContractSuite` can run them as well.
 
 ## 4. Tool surface
 
@@ -378,7 +395,7 @@ added to the expected sets in `McpToolDiscoveryTest` and `test_server.py`, and i
 | `mailbox_peek` | `channel: str = ""`, the same for peeking. |
 | `channel_list` (new, granted to agents) | Channels in the caller's workspace: name, description, created, archived, memory count, latest write, subscriber count. No arguments for a scoped caller. `workspace_id: str = ""` only for an unscoped token. |
 | `channel_update` (new, excluded from agents) | `name`, `description`, `archived` and `workspace_id`, for operators. |
-| `job_syndicate` (new, excluded from agents) | Called by the controller only (§7.1). `workstream_id: str`, `job_id: str`. |
+| `job_syndicate` (new, excluded from agents) | Called by the controller only, and enforced server-side by a new `syndicate` scope that job tokens never carry (§7.1). `workstream_id: str`, `job_id: str`. |
 
 ### 4.2 Workstream configuration
 
@@ -478,6 +495,14 @@ record.
 because it keeps the `since`/`next_since` contract a single integer, which every agent prompt and
 the Java port depend on.
 
+**Interaction with live delivery.** `PLAN-20261127-mailbox-stream-json-delivery.md` (completed)
+designed pushing mailbox messages into a running session as stream-json user turns. Only the
+runner plumbing landed (`AgentRunRequest.deliverMailboxToSession`, default off); the pump that
+would read the mailbox and write to the session was never built, so today every mailbox message
+is pulled. If that pump is built later, fanned-out channel copies would be pushed with everything
+else, and a busy channel would interrupt every subscribed running job. Whoever builds it must
+decide whether channel copies (recognisable by their `channel` field) are excluded (§11, Q16).
+
 ### 6.2 Slack
 
 **Off by default.** A channel message is not posted to any Slack channel. A subscription can opt
@@ -514,13 +539,38 @@ All four are named constants on the controller.
    100; the oldest entry is dropped with a log line when full) and returns at once.
    `completeJob` is never delayed by syndication.
 4. **The call to ar-manager.** The executor calls ar-manager's `job_syndicate` tool with one
-   stateless JSON-RPC `tools/call` POST to `AR_MANAGER_URL`. The bearer is a temporary token
-   minted for (workstream, job) by `SecretsRequestHandler.generateTemporaryToken`, so the call is
-   scoped exactly as an agent on that job would be. ar-memory's delegation (§3.2) then confines
-   the writes to the workstream's workspace.
-   <!-- TODO(review): tool exclusion is only a client allowlist; say how ar-manager refuses job_syndicate from an agent's own token of the same kind. -->
+   stateless JSON-RPC `tools/call` POST to `AR_MANAGER_URL`, passing `workstream_id` and
+   `job_id` as arguments.
+5. **Only the controller can make that call.** A job's own temporary token is not enough, and
+   cannot be:
+   - **Exclusion is not a gate.** "Excluded from agents" means only that the tool is left out of
+     the agent's client-side allowlist (`McpConfigBuilder.EXCLUDED_AR_MANAGER_TOOLS`, mirrored by
+     `EXCLUDED_TOOLS` in `tools/mcp/manager/tool_capabilities.py`). ar-manager itself does not
+     refuse an excluded tool. A running agent holds an `armt_tmp_` token for its own job and
+     `AR_MANAGER_URL`, so it could POST `tools/call job_syndicate` directly.
+   - **A job token carries every scope but `pipeline`.** `auth._validate_temp_token` grants
+     `read`, `write`, `submit`, `github`, `memory-read` and `memory-write`. If the controller
+     called with a temporary token minted by `SecretsRequestHandler.generateTemporaryToken`, its
+     call would be indistinguishable from an agent's on the same job. Such a direct call would
+     skip the controller's idempotency table and daily limit (§7.3) and could store
+     agent-written text under `origin_kind = 'syndication'`, the one kind §7.6 excludes from the
+     evidence.
 
-5. **Why ar-manager does the work.** This keeps one consult engine and one inference
+   So `job_syndicate` requires a new scope, `syndicate`, which `_validate_temp_token` never
+   grants. It is held only by one static token in ar-manager's token file, issued to the
+   controller (new configuration, e.g. `AR_MANAGER_SYNDICATION_TOKEN` on the controller).
+   ar-manager then checks the arguments itself rather than trusting the caller: the job must
+   exist on the named workstream and be terminal. The destination workspace comes from
+   `workspace_map._workspace_for_workstream`, never from an argument. ar-memory's delegation
+   (§3.2) then confines the writes to that workspace.
+
+   As a second layer, `job_syndicate` skips every channel that already holds an
+   `origin_kind = 'syndication'` row for this job with the same `prompt:<version>` tag, and makes
+   no model call when every channel does. The controller's idempotency table is then an
+   optimisation, not the only guard against repeats, and the §7.4 retry still fills in a channel
+   whose first store failed.
+
+6. **Why ar-manager does the work.** This keeps one consult engine and one inference
    configuration. The controller does not grow a second LLM client. When ar-manager moves to
    Java, `job_syndicate` ports with the rest of Stage 7e of the Java plan, and its contract cases
    come along.
@@ -548,9 +598,9 @@ The question is fixed and versioned (`SYNDICATION_PROMPT_VERSION`) in
 > work in this workspace should know. Cite evidence items by ID. Do not speculate beyond the
 > evidence. If the job did nothing of substance, answer exactly `NOTHING-TO-REPORT`.
 
-The answer goes through the existing citation verifier (`citation_verifier.py`). Sentences marked
-`[unsupported]` are removed before storing, and an answer with no supported sentence is not
-stored. `NOTHING-TO-REPORT` stores nothing.
+The answer goes through the existing citation verifier (`tools/mcp/common/citation_verifier.py`).
+Sentences marked `[unsupported]` are removed before storing, and an answer with no supported
+sentence is not stored. `NOTHING-TO-REPORT` stores nothing.
 
 ### 7.3 Cost and rate controls
 
@@ -640,7 +690,8 @@ So channels cannot be built *as part of* the port without breaking the parity ru
 Building them *after* the port would hold the feature, and the memory QA round that wants to
 measure it, for about half a year.
 
-**Recommendation: build channels now, before Stage 7d/7e of the port starts, placed to keep the
+**Recommendation: build channels now, before Stage 7 of the port starts (its first sub-stage, 7a,
+already ports `workstream_context` and the workstream configuration tools), placed to keep the
 Python share small and portable.**
 
 - **Java first, wherever a Java home exists.** The following go in `flowtree/runtime`, which is
@@ -661,11 +712,22 @@ Python share small and portable.**
   `channel_list`, `channel_update` and `job_syndicate`. Every changed or new tool gets contract
   cases: success, each error branch, scope-denied, token-resolved and explicit-override. The Java
   port therefore receives channels as part of the baseline it must match, not as a divergence.
-  The port has to redo three new tools and new parameters on eight existing ones.
-- **Coordination.** The channel parameters should be merged before the port records its contract
-  baseline for the messaging and memory tools (its Stage 3). If the port gets there first,
-  channels are added to both implementations in the same change. Stage 0 confirms which case
-  applies (§11, Q10).
+  The port has to redo three new tools and new parameters on eleven existing ones: the eight
+  memory, message and mailbox tools of §4.1 and the three configuration tools of §4.2.
+- **Coordination.** The port has no single contract baseline. Each of its Stage 7 sub-stages
+  writes the contract tests for its own tools against the Python implementation, and channels
+  touch three of them:
+  - **7a**, the `workstream_*` tools: `workstream_context`, `workstream_register` and
+    `workstream_update_config`;
+  - **7d**, messaging and workspace tools: `send_message`, `await_message`, `mailbox_peek` and
+    `workspace_update_config`;
+  - **7e**, `memory_store`, `memory_recall`, `memory_namespaces` and `consult`.
+
+  The 7a tools are the binding constraint, because 7a is the first sub-stage. Each tool's channel
+  parameters should be merged before the sub-stage that ports it starts. For any tool whose
+  sub-stage gets there first, channels are added to both implementations in the same change.
+  Stage 0 confirms which case applies (§11, Q10). The port's Stage 3 only builds the
+  `ContractSuite` tooling and records no tool baselines.
 
 ## 9. Stages
 
@@ -692,7 +754,8 @@ against the deployed service and its response); the baseline file exists.
 - The `entries` columns and indexes (§2.2).
 - `PUT /api/workspaces` and the rename endpoint.
 - The token file with `workspaceScopes` and `delegating` (§3.2).
-- Scope enforcement on all eight endpoints for channel rows.
+- Scope enforcement for channel rows on the seven scoped endpoints, and the `"*"`-only rule on
+  the two workspace routes (§3.2, item 3).
 - The controller pushes workspaces at startup and on change, and sends its bearer from
   `MessageEndpointHandler`.
 - ar-manager's `MemoryHTTPClient` sends the delegating token and `X-AR-Workspace-Scopes`.
@@ -700,7 +763,10 @@ against the deployed service and its response); the baseline file exists.
 - The contract cases of §3.2.
 
 **Acceptance on the live system:**
-1. `GET /api/health` lists the controller's workspaces.
+1. `GET /api/health` reports the number of workspaces it has been told about, matching the
+   controller's count. It reports the count, not the ids, because health answers without
+   authentication and an unauthenticated caller should not be able to enumerate workspaces
+   (§11, Q15).
 2. With a token scoped to a test workspace, a store, search, list, branch lookup and delete
    against a channel row of the main workspace are each refused (403 or 404), and the same calls
    with the main workspace's scope succeed.
@@ -770,6 +836,8 @@ against the deployed service and its response); the baseline file exists.
 - `syndication_channels` and the workspace switches.
 - `SyndicationListener` with its executor, idempotency and limits.
 - `job_syndicate` with its evidence assembly, prompt, verification, storage and provenance.
+- The `syndicate` scope, the controller's ar-manager token, and the server-side repeat check
+  (§7.1, item 5).
 - Cost recording in `JobStatsStore`.
 - The alerting of §7.4.
 
@@ -783,6 +851,8 @@ against the deployed service and its response); the baseline file exists.
    exactly five summaries, none of which cites an earlier summary.
 4. With the daily limit set to 1, a second job is skipped and one alert is raised.
 5. The workspace kill switch stops summaries without a restart.
+6. A `tools/call job_syndicate` made with a live job's own temporary token is refused, and
+   stores nothing.
 
 ### Stage 6: documentation and handover to the memory QA round
 
@@ -844,9 +914,12 @@ never-read measurement directly; adopting them is left to the QA round.
 6. **Slack delivery of channel messages.** *Recommended:* off by default, with a per-subscription
    `+slack` opt-in (§6.2).
 7. **How the controller reaches the consult model.** *Recommended:* the `job_syndicate` MCP tool,
-   excluded from agents and called with a job-scoped temporary token, so the declared-schema rule
-   holds and the scoping is an agent's. The alternative, a plain REST route on ar-manager, would
-   be a second argument path outside any tool schema.
+   gated by a `syndicate` scope that only the controller's static token holds (§7.1, item 5), so
+   the declared-schema rule holds and no agent can call it. This needs a new static ar-manager
+   token issued to the controller. Today the controller holds only the shared HMAC secret it
+   mints job tokens with, and never calls ar-manager itself.
+   The alternative, a plain REST route on ar-manager, would be a second argument path outside
+   any tool schema.
 8. **Which jobs syndicate, and the defaults.** *Recommended:* SUCCESS, FAILED, DEGRADED and
    blocked jobs; never CANCELLED; `NOTHING-TO-REPORT` stores nothing; 600 output tokens; a daily
    limit of 200 per workspace; the configured consult backend, with no separate model setting.
@@ -854,7 +927,8 @@ never-read measurement directly; adopting them is left to the QA round.
    once the §2.4 backfill has run. This plan enforces it at the store only for channels, so that
    existing memories keep working unchanged.
 10. **Timing relative to the Java port.** *Recommended:* build now, Java-first, with contract
-    cases, merged before the port's contract baseline for the memory and messaging tools (§8).
+    cases, each tool's channel parameters merged before the port sub-stage (7a, 7d or 7e) that
+    ports that tool (§8).
     The alternative is to wait for the port's Stage 7e and add channels to the Java service only.
 11. **Who may change subscriptions and syndication.** *Recommended:* the same callers as other
     workstream configuration: operators, and dispatch-capable workstreams through
@@ -865,3 +939,17 @@ never-read measurement directly; adopting them is left to the QA round.
 13. **Retention.** *Recommended:* channel messages are kept for 7 days in the mailbox, like
     workstream mailboxes, and their archive copies are kept indefinitely. Channel memories are
     kept like branch memories. Expiring syndication summaries is left to the QA round's findings.
+14. **`origin_kind` and `SCHEMA_EVOLUTION_PROPOSAL.md`.** The proposal already defines an `origin`
+    column with other values and a `'unknown'` default (§2.2). *Recommended:* use the
+    `origin_kind` values of this plan with a `NULL` default, and amend the proposal in the Stage 1
+    change so it no longer proposes a second provenance column. The alternative is to adopt the
+    proposal's column and add `syndication` and `message` to its vocabulary.
+15. **What unauthenticated `/api/health` may reveal.** It answers without a token today and
+    already lists every namespace and its row count. *Recommended:* report only the workspace
+    count (Stage 1, acceptance 1), and leave the existing namespace listing alone in this plan.
+    Whether health should require a token once the token file exists is a separate decision.
+    <!-- TODO(review): health's per-namespace counts would include every workspace's channel rows; decide whether to exclude them. -->
+16. **Channel copies and live stream-json delivery.** No live push exists today (§6.1).
+    *Recommended:* record now that, if one is built, fanned-out channel copies are excluded from
+    it, so they are read at the agent's next `await_message` or `mailbox_peek` rather than
+    interrupting its turn.
