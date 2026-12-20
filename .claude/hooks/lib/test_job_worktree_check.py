@@ -445,6 +445,36 @@ class JobWorktreeTests(unittest.TestCase):
         self.assertAllowed(self._decide("Bash", {"command": "command -v cd; cd sub"},
                                         env=dict(self.job, HOME=self.unrelated)))
 
+    def test_command_words_in_argument_position_do_not_block_unresolved(self):
+        """A shell, ``env``, ``git`` or ``eval`` that is only an argument is not run by the shell.
+
+        Its unresolvable operands (a directory or missing file read as a script, an
+        unset variable) are no reason to block, but a path into another worktree is.
+        """
+        scripts = os.path.join(self.root, "scripts")
+        os.makedirs(scripts, exist_ok=True)
+        env = dict(self.job, HOME=self.unrelated)
+        for command in (f"grep -rn bash {scripts}", "which bash sh", "rg -n sh no-such-dir",
+                        "type -a zsh bash", "echo eval cd $NO_SUCH_VARIABLE",
+                        "echo env -C $NO_SUCH_VARIABLE ls", "echo git -C $NO_SUCH_VARIABLE log",
+                        "grep -n bash no-such-file.sh; ls"):
+            self.assertAllowed(self._decide("Bash", {"command": command}, env=env))
+        for command in ("echo git -C ../other-tree status", "echo env -C ../other-tree ls",
+                        "grep eval cd ../other-tree"):
+            self._assert_bash_blocked(command, env=env)
+
+    def test_command_words_after_a_wrapper_block_unresolved(self):
+        """``timeout``, ``sudo``, ``nohup``, ``xargs`` and ``env`` run the command that follows them."""
+        for command in ("timeout 60 bash no-such-file.sh", "nohup sh no-such-file.sh",
+                        "sudo -u root bash no-such-file.sh", "env bash no-such-file.sh",
+                        "xargs git -C $NO_SUCH_VARIABLE push", "nice -n 5 env -C $NO_SUCH_VARIABLE ls",
+                        "ls; timeout 5 eval cd $NO_SUCH_VARIABLE"):
+            decision = self._decide("Bash", {"command": command})
+            self.assertBlocked(decision)
+        for command in ("timeout 60 git -C ../other-tree push", "nohup bash -c 'cd ../other-tree'"):
+            self._assert_bash_blocked(command)
+        self.assertAllowed(self._decide("Bash", {"command": "timeout 60 ls; grep -rn bash ."}))
+
     def test_unparseable_eval_does_not_hide_later_targets(self):
         self._assert_bash_blocked("eval \"echo 'x\"; cd ../other-tree")
 

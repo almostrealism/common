@@ -133,6 +133,21 @@ class BlockGitCommitTests(unittest.TestCase):
             d = self.core.decide(command, "block-git-commit")
             self.assertEqual(d["action"], "block", command)
 
+    def test_eval_reads_all_of_its_arguments(self):
+        # eval joins every argument into the script it runs, not just the first one.
+        for command in ("eval git commit -m x",
+                        "eval -- git commit",
+                        "ls && eval git commit",
+                        "bash -c 'ls' && eval git commit -m x",
+                        "sh -c 'echo hi'; bash -c 'git commit'"):
+            d = self.core.decide(command, "block-git-commit")
+            self.assertEqual(d["action"], "block", command)
+        for command in ("eval echo git commit",
+                        "eval git status; echo commit",
+                        "eval"):
+            d = self.core.decide(command, "block-git-commit")
+            self.assertEqual(d["action"], "allow", command)
+
     def test_shell_wrapper_with_valued_options_still_blocks(self):
         # An option's value (pipefail, extglob, an rcfile) is not the command string.
         for command in ('bash -o pipefail -c "git commit -m x"',

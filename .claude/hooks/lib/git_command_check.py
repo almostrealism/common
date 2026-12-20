@@ -287,14 +287,26 @@ def _nested_invocation_runs(tokens, verb, fallback, follow, depth):
     ``bash -c "<command>"`` hands its argument to a shell, so the argument
     has to be examined as a command in its own right. Without this,
     narrowing the outer match to command position would open an evasion
-    the previous substring match happened to close.
+    the previous substring match happened to close. ``eval`` joins all of
+    its arguments, up to the end of its simple command, into the script it
+    runs, so ``eval git commit -m x`` is read as ``git commit -m x``.
     """
     for i, token in enumerate(tokens):
-        if token.rsplit("/", 1)[-1] not in SHELL_INVOKERS:
+        invoker = token.rsplit("/", 1)[-1]
+        if invoker not in SHELL_INVOKERS:
             continue
-        script = shell_script_argument(tokens[i + 1:])
-        if script is not None:
-            return git_subcommand_invoked(script, verb, fallback, follow, depth + 1)
+        if invoker == "eval":
+            words = []
+            for word in tokens[i + 1:]:
+                if word in _SHELL_SEPARATOR_TOKENS:
+                    break
+                words.append(word)
+            words = words[1:] if words[:1] == ["--"] else words
+            script = " ".join(words) if words else None
+        else:
+            script = shell_script_argument(tokens[i + 1:])
+        if script is not None and git_subcommand_invoked(script, verb, fallback, follow, depth + 1):
+            return True
     return False
 
 

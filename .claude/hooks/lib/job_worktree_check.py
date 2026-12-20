@@ -31,11 +31,12 @@ It blocks every route into another worktree that a tool call exposes:
     file ``bash`` is given or ``source`` / ``.`` reads, the arguments of
     ``env -S``) and the body of a command substitution are read as commands of
     their own; a script file that does not exist yet, that the command names
-    again (and may write first) or that is too large to read whole is blocked. ``$NAME`` / ``${NAME}`` and
-    a leading ``~`` are expanded from the hook's environment and a glob from the
-    file system. A
-    target that cannot be known before the command runs (``cd -``, a ``pushd``
-    stack rotation, a variable the environment does not define or the command
+    again (and may write first) or that is too large to read whole is blocked.
+    A shell, ``env``, ``git`` or ``eval`` word that is only an argument
+    (``grep -rn bash dir``) blocks only a target that resolves into another
+    worktree. ``$NAME`` / ``${NAME}`` and a leading ``~`` are expanded from the
+    hook's environment and a glob from the file system. A target that cannot be
+    known before the command runs (``cd -``, a ``pushd`` stack rotation, a variable the environment does not define or the command
     itself assigns, a command substitution, a brace expansion, a glob matching
     more than one directory) is blocked, since it could name any worktree;
   - an MCP tool given a path into another worktree in one of its
@@ -71,6 +72,10 @@ SOURCE_COMMANDS = frozenset({"source", "."})
 COMMAND_PREFIXES = frozenset({"!", "{", "if", "then", "else", "elif", "do", "while", "until",
                               "time", "builtin", "command"})
 PREFIXES_WITH_P_OPTION = frozenset({"time", "command"})
+INVOKING_COMMANDS = frozenset({"env", "git", "eval"})
+COMMAND_WRAPPERS = frozenset({"env", "exec", "nohup", "nice", "timeout", "gtimeout", "sudo", "doas",
+                              "xargs", "stdbuf", "setsid", "ionice", "chrt", "taskset", "caffeinate",
+                              "flock", "unbuffer", "watch"})
 ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
 GIT_DIRECTORY_OPTIONS = frozenset({"-C", "--work-tree", "--git-dir"})
 SHELL_OPERATOR_CHARS = frozenset("();<>|&\n")
@@ -288,7 +293,12 @@ def _bash_destinations(command, base, env, script=None, depth=0):
     as ``then``, ``builtin`` / ``command`` / ``time``, or leading ``NAME=value``
     assignments) moves the directory later targets resolve against, until the end
     of the ``( ... )`` subshell it runs in. One in argument position (``echo cd``)
-    is not run by the shell and is not a target. Successive ``git -C`` options chain.
+    is not run by the shell and is not a target. ``env``, ``git``, ``eval`` and a
+    shell are read wherever they appear (see ``_invocation_destinations``), but only
+    one the shell runs, in command position or among the arguments of a
+    ``COMMAND_WRAPPERS`` command such as ``timeout`` or ``sudo``, blocks on a target
+    it leaves unresolved; elsewhere (``grep -rn bash dir``) only a target that
+    resolves counts. Successive ``git -C`` options chain.
     ``env -C`` / ``--chdir`` is a target that moves only the rest of its own simple
     command. ``script`` is the text being scanned when it is nested inside
     ``command`` and read with the directory it starts in: a script handed to a
@@ -311,6 +321,7 @@ def _bash_destinations(command, base, env, script=None, depth=0):
     local = base
     scopes = []
     command_position = True
+    wrapped = False
     for index, token in enumerate(tokens):
         for body in _command_substitutions(token):
             yield from _script_destinations(command, local, env, body, depth)
@@ -336,39 +347,22 @@ def _bash_destinations(command, base, env, script=None, depth=0):
             if operands:
                 current = local = yield from _script_file_destinations(
                     command, local, env, operands[0], depth)
-        elif name == "env":
-            for option, value in _env_options(tokens, index + 1):
-                if option == "-S":
-                    yield from _script_destinations(command, local, env, "env " + value, depth)
-                elif option == "-C":
-                    local = _resolve_target(value, local, env, command)
-                    yield value, local
-                    if local is None:
-                        return None
-        elif name == "git":
-            directory = local
-            for option, target in _git_directory_options(tokens, index + 1):
-                path = _resolve_target(target, directory, env, command)
-                yield target, path
-                if path is None:
+        elif name in INVOKING_COMMANDS or name in SHELL_INVOKERS:
+            scan = _invocation_destinations(name, tokens, index + 1, command, local, env, depth)
+            if runs or wrapped:
+                moved = yield from scan
+                if moved is None:
                     return None
-                if option == "-C":
-                    directory = path
-        elif name == "eval":
-            words = _simple_command(tokens, index + 1)
-            if words[:1] == ["--"]:
-                words = words[1:]
-            moved = yield from _script_destinations(command, local, env, " ".join(words), depth)
-            if runs:
-                current = local = moved
-        elif name in SHELL_INVOKERS:
-            # TODO(review): an invoker word in argument position (`grep -rn bash dir`, `which bash sh`) now blocks as an unreadable script.
-            arguments = _simple_command(tokens, index + 1)
-            inner = shell_script_argument(arguments)
-            if inner is not None and shell_runs_command_string(arguments):
-                yield from _script_destinations(command, local, env, inner, depth)
-            elif inner is not None:
-                yield from _script_file_destinations(command, local, env, inner, depth)
+                if name == "eval" and runs:
+                    current = local = moved
+                elif name == "env":
+                    local = moved
+            else:
+                yield from _resolved_only(scan)
+        if _is_separator(token):
+            wrapped = False
+        elif runs and name in COMMAND_WRAPPERS:
+            wrapped = True
         if current is None:
             return None
     return current
@@ -439,6 +433,61 @@ def _script_destinations(command, directory, env, script, depth):
         yield NESTED_TOO_DEEP, None
         return None
     return (yield from _bash_destinations(command, directory, env, script, depth + 1))
+
+
+def _invocation_destinations(name, tokens, start, command, directory, env, depth):
+    """``(target, path)`` for each directory the ``env`` / ``git`` / ``eval`` / shell named ``name`` reaches.
+
+    Its arguments begin at ``tokens[start]`` and it runs from ``directory``. Returns
+    the directory the rest of the simple command is left in: moved by ``env -C`` and
+    by the script ``eval`` runs, and otherwise ``directory`` (a shell runs its script
+    in a child process). ``env -S`` is read as ``env``'s own arguments, successive
+    ``git -C`` options chain, and a shell's operand is read as a command string with
+    ``-c`` and as a script file without it.
+    """
+    if name == "env":
+        for option, value in _env_options(tokens, start):
+            if option == "-S":
+                yield from _script_destinations(command, directory, env, "env " + value, depth)
+            elif option == "-C":
+                directory = _resolve_target(value, directory, env, command)
+                yield value, directory
+                if directory is None:
+                    return None
+        return directory
+    if name == "git":
+        moved = directory
+        for option, target in _git_directory_options(tokens, start):
+            path = _resolve_target(target, moved, env, command)
+            yield target, path
+            if path is None:
+                return None
+            if option == "-C":
+                moved = path
+        return directory
+    words = _simple_command(tokens, start)
+    if name == "eval":
+        words = words[1:] if words[:1] == ["--"] else words
+        return (yield from _script_destinations(command, directory, env, " ".join(words), depth))
+    inner = shell_script_argument(words)
+    if inner is not None and shell_runs_command_string(words):
+        yield from _script_destinations(command, directory, env, inner, depth)
+    elif inner is not None:
+        yield from _script_file_destinations(command, directory, env, inner, depth)
+    return directory
+
+
+def _resolved_only(destinations):
+    """The ``(target, path)`` pairs of ``destinations`` whose path is known.
+
+    This is how a command word in argument position (``grep -rn bash dir``,
+    ``which bash sh``) is read: it is not known to run, so a target it would leave
+    unresolved is no reason to block, while one that resolves into another worktree
+    still is, in case an unrecognised wrapper runs it.
+    """
+    for target, path in destinations:
+        if path is not None:
+            yield target, path
 
 
 def _script_file_destinations(command, directory, env, name, depth):
