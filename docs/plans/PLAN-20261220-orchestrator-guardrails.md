@@ -344,8 +344,9 @@ for completeness and would land on a `ci/` branch.
 
 **Platform.** Per-job `max_turns`/`max_budget_usd` are capped by the workstream's ceiling
 (`ResourceLimitOverrides.applyTo`). There is no per-caller or per-session budget, no limit on jobs
-in flight per caller, and no submission-rate cap. The 60-per-minute `RateLimitMiddleware` is the
-only throttle. The other submit-time checks limit what a single job may run, not how many jobs a
+in flight per caller, and no submission-rate cap. `RateLimitMiddleware` (60 requests a minute per
+key by default, §2.8) is the only throttle, and it counts every tool call alike rather than
+submissions or spend. The other submit-time checks limit what a single job may run, not how many jobs a
 caller may start: `execution_limits.py` refuses broad test runs in `post_completion_command` and
 the prompt, and `test_submit_resource_limits.py` covers forwarding of the per-job `maxTurns` and
 inactivity-timeout values and the controller's report of clamped limits (`maxBudgetUsd` is
@@ -808,7 +809,9 @@ A standing workstream (`kind: standing`) runs a weekly job whose deliverable is
 week and evaluates **mechanical rules**, each with a count and examples:
 
 1. **Delivered nothing.** A job that ended SUCCESS with `deliverableMet=false`. Before F1 this is
-   every SUCCESS with no commit.
+   every SUCCESS with no commit. After F1 such a job is FAILED by construction, so a non-zero
+   count means the post-publish check was bypassed; the rule then also reports the count of
+   `deliverableMissing` failures per caller.
 2. **Concurrent jobs on one branch.** Two jobs on the same branch with overlapping
    STARTED→terminal intervals, without `concurrent_on_branch`.
 3. **Ids that do not resolve.** An id in any argument or prompt that does not resolve. After F4
@@ -941,7 +944,8 @@ ar-manager, not mocked tests. Stage 0 comes first so that every later stage can 
 ### Stage 6 — Budget and rate guardrails (F9)
 
 - Per-`submittedBy` spend, in-flight, rate and per-head limits; the owner approval token.
-- A per-job inbound limiter key; GitHub-aware backoff in the proxy.
+- A per-caller inbound limiter key (the job id for a job token; the token label plus MCP session
+  id for a static token, as F9 defines it); GitHub-aware backoff in the proxy.
 - The client-side wake-up cap hook (on a `ci/` branch).
 
 **Live acceptance:**
