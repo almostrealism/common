@@ -501,6 +501,30 @@ class GithubAccessTests(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(0o600, os.stat(known).st_mode & 0o777)
 
+    def test_a_loose_known_hosts_file_is_made_owner_only(self):
+        known = os.path.join(self.dir, "known_hosts")
+        with open(known, "w") as handle:
+            handle.write("github.com ssh-ed25519 AAAAone\n")  # temporary-identifier-ok: an SSH key type, not an id
+        os.chmod(known, 0o666)
+        result = _run_function("trust_github_host_keys", 'trust_github_host_keys "%s"\n' % known,
+                               stdin="github.com ssh-ed25519 AAAAone\n")  # temporary-identifier-ok: an SSH key type, not an id
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(0o600, os.stat(known).st_mode & 0o777)
+
+    def test_a_linked_known_hosts_file_is_refused(self):
+        target = os.path.join(self.dir, "elsewhere")
+        open(target, "w").close()
+        known = os.path.join(self.dir, "known_hosts")
+        os.symlink(target, known)
+        result = _run_function("trust_github_host_keys", 'trust_github_host_keys "%s"\n' % known,
+                               stdin="github.com ssh-ed25519 AAAAone\n")  # temporary-identifier-ok: an SSH key type, not an id
+        self.assertNotEqual(0, result.returncode)
+        with open(target) as handle:
+            self.assertEqual("", handle.read())
+
+    def test_an_existing_ssh_directory_is_made_owner_only(self):
+        self.assertIn("""mkdir -p "$1" && chmod 700 "$1"' _ "${SSH_DIR}\"""", _source())
+
     def test_access_is_settled_before_jobs_can_reach_the_host(self):
         src = _source()
         step = src.index("# ── 3. GitHub access")
@@ -571,8 +595,7 @@ class ContainerKeyTests(unittest.TestCase):
         with open(target) as handle:
             self.assertEqual("secret\n", handle.read())
         self.assertEqual(0o600, os.stat(target).st_mode & 0o777)
-        self.assertEqual(["docker.log", "id_key", "sudo"],
-                         sorted(n for n in os.listdir(self.dir) if n != "docker"))
+        self.assertEqual(["id_key", "sudo"], sorted(os.listdir(self.dir)))
 
     def test_the_copy_is_made_only_for_container_nodes_under_a_root_only_directory(self):
         src = _source()

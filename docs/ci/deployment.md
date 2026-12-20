@@ -245,14 +245,16 @@ native macOS agent").
 **Migrating a fleet listed in `FLOWTREE_AGENT_HOSTS`.** Hosts installed before
 the per-host variables were introduced are listed only in the old shared
 variable `FLOWTREE_AGENT_HOSTS`, a JSON array of the same
-`{"server", "os", "account"}` entries. `deploy` no longer reads it, so until
-each of those hosts has its own variable, a deploy with `DEPLOY_AGENTS` true
-either refuses to start (no host listed) or silently leaves the unmigrated
-hosts out. Migrate once, as an administrator of the repository, by copying
-every entry into the variable named for its server and then deleting the old
-variable. The old variable is deleted only when it was read and every copy
-succeeded; otherwise it is kept, so a failed or partial copy can simply be
-run again:
+`{"server", "os", "account"}` entries. `deploy` does not read its hosts, and
+while it exists a deploy with `DEPLOY_AGENTS` true refuses to start, so a
+partly migrated fleet is never deployed with the unmigrated hosts left out.
+Migrate once, as an administrator of the repository, by copying every entry
+into the variable named for its server and then deleting the old variable.
+Each entry is first checked against the shape `deploy` accepts (below), and
+one that does not match is not copied. The old variable is deleted only when
+it was read, every entry was well formed and every copy succeeded; otherwise
+it is kept, so after fixing a malformed entry a failed or partial copy can
+simply be run again:
 
 ```bash
 repo=OWNER/REPO
@@ -262,6 +264,15 @@ if entries="$(set -o pipefail
    [ -n "${entries}" ]; then
     copied=yes
     while read -r entry; do
+        if ! jq -e 'type == "object" and (keys == ["account", "os", "server"])
+                and (.server | type == "string" and test("^[a-z0-9][a-z0-9-]*$"))
+                and (.os == "macos" or .os == "linux")
+                and (.account | type == "string" and test("^[a-z_][a-z0-9._-]*$"))
+                and .account != "root"' <<<"${entry}" >/dev/null; then
+            echo "not copied, malformed: ${entry}" >&2
+            copied=no
+            continue
+        fi
         server="$(jq -r .server <<<"${entry}")" || { copied=no; continue; }
         name="FLOWTREE_AGENT_HOST_$(printf '%s' "${server//-/_}" | tr '[:lower:]' '[:upper:]')"
         gh variable set "${name}" --repo "${repo}" --body "${entry}" || copied=no
@@ -270,7 +281,7 @@ fi
 if [ "${copied}" = yes ]; then
     gh variable delete FLOWTREE_AGENT_HOSTS --repo "${repo}"
 else
-    echo "FLOWTREE_AGENT_HOSTS kept: it could not be read or a copy failed" >&2
+    echo "FLOWTREE_AGENT_HOSTS kept: it could not be read, an entry is malformed or a copy failed" >&2
 fi
 ```
 
@@ -280,8 +291,9 @@ one-time copy is the only time the variables are written by hand.
 
 `deploy-agent` `needs: deploy`, is gated on the same `DEPLOY_AGENTS`
 decision, and shares the `production` environment (one approval covers every
-job). When `DEPLOY_AGENTS` is true, `deploy` refuses to start unless at
-least one `FLOWTREE_AGENT_HOST_<SERVER>` variable exists and every one holds
+job). When `DEPLOY_AGENTS` is true, `deploy` refuses to start while the old
+`FLOWTREE_AGENT_HOSTS` variable exists (its migration, above, is unfinished),
+and unless at least one `FLOWTREE_AGENT_HOST_<SERVER>` variable exists and every one holds
 exactly the shape `runner_role_publish_host` writes — a `server` the fleet
 installers' `--instance` would accept (lowercase letters, digits and `-`), so
 a `deploy-agent-<server>` runner can exist for it, an `os` of `macos` or `linux`, and an `account` the fleet

@@ -337,9 +337,11 @@ github_account() {
 }
 
 # Adds each "github.com <key>" line on stdin that FILE lacks to FILE, as the
-# service account, owner-only; lines already there are left as they are.
+# service account; lines already there are left as they are. FILE is made
+# owner-only even when an earlier run left it looser, and a link is refused.
 trust_github_host_keys() {
-    as_service /bin/sh -c 'PATH=/usr/bin:/bin; umask 077; touch "$1" || exit 1
+    as_service /bin/sh -c 'PATH=/usr/bin:/bin; umask 077
+        [ ! -L "$1" ] && touch "$1" && chmod 600 "$1" || exit 1
         while IFS= read -r line; do
             grep -qxF "${line}" "$1" || printf "%s\n" "${line}" >> "$1" || exit 1
         done' _ "$1"
@@ -476,7 +478,7 @@ echo "  ✓ claude $(as_service claude --version 2>/dev/null | head -1)"
 # stops at the unknown-host question nor trusts whatever key it is shown.
 SSH_DIR="${SERVICE_HOME}/.ssh"
 GITHUB_KEY="${SSH_DIR}/id_ed25519"  # temporary-identifier-ok: an SSH key type, not an id
-as_service /bin/sh -c 'umask 077 && mkdir -p "$1"' _ "${SSH_DIR}"
+as_service /bin/sh -c 'umask 077 && mkdir -p "$1" && chmod 700 "$1"' _ "${SSH_DIR}"
 GITHUB_HOST_KEYS="$(curl -fsSL --connect-timeout 20 --max-time 60 https://api.github.com/meta \
     | jq -r '.ssh_keys[]? | "github.com " + .' || true)"
 if [ -z "${GITHUB_HOST_KEYS}" ]; then

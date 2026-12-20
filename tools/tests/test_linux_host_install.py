@@ -1097,6 +1097,27 @@ class ScriptHygieneTests(unittest.TestCase):
         self.assertIn("Operations only", result.stdout)
 
 
+class MacosServiceFileModeTests(unittest.TestCase):
+    """The macOS install replaces run.sh and the plist with fresh files of a set
+    mode, so a file an earlier loose-umask install left writable by another
+    account is not kept: the daemon runs run.sh and root trusts the plist."""
+
+    def setUp(self):
+        self.src = _read(os.path.join(_AGENT_DIR, "macos", "install.sh"))
+
+    def test_run_sh_is_renamed_into_place_with_a_set_mode(self):
+        new = '"${AGENT_HOME}/bin/run.sh.new"'
+        self.assertIn('chmod 755 ' + new, self.src)
+        self.assertIn('mv -f ' + new + ' "${AGENT_HOME}/bin/run.sh"', self.src)
+        self.assertNotIn('cp "${SCRIPT_DIR}/run.sh" "${AGENT_HOME}/bin/run.sh"\n', self.src)
+
+    def test_the_plist_is_renamed_into_place_with_a_set_mode(self):
+        self.assertIn('> "${PLIST}.new"', self.src)
+        self.assertIn('chmod 644 "${PLIST}.new"', self.src)
+        self.assertLess(self.src.index('mv -f "${PLIST}.new" "${PLIST}"'),
+                        self.src.index('plutil -lint -s "${PLIST}"'))
+
+
 class LauncherTests(unittest.TestCase):
     """``run.sh`` builds the JVM command and execs the Server.
 

@@ -107,18 +107,23 @@ jobs:
       # is rebuilt, when there are none or one is malformed. Each must be
       # exactly server, os (macos or linux) and account, the server in the
       # fleet scripts' --instance grammar and matching the variable's name,
-      # the account in their --user grammar and never root.
+      # the account in their --user grammar and never root. While the old shared
+      # FLOWTREE_AGENT_HOSTS variable still exists its migration is unfinished,
+      # so the hosts it lists may be missing here: that refuses too.
       - name: Collect the agent hosts to deploy to
         id: hosts
         if: env.DEPLOY_AGENTS == 'true'
         env:
           REPOSITORY_VARIABLES: ${{ toJSON(vars) }}
         run: |
-          if ! python3 - 2>/dev/null <<'PY'
+          status=0
+          python3 - 2>/dev/null <<'PY' || status=$?
           import json, os, re, sys
           prefix = "FLOWTREE_AGENT_HOST_"
-          found = {k: v for k, v in json.loads(os.environ["REPOSITORY_VARIABLES"]).items()
-                   if k.upper().startswith(prefix)}
+          variables = json.loads(os.environ["REPOSITORY_VARIABLES"])
+          if any(k.upper() == "FLOWTREE_AGENT_HOSTS" for k in variables):
+              sys.exit(2)
+          found = {k: v for k, v in variables.items() if k.upper().startswith(prefix)}
           def valid(name, h):
               return (isinstance(h, dict) and sorted(h) == ["account", "os", "server"]
                       and isinstance(h["server"], str)
@@ -135,7 +140,10 @@ jobs:
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
               out.write("hosts=" + json.dumps(hosts, separators=(",", ":")) + "\n")
           PY
-          then
+          if [ "${status}" -eq 2 ]; then
+            echo "::error::The old FLOWTREE_AGENT_HOSTS variable still exists, so its migration to FLOWTREE_AGENT_HOST_<SERVER> variables is unfinished and a deploy could leave unmigrated hosts on the old build. Run the migration in docs/ci/deployment.md until it deletes FLOWTREE_AGENT_HOSTS, or dispatch with redeploy_agents=false to deploy the controller stack alone." >&2
+            exit 1
+          elif [ "${status}" -ne 0 ]; then
             echo "::error::No agent host is listed, or a FLOWTREE_AGENT_HOST_<SERVER> variable is not {\"server\", \"os\": macos or linux, \"account\"} for that server, so deploy-agent cannot reinstall them. Install a host's deploy-agent runner (tools/ci/linux/README.md, tools/ci/macos/README.md), which lists the host, fix or delete the variable, or dispatch with redeploy_agents=false to deploy the controller stack alone." >&2
             exit 1
           fi
