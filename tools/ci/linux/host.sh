@@ -1,0 +1,544 @@
+#!/bin/bash
+set -euo pipefail
+
+# ─── Make this Linux machine a FlowTree agent host, in one command ───
+#
+#   tools/bin/fleet linux host [options]
+#
+# Run it once per machine, as an administrator (an account with sudo, not
+# root), from a checkout that account owns. When it finishes, the machine
+# runs a FlowTree host Server that is connected to the controller, and every
+# later deploy of the Deploy Controller Stack workflow reinstalls it there
+# with no further step on the machine. It:
+#
+#   1. Creates the service account (default: flowtree) when it does not exist.
+#   2. Installs what the account needs: JDK 17, jq, Maven (from Apache when
+#      the distribution's is older than 3.9, which jobs need) and the claude
+#      CLI (from npm, under the account's home), and puts the account in the
+#      docker group when the machine has container Nodes.
+#   3. Detects the machine (CPUs, memory, NVIDIA GPU, Docker), proposes how
+#      many Nodes to run and writes the account's nodes.properties and
+#      agent.env from the answers. GPU Nodes need no configuration: the host
+#      Server labels a Node that runs on a GPU machine itself (gpu=cuda).
+#   4. Installs the account's deploy-agent runner (tools/ci/linux/fleet.sh
+#      install --instance deploy-agent-<server>), which registers it with
+#      GitHub and lists the machine in FLOWTREE_AGENT_HOSTS, the list of hosts
+#      every deploy installs to.
+#   5. Builds and installs the host Server as the account from a clone of the
+#      repository, registers its systemd unit (the step that needs root), and
+#      waits until it is connected to the controller.
+#
+# It asks only for what it cannot find out: the controller's address, the
+# number of Nodes (with a proposal), the Claude token and the GitHub token.
+# Each can be given up front instead, and --yes accepts every proposal, so a
+# machine can be added unattended.
+#
+# Re-running it is safe. Files it wrote before are kept (--reconfigure writes
+# them again), the runner install is repeated (which is how it is updated),
+# and a host Server that is already running is left to the deploy workflow,
+# which drains the controller before it restarts one.
+#
+# Options:
+#   --user NAME            the service account (default: flowtree)
+#   --server NAME          this host's name in deploys and runner labels
+#                          (default: the short host name, lower-cased)
+#   --controller HOST[:PORT]
+#                          the controller's address as this machine reaches
+#                          it (default: FLOWTREE_ROOT_HOST, else asked); the
+#                          port defaults to 7766
+#   --host-nodes N         Nodes that run jobs on the host itself, with its GPU
+#   --container-nodes N    Nodes that run each job in a Docker container
+#   --token-file FILE      read the Claude token from FILE instead of asking
+#                          (or set CLAUDE_CODE_OAUTH_TOKEN)
+#   --git-email ADDRESS    the email of the commits the agent makes
+#   --ref BRANCH           the branch the first install builds (default:
+#                          master; deploys always install master)
+#   --reconfigure          write agent.env and nodes.properties again
+#   --yes                  accept every proposal without asking
+#
+# The GitHub token for the runner is asked for by the runner install, or
+# taken from GITHUB_PAT; see tools/ci/linux/README.md.
+
+PATH="/usr/bin:/bin:/usr/sbin:/sbin"
+export PATH
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CHECKOUT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
+REGISTER_SCRIPT="${CHECKOUT}/flowtree/runtime/agent/linux/register-unit.sh"
+MAVEN_DOCKERFILE="${CHECKOUT}/tools/ci/docker/Dockerfile"
+AGENT_UNIT="almostrealism-flowtree-agent"
+EXPECTED_JDK_MAJOR=17
+# Each container Node's share of the machine, as written to nodes.properties.
+CONTAINER_CPUS=4
+CONTAINER_MEMORY_GB=8
+# What the host keeps for its host Nodes, the Server and the OS.
+RESERVED_CPUS=4
+RESERVED_MEMORY_GB=16
+
+usage() { sed -n '4,/^$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+
+SERVICE_USER="flowtree"
+SERVER=""
+CONTROLLER="${FLOWTREE_ROOT_HOST:-}"
+HOST_NODES=""
+CONTAINER_NODES=""
+TOKEN_FILE=""
+GIT_EMAIL=""
+REF="master"
+RECONFIGURE=false
+ASSUME_YES=false
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --user|--server|--controller|--host-nodes|--container-nodes|--token-file|--git-email|--ref)
+            if [ "$#" -lt 2 ]; then
+                echo "ERROR: $1 needs a value." >&2
+                exit 2
+            fi
+            case "$1" in
+                --user) SERVICE_USER="$2" ;;
+                --server) SERVER="$2" ;;
+                --controller) CONTROLLER="$2" ;;
+                --host-nodes) HOST_NODES="$2" ;;
+                --container-nodes) CONTAINER_NODES="$2" ;;
+                --token-file) TOKEN_FILE="$2" ;;
+                --git-email) GIT_EMAIL="$2" ;;
+                --ref) REF="$2" ;;
+            esac
+            shift
+            ;;
+        --reconfigure) RECONFIGURE=true ;;
+        --yes|-y) ASSUME_YES=true ;;
+        -h|--help|help) usage; exit 0 ;;
+        *)
+            echo "ERROR: unknown argument '$1'." >&2
+            echo "  See: tools/bin/fleet linux host --help" >&2
+            exit 2
+            ;;
+    esac
+    shift
+done
+
+if [ "$(uname -s)" != "Linux" ]; then
+    echo "ERROR: this sets up a Linux agent host; on macOS see tools/ci/macos/README.md." >&2
+    exit 1
+fi
+if [ "$(id -u)" -eq 0 ]; then
+    echo "ERROR: run this as an administrator, not as root; it calls sudo where it needs to." >&2
+    exit 1
+fi
+for cmd in apt-get systemctl sudo getent useradd usermod nproc awk sed git curl sha512sum; do
+    if ! command -v "${cmd}" >/dev/null 2>&1; then
+        echo "ERROR: ${cmd} is not available; this setup supports Debian and Ubuntu hosts with systemd." >&2
+        exit 1
+    fi
+done
+
+# Echoes the first component of the absolute PATH, from / down, that an
+# account other than root and the administrator running this could change: a
+# symlink, a component owned by a third account, one that is group- or
+# world-writable, or one that carries an ACL. A component that cannot be
+# examined is reported, never passed. Nothing when only root and the
+# administrator can change any of them. These are the checks register-unit.sh
+# makes on its own path, made here before sudo runs it: a replaced script
+# would not make them.
+changeable_by_others() {
+    local path="$1" me prefix="" component uid mode acl
+    local -a parts
+    me="$(id -u)"
+    IFS='/' read -r -a parts <<< "${path#/}"
+    for component in "" ${parts[@]+"${parts[@]}"}; do
+        if [ -n "${component}" ]; then
+            prefix="${prefix}/${component}"
+        elif [ -n "${prefix}" ]; then
+            continue
+        fi
+        if [ -L "${prefix:-/}" ]; then
+            echo "${prefix:-/}"
+            return 0
+        fi
+        uid="$(stat -c '%u' "${prefix:-/}" 2>/dev/null)" || { echo "${prefix:-/}"; return 0; }
+        mode="$(stat -c '%a' "${prefix:-/}" 2>/dev/null)" || { echo "${prefix:-/}"; return 0; }
+        # The mode string is all that is read from ls, and it holds no file name.
+        # shellcheck disable=SC2012
+        acl="$(ls -ld "${prefix:-/}" 2>/dev/null | cut -c11)"
+        if { [ "${uid}" != 0 ] && [ "${uid}" != "${me}" ]; } \
+                || [ $(( 8#${mode} & 8#022 )) -ne 0 ] || [ "${acl}" = "+" ]; then
+            echo "${prefix:-/}"
+            return 0
+        fi
+    done
+}
+
+# Root runs REGISTER_SCRIPT from this checkout, so it is screened before the
+# machine is changed at all.
+if [ ! -f "${REGISTER_SCRIPT}" ]; then
+    echo "ERROR: ${REGISTER_SCRIPT} is missing; is this a complete checkout?" >&2
+    exit 1
+fi
+UNTRUSTED="$(changeable_by_others "${REGISTER_SCRIPT}")"
+if [ -n "${UNTRUSTED}" ]; then
+    echo "ERROR: ${UNTRUSTED}, on the path to ${REGISTER_SCRIPT}, can be changed by an account" >&2
+    echo "  other than you and root, and root runs that script; run this from a checkout only you and root can write." >&2
+    exit 1
+fi
+# MAVEN_DOCKERFILE names the Maven release root installs under /opt, so it is
+# screened the same way before it is read.
+if [ ! -f "${MAVEN_DOCKERFILE}" ]; then
+    echo "ERROR: ${MAVEN_DOCKERFILE} is missing; is this a complete checkout?" >&2
+    exit 1
+fi
+UNTRUSTED="$(changeable_by_others "${MAVEN_DOCKERFILE}")"
+if [ -n "${UNTRUSTED}" ]; then
+    echo "ERROR: ${UNTRUSTED}, on the path to ${MAVEN_DOCKERFILE}, can be changed by an account" >&2
+    echo "  other than you and root, and it chooses what root installs; run this from a checkout only you and root can write." >&2
+    exit 1
+fi
+
+case "${SERVICE_USER}" in
+    ""|root|*[!a-z0-9_-]*|[!a-z_]*)
+        echo "ERROR: --user '${SERVICE_USER}' must be a plain account name, and not root." >&2
+        exit 1
+        ;;
+esac
+SERVER="${SERVER:-$(hostname -s | tr '[:upper:]' '[:lower:]')}"
+case "${SERVER}" in
+    ""|*[!a-z0-9-]*|-*)
+        echo "ERROR: server name '${SERVER}' may use only lower-case letters, digits and '-'; pass --server." >&2
+        exit 1
+        ;;
+esac
+case "${REF}" in
+    ""|-*|*[!A-Za-z0-9._/-]*)
+        echo "ERROR: --ref '${REF}' is not a branch name." >&2
+        exit 1
+        ;;
+esac
+
+# Exits unless COUNT is a whole number from 0 to 99.
+require_count() {
+    case "$1" in
+        [0-9]|[0-9][0-9]) ;;
+        *)
+            echo "ERROR: a Node count must be a whole number from 0 to 99 (got '$1')." >&2
+            exit 1
+            ;;
+    esac
+}
+[ -z "${HOST_NODES}" ] || require_count "${HOST_NODES}"
+[ -z "${CONTAINER_NODES}" ] || require_count "${CONTAINER_NODES}"
+
+# Whether there is a terminal to ask on.
+have_tty() { { : < /dev/tty; } 2>/dev/null; }
+
+# Asks QUESTION on the terminal and echoes the answer, or DEFAULT when the
+# answer is empty, --yes was given, or there is no terminal.
+ask() {
+    local question="$1" default="$2" answer=""
+    if [ "${ASSUME_YES}" = true ] || ! have_tty; then
+        printf '%s\n' "${default}"
+        return 0
+    fi
+    printf '%s [%s]: ' "${question}" "${default}" > /dev/tty
+    IFS= read -r answer < /dev/tty || true
+    printf '%s\n' "${answer:-${default}}"
+}
+
+# Runs a command as the service account, from its home, with a clean
+# environment and the PATH its service will have.
+as_service() {
+    sudo -u "${SERVICE_USER}" -H env -i \
+        HOME="${SERVICE_HOME}" USER="${SERVICE_USER}" LANG=C.UTF-8 \
+        PATH="${SERVICE_HOME}/.local/bin:${SERVICE_HOME}/.npm-global/bin:/usr/local/bin:/usr/bin:/bin" \
+        ${JAVA_HOME:+JAVA_HOME="${JAVA_HOME}"} \
+        "$@"
+}
+
+# Writes stdin to FILE as the service account, owner-only, replacing it.
+# The content goes to a file mktemp creates exclusively beside FILE, never
+# to a fixed name, so a link a job planted next to FILE is not written
+# through; the system tools are found on a PATH the account cannot change,
+# and the temporary file is removed when the write fails.
+write_as_service() {
+    as_service /bin/sh -c 'PATH=/usr/bin:/bin; umask 077
+        tmp="$(mktemp "$1.XXXXXXXX")" || exit 1
+        if cat > "${tmp}" && mv -fT "${tmp}" "$1"; then exit 0; fi
+        rm -f "${tmp}"; exit 1' _ "$1"
+}
+
+# The major and minor version of the Maven at PATH ("3 9"), or "0 0".
+maven_version() {
+    local version
+    version="$("$1" -v 2>/dev/null | sed -n '1s/^Apache Maven \([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2/p' || true)"
+    printf '%s\n' "${version:-0 0}"
+}
+
+# The first installed JDK of the expected major, or nothing.
+jdk_dir() {
+    local dir
+    for dir in /usr/lib/jvm/java-"${EXPECTED_JDK_MAJOR}"-openjdk-*; do
+        if [ -x "${dir}/bin/java" ]; then
+            printf '%s\n' "${dir}"
+            return 0
+        fi
+    done
+}
+
+# ── 1. Account ──────────────────────────────────────────────────────
+
+echo "Setting up ${SERVER} as a FlowTree agent host (service account: ${SERVICE_USER})"
+sudo -v
+
+if ! getent passwd "${SERVICE_USER}" >/dev/null; then
+    echo "  Creating the ${SERVICE_USER} account"
+    sudo useradd --create-home --user-group --shell /bin/bash "${SERVICE_USER}"
+fi
+SERVICE_HOME="$(getent passwd "${SERVICE_USER}" | cut -d: -f6)"
+AGENT_HOME="${SERVICE_HOME}/flowtree-agent"
+JAVA_HOME=""
+as_service /bin/sh -c 'umask 022 && mkdir -p "$1"' _ "${AGENT_HOME}"
+
+# ── 2. Tools ────────────────────────────────────────────────────────
+
+PACKAGES=()
+[ -n "$(jdk_dir)" ] || PACKAGES+=("openjdk-${EXPECTED_JDK_MAJOR}-jdk-headless")
+for tool in jq:jq ss:iproute2 ps:procps; do
+    command -v "${tool%%:*}" >/dev/null 2>&1 || PACKAGES+=("${tool#*:}")
+done
+NEED_CLAUDE=false
+if ! as_service /bin/sh -c 'command -v claude' >/dev/null; then
+    NEED_CLAUDE=true
+    command -v npm >/dev/null 2>&1 || PACKAGES+=(nodejs npm)
+fi
+if [ "${#PACKAGES[@]}" -gt 0 ]; then
+    echo "  Installing ${PACKAGES[*]}"
+    sudo apt-get update -qq
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${PACKAGES[@]}"
+fi
+JAVA_HOME="$(jdk_dir)"
+if [ -z "${JAVA_HOME}" ]; then
+    echo "ERROR: no JDK ${EXPECTED_JDK_MAJOR} under /usr/lib/jvm after installing it." >&2
+    exit 1
+fi
+echo "  ✓ JDK ${EXPECTED_JDK_MAJOR} at ${JAVA_HOME}"
+
+# Maven: the version the CI image builds with, from Apache, unless a 3.9 or
+# later Maven is already where the service account's PATH finds it first.
+MVN_FOUND="$(as_service /bin/sh -c 'command -v mvn' || true)"
+MVN_MAJOR=0
+MVN_MINOR=0
+[ -z "${MVN_FOUND}" ] || read -r MVN_MAJOR MVN_MINOR <<< "$(maven_version "${MVN_FOUND}")"
+if [ "${MVN_MAJOR}" -lt 3 ] || { [ "${MVN_MAJOR}" -eq 3 ] && [ "${MVN_MINOR}" -lt 9 ]; }; then
+    MAVEN_VERSION="$(sed -n 's/^ARG MAVEN_VERSION=//p' "${MAVEN_DOCKERFILE}" | head -1)"
+    if ! [[ "${MAVEN_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        echo "ERROR: could not read a MAVEN_VERSION of the form MAJOR.MINOR.PATCH from ${MAVEN_DOCKERFILE}." >&2
+        exit 1
+    fi
+    echo "  Installing Apache Maven ${MAVEN_VERSION} (found: ${MVN_FOUND:-none}, which jobs cannot use)"
+    MAVEN_URL="https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.tar.gz"
+    WORK="$(mktemp -d)"
+    trap 'rm -rf "${WORK}"' EXIT
+    curl -fsSL -o "${WORK}/maven.tar.gz" "${MAVEN_URL}"
+    curl -fsSL -o "${WORK}/maven.tar.gz.sha512" "${MAVEN_URL}.sha512"
+    if [ "$(sha512sum "${WORK}/maven.tar.gz" | cut -d' ' -f1)" != "$(cut -d' ' -f1 "${WORK}/maven.tar.gz.sha512")" ]; then
+        echo "ERROR: the Maven download does not match its published checksum." >&2
+        exit 1
+    fi
+    sudo tar -xzf "${WORK}/maven.tar.gz" -C /opt
+    sudo chown -R root:root "/opt/apache-maven-${MAVEN_VERSION}"
+    sudo ln -sfn "/opt/apache-maven-${MAVEN_VERSION}" /opt/maven
+    sudo ln -sfn /opt/maven/bin/mvn /usr/local/bin/mvn
+fi
+echo "  ✓ $(as_service mvn -v 2>/dev/null | head -1)"
+
+# The claude CLI goes under the account's own npm prefix, which the host
+# Server's launcher puts on PATH, so updating it never needs root.
+if [ "${NEED_CLAUDE}" = true ]; then
+    echo "  Installing the claude CLI for ${SERVICE_USER}"
+    as_service /bin/sh -c 'npm install -g -s --prefix "$HOME/.npm-global" @anthropic-ai/claude-code'
+fi
+echo "  ✓ claude $(as_service claude --version 2>/dev/null | head -1)"
+
+# ── 3. Nodes and agent settings ─────────────────────────────────────
+
+CPUS="$(nproc)"
+MEMORY_GB="$(awk '/^MemTotal:/ { print int($2 / 1048576) }' /proc/meminfo)"
+GPU="none"
+if [ -r /proc/driver/nvidia/version ]; then
+    GPU="NVIDIA $(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -1 || true)"
+fi
+DOCKER="no"
+command -v docker >/dev/null 2>&1 && DOCKER="yes"
+
+NODES_FILE="${AGENT_HOME}/nodes.properties"
+ENV_FILE="${AGENT_HOME}/agent.env"
+if [ "${RECONFIGURE}" = true ] || ! sudo test -f "${NODES_FILE}"; then
+    echo ""
+    echo "  Detected: ${CPUS} CPUs, ${MEMORY_GB} GB memory, GPU: ${GPU}, Docker: ${DOCKER}"
+    proposed=0
+    if [ "${DOCKER}" = yes ]; then
+        by_cpu=$(( (CPUS - RESERVED_CPUS) / CONTAINER_CPUS ))
+        by_memory=$(( (MEMORY_GB - RESERVED_MEMORY_GB) / CONTAINER_MEMORY_GB ))
+        proposed=$(( by_cpu < by_memory ? by_cpu : by_memory ))
+        [ "${proposed}" -ge 0 ] || proposed=0
+    fi
+    HOST_NODES="${HOST_NODES:-$(ask "  Nodes that run jobs on this host (with its GPU)" 1)}"
+    require_count "${HOST_NODES}"
+    CONTAINER_NODES="${CONTAINER_NODES:-$(ask "  Nodes that run each job in a container (${CONTAINER_CPUS} CPUs, ${CONTAINER_MEMORY_GB} GB each)" "${proposed}")}"
+    require_count "${CONTAINER_NODES}"
+    if [ "$(( HOST_NODES + CONTAINER_NODES ))" -eq 0 ]; then
+        echo "ERROR: a host needs at least one Node." >&2
+        exit 1
+    fi
+    if [ "${CONTAINER_NODES}" -gt 0 ] && [ "${DOCKER}" != yes ]; then
+        echo "ERROR: container Nodes need Docker, which is not installed here." >&2
+        exit 1
+    fi
+    {
+        echo "# Written by tools/bin/fleet linux host for ${SERVER} (${CPUS} CPUs, ${MEMORY_GB} GB, GPU: ${GPU})."
+        echo "# Run it again with --reconfigure to change the Nodes; see"
+        echo "# flowtree/runtime/agent/linux/nodes.properties.example for what each key means."
+        i=0
+        while [ "${i}" -lt "${HOST_NODES}" ]; do
+            printf '\nnodes.%d.kind=native\n' "${i}"
+            i=$((i + 1))
+        done
+        n=0
+        while [ "${n}" -lt "${CONTAINER_NODES}" ]; do
+            printf '\nnodes.%d.kind=docker\n' "${i}"
+            printf 'nodes.%d.labels.platform=linux\n' "${i}"
+            printf 'nodes.%d.image=flowtree/agent:latest\n' "${i}"
+            printf 'nodes.%d.cpus=%d\n' "${i}" "${CONTAINER_CPUS}"
+            printf 'nodes.%d.memory=%dg\n' "${i}" "${CONTAINER_MEMORY_GB}"
+            i=$((i + 1))
+            n=$((n + 1))
+        done
+    } | write_as_service "${NODES_FILE}"
+    echo "  ✓ Wrote ${NODES_FILE}: ${HOST_NODES} host Node(s), ${CONTAINER_NODES} container Node(s)"
+else
+    echo "  ✓ Keeping ${NODES_FILE} (--reconfigure writes it again)"
+fi
+
+if sudo grep -q '^nodes\.[0-9]*\.kind=docker' "${NODES_FILE}" \
+        && ! grep -qx docker <<< "$(id -nG "${SERVICE_USER}" | tr ' ' '\n')"; then
+    echo "  Adding ${SERVICE_USER} to the docker group, for its container Nodes"
+    sudo usermod -aG docker "${SERVICE_USER}"
+fi
+
+if [ "${RECONFIGURE}" = true ] || ! sudo test -f "${ENV_FILE}"; then
+    if [ -z "${CONTROLLER}" ]; then
+        if [ "${ASSUME_YES}" = true ] || ! have_tty; then
+            echo "ERROR: give the controller's address with --controller (or FLOWTREE_ROOT_HOST)." >&2
+            exit 1
+        fi
+        printf '  Controller host, as this machine reaches it: ' > /dev/tty
+        IFS= read -r CONTROLLER < /dev/tty
+    fi
+    ROOT_HOST="${CONTROLLER%%:*}"
+    ROOT_PORT="7766"
+    case "${CONTROLLER}" in *:*) ROOT_PORT="${CONTROLLER##*:}" ;; esac
+    case "${ROOT_HOST}" in
+        ""|*[!A-Za-z0-9.-]*)
+            echo "ERROR: the controller must be HOST or HOST:PORT (got '${CONTROLLER}')." >&2
+            exit 1
+            ;;
+    esac
+    case "${ROOT_PORT}" in
+        ""|*[!0-9]*)
+            echo "ERROR: the controller must be HOST or HOST:PORT (got '${CONTROLLER}')." >&2
+            exit 1
+            ;;
+    esac
+    TOKEN="${CLAUDE_CODE_OAUTH_TOKEN:-}"
+    if [ -n "${TOKEN_FILE}" ]; then
+        TOKEN="$(head -1 "${TOKEN_FILE}")"
+    elif [ -z "${TOKEN}" ]; then
+        if ! have_tty; then
+            echo "ERROR: no terminal to ask for the Claude token on; pass --token-file." >&2
+            exit 1
+        fi
+        printf '  Claude token for the agent (from "claude setup-token"; input hidden): ' > /dev/tty
+        IFS= read -rs TOKEN < /dev/tty
+        printf '\n' > /dev/tty
+    fi
+    if [ -z "${TOKEN}" ]; then
+        echo "ERROR: the agent needs a Claude token." >&2
+        exit 1
+    fi
+    {
+        echo "# Written by tools/bin/fleet linux host for ${SERVER}. Holds a credential: keep it"
+        echo "# owner-only. See flowtree/runtime/agent/linux/agent.env.example for every setting."
+        printf 'CLAUDE_CODE_OAUTH_TOKEN=%q\n' "${TOKEN}"
+        printf 'FLOWTREE_ROOT_HOST=%q\n' "${ROOT_HOST}"
+        printf 'FLOWTREE_ROOT_PORT=%q\n' "${ROOT_PORT}"
+        printf 'FLOWTREE_NODE_ID=%q\n' "${SERVER}"
+        printf 'JAVA_HOME=%q\n' "${JAVA_HOME}"
+        # The launcher runs the java it finds first; this one is the JDK above,
+        # whatever the system's default java is. The rest is its default list.
+        printf 'FLOWTREE_AGENT_PATH=%q\n' \
+            "${JAVA_HOME}/bin:/usr/local/bin:${SERVICE_HOME}/.local/bin:${SERVICE_HOME}/.npm-global/bin"
+        echo "AGENT_JVM_OPTS=-Xmx2048m"
+        echo 'GIT_USER_NAME="Flowtree Coding Agent"'
+        printf 'GIT_USER_EMAIL=%q\n' "${GIT_EMAIL}"
+    } | write_as_service "${ENV_FILE}"
+    TOKEN=""
+    echo "  ✓ Wrote ${ENV_FILE} (controller ${ROOT_HOST}:${ROOT_PORT})"
+else
+    echo "  ✓ Keeping ${ENV_FILE} (--reconfigure writes it again)"
+fi
+
+# ── 4. Deploy runner ────────────────────────────────────────────────
+
+echo ""
+"${SCRIPT_DIR}/fleet.sh" install --instance "deploy-agent-${SERVER}" --user "${SERVICE_USER}"
+
+# ── 5. First install of the host Server ─────────────────────────────
+
+echo ""
+if [ "$(systemctl show -p ActiveState --value "${AGENT_UNIT}.service" 2>/dev/null)" = active ]; then
+    echo "The host Server is already running here. Deploys of the Deploy Controller Stack"
+    echo "workflow update it, after draining the controller; nothing more to do."
+    exit 0
+fi
+
+# The origin decides what the service account clones and runs, so it is read
+# the way the runner install reads it: only through git metadata that no
+# account but root and you can change (fleet.sh repository).
+if ! REPOSITORY="$("${SCRIPT_DIR}/fleet.sh" repository)"; then
+    echo "ERROR: ${CHECKOUT} has no trusted github.com origin to build the host Server from (see above)." >&2
+    exit 1
+fi
+# Jobs run as the service account and can rewrite a clone left by an earlier
+# run (its origin, its checkout), so it is never reused: SOURCE is recloned
+# from the origin read above, with the account's global git config ignored.
+SOURCE="${AGENT_HOME}/source"
+echo "Installing the host Server from ${REPOSITORY} ${REF} (into ${SOURCE})"
+as_service /bin/rm -rf "${SOURCE}"
+as_service GIT_CONFIG_GLOBAL=/dev/null git clone -q --depth 1 --branch "${REF}" \
+    "https://github.com/${REPOSITORY}.git" "${SOURCE}"
+
+# The first run builds, stages everything and stops because the unit is not
+# registered. Registering it is the one step that needs root; it runs from
+# this checkout, which the service account cannot change, never from SOURCE.
+# The installer renders the unit only after a successful build and staging,
+# so a unit left by an earlier run is removed first: the file existing then
+# proves this run got that far, whatever the installer's status says.
+INSTALLER="${SOURCE}/flowtree/runtime/agent/linux/install.sh"
+if [ "$(systemctl show -p LoadState --value "${AGENT_UNIT}.service" 2>/dev/null)" != loaded ]; then
+    RENDERED="${AGENT_HOME}/conf/${AGENT_UNIT}.service"
+    as_service /bin/rm -f "${RENDERED}"
+    as_service /bin/bash "${INSTALLER}" || true
+    if ! sudo test -f "${RENDERED}"; then
+        echo "ERROR: the install did not get as far as rendering ${RENDERED}; see its output above." >&2
+        exit 1
+    fi
+    sudo "${REGISTER_SCRIPT}" "${AGENT_UNIT}" "${RENDERED}"
+    as_service /bin/bash "${INSTALLER}" --no-build
+else
+    as_service /bin/bash "${INSTALLER}"
+fi
+
+echo ""
+echo "Done: ${SERVER} runs a FlowTree host Server connected to the controller, and"
+echo "every deploy of the Deploy Controller Stack workflow now installs to it."
+echo "  Agent log: ${AGENT_HOME}/logs/agent.log"
+echo "  Runner:    tools/bin/fleet linux status --instance deploy-agent-${SERVER}"
