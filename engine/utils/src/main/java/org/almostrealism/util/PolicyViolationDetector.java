@@ -568,7 +568,9 @@ public abstract class PolicyViolationDetector implements ConsoleFeatures {
 	 * Returns a copy of {@code text} with the contents of line, block, and Javadoc comments and
 	 * of string/char literals replaced by spaces, preserving length and newlines so that
 	 * character offsets and line numbers are unchanged. String and char literals keep their
-	 * quotes, so a masked literal is still recognisable as one.
+	 * quotes, so a masked literal is still recognisable as one. A text block
+	 * ({@code """ ... """}) is recognised before an ordinary quote, so the quotes inside it
+	 * never end it early and expose its contents.
 	 *
 	 * @param text  the source text
 	 * @return      the masked text
@@ -590,6 +592,19 @@ public abstract class PolicyViolationDetector implements ConsoleFeatures {
 				}
 				if (i < n) out[i++] = ' ';
 				if (i < n) out[i++] = ' ';
+			} else if (text.startsWith("\"\"\"", i)) {
+				i += 3;
+				while (i < n && !text.startsWith("\"\"\"", i)) {
+					if (text.charAt(i) == '\\' && i + 1 < n) {
+						out[i++] = ' ';
+						if (text.charAt(i) != '\n') out[i] = ' ';
+						i++;
+						continue;
+					}
+					if (text.charAt(i) != '\n') out[i] = ' ';
+					i++;
+				}
+				i = Math.min(n, i + 3);
 			} else if (c == '"' || c == '\'') {
 				char quote = c;
 				i++;

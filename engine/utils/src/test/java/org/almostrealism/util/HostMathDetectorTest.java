@@ -99,6 +99,19 @@ public class HostMathDetectorTest extends PolicyDetectorTestBase {
 		}
 	}
 
+	/**
+	 * Host math written inside a text block is string content, not code: the quotes within
+	 * the block must not end it early, on one line or across several.
+	 */
+	@Test(timeout = 10000)
+	public void ignoresTextBlockContents() throws IOException {
+		String q = "\"";
+		Assert.assertEquals(List.of(), rules(body("String s = " + q + q + q,
+				q + " a.getX() * 2 " + q, "a.addTo(b);", q + q + q + ";")));
+		Assert.assertEquals(List.of(HostMathDetector.VECTOR_RULE), rules(body(
+				"String s = " + q + q + q, q + " x " + q + q + q + ";", "a.addTo(b);")));
+	}
+
 	/** {@code .evaluate()} inside a multi-line {@code func(...)} lambda is reported. */
 	@Test(timeout = 10000)
 	public void detectsEvaluateInsideFunc() throws IOException {
