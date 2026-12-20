@@ -184,6 +184,67 @@ class TestRateLimit(unittest.TestCase):
     def test_request_without_token_or_client_is_unknown(self):
         self.assertEqual("unknown", _limiter()._client_key({"headers": []}))
 
+    def test_scheme_case_does_not_change_the_bucket(self):
+        limiter = _limiter()
+        job = self._temp_token("ws-3", "job-3")
+        for credential in (_STATIC, job):
+            keys = {limiter._client_key({
+                "headers": [(b"authorization", f"{scheme} {credential}".encode())],
+                "client": ("10.0.0.5", 1)}) for scheme in ("Bearer", "bearer", "BEARER")}
+            self.assertEqual(1, len(keys), credential)
+            self.assertFalse(next(iter(keys)).startswith("ip:"), credential)
+
+    def test_lowercase_scheme_cannot_escape_the_session_ceiling(self):
+        limiter = _limiter(rpm=1)
+        for i in range(auth.SESSIONS_PER_STATIC_TOKEN):
+            scheme = "bearer" if i % 2 else "Bearer"
+            scope = {"type": "http", "path": "/", "client": ("10.0.0.1", 1),
+                     "headers": [(b"authorization", f"{scheme} {_SHARED}".encode()),
+                                 (b"mcp-session-id", f"mix-{i}".encode())]}
+            self.assertEqual(0, limiter._admit(limiter._client_buckets(scope), 1.0))
+        scope = {"headers": [(b"authorization", f"bearer {_SHARED}".encode()),
+                             (b"mcp-session-id", b"mix-fresh")],
+                 "client": ("10.0.0.99", 1)}
+        self.assertGreater(limiter._admit(limiter._client_buckets(scope), 1.0), 0)
+
+
+class TestBearerScheme(unittest.TestCase):
+    """Authentication and the limiter read the Authorization header alike."""
+
+    def test_scheme_is_case_insensitive(self):
+        for header in ("Bearer abc", "bearer abc", "BEARER  abc ", "bEaReR abc"):
+            self.assertEqual("abc", auth._bearer_token(header), header)
+
+    def test_other_schemes_and_malformed_headers_are_not_bearer(self):
+        for header in ("", None, "Basic abc", "Bearerabc", "Token abc", "abc"):
+            self.assertIsNone(auth._bearer_token(header), header)
+        self.assertEqual("", auth._bearer_token("Bearer "))
+
+    def test_authentication_accepts_the_lowercase_scheme(self):
+        reached = []
+
+        async def app(scope, receive, send):
+            reached.append(scope)
+            await _ok_app(scope, receive, send)
+
+        middleware = auth.BearerAuthMiddleware(
+            app, [{"value": _STATIC, "scopes": ["read"], "label": "ops"}])
+        for scheme, expected in (("bearer", 200), ("Bearer", 200), ("Basic", 401)):
+            scope = {"type": "http", "path": "/mcp", "client": ("10.0.0.1", 1),
+                     "headers": [(b"authorization", f"{scheme} {_STATIC}".encode()),
+                                 (b"host", b"localhost")]}
+            sent = []
+
+            async def send(message):
+                sent.append(message)
+
+            async def receive():
+                return {"type": "http.request"}
+
+            asyncio.run(middleware(scope, receive, send))
+            self.assertEqual(expected, sent[0]["status"], scheme)
+        self.assertEqual(2, len(reached))
+
 
 class _Response:
     """A minimal ``urlopen`` response carrying a proxy envelope."""

@@ -565,9 +565,10 @@ exist. Each refusal carries a machine-readable `refusal` code:
 - `preflight:task-closed`, `preflight:task-declined`, `preflight:task-merged` — the
   `task_id` given is closed, declined, or its workstream's pull request merged after
   the task was last updated. Without `task_id`, every task the prompt names gets the
-  same check; with it, other tasks the prompt names are context. `preflight:unverifiable` — that pull request lookup could
-  not be made (GitHub or the controller did not answer), so the job is not dispatched
-  on an unchecked assumption.
+  same check; with it, other tasks the prompt names are context. `preflight:unverifiable` — the
+  task record or that pull request lookup could not be read (the tracker, GitHub or the
+  controller did not answer, or reported a merged pull request without its merge time), so
+  the job is not dispatched on an unchecked assumption.
 - `preflight:plan-not-approved` — the prompt asks to implement a `docs/plans/` document
   whose header status is not `approved` or `in-progress`, including a document read
   with no front matter or an invalid status (only an unreadable document passes).
@@ -1093,6 +1094,8 @@ unscoped/superadmin token.
 ### Security
 
 - Timing-safe token comparison (`hmac.compare_digest`)
+- The `Authorization` scheme is read case-insensitively (`Bearer`, `bearer`), in one
+  place, so authentication and the rate limiter always see the same caller
 - Per-caller rate limiting (60 req/min sliding window), keyed per job for a job's
   temporary token and per token and MCP session for a static token, so one busy
   session does not throttle another. A refused call gets a structured 429 body

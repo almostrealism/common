@@ -405,7 +405,14 @@ to come out, and making a boolean mandatory just teaches callers to pass `true`.
   - `pr` — a pushed commit *and* an open PR. PR-creation failure then fails the job.
   - `base-sync` — the branch's remote head must contain the base head (F8).
   - `report` — the job is expected to change nothing. Its deliverable is its `job_report_blocked`
-    or `send_message` result. Only probe jobs may use it, and the action log (§5) shows it.
+    or `send_message` result. This is the one deliverable the controller cannot check against the
+    remote, so it is a weaker contract: a job that declares `report` is never FAILED for
+    publishing nothing. The submit API has no job-kind field, so nothing yet restricts `report` to
+    probe jobs; any submission may declare it. What bounds it is visibility: the deliverable is
+    recorded on the job and in the action log (§5), and the weekly audit (§5.4) counts `report`
+    jobs per submitter. Whether `report` should be refused for orchestrator tokens, or reserved
+    for an explicit probe permission, is open question 3; until it is answered, declaring
+    `report` is how a submitter opts out of the check, and the audit is how that is seen.
 - The controller checks the deliverable **after publishing**, against the remote, not the agent's
   word:
   - A job that exits cleanly without its deliverable is **FAILED** with
@@ -865,6 +872,8 @@ week and evaluates **mechanical rules**, each with a count and examples:
 8. **Spend.** Spend per caller per day against the F9 ceilings.
 9. **Refusals.** Refusals by code. A rising count shows where callers keep hitting a guard, which
    is either a tool to fix or a misuse to report.
+10. **Unchecked deliverables.** Jobs that declared `report` per caller, with their prompts' heads.
+    `report` is the one deliverable F1 cannot check, so this count is what bounds its use.
 
 The audit job has read access to the log and to job records, and no submit scope. Its report is
 committed, so it can be diffed week over week.
@@ -1047,8 +1056,9 @@ A first increment, on this branch beside the plan:
 - **Stage 1, in part.** An **optional** `deliverable` (`commit`, `commit:<path-glob>`, `report`),
   threaded through the job and its wire form; a job that ends without it, including one whose
   commit was not pushed, is FAILED with `deliverableMissing=`. Making it required waits on the
-  submitter migration in concern 11. `artifact:`, `pr`, `base-sync` and the ignored-path report are
-  not built.
+  submitter migration in concern 11. `report` is accepted from any submitter (see F1 and open
+  question 3); nothing restricts it to probe jobs. `artifact:`, `pr`, `base-sync` and the
+  ignored-path report are not built.
 - **Stage 3, in part.** Prompt id checks beside kind words, `task_id` preflight, the
   plan-status preflight, and the tracker's refusal of an unknown `workstream_id`. The explicit
   `workstream_id` argument of `workstream_submit_task` is not yet validated.

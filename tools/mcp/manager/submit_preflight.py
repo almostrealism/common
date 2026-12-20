@@ -140,8 +140,11 @@ def _merged_since(task: dict) -> tuple:
         return None, _merged_lookup_refusal(task, detail or "pull request lookup failed")
     if not lookup.get("found"):
         return None, None
-    pr = lookup.get("pr") or {}
-    merged_at = pr.get("merged_at") or ""
+    pr = lookup.get("pr")
+    merged_at = pr.get("merged_at") if isinstance(pr, dict) else None
+    if not merged_at:
+        return None, _merged_lookup_refusal(
+            task, "the lookup reported a merged pull request without its merge time")
     updated_at = task.get("updated_at") or task.get("created_at") or ""
     if merged_at and updated_at and merged_at > updated_at:
         return pr, None
@@ -165,10 +168,16 @@ def task_preflight(task_id: str) -> Optional[dict]:
         A failure dict with a ``preflight:*`` refusal code naming the record
         that caused it, or None when the task still needs doing.
     """
+    task_id = task_id.strip()
     error = id_guard.require_existing("task", task_id)
     if error:
         return error
-    task = (server._tracker_get(f"/v1/tasks/{task_id}") or {}).get("task") or {}
+    answer = server._tracker_get(f"/v1/tasks/{task_id}")
+    task = answer.get("task") if isinstance(answer, dict) else None
+    if not isinstance(task, dict) or task.get("id") != task_id:
+        return {"ok": False, "refusal": "preflight:unverifiable", "task_id": task_id,
+                "error": f"Could not read task {task_id} from the tracker to check whether "
+                         "it is still open. Retry once the tracker answers."}
     server._require_tracker_record_in_scope(task, "task")
     if task.get("status") == "closed":
         return {"ok": False, "refusal": "preflight:task-closed", "task_id": task_id,

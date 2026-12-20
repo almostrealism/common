@@ -187,6 +187,27 @@ def _require_workspace(workspace_id: Optional[str]) -> None:
         )
 
 
+def _bearer_token(auth_header: str) -> Optional[str]:
+    """Return the credential of a ``Bearer`` Authorization header.
+
+    RFC 7235 declares the scheme name case-insensitive, so ``Bearer``,
+    ``bearer`` and ``BEARER`` are all accepted. Authentication, the rate
+    limiter and the per-request token decode all parse the header here, so
+    the identity a request is authenticated as is the identity it is
+    throttled as.
+
+    Args:
+        auth_header: The raw ``Authorization`` header value.
+
+    Returns:
+        The stripped credential, or None when the header is not a Bearer one.
+    """
+    scheme, _, credential = (auth_header or "").partition(" ")
+    if scheme.lower() != "bearer":
+        return None
+    return credential.strip()
+
+
 # ---------------------------------------------------------------------------
 # HMAC temp-token validation and minting
 # ---------------------------------------------------------------------------
@@ -353,11 +374,9 @@ def _decode_current_request_token_full(
             return None, None, None, "no_auth_header"
         if not auth_header:
             return None, None, None, "no_auth_header"
-        # RFC 7235 declares the scheme name case-insensitive.
-        if not (auth_header.startswith("Bearer ")
-                or auth_header.startswith("bearer ")):
+        token_value = _bearer_token(auth_header)
+        if token_value is None:
             return None, None, None, "non_bearer_scheme"
-        token_value = auth_header[7:].strip()
         result = _validate_temp_token(token_value)
         if result is None:
             return None, None, None, "not_temp_token"
@@ -606,8 +625,8 @@ class BearerAuthMiddleware:
             headers = dict(scope.get("headers", []))
             auth = headers.get(b"authorization", b"").decode("utf-8", errors="replace")
 
-            if auth.startswith("Bearer "):
-                token_value = auth[7:].strip()
+            token_value = _bearer_token(auth)
+            if token_value is not None:
                 # Timing-safe comparison: iterate all entries to prevent
                 # timing side-channels that reveal token existence.
                 matched_scopes = None
@@ -764,8 +783,8 @@ class RateLimitMiddleware:
         """
         headers = dict(scope.get("headers", []))
         auth = headers.get(b"authorization", b"").decode("utf-8", errors="replace")
-        if auth.startswith("Bearer "):
-            token = auth[7:].strip()
+        token = _bearer_token(auth)
+        if token is not None:
             temp = _validate_temp_token(token)
             if temp is not None:
                 return [(f"job:{temp[2]}/{temp[3]}", self.rpm)]

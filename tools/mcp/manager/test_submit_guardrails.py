@@ -228,6 +228,41 @@ class TestTaskPreflight(_SubmitTestBase):
         self.assertEqual("preflight:task-closed", result["refusal"])
         self.assertEqual(closed, result["task_id"])
 
+    def test_found_merge_without_its_record_is_refused_as_unverifiable(self):
+        self._task(workstream_id="ws-9")
+        for lookup in ({"ok": True, "found": True},
+                       {"ok": True, "found": True, "pr": None},
+                       {"ok": True, "found": True, "pr": "#1378"},
+                       {"ok": True, "found": True, "pr": {"number": 1378}},
+                       {"ok": True, "found": True, "pr": {"number": 1378, "merged_at": ""}}):
+            with patch.object(server, "_resolve_github_repo",
+                              return_value=("org", "repo", "feature/x", None)), \
+                    patch.object(server, "_find_pr_by_branch", return_value=lookup):
+                result = self.submit("Fix.", task_id=_REAL_TASK)
+            self.assertFalse(result["ok"], lookup)
+            self.assertEqual("preflight:unverifiable", result["refusal"], lookup)
+            self.assertIn("without its merge time", result["error"], lookup)
+        self.mocks["post"].assert_not_called()
+
+    def test_unreadable_task_record_after_the_id_check_is_unverifiable(self):
+        self._task(status="closed")
+        verified = self.mocks["tracker"].side_effect
+        for second in ({"ok": False, "error": "Tracker unreachable"}, {}, None,
+                       {"ok": True}, {"ok": True, "task": None},
+                       {"ok": True, "task": {"id": str(uuid.uuid4()), "status": "open"}}):
+            answers = iter([verified(f"/v1/tasks/{_REAL_TASK}"), second])
+            self.mocks["tracker"].side_effect = lambda path, *a, **k: next(answers)
+            result = self.submit("Fix.", task_id=_REAL_TASK)
+            self.assertFalse(result["ok"], second)
+            self.assertEqual("preflight:unverifiable", result["refusal"], second)
+            self.assertEqual(_REAL_TASK, result["task_id"], second)
+        self.mocks["post"].assert_not_called()
+
+    def test_task_id_with_surrounding_whitespace_is_checked(self):
+        self._task(status="closed")
+        result = self.submit("Fix.", task_id=f"  {_REAL_TASK}\n")
+        self.assertEqual("preflight:task-closed", result["refusal"])
+
     def test_merge_before_last_update_is_submitted(self):
         self._task(workstream_id="ws-9", updated_at="2026-12-19T09:00:00Z")
         with patch.object(server, "_resolve_github_repo",
