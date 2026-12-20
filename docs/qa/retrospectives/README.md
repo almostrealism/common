@@ -70,6 +70,7 @@ derived or enforced by this check at all.
 | `RETRO-<YYYYMMDD>.md` | One run's findings report |
 | `ledger.tsv` | One row per run: window, counts, newest activity seen, proposal slugs, report path |
 | `ASSESSMENT-<YYYYMMDD>-<slug>.md` | A one-off investigation of a single automation incident, written outside the retrospective round; its open questions are tracked as tracker tasks, not carried out from the file |
+| `autonomy/` | The reports and ledger of the agent-autonomy round, a separate recurring round that looks back over the same activity for compute-allocation work people still do by hand; see `autonomy/README.md` |
 
 ### The survey ledger
 
