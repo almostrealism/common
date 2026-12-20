@@ -24,10 +24,8 @@ import java.util.List;
  * Every place one sample's content was obtained from, in the order they were recorded, as
  * held by its {@link WaveDetails}. Because records are keyed by content, the same sound
  * obtained from two packs is one record with two origins. An origin equal to one already
- * held (all three components equal) is never held twice.
- *
- * <p>The first origin is the one an earlier release, which knew only a single origin,
- * stored and reads; the rest follow it.</p>
+ * held (all three components equal) is never held twice. The order is kept when the record
+ * is stored, so the first origin recorded is still first after the library is reopened.
  */
 public final class SampleOrigins {
 	/** The recorded origins, first recorded first; never holds {@code null} or two equal origins. */

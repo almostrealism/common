@@ -1476,8 +1476,7 @@ public class WaveDetails implements CodeFeatures, Node {
 	/**
 	 * Returns every place this sample's content was obtained from, as recorded by the importer.
 	 * The origins are held by this record and are read and changed through the returned
-	 * {@link SampleOrigins}: its {@linkplain SampleOrigins#first() first} origin is the one an
-	 * earlier release, which knew only one origin per sample, stored and reads.
+	 * {@link SampleOrigins}, first recorded first.
 	 *
 	 * @return this record's origins, changed in place; empty when none was recorded
 	 */
