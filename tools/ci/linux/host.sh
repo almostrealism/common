@@ -20,6 +20,8 @@ set -euo pipefail
 #      with: records GitHub's host keys (read from its API over HTTPS) and,
 #      when GitHub does not accept the account's key, generates one if there
 #      is none, prints it to be added to GitHub and waits until it is.
+#      Container Nodes get a copy of the same key (step 4), owned by the
+#      account their image runs as, through SSH_KEY_DIR.
 #   4. Detects the machine (CPUs, memory, NVIDIA GPU, Docker), proposes how
 #      many Nodes to run and writes the account's nodes.properties and
 #      agent.env from the answers. GPU Nodes need no configuration: the host
@@ -343,6 +345,33 @@ trust_github_host_keys() {
         done' _ "$1"
 }
 
+# The numeric user ID that IMAGE's containers run as, or nothing when IMAGE
+# is not on this machine (it is never pulled) or is not a plain image name.
+container_uid() {
+    local uid
+    case "$1" in
+        ""|-*|*[!A-Za-z0-9._/:@-]*) return 0 ;;
+    esac
+    sudo docker image inspect "$1" >/dev/null 2>&1 || return 0
+    uid="$(sudo docker run --rm --network none --entrypoint id "$1" -u 2>/dev/null || true)"
+    case "${uid}" in
+        ""|*[!0-9]*) return 0 ;;
+    esac
+    printf '%s\n' "${uid}"
+}
+
+# Writes stdin to FILE as root, owned by the numeric user ID OWNER (and the
+# group of the same number) with MODE, replacing it. FILE's directory must be
+# one only root can write: the temporary file is then changed and renamed
+# where no other account can swap it for a link.
+write_owned_by() {
+    sudo /bin/sh -c 'PATH=/usr/bin:/bin; umask 077
+        tmp="$(mktemp "$1.XXXXXXXX")" || exit 1
+        if cat > "${tmp}" && chown "$2:$2" "${tmp}" && chmod "$3" "${tmp}" \
+                && mv -fT "${tmp}" "$1"; then exit 0; fi
+        rm -f "${tmp}"; exit 1' _ "$1" "$2" "$3"
+}
+
 # ── 1. Account ──────────────────────────────────────────────────────
 
 echo "Setting up ${SERVER} as a FlowTree agent host (service account: ${SERVICE_USER})"
@@ -612,6 +641,37 @@ else
     echo "  ✓ Keeping ${ENV_FILE} (--reconfigure writes it again)"
 fi
 
+# Container Nodes clone with the same key, through SSH_KEY_DIR, which each
+# container mounts read-only at /home/agent/.ssh. A container runs as its
+# image's account, not the service account, so it gets a copy owned by that
+# account's ID, in a directory only root can write. The key is read as the
+# service account, so a link left in its place yields nothing it cannot read.
+AGENT_SSH_ROOT="/var/lib/flowtree-agent"
+AGENT_SSH_DIR="${AGENT_SSH_ROOT}/${SERVICE_USER}-ssh"
+KEY_DIR_CHANGED=false
+if sudo grep -q '^nodes\.[0-9]*\.kind=docker' "${NODES_FILE}"; then
+    CONTAINER_IMAGE="$(sudo sed -n 's/^nodes\.[0-9]*\.image=//p' "${NODES_FILE}" | head -n 1)"
+    CONTAINER_UID="$(container_uid "${CONTAINER_IMAGE}")"
+    if [ -z "${CONTAINER_UID}" ]; then
+        echo "  WARNING: the container image '${CONTAINER_IMAGE}' is not on this machine, so container" >&2
+        echo "    Nodes are not given the GitHub key; build it and run this again." >&2
+    elif ! sudo test -f "${GITHUB_KEY}"; then
+        echo "  WARNING: ${GITHUB_KEY} does not exist, so container Nodes are not given a GitHub key." >&2
+    else
+        sudo install -d -o root -g root -m 755 "${AGENT_SSH_ROOT}" "${AGENT_SSH_DIR}"
+        as_service cat "${GITHUB_KEY}" | write_owned_by "${AGENT_SSH_DIR}/id_ed25519" "${CONTAINER_UID}" 600  # temporary-identifier-ok: an SSH key type, not an id
+        write_owned_by "${AGENT_SSH_DIR}/known_hosts" "${CONTAINER_UID}" 644 <<< "${GITHUB_HOST_KEYS}"
+        if ! sudo grep -qxF "SSH_KEY_DIR=${AGENT_SSH_DIR}" "${ENV_FILE}"; then
+            {
+                as_service grep -v '^SSH_KEY_DIR=' "${ENV_FILE}" || true
+                printf 'SSH_KEY_DIR=%q\n' "${AGENT_SSH_DIR}"
+            } | write_as_service "${ENV_FILE}"
+            KEY_DIR_CHANGED=true
+        fi
+        echo "  ✓ Container Nodes clone with the same key (${AGENT_SSH_DIR}, user ID ${CONTAINER_UID})"
+    fi
+fi
+
 # ── 5. Deploy runner ────────────────────────────────────────────────
 
 echo ""
@@ -621,6 +681,18 @@ echo ""
 
 echo ""
 if [ "$(systemctl show -p ActiveState --value "${AGENT_UNIT}.service" 2>/dev/null)" = active ]; then
+    if [ "${KEY_DIR_CHANGED}" = true ]; then
+        echo "Container Nodes use the GitHub key once the host Server restarts."
+        case "$(ask "Restart it now? Jobs running on this host stop (yes/no)" no)" in
+            y|yes)
+                sudo systemctl restart "${AGENT_UNIT}.service"
+                echo "  ✓ Restarted ${AGENT_UNIT}"
+                ;;
+            *)
+                echo "  It restarts at the next deploy, or now with: sudo systemctl restart ${AGENT_UNIT}"
+                ;;
+        esac
+    fi
     echo "The host Server is already running here. Deploys of the Deploy Controller Stack"
     echo "workflow update it, after draining the controller; nothing more to do."
     exit 0

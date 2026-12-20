@@ -38,10 +38,16 @@ reinstalls it there. Nothing else is done on the machine, then or later.
    waits while you add it to GitHub: to the account the agents push as
    (Settings > SSH and GPG keys), or to the repository as a deploy key with
    write access. On a re-run that already reaches GitHub it only says so.
-   This is the key of the host Nodes. Container Nodes clone with the keys in
-   `SSH_KEY_DIR` (see `agent.env.example`), which the setup does not fill: the
-   container's account is not the service account, so it cannot read a key
-   that only the service account may.
+   Container Nodes clone with the same key. A container runs as its image's
+   own account, not `flowtree`, so step 4 gives it a copy owned by that
+   account's user ID (read from the image), with GitHub's host keys, in
+   `/var/lib/flowtree-agent/flowtree-ssh`, a directory only root can write,
+   and sets `SSH_KEY_DIR` to it in `agent.env`. The host account with the
+   same user ID, if there is one, can read that copy too. When the image is
+   not on the machine yet this is skipped with a warning; build it and run
+   the setup again. When the host Server is already running, the setup offers
+   to restart it so container Nodes pick the key up (jobs running on the host
+   stop); otherwise the next deploy does.
 4. Detects the CPUs, memory, NVIDIA GPU and Docker, proposes a number of
    Nodes, and writes `~flowtree/flowtree-agent/nodes.properties` and
    `agent.env`. A host Node on a GPU machine needs no configuration: the

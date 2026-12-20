@@ -518,5 +518,80 @@ class GithubAccessTests(unittest.TestCase):
         self.assertIn('[ "${ASSUME_YES}" != true ] && have_tty', step)
 
 
+class ContainerKeyTests(unittest.TestCase):
+    """Container Nodes clone with a copy of the service account's key that their account can read."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.log = os.path.join(self.dir, "docker.log")
+        with open(os.path.join(self.dir, "sudo"), "w") as handle:
+            handle.write('#!/bin/sh\nexec "$@"\n')
+        os.chmod(os.path.join(self.dir, "sudo"), 0o755)
+
+    def _docker(self, has_image=True, uid="1000"):
+        with open(os.path.join(self.dir, "docker"), "w") as handle:
+            handle.write('#!/bin/sh\necho "$*" >> "%s"\n' % self.log)
+            handle.write('[ "$1 $2" = "image inspect" ] && exit %d\n' % (0 if has_image else 1))
+            handle.write("printf '%%s\\n' '%s'\n" % uid)
+        os.chmod(os.path.join(self.dir, "docker"), 0o755)
+
+    def _uid(self, image):
+        return _run_function("container_uid", 'container_uid "%s"\n' % image, path_dir=self.dir)
+
+    def test_the_uid_is_read_from_the_image_without_a_network(self):
+        self._docker()
+        result = self._uid("flowtree/agent:latest")
+        self.assertEqual("1000\n", result.stdout, result.stderr)
+        with open(self.log) as handle:
+            self.assertIn("run --rm --network none --entrypoint id flowtree/agent:latest -u",
+                          handle.read())
+
+    def test_an_image_not_on_the_machine_is_never_pulled(self):
+        self._docker(has_image=False)
+        self.assertEqual("", self._uid("flowtree/agent:latest").stdout)
+        with open(self.log) as handle:
+            self.assertNotIn("run", handle.read())
+
+    def test_an_unusable_image_name_or_answer_gives_no_uid(self):
+        self._docker()
+        self.assertEqual("", self._uid("--privileged").stdout)
+        self.assertEqual("", self._uid("agent;rm").stdout)
+        self._docker(uid="agent")
+        self.assertEqual("", self._uid("flowtree/agent:latest").stdout)
+
+    @unittest.skipUnless(platform.system() == "Linux", "mv -T is GNU")
+    def test_the_copy_replaces_the_file_with_the_given_mode(self):
+        target = os.path.join(self.dir, "id_key")
+        with open(target, "w") as handle:
+            handle.write("old\n")
+        call = 'write_owned_by "%s" "%d" 600\n' % (target, os.getuid())
+        result = _run_function("write_owned_by", call, stdin="secret\n", path_dir=self.dir)
+        self.assertEqual(0, result.returncode, result.stderr)
+        with open(target) as handle:
+            self.assertEqual("secret\n", handle.read())
+        self.assertEqual(0o600, os.stat(target).st_mode & 0o777)
+        self.assertEqual(["docker.log", "id_key", "sudo"],
+                         sorted(n for n in os.listdir(self.dir) if n != "docker"))
+
+    def test_the_copy_is_made_only_for_container_nodes_under_a_root_only_directory(self):
+        src = _source()
+        step = src[src.index("# Container Nodes clone with the same key"):src.index("# ── 5. Deploy runner")]
+        self.assertIn("^nodes\\.[0-9]*\\.kind=docker", step)
+        self.assertIn('install -d -o root -g root -m 755 "${AGENT_SSH_ROOT}" "${AGENT_SSH_DIR}"', step)
+        self.assertIn('as_service cat "${GITHUB_KEY}" | write_owned_by', step)
+        self.assertIn('"${CONTAINER_UID}" 600', step)
+        self.assertIn("SSH_KEY_DIR=", step)
+        self.assertLess(src.index('ENV_FILE="${AGENT_HOME}/agent.env"'), src.index(step))
+
+    def test_a_running_server_is_restarted_only_when_asked(self):
+        src = _source()
+        running = src[src.index('ActiveState --value "${AGENT_UNIT}.service"'):]
+        offer = running[:running.index("nothing more to do")]
+        self.assertIn('[ "${KEY_DIR_CHANGED}" = true ]', offer)
+        self.assertIn('stop (yes/no)" no)', offer)
+        self.assertIn("y|yes)", offer)
+
+
 if __name__ == "__main__":
     unittest.main()
