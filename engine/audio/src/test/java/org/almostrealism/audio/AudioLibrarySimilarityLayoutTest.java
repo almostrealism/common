@@ -69,6 +69,12 @@ public class AudioLibrarySimilarityLayoutTest extends TestSuiteBase {
 	private final List<AudioLibrary> libraries = new ArrayList<>();
 
 	/**
+	 * The items created by the running test. An in-memory library does not release
+	 * the tensors of the records it holds, so {@link #stopLibraries()} releases them.
+	 */
+	private final List<WaveDetails> items = new ArrayList<>();
+
+	/**
 	 * Creates a library over an empty temporary directory with the current-model provider.
 	 * The library is stopped by {@link #stopLibraries()} after the test.
 	 *
@@ -84,16 +90,24 @@ public class AudioLibrarySimilarityLayoutTest extends TestSuiteBase {
 		return library;
 	}
 
-	/** Stops the background analysis worker of every library the test created. */
+	/**
+	 * Stops the background analysis worker of every library the test created, then
+	 * releases the frequency and feature tensors of every item the test created
+	 * (including the values each item's features were built from, which they view
+	 * in full).
+	 */
 	@After
 	public void stopLibraries() {
 		libraries.forEach(AudioLibrary::stop);
 		libraries.clear();
+		items.forEach(WaveDetails::releaseAllData);
+		items.clear();
 	}
 
 	/**
 	 * Creates a complete item whose features, from the given model, are a single
 	 * frame holding the given values (so its mean-pooled embedding is those values).
+	 * The item and the values are released by {@link #stopLibraries()} after the test.
 	 *
 	 * @param id     the item identifier
 	 * @param model  the model that produced the features
@@ -108,6 +122,7 @@ public class AudioLibrarySimilarityLayoutTest extends TestSuiteBase {
 		d.setFrameCount(SAMPLE_RATE);
 		d.setFreqData(new PackedCollection(1));
 		d.putFeatures(new WaveFeatures(model, 10.0, 1, bins, 1, data));
+		items.add(d);
 		return d;
 	}
 
@@ -175,9 +190,10 @@ public class AudioLibrarySimilarityLayoutTest extends TestSuiteBase {
 					second.position(second.indexOf(id)), 1e-9);
 		}
 
-		PackedCollection embedding = library.get("a").meanPooledEmbedding(CURRENT_MODEL);
-		Assert.assertNotNull(embedding);
-		Assert.assertEquals(1.0, embedding.toDouble(0), 1e-6);
+		try (PackedCollection embedding = library.get("a").meanPooledEmbedding(CURRENT_MODEL)) {
+			Assert.assertNotNull(embedding);
+			Assert.assertEquals(1.0, embedding.toDouble(0), 1e-6);
+		}
 	}
 
 	/** An empty library gives an empty layout of the requested dimensions. */

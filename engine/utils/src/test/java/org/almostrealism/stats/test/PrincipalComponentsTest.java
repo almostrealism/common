@@ -109,6 +109,52 @@ public class PrincipalComponentsTest extends TestSuiteBase {
 		Assert.assertEquals(1.0, Math.abs(coordinates[4 * 3 + 2]), TOLERANCE);
 	}
 
+	/**
+	 * Rows whose variances differ by eight orders of magnitude, along directions
+	 * that are not coordinate axes, still give every component with its own
+	 * (non-negative) variance. Removing the first component by subtracting
+	 * {@code lambda v v'} from the covariance would leave a residual whose rounding
+	 * error, of the size of the first variance, swamps the remaining variances and
+	 * can have negative eigenvalues; removing it from the rows does not.
+	 */
+	@Test(timeout = 120000)
+	public void scaleSeparatedVariancesStayNonNegative() {
+		double[] components;
+		double[] variances;
+
+		// +-1000 along (0.6, 0.8, 0, 0), +-1 along (-0.8, 0.6, 0, 0) and
+		// +-0.1 along (0, 0, 0.6, 0.8)
+		try (PackedCollection values = PackedCollection.of(
+				600, 800, 0, 0, -600, -800, 0, 0,
+				-0.8, 0.6, 0, 0, 0.8, -0.6, 0, 0,
+				0, 0, 0.06, 0.08, 0, 0, -0.06, -0.08);
+			 PackedCollection rows = new PackedCollection(6, 4)) {
+			rows.setFrom(0, values);
+
+			try (PrincipalComponents pca = new PrincipalComponents(rows, 3)) {
+				components = pca.getComponents().toArray();
+				variances = pca.getVariances().toArray();
+			}
+		}
+
+		double[][] expected = {
+				{ 0.6, 0.8, 0, 0 },
+				{ -0.8, 0.6, 0, 0 },
+				{ 0, 0, 0.6, 0.8 }
+		};
+
+		for (int c = 0; c < 3; c++) {
+			double dot = 0;
+			for (int i = 0; i < 4; i++) dot += expected[c][i] * components[c * 4 + i];
+			Assert.assertEquals("component " + c + " direction", 1.0, Math.abs(dot), 1e-2);
+			Assert.assertTrue("variance " + c + " is " + variances[c], variances[c] >= 0);
+		}
+
+		Assert.assertEquals(2e6 / 6, variances[0], 2e6 / 6 * TOLERANCE);
+		Assert.assertEquals(2.0 / 6, variances[1], 2.0 / 6 * 1e-2);
+		Assert.assertEquals(0.02 / 6, variances[2], 0.02 / 6 * 5e-2);
+	}
+
 	/** Fitting the same rows twice gives the same components, signs included. */
 	@Test(timeout = 120000)
 	public void fitIsDeterministic() {

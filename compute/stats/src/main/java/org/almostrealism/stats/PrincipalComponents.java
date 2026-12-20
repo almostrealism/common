@@ -41,9 +41,21 @@ import java.util.Random;
  * times (raising it to the power {@code 2^squarings}), rescaled to unit
  * Frobenius norm after every product so that its values stay finite in single
  * precision, and then applied to a fixed starting vector. The result is
- * normalised to unit length. Its variance (eigenvalue) is the Rayleigh quotient
- * {@code v'Cv}; the component is then removed from the covariance
- * ({@code C - lambda v v'}) before the next is found.</p>
+ * normalised to unit length. Its variance is the mean squared length of the
+ * centred rows' projections onto it, {@code |Xv|^2 / n}.</p>
+ *
+ * <p>Before the next component is found, the component is removed from the
+ * centred rows themselves ({@code X - (Xv) v'}) and the covariance is recomputed
+ * from what remains, rather than subtracting {@code lambda v v'} from the
+ * covariance. The covariance of the remaining rows is a Gram matrix, so it stays
+ * positive semi-definite, and its rounding error scales with the variance that
+ * is left rather than with the variance already removed. Subtracting from the
+ * covariance instead leaves a residual of the size of the first variance times
+ * the first component's error, which in single precision can have negative
+ * eigenvalues larger than the remaining variance when the variances differ by
+ * several orders of magnitude; squaring then picks the largest of those by
+ * magnitude, and the component reported would be a direction of negative
+ * "variance".</p>
  *
  * <p>Every step is a {@link CollectionProducer} computation; Java only orders
  * the steps (one evaluation per squaring and per component), so the work runs
@@ -136,7 +148,7 @@ public class PrincipalComponents implements MatrixFeatures, Destroyable {
 		}
 
 		PackedCollection start = null;
-		PackedCollection covariance = null;
+		PackedCollection centered = null;
 
 		try {
 			this.mean = cp(rows).transpose().sum(1).divide(n).reshape(shape(d)).evaluate();
@@ -144,24 +156,31 @@ public class PrincipalComponents implements MatrixFeatures, Destroyable {
 			this.variances = new PackedCollection(shape(count));
 
 			start = startingVector(d);
-			covariance = covariance(rows);
+			centered = cp(rows).subtract(cp(mean).reshape(shape(1, d)).repeat(0, n)
+					.reshape(shape(n, d))).evaluate();
 
 			for (int c = 0; c < count; c++) {
-				PackedCollection component = dominantDirection(covariance, start, squarings);
+				PackedCollection covariance = null;
+				PackedCollection component = null;
+				PackedCollection coordinates = null;
 				PackedCollection variance = null;
 
 				try {
-					variance = matmul(cp(covariance), cp(component).reshape(shape(d, 1)))
-							.reshape(shape(d)).multiply(cp(component)).sum().evaluate();
+					covariance = covariance(centered);
+					component = dominantDirection(covariance, start, squarings);
+					coordinates = matmul(matrix(centered), cp(component).reshape(shape(d, 1))).evaluate();
+					variance = cp(coordinates).reshape(shape(n)).sq().sum().divide(n).evaluate();
 					components.setFrom(c * d, component, 0, d);
 					variances.setFrom(c, variance, 0, 1);
 
-					PackedCollection deflated = cp(covariance)
-							.subtract(outer(component, d).multiply(cp(variance))).evaluate();
-					covariance.destroy();
-					covariance = deflated;
+					PackedCollection deflated = matrix(centered)
+							.subtract(matmul(cp(coordinates), cp(component).reshape(shape(1, d)))).evaluate();
+					centered.destroy();
+					centered = deflated;
 				} finally {
-					component.destroy();
+					if (covariance != null) covariance.destroy();
+					if (component != null) component.destroy();
+					if (coordinates != null) coordinates.destroy();
 					if (variance != null) variance.destroy();
 				}
 			}
@@ -171,7 +190,7 @@ public class PrincipalComponents implements MatrixFeatures, Destroyable {
 			throw e;
 		} finally {
 			if (start != null) start.destroy();
-			if (covariance != null) covariance.destroy();
+			if (centered != null) centered.destroy();
 		}
 	}
 
@@ -219,17 +238,27 @@ public class PrincipalComponents implements MatrixFeatures, Destroyable {
 	}
 
 	/**
-	 * Computes the covariance of the rows about their mean.
+	 * Computes the covariance of rows that are already centred on their mean.
 	 *
-	 * @param rows the rows, shape {@code (n, d)}
+	 * @param centered the centred rows, shape {@code (n, d)}
 	 * @return the covariance, shape {@code (d, d)}
 	 */
-	private PackedCollection covariance(PackedCollection rows) {
-		int n = rows.getShape().length(0);
-		CollectionProducer centeredColumns = cp(rows).transpose().subtractMean(1)
-				.reshape(shape(rows.getShape().length(1), n));
-		int d = rows.getShape().length(1);
-		return matmul(centeredColumns, centeredColumns.transpose()).divide(n).reshape(shape(d, d)).evaluate();
+	private PackedCollection covariance(PackedCollection centered) {
+		int n = centered.getShape().length(0);
+		int d = centered.getShape().length(1);
+		return matmul(matrix(centered).transpose(), matrix(centered)).divide(n).reshape(shape(d, d)).evaluate();
+	}
+
+	/**
+	 * Returns a two-dimensional collection as an {@code (n, d)} matrix traversed
+	 * from its first axis. A collection evaluated from a computation can carry a
+	 * deeper traversal axis, which {@code transpose} would otherwise apply to.
+	 *
+	 * @param matrix the collection, shape {@code (n, d)}
+	 * @return the matrix
+	 */
+	private CollectionProducer matrix(PackedCollection matrix) {
+		return cp(matrix).reshape(shape(matrix.getShape().length(0), matrix.getShape().length(1)));
 	}
 
 	/**
@@ -269,17 +298,6 @@ public class PrincipalComponents implements MatrixFeatures, Destroyable {
 	private CollectionProducer unitFrobenius(CollectionProducer matrix, int d) {
 		CollectionProducer square = matrix.reshape(shape(d, d));
 		return square.divide(square.reshape(shape(d * d)).magnitude().add(EPSILON));
-	}
-
-	/**
-	 * Returns the outer product {@code v v'} of a vector with itself.
-	 *
-	 * @param vector the vector, shape {@code (d)}
-	 * @param d      the length of the vector
-	 * @return the outer product, shape {@code (d, d)}
-	 */
-	private CollectionProducer outer(PackedCollection vector, int d) {
-		return matmul(cp(vector).reshape(shape(d, 1)), cp(vector).reshape(shape(1, d)));
 	}
 
 	/**
