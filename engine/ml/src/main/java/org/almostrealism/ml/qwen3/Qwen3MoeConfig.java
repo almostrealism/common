@@ -16,8 +16,8 @@
 
 package org.almostrealism.ml.qwen3;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.almostrealism.collect.TraversalPolicy;
+import org.almostrealism.ml.CheckpointJson;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.WeightGroup;
 
@@ -139,11 +139,12 @@ public class Qwen3MoeConfig extends Qwen3Config {
 	 * @param text    the decoder's section of {@code config.json}
 	 * @param seqLen  number of positions the key and value caches hold
 	 * @return the configuration
+	 * @throws IllegalArgumentException if one of those values is absent or of the wrong JSON type
 	 */
-	public static Qwen3MoeConfig fromCheckpoint(WeightGroup weights, JsonNode text, int seqLen) {
-		return fromCheckpoint(weights, text.required("num_experts_per_tok").asInt(),
-				text.required("norm_topk_prob").asBoolean(), text.required("rope_theta").asDouble(),
-				text.required("rms_norm_eps").asDouble(), seqLen);
+	public static Qwen3MoeConfig fromCheckpoint(WeightGroup weights, CheckpointJson text, int seqLen) {
+		return fromCheckpoint(weights, text.requireInt("num_experts_per_tok"),
+				text.requireBoolean("norm_topk_prob"), text.requireDouble("rope_theta"),
+				text.requireDouble("rms_norm_eps"), seqLen);
 	}
 
 	/**
