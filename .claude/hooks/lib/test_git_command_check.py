@@ -133,6 +133,31 @@ class BlockGitCommitTests(unittest.TestCase):
             d = self.core.decide(command, "block-git-commit")
             self.assertEqual(d["action"], "block", command)
 
+    def test_shell_wrapper_with_valued_options_still_blocks(self):
+        # An option's value (pipefail, extglob, an rcfile) is not the command string.
+        for command in ('bash -o pipefail -c "git commit -m x"',
+                        "bash -euo pipefail -c 'git commit'",
+                        "bash +O extglob -c 'git commit'",
+                        "bash --rcfile /dev/null -c 'git commit'",
+                        "bash +e -c 'git commit'",
+                        "sh -- 'git commit'"):
+            d = self.core.decide(command, "block-git-commit")
+            self.assertEqual(d["action"], "block", command)
+
+    def test_shell_script_argument(self):
+        argument = self.core.shell_script_argument
+        self.assertEqual(argument(["-o", "pipefail", "-c", "s"]), "s")
+        self.assertEqual(argument(["-euo", "pipefail", "-c", "s"]), "s")
+        self.assertEqual(argument(["+e", "-c", "s", "argv0"]), "s")
+        self.assertEqual(argument(["--noprofile", "-c", "s"]), "s")
+        self.assertEqual(argument(["-c", "--", "-s"]), "-s")
+        self.assertEqual(argument(["-", "s"]), "s")
+        self.assertEqual(argument([""]), "")
+        self.assertIsNone(argument([]))
+        self.assertIsNone(argument(["-o"]))
+        self.assertIsNone(argument(["-o", "pipefail"]))
+        self.assertIsNone(argument(["--"]))
+
     def test_command_position_variants_still_block(self):
         for command in ("git add -A && git commit -m x",
                         "cd /tmp; git commit",

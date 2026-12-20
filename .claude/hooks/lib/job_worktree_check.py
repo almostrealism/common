@@ -21,8 +21,9 @@ It blocks every route into another worktree that a tool call exposes:
     another worktree of the same repository;
   - ``Bash`` run from inside another worktree, or that moves into one with
     ``cd`` / ``pushd`` or points git at one with ``-C`` / ``--work-tree`` among
-    its global options. Builtin options (``-P``, ``-L``, ``-e``, ``-@``, ``-n``,
-    ``--``) are skipped to reach the directory operand; ``cd`` alone goes home.
+    its global options, or runs a command there with ``env -C``. Builtin options
+    (``-P``, ``-L``, ``-e``, ``-@``, ``-n``, ``--``) are skipped to reach the
+    directory operand; ``cd`` alone goes home.
     Each ``cd`` / ``pushd`` moves the directory later targets resolve against,
     and a script handed to a shell (``bash -c '...'``, ``eval '...'``) is read
     as a command of its own. ``$NAME`` / ``${NAME}`` and a leading ``~`` are
@@ -54,13 +55,16 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from git_command_check import (  # noqa: E402
-    GIT_GLOBAL_OPTS_WITH_ARG, MAX_NESTING_DEPTH, SHELL_INVOKERS)
+    GIT_GLOBAL_OPTS_WITH_ARG, MAX_NESTING_DEPTH, SHELL_INVOKERS, shell_script_argument)
 
 EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
 SUBAGENT_TOOLS = frozenset({"Agent", "Task"})
 DIRECTORY_CHANGERS = frozenset({"cd", "pushd"})
 GIT_DIRECTORY_OPTIONS = frozenset({"-C", "--work-tree"})
 SHELL_OPERATOR_CHARS = frozenset("();<>|&")
+COMMAND_SEPARATOR_CHARS = frozenset("();|&")
+ENV_SHORT_OPTS_WITH_ARG = frozenset("uCSa")
+ENV_LONG_OPTS_WITH_ARG = {"--unset": "-u", "--chdir": "-C", "--split-string": "-S", "--argv0": "-a"}
 VARIABLE_REFERENCE = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
 BRACE_EXPANSION = re.compile(r"\{[^{}]*(?:,|\.\.)[^{}]*\}")
 NESTED_TOO_DEEP = "<shell script nested more than %d levels deep>" % MAX_NESTING_DEPTH
@@ -180,13 +184,38 @@ def _git_directory_options(tokens, start):
     return found
 
 
-def _shell_script(tokens, start):
-    """The script a shell invoker whose arguments begin at ``tokens[start]`` runs: its first non-option."""
-    # TODO(review): `bash -o pipefail -c '...'` returns "pipefail", so the real script is never scanned.
-    for token in tokens[start:]:
-        if not token.startswith("-"):
-            return token
-    return None
+def _env_options(tokens, start):
+    """``(option, value)`` for each option taking a value among ``env``'s options at ``tokens[start]``.
+
+    Long forms are reported as their short equivalents, so ``--chdir=dir`` and
+    ``-Cdir`` are both ``("-C", "dir")`` and ``--split-string`` is ``-S``. Options
+    and ``NAME=value`` assignments are read up to ``--`` or the command ``env`` runs.
+    """
+    found = []
+    index = start
+    while index < len(tokens):
+        token = tokens[index]
+        following = tokens[index + 1] if index + 1 < len(tokens) else None
+        if token == "--" or not (token.startswith("-") or "=" in token):
+            break
+        if token.startswith("--"):
+            option, equals, value = token.partition("=")
+            if option in ENV_LONG_OPTS_WITH_ARG and following is not None and not equals:
+                value = following
+                index += 1
+            if option in ENV_LONG_OPTS_WITH_ARG:
+                found.append((ENV_LONG_OPTS_WITH_ARG[option], value))
+        elif token.startswith("-"):
+            for position, letter in enumerate(token[1:], start=2):
+                if letter in ENV_SHORT_OPTS_WITH_ARG:
+                    value = token[position:]
+                    if not value and following is not None:
+                        value = following
+                        index += 1
+                    found.append(("-" + letter, value))
+                    break
+        index += 1
+    return found
 
 
 def _is_reassigned(name, command):
@@ -239,10 +268,11 @@ def _bash_destinations(command, base, env, script=None, depth=0):
     cannot be known before the command runs, after which nothing later can be
     resolved and the caller stops.
     ``cd`` / ``pushd`` move the directory later targets resolve against; successive
-    ``git -C`` options chain. ``script`` is the text being scanned when it is a
-    script handed to a shell inside ``command``, which is read with the directory
-    the shell starts in; nesting past ``MAX_NESTING_DEPTH`` is unresolvable. A
-    command whose quoting cannot be parsed yields nothing.
+    ``git -C`` options chain. ``env -C`` / ``--chdir`` is a target that moves only
+    the rest of its own simple command. ``script`` is the text being scanned when it
+    is a script handed to a shell (or to ``env -S``) inside ``command``, which is
+    read with the directory the shell starts in; nesting past ``MAX_NESTING_DEPTH``
+    is unresolvable. A command whose quoting cannot be parsed yields nothing.
     """
     lexer = shlex.shlex(command if script is None else script, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
@@ -251,14 +281,27 @@ def _bash_destinations(command, base, env, script=None, depth=0):
     except ValueError:
         return
     current = base
+    local = base
     for index, token in enumerate(tokens):
         name = os.path.basename(token)
-        if token in DIRECTORY_CHANGERS:
+        if set(token) <= COMMAND_SEPARATOR_CHARS:
+            local = current
+        elif token in DIRECTORY_CHANGERS:
             target = _directory_operand(token, tokens, index + 1)
-            current = _resolve_target(target, current, env, command)
+            current = local = _resolve_target(target, local, env, command)
             yield target, current
+        elif name == "env":
+            for option, value in _env_options(tokens, index + 1):
+                if option == "-S":
+                    # TODO(review): GNU env reads -S words as env args too, so `env -S '-C ../wt git push'` is not caught.
+                    yield from _script_destinations(command, local, env, value, depth)
+                elif option == "-C":
+                    local = _resolve_target(value, local, env, command)
+                    yield value, local
+                    if local is None:
+                        return
         elif name == "git":
-            directory = current
+            directory = local
             for option, target in _git_directory_options(tokens, index + 1):
                 path = _resolve_target(target, directory, env, command)
                 yield target, path
@@ -267,13 +310,22 @@ def _bash_destinations(command, base, env, script=None, depth=0):
                 if option == "-C":
                     directory = path
         elif name in SHELL_INVOKERS:
-            inner = _shell_script(tokens, index + 1)
-            if inner is not None and depth >= MAX_NESTING_DEPTH:
-                yield NESTED_TOO_DEEP, None
-            elif inner is not None:
-                yield from _bash_destinations(command, current, env, inner, depth + 1)
+            inner = shell_script_argument(tokens[index + 1:])
+            if inner is not None:
+                yield from _script_destinations(command, local, env, inner, depth)
         if current is None:
             return
+
+
+def _script_destinations(command, directory, env, script, depth):
+    """``_bash_destinations`` of a ``script`` nested at ``depth`` inside ``command``, run from ``directory``.
+
+    Past ``MAX_NESTING_DEPTH`` the script is not read and is reported as unresolvable.
+    """
+    if depth >= MAX_NESTING_DEPTH:
+        yield NESTED_TOO_DEEP, None
+    else:
+        yield from _bash_destinations(command, directory, env, script, depth + 1)
 
 
 def _block(message, project):

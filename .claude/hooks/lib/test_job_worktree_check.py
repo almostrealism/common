@@ -259,6 +259,45 @@ class JobWorktreeTests(unittest.TestCase):
                         "cd .. && bash -c 'cd other-tree && git push'"):
             self._assert_bash_blocked(command)
 
+    def test_shell_wrapper_with_valued_options_into_other_worktree_blocked(self):
+        """``-o pipefail`` and similar take a value, which is not the script the shell runs."""
+        for command in ("bash -o pipefail -c 'cd ../other-tree && git push'",
+                        "bash -euo pipefail -c 'cd ../other-tree && git push'",
+                        "bash +O extglob -c 'git -C ../other-tree push'",
+                        "bash +e -c 'cd ../other-tree'",
+                        "sh --rcfile /dev/null -c 'cd ../other-tree'"):
+            self._assert_bash_blocked(command)
+        self.assertAllowed(self._decide("Bash", {"command": "bash -o pipefail -c 'cd sub && ls'"}))
+
+    def test_env_chdir_into_other_worktree_blocked(self):
+        for command in ("env -C ../other-tree git push",
+                        "env -C../other-tree git push",
+                        "env --chdir=../other-tree git push",
+                        "env --chdir ../other-tree git push",
+                        "/usr/bin/env -i -C ../other-tree git push",
+                        "env -iC ../other-tree git push",
+                        "env FOO=1 -u BAR -C ../other-tree git push",
+                        "env -C .. git -C other-tree push",
+                        "env -C .. bash -c 'cd other-tree'",
+                        "env -S 'git -C ../other-tree push'",
+                        f"env --split-string='cd {self.tree}'"):
+            self._assert_bash_blocked(command)
+
+    def test_env_chdir_moves_only_its_own_command(self):
+        """``env -C`` runs one command elsewhere; the next command starts where the shell is."""
+        for command in ("env -C .. ls && git -C other-tree status",
+                        "env -C .. ls; cd other-tree",
+                        "env -u other-tree git status",
+                        f"env -C {self.unrelated} git status",
+                        "env -- -C ../other-tree"):
+            self.assertAllowed(self._decide("Bash", {"command": command}))
+        self._assert_bash_blocked("env -C ../other-tree ls && cd .. && cd other-tree")
+
+    def test_env_chdir_unresolvable_blocked(self):
+        decision = self._decide("Bash", {"command": "env -C $(pwd)/../other-tree git push"})
+        self.assertBlocked(decision)
+        self.assertIn("cannot be resolved", decision["reason"])
+
     def test_shell_wrapper_nested_too_deep_blocked_as_unresolvable(self):
         command = "ls"
         for _ in range(self.core.MAX_NESTING_DEPTH + 2):

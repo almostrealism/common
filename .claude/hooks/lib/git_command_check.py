@@ -121,6 +121,9 @@ SHELL_INVOKERS = frozenset({"bash", "sh", "zsh", "ksh", "dash", "eval"})
 # legitimate caller writes, and the guard fails closed.
 MAX_NESTING_DEPTH = 3
 
+# Shell options whose value is the next argument, ahead of the command string.
+SHELL_OPTS_WITH_ARG = frozenset({"-o", "+o", "-O", "+O", "--rcfile", "--init-file"})
+
 
 BLOCK_GIT_COMMIT_REASON = (
     "BLOCKED: git commit is not permitted for agents.\n"
@@ -289,13 +292,32 @@ def _nested_invocation_runs(tokens, verb, fallback, follow, depth):
     for i, token in enumerate(tokens):
         if token.rsplit("/", 1)[-1] not in SHELL_INVOKERS:
             continue
-        for arg in tokens[i + 1:]:
-            if arg.startswith("-"):
-                continue
-            # Only the first non-option argument is the command string;
-            # anything after it is that command's own argv.
-            return git_subcommand_invoked(arg, verb, fallback, follow, depth + 1)
+        script = shell_script_argument(tokens[i + 1:])
+        if script is not None:
+            return git_subcommand_invoked(script, verb, fallback, follow, depth + 1)
     return False
+
+
+def shell_script_argument(args):
+    """The command string a shell invoker given ``args`` runs, or None when it has none.
+
+    That is the first argument that is not an option. Options are skipped
+    together with the value of those that take one (``-o pipefail``,
+    ``+O extglob``, ``--rcfile file``, and a cluster ending in one of them such
+    as ``-euo pipefail``), so the value is never mistaken for the script.
+    ``--`` and a lone ``-`` end the options.
+    """
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg in ("--", "-"):
+            return args[index + 1] if index + 1 < len(args) else None
+        if not arg or arg[0] not in "-+":
+            return arg
+        if arg in SHELL_OPTS_WITH_ARG or (not arg.startswith("--") and arg[-1] in "oO"):
+            index += 1
+        index += 1
+    return None
 
 
 def git_subcommand_invoked(command, verb, fallback, follow=None, depth=0):
