@@ -24,11 +24,14 @@ It blocks every route into another worktree that a tool call exposes:
     ``--git-dir`` among its global options, or runs a command there with
     ``env -C``. Builtin options (``-P``, ``-L``, ``-e``, ``-@``, ``-n``, ``--``) are
     skipped to reach the directory operand; ``cd`` alone goes home.
-    Each ``cd`` / ``pushd`` moves the directory later targets resolve against,
-    until the end of the ``( ... )`` subshell it runs in. A script handed to a
-    shell (``bash -c '...'``, the arguments of ``eval``, a script file ``bash``
-    is given, the arguments of ``env -S``) and the body of a command
-    substitution are read as commands of their own. ``$NAME`` / ``${NAME}`` and
+    Each ``cd`` / ``pushd`` the shell runs (one in command position, not an
+    argument such as ``echo cd``) moves the directory later targets resolve
+    against, until the end of the ``( ... )`` subshell it runs in. A script
+    handed to a shell (``bash -c '...'``, the arguments of ``eval``, a script
+    file ``bash`` is given or ``source`` / ``.`` reads, the arguments of
+    ``env -S``) and the body of a command substitution are read as commands of
+    their own; a script file that does not exist yet, that the command names
+    again (and may write first) or that is too large to read whole is blocked. ``$NAME`` / ``${NAME}`` and
     a leading ``~`` are expanded from the hook's environment and a glob from the
     file system. A
     target that cannot be known before the command runs (``cd -``, a ``pushd``
@@ -64,15 +67,23 @@ from git_command_check import (  # noqa: E402
 EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
 SUBAGENT_TOOLS = frozenset({"Agent", "Task"})
 DIRECTORY_CHANGERS = frozenset({"cd", "pushd"})
+SOURCE_COMMANDS = frozenset({"source", "."})
+COMMAND_PREFIXES = frozenset({"!", "{", "if", "then", "else", "elif", "do", "while", "until",
+                              "time", "builtin", "command"})
+PREFIXES_WITH_P_OPTION = frozenset({"time", "command"})
+ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
 GIT_DIRECTORY_OPTIONS = frozenset({"-C", "--work-tree", "--git-dir"})
-SHELL_OPERATOR_CHARS = frozenset("();<>|&")
-COMMAND_SEPARATOR_CHARS = frozenset("();|&")
+SHELL_OPERATOR_CHARS = frozenset("();<>|&\n")
+COMMAND_SEPARATOR_CHARS = frozenset("();|&\n")
 ENV_SHORT_OPTS_WITH_ARG = frozenset("uCSa")
 ENV_LONG_OPTS_WITH_ARG = {"--unset": "-u", "--chdir": "-C", "--split-string": "-S", "--argv0": "-a"}
 VARIABLE_REFERENCE = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
 BRACE_EXPANSION = re.compile(r"\{[^{}]*(?:,|\.\.)[^{}]*\}")
 SCRIPT_FILE_LIMIT = 1 << 20
 NESTED_TOO_DEEP = "<shell script nested more than %d levels deep>" % MAX_NESTING_DEPTH
+SCRIPT_NOT_A_FILE = "<script {name}, which is not a file the hook can read before the command runs>"
+SCRIPT_NAMED_AGAIN = "<script {name}, which the command names again and so may write before running it>"
+SCRIPT_TOO_LARGE = "<script {name}, larger than the %d bytes the hook reads>" % SCRIPT_FILE_LIMIT
 PATH_ARGUMENTS = ("repo_path", "project", "project_dir", "working_directory", "cwd",
                   "path", "file_path", "out_dir", "root")
 
@@ -271,32 +282,43 @@ def _bash_destinations(command, base, env, script=None, depth=0):
 
     ``target`` is as written and ``path`` is what it resolves to, or None when that
     cannot be known before the command runs, after which nothing later can be
-    resolved and the caller stops.
-    ``cd`` / ``pushd`` move the directory later targets resolve against, until the
-    end of the ``( ... )`` subshell they run in; successive ``git -C`` options chain.
+    resolved and the caller stops. The generator returns the directory the shell
+    is left in, which is how ``eval`` and ``source`` carry a nested script's moves.
+    A ``cd`` / ``pushd`` in command position (after a separator, a reserved word such
+    as ``then``, ``builtin`` / ``command`` / ``time``, or leading ``NAME=value``
+    assignments) moves the directory later targets resolve against, until the end
+    of the ``( ... )`` subshell it runs in. One in argument position (``echo cd``)
+    is not run by the shell and is not a target. Successive ``git -C`` options chain.
     ``env -C`` / ``--chdir`` is a target that moves only the rest of its own simple
     command. ``script`` is the text being scanned when it is nested inside
     ``command`` and read with the directory it starts in: a script handed to a
     shell with ``-c``, the joined arguments of ``eval``, the contents of a script
-    file a shell is given, the arguments of ``env -S`` (read as ``env``'s own) and
-    the body of a ``$(...)`` or backtick command substitution. Nesting past
-    ``MAX_NESTING_DEPTH`` is unresolvable. A command whose quoting cannot be parsed
-    yields nothing.
+    file a shell runs or ``source`` / ``.`` reads, the arguments of ``env -S`` (read
+    as ``env``'s own) and the body of a ``$(...)`` or backtick command substitution.
+    Nesting past ``MAX_NESTING_DEPTH`` is unresolvable. A script whose quoting
+    cannot be parsed yields nothing and moves nothing.
     """
-    lexer = shlex.shlex(command if script is None else script, posix=True, punctuation_chars=True)
+    lexer = shlex.shlex(command if script is None else script, posix=True,
+                        punctuation_chars="".join(sorted(SHELL_OPERATOR_CHARS)))
     lexer.whitespace_split = True
+    lexer.whitespace = " \t\r"
+    lexer.commenters = ""
     try:
         tokens = list(lexer)
     except ValueError:
-        return
+        return base
     current = base
     local = base
     scopes = []
+    command_position = True
     for index, token in enumerate(tokens):
         for body in _command_substitutions(token):
             yield from _script_destinations(command, local, env, body, depth)
         word = token.lstrip("`")
         name = os.path.basename(word)
+        runs = command_position and word == token
+        command_position = _next_in_command_position(token, tokens[index - 1] if index else "",
+                                                     command_position)
         if _is_separator(token):
             for char in token:
                 if char == "(":
@@ -304,11 +326,16 @@ def _bash_destinations(command, base, env, script=None, depth=0):
                 elif char == ")" and scopes:
                     current = scopes.pop()
             local = current
-        elif word in DIRECTORY_CHANGERS:
-            # TODO(review): a cd word in argument position (`echo cd; cd ../wt`) moves current to HOME, so the next cd misresolves.
+        elif runs and word in DIRECTORY_CHANGERS:
             target = _directory_operand(word, tokens, index + 1)
             current = local = _resolve_target(target, local, env, command)
             yield target, current
+        elif runs and word in SOURCE_COMMANDS:
+            operands = _simple_command(tokens, index + 1)
+            operands = operands[1:] if operands[:1] == ["--"] else operands
+            if operands:
+                current = local = yield from _script_file_destinations(
+                    command, local, env, operands[0], depth)
         elif name == "env":
             for option, value in _env_options(tokens, index + 1):
                 if option == "-S":
@@ -317,22 +344,25 @@ def _bash_destinations(command, base, env, script=None, depth=0):
                     local = _resolve_target(value, local, env, command)
                     yield value, local
                     if local is None:
-                        return
+                        return None
         elif name == "git":
             directory = local
             for option, target in _git_directory_options(tokens, index + 1):
                 path = _resolve_target(target, directory, env, command)
                 yield target, path
                 if path is None:
-                    return
+                    return None
                 if option == "-C":
                     directory = path
         elif name == "eval":
             words = _simple_command(tokens, index + 1)
             if words[:1] == ["--"]:
                 words = words[1:]
-            yield from _script_destinations(command, local, env, " ".join(words), depth)
+            moved = yield from _script_destinations(command, local, env, " ".join(words), depth)
+            if runs:
+                current = local = moved
         elif name in SHELL_INVOKERS:
+            # TODO(review): an invoker word in argument position (`grep -rn bash dir`, `which bash sh`) now blocks as an unreadable script.
             arguments = _simple_command(tokens, index + 1)
             inner = shell_script_argument(arguments)
             if inner is not None and shell_runs_command_string(arguments):
@@ -340,7 +370,23 @@ def _bash_destinations(command, base, env, script=None, depth=0):
             elif inner is not None:
                 yield from _script_file_destinations(command, local, env, inner, depth)
         if current is None:
-            return
+            return None
+    return current
+
+
+def _next_in_command_position(token, previous, in_command_position):
+    """Whether the word after ``token`` is in command position, the place the shell reads a command name.
+
+    That is after a separator; after a reserved word or ``builtin`` / ``command`` /
+    ``time`` that is itself in command position, or the ``-p`` option of the last
+    two; and after a ``NAME=value`` assignment that leads a command.
+    """
+    if _is_separator(token):
+        return True
+    if not in_command_position:
+        return False
+    return (token in COMMAND_PREFIXES or ASSIGNMENT.match(token) is not None
+            or (token == "-p" and previous in PREFIXES_WITH_P_OPTION))
 
 
 def _is_separator(token):
@@ -386,33 +432,48 @@ def _command_substitutions(word):
 def _script_destinations(command, directory, env, script, depth):
     """``_bash_destinations`` of a ``script`` nested at ``depth`` inside ``command``, run from ``directory``.
 
-    Past ``MAX_NESTING_DEPTH`` the script is not read and is reported as unresolvable.
+    Returns the directory the script leaves the shell in. Past
+    ``MAX_NESTING_DEPTH`` the script is not read and is reported as unresolvable.
     """
     if depth >= MAX_NESTING_DEPTH:
         yield NESTED_TOO_DEEP, None
-    else:
-        yield from _bash_destinations(command, directory, env, script, depth + 1)
+        return None
+    return (yield from _bash_destinations(command, directory, env, script, depth + 1))
 
 
 def _script_file_destinations(command, directory, env, name, depth):
-    """``_bash_destinations`` of the script file ``name`` a shell inside ``command`` runs from ``directory``.
+    """``_bash_destinations`` of the script file ``name`` that ``command`` runs or sources from ``directory``.
 
-    A name that cannot be resolved is unresolvable. A regular file is read (up to
-    ``SCRIPT_FILE_LIMIT`` bytes) and scanned as a nested script whose assignments
-    count as the command's own; anything else is not a script the shell can run.
+    Returns the directory the script leaves the shell in. The whole command is
+    checked before any of it runs, so the file is read as it is now, and anything
+    that could make that differ from what runs is unresolvable: a name that cannot
+    be resolved, a path that is not yet a regular file, a script whose name appears
+    elsewhere in ``command`` (which may write it first), and a file larger than
+    ``SCRIPT_FILE_LIMIT``. The file is scanned as a nested script whose
+    assignments count as the command's own.
     """
     path = _resolve_target(name, directory, env, command)
     if path is None:
         yield name, None
-        return
-    if not os.path.isfile(path):
-        return
-    try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
-            text = handle.read(SCRIPT_FILE_LIMIT)
-    except OSError:
-        return
-    yield from _script_destinations(command + "\n" + text, directory, env, text, depth)
+        return None
+    mention = r"(?<![\w.-])" + re.escape(os.path.basename(path)) + r"(?![\w.-])"
+    if len(re.findall(mention, command)) > 1:
+        yield SCRIPT_NAMED_AGAIN.format(name=name), None
+        return None
+    text = None
+    if os.path.isfile(path):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                text = handle.read(SCRIPT_FILE_LIMIT + 1)
+        except OSError:
+            text = None
+    if text is None:
+        yield SCRIPT_NOT_A_FILE.format(name=name), None
+        return None
+    if len(text) > SCRIPT_FILE_LIMIT:
+        yield SCRIPT_TOO_LARGE.format(name=name), None
+        return None
+    return (yield from _script_destinations(command + "\n" + text, directory, env, text, depth))
 
 
 def _block(message, project):

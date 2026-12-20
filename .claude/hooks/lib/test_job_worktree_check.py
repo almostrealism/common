@@ -280,7 +280,7 @@ class JobWorktreeTests(unittest.TestCase):
                         "env -C .. git -C other-tree push",
                         "env -C .. bash -c 'cd other-tree'",
                         "env -S 'git -C ../other-tree push'",
-                        f"env --split-string='cd {self.tree}'"):
+                        f"env --split-string='git -C {self.tree} push'"):
             self._assert_bash_blocked(command)
 
     def test_env_chdir_moves_only_its_own_command(self):
@@ -361,9 +361,92 @@ class JobWorktreeTests(unittest.TestCase):
         decision = self._decide("Bash", {"command": "bash $NO_SUCH_SCRIPT_VARIABLE"})
         self.assertBlocked(decision)
         self.assertIn("cannot be resolved", decision["reason"])
-        for command in (f"bash {staying}", "bash no-such-file.sh", f"bash {scripts}",
-                        "which bash && ls", "bash -c 'ls'"):
+        for command in ("bash no-such-file.sh", f"bash {scripts}"):
+            decision = self._decide("Bash", {"command": command})
+            self.assertBlocked(decision)
+            self.assertIn("not a file the hook can read", decision["reason"])
+        for command in (f"bash {staying}", "which bash && ls", "bash -c 'ls'"):
             self.assertAllowed(self._decide("Bash", {"command": command}))
+
+    def _write_script(self, name, text):
+        scripts = os.path.join(self.root, "scripts")
+        os.makedirs(scripts, exist_ok=True)
+        path = os.path.join(scripts, name)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        return path
+
+    def test_script_written_by_the_same_command_blocked(self):
+        """The command is checked before it runs, so a script it writes first cannot be read yet."""
+        path = os.path.join(self.root, "scripts", "generated.sh")
+        for command in (f"printf 'cd ../other-tree\\n' > {path}; bash {path}",
+                        f"echo 'cd ../other-tree' > {path} && source {path}"):
+            if os.path.exists(path):
+                os.remove(path)
+            decision = self._decide("Bash", {"command": command})
+            self.assertBlocked(decision)
+            self.assertIn("cannot be resolved", decision["reason"])
+        self.assertFalse(os.path.exists(path))
+
+    def test_script_rewritten_by_the_same_command_blocked(self):
+        """An existing script the command names again may be overwritten before it runs."""
+        path = self._write_script("rewritten.sh", "ls\n")
+        for command in (f"printf 'cd ../other-tree\\n' > {path}; bash {path}",
+                        f"cp /dev/null rewritten.sh; sh {path}"):
+            decision = self._decide("Bash", {"command": command})
+            self.assertBlocked(decision)
+            self.assertIn("names again", decision["reason"])
+        self.assertAllowed(self._decide("Bash", {"command": f"bash {path} && ls"}))
+
+    def test_script_larger_than_the_read_limit_blocked(self):
+        """A script the hook cannot read in full could escape after the part it read."""
+        padding = "# " + "x" * 78 + "\n"
+        text = padding * (self.core.SCRIPT_FILE_LIMIT // len(padding) + 1) + "cd ../other-tree\n"
+        path = self._write_script("large.sh", text)
+        decision = self._decide("Bash", {"command": f"bash {path}"})
+        self.assertBlocked(decision)
+        self.assertIn("larger than", decision["reason"])
+        limit = self._write_script("limit.sh", "l" * self.core.SCRIPT_FILE_LIMIT)
+        self.assertAllowed(self._decide("Bash", {"command": f"bash {limit}"}))
+
+    def test_sourced_script_is_read(self):
+        """``source`` / ``.`` run a script in this shell, so its moves carry to what follows."""
+        moving = self._write_script("sourced-moving.sh", "cd ../other-tree\n")
+        parent = self._write_script("sourced-parent.sh", "cd ..\n")
+        staying = self._write_script("sourced-staying.sh", "cd sub\n")
+        for command in (f"source {moving}", f". {moving} && git push",
+                        f"source -- {moving}", f"source {parent}; cd other-tree && git push",
+                        f"if true; then . {parent}; fi; git -C other-tree push"):
+            self._assert_bash_blocked(command)
+        for command in (f"source {staying}; ls", f"source {parent}; cd unrelated",
+                        "find . -name '*.sh'", "ls -a ."):
+            self.assertAllowed(self._decide("Bash", {"command": command}))
+
+    def test_cd_word_in_argument_position_does_not_move(self):
+        """Only a ``cd`` the shell runs moves the directory; ``echo cd`` leaves it where it was."""
+        env = dict(self.job, HOME=self.unrelated)
+        for command in ("echo cd; cd ../other-tree && git push",
+                        "git log --grep cd; cd ../other-tree && git push",
+                        "echo pushd; git -C ../other-tree push",
+                        "printf '%s' cd | cat\ncd ../other-tree"):
+            self._assert_bash_blocked(command, env=env)
+        for command in ("echo cd; cd sub && ls", "echo pushd && ls", "echo cd -; ls",
+                        "echo cd ../other-tree", "`cd`; cd sub"):
+            self.assertAllowed(self._decide("Bash", {"command": command}, env=env))
+
+    def test_cd_after_a_command_prefix_moves(self):
+        """``cd`` after reserved words, ``builtin``, ``command -p``, ``time -p`` and assignments is run."""
+        for command in ("if cd ..; then cd other-tree; fi", "{ cd ..; cd other-tree; }",
+                        "builtin cd .. && cd other-tree", "command -p cd ..; cd other-tree",
+                        "time -p cd ..; cd other-tree", "X=1 cd .. && cd other-tree",
+                        "while true; do cd ..; cd other-tree; done", "! cd ..; cd other-tree",
+                        "cd ..\ncd other-tree\ngit push", "eval cd ..; cd other-tree"):
+            self._assert_bash_blocked(command)
+        self.assertAllowed(self._decide("Bash", {"command": "command -v cd; cd sub"},
+                                        env=dict(self.job, HOME=self.unrelated)))
+
+    def test_unparseable_eval_does_not_hide_later_targets(self):
+        self._assert_bash_blocked("eval \"echo 'x\"; cd ../other-tree")
 
     def test_shell_wrapper_nested_too_deep_blocked_as_unresolvable(self):
         command = "ls"
