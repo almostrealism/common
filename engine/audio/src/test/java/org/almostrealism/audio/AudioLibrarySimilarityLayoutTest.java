@@ -23,12 +23,14 @@ import org.almostrealism.audio.data.WaveFeatures;
 import org.almostrealism.audio.similarity.SimilarityLayout;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.After;
 import org.junit.Assert;
 import org.junit.Test;
 
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -63,8 +65,12 @@ public class AudioLibrarySimilarityLayoutTest extends TestSuiteBase {
 		public String getModelIdentifier() { return CURRENT_MODEL; }
 	}
 
+	/** The libraries created by the running test, stopped after it so their analysis workers end. */
+	private final List<AudioLibrary> libraries = new ArrayList<>();
+
 	/**
 	 * Creates a library over an empty temporary directory with the current-model provider.
+	 * The library is stopped by {@link #stopLibraries()} after the test.
 	 *
 	 * @return the library
 	 * @throws IOException if the directory cannot be created
@@ -73,8 +79,16 @@ public class AudioLibrarySimilarityLayoutTest extends TestSuiteBase {
 		File root = Files.createTempDirectory("library-similarity-layout").toFile();
 		root.deleteOnExit();
 		AudioLibrary library = new AudioLibrary(root, SAMPLE_RATE);
+		libraries.add(library);
 		library.getWaveDetailsFactory().setFeatureProvider(new CurrentModel());
 		return library;
+	}
+
+	/** Stops the background analysis worker of every library the test created. */
+	@After
+	public void stopLibraries() {
+		libraries.forEach(AudioLibrary::stop);
+		libraries.clear();
 	}
 
 	/**
