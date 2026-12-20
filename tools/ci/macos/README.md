@@ -447,10 +447,14 @@ changing `RUNNER_LABELS` — the service runs a staged copy of the env file.
 
 `Deploy Controller Stack` has a second job, `deploy-agent`, that
 reinstalls each agent host's **one FlowTree host Server** — on a Mac, a JVM
-under launchd — on the JARs just merged. It runs once per host listed in the
-repository variable `FLOWTREE_AGENT_HOSTS`, which the deploy-agent runner
-install below fills in (see `docs/ci/deployment.md`); Linux hosts join the same
-list with `tools/bin/fleet linux host`. That Server runs a native Node (with Metal, for jobs
+under launchd — on the JARs just merged. It runs once per host listed in a
+repository variable of its own, `FLOWTREE_AGENT_HOST_<SERVER>`, which the
+deploy-agent runner install below writes (see `docs/ci/deployment.md`); Linux
+hosts are listed the same way by `tools/bin/fleet linux host`. A Mac listed
+only in the older shared `FLOWTREE_AGENT_HOSTS` variable is not deployed
+until it has its own, and agent deploys are refused while that old variable
+exists; `docs/ci/deployment.md` ("Migrating a fleet listed in
+`FLOWTREE_AGENT_HOSTS`") gives the one-time copy, which deletes it. That Server runs a native Node (with Metal, for jobs
 that require `platform=macos`) plus Colima Nodes, each of which starts one
 worker container per job from the agent worker image. The job is the whole
 agent deploy for the host: `install.sh` rebuilds the JARs, builds the worker
@@ -473,8 +477,8 @@ signal it. The job never elevates or switches user, so:
   fail the account check below rather than install anything for it.
 - The job's first step prints `Installing the native agent as <account> on
   <host>` and then fails the job if `<account>` does not match the expected
-  service account, the one the host's entry in `FLOWTREE_AGENT_HOSTS`
-  records (the account its runner was installed as), so a mis-registered
+  service account, the one the host's `FLOWTREE_AGENT_HOST_<SERVER>`
+  variable records (the account its runner was installed as), so a mis-registered
   runner is caught rather than silently installing in the wrong place.
 
 What the job does **not** need is any launchd privilege, and that is
@@ -532,8 +536,8 @@ the labels `self-hosted,macos,ar-deploy-agent,ar-deploy-agent-<server>`. The
 repository is the one the checkout was cloned from. Re-running the install
 reuses that file; delete it to be asked for a new token. A role runner skips
 the fleet metrics monitor unless `--store-from` is given. Once the runner is
-online, the install adds `{"server": "<server>", "os": "macos", "account":
-"<user>"}` to the repository variable `FLOWTREE_AGENT_HOSTS`, so the next
+online, the install writes `{"server": "<server>", "os": "macos", "account":
+"<user>"}` to the repository variable `FLOWTREE_AGENT_HOST_<SERVER>`, so the next
 deploy installs the host Server here; the token needs Variables read/write
 for that (the classic `repo` scope includes it). On a Linux host,
 `tools/bin/fleet linux host` does all of this and the account setup too (see
@@ -592,7 +596,7 @@ controller stack and the `ar-deploy` runner. Three things change:
   `ar-deploy-agent-<server>`, so any number of agent hosts can carry
   `ar-deploy-agent`. To retire a host, uninstall its runner, boot out its
   `com.almostrealism.flowtree-agent` daemon (so it stops taking jobs) and
-  remove its entry from `FLOWTREE_AGENT_HOSTS`; a listed host whose runner is
+  delete its `FLOWTREE_AGENT_HOST_<SERVER>` variable; a listed host whose runner is
   offline holds up the deploy legs behind it.
 - **The runner's environment.** A runner started by launchd gets no login
   shell. `fleet macos install` gives it `RUNNER_PATH`, whose default already

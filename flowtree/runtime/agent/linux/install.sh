@@ -72,6 +72,8 @@
 #       connect
 
 set -euo pipefail
+# Nothing this installs may be writable by another account, whatever umask the caller passed on.
+umask 022
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MODULE_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
@@ -230,10 +232,12 @@ require_account_access "${AGENT_HOME}/lib.staging"
 stage_runtime
 install_agent_properties
 # The launcher is replaced the same way: Restart=always may start it at any
-# moment, and must never execute a partially copied script.
+# moment, and must never execute a partially copied script. A run.sh.new an
+# interrupted install left is removed first, since cp would keep its mode.
+rm -f "${AGENT_HOME}/bin/run.sh.new"
 cp "${SCRIPT_DIR}/run.sh" "${AGENT_HOME}/bin/run.sh.new"
-chmod +x "${AGENT_HOME}/bin/run.sh.new"
-mv "${AGENT_HOME}/bin/run.sh.new" "${AGENT_HOME}/bin/run.sh"
+chmod 755 "${AGENT_HOME}/bin/run.sh.new"
+mv -f "${AGENT_HOME}/bin/run.sh.new" "${AGENT_HOME}/bin/run.sh"
 
 INSTALLED_JARS=("${AGENT_HOME}"/lib/*.jar)
 echo "Installed ${#INSTALLED_JARS[@]} JARs to ${AGENT_HOME}/lib"
@@ -254,6 +258,7 @@ sed -e "s|@AGENT_HOME@|${AGENT_HOME}|g" \
     -e "s|@AGENT_GROUP@|$(id -gn)|g" \
     -e "s|@AGENT_USER_HOME@|${HOME}|g" \
     "${SCRIPT_DIR}/flowtree-agent.service" > "${UNIT}"
+chmod 644 "${UNIT}"
 
 # Printed whenever the administrator has to act. register-unit.sh validates
 # the unit (it must run the service as the account that wrote it, and
@@ -387,7 +392,7 @@ new_process() {
     [ "$1" != "${OLD_PID}" ] || [ "$(process_start "$1")" != "${OLD_START}" ]
 }
 connected_to_controller() {
-    ss -Htnp state established "( dport = :${ROOT_PORT} )" 2>/dev/null | grep -q "pid=$1,"
+    grep -q "pid=$1," <<< "$(ss -Htnp state established "( dport = :${ROOT_PORT} )" 2>/dev/null)"
 }
 
 echo "Waiting up to ${CONNECT_TIMEOUT_SECONDS}s for the agent to connect to ${ROOT_HOST}:${ROOT_PORT}..."

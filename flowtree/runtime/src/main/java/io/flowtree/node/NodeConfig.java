@@ -267,7 +267,9 @@ public class NodeConfig {
 	 *       group-level value for the same key;</li>
 	 *   <li>for a host-resident kind, the host's detected {@link AutomaticLabel}
 	 *       values, assigned only for a key no earlier source already set, exactly as
-	 *       {@link AutomaticLabel#applyTo(Node)} guarantees.</li>
+	 *       {@link AutomaticLabel#applyTo(Node)} guarantees;</li>
+	 *   <li>for every kind, the {@link NodeKind#LABEL} label naming this entry's kind,
+	 *       again only when no earlier source set that key.</li>
 	 * </ol>
 	 *
 	 * <p>A container kind takes neither the group-level host labels nor the automatic
@@ -292,6 +294,8 @@ public class NodeConfig {
 				label.applyTo(node);
 			}
 		}
+
+		kind.applyTo(node);
 	}
 
 	/**
