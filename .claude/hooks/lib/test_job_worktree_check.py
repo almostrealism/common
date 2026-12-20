@@ -678,6 +678,26 @@ class JobWorktreeTests(unittest.TestCase):
         self._assert_bash_blocked("cat <<EOF\ncd ../other-tree && git push")
         self._assert_bash_blocked("x=$((1<<2))\ncd ../other-tree")
 
+    def test_arithmetic_shift_is_not_a_heredoc(self):
+        """A ``<<`` in ``$(( ))`` or ``(( ))`` is a left shift, so a later line equal to its operand ends nothing."""
+        for command in ("x=$((1<<2))\ncd ../other-tree\n2",
+                        "x=$((1<<2\n))\necho ok\ncd ../other-tree\n2\n",
+                        "x=$(( (1) << 2 ))\ncd ../other-tree\n2",
+                        "(( y = 1<<2 ))\ncd ../other-tree\n2",
+                        "echo $(( $(echo 1) <<2 ))\ngit -C ../other-tree push\n2"):
+            self._assert_bash_blocked(command)
+        for command in ("x=$((1<<2)); cat <<'EOF'\ncd ../other-tree\nEOF",
+                        "(( y = 1<<2 )) && cat <<EOF\ncd ../other-tree\nEOF\nls"):
+            self.assertAllowed(self._decide("Bash", {"command": command}))
+
+    def test_lexable_keeps_arithmetic_shifts(self):
+        self.assertEqual(self.core._lexable("x=$((1<<2))\nls\n2"), "x=$((1<<2))\nls\n2")
+        self.assertEqual(self.core._lexable("((a<<b))\nls\nb"), "((a<<b))\nls\nb")
+        self.assertEqual(self.core._lexable("(cat <<E\nls\nE\n)"), "(cat <<E\n)")
+        self.assertIsNone(self.core._arithmetic_opener("x ((", 2, False))
+        self.assertEqual(self.core._arithmetic_opener("x ((", 2, True), "((")
+        self.assertEqual(self.core._arithmetic_opener("$((", 0, False), "$((")
+
     def test_here_string_is_not_a_heredoc(self):
         self._assert_bash_blocked("cat <<< word\ncd ../other-tree")
 
@@ -715,6 +735,56 @@ class JobWorktreeTests(unittest.TestCase):
         for command in ("trap 'rm -f tmp' EXIT", "trap - EXIT", "trap -p", "trap '' INT",
                         "echo trap 'cd ../other-tree'", "trap 'cd sub' EXIT; ls"):
             self.assertAllowed(self._decide("Bash", {"command": command}))
+
+    def test_exit_trap_set_in_a_subshell_runs_where_the_subshell_ends(self):
+        for command in ("(trap 'cd other-tree && git push' EXIT; cd ..)",
+                        "(trap 'git -C other-tree push' 0; cd ..); ls",
+                        "ls <(trap 'cd other-tree' EXIT; cd ..)"):
+            self._assert_bash_blocked(command)
+        for command in ("(trap 'cd other-tree' EXIT); cd ..", "(trap 'cd sub' EXIT; cd ..)"):
+            self.assertAllowed(self._decide("Bash", {"command": command}))
+
+    def test_non_exit_trap_runs_from_every_later_directory(self):
+        """A ``DEBUG`` / ``ERR`` / signal action may run between any two commands, not only at the end."""
+        for command in ("trap 'cd other-tree' DEBUG; cd ..; cd sub",
+                        "trap 'git -C other-tree push' ERR; cd ..; cd project",
+                        "trap 'cd other-tree' sigint; pushd ..; popd",
+                        "trap 'cd other-tree' EXIT RETURN; cd ..; cd project"):
+            self._assert_bash_blocked(command)
+        for command in ("trap 'rm -f tmp' DEBUG; cd ..; cd project", "trap 'cd other-tree' DEBUG; cd sub",
+                        "trap 'cd other-tree' EXIT; cd ..; cd project"):
+            self.assertAllowed(self._decide("Bash", {"command": command}))
+
+    def test_trap_runs_only_on_exit(self):
+        for text in ("trap x EXIT", "trap -- x exit 0", "trap x SIGEXIT"):
+            self.assertTrue(self.core._trap_runs_only_on_exit(self.core._tokens(text), 1), text)
+        for text in ("trap x EXIT INT", "trap x DEBUG", "trap x ERR", "trap x", "trap"):
+            self.assertFalse(self.core._trap_runs_only_on_exit(self.core._tokens(text), 1), text)
+
+    def test_sourced_name_is_looked_up_in_path(self):
+        """Bash searches ``PATH`` for a ``source`` operand without a ``/`` before the current directory."""
+        self._write_script("path-moving.sh", "cd ../other-tree\n")
+        self._write_script("path-staying.sh", "cd sub\n")
+        searching = dict(self.job, PATH=os.path.join(self.root, "scripts"))
+        for command in ("source path-moving.sh", ". path-moving.sh && git push"):
+            self._assert_bash_blocked(command, env=searching)
+        for command in ("PATH=../other-tree:$PATH; source setup.sh",
+                        "export PATH=../other-tree; . setup.sh", "shopt -u sourcepath; source path-staying.sh"):
+            decision = self._decide("Bash", {"command": command}, env=searching)
+            self.assertBlocked(decision)
+            self.assertIn("cannot be resolved", decision["reason"])
+        self.assertAllowed(self._decide("Bash", {"command": "source path-staying.sh; ls"}, env=searching))
+
+    def test_sourced_file(self):
+        scripts = os.path.join(self.root, "scripts")
+        self._write_script("path-found.sh", "ls\n")
+        env = {"PATH": "/nonexistent-dir:" + scripts}
+        found = self.core._sourced_file("path-found.sh", self.project, env, "source path-found.sh")
+        self.assertEqual(found, os.path.join(scripts, "path-found.sh"))
+        self.assertEqual(self.core._sourced_file("absent.sh", self.project, env, "source absent.sh"), "absent.sh")
+        self.assertEqual(self.core._sourced_file("./a.sh", self.project, env, "source ./a.sh"), "./a.sh")
+        self.assertEqual(self.core._sourced_file("absent.sh", self.project, {}, "source absent.sh"), "absent.sh")
+        self.assertIsNone(self.core._sourced_file("a.sh", self.project, env, "PATH=x source a.sh"))
 
     def test_trap_action(self):
         tokens = self.core._tokens("trap -- 'cd x' EXIT; ls")

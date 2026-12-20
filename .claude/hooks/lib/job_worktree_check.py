@@ -45,8 +45,10 @@ It blocks every route into another worktree that a tool call exposes:
     ``GIT_DIR`` / ``GIT_WORK_TREE`` assignment is a target like ``git -C``, and
     the body of a ``<(...)`` / ``>(...)`` process substitution is read as a
     subshell. A here-document body is data, read only for the command
-    substitutions it expands; a ``trap`` action and a ``BASH_ENV`` startup script
-    are read as commands; ``$PWD`` / ``$OLDPWD`` follow each move and ``cd``
+    substitutions it expands, and a ``<<`` shift in arithmetic starts none; a
+    ``trap`` action is read as commands from each directory it may run in, and a
+    ``BASH_ENV`` startup script as commands; ``source`` searches ``PATH``;
+    ``$PWD`` / ``$OLDPWD`` follow each move and ``cd``
     searches ``CDPATH`` as the shell does; a script whose quoting cannot be parsed
     is blocked;
   - an MCP tool given a path into another worktree in one of its
@@ -83,6 +85,7 @@ DECLARATION_COMMANDS = frozenset({"export", "declare", "typeset", "local", "read
 GIT_DIRECTORY_ASSIGNMENT = re.compile(r"(?:GIT_DIR|GIT_WORK_TREE)=(.+)", re.DOTALL)
 STARTUP_SCRIPT_ASSIGNMENT = re.compile(r"BASH_ENV=(.+)", re.DOTALL)
 TRAP_COMMAND = "trap"
+EXIT_SIGNALS = frozenset({"EXIT", "SIGEXIT", "0"})
 SHELL_INFORMATION_OPTIONS = frozenset({"--version", "--help"})
 REDIRECTION_CHARS = frozenset("<>&")
 SOURCE_COMMANDS = frozenset({"source", "."})
@@ -356,7 +359,8 @@ def _bash_destinations(command, base, env, script=None, depth=0):
     ``GIT_DIR=`` / ``GIT_WORK_TREE=`` assignment is a target, blocking when
     unresolved only where it is an assignment the shell makes (leading a command,
     after ``export`` or a wrapper). ``source`` / ``.`` with no file is
-    unresolvable. ``env``, ``git``, ``eval`` and a
+    unresolvable, and one given a name without a ``/`` reads the file ``PATH``
+    finds (see ``_sourced_file``). ``env``, ``git``, ``eval`` and a
     shell are read wherever they appear (see ``_invocation_destinations``), but only
     one the shell runs, in command position or among the arguments of a
     ``COMMAND_WRAPPERS`` command such as ``timeout`` or ``sudo``, blocks on a target
@@ -381,8 +385,10 @@ def _bash_destinations(command, base, env, script=None, depth=0):
     the shell updates them, and a ``cd`` / ``pushd`` searches ``CDPATH`` (see
     ``_resolve_directory_change``). A ``BASH_ENV=`` assignment the shell makes names
     a startup script a shell later runs, read as a script file. The action of a
-    ``trap`` is read as a script where the ``trap`` is set and again from the
-    directory the command ends in, where an ``EXIT`` handler runs.
+    ``trap`` is read as a script where the ``trap`` is set and again from each
+    directory it may run in (see ``_trap_destinations``): an ``EXIT`` action from
+    the directory its shell, or the ``( ... )`` subshell it was set in, ends in, and
+    any other from every directory the shell is in after it is set.
     """
     try:
         tokens = _tokens(command if script is None else script)
@@ -399,6 +405,7 @@ def _bash_destinations(command, base, env, script=None, depth=0):
     wrapped = False
     for index, (token, substituted) in enumerate(zip(tokens, _substitution_words(tokens))):
         env["PWD"] = local
+        yield from _trap_destinations(command, local, env, traps, depth, signals_only=True)
         for body in _command_substitutions(substituted):
             yield from _script_destinations(command, local, env, body, depth)
         word = token.lstrip("`")
@@ -427,9 +434,12 @@ def _bash_destinations(command, base, env, script=None, depth=0):
         if _is_separator(token) or _closes_subshell(token):
             for char in token:
                 if char == "(":
-                    scopes.append((current, list(stack), env.get("OLDPWD")))
+                    scopes.append((current, list(stack), env.get("OLDPWD"), len(traps)))
                 elif char == ")" and scopes:
-                    current, stack, previous_directory = scopes.pop()
+                    env["PWD"] = current
+                    yield from _trap_destinations(command, current, env, traps[scopes[-1][3]:], depth)
+                    current, stack, previous_directory, outer_traps = scopes.pop()
+                    del traps[outer_traps:]
                     _set_variable(env, "OLDPWD", previous_directory)
             local = current
         elif runs and word in DIRECTORY_CHANGERS:
@@ -441,9 +451,10 @@ def _bash_destinations(command, base, env, script=None, depth=0):
             current = local = moved
             yield target, current
         elif runs and word == TRAP_COMMAND:
+            # TODO(review): a DEBUG trap's own cd moves later targets: trap 'cd ..' DEBUG; cd other-tree is allowed.
             body = _trap_action(tokens, index + 1)
             if body:
-                traps.append((body, local))
+                traps.append((body, _trap_runs_only_on_exit(tokens, index + 1), {local}))
                 yield from _script_destinations(command, local, env, body, depth)
         elif runs and word == STACK_POPPER:
             operands = _simple_command(tokens, index + 1)
@@ -459,8 +470,11 @@ def _bash_destinations(command, base, env, script=None, depth=0):
             if not operands:
                 yield NO_SOURCED_FILE.format(command=word), None
                 return None
-            current = local = yield from _script_file_destinations(
-                command, local, env, operands[0], depth)
+            sourced = _sourced_file(operands[0], local, env, command)
+            if sourced is None:
+                yield operands[0], None
+                return None
+            current = local = yield from _script_file_destinations(command, local, env, sourced, depth)
         elif name in INVOKING_COMMANDS or name in SHELL_INVOKERS:
             scan = _invocation_destinations(name, tokens, index + 1, command, local, env, depth)
             if runs or wrapped:
@@ -480,11 +494,25 @@ def _bash_destinations(command, base, env, script=None, depth=0):
         if current is None:
             return None
     env["PWD"] = current
-    # TODO(review): traps set in a ( ) subshell, and DEBUG/ERR/RETURN traps, run in other directories than this final one.
-    for body, directory in traps:
-        if directory != current:
-            yield from _script_destinations(command, current, env, body, depth)
+    yield from _trap_destinations(command, current, env, traps, depth)
     return current
+
+
+def _trap_destinations(command, directory, env, traps, depth, signals_only=False):
+    """``_bash_destinations`` of each trap action in ``traps`` that may run from ``directory``.
+
+    ``traps`` holds ``(action, exit_only, scanned)`` for each ``trap`` set so far,
+    ``scanned`` being the directories its action has been read from, which this
+    extends. An ``EXIT`` action runs where its shell or subshell ends, which the
+    caller reaches with ``signals_only`` False. Any other action (``DEBUG``,
+    ``ERR``, ``RETURN``, a signal) may run between any two commands, so it is read
+    from every directory the shell is in after it is set.
+    """
+    for action, exit_only, scanned in traps:
+        if (exit_only and signals_only) or directory in scanned:
+            continue
+        scanned.add(directory)
+        yield from _script_destinations(command, directory, env, action, depth)
 
 
 def _set_variable(env, name, value):
@@ -502,11 +530,26 @@ def _trap_action(tokens, start):
     ``-l``, or no signal after the action) or resetting a handler (``-``). An
     empty action ignores the signals and runs nothing.
     """
-    operands = _without_redirections(_simple_command(tokens, start))
-    operands = operands[1:] if operands[:1] == ["--"] else operands
+    operands = _trap_operands(tokens, start)
     if len(operands) < 2 or operands[0] in ("-", "-p", "-l", "-lp", "-pl"):
         return None
     return operands[0] if operands[0].strip() else None
+
+
+def _trap_runs_only_on_exit(tokens, start):
+    """Whether every signal a ``trap`` whose arguments begin at ``tokens[start]`` names is ``EXIT``.
+
+    Signal names are read as bash reads them: in any case, with or without a
+    ``SIG`` prefix, and ``0`` for ``EXIT``.
+    """
+    signals = [each.upper() for each in _trap_operands(tokens, start)[1:]]
+    return bool(signals) and all(each in EXIT_SIGNALS for each in signals)
+
+
+def _trap_operands(tokens, start):
+    """The operands of a ``trap`` whose arguments begin at ``tokens[start]``: its action, then its signals."""
+    operands = _without_redirections(_simple_command(tokens, start))
+    return operands[1:] if operands[:1] == ["--"] else operands
 
 
 def _resolve_directory_change(target, current, env, command):
@@ -529,6 +572,30 @@ def _resolve_directory_change(target, current, env, command):
         if candidate is None or os.path.isdir(candidate):
             return candidate
     return _resolve_target(target, current, env, command)
+
+
+def _sourced_file(name, current, env, command):
+    """The file ``source`` / ``.`` reads for the operand ``name`` from ``current``, or None when unknowable.
+
+    A name with a ``/`` is a path, returned as it is. Bash looks a name without one
+    up in each directory of ``PATH`` (an empty entry is the current directory)
+    and falls back to the current directory, so the first existing file found
+    there is returned, and otherwise ``name``. A ``PATH`` that ``command`` itself
+    assigns, or a command that names the ``sourcepath`` option which turns the
+    search off, is unknowable.
+    """
+    expanded = _expanded(name, env, command)
+    if expanded is None or "/" in expanded:
+        return name
+    if _is_reassigned("PATH", command) or _is_reassigned("sourcepath", command):
+        return None
+    search = env.get("PATH")
+    for entry in search.split(":") if search else []:
+        base = _resolve_target(entry or ".", current, env, command)
+        candidate = None if base is None else os.path.join(base, expanded)
+        if candidate is None or os.path.isfile(candidate):
+            return candidate
+    return name
 
 
 def _next_in_command_position(token, previous, in_command_position):
@@ -632,17 +699,31 @@ def _lexable(script):
         removed up to its delimiter line (see ``_heredoc_body``); the command
         substitutions an unquoted delimiter lets the shell expand there are kept,
         each as the argument of a ``:`` command of its own on the line after the
-        command. A body whose delimiter line never comes is left in place.
+        command. A body whose delimiter line never comes is left in place. A ``<<``
+        inside a ``$(( ))`` arithmetic expansion or a ``(( ))`` arithmetic command,
+        however many lines it spans, is a left shift and starts no here-document.
     """
     kept = []
     quote = None
     boundary = True
     pending = []
+    parens = []
     index = 0
     while index < len(script):
         char = script[index]
-        # TODO(review): a '<<' shift inside $(( )) is read as a heredoc, so a later line equal to its operand hides the lines before it.
-        if quote is None and script.startswith("<<", index) and not script.startswith("<<<", index):
+        opener = _arithmetic_opener(script, index, boundary) if quote is None else None
+        if opener:
+            parens.extend([True, True])
+            kept.append(opener)
+            index += len(opener)
+            boundary = True
+            continue
+        if quote is None and char == "(":
+            parens.append(False)
+        elif quote is None and char == ")" and parens:
+            parens.pop()
+        if (quote is None and not any(parens) and script.startswith("<<", index)
+                and not script.startswith("<<<", index)):
             delimiter = _heredoc_delimiter(script, index + 2)
             if delimiter is not None:
                 pending.append(delimiter)
@@ -682,6 +763,19 @@ def _lexable(script):
         boundary = quote is None and (char in WORD_BOUNDARY_CHARS)
         index += 1
     return "".join(kept)
+
+
+def _arithmetic_opener(script, index, boundary):
+    """The unquoted text at ``script[index]`` that opens arithmetic, or None.
+
+    That is ``$((``, opening an arithmetic expansion, or ``((`` at the start of a
+    word (``boundary``), opening an arithmetic command. Both close with ``))``.
+    """
+    if script.startswith("$((", index):
+        return "$(("
+    if boundary and script.startswith("((", index):
+        return "(("
+    return None
 
 
 def _escaped_word(value):
