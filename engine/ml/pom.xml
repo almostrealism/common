@@ -91,7 +91,7 @@
 					</execution>
 				</executions>
 				<configuration>
-					<protocArtifact>com.google.protobuf:protoc:3.21.7:exe:${os.detected.classifier}</protocArtifact>
+					<protocArtifact>com.google.protobuf:protoc:${protoc.version}:exe:${os.detected.classifier}</protocArtifact>
 					<pluginId>grpc-java</pluginId>
 					<pluginArtifact>io.grpc:protoc-gen-grpc-java:1.83.0:exe:${os.detected.classifier}</pluginArtifact>
 				</configuration>
@@ -134,6 +134,12 @@
 		<dependency>
 			<groupId>com.google.protobuf</groupId>
 			<artifactId>protobuf-java-util</artifactId>
+		</dependency>
+
+		<!-- Used directly for JSON headers; protobuf-java-util only brings it at runtime. -->
+		<dependency>
+			<groupId>com.google.code.gson</groupId>
+			<artifactId>gson</artifactId>
 		</dependency>
 
 		<dependency>
