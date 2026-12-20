@@ -429,8 +429,12 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	 * it. Elements the ordering leaves absent, and memory outside this data's elements, are left
 	 * untouched. Without an ordering, every element is written, in one transfer.
 	 *
-	 * <p>The ordering is consulted once for each logical element, so the cost is proportional to
-	 * the logical length of this data even when the ordering stores far fewer elements.</p>
+	 * <p>With an ordering, the span of memory between the first and last stored position is read
+	 * in one transfer, the stored elements are replaced in that host copy, and the span is
+	 * written back in one transfer, so memory in the span that this data does not store keeps
+	 * the value it had when it was read. The ordering is consulted once for each logical
+	 * element, so the host cost is proportional to the logical length of this data even when the
+	 * ordering stores far fewer elements.</p>
 	 *
 	 * @param values the value of each element, by its logical index
 	 */
@@ -441,13 +445,18 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 			return;
 		}
 
+		int[] stored = IntStream.range(0, getMemLength()).filter(i -> order.indexOf(i) >= 0).toArray();
+		if (stored.length == 0) return;
+
+		int[] indices = IntStream.of(stored).map(i -> storedIndex(order.indexOf(i))).toArray();
+		int first = IntStream.of(indices).min().getAsInt();
+		int span = IntStream.of(indices).max().getAsInt() - first + 1;
+
 		Memory memory = getMem();
-		IntStream.range(0, getMemLength()).forEach(i -> {
-			int position = order.indexOf(i);
-			if (position >= 0) {
-				MemoryData.setMem(memory, storedIndex(position), new double[] { values.applyAsDouble(i) }, 0, 1);
-			}
-		});
+		// TODO(review): span is unbounded for scattered positions, and the write-back can undo concurrent writes in the span
+		double[] region = memory.toArray(first, span);
+		IntStream.range(0, stored.length).forEach(k -> region[indices[k] - first] = values.applyAsDouble(stored[k]));
+		MemoryData.setMem(memory, first, region, 0, span);
 	}
 
 	/**

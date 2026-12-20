@@ -809,6 +809,18 @@ public class RGB extends PackedCollection implements Externalizable, Cloneable {
 		return data == null ? null : data.getMemOrdering();
 	}
 
+	/**
+	 * Returns the delegated length of the {@link #data} this color reads, which an inherited
+	 * {@link #getMemOrdering() memory ordering} can make longer than the three channels, so that
+	 * the layout memory of this color spans every position that ordering reads.
+	 *
+	 * @return the delegated length of the backing data
+	 */
+	@Override
+	public int getDelegatedLength() {
+		return data == null ? super.getDelegatedLength() : data.getDelegatedLength();
+	}
+
 	@Override
 	public void destroy() { data.destroy(); }
 

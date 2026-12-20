@@ -48,6 +48,7 @@ import org.almostrealism.collect.IndexMaskTraversalOrdering;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.SplitIndexTraversalOrdering;
 import org.almostrealism.collect.computations.CollectionProviderProducer;
+import org.almostrealism.color.RGB;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.HardwareException;
 import org.almostrealism.hardware.MemoryData;
@@ -667,6 +668,41 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 		PackedCollection permutation = ordered(shape(4), values, new ExplicitIndexTraversalOrdering(pack(2, 0, 3, 1)));
 		permutation.range(shape(2), 2).replace(v -> v + 1.0);
 		assertLaidOutByShape(new double[] { 30.0, 10.0, 41.0, 21.0 }, permutation);
+	}
+
+	/**
+	 * A bulk write through a view of a permutation touches only the view's stored positions, even
+	 * though it is made as one transfer over the span between the first and last of them: the
+	 * delegate's elements inside that span, and outside it, keep their values.
+	 */
+	@Test(timeout = 60000)
+	public void bulkWriteThroughViewPreservesMemoryInsideItsSpan() {
+		PackedCollection values = pack(10.0, 20.0, 30.0, 40.0, 50.0);
+		PackedCollection permutation = ordered(shape(4), values, new ExplicitIndexTraversalOrdering(pack(3, 0, 4, 1)));
+		permutation.range(shape(2), 1).identityFill();
+
+		assertLaidOutByShape(new double[] { 40.0, 1.0, 1.0, 20.0 }, permutation);
+		assertEquals("position 0 is stored and written", 1.0, values.toDouble(0));
+		assertEquals("position 1 lies inside the span but outside the view", 20.0, values.toDouble(1));
+		assertEquals("position 2 lies inside the span but outside the view", 30.0, values.toDouble(2));
+		assertEquals("position 3 lies inside the span but outside the view", 40.0, values.toDouble(3));
+		assertEquals("position 4 is stored and written", 1.0, values.toDouble(4));
+	}
+
+	/**
+	 * An {@link RGB} over ordered memory has a shape that carries the same ordering it reads
+	 * through, so a kernel that reads it through {@code cp} sees the channels the host sees.
+	 */
+	@Test(timeout = 60000)
+	public void colorOverOrderedMemoryReadsTheSameChannelsInKernels() {
+		PackedCollection permutation = permutation();
+		RGB color = new RGB(permutation, 1);
+
+		assertEquals(color.getMemOrdering(), color.getShape().getOrder());
+		assertEquals(10.0, color.getRed());
+		assertEquals(40.0, color.getGreen());
+		assertEquals(20.0, color.getBlue());
+		assertEvaluatesTo(new double[] { 20.0, 80.0, 40.0 }, () -> c(2).multiply(cp(color)));
 	}
 
 	/**
