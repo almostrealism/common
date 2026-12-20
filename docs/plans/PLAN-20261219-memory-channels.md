@@ -170,7 +170,10 @@ another syndication (§7.6).
 
 - **Entry point.** Every terminal job event, whether it arrives from `StatusEventHandler` or is
   synthesised by `StuckJobScanner`, goes through `FlowTreeApiEndpoint.completeJob`. That method:
-  1. records it (`JobLifecycleRecorder.recordTerminal`, which drops cancelled jobs);
+  1. records it (`JobLifecycleRecorder.recordTerminal`). A late event for a job the controller
+     has already cancelled is rejected there and goes no further. A `CANCELLED` event itself is
+     recorded and still reaches the listeners below, so a listener that must ignore cancelled
+     jobs has to check the status itself;
   2. clears pending recovery;
   3. calls the workspace's completion listener (`NotifierRegistry.Fanout`: the `SlackNotifier`,
      `JobAlertNotifier`, and anything added with `NotifierRegistry.addCompletionListener`);
@@ -412,7 +415,7 @@ added to the expected sets in `McpToolDiscoveryTest` and `test_server.py`, and i
 
 | Tool | New parameters |
 |---|---|
-| `workstream_register`, `workstream_update_config` | `subscribed_channels: str = ""` and `syndication_channels: str = ""`. Each is a comma-separated list or a JSON array of channel names in the workstream's own workspace, parsed and validated locally (the `_parse_*` pattern in `phase_config.py`). They follow the `completion_listeners` convention on update, so that "unchanged" and "cleared" are distinct. |
+| `workstream_register`, `workstream_update_config` | `subscribed_channels: str = ""` and `syndication_channels: str = ""`. Each is a comma-separated list or a JSON array of channel names in the workstream's own workspace, parsed the way `server._parse_completion_listeners` parses `completion_listeners` and then validated against the §2.1 naming rule (after removing a `subscribed_channels` entry's `+slack` suffix, §6.2). `server.py` is at its line cap (§1.2), so the parser goes in `channel_tools.py` rather than beside `_parse_completion_listeners`. They follow the `completion_listeners` convention on update: an empty string means "unchanged", and any non-empty value that parses to an empty list, such as `"[]"`, clears the list. |
 | `workspace_update_config` | `syndication_daily_limit: int = -1` (summaries per workspace per UTC day, `-1` for unchanged) and `syndication_enabled: str = ""` (`"true"`/`"false"`, empty for unchanged), as a workspace-wide kill switch. |
 
 On the controller these become `Workstream.subscribedChannels` / `syndicationChannels` and
@@ -560,8 +563,9 @@ All four are named constants on the controller.
 2. **Which events it acts on.** Its `onJobCompleted` does nothing unless:
    - the workstream has `syndicationChannels`;
    - the workspace has `syndicationEnabled`;
-   - the event status is SUCCESS, FAILED or DEGRADED, or the job reported blocked. CANCELLED and
-     non-terminal events are skipped.
+   - the event status (`JobCompletionEvent.Status`) is `SUCCESS`, `FAILED`, `DEGRADED` or
+     `BLOCKED`. `CANCELLED` events, which do reach completion listeners (§1.5), and the
+     non-terminal `SUBMITTED` and `STARTED` are skipped.
 3. **It never blocks completion.** It hands the work to a bounded single-thread executor (queue of
    100; the oldest entry is dropped with a log line when full) and returns at once.
    `completeJob` is never delayed by syndication.
@@ -610,12 +614,26 @@ retrieval is off; the job, not the corpus, is the subject. The evidence is:
 
 | Evidence | Source | Bound |
 |---|---|---|
-| Description and prompt | `GET /api/workstreams/{ws}/jobs/{job}` (the record `workstream_get_job` reads) | The prompt is truncated to 3,000 characters. |
+| Description and prompt | `GET /api/jobs/{jobId}` (`JobQueryHandler.getJob`, the record `workstream_get_job` reads), extended as below | The prompt is truncated to 3,000 characters. |
 | Outcome | Status, error message, blocked category and detail, turns, cost | — |
 | Change | Commit hash, staged-file list, a GitHub diff *stat* (files, insertions, deletions) from the compare API through `github_api.py`, and the commit message | At most 40 files listed; no patch text. |
 | Pull request | URL, title, state | — |
 | Memories written | `origin_job_id = job`, **excluding `origin_kind = 'syndication'`** | The 10 newest, 600 characters each. |
 | Messages sent | The job's messages from the workstream mailbox (`jobId` match) | The 10 newest, 400 characters each. |
+
+**The job record lacks part of this today.** `JobQueryHandler.jobEventToJson` returns the job's
+status, description, timestamps, target branch, commit hash, pull request URL, error message,
+blocked category and detail, and total cost. It returns no prompt, no staged-file list and no
+turn count. Worse, `JobQueryHandler.getJob` prefers the event that `JobStatsStore.rowToEvent`
+rebuilds from the `job_timing` row, and falls back to the in-memory event
+(`NotifierRegistry.findJob`) only when there is no row. That table persists the description
+and `num_turns` but neither the prompt nor the staged files. So on a controller with its stats
+store open, the prompt and staged files are not reachable through this route even right after
+completion. Stage 5 must add `prompt`, `stagedFiles` and `numTurns` to the route, either by
+merging in the in-memory `CodingAgentJobEvent` when the controller still holds it or by
+persisting the two missing facts (§11, Q18). The alternative, the controller passing these
+facts as `job_syndicate` arguments, is rejected: it is exactly the caller-supplied content
+§7.1, item 5 refuses to trust.
 
 The question is fixed and versioned (`SYNDICATION_PROMPT_VERSION`) in
 `tools/mcp/common/inference_prompts.py`, next to the consult and reformulation prompts:
@@ -872,6 +890,8 @@ against the deployed service and its response); the baseline file exists.
 - `job_syndicate` with its evidence assembly, prompt, verification, storage and provenance.
 - The `syndicate` scope, the controller's ar-manager token, and the server-side repeat check
   (§7.1, item 5).
+- `prompt`, `stagedFiles` and `numTurns` in the `GET /api/jobs/{jobId}` JSON, sourced as §11,
+  Q18 decides (§7.2), with the `workstream_get_job` docstring updated to list them.
 - Cost recording in `JobStatsStore`.
 - The alerting of §7.4.
 
@@ -1005,3 +1025,13 @@ never-read measurement directly; adopting them is left to the QA round.
     be marked stale, even when it is. The alternative is to keep the checks and accept that
     notes from other repositories are mostly shown as stale, if at all, which defeats a channel
     shared across repositories.
+18. **Where `job_syndicate` gets the prompt and staged files.** `JobStatsStore` persists the
+    description, status, cost and turn count of a finished job, but not its prompt or staged
+    files. Those exist only on the in-memory `CodingAgentJobEvent`, which `GET /api/jobs/{jobId}`
+    does not read while a stats row exists (§7.2). *Recommended:* have that route merge the
+    in-memory event's `prompt` and `stagedFiles` into the persisted record when the controller
+    still holds the event. A summary built soon after completion, as §7.1 does, then sees them;
+    one attempted after a controller restart (a §7.4 retry pending at the restart) does not, and
+    names each missing fact in the evidence as unavailable, so the model does not read its
+    absence as "no prompt" or "no files changed". The alternative is to persist both in
+    `JobStatsStore`, which stores every job's full prompt for the sake of one optional feature.
