@@ -476,13 +476,29 @@ of `limit`, so a busy channel cannot push the branch's own narrative out of a co
 
 **`consult`.** `search_memories` adds the subscribed channels to each namespace search, through
 the same union filter. `consult_tiers.tier` gains a channel rule, since a channel note has no
-branch state:
-- the stale and changed-names checks apply unchanged;
-- a channel note inside the recency window is `B` (current);
+branch state. Without one, a channel note falls through to `C` ("branch state unknown") at any
+age: `BranchStateResolver.resolve` returns an empty `BranchState` for an empty branch, and `tier`
+ends on that case. The rule is:
+- a channel note is recognised by its `channel` field, before any branch-state case;
+- the stale and changed-names checks apply only when the note's origin repository is the
+  repository of the consult snapshot (below);
+- a channel note inside the recency window (`RECENCY_WINDOW_DAYS`, 45 days) is `B` (current);
 - an older channel note is `C` (historical).
 
-`select_notes` ranks channel notes after the caller's own branch within a tier, which extends the
-existing `own` key.
+**Notes from other repositories.** A workspace spans several repositories, so a subscribed
+channel holds notes written about code the consult snapshot does not contain.
+`classify_mentions` already leaves another repository's slash-bearing paths unchecked, but it
+checks every UpperCamel type name and every bare `*.java`/`*.py`/`*.md` file name against the
+snapshot. A note naming its own repository's classes, written before the snapshot was built
+(`tier` judges only those notes stale on an absence), would therefore be tiered `C✗`, and
+`select_notes` keeps at most one historical or stale note. So for a channel note whose
+`origin_repo_url` differs from the snapshot's repository, mentions are treated as unchecked, as
+`classify_mentions` does without an index. Stage 3 acceptance 6 checks this (§11, Q17).
+
+`select_notes` needs no new key to rank channel notes after the caller's own branch within a
+tier: its `own` key is 0 only when the note's `branch` equals the caller's, so a channel note
+(`branch` is `NULL`) already ranks with other branches' notes, by distance. Ranking channel notes
+ahead of other branches' notes would make `own` a three-level key; this plan does not propose it.
 
 ## 6. Subscription semantics: messages
 
@@ -825,6 +841,9 @@ against the deployed service and its response); the baseline file exists.
 3. `workstream_context` includes it.
 4. Workstream C, which is not subscribed, sees none of these.
 5. A note stored by B to both its branch and the channel appears once in B's recall.
+6. A channel note written inside the recency window but before the consult snapshot was built,
+   by a workstream on another repository and naming that repository's own classes, is tiered
+   `B` in a `consult` from B, not `C✗`.
 
 ### Stage 4: channel messages
 
@@ -979,3 +998,10 @@ never-read measurement directly; adopting them is left to the QA round.
     *Recommended:* record now that, if one is built, fanned-out channel copies are excluded from
     it, so they are read at the agent's next `await_message` or `mailbox_peek` rather than
     interrupting its turn.
+17. **Stale-checking channel notes from other repositories.** The consult snapshot covers one
+    repository, but a channel collects notes from every repository in the workspace (§5.3).
+    *Recommended:* skip the absent-names and changed-names checks for a channel note whose
+    origin repository is not the snapshot's, and tier it by age alone. Such a note can then never
+    be marked stale, even when it is. The alternative is to keep the checks and accept that
+    notes from other repositories are mostly shown as stale, if at all, which defeats a channel
+    shared across repositories.
