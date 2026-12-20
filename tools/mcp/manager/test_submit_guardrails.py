@@ -191,6 +191,33 @@ class TestPlanStatus(_SubmitTestBase):
         self.assertTrue(self._submit_with_plan(
             "proposed", "Review docs/plans/PLAN-x.md against the code.")["ok"])
 
+    def test_noun_and_descriptive_forms_are_not_implementation_requests(self):
+        for prompt in ("Review the implementation section of docs/plans/PLAN-x.md.",
+                       "Check whether the branch implements docs/plans/PLAN-x.md.",
+                       "Note what was implemented from docs/plans/PLAN-x.md."):
+            self.assertTrue(self._submit_with_plan("proposed", prompt)["ok"], prompt)
+
+    def test_continuing_implementation_of_a_proposed_plan_is_refused(self):
+        result = self._submit_with_plan(
+            "proposed", "Continue implementing docs/plans/PLAN-x.md stage 2.")
+        self.assertEqual("preflight:plan-not-approved", result["refusal"])
+
+    def test_in_progress_plan_is_submitted(self):
+        self.assertTrue(self._submit_with_plan(
+            "in-progress", "Implement docs/plans/PLAN-x.md stage 3.")["ok"])
+
+    def test_unrecognised_status_is_not_refused(self):
+        self.assertTrue(self._submit_with_plan(
+            "draft", "Implement docs/plans/PLAN-x.md in full.")["ok"])
+
+    def test_plan_without_a_header_is_not_refused(self):
+        text = "# Plan\nstatus: proposed\n"
+        with patch.object(server, "_resolve_github_repo",
+                          return_value=("org", "repo", "project/x", None)), \
+                patch.object(server, "_github_request", return_value={
+                    "content": base64.b64encode(text.encode()).decode()}):
+            self.assertTrue(self.submit("Implement docs/plans/PLAN-x.md.")["ok"])
+
 
 class TestSubmitter(_SubmitTestBase):
     """Every submission records who made it."""

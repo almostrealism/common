@@ -47,7 +47,10 @@ def action_log_query(
 
     Returns:
         dict with ok=True, ``records`` and ``count``, or ok=False with an
-        error.
+        error. When records were lost because the log could not be written,
+        ``write_gaps`` lists the ``write-gap`` markers in the queried window
+        and ``unwritten`` reports a loss still in progress, so an incomplete
+        answer is never mistaken for no activity.
     """
     server._require_scope("read")
     server._require_person(
@@ -60,4 +63,11 @@ def action_log_query(
         return {"ok": False, "error": f"limit must be between 1 and {_MAX_LIMIT}"}
     records = action_log.query(limit=limit, caller=caller, tool=tool, since=since,
                                until=until, outcome=outcome, job_id=job_id)
-    return {"ok": True, "records": records, "count": len(records)}
+    result = {"ok": True, "records": records, "count": len(records)}
+    gaps = action_log.write_gaps(since=since, until=until)
+    if gaps:
+        result["write_gaps"] = gaps
+    pending = action_log.unwritten()
+    if pending:
+        result["unwritten"] = pending
+    return result

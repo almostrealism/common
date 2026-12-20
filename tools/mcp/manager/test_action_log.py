@@ -34,6 +34,7 @@ class ActionLogTestBase(unittest.TestCase):
         self.env.start()
         _grant_all_scopes()
         server._set_token_context("", "")
+        action_log._unwritten.update(count=0, first=None, last=None, error=None)
 
     def tearDown(self):
         self.env.stop()
@@ -188,6 +189,55 @@ class TestQuery(ActionLogTestBase):
         with patch("auth._decode_current_request_token", return_value=("ws-1", "job-1")):
             with self.assertRaises(PermissionError):
                 action_log_tools.action_log_query()
+
+
+class TestWriteFailure(ActionLogTestBase):
+    """A record that cannot be written is counted and later marked, never lost
+    silently."""
+
+    def _unwritable(self):
+        """Point the log below a regular file, where it cannot be created."""
+        blocker = os.path.join(self.directory, "not-a-directory")
+        with open(blocker, "w", encoding="utf-8") as handle:
+            handle.write("x")
+        return patch.dict(os.environ, {
+            "AR_MANAGER_ACTION_LOG": os.path.join(blocker, "log.jsonl")})
+
+    def test_dropped_records_are_reported_then_marked_by_a_gap(self):
+        self.assertIsNone(action_log.unwritten())
+        with self._unwritable():
+            action_log.append({"event": "tool-call", "tool": "a"})
+            action_log.append({"event": "tool-call", "tool": "b"})
+            pending = action_log.unwritten()
+            self.assertEqual(2, pending["count"])
+            self.assertTrue(pending["error"])
+            self.assertEqual(2, action_log_tools.action_log_query()["unwritten"]["count"])
+        action_log.append({"event": "tool-call", "tool": "c",
+                           "ts_start": "2026-12-20T10:00:00+00:00"})
+        self.assertIsNone(action_log.unwritten())
+        written = self.records()
+        self.assertEqual(["write-gap", "tool-call"], [r["event"] for r in written])
+        self.assertEqual(2, written[0]["count"])
+        self.assertLessEqual(written[0]["first"], written[0]["last"])
+        result = action_log_tools.action_log_query()
+        self.assertNotIn("unwritten", result)
+        self.assertEqual([2], [g["count"] for g in result["write_gaps"]])
+
+    def test_gap_is_reported_only_for_windows_it_overlaps(self):
+        action_log.append({"event": "write-gap", "count": 3,
+                           "first": "2026-12-20T09:00:00+00:00",
+                           "ts_start": "2026-12-20T11:00:00+00:00"})
+        self.assertEqual(1, len(action_log.write_gaps(since="2026-12-20T10:00:00Z")))
+        self.assertEqual(1, len(action_log.write_gaps(until="2026-12-20T10:00:00Z")))
+        self.assertEqual([], action_log.write_gaps(since="2026-12-20T12:00:00Z"))
+        self.assertEqual([], action_log.write_gaps(until="2026-12-20T08:00:00Z"))
+        self.assertNotIn("write_gaps", action_log_tools.action_log_query(
+            since="2026-12-21T00:00:00Z"))
+
+    def test_normal_writes_add_no_gap(self):
+        action_log.append({"event": "tool-call", "tool": "a"})
+        self.assertEqual(["tool-call"], [r["event"] for r in self.records()])
+        self.assertNotIn("write_gaps", action_log_tools.action_log_query())
 
 
 if __name__ == "__main__":

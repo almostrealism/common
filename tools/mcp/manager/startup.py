@@ -150,7 +150,7 @@ def main():
     app = BearerAuthMiddleware(app, tokens, issuer_url=issuer_url)
     app = OAuthMiddleware(app, tokens, issuer_url=issuer_url,
                           state_file=oauth_state_file)
-    app = RateLimitMiddleware(app, requests_per_minute=RATE_LIMIT)
+    app = RateLimitMiddleware(app, requests_per_minute=RATE_LIMIT, tokens=tokens)
     app = HealthMiddleware(app)
 
     # Warn if binding publicly without TLS

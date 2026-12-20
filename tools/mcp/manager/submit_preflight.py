@@ -18,21 +18,19 @@ import re
 from typing import Optional
 
 import id_guard
+import plan_front_matter
 import server
 
 # A plan document named in a prompt, as a repository path.
 _PLAN_PATH = re.compile(r"\bdocs/plans/[\w./-]+\.md\b")
 
 # A prompt that asks for a plan to be carried out rather than written or
-# reviewed.
-# TODO(review): also matches "implementation"/"implements" in review prompts, and the status parsing duplicates plan_front_matter.
-_IMPLEMENT = re.compile(r"\bimplement", re.IGNORECASE)
+# reviewed: the imperative or progressive verb, never the noun "implementation"
+# or the descriptive "implements"/"implemented" a review prompt uses.
+_IMPLEMENT = re.compile(r"\bimplement(?:ing)?\b", re.IGNORECASE)
 
 # The plan header statuses under which implementation may be dispatched.
 _DISPATCHABLE_PLAN_STATUSES = ("approved", "in-progress")
-
-# The ``status:`` line of a plan's front matter.
-_STATUS_LINE = re.compile(r"^status:\s*([\w-]+)\s*$", re.MULTILINE)
 
 # The deliverable forms the controller accepts (io.flowtree.jobs.JobDeliverable).
 _DELIVERABLE = re.compile(r"(?:commit|report|commit:\S+)")
@@ -185,8 +183,10 @@ def _plan_status(owner: str, repo: str, branch: str, path: str) -> Optional[str]
         text = base64.b64decode(result["content"]).decode("utf-8", errors="replace")
     except (ValueError, TypeError):
         return None
-    match = _STATUS_LINE.search(text.split("\n---", 1)[0])
-    return match.group(1).lower() if match else None
+    header, _ = plan_front_matter.PlanFrontMatter.parse(text)
+    if header is None or header.status not in plan_front_matter.STATUSES:
+        return None
+    return header.status
 
 
 def plan_status_refusal(prompt: str, workstream_id: str,

@@ -46,20 +46,40 @@ def _call(middleware, token=None, session=None):
     return start["status"], dict(start.get("headers", [])), body
 
 
-def _temp_token(workstream, job):
-    """A temp token whose payload names *workstream* and *job*. The limiter reads
-    the payload before authentication, so the signature does not matter here."""
+_STATIC = "static-token-value"
+_SHARED = "shared-static"
+_SECRET = "rate-limit-test-secret"
+
+
+def _limiter(rpm=60):
+    """A limiter that knows the two static tokens these tests use."""
+    return auth.RateLimitMiddleware(_ok_app, requests_per_minute=rpm,
+                                    tokens=[{"value": _STATIC}, {"value": _SHARED}])
+
+
+def _forged_temp_token(workstream, job):
+    """A temp token whose payload names *workstream* and *job* but whose
+    signature is not valid."""
     payload = base64.urlsafe_b64encode(f"{workstream}:{job}:9999999999".encode())
     return "armt_tmp_sig:" + payload.decode().rstrip("=")
 
 
 class TestRateLimit(unittest.TestCase):
 
+    def setUp(self):
+        patcher = patch.object(server, "SHARED_SECRET", _SECRET)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _temp_token(self, workstream, job):
+        """A correctly signed temp token for *workstream* and *job*."""
+        return auth._mint_temp_token(workstream, job, ttl_seconds=600)
+
     def test_refusal_is_structured_with_retry_after(self):
-        limiter = auth.RateLimitMiddleware(_ok_app, requests_per_minute=2)
-        self.assertEqual(200, _call(limiter, token="static-token-value")[0])
-        self.assertEqual(200, _call(limiter, token="static-token-value")[0])
-        status, headers, body = _call(limiter, token="static-token-value")
+        limiter = _limiter(rpm=2)
+        self.assertEqual(200, _call(limiter, token=_STATIC)[0])
+        self.assertEqual(200, _call(limiter, token=_STATIC)[0])
+        status, headers, body = _call(limiter, token=_STATIC)
         self.assertEqual(429, status)
         parsed = json.loads(body)
         self.assertFalse(parsed["ok"])
@@ -68,27 +88,51 @@ class TestRateLimit(unittest.TestCase):
         self.assertEqual(str(parsed["retry_after"]).encode(), headers[b"retry-after"])
 
     def test_two_sessions_on_one_static_token_are_throttled_separately(self):
-        limiter = auth.RateLimitMiddleware(_ok_app, requests_per_minute=1)
-        self.assertEqual(200, _call(limiter, token="shared-static", session="s-1")[0])
-        self.assertEqual(429, _call(limiter, token="shared-static", session="s-1")[0])
-        self.assertEqual(200, _call(limiter, token="shared-static", session="s-2")[0])
+        limiter = _limiter(rpm=1)
+        self.assertEqual(200, _call(limiter, token=_SHARED, session="s-1")[0])
+        self.assertEqual(429, _call(limiter, token=_SHARED, session="s-1")[0])
+        self.assertEqual(200, _call(limiter, token=_SHARED, session="s-2")[0])
 
     def test_jobs_are_throttled_separately_and_a_job_shares_one_bucket(self):
-        limiter = auth.RateLimitMiddleware(_ok_app, requests_per_minute=1)
-        first = _temp_token("ws-1", "job-1")
+        limiter = _limiter(rpm=1)
+        first = self._temp_token("ws-1", "job-1")
         self.assertEqual(200, _call(limiter, token=first)[0])
         self.assertEqual(429, _call(limiter, token=first, session="subagent-2")[0])
-        self.assertEqual(200, _call(limiter, token=_temp_token("ws-1", "job-2"))[0])
+        self.assertEqual(200, _call(limiter, token=self._temp_token("ws-1", "job-2"))[0])
 
     def test_key_names_the_job_not_the_token_encoding(self):
-        limiter = auth.RateLimitMiddleware(_ok_app)
+        limiter = _limiter()
         scope = {"headers": [(b"authorization",
-                              f"Bearer {_temp_token('ws-9', 'job-9')}".encode())]}
+                              f"Bearer {self._temp_token('ws-9', 'job-9')}".encode())]}
         self.assertEqual("job:ws-9/job-9", limiter._client_key(scope))
-        static = limiter._client_key({"headers": [(b"authorization", b"Bearer abc")]})
+        static = limiter._client_key(
+            {"headers": [(b"authorization", f"Bearer {_STATIC}".encode())]})
         self.assertTrue(static.startswith("token:"))
-        self.assertNotIn("abc", static)
+        self.assertNotIn(_STATIC, static)
 
+    def test_forged_job_tokens_share_the_source_address_bucket(self):
+        limiter = _limiter(rpm=2)
+        self.assertEqual(200, _call(limiter, token=_forged_temp_token("ws", "a"))[0])
+        self.assertEqual(200, _call(limiter, token=_forged_temp_token("ws", "b"))[0])
+        self.assertEqual(429, _call(limiter, token=_forged_temp_token("ws", "c"))[0])
+
+    def test_unknown_token_cannot_mint_session_buckets(self):
+        limiter = _limiter(rpm=2)
+        self.assertEqual(200, _call(limiter, token="guess-1", session="s-1")[0])
+        self.assertEqual(200, _call(limiter, token="guess-2", session="s-2")[0])
+        self.assertEqual(429, _call(limiter, token="guess-3", session="s-3")[0])
+        scope = {"headers": [(b"authorization", b"Bearer guess-4"),
+                             (b"mcp-session-id", b"s-4")], "client": ("10.0.0.9", 1)}
+        self.assertEqual("ip:10.0.0.9", limiter._client_key(scope))
+
+    def test_expired_job_token_is_keyed_by_source_address(self):
+        expired = auth._mint_temp_token("ws-1", "job-1", ttl_seconds=-10)
+        scope = {"headers": [(b"authorization", f"Bearer {expired}".encode())],
+                 "client": ("10.0.0.7", 1)}
+        self.assertEqual("ip:10.0.0.7", _limiter()._client_key(scope))
+
+    def test_request_without_token_or_client_is_unknown(self):
+        self.assertEqual("unknown", _limiter()._client_key({"headers": []}))
 
 
 class _Response:

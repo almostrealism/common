@@ -15,7 +15,8 @@ Records are appended as JSON lines to the file named by
 ``AR_MANAGER_ACTION_LOG``. The file is append-only: nothing in ar-manager
 rewrites or deletes it, and a ``server-start`` record is written each time the
 log is installed, so a restart shows up as a marked gap instead of a silent
-one.
+one. Records that could not be written are counted and marked by a
+``write-gap`` record once writing succeeds again (see :func:`append`).
 
 What a record holds:
 
@@ -77,28 +78,58 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+# Records that could not be written since the last successful write: their
+# count, the times of the first and last failure, and the last error.
+_unwritten = {"count": 0, "first": None, "last": None, "error": None}
+
+
 def append(record: dict) -> None:
     """Append one record to the log.
 
-    A write failure is reported on stderr and otherwise ignored: a tool call
-    must never fail because its record could not be written. The failure is
-    itself visible afterwards as a gap between ``server-start`` records.
+    A write failure never fails the tool call whose record it was. It is
+    reported on stderr and counted, and the count is not lost: the next write
+    that succeeds is preceded by a ``write-gap`` record naming how many records
+    were dropped and when, and until then :func:`unwritten` reports the
+    pending loss, which ``action_log_query`` returns beside its records. A
+    reader can therefore always tell missing records from no activity.
 
     Args:
         record: The JSON-serialisable record to append.
     """
     path = log_path()
-    line = json.dumps(record, default=str, sort_keys=True)
-    try:
-        with _lock:
+    with _lock:
+        lines = []
+        if _unwritten["count"]:
+            lines.append(json.dumps(dict(_unwritten, event="write-gap", ts_start=_now()),
+                                    default=str, sort_keys=True))
+        lines.append(json.dumps(record, default=str, sort_keys=True))
+        try:
             directory = os.path.dirname(path)
             if directory:
                 os.makedirs(directory, exist_ok=True)
             with open(path, "a", encoding="utf-8") as handle:
-                handle.write(line + "\n")
+                handle.write("\n".join(lines) + "\n")
                 handle.flush()
-    except OSError as e:
-        print(f"ar-manager: action log write failed: {e}", file=sys.stderr)
+        except OSError as e:
+            now = _now()
+            _unwritten["count"] += 1
+            _unwritten["first"] = _unwritten["first"] or now
+            _unwritten["last"] = now
+            _unwritten["error"] = str(e)
+            print(f"ar-manager: action log write failed: {e}", file=sys.stderr)
+            return
+        _unwritten.update(count=0, first=None, last=None, error=None)
+
+
+def unwritten() -> Optional[dict]:
+    """Return the records lost since the last successful write, or None.
+
+    Returns:
+        ``{"count", "first", "last", "error"}`` while records are being
+        dropped, None when the log is being written normally.
+    """
+    with _lock:
+        return dict(_unwritten) if _unwritten["count"] else None
 
 
 def summarize_argument(value):
@@ -420,16 +451,9 @@ def matches(record: dict, caller: str = "", tool: str = "", since: str = "",
     return True
 
 
-def query(limit: int = 100, **filters) -> list:
-    """Return the most recent records that pass the filters, newest last.
-
-    Args:
-        limit: The most records to return.
-        **filters: The filters of :func:`matches`.
-
-    Returns:
-        A list of records; empty when the log does not exist yet.
-    """
+def _read(event: str, keep: Callable[[dict], bool]) -> list:
+    """Return every record of *event* in the log that *keep* accepts, oldest
+    first; empty when the log does not exist yet."""
     path = log_path()
     if not os.path.exists(path):
         return []
@@ -441,6 +465,39 @@ def query(limit: int = 100, **filters) -> list:
                     record = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                if record.get("event") == "tool-call" and matches(record, **filters):
+                if record.get("event") == event and keep(record):
                     found.append(record)
+    return found
+
+
+def query(limit: int = 100, **filters) -> list:
+    """Return the most recent records that pass the filters, newest last.
+
+    Args:
+        limit: The most records to return.
+        **filters: The filters of :func:`matches`.
+
+    Returns:
+        A list of records; empty when the log does not exist yet.
+    """
+    found = _read("tool-call", lambda record: matches(record, **filters))
     return found[-limit:] if limit > 0 else found
+
+
+def write_gaps(since: str = "", until: str = "") -> list:
+    """Return the ``write-gap`` records whose loss overlaps *since*..*until*.
+
+    Each one says how many tool-call records were lost and over what span
+    (from its ``first`` failure to the ``ts_start`` it was written at), so a
+    query over a window that span overlaps is known to be incomplete.
+
+    Args:
+        since: ISO-8601 time; only gaps marked at or after it.
+        until: ISO-8601 time; only gaps marked at or before it.
+
+    Returns:
+        The gap records, oldest first.
+    """
+    return _read("write-gap", lambda record: (
+        matches(record, since=since) and matches(dict(record, ts_start=record.get("first")),
+                                                 until=until)))

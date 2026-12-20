@@ -697,61 +697,65 @@ class BearerAuthMiddleware:
         await self.app(scope, receive, send)
 
 
-def _temp_token_job(token_value: str) -> Optional[str]:
-    """Return the ``<workstream>/<job>`` a temp token's payload names, without
-    checking its signature, or None when the token is not one.
-
-    Used only to pick a rate-limit bucket: a forged payload buys a caller
-    nothing but its own bucket, and authentication still rejects it.
-    """
-    if not token_value.startswith("armt_tmp_"):
-        return None
-    parts = token_value[len("armt_tmp_"):].split(":", 1)
-    if len(parts) != 2:
-        return None
-    try:
-        payload = base64.urlsafe_b64decode(parts[1] + "==").decode("utf-8")
-    except Exception:
-        return None
-    fields = payload.split(":")
-    return f"{fields[0]}/{fields[1]}" if len(fields) == 3 else None
+def _token_digest(token_value: str) -> str:
+    """Return the short SHA-256 digest a rate-limit key uses for a token, so
+    the key never carries the token itself."""
+    return hashlib.sha256(token_value.encode("utf-8")).hexdigest()[:16]
 
 
 class RateLimitMiddleware:
     """ASGI middleware implementing a per-caller sliding-window rate limiter.
 
-    The bucket is the authenticated caller, not the token's encoding: a job's
-    token is keyed by the job it names (all of that job's subagents share one
-    budget), and a static token by its value together with the MCP session
-    id the client sends, so two sessions holding one shared static token are
-    throttled separately. A request without a token is keyed by source IP.
-    Applied before auth so that brute-force token guessing is also limited.
+    The bucket is the authenticated caller, decided only from what the caller
+    cannot choose. A job token whose signature verifies is keyed by the job it
+    names, so all of that job's subagents share one budget. A token that
+    matches one of the configured static tokens is keyed by its digest
+    together with the MCP session id the client sends, so two sessions
+    holding one shared static token are throttled separately; only a holder
+    of a valid token can open a session bucket. Anything else, including an
+    unknown token, a forged job token or no token at all, is keyed by source
+    IP, which is what keeps brute-force token guessing limited: a guess
+    cannot buy itself a fresh bucket by changing its payload or session id.
 
     A refused request gets HTTP 429 with a ``retry-after`` header and a body a
     client can act on: ``{"ok": false, "rate_limited": true, "retry_after":
     <seconds>, "error": ...}``.
     """
 
-    def __init__(self, app, requests_per_minute: int = 60):
+    def __init__(self, app, requests_per_minute: int = 60,
+                 tokens: Optional[list] = None):
+        """Wrap *app*.
+
+        Args:
+            app: The downstream ASGI application.
+            requests_per_minute: Requests a caller may make in any 60 seconds.
+            tokens: The static token entries (``{"value": ...}`` dicts, as
+                :func:`_load_tokens` returns them) whose holders are keyed by
+                token and session rather than by source address.
+        """
         self.app = app
         self.rpm = requests_per_minute
         self.window = 60.0  # seconds
         self._buckets: dict = {}
         self._lock = threading.Lock()
+        self._static_digests = {
+            hashlib.sha256(t["value"].encode("utf-8")).digest()
+            for t in (tokens or []) if t.get("value")}
 
     def _client_key(self, scope) -> str:
         """Extract the caller's rate-limit key from the ASGI scope."""
         headers = dict(scope.get("headers", []))
         auth = headers.get(b"authorization", b"").decode("utf-8", errors="replace")
         if auth.startswith("Bearer "):
-            # TODO(review): session id and unsigned temp payload are client-chosen, so a caller can mint a fresh bucket per request.
             token = auth[7:].strip()
-            job = _temp_token_job(token)
-            if job:
-                return f"job:{job}"
-            digest = hashlib.sha256(token.encode("utf-8")).hexdigest()[:16]
-            session = headers.get(b"mcp-session-id", b"").decode("utf-8", errors="replace")
-            return f"token:{digest}" + (f"/session:{session[:64]}" if session else "")
+            temp = _validate_temp_token(token)
+            if temp is not None:
+                return f"job:{temp[2]}/{temp[3]}"
+            if hashlib.sha256(token.encode("utf-8")).digest() in self._static_digests:
+                session = headers.get(b"mcp-session-id", b"").decode(
+                    "utf-8", errors="replace")
+                key = f"token:{_token_digest(token)}"
+                return key + (f"/session:{session[:64]}" if session else "")
         client = scope.get("client")
         if client:
             return f"ip:{client[0]}"

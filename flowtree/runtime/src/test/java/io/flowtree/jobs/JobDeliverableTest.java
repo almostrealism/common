@@ -165,6 +165,26 @@ public class JobDeliverableTest extends TestSuiteBase {
         assertEquals(JobCompletionEvent.Status.SUCCESS, classify(delivered).getStatus());
     }
 
+    /**
+     * A commit kept local by a job configured not to push to {@code origin}
+     * reaches nobody, so it does not meet a commit deliverable.
+     */
+    @Test(timeout = 60000)
+    public void localOnlyCommitDoesNotMeetACommitDeliverable() {
+        PublishedJob local = new PublishedJob(List.of("docs/research/hpc/study.md"));
+        local.setPushToOrigin(false);
+        local.enforceChanges().setDeliverable(JobDeliverable.parse("commit:docs/research/hpc/**"));
+        CodingAgentJobEvent event = classify(local);
+        assertEquals(JobCompletionEvent.Status.FAILED, event.getStatus());
+        assertTrue(event.getErrorMessage(),
+                event.getErrorMessage().startsWith("deliverableMissing=commit:docs/research/hpc/**"));
+
+        PublishedJob report = new PublishedJob(List.of("notes.md"));
+        report.setPushToOrigin(false);
+        report.enforceChanges().setDeliverable(JobDeliverable.parse("report"));
+        assertEquals(JobCompletionEvent.Status.SUCCESS, classify(report).getStatus());
+    }
+
     /** A job declared to deliver only a report is not held to a commit. */
     @Test(timeout = 60000)
     public void reportNeedsNoCommit() {

@@ -27,8 +27,11 @@ the owner. This plan does three things:
    live acceptance criteria, and an observability layer so the next round of failures can be
    studied from records rather than from the orchestrator's recollection.
 
-No production code changes on this branch. Code references name the class and method (or the
-Python function) and were checked against `origin/master` at `e89d826f52`; following
+The investigation (§1-§2) describes `origin/master` before any of this plan landed. The branch
+also carries a first increment of production code, listed in §6.1, which only partly delivers
+Stages 0, 1, 3 and 6; every other stage is still unimplemented. Code references in §1-§2 name the
+class and method (or the Python function) and were checked against `origin/master` at
+`e89d826f52`; following
 `docs/CLAUDE.md`, they carry no line numbers. Paths abbreviated `…/` are under
 `flowtree/runtime/src/main/java/io/flowtree/`.
 Times are UTC. The dependent application repository is referred to only by that description.
@@ -464,8 +467,10 @@ question.
   deliver `commit:docs/plans/hpc-enforcement/**`. The step-4 BLOCKED and its $0.69 could not have
   happened.
 - **One active job per branch, enforced by the controller.**
-  - Dispatch refuses to start a job whose target branch already has a STARTED job anywhere in the
-    fleet. The job stays SUBMITTED with `waitReason=branch-busy:<jobId>` (see F7).
+  - Dispatch refuses to start a job whose target branch already has a non-terminal job
+    (SUBMITTED, WAITING or STARTED) that was submitted earlier, anywhere in the fleet. Jobs on one
+    branch start in submission order (FIFO), so a later job cannot overtake a queued earlier one.
+    A held job stays SUBMITTED with `waitReason=branch-busy:<jobId>` (see F7).
   - This replaces the host-local `WorkspaceLock` as the correctness mechanism; the lock stays as a
     local safety net.
   - An explicit `concurrent_on_branch=true` exists for the rare case of jobs that are known to
@@ -495,7 +500,10 @@ session waits on, plus a server-side rule that makes repeated launches pointless
 
 - **Every terminal job status is posted to the submitter's mailbox.** The *submitter* is the
   `submittedBy` identity from F6.
-  - For an orchestrator token, that is a per-token "inbox" workstream mailbox. The message carries
+  - For an orchestrator token, that is an "inbox" mailbox keyed by the full `submittedBy`
+    identity, which includes the MCP session id (F6), not by the token alone. Several sessions
+    may share one static token (F9), and a per-token inbox would let them consume each other's
+    events. The message carries
     `{jobId, status, deliverable, deliverableMet, commitHash, prUrl, blockedCategory, cost}`.
   - It is posted from `completeJob`, next to `CompletionListenerFanout`.
 - **A new tool, `await_job_events(job_ids, timeout_seconds)`, blocks on that inbox.** It is built
@@ -536,11 +544,13 @@ dispatching into a known guardrail block without an explicit, recorded acknowled
   `_merged_branch_refusal`'s `if not ws: return None` becomes a refusal.
 - **The controller's `resolveOrRegister` refuses an unknown body `workstreamId`** instead of
   falling through to `targetBranch`.
-- **The submit tool scans the prompt for UUID-shaped strings and 8-hex prefixes.**
-  - Each full UUID must resolve to a task, job or workstream. An unresolved one is refused with
+- **The submit tool checks ids the prompt names beside the words "task", "job" or
+  "workstream"** (`id_guard.prompt_references`). A UUID elsewhere in the prompt (a test fixture,
+  an external id, data under analysis) is left alone.
+  - Each such full id must resolve to a record of that kind. An unresolved one is refused with
     the nearest real id that shares its prefix.
-  - Each bare prefix is expanded and the prompt rewritten with the full id, or refused if the
-    prefix is ambiguous.
+  - Each such prefix is refused with the full id it expands to, or with the matches if it is
+    ambiguous. The prompt is never rewritten: the submitter corrects it.
   - The `task_id` argument (F5) makes the job's task explicit, so the prompt no longer has to
     carry it.
 - `tracker_get_task` accepts a unique prefix, so tools stop forcing callers to invent the rest of
@@ -632,8 +642,11 @@ that caused the wait, so the design also changes routing.
 
 **Design.**
 
-- **A new tool, `branch_sync_with_base(workstream_id | branch)`**, performed by the controller,
-  not by an agent job. It merges `origin/<base>` into the branch using the existing
+- **A new tool, `branch_sync_with_base(workstream_id)`**, performed by the controller,
+  not by an agent job. It takes a workstream id only: the id is validated (F4), scope-checked
+  and refused for an archived workstream exactly as the other branch-writing tools are, and the
+  branch is that workstream's default branch, so the tool cannot publish to a branch outside the
+  caller's scope. It merges `origin/<base>` into the branch using the existing
   `GitPushReconciler` merge path.
   - If the merge is clean, it pushes and returns the new head.
   - If it conflicts, it submits a `push-conflict-resolution` job with `deliverable=base-sync`.
@@ -661,9 +674,11 @@ session, not to individual jobs, which already have caps.
   short-lived approval token that only the owner can mint, through Slack or the operator
   endpoint, and the approval is logged.
 - **Per-caller inbound rate.** The ar-manager limiter keys on the authenticated caller (the job id
-  for a job token; for a static token, its label plus the MCP session id that §5.1 records as
-  part of `caller`) rather than a token
-  prefix. For job tokens this changes little, because the prefix is already unique per job
+  for a job token whose signature verifies; for a configured static token, its digest plus the
+  MCP session id that §5.1 records as part of `caller`) rather than a token
+  prefix. Every other request (an unknown token, a forged job token, no token) is keyed by source
+  address, because a key taken from unverified input lets a token guesser open a fresh bucket per
+  request. For job tokens this changes little, because the prefix is already unique per job
   (§2.8); what it adds is a separate bucket per orchestrator session instead of one per shared
   static token, and a key that does not depend on the token's encoding. The 429 and its
   `retry-after` header already exist; the change is that the MCP tool result the agent sees
@@ -690,6 +705,10 @@ Scratch storage removes the incentive to keep work in `target/`.
 - **A new tool, `github_history_export(repo, since, until, include=[prs, reviews, review_comments, issue_comments])`**:
   - The controller pages GitHub's repository-wide endpoints (`pulls?state=all`,
     `pulls/comments?since=`, `issues/comments?since=`) at its own pace, in the background.
+  - Top-level reviews have no repository-wide REST endpoint (`GET /pulls/{pr}/reviews` needs a
+    PR number). `reviews` is therefore read through GraphQL, a page of PRs with their
+    `reviews` connection per query; the call-count estimate below covers the REST endpoints,
+    and the GraphQL pages add roughly one call per 50 PRs.
   - The result is stored as a job-readable asset (NDJSON) and the tool returns an asset id.
   - About 1,100 PRs take roughly 30-40 paged calls instead of about 3,300 per-PR calls.
   - The export is cached per `(repo, window)`, so a second research job pays nothing.
@@ -796,6 +815,20 @@ delete endpoint. Reading is through `action_log_query(caller, tool, since, until
 job_id)`, which is read-only and excluded from coding-agent allowlists except for the audit
 workstream.
 
+**Access and retention.** The log holds prompt excerpts and arguments that can carry sensitive
+repository text, so:
+
+- Reading is limited to people and the audit workstream: `action_log_query` refuses every job
+  token. A workspace-scoped static token sees only records whose caller or affected workstream is
+  in its workspaces.
+- Only arguments declared secret-bearing are redacted; prompts are stored by hash plus a 2 KB
+  head, never in full, in the log.
+- Records are kept 90 days (question 8) and then deleted by the retention sweep, the only
+  deletion path.
+
+Stage 0's acceptance includes a leakage check: a job token and a token scoped to another
+workspace each call `action_log_query` and are refused or see none of the records.
+
 ### 5.3 What it makes answerable
 
 | Question that had no answer during this investigation | Answer after §5 |
@@ -858,6 +891,8 @@ ar-manager, not mocked tests. Stage 0 comes first so that every later stage can 
   text.
 - Restart ar-manager mid-run. No record is lost, and any gap is marked.
 - Add a dummy tool without the wrapper. ar-manager fails to start.
+- A job token, and a static token scoped to another workspace, call `action_log_query`. The
+  first is refused and the second sees no record of this workspace (§5.2).
 
 ### Stage 1 — Deliverables (F1) and base-sync (F8)
 
@@ -874,7 +909,8 @@ ar-manager, not mocked tests. Stage 0 comes first so that every later stage can 
 - A job with `deliverable=commit:docs/plans/x/**` that commits elsewhere ends FAILED.
 - `branch_sync_with_base` on a scratch branch behind master moves the remote head to a merge
   containing master's head, verified with `github_pr_find`/the compare API.
-- A submission without `deliverable` is refused.
+- A submission without `deliverable` is refused, once every submitter listed under concern 11
+  passes one. Until then the argument is optional (see §6.1), and this criterion is open.
 
 ### Stage 2 — Dependencies and branch serialization (F2)
 
@@ -984,8 +1020,11 @@ ar-manager, not mocked tests. Stage 0 comes first so that every later stage can 
 - Two PRs that pass separately but conflict semantically (a scratch pair modelled on
   #1394/#1350): after the first merges, the second loses `ci: ready for review` and its re-run on
   current master fails before it can merge.
-- Turn master red on purpose. A master-blocking task and a staged `ci/` job appear within 15
-  minutes, and the orchestrator inbox receives the event.
+- In a disposable staging repository wired to a test controller, turn the default branch red on
+  purpose. A master-blocking task and a staged `ci/` job appear within 15 minutes, and the
+  orchestrator inbox receives the event. The shared repository's master is never broken for a
+  test; against it, only the webhook delivery and the task path are checked, with a replayed
+  failing-run event.
 
 ### Stage 9 — Weekly audit (§5.4)
 
@@ -994,6 +1033,27 @@ ar-manager, not mocked tests. Stage 0 comes first so that every later stage can 
 - The first weekly report runs on Stage 0's log and reproduces at least incidents 1, 2 and 11 of
   this plan's table from records alone, using a back-filled week if Stage 0 lands after the period.
 - The second weekly report shows rule counts for a week in which F1-F4 were live.
+
+### 6.1 What this branch already implements
+
+A first increment, on this branch beside the plan:
+
+- **Stage 0, in part.** The registry-level action-log wrapper with the startup check, written to a
+  local JSONL file (not yet the controller table); dropped records are counted and marked by a
+  `write-gap` record. `action_log_query`, refused to job tokens (the per-workspace filter is not
+  built). `submittedBy` on every MCP submission.
+- **Stage 1, in part.** An **optional** `deliverable` (`commit`, `commit:<path-glob>`, `report`),
+  threaded through the job and its wire form; a job that ends without it, including one whose
+  commit was not pushed, is FAILED with `deliverableMissing=`. Making it required waits on the
+  submitter migration in concern 11. `artifact:`, `pr`, `base-sync` and the ignored-path report are
+  not built.
+- **Stage 3, in part.** Prompt id checks beside kind words, `task_id` preflight, the
+  plan-status preflight, and the tracker's refusal of an unknown `workstream_id`. The explicit
+  `workstream_id` argument of `workstream_submit_task` is not yet validated.
+- **Stage 2, in part.** `queue_behind_inflight` is refused by name and replaced by
+  `concurrent_on_branch`; nothing waits yet.
+- **Stage 6, in part.** The per-caller inbound limiter with a structured 429, and the GitHub
+  proxy's rate-limit forwarding.
 
 ---
 
