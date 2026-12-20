@@ -37,6 +37,8 @@ def report_error(body: dict) -> Optional[str]:
     vocabularies are :data:`incidents.CATEGORIES`, :data:`incidents.SOURCE_KINDS`
     and :data:`incidents.ACTIONS`. Every other field, when present, is a string,
     and ``seen_at`` is a timestamp :func:`incidents.normalize_timestamp` accepts.
+    A supplied ``workspace_id`` must not be blank: a whitespace owner would
+    match no scoped query and hide the report from the workspace it was meant for.
     """
     for key, allowed in (("category", CATEGORIES), ("source_kind", SOURCE_KINDS),
                          ("action", ACTIONS)):
@@ -48,6 +50,8 @@ def report_error(body: dict) -> Optional[str]:
     for key in _OPTIONAL_TEXT:
         if body.get(key) is not None and not isinstance(body[key], str):
             return f"{key} must be a string"
+    if body.get("workspace_id") is not None and not body["workspace_id"].strip():
+        return "workspace_id must name a workspace when supplied"
     if body.get("seen_at") and not normalize_timestamp(body["seen_at"]):
         return "seen_at must be YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ"
     return None
@@ -96,7 +100,8 @@ def incident_routes(store: IncidentStore, check_auth: Callable,
         if problem:
             return _bad_request(problem)
         result = store.report(
-            body.get("workspace_id") or None, body["category"], body["source_kind"],
+            (body.get("workspace_id") or "").strip() or None, body["category"],
+            body["source_kind"],
             body["excerpt"], body["action"],
             **{k: body.get(k) or "" for k in _OPTIONAL_TEXT
                if k not in ("workspace_id", "seen_at")},

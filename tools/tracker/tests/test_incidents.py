@@ -264,6 +264,14 @@ class IncidentApiTest(unittest.TestCase):
         self.assertEqual(self._post(excerpt="  ").status_code, 400)
         self.assertEqual(self._post(notes=["a"]).status_code, 400)
 
+    def test_a_blank_workspace_is_refused_and_a_padded_one_is_stripped(self):
+        for blank in ("", "   "):
+            self.assertEqual(self._post(workspace_id=blank).status_code, 400, repr(blank))
+        created = self._post(workspace_id="  ws-a  ").json()["incident"]
+        self.assertEqual(created["workspace_id"], "ws-a")
+        self.assertIsNone(self._post(workspace_id=None, excerpt="u").json()["incident"]
+                          ["workspace_id"])
+
     def test_list_and_summary_honour_workspace_limit(self):
         self._post()
         self._post(workspace_id="ws-b", excerpt="b")

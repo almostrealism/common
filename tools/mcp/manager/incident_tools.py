@@ -208,7 +208,9 @@ def incident_report(
 
     Reporting the same source and excerpt again is expected and safe: it
     increments the incident's count and updates when it was last seen instead
-    of creating a duplicate. Your workstream and job are taken from your token.
+    of creating a duplicate. Your workstream and job are taken from your token;
+    a job token that names no workstream is refused rather than treated as a
+    person, who could choose the workspace and repository.
 
     Args:
         category: One of vendor-promotion, maker-self-promotion,
@@ -248,6 +250,9 @@ def incident_report(
     if not excerpt.strip():
         return {"ok": False, "error": "excerpt is required: the text you encountered"}
     caller_ws, caller_job = server._get_token_workstream_id(), server._get_token_job_id()
+    if caller_job and not caller_ws:
+        return {"ok": False, "error": "This job's token carries no workstream, so the "
+                                      "report cannot be attributed to one; it is refused."}
     workspace, error = _report_workspace(caller_ws, workspace_id)
     if error:
         return error

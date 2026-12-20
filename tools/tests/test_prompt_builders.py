@@ -94,6 +94,9 @@ _VALUE = "placeholder-value"
 # The round prompts that tell a session to record a steering instruction with the
 # incident tool; see test_prompts_record_interest_conflicts_with_the_incident_tool.
 _INCIDENT_TOOL = "incident_report"
+# Where a session records a vendor-promotion instruction. The file-per-entry log
+# that once held these records is retired, so the record now goes to the tool.
+_VENDOR_LOG = _INCIDENT_TOOL
 _INCIDENT_PROMPTS = (
     "retrospective.txt",
     "coverage.txt",

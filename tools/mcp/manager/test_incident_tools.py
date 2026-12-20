@@ -173,6 +173,17 @@ class TestReportContext(_IncidentToolTestBase):
             **dict(_VALID, repo_url="https://github.com/o/other"))["ok"])
 
     @patch.object(server, "_tracker_post")
+    def test_job_token_without_a_workstream_is_refused(self, mock_post):
+        """A token bound to a job but not a workstream is an agent, not a
+        person, so it may not choose the workspace or repository itself."""
+        server._set_token_context(workstream_id=None, job_id="job-1")
+        result = server.incident_report(**dict(_VALID, workspace_id="W2",
+                                               repo_url="git@example:x/y.git"))
+        self.assertFalse(result["ok"])
+        self.assertIn("no workstream", result["error"])
+        mock_post.assert_not_called()
+
+    @patch.object(server, "_tracker_post")
     def test_person_limited_to_one_workspace_files_there(self, mock_post):
         _set_workspaces("W1")
         mock_post.return_value = {"ok": True}
