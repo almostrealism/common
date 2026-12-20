@@ -163,9 +163,11 @@ public class Qwen3Tokenizer extends ByteLevelBPETokenizer implements ConsoleFeat
 	 */
 	public static Qwen3Tokenizer fromCheckpoint(String directory) throws IOException {
 		Path path = Paths.get(directory);
-		JsonNode entries = JSON.readTree(path.resolve("vocab.json").toFile());
-		JsonNode added = JSON.readTree(path.resolve("tokenizer_config.json").toFile())
-				.required("added_tokens_decoder");
+		JsonNode entries = requireObject("vocab.json",
+				JSON.readTree(path.resolve("vocab.json").toFile()));
+		JsonNode added = requireObject("added_tokens_decoder",
+				JSON.readTree(path.resolve("tokenizer_config.json").toFile())
+						.required("added_tokens_decoder"));
 
 		Map<String, Integer> ids = new HashMap<>();
 		entries.properties().forEach(e -> ids.put(e.getKey(), e.getValue().asInt()));
@@ -230,6 +232,24 @@ public class Qwen3Tokenizer extends ByteLevelBPETokenizer implements ConsoleFeat
 	 */
 	private static boolean flag(Map.Entry<String, JsonNode> entry, String property) {
 		return entry.getValue().path(property).asBoolean(false);
+	}
+
+	/**
+	 * Returns a checkpoint's JSON node after confirming it is an object, so that a malformed
+	 * file (an array or a scalar where a mapping is expected) is rejected rather than read as
+	 * an empty mapping.
+	 *
+	 * @param description what the node is, for the error message
+	 * @param node        the node
+	 * @return the node
+	 * @throws IOException if the node is not a JSON object
+	 */
+	private static JsonNode requireObject(String description, JsonNode node) throws IOException {
+		if (node == null || !node.isObject()) {
+			throw new IOException("Expected a JSON object for " + description);
+		}
+
+		return node;
 	}
 
 	/**
