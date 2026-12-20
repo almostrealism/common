@@ -436,6 +436,14 @@ merged" means no `Merge pull request #N` commit exists on `master`.
 | #343 `NativeBufferView` ("duplicates functionality that our NIO memory provider already supports") | merged | Still present in `base/hardware` (`org.almostrealism.nio.NativeBufferView`), now documented as the JNI view that lets `NativeMemory` satisfy `DirectMemory`. Whether this answers the objection was not established. |
 | #382 `SetMemLiteralsDetector` exemptions | merged | The baseline lives in `engine/utils/src/main/resources/org/almostrealism/util/setmem-violation-baseline.tsv`, the file the owner asked for. |
 | #935 optimize by default | merged (2026-11-23) | `Producer.evaluate()` is shorthand for `Process.optimized(this).get().evaluate()`, as the root `CLAUDE.md` states. |
+| #520 padding mask written from Java in `DiffusionTransformer` | merged | `DiffusionTransformer` keeps a `paddingMask` collection written by a compiled assignment (`paddingMaskUpdate`) from `validLength`, so the mask is produced by a kernel. `PackedCollection.load(TraversalPolicy, ByteBuffer...)` is now documented as a route only for values that arrive from outside the process as bytes, not for values Java computes. |
+| #537 `AcceleratedOperation` retargeting a Computation | merged | No retargeting remains: `AcceleratedOperation.requireLiveContext()` throws `IllegalStateException` when the context the operation was created under has been destroyed, and its javadoc states that nothing may move the operation elsewhere. |
+| #611 default-off flag in `WeightedSumComputation` | merged | `WeightedSumComputation` declares no switch field and reads no system property or environment variable. |
+| #613 missing media library turned into a skip | merged | Narrowed rather than removed: `AudioSceneTestBase.requireSampleLibrary()`/`requireCuratedLibrary()` fail when the library is missing, except on a host with no GPU that did not declare the library (the CPU-only lane); an existing but empty library directory always fails. The root `CLAUDE.md` records `requireCuratedLibrary()` as the skip-gating incident. |
+| #724 `gatherSplitIndex` referring to a specific `TraversalOrdering` | merged | `gatherSplitIndex` does not exist on `master`. |
+| #783 `CausalLanguageModel` pinning the GPU | merged | No hard pin: `CausalLanguageModel.decodeModel` applies the model's own `getComputeRequirements()` only when they were set, and otherwise lets each operation choose its context. |
+
+<!-- TODO(review): #611 row: #611's merge added the mutable public static WeightedSumComputation.loopThreshold, which tests set to Integer.MAX_VALUE to turn the loop form off; say whether that is the objected flag. -->
 
 ## Coverage
 
