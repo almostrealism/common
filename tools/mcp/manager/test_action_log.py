@@ -191,6 +191,44 @@ class TestQuery(ActionLogTestBase):
             with self.assertRaises(PermissionError):
                 action_log_tools.action_log_query()
 
+    def test_refuses_a_workspace_scoped_token(self):
+        import auth
+        self._write()
+        auth._set_workspace_scopes(["T-team-a"])
+        self.addCleanup(auth._set_workspace_scopes, None)
+        with self.assertRaises(PermissionError) as raised:
+            action_log_tools.action_log_query()
+        self.assertIn("unscoped", str(raised.exception))
+        auth._set_workspace_scopes(None)
+        self.assertEqual(1, action_log_tools.action_log_query()["count"])
+
+
+class TestFilePermissions(ActionLogTestBase):
+    """The log is readable by its owner only, whatever the umask."""
+
+    def test_new_log_is_created_owner_only(self):
+        previous = os.umask(0o022)
+        try:
+            action_log.append({"event": "tool-call"})
+        finally:
+            os.umask(previous)
+        self.assertEqual(0o600, os.stat(self.path).st_mode & 0o777)
+
+    def test_existing_wider_log_is_narrowed_and_kept(self):
+        with open(self.path, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps({"event": "earlier"}) + "\n")
+        os.chmod(self.path, 0o644)
+        action_log.append({"event": "tool-call"})
+        self.assertEqual(0o600, os.stat(self.path).st_mode & 0o777)
+        self.assertEqual(["earlier", "tool-call"], [r["event"] for r in self.records()])
+
+    def test_missing_directory_is_created_owner_only(self):
+        self.path = os.path.join(self.directory, "nested", "log.jsonl")
+        with patch.dict(os.environ, {"AR_MANAGER_ACTION_LOG": self.path}):
+            action_log.append({"event": "tool-call"})
+        self.assertEqual(0o700, os.stat(os.path.dirname(self.path)).st_mode & 0o777)
+        self.assertEqual(0o600, os.stat(self.path).st_mode & 0o777)
+
 
 class TestWriteFailure(ActionLogTestBase):
     """A record that cannot be written is counted and later marked, never lost

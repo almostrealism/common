@@ -31,7 +31,8 @@ def action_log_query(
     do?" from records rather than from anyone's recollection: which jobs a
     caller submitted, which submissions were refused and with what text, what
     arguments a tracker write carried. Read-only. Left to people: an agent
-    job's token is refused.
+    job's token is refused, and so is a token scoped to particular
+    workspaces, because the log covers every workspace.
 
     Args:
         caller: Substring of the caller's token label, or an exact MCP session
@@ -57,6 +58,11 @@ def action_log_query(
         "action_log_query",
         "the action log records every caller's arguments and is read by people "
         "and the audit, not by agent jobs.")
+    if server._get_workspace_scopes() is not None:
+        raise PermissionError(
+            "action_log_query requires an unscoped token: the log is global and "
+            "records every workspace's callers, prompts and ids, so a token "
+            "limited to some workspaces may not read it.")
     if outcome and outcome not in ("ok", "refused", "error"):
         return {"ok": False, "error": "outcome must be 'ok', 'refused' or 'error'"}
     if limit < 1 or limit > _MAX_LIMIT:

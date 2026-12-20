@@ -208,6 +208,26 @@ class TestTaskPreflight(_SubmitTestBase):
                     "ok": True, "found": False, "branch": "feature/x"}):
             self.assertTrue(self.submit("Fix.", task_id=_REAL_TASK)["ok"])
 
+    def test_closed_task_named_only_in_the_prompt_is_refused(self):
+        self._task(status="closed")
+        result = self.submit(f"Fix task {_REAL_TASK}.")
+        self.assertFalse(result["ok"])
+        self.assertEqual("preflight:task-closed", result["refusal"])
+        self.assertIn("pass task_id", result["error"])
+        self.mocks["post"].assert_not_called()
+
+    def test_explicit_task_id_makes_other_prompt_tasks_context(self):
+        closed = str(uuid.uuid4())
+        self.mocks["tracker"].side_effect = _tracker({
+            _REAL_TASK: {"id": _REAL_TASK, "title": "Fix it", "status": "open",
+                         "stage": "ready"},
+            closed: {"id": closed, "title": "Old", "status": "closed", "stage": "ready"}})
+        self.assertTrue(self.submit(f"Fix it the way task {closed} did.",
+                                    task_id=_REAL_TASK)["ok"])
+        result = self.submit(f"Fix it the way task {closed} did.")
+        self.assertEqual("preflight:task-closed", result["refusal"])
+        self.assertEqual(closed, result["task_id"])
+
     def test_merge_before_last_update_is_submitted(self):
         self._task(workstream_id="ws-9", updated_at="2026-12-19T09:00:00Z")
         with patch.object(server, "_resolve_github_repo",
@@ -261,17 +281,30 @@ class TestPlanStatus(_SubmitTestBase):
         self.assertTrue(self._submit_with_plan(
             "in-progress", "Implement docs/plans/PLAN-x.md stage 3.")["ok"])
 
-    def test_unrecognised_status_is_not_refused(self):
-        self.assertTrue(self._submit_with_plan(
-            "draft", "Implement docs/plans/PLAN-x.md in full.")["ok"])
+    def test_unrecognised_status_is_refused(self):
+        result = self._submit_with_plan("draft", "Implement docs/plans/PLAN-x.md in full.")
+        self.assertFalse(result["ok"])
+        self.assertEqual("preflight:plan-not-approved", result["refusal"])
+        self.assertEqual("invalid status 'draft'", result["status"])
+        self.mocks["post"].assert_not_called()
 
-    def test_plan_without_a_header_is_not_refused(self):
-        text = "# Plan\nstatus: proposed\n"
+    def test_plan_without_a_header_is_refused(self):
+        text = "# Plan\nstatus: approved\n"
         with patch.object(server, "_resolve_github_repo",
                           return_value=("org", "repo", "project/x", None)), \
                 patch.object(server, "_github_request", return_value={
                     "content": base64.b64encode(text.encode()).decode()}):
-            self.assertTrue(self.submit("Implement docs/plans/PLAN-x.md.")["ok"])
+            result = self.submit("Implement docs/plans/PLAN-x.md.")
+        self.assertFalse(result["ok"])
+        self.assertEqual("missing front matter", result["status"])
+        self.mocks["post"].assert_not_called()
+
+    def test_unreadable_plan_is_not_refused(self):
+        for answer in ({"ok": False, "error": "Not Found"}, None, {"content": ""}):
+            with patch.object(server, "_resolve_github_repo",
+                              return_value=("org", "repo", "project/x", None)), \
+                    patch.object(server, "_github_request", return_value=answer):
+                self.assertTrue(self.submit("Implement docs/plans/PLAN-x.md.")["ok"], answer)
 
 
 class TestSubmitter(_SubmitTestBase):

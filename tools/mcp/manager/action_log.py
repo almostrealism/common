@@ -83,6 +83,29 @@ def _now() -> str:
 _unwritten = {"count": 0, "first": None, "last": None, "error": None}
 
 
+def _open_private(path: str):
+    """Open *path* for appending, readable and writable by its owner only.
+
+    The log holds caller identities, prompt heads and record ids, so it is
+    created with mode ``0600`` whatever the process umask, and an existing
+    file whose mode is wider is narrowed to ``0600`` before anything is added.
+
+    Args:
+        path: The log file.
+
+    Returns:
+        A text-mode file object positioned for appending.
+    """
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        if os.fstat(fd).st_mode & 0o077:
+            os.fchmod(fd, 0o600)
+        return os.fdopen(fd, "a", encoding="utf-8")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def append(record: dict) -> None:
     """Append one record to the log.
 
@@ -106,8 +129,8 @@ def append(record: dict) -> None:
         try:
             directory = os.path.dirname(path)
             if directory:
-                os.makedirs(directory, exist_ok=True)
-            with open(path, "a", encoding="utf-8") as handle:
+                os.makedirs(directory, mode=0o700, exist_ok=True)
+            with _open_private(path) as handle:
                 handle.write("\n".join(lines) + "\n")
                 handle.flush()
         except OSError as e:

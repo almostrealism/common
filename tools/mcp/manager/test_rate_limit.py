@@ -75,6 +75,23 @@ class TestRateLimit(unittest.TestCase):
         """A correctly signed temp token for *workstream* and *job*."""
         return auth._mint_temp_token(workstream, job, ttl_seconds=600)
 
+    def test_refusal_is_sent_after_the_lock_is_released(self):
+        limiter = _limiter(rpm=1)
+        self.assertEqual(200, _call(limiter, token=_STATIC)[0])
+        held = []
+        scope = {"type": "http", "path": "/", "client": ("10.0.0.1", 1),
+                 "headers": [(b"authorization", f"Bearer {_STATIC}".encode())]}
+
+        async def send(message):
+            held.append((message.get("status"), limiter._lock.locked()))
+
+        async def receive():
+            return {"type": "http.request"}
+
+        asyncio.run(limiter(scope, receive, send))
+        self.assertEqual([(429, False), (None, False)], held)
+        self.assertEqual(1, len(limiter._buckets[limiter._client_key(scope)]))
+
     def test_refusal_is_structured_with_retry_after(self):
         limiter = _limiter(rpm=2)
         self.assertEqual(200, _call(limiter, token=_STATIC)[0])

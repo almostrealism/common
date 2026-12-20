@@ -788,7 +788,44 @@ class RateLimitMiddleware:
             return
 
         buckets = self._client_buckets(scope)
-        now = time.monotonic()
+        retry_after = self._admit(buckets, time.monotonic())
+        if retry_after:
+            await send({
+                "type": "http.response.start",
+                "status": 429,
+                "headers": [
+                    [b"content-type", b"application/json"],
+                    [b"retry-after", str(retry_after).encode()],
+                ],
+            })
+            await send({
+                "type": "http.response.body",
+                "body": json.dumps({
+                    "ok": False, "rate_limited": True, "retry_after": retry_after,
+                    "limit_per_minute": self.rpm,
+                    "error": f"Rate limit exceeded ({self.rpm} requests a minute "
+                             f"for this caller). Retry after {retry_after}s.",
+                }).encode("utf-8"),
+            })
+            return
+
+        await self.app(scope, receive, send)
+
+    def _admit(self, buckets: list, now: float) -> int:
+        """Decide whether a request counting against *buckets* may proceed.
+
+        Runs entirely under the limiter lock and never awaits, so no response
+        is ever written while the lock is held. An admitted request is recorded
+        in every bucket; a refused one is recorded in none.
+
+        Args:
+            buckets: The ``(key, limit)`` pairs from :meth:`_client_buckets`.
+            now: The current :func:`time.monotonic` reading.
+
+        Returns:
+            ``0`` when the request is admitted, otherwise the number of seconds
+            the caller should wait before retrying.
+        """
         cutoff = now - self.window
         with self._lock:
             live = []
@@ -801,31 +838,11 @@ class RateLimitMiddleware:
                 if len(timestamps) >= limit:
                     retry_after = max(retry_after, int(
                         self.window - (now - timestamps[len(timestamps) - limit])) + 1)
-            if retry_after:
-                # TODO(review): this awaits send() while holding a threading.Lock; record the refusal under the lock and send the 429 after releasing it.
-                await send({
-                    "type": "http.response.start",
-                    "status": 429,
-                    "headers": [
-                        [b"content-type", b"application/json"],
-                        [b"retry-after", str(retry_after).encode()],
-                    ],
-                })
-                await send({
-                    "type": "http.response.body",
-                    "body": json.dumps({
-                        "ok": False, "rate_limited": True, "retry_after": retry_after,
-                        "limit_per_minute": self.rpm,
-                        "error": f"Rate limit exceeded ({self.rpm} requests a minute "
-                                 f"for this caller). Retry after {retry_after}s.",
-                    }).encode("utf-8"),
-                })
-                return
-            for key, timestamps in live:
-                timestamps.append(now)
-                self._buckets[key] = timestamps
-
-        await self.app(scope, receive, send)
+            if not retry_after:
+                for key, timestamps in live:
+                    timestamps.append(now)
+                    self._buckets[key] = timestamps
+            return retry_after
 
 
 class HealthMiddleware:

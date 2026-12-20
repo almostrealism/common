@@ -204,6 +204,14 @@ class JobWorkOutcome {
      * only locally, by a job configured not to push to {@code origin}, is not
      * published and does not meet a commit deliverable.</p>
      *
+     * <p>Only the primary repository's commit counts, because the deliverable
+     * names the target branch there and {@link GitManagedJob#getStagedFiles()}
+     * lists only primary-repository files. A job that committed only to a
+     * dependent repository left the target branch without a commit, so that
+     * commit is read from {@link GitManagedJob#getCommitHash()} rather than
+     * from {@link GitManagedJob#hasPublishedCommit()}, which counts every
+     * repository.</p>
+     *
      * @param deliverable what the job was submitted to deliver, or {@code null}
      *                    when its submitter declared nothing
      * @return a description beginning {@code deliverableMissing=}, or {@code null}
@@ -211,7 +219,8 @@ class JobWorkOutcome {
     String describeMissing(JobDeliverable deliverable) {
         if (deliverable == null || !publishes()) return null;
         List<String> committed = job.getStagedFiles();
-        boolean pushed = job.hasPublishedCommit() && job.isPushToOrigin();
+        String primaryCommit = job.getCommitHash();
+        boolean pushed = primaryCommit != null && !primaryCommit.isEmpty() && job.isPushToOrigin();
         if (deliverable.isMetBy(pushed, committed)) return null;
         return "deliverableMissing=" + deliverable.toWire() + ": the job was submitted to deliver "
                 + deliverable.describe(job.getTargetBranch())

@@ -564,11 +564,13 @@ exist. Each refusal carries a machine-readable `refusal` code:
   listed. The prompt is never rewritten.
 - `preflight:task-closed`, `preflight:task-declined`, `preflight:task-merged` — the
   `task_id` given is closed, declined, or its workstream's pull request merged after
-  the task was last updated. `preflight:unverifiable` — that pull request lookup could
+  the task was last updated. Without `task_id`, every task the prompt names gets the
+  same check; with it, other tasks the prompt names are context. `preflight:unverifiable` — that pull request lookup could
   not be made (GitHub or the controller did not answer), so the job is not dispatched
   on an unchecked assumption.
 - `preflight:plan-not-approved` — the prompt asks to implement a `docs/plans/` document
-  whose header status is not `approved` or `in-progress`.
+  whose header status is not `approved` or `in-progress`, including a document read
+  with no front matter or an invalid status (only an unreadable document passes).
 - `invalid-deliverable` — `deliverable` is not `commit`, `commit:<path-glob>` or
   `report`. A declared deliverable travels with the job; a job that ends without it is
   FAILED with `deliverableMissing=` in its error.
@@ -582,8 +584,10 @@ Every tool call is appended to a JSONL action log (`AR_MANAGER_ACTION_LOG`, defa
 `~/.config/ar/action-log.jsonl`): caller, tool, arguments (long strings recorded as a
 hash, length and head; secret templates redacted), outcome (`ok`, `refused`,
 `rate-limited`, `error`) with the refusal code and text, and the ids the call read or
-created. The server refuses to start when a registered tool is not wrapped by the log.
-`action_log_query` (excluded from agent allowlists; refuses job tokens) filters it by
+created. The file is created owner-only (`0600`, a wider existing file is narrowed).
+The server refuses to start when a registered tool is not wrapped by the log.
+`action_log_query` (excluded from agent allowlists; refuses job tokens and
+workspace-scoped tokens, since the log covers every workspace) filters it by
 caller, tool, time range, outcome and job id.
 
 The same labels are surfaced in the read tools so the signal is visible before a

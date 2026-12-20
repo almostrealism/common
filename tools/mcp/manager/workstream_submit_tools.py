@@ -11,7 +11,6 @@ Split from ``workstream_tools`` for length; the conventions are the same.
 
 from typing import Optional
 
-import id_guard
 import server
 import submit_preflight
 from server import mcp
@@ -551,7 +550,8 @@ def workstream_submit_task(
             task does not exist, is closed or declined, or if the workstream
             it is linked to already has a pull request that merged after the
             task was last updated. Pass it for every job that works a task, so
-            the check runs and the link is recorded.
+            the check runs and the link is recorded. Without it, every task the
+            prompt names beside the word "task" gets the same check.
         deliverable: What the job must publish: ``commit`` (a pushed commit),
             ``commit:<path-glob>`` (a pushed commit touching a matching path,
             e.g. ``commit:docs/research/hpc/**`` for research output) or
@@ -806,9 +806,7 @@ def workstream_submit_task(
             return _pr_instruction_rejection(pr_hits)
     # Every task, job or workstream id the prompt names must be real, and the
     # task and plan the job serves must still need doing.
-    err = (id_guard.prompt_id_refusal(prompt)
-           or (submit_preflight.task_preflight(task_id.strip()) if task_id.strip() else None)
-           or submit_preflight.plan_status_refusal(prompt, workstream_id, target_branch))
+    err = submit_preflight.submission_refusal(prompt, task_id, workstream_id, target_branch)
     if err:
         return err
     # Self-submission protection. When this tool is called from inside a

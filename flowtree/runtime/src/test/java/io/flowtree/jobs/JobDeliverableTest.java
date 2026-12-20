@@ -42,25 +42,43 @@ public class JobDeliverableTest extends TestSuiteBase {
 
     /**
      * A job whose published commit is simulated: it reports having committed
-     * exactly {@code committed}, or nothing when that list is empty.
+     * exactly {@code committed} in the primary repository, or nothing when that
+     * list is empty, optionally beside a commit in a dependent repository.
      */
     private static class PublishedJob extends CodingAgentJob {
-        /** The files the simulated commit carried. */
+        /** The files the simulated primary commit carried. */
         private final List<String> committed;
 
+        /** Whether a dependent repository was committed to as well. */
+        private final boolean dependentCommitted;
+
         /**
-         * Creates the job.
+         * Creates a job that committed nowhere but the primary repository.
          *
          * @param committed the files its commit carried; empty for no commit
          */
         PublishedJob(List<String> committed) {
+            this(committed, false);
+        }
+
+        /**
+         * Creates the job.
+         *
+         * @param committed          the files its primary commit carried; empty for none
+         * @param dependentCommitted whether a dependent repository was committed to
+         */
+        PublishedJob(List<String> committed, boolean dependentCommitted) {
             super("deliverable-test", "write the plan");
             this.committed = committed;
+            this.dependentCommitted = dependentCommitted;
             setReviewEnabled(false);
         }
 
         @Override
-        protected boolean hasPublishedCommit() { return !committed.isEmpty(); }
+        protected boolean hasPublishedCommit() { return !committed.isEmpty() || dependentCommitted; }
+
+        @Override
+        public String getCommitHash() { return committed.isEmpty() ? null : "0123456789abcdef"; }
 
         @Override
         public List<String> getStagedFiles() { return committed; }
@@ -183,6 +201,25 @@ public class JobDeliverableTest extends TestSuiteBase {
         report.setPushToOrigin(false);
         report.enforceChanges().setDeliverable(JobDeliverable.parse("report"));
         assertEquals(JobCompletionEvent.Status.SUCCESS, classify(report).getStatus());
+    }
+
+    /**
+     * A commit made only in a dependent repository leaves the target branch
+     * without one, so it does not meet a commit deliverable; a primary commit
+     * beside it does.
+     */
+    @Test(timeout = 60000)
+    public void dependentOnlyCommitDoesNotMeetACommitDeliverable() {
+        PublishedJob dependentOnly = new PublishedJob(List.of(), true);
+        dependentOnly.enforceChanges().setDeliverable(JobDeliverable.parse("commit"));
+        CodingAgentJobEvent event = classify(dependentOnly);
+        assertEquals(JobCompletionEvent.Status.FAILED, event.getStatus());
+        assertTrue(event.getErrorMessage(), event.getErrorMessage().startsWith("deliverableMissing=commit"));
+        assertTrue(event.getErrorMessage(), event.getErrorMessage().contains("no files"));
+
+        PublishedJob both = new PublishedJob(List.of("README.md"), true);
+        both.enforceChanges().setDeliverable(JobDeliverable.parse("commit"));
+        assertEquals(JobCompletionEvent.Status.SUCCESS, classify(both).getStatus());
     }
 
     /** A job declared to deliver only a report is not held to a commit. */

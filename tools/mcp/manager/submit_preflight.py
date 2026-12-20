@@ -192,9 +192,65 @@ def task_preflight(task_id: str) -> Optional[dict]:
     return None
 
 
+def served_task_ids(prompt: str, task_id: str) -> list:
+    """Return the ids of the tracker tasks a submission serves.
+
+    An explicit ``task_id`` declares the served task, and any other task the
+    prompt names is context. Without one, every task the prompt names beside
+    the word "task" is presumed to be served, so naming a task in prose cannot
+    bypass :func:`task_preflight`.
+
+    Args:
+        prompt: The job prompt.
+        task_id: The ``task_id`` argument, or ``""``.
+
+    Returns:
+        The served task ids, in order of appearance.
+    """
+    if task_id.strip():
+        return [task_id.strip()]
+    return [value for kind, value in id_guard.prompt_references(prompt) if kind == "task"]
+
+
+def submission_refusal(prompt: str, task_id: str, workstream_id: str,
+                       target_branch: str) -> Optional[dict]:
+    """Run every pre-dispatch check on a submission, in order.
+
+    The prompt's ids must be real (:func:`id_guard.prompt_id_refusal`), every
+    served task (:func:`served_task_ids`) must pass :func:`task_preflight`,
+    and a plan the prompt asks to implement must be approved
+    (:func:`plan_status_refusal`).
+
+    Args:
+        prompt: The job prompt.
+        task_id: The ``task_id`` argument, or ``""``.
+        workstream_id: The submission's workstream id, or ``""``.
+        target_branch: The submission's target branch, or ``""``.
+
+    Returns:
+        The first refusal found, or None when the submission may be dispatched.
+    """
+    err = id_guard.prompt_id_refusal(prompt)
+    if err:
+        return err
+    for served in served_task_ids(prompt, task_id):
+        err = task_preflight(served)
+        if err:
+            if not task_id.strip():
+                err["error"] += (" The prompt names this task, so the job is taken to "
+                                 "serve it; pass task_id to name the task it serves.")
+            return err
+    return plan_status_refusal(prompt, workstream_id, target_branch)
+
+
 def _plan_status(owner: str, repo: str, branch: str, path: str) -> Optional[str]:
-    """Return the ``status:`` of a plan document on a branch, or None when the
-    document or its header cannot be read."""
+    """Return the ``status:`` of a plan document on a branch.
+
+    Returns None only when the document itself cannot be read. A document that
+    was read but whose front matter is missing or names a status outside
+    :data:`plan_front_matter.STATUSES` is described as such, so the caller
+    refuses it rather than treating a malformed header as no evidence.
+    """
     import base64
     from urllib.parse import quote
     suffix = f"?ref={quote(branch, safe='')}" if branch else ""
@@ -207,8 +263,10 @@ def _plan_status(owner: str, repo: str, branch: str, path: str) -> Optional[str]
     except (ValueError, TypeError):
         return None
     header, _ = plan_front_matter.PlanFrontMatter.parse(text)
-    if header is None or header.status not in plan_front_matter.STATUSES:
-        return None
+    if header is None:
+        return "missing front matter"
+    if header.status not in plan_front_matter.STATUSES:
+        return f"invalid status {header.status!r}"
     return header.status
 
 
@@ -218,8 +276,9 @@ def plan_status_refusal(prompt: str, workstream_id: str,
 
     Applies when the prompt asks to implement and names a ``docs/plans/``
     document whose front matter, read from the target branch, has a status
-    other than ``approved`` or ``in-progress``. A document that cannot be read
-    is not refused: the check refuses on evidence, never on its absence.
+    other than ``approved`` or ``in-progress`` -- including a header that is
+    missing or names no valid status. A document that cannot be read at all is
+    not refused: the check refuses on evidence, never on its absence.
 
     Args:
         prompt: The job prompt.
@@ -243,6 +302,7 @@ def plan_status_refusal(prompt: str, workstream_id: str,
         status = _plan_status(owner, repo, branch, path)
         if status and status not in _DISPATCHABLE_PLAN_STATUSES:
             return {"ok": False, "refusal": "preflight:plan-not-approved", "plan": path,
+                    "status": status,
                     "error": f"{path} on {branch} has status '{status}'. An "
                              "implementation job is dispatched only for a plan whose "
                              "header says approved or in-progress; set the status once "
