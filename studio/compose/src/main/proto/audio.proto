@@ -79,8 +79,9 @@ message WaveDetailData {
   // Estimated and/or user-corrected tempo. Additive.
   optional TempoEstimate tempo = 26;
 
-  // Where this sample came from, recorded as provided. Additive.
-  optional SampleOrigin origin = 27;
+  // Every place this sample's content was obtained from, in the order they were
+  // recorded, each as provided. Empty when nothing is known.
+  repeated SampleOrigin origins = 27;
 
   // The key estimator version the computed key was produced under (empty when
   // never estimated); lets an improved estimator tell which computed keys are
@@ -96,13 +97,6 @@ message WaveDetailData {
   // the correction revisions it read (KeyEstimate and TempoEstimate correction_revision)
   // with the replacement's. 0 when never replaced. Additive.
   int64 history = 30;
-
-  // Further places the same content was obtained from, after the first (which
-  // stays in `origin` so a reader that knows only field 27 still sees one).
-  // A new repeated field rather than a repeated `origin`, because a reader
-  // that sees a singular message field more than once merges the occurrences.
-  // Additive, ignored by earlier releases.
-  repeated SampleOrigin additional_origins = 31;
 
   reserved 1;
 }

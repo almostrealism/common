@@ -173,7 +173,7 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 		Assert.assertEquals("major", user.getScale().getName());
 		Assert.assertFalse("a user key carries no confidence", user.hasConfidence());
 		Assert.assertFalse(encoded.getInstrument().getUser().hasClassifierIdentifier());
-		Assert.assertTrue(encoded.hasOrigin());
+		Assert.assertEquals(1, encoded.getOriginsCount());
 
 		assertPopulated(AudioLibraryPersistence.decode(encoded));
 	}
@@ -237,7 +237,7 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 		Assert.assertFalse(encoded.hasInstrument());
 		Assert.assertFalse(encoded.hasKey());
 		Assert.assertFalse(encoded.hasTempo());
-		Assert.assertFalse(encoded.hasOrigin());
+		Assert.assertEquals(0, encoded.getOriginsCount());
 
 		assertAbsent(AudioLibraryPersistence.decode(encoded));
 	}
@@ -369,7 +369,7 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 		Assert.assertEquals(source.getInstrument(), copy.getInstrument());
 		Assert.assertEquals(source.getKey(), copy.getKey());
 		Assert.assertEquals(source.getTempo(), copy.getTempo());
-		Assert.assertEquals(source.getOrigin(), copy.getOrigin());
+		Assert.assertEquals(source.getOriginsList(), copy.getOriginsList());
 		assertPopulated(AudioLibraryPersistence.decode(copy));
 	}
 
@@ -383,8 +383,8 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 		details.getOrigins().set(new SampleOrigin("", null, ORIGIN.sourceUrl()));
 
 		Audio.WaveDetailData encoded = AudioLibraryPersistence.encode(details, null);
-		Assert.assertTrue(encoded.getOrigin().hasSourceName());
-		Assert.assertFalse(encoded.getOrigin().hasPackName());
+		Assert.assertTrue(encoded.getOrigins(0).hasSourceName());
+		Assert.assertFalse(encoded.getOrigins(0).hasPackName());
 
 		SampleOrigin decoded = AudioLibraryPersistence.decode(encoded).getOrigins().first();
 		Assert.assertEquals("", decoded.sourceName());
@@ -557,9 +557,8 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 	}
 
 	/**
-	 * One, two and three origins round-trip in order. The first is always field 27, so a
-	 * reader that knows only that field (an earlier release) still sees the first origin,
-	 * and the rest go to field 31.
+	 * One, two and three origins round-trip in order, each written to the repeated
+	 * {@code origins} field in the order it was recorded.
 	 */
 	@Test(timeout = 10000)
 	public void severalOriginsRoundTrip() {
@@ -572,23 +571,23 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 			all.subList(0, count).forEach(details.getOrigins()::add);
 
 			Audio.WaveDetailData encoded = AudioLibraryPersistence.encode(details, null);
-			Assert.assertEquals(ORIGIN.packName(), encoded.getOrigin().getPackName());
-			Assert.assertEquals(count - 1, encoded.getAdditionalOriginsCount());
+			Assert.assertEquals(ORIGIN.packName(), encoded.getOrigins(0).getPackName());
+			Assert.assertEquals(count, encoded.getOriginsCount());
 
 			WaveDetails decoded = AudioLibraryPersistence.decode(encoded);
 			Assert.assertEquals(all.subList(0, count), decoded.getOrigins().all());
 		}
 	}
 
-	/** A record written with only field 27 (before several origins existed) reads as one origin. */
+	/** A record carrying a single origin reads back as exactly that one origin. */
 	@Test(timeout = 10000)
 	public void singleOriginRecordReadsAsOneOrigin() {
-		Audio.WaveDetailData legacy = AudioLibraryPersistence.encode(completeDetails("legacy"), null)
+		Audio.WaveDetailData single = AudioLibraryPersistence.encode(completeDetails("single"), null)
 				.toBuilder()
-				.setOrigin(Audio.SampleOrigin.newBuilder().setSourceName("s").setPackName("p"))
+				.addOrigins(Audio.SampleOrigin.newBuilder().setSourceName("s").setPackName("p"))
 				.build();
 		Assert.assertEquals(List.of(new SampleOrigin("s", "p", null)),
-				AudioLibraryPersistence.decode(legacy).getOrigins().all());
+				AudioLibraryPersistence.decode(single).getOrigins().all());
 	}
 
 	/**

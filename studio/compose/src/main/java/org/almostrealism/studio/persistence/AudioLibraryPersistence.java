@@ -830,12 +830,8 @@ public class AudioLibraryPersistence {
 		data.setKeyEstimatorVersion(details.getKeyEstimatorVersion());
 		data.setTempoEstimatorVersion(details.getTempoEstimatorVersion());
 		data.setHistory(details.getHistory());
-		List<SampleOrigin> origins = details.getOrigins().all();
-		if (!origins.isEmpty()) {
-			data.setOrigin(encodeOrigin(origins.get(0)));
-			for (SampleOrigin further : origins.subList(1, origins.size())) {
-				data.addAdditionalOrigins(encodeOrigin(further));
-			}
+		for (SampleOrigin origin : details.getOrigins().all()) {
+			data.addOrigins(encodeOrigin(origin));
 		}
 		if (audioPrecision != null) {
 			data.setData(CollectionEncoder.encode(details.getData(), audioPrecision));
@@ -959,11 +955,8 @@ public class AudioLibraryPersistence {
 		details.setKeyEstimatorVersion(data.getKeyEstimatorVersion());
 		details.setTempoEstimatorVersion(data.getTempoEstimatorVersion());
 		details.setHistory(data.getHistory());
-		if (data.hasOrigin()) {
-			details.getOrigins().set(decodeOrigin(data.getOrigin()));
-			for (Audio.SampleOrigin further : data.getAdditionalOriginsList()) {
-				details.getOrigins().add(decodeOrigin(further));
-			}
+		for (Audio.SampleOrigin origin : data.getOriginsList()) {
+			details.getOrigins().add(decodeOrigin(origin));
 		}
 		if (data.hasData()) details.setData(CollectionEncoder.decode(data.getData()));
 		return details;
