@@ -29,8 +29,9 @@ set -euo pipefail
 #      repository, registers its systemd unit (the step that needs root), and
 #      waits until it is connected to the controller.
 #
-# It asks only for what it cannot find out: the controller's address, the
-# number of Nodes (with a proposal), the Claude token and the GitHub token.
+# It asks only for what it cannot find out or should not assume: this host's
+# name (proposing the short hostname), the controller's address, the number of
+# Nodes (with a proposal), the Claude token and the GitHub token.
 # Each can be given up front instead, and --yes accepts every proposal, so a
 # machine can be added unattended.
 #
@@ -42,7 +43,8 @@ set -euo pipefail
 # Options:
 #   --user NAME            the service account (default: flowtree)
 #   --server NAME          this host's name in deploys and runner labels
-#                          (default: the short host name, lower-cased)
+#                          (asked otherwise, proposing this checkout's one
+#                          deploy-agent runner or the short host name)
 #   --controller HOST[:PORT]
 #                          the controller's address as this machine reaches
 #                          it (default: FLOWTREE_ROOT_HOST, else asked); the
@@ -193,13 +195,6 @@ case "${SERVICE_USER}" in
         exit 1
         ;;
 esac
-SERVER="${SERVER:-$(hostname -s | tr '[:upper:]' '[:lower:]')}"
-case "${SERVER}" in
-    ""|*[!a-z0-9-]*|-*)
-        echo "ERROR: server name '${SERVER}' may use only lower-case letters, digits and '-'; pass --server." >&2
-        exit 1
-        ;;
-esac
 case "${REF}" in
     ""|-*|*[!A-Za-z0-9._/-]*)
         echo "ERROR: --ref '${REF}' is not a branch name." >&2
@@ -235,6 +230,40 @@ ask() {
     IFS= read -r answer < /dev/tty || true
     printf '%s\n' "${answer:-${default}}"
 }
+
+# Whether NAME can be a server name: lower-case letters, digits and '-', not leading.
+valid_server() {
+    case "$1" in
+        ""|*[!a-z0-9-]*|-*) return 1 ;;
+    esac
+}
+
+# The name this host goes by in deploys, runner labels and the controller's
+# node list. It outlives a later hostname change, so it is never taken
+# silently: without --server it is proposed and confirmed. The proposal is the
+# server of this checkout's one deploy-agent runner, when there is exactly
+# one, so a re-run keeps the name the host already has; otherwise the short
+# hostname.
+if [ -z "${SERVER}" ]; then
+    PROPOSED_SERVER="$(hostname -s | tr '[:upper:]' '[:lower:]')"
+    EXISTING_ROLES=("${SCRIPT_DIR}"/deploy-agent-*.env)
+    if [ "${#EXISTING_ROLES[@]}" -eq 1 ] && [ -f "${EXISTING_ROLES[0]}" ]; then
+        PROPOSED_SERVER="$(basename "${EXISTING_ROLES[0]}" .env)"
+        PROPOSED_SERVER="${PROPOSED_SERVER#deploy-agent-}"
+    fi
+    while :; do
+        SERVER="$(ask "This host's name in deploys and on the controller" "${PROPOSED_SERVER}")"
+        valid_server "${SERVER}" && break
+        echo "  '${SERVER}' may use only lower-case letters, digits and '-', not leading." >&2
+        if [ "${ASSUME_YES}" = true ] || ! have_tty; then
+            echo "ERROR: no usable server name; pass --server." >&2
+            exit 1
+        fi
+    done
+elif ! valid_server "${SERVER}"; then
+    echo "ERROR: --server '${SERVER}' may use only lower-case letters, digits and '-', not leading." >&2
+    exit 1
+fi
 
 # Runs a command as the service account, from its home, with a clean
 # environment and the PATH its service will have. The command must not start
