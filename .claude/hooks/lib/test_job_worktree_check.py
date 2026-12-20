@@ -575,6 +575,65 @@ class JobWorktreeTests(unittest.TestCase):
         for command in ("(cd sub)>/dev/null; cd sub", "(cd ..)>x; cd other-tree"):
             self.assertAllowed(self._decide("Bash", {"command": command}))
 
+    def test_ansi_c_string_is_one_word(self):
+        """In ``$'...'`` a backslash escapes the quote, so a ``'`` or ``#`` inside it hides nothing."""
+        for command in ("$'\\'' ' #'; cd ../other-tree", "printf %s $'foo\\' #'; cd ../other-tree",
+                        "cd $'../other-tree'", "cd $'..\\x2fother-tree'", "cd $'..\\057other-tree'",
+                        "echo $'a;b'\ncd ../other-tree"):
+            self._assert_bash_blocked(command)
+        for command in ("printf $'a\\nb'; cd sub", "echo $'it\\'s'; cd sub", "echo $'x;'; ls",
+                        "echo \"$'\"; cd sub"):
+            self.assertAllowed(self._decide("Bash", {"command": command}))
+
+    def test_ansi_c_string_value(self):
+        """Each escape bash knows is replaced by its value; an unknown one is kept as written."""
+        value, end = self.core._ansi_c_string("a\\nb\\x41\\101\\cA\\u00e9\\q\\'z' tail", 0)
+        self.assertEqual(value, "a\nbAA\x01é\\q'z")
+        self.assertEqual(end, len("a\\nb\\x41\\101\\cA\\u00e9\\q\\'z'"))
+        self.assertEqual(self.core._ansi_c_string("open", 0), ("open", 5))
+        self.assertEqual(self.core._ansi_c_string("'", 0), ("", 1))
+
+    def test_quoted_operator_is_part_of_a_word(self):
+        """A quoted or escaped ``)`` / ``;`` is not an operator: it neither ends a subshell nor a command."""
+        for command in ("echo \"$(printf ')'; cd ../other-tree)\"", "(cd ..; printf ')'; cd other-tree)",
+                        "(cd ..; echo \\); cd other-tree)", "echo $(echo \"(\"; cd ../other-tree)",
+                        "cd \\\n../other-tree"):
+            self._assert_bash_blocked(command)
+        for command in ("echo ';' cd ../other-tree", "echo \"a|b\" cd ../other-tree",
+                        "echo \\; cd ../other-tree", "(cd ..; printf ')'); cd sub"):
+            self.assertAllowed(self._decide("Bash", {"command": command}))
+        tokens = self.core._tokens("printf ')' ; a\\|b \"x&y\"")
+        self.assertEqual(tokens, ["printf", ")", ";", "a|b", "x&y"])
+        self.assertEqual([token.operator for token in tokens], [False, False, True, False, False])
+
+    def test_substitution_end_skips_quoted_parentheses(self):
+        self.assertEqual(self.core._substitution_end("(printf ')'; ls) x", 0), 15)
+        self.assertEqual(self.core._substitution_end("(a \"(\" \\) (b)) c", 0), 13)
+        self.assertEqual(self.core._substitution_end("(open", 0), 5)
+
+    def test_command_name_the_shell_expands_blocked_when_unknowable(self):
+        """``eval "$x"``, ``bash -c "$x"`` and ``$cmd`` run a command only the shell can name."""
+        for command in ("target='cd ../other-tree'; eval \"$target\"",
+                        "script='cd ../other-tree'; bash -c \"$script\"",
+                        "c=cd; $c ../other-tree", "eval \"$UNDEFINED_IN_HOOK_ENV\"", "\"$@\" ../x",
+                        "${c}d ../other-tree"):
+            decision = self._decide("Bash", {"command": command})
+            self.assertBlocked(decision)
+            self.assertIn("only the shell can expand", decision["reason"])
+        shell = dict(self.job, SHELL="/bin/bash", TOOL="ls", SPLIT="cd ../other-tree")
+        self._assert_bash_blocked("\"$SHELL\" -c 'cd ../other-tree'", env=shell)
+        self._assert_bash_blocked("eval \"$SPLIT\"", env=shell)
+        for command in ("\"$SHELL\" -c 'cd sub'", "$TOOL -la", "${TOOL} sub", "X=$(pwd) ls"):
+            self.assertAllowed(self._decide("Bash", {"command": command}, env=shell))
+
+    def test_function_and_coproc_bodies_are_read_as_commands(self):
+        for command in ("function f { cd ../other-tree; git push; }; f",
+                        "coproc { cd ../other-tree && git push; }", "coproc cd ../other-tree",
+                        "f() { cd ../other-tree; }; f"):
+            self._assert_bash_blocked(command)
+        for command in ("function f { cd sub; }; f", "coproc { ls; }"):
+            self.assertAllowed(self._decide("Bash", {"command": command}))
+
     def test_source_without_a_file_blocked(self):
         """``source <(...)`` runs text the hook cannot read before the command runs."""
         for command in ("source <(cat x.sh)", ". <(echo cd ../unrelated); cd other-tree", "source"):

@@ -40,7 +40,8 @@ It blocks every route into another worktree that a tool call exposes:
     ``popd`` past the stack the command built, a variable the environment does
     not define or the command itself assigns, a command substitution, a brace
     expansion, a glob matching more than one directory, a script a shell reads
-    from standard input) is blocked, since it could name any worktree. A
+    from standard input, a command name such as ``$cmd`` or the ``"$script"`` of
+    ``eval`` / ``bash -c`` that expands such a variable) is blocked, since it could name any worktree. A
     ``GIT_DIR`` / ``GIT_WORK_TREE`` assignment is a target like ``git -C``, and
     the body of a ``<(...)`` / ``>(...)`` process substitution is read as a
     subshell;
@@ -80,7 +81,8 @@ SHELL_INFORMATION_OPTIONS = frozenset({"--version", "--help"})
 REDIRECTION_CHARS = frozenset("<>&")
 SOURCE_COMMANDS = frozenset({"source", "."})
 COMMAND_PREFIXES = frozenset({"!", "{", "if", "then", "else", "elif", "do", "while", "until",
-                              "time", "builtin", "command"})
+                              "time", "builtin", "command", "coproc"})
+GROUP_OPENER = "{"
 PREFIXES_WITH_P_OPTION = frozenset({"time", "command"})
 INVOKING_COMMANDS = frozenset({"env", "git", "eval"})
 COMMAND_WRAPPERS = frozenset({"env", "exec", "nohup", "nice", "timeout", "gtimeout", "sudo", "doas",
@@ -91,9 +93,16 @@ GIT_DIRECTORY_OPTIONS = frozenset({"-C", "--work-tree", "--git-dir"})
 SHELL_OPERATOR_CHARS = frozenset("();<>|&\n")
 COMMAND_SEPARATOR_CHARS = frozenset("();|&\n")
 WORD_BOUNDARY_CHARS = SHELL_OPERATOR_CHARS | frozenset(" \t\r")
+QUOTED_OPERATOR = {char: chr(0xE000 + offset) for offset, char in enumerate(sorted(SHELL_OPERATOR_CHARS))}
+UNQUOTED_OPERATOR = str.maketrans({mark: char for char, mark in QUOTED_OPERATOR.items()})
+ANSI_C_ESCAPE = re.compile(r"\\(?:([abeEfnrtv\\'\"?])|([0-7]{1,3})|x([0-9A-Fa-f]{1,2})"
+                           r"|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|c(.))", re.DOTALL)
+ANSI_C_SIMPLE = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r",
+                 "t": "\t", "v": "\v"}
 ENV_SHORT_OPTS_WITH_ARG = frozenset("uCSa")
 ENV_LONG_OPTS_WITH_ARG = {"--unset": "-u", "--chdir": "-C", "--split-string": "-S", "--argv0": "-a"}
 VARIABLE_REFERENCE = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
+PARAMETER_EXPANSION = re.compile(r"\$(?![(`]|$)")
 BRACE_EXPANSION = re.compile(r"\{[^{}]*(?:,|\.\.)[^{}]*\}")
 SCRIPT_FILE_LIMIT = 1 << 20
 NESTED_TOO_DEEP = "<shell script nested more than %d levels deep>" % MAX_NESTING_DEPTH
@@ -103,6 +112,7 @@ SCRIPT_TOO_LARGE = "<script {name}, larger than the %d bytes the hook reads>" % 
 SCRIPT_ON_STANDARD_INPUT = "<script {name} reads from standard input>"
 POPD_UNKNOWN = "<{command}, which leaves a directory stack entry the command did not push>"
 NO_SOURCED_FILE = "<{command} with no file the hook can read>"
+DYNAMIC_COMMAND = "<command {word}, whose name only the shell can expand>"
 PATH_ARGUMENTS = ("repo_path", "project", "project_dir", "working_directory", "cwd",
                   "path", "file_path", "out_dir", "root")
 
@@ -193,7 +203,7 @@ def _directory_operand(changer, tokens, start):
         if token == "-" or not token.startswith("-") or token[1:].isdigit():
             break
         index += 1
-    if index >= len(tokens) or set(tokens[index]) <= SHELL_OPERATOR_CHARS:
+    if index >= len(tokens) or _is_operator(tokens[index]):
         return "~" if changer == "cd" else "+1"
     return tokens[index]
 
@@ -264,6 +274,36 @@ def _is_reassigned(name, command):
     return re.search(pattern, command) is not None
 
 
+def _expanded(text, env, command):
+    """``text`` with each ``$NAME`` / ``${NAME}`` replaced by its value in ``env``, or None when unknowable.
+
+    It is unknowable when ``command`` itself assigns one of the variables (see
+    ``_is_reassigned``), or when a ``$`` or backtick is left after the replacement:
+    a variable ``env`` does not define, a command substitution, ``$@`` and the like.
+    """
+    names = [match.group(1) or match.group(2) for match in VARIABLE_REFERENCE.finditer(text)]
+    if any(_is_reassigned(name, command) for name in names):
+        return None
+    expanded = VARIABLE_REFERENCE.sub(
+        lambda match: env.get(match.group(1) or match.group(2), match.group(0)), text)
+    if "$" in expanded or "`" in expanded:
+        return None
+    return expanded
+
+
+def _expanded_command_name(word, env, command):
+    """The command name the shell runs for the expanding command ``word``, or None when unknowable.
+
+    That is ``word`` expanded from ``env`` (see ``_expanded``). A value holding
+    whitespace or an operator character is unknowable too: the shell splits it into
+    several words, and ``eval`` re-reads it as a script.
+    """
+    expanded = _expanded(word, env, command)
+    if expanded is None or any(char in WORD_BOUNDARY_CHARS for char in expanded):
+        return None
+    return expanded
+
+
 def _resolve_target(target, current, env, command):
     """Absolute path a Bash target names from ``current``, or None when it cannot be known in advance.
 
@@ -276,14 +316,10 @@ def _resolve_target(target, current, env, command):
     """
     if target == NESTED_TOO_DEEP or target == "-" or (target[:1] in "+-" and target[1:].isdigit()):
         return None
-    names = [match.group(1) or match.group(2) for match in VARIABLE_REFERENCE.finditer(target)]
-    if target == "~" or target.startswith("~/"):
-        names.append("HOME")
-    if any(_is_reassigned(name, command) for name in names):
+    if (target == "~" or target.startswith("~/")) and _is_reassigned("HOME", command):
         return None
-    expanded = VARIABLE_REFERENCE.sub(
-        lambda match: env.get(match.group(1) or match.group(2), match.group(0)), target)
-    if "$" in expanded or "`" in expanded or BRACE_EXPANSION.search(expanded):
+    expanded = _expanded(target, env, command)
+    if expanded is None or BRACE_EXPANSION.search(expanded):
         return None
     if (expanded == "~" or expanded.startswith("~/")) and env.get("HOME"):
         expanded = env["HOME"] + expanded[1:]
@@ -325,19 +361,18 @@ def _bash_destinations(command, base, env, script=None, depth=0):
     shell with ``-c``, the joined arguments of ``eval``, the contents of a script
     file a shell runs or ``source`` / ``.`` reads, the arguments of ``env -S`` (read
     as ``env``'s own) and the body of a ``$(...)`` or backtick command substitution.
-    Nesting past ``MAX_NESTING_DEPTH`` is unresolvable. A word that begins with an
-    unquoted ``#`` starts a comment, which runs to the end of the line (see
-    ``_without_comments``). The ``)`` closing a subshell ends its scope even when a
-    redirection follows it in the same operator token (``)>``). A
+    Nesting past ``MAX_NESTING_DEPTH`` is unresolvable. The script is read as
+    ``_tokens`` splits it, so a comment is skipped, a ``$'...'`` string is one word
+    and a quoted operator character is part of a word. The ``)`` closing a subshell
+    ends its scope even when a redirection follows it in the same operator token
+    (``)>``). A command name that expands a variable (``$cmd``, ``"$SHELL"``, the
+    ``"$script"`` that ``eval`` or ``bash -c`` runs) is replaced by its value in
+    ``env``, and one that cannot be known before the command runs is unresolvable. A ``{`` group (including a
+    function body) and ``coproc`` put the word after them in command position. A
     script whose quoting cannot be parsed yields nothing and moves nothing.
     """
-    lexer = shlex.shlex(_without_comments(command if script is None else script), posix=True,
-                        punctuation_chars="".join(sorted(SHELL_OPERATOR_CHARS)))
-    lexer.whitespace_split = True
-    lexer.whitespace = " \t\r"
-    lexer.commenters = ""
     try:
-        tokens = list(lexer)
+        tokens = _tokens(command if script is None else script)
     except ValueError:
         return base
     current = base
@@ -350,8 +385,14 @@ def _bash_destinations(command, base, env, script=None, depth=0):
         for body in _command_substitutions(substituted):
             yield from _script_destinations(command, local, env, body, depth)
         word = token.lstrip("`")
-        name = os.path.basename(word)
         runs = command_position and word == token
+        # TODO(review): heredoc body lines are lexed as commands, so a "$UNDEFINED ..." line there now blocks.
+        if command_position and PARAMETER_EXPANSION.search(token) and not ASSIGNMENT.match(token):
+            word = _expanded_command_name(token, env, command)
+            if word is None:
+                yield DYNAMIC_COMMAND.format(word=token), None
+                return None
+        name = os.path.basename(word)
         previous = tokens[index - 1] if index else ""
         command_position = _next_in_command_position(token, previous, command_position)
         assignment = GIT_DIRECTORY_ASSIGNMENT.fullmatch(token)
@@ -415,11 +456,14 @@ def _bash_destinations(command, base, env, script=None, depth=0):
 def _next_in_command_position(token, previous, in_command_position):
     """Whether the word after ``token`` is in command position, the place the shell reads a command name.
 
-    That is after a separator; after a reserved word or ``builtin`` / ``command`` /
-    ``time`` that is itself in command position, or the ``-p`` option of the last
-    two; and after a ``NAME=value`` assignment that leads a command.
+    That is after a separator; after a ``{`` opening a group, wherever it is
+    written, since one that opens a function body (``function f { ...; }``) follows
+    the function's name; after a reserved word or ``builtin`` / ``command`` /
+    ``time`` / ``coproc`` that is itself in command position, or the ``-p`` option
+    of ``time`` / ``command``; and after a ``NAME=value`` assignment that leads a
+    command.
     """
-    if _is_separator(token):
+    if _is_separator(token) or token == GROUP_OPENER:
         return True
     if not in_command_position:
         return False
@@ -430,14 +474,23 @@ def _next_in_command_position(token, previous, in_command_position):
 def _is_separator(token):
     """Whether ``token`` ends a simple command or opens or closes a subshell.
 
-    That is a token made only of separator characters, or an operator token that
-    ends in ``(``: the ``<(`` / ``>(`` opening a process substitution, whose body
-    the shell runs as a subshell.
+    That is an operator (see ``_is_operator``) made only of separator characters,
+    or one that ends in ``(``: the ``<(`` / ``>(`` opening a process substitution,
+    whose body the shell runs as a subshell.
     """
-    if not token:
-        return False
-    return set(token) <= COMMAND_SEPARATOR_CHARS or (
-        token.endswith("(") and set(token) <= SHELL_OPERATOR_CHARS)
+    return _is_operator(token) and (set(token) <= COMMAND_SEPARATOR_CHARS or token.endswith("("))
+
+
+def _is_operator(token):
+    """Whether ``token`` is a shell operator: unquoted operator characters only.
+
+    A ``_Token`` knows whether it was written that way; a quoted ``')'`` or an
+    escaped ``\\;`` is a word with the same text. Any other string is judged by its
+    characters alone.
+    """
+    if isinstance(token, _Token):
+        return token.operator
+    return bool(token) and set(token) <= SHELL_OPERATOR_CHARS
 
 
 def _closes_subshell(token):
@@ -448,18 +501,56 @@ def _closes_subshell(token):
     token such as ``)>`` or ``)<``. The subshell still ends there, but the word
     after it is the redirection's operand, not a command.
     """
-    return ")" in token and set(token) <= SHELL_OPERATOR_CHARS
+    return _is_operator(token) and ")" in token
 
 
-def _without_comments(script):
-    """``script`` with its comments removed, keeping the newline that ends each one.
+class _Token(str):
+    """A word or operator of a shell script, as ``_tokens`` reads it.
 
-    A comment starts at a ``#`` that begins a word, outside quotes and not escaped,
-    and runs to the end of the line. This is read on the raw text because the
-    lexer drops quotes: a quoted ``"#"`` is a word the shell runs, and a quote
-    inside a comment (``# don't``) opens nothing.
+    Its text is what the lexer produced, with quoting removed. ``operator`` says
+    whether it is a shell operator, which a quoted or escaped operator character
+    (``')'``, ``"a;b"``, ``\\|``) never is although its text may be the same.
     """
-    # TODO(review): ANSI-C $'\'' flips quote parity, so "$'\'' ' #'; cd ../other-tree" strips the cd that bash runs.
+
+    def __new__(cls, lexed):
+        token = super().__new__(cls, lexed.translate(UNQUOTED_OPERATOR))
+        token.operator = bool(lexed) and set(lexed) <= SHELL_OPERATOR_CHARS
+        return token
+
+
+def _tokens(script):
+    """The ``_Token`` list the shell reads ``script`` as; raises ValueError when its quoting is unbalanced.
+
+    The script is first put in the form ``_lexable`` describes, so that the lexer
+    neither reads a comment nor mistakes a quoted operator character for an
+    operator.
+    """
+    lexer = shlex.shlex(_lexable(script), posix=True,
+                        punctuation_chars="".join(sorted(SHELL_OPERATOR_CHARS)))
+    lexer.whitespace_split = True
+    lexer.whitespace = " \t\r"
+    lexer.commenters = ""
+    return [_Token(lexed) for lexed in lexer]
+
+
+def _lexable(script):
+    """``script`` rewritten so that a POSIX ``shlex`` lexer splits it as the shell does.
+
+    This is read on the raw text, tracking quotes and backslash escapes, because the
+    lexer drops quotes and knows neither comments nor ANSI-C strings:
+
+      - a comment, which starts at a ``#`` that begins a word outside quotes and runs
+        to the end of the line, is removed, keeping the newline; a quoted ``"#"`` is
+        a word the shell runs, and a quote inside a comment (``# don't``) opens
+        nothing;
+      - a backslash-newline line continuation, outside single quotes, is removed;
+      - a ``$'...'`` ANSI-C string, in which a backslash escapes the next character
+        (``$'\\''`` is one quote character), is replaced by its value, escaped
+        character by character (see ``_ansi_c_string``);
+      - an operator character that is quoted or escaped is replaced by the mark in
+        ``QUOTED_OPERATOR``, which ``_Token`` turns back, so that it stays part of
+        a word.
+    """
     kept = []
     quote = None
     boundary = True
@@ -470,8 +561,15 @@ def _without_comments(script):
             end = script.find("\n", index)
             index = len(script) if end < 0 else end
             continue
+        if quote is None and script.startswith("$'", index):
+            value, index = _ansi_c_string(script, index + 2)
+            kept.append("''" + "".join("\\" + QUOTED_OPERATOR.get(each, each) for each in value))
+            boundary = False
+            continue
         if char == "\\" and quote != "'":
-            kept.append(script[index:index + 2])
+            escaped = script[index + 1:index + 2]
+            if escaped != "\n":
+                kept.append("\\" + QUOTED_OPERATOR.get(escaped, escaped))
             index += 2
             boundary = False
             continue
@@ -479,10 +577,39 @@ def _without_comments(script):
             quote = None
         elif quote is None and char in "'\"":
             quote = char
-        kept.append(char)
+        kept.append(QUOTED_OPERATOR.get(char, char) if quote is not None else char)
         boundary = quote is None and (char in WORD_BOUNDARY_CHARS)
         index += 1
     return "".join(kept)
+
+
+def _ansi_c_string(script, start):
+    """``(value, end)`` of the ANSI-C string ``$'...'`` whose text begins at ``script[start]``.
+
+    ``value`` is the string with its backslash escapes replaced as bash replaces
+    them (``\\n``, ``\\'``, ``\\x41``, ``\\101``, ``\\u00e9``, ``\\cA``, ...; an unknown
+    escape is kept as written) and ``end`` is the index just past the closing quote.
+    A string left open runs to the end of ``script``.
+    """
+    value = []
+    index = start
+    while index < len(script) and script[index] != "'":
+        escape = ANSI_C_ESCAPE.match(script, index) if script[index] == "\\" else None
+        if escape is None:
+            width = 2 if script[index] == "\\" else 1
+            value.append(script[index:index + width])
+            index += width
+            continue
+        simple, octal, hexadecimal, short, long, control = escape.groups()
+        if simple is not None:
+            value.append(ANSI_C_SIMPLE.get(simple, simple))
+        elif control is not None:
+            value.append(chr(ord(control) & 0x1F))
+        else:
+            code = int(octal, 8) if octal else int(hexadecimal or short or long, 16)
+            value.append(chr(code) if code <= 0x10FFFF else "")
+        index = escape.end()
+    return "".join(value), index + 1
 
 
 def _simple_command(tokens, start):
@@ -535,12 +662,7 @@ def _command_substitutions(word):
     index = 0
     while index < len(word):
         if word.startswith("$(", index):
-            end, nesting = index + 1, 0
-            while end < len(word):
-                nesting += {"(": 1, ")": -1}.get(word[end], 0)
-                if nesting == 0:
-                    break
-                end += 1
+            end = _substitution_end(word, index + 1)
             bodies.append(word[index + 2:end])
         elif word[index] == "`":
             end = word.find("`", index + 1)
@@ -550,6 +672,32 @@ def _command_substitutions(word):
             end = index
         index = end + 1
     return [body for body in bodies if body.strip()]
+
+
+def _substitution_end(word, start):
+    """Index of the ``)`` matching the ``(`` at ``word[start]``, or ``len(word)`` when there is none.
+
+    The body of a substitution is read as a script of its own, so a parenthesis
+    inside a quote or after a backslash there (``$(printf ')')``) is not counted.
+    """
+    nesting = 0
+    quote = None
+    index = start
+    while index < len(word):
+        char = word[index]
+        if char == "\\" and quote != "'":
+            index += 2
+            continue
+        if quote is not None:
+            quote = None if char == quote else quote
+        elif char in "'\"":
+            quote = char
+        else:
+            nesting += {"(": 1, ")": -1}.get(char, 0)
+            if nesting == 0:
+                return index
+        index += 1
+    return len(word)
 
 
 def _script_destinations(command, directory, env, script, depth):
@@ -622,7 +770,7 @@ def _without_redirections(words):
     for word in words:
         if skip:
             skip = False
-        elif word and set(word) <= REDIRECTION_CHARS:
+        elif _is_operator(word) and set(word) <= REDIRECTION_CHARS:
             if kept and kept[-1].isdigit():
                 kept.pop()
             skip = True
