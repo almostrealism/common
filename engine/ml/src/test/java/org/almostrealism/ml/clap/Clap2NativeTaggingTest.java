@@ -91,6 +91,14 @@ public class Clap2NativeTaggingTest extends TestSuiteBase {
 	 */
 	private static final int MIN_TOP_HITS = 14;
 
+	/**
+	 * The fewest of the probe captions that must find a clip they describe among the best
+	 * {@link #TOP} probe clips for searching a library by a typed phrase to be worth offering:
+	 * well above what an arbitrary ranking gives (about one in nine for three of the 27 clips),
+	 * and the level tagging itself reaches in the other direction (16 of 27 clips, about 0.6).
+	 */
+	private static final double MIN_PHRASE_HIT_RATE = 0.6;
+
 	/** The results-file listener of the current test, or null. */
 	private Consumer<String> results;
 
@@ -171,13 +179,7 @@ public class Clap2NativeTaggingTest extends TestSuiteBase {
 		prepare("native_tagging");
 		requireLocalResource("CLAP2 weights", "AR_CLAP2_WEIGHTS", WEIGHTS != null && new File(WEIGHTS).isDirectory());
 		JsonObject manifest = manifest();
-
-		List<TagVocabulary.Tag> tags = new ArrayList<>();
-		for (JsonElement element : manifest.getAsJsonArray("tags")) {
-			JsonObject tag = element.getAsJsonObject();
-			tags.add(new TagVocabulary.Tag(tag.get("label").getAsString(), tag.get("caption").getAsString()));
-		}
-		TagVocabulary vocabulary = new TagVocabulary(manifest.get("repo").getAsString(), tags);
+		TagVocabulary vocabulary = vocabulary(manifest);
 
 		try (StateDictionary references = new StateDictionary(REFERENCES);
 			 Clap2 model = new Clap2(WEIGHTS, TOKENIZER, TEXT_LENGTH)) {
@@ -212,6 +214,96 @@ public class Clap2NativeTaggingTest extends TestSuiteBase {
 			assertTrue("only " + hits + " of " + clips + " clips have a describing tag in their top " + TOP,
 					hits >= MIN_TOP_HITS);
 		}
+	}
+
+	/**
+	 * Whether a short description in plain words finds the sounds it describes: the inverse of
+	 * tagging, and the check that gates searching a sound library by a typed phrase. Every probe
+	 * clip is scored against every probe caption through the full native path
+	 * ({@link Clap2#score(PackedCollection, TagVocabulary)}, so all embedding and comparison runs
+	 * on the device); then, for each caption that describes at least one probe clip, the clips are
+	 * ranked by their score for that caption alone, as a search over a library would rank its
+	 * sounds, and the caption counts as a hit when a clip it describes is among the best
+	 * {@link #TOP}.
+	 *
+	 * <p>The bar is {@link #MIN_PHRASE_HIT_RATE} of the captions. The hit rate and mean reciprocal
+	 * rank are written to {@code results/clap2_phrase_search.out} whether or not the bar is met, so
+	 * the measurement can be read even when it fails.</p>
+	 *
+	 * @throws IOException if a resource cannot be read
+	 */
+	@Test(timeout = 2400000)
+	public void phrasesFindTheSoundsTheyDescribe() throws IOException {
+		prepare("phrase_search");
+		requireLocalResource("CLAP2 weights", "AR_CLAP2_WEIGHTS", WEIGHTS != null && new File(WEIGHTS).isDirectory());
+		JsonObject manifest = manifest();
+		TagVocabulary vocabulary = vocabulary(manifest);
+		int tagCount = vocabulary.size();
+
+		List<String> names = new ArrayList<>();
+		List<Set<String>> describing = new ArrayList<>();
+		List<double[]> scores = new ArrayList<>();
+
+		try (StateDictionary references = new StateDictionary(REFERENCES);
+			 Clap2 model = new Clap2(WEIGHTS, TOKENIZER, TEXT_LENGTH)) {
+			for (JsonElement element : manifest.getAsJsonArray("clips")) {
+				JsonObject clip = element.getAsJsonObject();
+				String name = clip.get("name").getAsString();
+				Set<String> tags = new HashSet<>();
+				clip.getAsJsonArray("tags").forEach(t -> tags.add(t.getAsString()));
+
+				names.add(name);
+				describing.add(tags);
+				scores.add(model.scores(references.require("clip." + name), vocabulary).toArray(0, tagCount));
+			}
+		}
+
+		int phrases = 0;
+		int hits = 0;
+		double reciprocalRanks = 0;
+		for (int t = 0; t < tagCount; t++) {
+			String label = vocabulary.getTags().get(t).getLabel();
+			int tag = t;
+
+			Integer[] order = new Integer[names.size()];
+			for (int c = 0; c < order.length; c++) order[c] = c;
+			Arrays.sort(order, (a, b) -> Double.compare(scores.get(b)[tag], scores.get(a)[tag]));
+
+			int rank = 0;
+			while (rank < order.length && !describing.get(order[rank]).contains(label)) rank++;
+			if (rank == order.length) continue;
+
+			phrases++;
+			hits += rank < TOP ? 1 : 0;
+			reciprocalRanks += 1.0 / (rank + 1);
+
+			List<String> top = new ArrayList<>();
+			for (int k = 0; k < Math.min(TOP, order.length); k++) top.add(names.get(order[k]));
+			log("phrase=\"" + vocabulary.getTags().get(t).getCaptions().get(0) + "\" firstDescribedRank=" + (rank + 1)
+					+ " top=" + top);
+		}
+
+		double hitRate = phrases == 0 ? 0 : hits / (double) phrases;
+		log("phrases=" + phrases + " topHits=" + hits + " hitRate=" + hitRate
+				+ " meanReciprocalRank=" + (phrases == 0 ? 0 : reciprocalRanks / phrases));
+		assertTrue("the probe set must describe its clips", phrases > 0);
+		assertTrue("only " + hits + " of " + phrases + " phrases find a sound they describe in their top " + TOP,
+				hitRate >= MIN_PHRASE_HIT_RATE);
+	}
+
+	/**
+	 * The probe tags of the reference dump, each described by its caption.
+	 *
+	 * @param manifest the manifest of the reference dump
+	 * @return the vocabulary
+	 */
+	private static TagVocabulary vocabulary(JsonObject manifest) {
+		List<TagVocabulary.Tag> tags = new ArrayList<>();
+		for (JsonElement element : manifest.getAsJsonArray("tags")) {
+			JsonObject tag = element.getAsJsonObject();
+			tags.add(new TagVocabulary.Tag(tag.get("label").getAsString(), tag.get("caption").getAsString()));
+		}
+		return new TagVocabulary(manifest.get("repo").getAsString(), tags);
 	}
 
 	/**

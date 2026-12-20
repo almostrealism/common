@@ -414,18 +414,7 @@ public class WaveDetailsFactory implements CodeFeatures {
 		estimateKeyAndTempo(existing, data);
 
 		if (featureProvider != null) {
-			String modelId = featureProvider.getModelIdentifier();
-
-			if (existing.getFeatures(modelId) == null) {
-				PackedCollection features = data.withMinimumFrames(
-						featureProvider.getMinimumAnalysisFrames(), featureProvider::computeFeatures);
-				existing.putFeatures(new WaveFeatures(modelId,
-						featureProvider.getFeatureSampleRate(), 1,
-						features.getShape().length(1),
-						features.getShape().length(0), features));
-			}
-
-			existing.setActiveModelIdentifier(modelId);
+			putCurrentFeatures(existing, data);
 		}
 
 		// Tag in the same pass as features: a sample with audio but no tags under the
@@ -440,6 +429,85 @@ public class WaveDetailsFactory implements CodeFeatures {
 		}
 
 		return existing;
+	}
+
+	/**
+	 * Computes the {@link #getFeatureProvider() feature provider}'s features of the given audio
+	 * into the given details, when the details hold none for the provider's model yet, and makes
+	 * that model the active one. Audio shorter than the provider's
+	 * {@link WaveDataFeatureProvider#getMinimumAnalysisFrames() minimum} is padded with trailing
+	 * silence for the analysis alone. Requires a feature provider.
+	 *
+	 * @param details the details to complete (modified in place)
+	 * @param data    the audio of the details
+	 */
+	private void putCurrentFeatures(WaveDetails details, WaveData data) {
+		String modelId = featureProvider.getModelIdentifier();
+
+		if (details.getFeatures(modelId) == null) {
+			PackedCollection features = data.withMinimumFrames(
+					featureProvider.getMinimumAnalysisFrames(), featureProvider::computeFeatures);
+			details.putFeatures(new WaveFeatures(modelId,
+					featureProvider.getFeatureSampleRate(), 1,
+					features.getShape().length(1),
+					features.getShape().length(0), features));
+		}
+
+		details.setActiveModelIdentifier(modelId);
+	}
+
+	/**
+	 * Describes the audio supplied by a provider for use as a similarity query, as
+	 * {@link #forClip(WaveData)} does, reading it at this factory's
+	 * {@link #getSampleRate() sample rate}. The audio is not released here: a provider may
+	 * share it with other readers of the same source.
+	 *
+	 * @param provider the audio to describe
+	 * @return the query details, or {@code null} if the provider is {@code null},
+	 *         unreadable, or supplies no audio
+	 * @throws IllegalStateException if this factory has no feature provider
+	 */
+	public WaveDetails forClip(WaveDataProvider provider) {
+		if (provider == null || !provider.isReadable()) return null;
+
+		WaveData data = provider.get(getSampleRate());
+		return data == null ? null : forClip(data);
+	}
+
+	/**
+	 * Describes an arbitrary clip for use as a similarity query against items this factory has
+	 * analysed: the clip's features are computed with the current
+	 * {@link #getFeatureProvider() feature provider}, on the same path and with the same short-clip
+	 * padding as {@link #forExisting(WaveDetails)}, so they compare with stored features exactly as
+	 * two stored items compare.
+	 *
+	 * <p>Only the features are computed. The result has no identifier, keeps no reference to the
+	 * clip's samples, and carries no frequency data, tags, key or tempo, so describing a clip costs
+	 * one feature pass. It is meant to be passed to a similarity search and then dropped; nothing
+	 * here records it anywhere, and a search that scores an item without an identifier does not
+	 * store the score on the items it was compared with.</p>
+	 *
+	 * @param clip the clip, at this factory's {@link #getSampleRate() sample rate}; owned by the
+	 *             caller, which may release it once this returns
+	 * @return the query details, with the current model's features active
+	 * @throws IllegalStateException    if this factory has no feature provider
+	 * @throws IllegalArgumentException if the clip is not at this factory's sample rate
+	 */
+	public WaveDetails forClip(WaveData clip) {
+		if (featureProvider == null) {
+			throw new IllegalStateException("A feature provider is required to describe a clip");
+		}
+
+		if (clip.getSampleRate() != getSampleRate()) {
+			throw new IllegalArgumentException("The clip is at " + clip.getSampleRate()
+					+ " Hz but this factory analyses audio at " + getSampleRate() + " Hz");
+		}
+
+		WaveDetails details = new WaveDetails(null, clip.getSampleRate());
+		details.setChannelCount(clip.getChannelCount());
+		details.setFrameCount(clip.getFrameCount());
+		putCurrentFeatures(details, clip);
+		return details;
 	}
 
 	/**

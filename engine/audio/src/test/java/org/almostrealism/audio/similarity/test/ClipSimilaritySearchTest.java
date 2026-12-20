@@ -1,0 +1,309 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.almostrealism.audio.similarity.test;
+
+import org.almostrealism.audio.AudioLibrary;
+import org.almostrealism.audio.data.FileWaveDataProvider;
+import org.almostrealism.audio.data.FileWaveDataProviderNode;
+import org.almostrealism.audio.data.WaveData;
+import org.almostrealism.audio.data.WaveDataFeatureProvider;
+import org.almostrealism.audio.data.WaveDetails;
+import org.almostrealism.audio.data.WaveDetailsFactory;
+import org.almostrealism.audio.data.WaveDetailsNode;
+import org.almostrealism.audio.similarity.SimilaritySearch;
+import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.After;
+import org.junit.Assert;
+import org.junit.Before;
+import org.junit.Test;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Random;
+import java.util.Set;
+import java.util.stream.Stream;
+
+/**
+ * Covers searching a library with a clip that is not part of it: describing the clip on the
+ * fly ({@link WaveDetailsFactory#forClip(WaveData)}, {@link AudioLibrary#describeClip}),
+ * ranking the library against that description ({@link SimilaritySearch#ranked},
+ * {@link AudioLibrary#findSimilar}), and using it as the root of a {@link WaveDetailsNode}.
+ *
+ * <p>The library holds tones at three pitches and a noise burst, described by a small spectral
+ * feature provider. A query tone close in pitch to one of them, kept outside the library, must
+ * find that tone first, and searching must leave the library exactly as it was.</p>
+ */
+public class ClipSimilaritySearchTest extends TestSuiteBase {
+
+	/** Sample rate of the audio files and the library. */
+	private static final int SAMPLE_RATE = 44100;
+
+	/** Frames of audio in each file. */
+	private static final int AUDIO_FRAMES = 22050;
+
+	/** The identifier of the feature provider's model. */
+	private static final String MODEL = "spectral-test";
+
+	/** Temporary directory holding the library and the query. */
+	private Path tempDir;
+
+	/** The library under test. */
+	private AudioLibrary library;
+
+	/**
+	 * Creates the temporary directory.
+	 *
+	 * @throws IOException if it cannot be created
+	 */
+	@Before
+	public void setUp() throws IOException {
+		tempDir = Files.createTempDirectory("clip-similarity-search");
+	}
+
+	/**
+	 * Stops the library and deletes the temporary directory.
+	 *
+	 * @throws IOException if the directory cannot be walked
+	 */
+	@After
+	public void tearDown() throws IOException {
+		if (library != null) library.stop();
+
+		if (tempDir != null && Files.exists(tempDir)) {
+			try (Stream<Path> walk = Files.walk(tempDir)) {
+				walk.sorted(Comparator.reverseOrder()).map(Path::toFile).forEach(File::delete);
+			}
+		}
+	}
+
+	/**
+	 * A clip described on the fly carries the current model's features and nothing else: no
+	 * identifier, no frequency data and no reference to its samples.
+	 */
+	@Test(timeout = 60000)
+	public void clipIsDescribedWithFeaturesOnly() {
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		factory.setFeatureProvider(new SpectralFeatureProvider());
+
+		WaveDetails query = factory.forClip(new WaveData(tone(233.0), SAMPLE_RATE));
+		Assert.assertNull("a described clip has no identifier", query.getIdentifier());
+		Assert.assertNotNull("the clip has features for the current model", query.getFeatures(MODEL));
+		Assert.assertEquals(MODEL, query.getActiveModelIdentifier());
+		Assert.assertNotNull(query.getFeatureData());
+		Assert.assertNull("no frequency analysis is done for a query", query.getFreqData());
+		Assert.assertNull("the clip's samples are not kept", query.getData());
+		Assert.assertEquals(AUDIO_FRAMES, query.getFrameCount());
+		Assert.assertTrue("the clip's sounding frames are known", query.getValidFeatureFrameCount() > 0);
+	}
+
+	/** Describing a clip needs a feature provider and audio at the factory's rate. */
+	@Test(timeout = 60000)
+	public void clipDescriptionRequiresFeaturesAtTheFactoryRate() {
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		WaveData clip = new WaveData(tone(233.0), SAMPLE_RATE);
+		assertRejects(IllegalStateException.class, () -> factory.forClip(clip));
+
+		factory.setFeatureProvider(new SpectralFeatureProvider());
+		assertRejects(IllegalArgumentException.class,
+				() -> factory.forClip(new WaveData(tone(233.0), 22050)));
+	}
+
+	/**
+	 * Asserts that an action throws an exception of the given type.
+	 *
+	 * @param type   the expected exception type
+	 * @param action the action
+	 */
+	private static void assertRejects(Class<? extends RuntimeException> type, Runnable action) {
+		try {
+			action.run();
+		} catch (RuntimeException e) {
+			Assert.assertTrue("expected " + type.getSimpleName() + " but got " + e, type.isInstance(e));
+			return;
+		}
+
+		Assert.fail("expected " + type.getSimpleName());
+	}
+
+	/**
+	 * A tone outside the library finds the library's tone closest in pitch first, through the
+	 * ranked search and as the first child of a {@link WaveDetailsNode} rooted at it, and the
+	 * search neither adds the clip to the library nor stores a score on the library's items.
+	 */
+	@Test(timeout = 120000)
+	public void externalClipFindsTheClosestLibrarySound() throws IOException {
+		Path samples = tempDir.resolve("samples");
+		Files.createDirectories(samples);
+		library = new AudioLibrary(new FileWaveDataProviderNode(samples.toFile()), SAMPLE_RATE);
+		library.getWaveDetailsFactory().setFeatureProvider(new SpectralFeatureProvider());
+
+		String low = addSample(samples.resolve("Low.wav"), tone(220.0));
+		addSample(samples.resolve("Mid.wav"), tone(880.0));
+		addSample(samples.resolve("High.wav"), tone(3520.0));
+		addSample(samples.resolve("Noise.wav"), noise(new Random(7)));
+		Set<String> before = new HashSet<>(library.getAllIdentifiers());
+		Assert.assertEquals(4, before.size());
+
+		File query = write(tempDir.resolve("outside/Query.wav"), tone(233.0));
+		String lowId = new FileWaveDataProvider(low).getIdentifier();
+
+		List<SimilaritySearch.Match> matches = library.findSimilar(new FileWaveDataProvider(query.getPath()), 4);
+		Assert.assertEquals("every library sound is ranked: " + matches, 4, matches.size());
+		Assert.assertEquals("the closest pitch ranks first: " + matches, lowId, matches.get(0).identifier());
+		for (int i = 1; i < matches.size(); i++) {
+			Assert.assertTrue("matches are in descending order: " + matches,
+					matches.get(i - 1).similarity() >= matches.get(i).similarity());
+		}
+
+		Assert.assertEquals("asking for fewer returns the best ones",
+				List.of(matches.get(0)), library.findSimilar(new FileWaveDataProvider(query.getPath()), 1));
+
+		WaveDetails clip = library.describeClip(new FileWaveDataProvider(query.getPath()));
+		WaveDetailsNode root = new WaveDetailsNode(library, clip, query.getPath(), 20, Set.of());
+		root.prepareChildren();
+		List<String> children = root.getChildren().stream().map(WaveDetailsNode::getResourcePath).toList();
+		Assert.assertEquals("every library sound is a child: " + children, 4, children.size());
+		Assert.assertEquals("the closest pitch is the first child: " + children, low, children.get(0));
+
+		Assert.assertEquals("the clip is not added to the library", before, library.getAllIdentifiers());
+		for (String id : before) {
+			Assert.assertFalse("no score against the clip is stored on " + id,
+					library.get(id).getSimilarities().containsKey(null));
+		}
+	}
+
+	/**
+	 * Writes a WAV file of the given samples into the library folder and records its analysed
+	 * details.
+	 *
+	 * @param file    where to write the file
+	 * @param samples the samples
+	 * @return the file's path
+	 * @throws IOException if the file cannot be written
+	 */
+	private String addSample(Path file, PackedCollection samples) throws IOException {
+		write(file, samples);
+		String path = file.toString();
+		library.include(library.getWaveDetailsFactory().forProvider(new FileWaveDataProvider(path)));
+		library.indexFile(file.toFile());
+		return path;
+	}
+
+	/**
+	 * Writes a mono WAV file of the given samples.
+	 *
+	 * @param file    where to write the file
+	 * @param samples the samples
+	 * @return the file
+	 * @throws IOException if the folder cannot be created
+	 */
+	private static File write(Path file, PackedCollection samples) throws IOException {
+		Files.createDirectories(file.getParent());
+		Assert.assertTrue(new WaveData(samples.reshape(1, AUDIO_FRAMES), SAMPLE_RATE).save(file.toFile()));
+		return file.toFile();
+	}
+
+	/**
+	 * Returns a sine tone of {@link #AUDIO_FRAMES} frames.
+	 *
+	 * @param frequency the frequency in Hz
+	 * @return the samples
+	 */
+	private static PackedCollection tone(double frequency) {
+		double[] samples = new double[AUDIO_FRAMES];
+		for (int i = 0; i < samples.length; i++) {
+			samples[i] = 0.5 * Math.sin(2 * Math.PI * frequency * i / SAMPLE_RATE);
+		}
+
+		return collection(samples);
+	}
+
+	/**
+	 * Returns white noise of {@link #AUDIO_FRAMES} frames.
+	 *
+	 * @param random the source of the noise
+	 * @return the samples
+	 */
+	private static PackedCollection noise(Random random) {
+		double[] samples = new double[AUDIO_FRAMES];
+		for (int i = 0; i < samples.length; i++) {
+			samples[i] = random.nextDouble() - 0.5;
+		}
+
+		return collection(samples);
+	}
+
+	/**
+	 * Wraps samples in a collection.
+	 *
+	 * @param samples the samples
+	 * @return the collection, shape {@code [samples]}
+	 */
+	private static PackedCollection collection(double[] samples) {
+		return PackedCollection.of(samples);
+	}
+
+	/**
+	 * A small stand-in for a learned feature extractor: each feature frame holds the magnitude
+	 * of the frame's spectrum at eight octave-spaced frequencies, so sounds of a similar pitch
+	 * have features pointing the same way and a tone and noise do not.
+	 */
+	private static final class SpectralFeatureProvider implements WaveDataFeatureProvider {
+		/** Audio frames per feature frame. */
+		private static final int HOP = 2048;
+
+		/** The frequencies measured, in Hz. */
+		private static final double[] BANDS = { 110, 220, 440, 880, 1760, 3520, 7040, 14080 };
+
+		@Override
+		public PackedCollection computeFeatures(WaveData waveData) {
+			double[] audio = waveData.getChannelData(0).toArray(0, waveData.getFrameCount());
+			int frames = Math.max(1, audio.length / HOP);
+			PackedCollection features = new PackedCollection(frames, BANDS.length);
+
+			for (int f = 0; f < frames; f++) {
+				for (int b = 0; b < BANDS.length; b++) {
+					double re = 0, im = 0;
+					for (int n = 0; n < HOP && f * HOP + n < audio.length; n++) {
+						double phase = 2 * Math.PI * BANDS[b] * n / SAMPLE_RATE;
+						re += audio[f * HOP + n] * Math.cos(phase);
+						im -= audio[f * HOP + n] * Math.sin(phase);
+					}
+
+					features.setMem(f * BANDS.length + b, Math.hypot(re, im) + 1e-6);
+				}
+			}
+
+			return features;
+		}
+
+		@Override
+		public int getAudioSampleRate() { return SAMPLE_RATE; }
+
+		@Override
+		public double getFeatureSampleRate() { return SAMPLE_RATE / (double) HOP; }
+
+		@Override
+		public String getModelIdentifier() { return MODEL; }
+	}
+}

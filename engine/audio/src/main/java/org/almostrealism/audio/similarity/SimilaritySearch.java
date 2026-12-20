@@ -17,6 +17,7 @@
 package org.almostrealism.audio.similarity;
 
 import org.almostrealism.audio.AudioLibrary;
+import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.WaveDetailsFactory;
 import org.almostrealism.audio.data.WaveDetailsStore;
@@ -26,6 +27,7 @@ import org.almostrealism.io.ConsoleFeatures;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -45,6 +47,12 @@ import java.util.Set;
  * the nearest items by mean-pooled embedding from the store's nearest-neighbor
  * index and computes the exact similarity for those alone.</p>
  *
+ * <p>The item searched around need not belong to the library. Details that
+ * describe an arbitrary clip ({@link WaveDetailsFactory#forClip(WaveData)}) are
+ * scored the same way, and since they have no identifier the scores are kept on
+ * the query alone and never written to the library's items; {@link #ranked}
+ * returns the closest items in order.</p>
+ *
  * @see AudioLibrary#computeSimilarities(WaveDetails)
  * @see AudioLibrary#getNearestSimilarities(WaveDetails, int, Set)
  */
@@ -54,6 +62,13 @@ public class SimilaritySearch implements ConsoleFeatures {
 	 * hold for {@link #nearest} to rely on it.
 	 */
 	public static final double NEIGHBOR_INDEX_COVERAGE = 0.9;
+
+	/**
+	 * Fewest nearest items {@link #ranked} scores exactly, however few matches are
+	 * asked for, so that the order of the first few is not decided by the
+	 * nearest-neighbor index alone.
+	 */
+	public static final int RANKED_CANDIDATES = 100;
 
 	/** The library whose items are compared. */
 	private final AudioLibrary library;
@@ -114,7 +129,7 @@ public class SimilaritySearch implements ConsoleFeatures {
 					WaveDetails target = batch.get(i);
 					double similarity = similarities[i];
 
-					if (Math.abs(similarity - 1.0) < 1e-5) {
+					if (details.getIdentifier() != null && Math.abs(similarity - 1.0) < 1e-5) {
 						warn("Identical features for distinct files");
 					}
 
@@ -171,6 +186,30 @@ public class SimilaritySearch implements ConsoleFeatures {
 	}
 
 	/**
+	 * Returns the library's items closest to the given details, most similar first. The
+	 * details may describe an item of the library or any clip
+	 * ({@link WaveDetailsFactory#forClip(WaveData)}); they are scored as {@link #nearest}
+	 * scores them, against the items most likely to be closest, and items that cannot be
+	 * compared (no features for the query's model) are left out.
+	 *
+	 * @param details  the details to find matches for
+	 * @param count    how many items to return at most
+	 * @param excluded identifiers of items to leave out
+	 * @return at most {@code count} matches, most similar first
+	 */
+	public List<Match> ranked(WaveDetails details, int count, Set<String> excluded) {
+		if (details == null || count <= 0) return Collections.emptyList();
+
+		return nearest(details, Math.max(count, RANKED_CANDIDATES), excluded).entrySet().stream()
+				.filter(e -> e.getValue() > -Double.MAX_VALUE)
+				.map(e -> new Match(e.getKey(), e.getValue()))
+				.sorted(Comparator.comparingDouble(Match::similarity).reversed()
+						.thenComparing(Match::identifier))
+				.limit(count)
+				.toList();
+	}
+
+	/**
 	 * Returns the identifiers of the complete items nearest the given details by
 	 * mean-pooled embedding, or {@code null} when the nearest-neighbor index
 	 * cannot answer for the whole library.
@@ -200,4 +239,12 @@ public class SimilaritySearch implements ConsoleFeatures {
 				.toList();
 		return nearest.isEmpty() ? null : nearest;
 	}
+
+	/**
+	 * One item of the library and its similarity to a query.
+	 *
+	 * @param identifier the item's identifier
+	 * @param similarity its similarity to the query; higher is closer
+	 */
+	public record Match(String identifier, double similarity) { }
 }

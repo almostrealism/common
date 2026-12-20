@@ -63,6 +63,12 @@ import java.util.stream.Collectors;
  * can be computed interactively for a library larger than memory. Children are
  * resolved to files through the library's identifier index.
  * <p>
+ * The root need not be an item of the library: details describing any clip
+ * ({@link AudioLibrary#describeClip(WaveDataProvider)}) give a tree whose first
+ * level is the library's items that sound most like that clip, with the clip's
+ * own file (if any) as the root's resource path. Such a root has no identifier,
+ * so no score against it is stored on the library's items.
+ * <p>
  * Example usage:
  * <pre>
  * WaveDetailsNode root = new WaveDetailsNode(library, "kick_drum.wav");

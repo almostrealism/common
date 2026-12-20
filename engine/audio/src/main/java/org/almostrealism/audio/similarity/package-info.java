@@ -31,7 +31,19 @@
  *   <li>{@link org.almostrealism.audio.similarity.SimilarityNode} -
  *       Lightweight graph node carrying only the content identifier and
  *       precomputed similarity map</li>
+ *   <li>{@link org.almostrealism.audio.similarity.SimilaritySearch} -
+ *       Scores the library against one item, which may be a library item or
+ *       any clip described on the fly with
+ *       {@link org.almostrealism.audio.AudioLibrary#describeClip}, and ranks
+ *       the closest items</li>
  * </ul>
+ *
+ * <h2>Searching with a sound from outside the library</h2>
+ * <pre>{@code
+ * AudioLibrary library = ...;
+ * List<SimilaritySearch.Match> matches =
+ *     library.findSimilar(new FileWaveDataProvider("/path/to/clip.wav"), 20);
+ * }</pre>
  *
  * <h2>Usage with Graph Algorithms</h2>
  * <pre>{@code
