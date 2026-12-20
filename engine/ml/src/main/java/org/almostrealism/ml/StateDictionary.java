@@ -186,7 +186,8 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * whatever the failure, including an {@link Error} such as running out of memory part way
 	 * through a large checkpoint, the tensors located before it are released here; otherwise they
 	 * would keep their files mapped. A failure of that release is attached to the original one as
-	 * a suppressed exception.</p>
+	 * a suppressed exception, unless it is that very same instance (the JVM may throw one
+	 * preallocated {@link OutOfMemoryError} again), in which case the original is rethrown as is.</p>
 	 *
 	 * @throws IOException if any asset cannot be read or decoded
 	 */
@@ -200,7 +201,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 			try {
 				destroy();
 			} catch (RuntimeException | Error cleanup) {
-				e.addSuppressed(cleanup);
+				if (cleanup != e) e.addSuppressed(cleanup);
 			}
 
 			throw e;

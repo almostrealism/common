@@ -188,16 +188,16 @@ public class StateDictionaryLocationTest extends TestSuiteBase {
 
 	/**
 	 * Creates a dictionary whose loading fails with the given {@link Error}, and whose
-	 * {@link StateDictionary#destroy()} counts its calls and then fails with {@code cleanup},
-	 * when that is not null.
+	 * {@link StateDictionary#destroy()} counts its calls, releases the dictionary and then runs
+	 * {@code cleanup}, which may itself throw.
 	 *
 	 * @param failure   what locating the weights throws
-	 * @param cleanup   what releasing them throws, or null
+	 * @param cleanup   what releasing them does after the release, possibly throwing
 	 * @param destroyed counts the releases
 	 * @return never; the constructor always fails
 	 * @throws IOException never; declared by the constructor
 	 */
-	private StateDictionary failingLoad(Error failure, RuntimeException cleanup,
+	private StateDictionary failingLoad(Error failure, Runnable cleanup,
 										AtomicInteger destroyed) throws IOException {
 		return new StateDictionary(new ArrayList<Asset>()) {
 			@Override
@@ -209,7 +209,7 @@ public class StateDictionaryLocationTest extends TestSuiteBase {
 			public void destroy() {
 				destroyed.incrementAndGet();
 				super.destroy();
-				if (cleanup != null) throw cleanup;
+				cleanup.run();
 			}
 		};
 	}
@@ -225,7 +225,7 @@ public class StateDictionaryLocationTest extends TestSuiteBase {
 		AtomicInteger destroyed = new AtomicInteger();
 
 		try {
-			failingLoad(failure, null, destroyed);
+			failingLoad(failure, () -> { }, destroyed);
 			Assert.fail("Loading should have failed");
 		} catch (OutOfMemoryError e) {
 			Assert.assertSame(failure, e);
@@ -246,11 +246,32 @@ public class StateDictionaryLocationTest extends TestSuiteBase {
 		AtomicInteger destroyed = new AtomicInteger();
 
 		try {
-			failingLoad(failure, cleanup, destroyed);
+			failingLoad(failure, () -> { throw cleanup; }, destroyed);
 			Assert.fail("Loading should have failed");
 		} catch (StackOverflowError e) {
 			Assert.assertSame(failure, e);
 			Assert.assertArrayEquals(new Throwable[] { cleanup }, e.getSuppressed());
+		}
+
+		Assert.assertEquals(1, destroyed.get());
+	}
+
+	/**
+	 * When releasing a dictionary whose loading failed throws that very same error again, as
+	 * the JVM does when it reuses a preallocated {@link OutOfMemoryError}, the error reaches the
+	 * caller unchanged rather than being replaced by a self-suppression failure.
+	 */
+	@Test(timeout = 60000)
+	public void aReleaseFailingWithTheSameErrorRethrowsIt() throws IOException {
+		OutOfMemoryError failure = new OutOfMemoryError("simulated");
+		AtomicInteger destroyed = new AtomicInteger();
+
+		try {
+			failingLoad(failure, () -> { throw failure; }, destroyed);
+			Assert.fail("Loading should have failed");
+		} catch (OutOfMemoryError e) {
+			Assert.assertSame(failure, e);
+			Assert.assertEquals(0, e.getSuppressed().length);
 		}
 
 		Assert.assertEquals(1, destroyed.get());
