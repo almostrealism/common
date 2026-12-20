@@ -58,7 +58,10 @@ The investigation itself ran into the observability gap the owner describes:
 - **Tracker history is not kept.** A task's current record shows its present `workstream_id`
   only, so a bad link that was later cleared (incident 5a) cannot be seen.
 - **Job records omit what you need for diagnosis:** the node that ran the job, its
-  `requiredLabels`, `enforceChanges`, a prompt hash, and the submitter.
+  `requiredLabels`, `enforceChanges`, a prompt hash, and the submitter. Where a job ran is
+  reported only as free text in its first phase-entry status message
+  (`GitManagedJob.describePlacement`, built from `AutomaticLabel.describeMachine`). That message
+  is how the hosts in incident 2 were identified, but it is not a queryable job field.
 
 ---
 
@@ -192,8 +195,8 @@ whether step 4's inputs existed, and resubmitted step 4 on a timer rather than o
   host A. The controller records no routing decision, so this is **consistent with the code but
   not proven by a record**.
 - `PendingJob` has no reason field (see `…/controller/PendingJob.toJson`). "Why is this job not
-  running?" has no answer anywhere. The javadoc of `AutomaticLabel.detect` says: "The controller
-  never sees a worker's labels".
+  running?" has no answer anywhere. The javadoc of `AutomaticLabel.describeMachine` says: "The
+  controller never sees a worker's labels" (and `flowtree/runtime/docs/node-relay.md` repeats it).
 - Nothing checks that a new host can clone the repository before it accepts jobs (incident 12).
 
 **Judgement.** The orchestrator described the fleet to the owner ("waiting for a free Mac", "on
@@ -327,8 +330,11 @@ for completeness and would land on a `ci/` branch.
 
 **Platform.** Per-job `max_turns`/`max_budget_usd` are capped by the workstream's ceiling
 (`ResourceLimitOverrides.applyTo`). There is no per-caller or per-session budget, no limit on jobs
-in flight per caller, and no submission-rate cap. The 60-per-minute middleware is the only
-throttle (`execution_limits.py`, `test_submit_resource_limits.py`).
+in flight per caller, and no submission-rate cap. The 60-per-minute `RateLimitMiddleware` is the
+only throttle. The other submit-time checks limit what a single job may run, not how many jobs a
+caller may start: `execution_limits.py` refuses broad test runs in `post_completion_command` and
+the prompt, and `test_submit_resource_limits.py` covers forwarding of the per-job
+`maxTurns`/`maxBudgetUsd`/inactivity values that the controller clamps.
 
 ### 2.11 Existing plans this one builds on or overlaps
 
@@ -344,6 +350,7 @@ Read these before implementing any stage. Each one already decided something thi
 | `PLAN-20261127-mailbox-stream-json-delivery.md` | completed | Delivers mailbox messages into a running *job* session. F3's inbox for interactive sessions is separate from it (§2.4). |
 | `GITHUB_APP_CREDENTIALS.md` | proposed | Per-job GitHub App tokens, the long-term answer to incident 8 (F10). |
 | `RUNNER_FLEET_MONITORING.md` | in-progress | Covers GitHub Actions runners, not FlowTree nodes. It is not a substitute for F7, despite the similar name. |
+| PR [#1386](https://github.com/almostrealism/common/pull/1386) (`project/mcp-schema-bound-arguments`) | open, not merged | Binds every MCP tool's arguments to its published schema (`tools/mcp/common/schema_bound.py` on that branch; absent from master). F2 (refusing `queue_behind_inflight` at the boundary), F4 (wiring `require_existing` into the boundary), §5.1 (the action-log wrapper) and the Stage 0 and Stage 2 acceptance criteria all assume it has landed. See open question 15. |
 
 ---
 
@@ -635,8 +642,9 @@ Scratch storage removes the incentive to keep work in `target/`.
   - The result is stored as a job-readable asset (NDJSON) and the tool returns an asset id.
   - About 1,100 PRs take roughly 30-40 paged calls instead of about 3,300 per-PR calls.
   - The export is cached per `(repo, window)`, so a second research job pays nothing.
-  - It depends on the asset upload work already in the tracker (task `7d72a883`), or on a
-    controller-local store if that is not ready.
+  - It depends on the asset upload work already in the tracker ("Upload files as assets with
+    identifiers that tracker artifacts and workstream memories can link to", open, stage `ready`),
+    or on a controller-local store if that is not ready.
 - **Durable scratch.**
   - Each job gets a controller-held, size-capped scratch store keyed by
     `(workstream, job)`. It is read and written through `scratch_put`/`scratch_get`, and later
@@ -985,3 +993,10 @@ they are for the owner to weigh before approving.
     service, CI and a client hook are a large commitment for one plan. Stages 0-2 remove most of
     the cost measured here. Consider approving those and filing the rest as tracker tasks, as
     `docs/plans/CLAUDE.md` prefers.
+15. **Dependency on an unmerged PR.** Stages 0, 2 and 3 build on the schema-bound tool boundary
+    from #1386, which is open and unmerged; its last commit is from 12-18, and an orchestrator job
+    on that branch the same day (`e9da374b-6c85-4830-ba6d-463d15fba529`, incident 11) was
+    submitted with a prompt beginning "The owner has rejected this branch". Decide whether #1386
+    lands first. If it does not, Stage 0 needs its own registry-level wrapper (and the "a tool
+    without the wrapper fails startup" criterion its own mechanism), and the
+    `queue_behind_inflight` refusal in Stage 2 has to be an explicit argument check.
