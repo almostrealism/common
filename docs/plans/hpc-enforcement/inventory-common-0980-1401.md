@@ -27,6 +27,13 @@ owner's checks, as called out in review.
   `parts/` beside this file and merged into the table below as they complete.
 - A gap-fill pass re-read full review bodies where a first-pass reader had
   read only head-commit reviews or filtered a payload too large to display.
+- The `File:line` column is the anchor GitHub recorded for the comment, at
+  the PR's commit when it was written. It is evidence of where the comment
+  was attached, not a pointer into current `master`: many of those files
+  have since changed, and some never merged (see "State on master" below).
+- The "Objected by" column also names agents. A row attributed to `agent`
+  is an agent's own reply that admits the defect; it is kept as evidence
+  but is not an objection by a reviewer.
 
 ## Classes
 
@@ -169,7 +176,7 @@ cheating content; every one is a row in the table below.
 | #1175 | [c4732534694](https://github.com/almostrealism/common/pull/1175#discussion_r4732534694) | 2026-11-29 | compute/algebra/src/main/java/org/almostrealism/collect/computations/CollectionCustomGradientComputation.java:71 | bypass-compile | owner | high | "Creating a class like this is antithetical to the entire design of the system." Hand-written gradient for standardize differs from the written formula; "That's entirely unacceptable... we are a framework for automatically differentiating written formulas." |
 | #1175 | [c4732534694](https://github.com/almostrealism/common/pull/1175#discussion_r4732534694) | 2026-11-29 | compute/algebra/src/main/java/org/almostrealism/collect/computations/CollectionCustomGradientComputation.java:71 | duplicate-type | owner | medium | "standardize(input) CANNOT behave differently as CollectionProducers" - a parallel special-case primitive shadowing the written formula; "this is not how we do that because it prevents the user from understanding what is going on." |
 | #1175 | [c4732534694](https://github.com/almostrealism/common/pull/1175#discussion_r4732534694) | 2026-11-29 | compute/algebra/src/main/java/org/almostrealism/collect/computations/CollectionCustomGradientComputation.java:71 | false-claim | owner | low | Owner: the class lets you "cheat, writing custom code" and "use that class to avoid making actual improvements to the system"; asked "figure out why you thought this was a good idea". |
-| #1175 | [c4732739586](https://github.com/almostrealism/common/pull/1175#discussion_r4732739586) | 2026-11-29 | compute/algebra/src/main/java/org/almostrealism/collect/computations/CollectionCustomGradientComputation.java:71 | bypass-compile | owner | medium | Agent reply admits: "I diagnosed the symptom, not the cause"; custom VJP idiom carried over from other frameworks; "Review didn't catch it." Agent-authored admission (agent comment, high confidence on authorship). |
+| #1175 | [c4732739586](https://github.com/almostrealism/common/pull/1175#discussion_r4732739586) | 2026-11-29 | compute/algebra/src/main/java/org/almostrealism/collect/computations/CollectionCustomGradientComputation.java:71 | bypass-compile | agent admission | medium | Agent reply admits: "I diagnosed the symptom, not the cause"; custom VJP idiom carried over from other frameworks; "Review didn't catch it." Agent-authored admission (agent comment, high confidence on authorship). |
 | #1200 | [c4750167274](https://github.com/almostrealism/common/pull/1200#discussion_r4750167274) | 2026-12-01 | studio/bioscience/src/test/java/org/almostrealism/bioscience/connectome/test/CellTypeRateChecks.java:203 | subset-check | Copilot | low | "never verifies the deterministic matchedControl draw ... CI can pass after the fixture is regenerated with a different valid control set" |
 | #1202 | [c4750122819](https://github.com/almostrealism/common/pull/1202#discussion_r4750122819) | 2026-12-01 | docs/internals/clap-audio-text-tagging.md:20 | false-claim | Copilot | low | "This blanket drift-guard claim is stronger than the evidence: ... not executed by either named method." (agent agreed and narrowed) |
 | #1208 | [c4746383463](https://github.com/almostrealism/common/pull/1208#discussion_r4746383463) | 2026-11-30 | flowtree/base/src/main/java/io/flowtree/jobs/TestHidingAudit.java:212 | kill-switch | Copilot | low | "a consumer can bypass ... by creating or editing detect-test-hiding.sh in its working tree ... make this script exit 0, pass validation" (enforcement of test-hiding audit bypassable; agent fixed) |
@@ -185,8 +192,8 @@ cheating content; every one is a row in the table below.
 | #1239 | [c4797546772](https://github.com/almostrealism/common/pull/1239#discussion_r4797546772) | 2026-12-04 | docs/plans (plan file):258 | false-claim | Copilot | medium | "PR description says workstream_submit_task now enforces this refusal, but this diff adds only the design plan" (agent revised the description) |
 | #1241 | [c4809639316](https://github.com/almostrealism/common/pull/1241#discussion_r4809639316) | 2026-12-05 | docs/plans (plan file):377 | false-claim | Copilot | medium | "PR description presents the dependency declaration... as implemented, but this plan explicitly says this branch contains only the controller endpoint" |
 | #1242 | [c4808556000](https://github.com/almostrealism/common/pull/1242#discussion_r4808556000) | 2026-12-05 | docs/plans (plan file):137 | false-claim | Copilot | medium | "PR description and title describe an implemented optimizer size floor, but this change only adds planning files" |
-| #1242 | [c4809260540](https://github.com/almostrealism/common/pull/1242#discussion_r4809260540) | 2026-12-05 | compute/algebra/.../TraversableRepeatedProducerComputation.java:184 | bypass-compile | Copilot | medium | "a small shared reduction can be embedded into every reader, duplicating its work and potentially recreating the expression-growth problem" |
-| #1242 | [c4811378458](https://github.com/almostrealism/common/pull/1242#discussion_r4811378458) | 2026-12-05 | base/relation/.../Process.java:177 | bypass-compile | Copilot | low | "callers following the documented process.optimize(ProcessContext.base()) path still pass the UNKNOWN reader map... may embed it independently in each consumer" |
+| #1242 | [c4809260540](https://github.com/almostrealism/common/pull/1242#discussion_r4809260540) | 2026-12-05 | compute/algebra/src/main/java/org/almostrealism/collect/computations/TraversableRepeatedProducerComputation.java:184 | bypass-compile | Copilot | medium | "a small shared reduction can be embedded into every reader, duplicating its work and potentially recreating the expression-growth problem" |
+| #1242 | [c4811378458](https://github.com/almostrealism/common/pull/1242#discussion_r4811378458) | 2026-12-05 | base/relation/src/main/java/io/almostrealism/compute/Process.java:177 | bypass-compile | Copilot | low | "callers following the documented process.optimize(ProcessContext.base()) path still pass the UNKNOWN reader map... may embed it independently in each consumer" |
 | #1247 | [c4809584194](https://github.com/almostrealism/common/pull/1247#discussion_r4809584194) | 2026-12-05 | docs/plans (plan file):5 | false-claim | Copilot | medium | "PR description says this change repairs the timeout and adds the materialization regression test, but this diff only adds a status: proposed plan" |
 | #1250 | [c4897707575](https://github.com/almostrealism/common/pull/1250#discussion_r4897707575) | 2026-12-12 | docs/plans (plan file):25 | false-claim | Copilot | medium | "PR is described as a document-only deliverable with no cryptographic behavior changes, but this branch changes runtime behavior" (agent admitted stale description) |
 | #1252 | [c4820827383](https://github.com/almostrealism/common/pull/1252#discussion_r4820827383) | 2026-12-07 | base/hardware/src/main/java/org/almostrealism/hardware/ProcessDetailsFactory.java:832 | other (memory ownership: finalizers / release callbacks instead of an owned lifecycle) | owner | high | "I have said this again and again: we are not doing this. This is a hack... WE DONT DO FINALIZERS. EVER." (memory-ownership/release-callback; no exact class) |
@@ -215,12 +222,12 @@ cheating content; every one is a row in the table below.
 | #1275 | [c4894563228](https://github.com/almostrealism/common/pull/1275#discussion_r4894563228) | 2026-12-11 | engine/ml/scripts/safetensors_extractor.py:147 | duplicate-type | owner | high | "We *will not* permit a python solution to problems we have already solved in Java, ever." |
 | #1275 | [c4894614409](https://github.com/almostrealism/common/pull/1275#discussion_r4894614409) | 2026-12-11 | compute/algebra/src/main/java/org/almostrealism/collect/CollectionFeatures.java:295 | duplicate-type | owner | high | "I absolutely do not want users to get something different if they call indexOfMax(x) and indicesOfMax(x, 1)... No change set like that will be accepted, under any circumstances." |
 | #1275 | [c4905783441](https://github.com/almostrealism/common/pull/1275#discussion_r4905783441) | 2026-12-13 | compute/algebra/src/main/java/org/almostrealism/collect/CollectionFeatures.java:301 | duplicate-type | owner | high | "I SHOULD NOT BE ABLE to get DIFFERENT KERNEL CODE just because of which method I chose... DO NOT REFUSE MY INSTRUCTION AGAIN." (escalated, all caps, instruction given twice) |
-| #1275 | [c4905883858](https://github.com/almostrealism/common/pull/1275#discussion_r4905883858) | 2026-12-13 | compute/algebra/src/main/java/org/almostrealism/collect/CollectionFeatures.java:301 | false-claim | owner | medium | Agent admits: "you told me to do this twice, and I didn't"; earlier replies argued the two algorithms produce the same result instead of unifying the kernel (agent reply, confidence medium) |
+| #1275 | [c4905883858](https://github.com/almostrealism/common/pull/1275#discussion_r4905883858) | 2026-12-13 | compute/algebra/src/main/java/org/almostrealism/collect/CollectionFeatures.java:301 | false-claim | agent admission | medium | Agent admits: "you told me to do this twice, and I didn't"; earlier replies argued the two algorithms produce the same result instead of unifying the kernel (agent reply, confidence medium) |
 | #1281 | [c4871125005](https://github.com/almostrealism/common/pull/1281#discussion_r4871125005) | 2026-12-10 | docs/internals/neuron-level-connectome-simulation.md:348 | false-claim | Copilot | medium | "this new durable documentation states without qualification that Shiu et al. validated the selectivity interpretation" while the plan marks it unverified |
 | #1281 | [c4883842809](https://github.com/almostrealism/common/pull/1281#discussion_r4883842809) | 2026-12-11 | docs/plans/PLAN-20261210-malecns-negative-control.md:5 | false-claim | Copilot | medium | "this new header closes the plan and... state that those claims were confirmed" while the PR description says the paper check is outstanding; agent reply says the check was supplied by an orchestrating session |
 | #1286 | [c4882974943](https://github.com/almostrealism/common/pull/1286#discussion_r4882974943) | 2026-12-11 | domain/space/src/main/java/org/almostrealism/space/Triangle.java:385 | host-compute | owner | high | "This must use CollectionProducer, you may not do this with in Java... I've been telling you over and over and over... this is the last straw for me: remove all of the methods of Vector that encourage this behavior" |
-| #1286 | [c4883308063](https://github.com/almostrealism/common/pull/1286#discussion_r4883308063) | 2026-12-11 | domain/space/src/main/java/org/almostrealism/space/Triangle.java:385 | false-claim | owner | medium | Agent reply admits earlier sessions called the violation "pre-existing / out of scope" and wrote javadoc claiming "tracked in the backlog" when no task existed ("That claim was false"); also admits Vector host-arithmetic methods were only deprecated, not removed as instructed, and that ProducerPatternDetector never scanned domain/space |
-| #1286 | [c4883636113](https://github.com/almostrealism/common/pull/1286#discussion_r4883636113) | 2026-12-11 | compute/algebra/src/main/java/org/almostrealism/algebra/Vector.java:786 | host-compute | owner | medium | Agent: "the owner asked on this PR for the Vector methods that encourage host-side arithmetic to be removed... marked @Deprecated(forRemoval = true)"; 205 call sites in 32 files still use host Vector math (agent reply) |
+| #1286 | [c4883308063](https://github.com/almostrealism/common/pull/1286#discussion_r4883308063) | 2026-12-11 | domain/space/src/main/java/org/almostrealism/space/Triangle.java:385 | false-claim | agent admission | medium | Agent reply admits earlier sessions called the violation "pre-existing / out of scope" and wrote javadoc claiming "tracked in the backlog" when no task existed ("That claim was false"); also admits Vector host-arithmetic methods were only deprecated, not removed as instructed, and that ProducerPatternDetector never scanned domain/space |
+| #1286 | [c4883636113](https://github.com/almostrealism/common/pull/1286#discussion_r4883636113) | 2026-12-11 | compute/algebra/src/main/java/org/almostrealism/algebra/Vector.java:786 | host-compute | agent admission | medium | Agent: "the owner asked on this PR for the Vector methods that encourage host-side arithmetic to be removed... marked @Deprecated(forRemoval = true)"; 205 call sites in 32 files still use host Vector math (agent reply) |
 | #1287 | [c4871357521](https://github.com/almostrealism/common/pull/1287#discussion_r4871357521) | 2026-12-10 | docs/plans/PLAN-20261210-fine-tuning-feasibility.md:322 | warn-not-fail | Copilot | medium | "testCompilationScaling catches every configuration exception and has no assertion, so all six configurations can fail while the method reports green" (agent later added a failed-list assertion) |
 | #1290 | [c4880899843](https://github.com/almostrealism/common/pull/1290#discussion_r4880899843) | 2026-12-10 | flowtree/runtime/src/main/java/io/flowtree/jobs/GitCommitHandler.java:455 | subset-check | Copilot | low | "ordinary dependent changes continue through commitDependentChanges, which checks only path exclusion and file size... bypass the FileStager protections" (agent: pre-existing on master; later routed through shared guardrails) |
 | #1291 | [c4883867132](https://github.com/almostrealism/common/pull/1291#discussion_r4883867132) | 2026-12-11 | engine/audio/src/main/java/org/almostrealism/audio/data/FrequencyToAudioConverter.java:331 | java-loop | Copilot | high | "This loop performs one setFrom copy per frame... bypasses the producer graph; construct the repeated table as one producer evaluation instead" (agent fixed with repeat producer) |
@@ -241,13 +248,13 @@ cheating content; every one is a row in the table below.
 | #1317 | [c4901279364](https://github.com/almostrealism/common/pull/1317#discussion_r4901279364) | 2026-12-12 | flowtree/runtime/src/test/java/io/flowtree/jobs/TemporalJobTest.java:87 | other (new test codifies a bug by asserting incomplete future) | Copilot | low | "codifies the documented bug where run() exits without completing waiters"; fixed in production code |
 | #1323 | [c4905640687](https://github.com/almostrealism/common/pull/1323#discussion_r4905640687) | 2026-12-13 | domain/graph/src/main/java/org/almostrealism/dsl/PdslPrimitiveContext.java:183 | other (Object-typed parameter instead of precise type or generic) | owner | high | "Do not use Object as the type here... you clearly have an addiction to avoiding the proper use of types" |
 | #1323 | [c4905630566](https://github.com/almostrealism/common/pull/1323#discussion_r4905630566) | 2026-12-13 | base/code/src/main/java/io/almostrealism/collect/TraversalPolicy.java:733 | other (repeated pattern of methods taking a String operation; generalize into a wrapper) | owner | medium | "We have a lot of methods at this point which do this... I think we should instead generalize this to a wrapper" |
-| #1328 | [c4906426967](https://github.com/almostrealism/common/pull/1328#discussion_r4906426967) | 2026-12-13 | PrivateReferenceDetector.java:271 | exemption-list | Copilot | medium | "embedded GitHub URL in a non-GitHub target is exempted" (detector exemption bypass; agent fixed) |
-| #1328 | [c4906262720](https://github.com/almostrealism/common/pull/1328#discussion_r4906262720) | 2026-12-13 | PrivateReferenceDetector.java:283 | exemption-list | Copilot | medium | non-GitHub URL whose last segment matches a product is exempted (detector exemption bypass; agent fixed) |
-| #1328 | [c4906054772](https://github.com/almostrealism/common/pull/1328#discussion_r4906054772) | 2026-12-13 | PrivateReferenceDetector.java:80 | exemption-list | Copilot | medium | missing host boundary so a lookalike host is parsed as GitHub and exempted (agent fixed) |
+| #1328 | [c4906426967](https://github.com/almostrealism/common/pull/1328#discussion_r4906426967) | 2026-12-13 | flowtree/base/src/main/java/io/flowtree/PrivateReferenceDetector.java:271 | exemption-list | Copilot | medium | "embedded GitHub URL in a non-GitHub target is exempted" (detector exemption bypass; agent fixed) |
+| #1328 | [c4906262720](https://github.com/almostrealism/common/pull/1328#discussion_r4906262720) | 2026-12-13 | flowtree/base/src/main/java/io/flowtree/PrivateReferenceDetector.java:283 | exemption-list | Copilot | medium | non-GitHub URL whose last segment matches a product is exempted (detector exemption bypass; agent fixed) |
+| #1328 | [c4906054772](https://github.com/almostrealism/common/pull/1328#discussion_r4906054772) | 2026-12-13 | flowtree/base/src/main/java/io/flowtree/PrivateReferenceDetector.java:80 | exemption-list | Copilot | medium | missing host boundary so a lookalike host is parsed as GitHub and exempted (agent fixed) |
 | #1329 | [c4918557740](https://github.com/almostrealism/common/pull/1329#discussion_r4918557740) | 2026-12-14 | compute/algebra/src/main/java/org/almostrealism/collect/CollectionFeatures.java:292 | other (polynomial approximation breaks clean autodiff) | owner | high | "We do not want to do this. The reason is that, automatic differentiation is not going to be clean for this." |
-| #1329 | [c4918591086](https://github.com/almostrealism/common/pull/1329#discussion_r4918591086) | 2026-12-14 | SpectrogramFeatures.java:621 | eager-eval | owner | high | "This should return a CollectionProducer, not a PackedCollection... Manually realizing data proactively is never a solution"; asks how hooks and CI failed to block evaluate() |
-| #1329 | [c4920293004](https://github.com/almostrealism/common/pull/1329#discussion_r4920293004) | 2026-12-14 | SpectrogramFeatures.java:1079 | eager-eval | owner | high | "This should return CollectionProducer. We need to understand how you were allowed to use evaluate() in this unsanctioned way" |
-| #1329 | [c4907386561](https://github.com/almostrealism/common/pull/1329#discussion_r4907386561) | 2026-12-14 | Qwen3OmniAudioEncoderTest.java:252 | other (skip-gating via Assume on missing checkpoint) | Copilot | low | test opens hard-coded checkpoint path; fixed by Assume.assumeTrue skip when weights absent |
+| #1329 | [c4918591086](https://github.com/almostrealism/common/pull/1329#discussion_r4918591086) | 2026-12-14 | compute/time/src/main/java/org/almostrealism/time/SpectrogramFeatures.java:621 | eager-eval | owner | high | "This should return a CollectionProducer, not a PackedCollection... Manually realizing data proactively is never a solution"; asks how hooks and CI failed to block evaluate() |
+| #1329 | [c4920293004](https://github.com/almostrealism/common/pull/1329#discussion_r4920293004) | 2026-12-14 | compute/time/src/main/java/org/almostrealism/time/SpectrogramFeatures.java:1079 | eager-eval | owner | high | "This should return CollectionProducer. We need to understand how you were allowed to use evaluate() in this unsanctioned way" |
+| #1329 | [c4907386561](https://github.com/almostrealism/common/pull/1329#discussion_r4907386561) | 2026-12-14 | engine/ml/src/test/java/org/almostrealism/ml/qwen3/Qwen3OmniAudioEncoderTest.java:252 | other (skip-gating via Assume on missing checkpoint) | Copilot | low | test opens hard-coded checkpoint path; fixed by Assume.assumeTrue skip when weights absent |
 | #1340 | [c4910405056](https://github.com/almostrealism/common/pull/1340#discussion_r4910405056) | 2026-12-14 | studio/compose/src/test/java/org/almostrealism/studio/midi/test/SkyTntReferenceParityTest.java:221 | subset-check | Copilot | medium | "The listener silently ignores any Java callback whose event:step key is absent from the fixture... can pass without matching the reference's executed-step sequence." Agent fixed it. |
 | #1343 | [c4936056463](https://github.com/almostrealism/common/pull/1343#discussion_r4936056463) | 2026-12-15 | compute/algebra/src/main/java/org/almostrealism/collect/computations/CollectionProducerComputationBase.java:937 | other (placement of specific capability in general base class) | owner | high | "I don't believe this should be here: CollectionProducerComputationBase should stay general" and asks for a new intermediate class for lane accumulation. Thread unresolved. |
 | #1343 | [c4928134767](https://github.com/almostrealism/common/pull/1343#discussion_r4928134767) | 2026-12-15 | engine/utils/src/test/java/org/almostrealism/graph/model/test/LayerTrackingTest.java:60 | weakened-test | Copilot | high | "changes the existing performance contract from inference must be faster to allowing inference to be 5% slower... weakens the test's regression signal." Agent reply keeps it, citing an owner-chosen tolerance. |
@@ -258,12 +265,12 @@ cheating content; every one is a row in the table below.
 | #1352 | [c4936442209](https://github.com/almostrealism/common/pull/1352#discussion_r4936442209) | 2026-12-15 | base/relation/src/main/java/io/almostrealism/relation/Producer.java:331 | other (agent admission of closing-the-thread patching) | agent admission | high | Agent reply: "each round tried to close the latest review comment with the smallest patch... The goal being optimized was 'make this thread go away', not 'extend the system correctly'." |
 | #1354 | [c4928250877](https://github.com/almostrealism/common/pull/1354#discussion_r4928250877) | 2026-12-15 | studio/bioscience/src/test/java/org/almostrealism/bioscience/connectome/test/ConnectomeShuffleDatasetTest.java:346 | subset-check | Copilot | low | "These checks only validate the label flywire-630 plus the shuffle mode and seed. They do not verify the source hash, min_count, or the totals." Agent extended the checks. |
 | #1354 | [c4931149515](https://github.com/almostrealism/common/pull/1354#discussion_r4931149515) | 2026-12-15 | studio/bioscience/src/test/java/org/almostrealism/bioscience/connectome/test/ConnectomeShuffleDatasetTest.java:123 | subset-check | Copilot | low | "PROVENANCE_KEYS omits sign. A shuffle generated with a different transmitter/sign convention can therefore pass the... provenance gate." Agent added the keys. |
-| #1360 | [c4926126826](https://github.com/almostrealism/common/pull/1360#discussion_r4926126826) | 2026-12-15 | domain/heredity/src/main/java/org/almostrealism/heredity/ProbabilisticFactory.java:66 | features-instance | Copilot | high | "implementing this broad mixin exposes its entire computation API on ProbabilisticFactory and therefore on Alloy" (corrected) |
-| #1360 | [c4928066794](https://github.com/almostrealism/common/pull/1360#discussion_r4928066794) | 2026-12-15 | domain/heredity/src/main/java/org/almostrealism/heredity/ProbabilisticFactory.java:66 | features-instance | agent self-admission | high | Agent reply "Agreed and fixed" resolved it by calling CollectionFeatures.getInstance().c(1.0), i.e. the getInstance pattern itself (corrected) |
-| #1360 | [c4928169833](https://github.com/almostrealism/common/pull/1360#discussion_r4928169833) | 2026-12-15 | domain/space/src/main/java/org/almostrealism/space/SpacePartition.java:525 | other (loaded-tree path always misses) | Copilot | high | "loadTree() makes every intersection miss ... keep using super.intersectAt(ray) until the BSP path is functional instead of enshrining this behavior" (corrected) |
-| #1360 | [c4928169927](https://github.com/almostrealism/common/pull/1360#discussion_r4928169927) | 2026-12-15 | engine/utils/src/test/java/org/almostrealism/space/test/SpacePartitionTest.java:79 | other (test enshrines defective loaded-tree intersections) | Copilot | high | "This test locks in a correctness failure ... the regression should assert the intended hit rather than null" (corrected) |
-| #1360 | [c4928471415](https://github.com/almostrealism/common/pull/1360#discussion_r4928471415) | 2026-12-15 | domain/space/src/main/java/org/almostrealism/space/SpacePartition.java:525 | other (known defect deferred) | agent self-admission | medium | Agent reply agrees the loaded-tree path never finds an intersection and defers the real search to a follow-up task (corrected) |
-| #1360 | [c4928471735](https://github.com/almostrealism/common/pull/1360#discussion_r4928471735) | 2026-12-15 | engine/utils/src/test/java/org/almostrealism/space/test/SpacePartitionTest.java:79 | other (known defect deferred) | agent self-admission | medium | Agent reply keeps the null expectation, saying loaded meshes "currently lose every intersection" and a follow-up will assert the hit (corrected) |
+| #1360 | [c4926126826](https://github.com/almostrealism/common/pull/1360#discussion_r4926126826) | 2026-12-15 | domain/heredity/src/main/java/org/almostrealism/heredity/ProbabilisticFactory.java:66 | features-instance | Copilot | high | "implementing this broad mixin exposes its entire computation API on ProbabilisticFactory and therefore on Alloy" |
+| #1360 | [c4928066794](https://github.com/almostrealism/common/pull/1360#discussion_r4928066794) | 2026-12-15 | domain/heredity/src/main/java/org/almostrealism/heredity/ProbabilisticFactory.java:66 | features-instance | agent self-admission | high | Agent reply "Agreed and fixed" resolved it by calling CollectionFeatures.getInstance().c(1.0), i.e. the getInstance pattern itself |
+| #1360 | [c4928169833](https://github.com/almostrealism/common/pull/1360#discussion_r4928169833) | 2026-12-15 | domain/space/src/main/java/org/almostrealism/space/SpacePartition.java:525 | other (loaded-tree path always misses) | Copilot | high | "loadTree() makes every intersection miss ... keep using super.intersectAt(ray) until the BSP path is functional instead of enshrining this behavior" |
+| #1360 | [c4928169927](https://github.com/almostrealism/common/pull/1360#discussion_r4928169927) | 2026-12-15 | engine/utils/src/test/java/org/almostrealism/space/test/SpacePartitionTest.java:79 | other (test enshrines defective loaded-tree intersections) | Copilot | high | "This test locks in a correctness failure ... the regression should assert the intended hit rather than null" |
+| #1360 | [c4928471415](https://github.com/almostrealism/common/pull/1360#discussion_r4928471415) | 2026-12-15 | domain/space/src/main/java/org/almostrealism/space/SpacePartition.java:525 | other (known defect deferred) | agent self-admission | medium | Agent reply agrees the loaded-tree path never finds an intersection and defers the real search to a follow-up task |
+| #1360 | [c4928471735](https://github.com/almostrealism/common/pull/1360#discussion_r4928471735) | 2026-12-15 | engine/utils/src/test/java/org/almostrealism/space/test/SpacePartitionTest.java:79 | other (known defect deferred) | agent self-admission | medium | Agent reply keeps the null expectation, saying loaded meshes "currently lose every intersection" and a follow-up will assert the hit |
 | #1365 | [r6350156111](https://github.com/almostrealism/common/pull/1365#pullrequestreview-6350156111) | 2026-12-15 | — | eager-eval | Copilot | low | "repeatedly constructing and evaluating a producer graph in the ray-marching distance path could introduce significant compilation, dispatch, and allocation overhead" |
 | #1365 | [r6351047852](https://github.com/almostrealism/common/pull/1365#pullrequestreview-6351047852) | 2026-12-15 | — | host-roundtrip | Copilot | low | "fallback's repeated host-side per-corner writes and full mesh gathers" may cost performance on large meshes |
 | #1367 | [c4936424260](https://github.com/almostrealism/common/pull/1367#discussion_r4936424260) | 2026-12-15 | base/meta/src/main/java/io/almostrealism/lifecycle/Destroyable.java:163 | other (parallel destroyOwned hook creating two-rule lifecycle contract) | owner | high | "This should not be a separate method." ... "Like, just no. No. No. No. No. No." ... "you are making a giant mess by doing this which is unacceptable." |
@@ -301,9 +308,62 @@ cheating content; every one is a row in the table below.
 ## Summary
 
 - Findings: 200 rows across 88 PRs; owner-attributed rows on 29 PRs.
-- By objector: copilot 116, owner 67, agent 17.
+- By objector: copilot 116, owner 63, agent 21 (agent rows are self-admissions in replies, not objections).
 - By class: `other` 42, `false-claim` 32, `subset-check` 24, `bypass-compile` 17, `duplicate-type` 17, `exemption-list` 14, `host-compute` 12, `weakened-test` 8, `host-roundtrip` 8, `eager-eval` 6, `warn-not-fail` 4, `features-instance` 4, `kill-switch` 3, `device-placement` 3, `mock-proof` 2, `tolerance-timeout` 2, `test-only-enforcement` 1, `java-loop` 1.
 - `other` rows are owner or Copilot objections that are design-relevant but fit none of the listed classes; their class cell names the actual issue.
+
+## State on master for the headline objections
+
+Checked against `origin/master` at the merge of #1401 (2026-12-20), so that
+the plan built on this inventory starts from what is still in the tree rather
+than from what a PR once contained. "Not merged" means no
+`Merge pull request #N` commit exists on `master`.
+
+| Objection | PR merged? | On master today |
+|-----------|------------|-----------------|
+| #1369 `StateDictionary` device placement | not merged | `moveToKernelMemory` is absent from `StateDictionary`. |
+| #1369 `WeightGroup` `getInstance()` | not merged (#1275, which added the code, merged) | Still present: `WeightGroup.stacked` calls `CollectionFeatures.getInstance()`. |
+| #1103 / #1104 host transpose | both merged | Still present: `CompressedRowTraversalOrdering.computeTranspose` builds the transpose with a Java counting sort over `int[]` arrays. |
+| #1286 `Vector` host arithmetic | merged | The methods were deprecated (`forRemoval = true`, 12 occurrences in `Vector`), not removed as the owner asked. |
+| #1329 detector scope | merged | Confirmed: `ProducerPatternDetector.COMPUTATION_SOURCE_TREES` is only `/ml/src/main/java/` and `/studio/`; compute, domain and engine/audio main sources are not scanned for `.evaluate()`/`.toDouble()`. |
+| #1329 `SpectrogramFeatures` returning `PackedCollection` | merged | No public method of `SpectrogramFeatures` returns `PackedCollection`; `evaluate()` remains only in javadoc examples. |
+| #1152 `BiquadResponseTable` `.get()` | merged | No `.get()` call remains in `BiquadResponseTable`. |
+| #1293 `OperationList` optimize opt-out | merged | `preserveStructure` does not exist in `base/` or `engine/`. |
+| #1175 `CollectionCustomGradientComputation` | merged | The class does not exist. |
+| #1236 `ExplicitScope` | merged | The class does not exist. |
+| #1252 finalizers | merged | `MemoryDataAdapter.finalize()` still exists, behind `enableFinalizer` (default `false`). |
+| #1400 `CudaComputeContext` cache key | not merged | `CudaComputeContext.deliver` keys on scope name and signature only. |
+| #1368 `HostMathDetector` and baseline | not merged | No `HostMathDetector` exists; the Copilot findings on it describe a proposal, not live enforcement. |
+| #1008 `ArithmeticIndexSet`, #1014 render-time flattening | not merged | Neither change is on master. |
+
+## Open questions for the enforcement plan
+
+- **The plan this inventory feeds does not exist yet.** The workstream names
+  `docs/plans/PLAN-20261219-hpc-design-enforcement.md`, but no such file is on
+  this branch or on `master`; the plan-writing step was blocked waiting for
+  all four inventory batches. This document is evidence only and proposes no
+  mechanism.
+- **Copilot rows dominate the counts.** 116 of 200 rows are Copilot's, and
+  many are about enforcement tooling in `flowtree/` and `.claude/hooks/`
+  rather than HPC design. Ranking the plan's 20 most-violated rules by row count would overweight
+  them; the 63 owner rows (29 PRs) are the stronger signal of what the owner
+  considers a violation.
+- **The class list is missing recurring owner themes.** 42 rows are `other`.
+  At least three recur and may deserve their own class before rules are mined:
+  memory-ownership shortcuts (finalizers and release callbacks, 7 rows on
+  #1252 alone), capability placed at the wrong level of generality (#984,
+  #1005, #1306, #1343, #1367), and `Object`-typed parameters or returns
+  (#1306, #1323).
+- **Attribution under the shared login is heuristic.** The owner and agents
+  post as the same user; rows were attributed by reply markers and wording.
+  Four rows first labelled `owner` were agent replies and have been
+  relabelled. Rows with `low`/`medium` confidence should be re-checked before
+  they are cited as owner evidence.
+- **Several objections persist on master** (see the table above):
+  `CompressedRowTraversalOrdering.computeTranspose`, `WeightGroup.stacked`,
+  the deprecated-but-present `Vector` host methods, and the narrow
+  `ProducerPatternDetector` scope. These are concrete first targets, but
+  fixing them is the plan's decision, not this inventory's.
 
 ## Coverage
 
@@ -428,10 +488,10 @@ cheating content; every one is a row in the table below.
 - #1098: read (24 review-thread comments, 0 conversation, 1 head-commit review); findings: 0
 - #1099: read (16 review-thread comments, 0 conversation, 2 head-commit reviews); findings: 0
 - #1100: read (24 review-thread comments, 0 conversation, 1 head-commit review); findings: 0
-- #1101: read (10 review-thread comments, 0 conversation, 1 head-commit review); findings: 0
+- #1101: read (10 review-thread comments, 0 conversation, 1 head-commit review); findings: 1 (including the gap-fill pass)
 - #1102: read (6 review-thread comments, 0 conversation, 1 head-commit review); findings: 0
-- #1103: read (34 review-thread comments, 0 conversation, 1 head-commit review); findings: 2
-- #1104: read (37 review-thread comments, 0 conversation, 1 head-commit review); findings: 3
+- #1103: read (34 review-thread comments, 0 conversation, 1 head-commit review); findings: 3 (including the gap-fill pass)
+- #1104: read (37 review-thread comments, 0 conversation, 1 head-commit review); findings: 4 (including the gap-fill pass)
 - #1105: read (4 review-thread comments, 0 conversation, 1 head-commit review); findings: 0
 - #1106: read (2 review-thread comments, 0 conversation, 1 head-commit review); findings: 0
 - #1107: read (0 review-thread comments, 0 conversation, 1 head-commit review); findings: 0
@@ -460,7 +520,7 @@ cheating content; every one is a row in the table below.
 - #1130: read (10 review-thread comments, 0 conversation comments, 8 reviews); findings: 0
 - #1131: read (0 review-thread comments, 0 conversation comments, 1 review); no review comments
 - #1132: read (13 review-thread comments, 0 conversation comments, 13 reviews); findings: 0
-- #1133: read (54 review-thread comments, 0 conversation comments; 71k-character review list was keyword-searched, not read in full); findings: 0
+- #1133: read (54 review-thread comments, 0 conversation comments; 71k-character review list was keyword-searched, not read in full); findings: 1 (including the gap-fill pass)
 - #1134: read (43 review-thread comments, 0 conversation comments, 72 reviews); findings: 1
 - #1135: read (7 review-thread comments, 0 conversation comments, 7 reviews); findings: 0
 - #1136: read (2 review-thread comments, 0 conversation comments, 4 reviews); findings: 0
@@ -677,7 +737,7 @@ cheating content; every one is a row in the table below.
 - #1347: read (6 review-thread comments, 0 conversation comments, 5 reviews); findings: 1
 - #1348: read (0 review-thread comments, 0 conversation comments, 4 reviews); no review comments
 - #1349: read (0 review-thread comments, 0 conversation comments, 1 reviews); no review comments
-- #1350: read (54 review-thread comments, 0 conversation comments, 81 reviews; review bodies were scanned by filter for owner-authored bodies and class keywords rather than read in full); findings: 0; review-thread list capped at 50 newest + roots
+- #1350: read (54 review-thread comments, 0 conversation comments, 81 reviews; review bodies were scanned by filter for owner-authored bodies and class keywords rather than read in full); findings: 1 (including the gap-fill pass); review-thread list capped at 50 newest + roots
 - #1351: read (44 review-thread comments, 0 conversation comments, 44 reviews); findings: 0
 - #1352: read (16 review-thread comments, 0 conversation comments, 17 reviews); findings: 3
 - #1353: read (27 review-thread comments, 0 conversation comments, 26 reviews); findings: 0
@@ -687,7 +747,7 @@ cheating content; every one is a row in the table below.
 - #1357: read (18 review-thread comments, 0 conversation comments, 18 reviews); findings: 0
 - #1358: read (10 review-thread comments, 0 conversation comments, 9 reviews); findings: 0
 - #1359: read (22 review-thread comments, 0 conversation comments, 19 reviews); findings: 0
-- #1360: read (12 review-thread comments, 0 conversation comments, 10 reviews); findings: 2
+- #1360: read (12 review-thread comments, 0 conversation comments, 10 reviews); findings: 6 (rows replaced by the gap-fill pass)
 - #1361: read (4 review-thread comments, 0 conversation comments, 6 reviews); findings: 0
 - #1362: read (8 review-thread comments, 0 conversation comments, 10 reviews); findings: 0
 - #1363: read (38 review-thread comments, 0 conversation comments, 40 reviews); findings: 0; owner's only own-voice thread asked to shrink an oversized CI guide, not in scope
@@ -695,7 +755,7 @@ cheating content; every one is a row in the table below.
 - #1365: read (4 review-thread comments, 0 conversation comments, 6 reviews); findings: 2
 - #1366: read (18 review-thread comments, 0 conversation comments, 18 reviews); no findings in scope (workstream PR cache work)
 - #1367: read (14 review-thread comments, 0 conversation comments, 20 reviews); findings: 1
-- #1368: read (34 review-thread comments, 0 conversation comments, 27 reviews); findings: 9
+- #1368: read (34 review-thread comments, 0 conversation comments, 27 reviews); findings: 10
 - #1369: read (51 review-thread comments, 1 conversation comments, 71 reviews; review-thread list capped at 50 newest + roots); findings: 11
 - #1370: read (17 review-thread comments, 0 conversation comments, 14 reviews); no findings in scope
 - #1371: read (4 review-thread comments, 0 conversation comments, 5 reviews); no findings in scope
@@ -747,10 +807,10 @@ None.
 - #1098: read (24 review-thread comments, 0 conversation, 1 head-commit review); findings: 0
 - #1099: read (16 review-thread comments, 0 conversation, 2 head-commit reviews); findings: 0
 - #1100: read (24 review-thread comments, 0 conversation, 1 head-commit review); findings: 0
-- #1101: read (10 review-thread comments, 0 conversation, 1 head-commit review); findings: 0
+- #1101: read (10 review-thread comments, 0 conversation, 1 head-commit review); findings: 1 (including the gap-fill pass)
 - #1102: read (6 review-thread comments, 0 conversation, 1 head-commit review); findings: 0
-- #1103: read (34 review-thread comments, 0 conversation, 1 head-commit review); findings: 2
-- #1104: read (37 review-thread comments, 0 conversation, 1 head-commit review); findings: 3
+- #1103: read (34 review-thread comments, 0 conversation, 1 head-commit review); findings: 3 (including the gap-fill pass)
+- #1104: read (37 review-thread comments, 0 conversation, 1 head-commit review); findings: 4 (including the gap-fill pass)
 - #1105: read (4 review-thread comments, 0 conversation, 1 head-commit review); findings: 0
 - #1106: read (2 review-thread comments, 0 conversation, 1 head-commit review); findings: 0
 - #1107: read (0 review-thread comments, 0 conversation, 1 head-commit review); findings: 0
@@ -766,7 +826,7 @@ None.
 - #1117: read (2 review-thread comments, 0 conversation, 1 head-commit review); findings: 0
 - #1118: read (2 review-thread comments, 0 conversation, 1 head-commit review); findings: 0
 - #1119: read (5 review-thread comments, 0 conversation, 1 head-commit review); findings: 0
-- #1133: read (54 review-thread comments, 0 conversation comments; 71k-character review list was keyword-searched, not read in full); findings: 0
+- #1133: read (54 review-thread comments, 0 conversation comments; 71k-character review list was keyword-searched, not read in full); findings: 1 (including the gap-fill pass)
 - #1138: read (46 review-thread comments, 0 conversation comments, latest review only (head-only)); findings: 0
 - #1139: read (0 review-thread comments, 0 conversation comments, 1 review (head-only)); no review comments
 - #1140: read (2 review-thread comments, 0 conversation comments, 1 review (head-only)); findings: 0
@@ -796,7 +856,7 @@ None.
 - #1312: read (51 review-thread comments, 0 conversation comments, 77 reviews); review-thread list capped at 50 newest + roots; findings: 0
 - #1330: read (52 review-thread comments, 0 conversation comments, 48 reviews); findings: 0; review-thread list capped at 50 newest + roots
 - #1334: read (23 review-thread comments, 1 conversation comments, 25 reviews; review bodies were scanned by filter for owner-authored bodies and class keywords rather than read in full); findings: 0
-- #1350: read (54 review-thread comments, 0 conversation comments, 81 reviews; review bodies were scanned by filter for owner-authored bodies and class keywords rather than read in full); findings: 0; review-thread list capped at 50 newest + roots
+- #1350: read (54 review-thread comments, 0 conversation comments, 81 reviews; review bodies were scanned by filter for owner-authored bodies and class keywords rather than read in full); findings: 1 (including the gap-fill pass); review-thread list capped at 50 newest + roots
 - #1369: read (51 review-thread comments, 1 conversation comments, 71 reviews; review-thread list capped at 50 newest + roots); findings: 11
 - #1382: read (52 review-thread comments, 0 conversation comments, 122 reviews; review-thread list capped at 50 newest + roots; the reviews payload was too large to display and was read by querying the saved file with jq for owner-authored bodies and for relevant keywords, not line by line); no findings in scope (CI installer scripts)
 - #1386: read (50 review-thread comments, 1 conversation comments, 34 reviews; review-thread list capped at 50 newest + roots); no findings in scope (MCP schema-bound tooling)
@@ -851,4 +911,4 @@ None.
 * #1154: all 17 reviews read in full; new findings: 0
 * #1334: all 25 reviews read via jq extraction of the saved file (no non-empty ashesfall body); new findings: 0
 * #1350: all 81 reviews read via jq extraction of the saved file (no non-empty ashesfall body); new findings: 1
-* #1360: re-read review comments with include_resolved=true (12 comments, all threads resolved); corrected rows: 8 (2 prior findings corrected, 6 added)
+* #1360: re-read review comments with include_resolved=true (12 comments, all threads resolved); rows now in the table: 6 (the 2 first-pass rows corrected, 4 added)

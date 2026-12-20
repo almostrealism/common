@@ -12,3 +12,9 @@ Raw per-range outputs for `../inventory-common-0980-1401.md`. Each
 lines for its range, written by the reviewer that read those PRs. The merged
 inventory is authoritative; these files are kept so the coverage claim for each
 range can be checked against what was actually read.
+
+Where the two disagree, the merged inventory wins. The per-PR coverage counts in
+these files are first-pass counts: the rows added by `gapfill-reviews.md`
+(#1101, #1103, #1104, #1133, #1152, #1350) are not reflected in them, and the
+#1360 rows were removed from `common-1330-1364.md` and replaced by the
+gap-fill rows.
