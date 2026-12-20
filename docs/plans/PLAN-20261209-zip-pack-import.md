@@ -93,7 +93,9 @@ The decisions, each expanded later:
   identifier) while it streams to staging. If the library or this archive already holds that
   content, the entry is skipped as `ALREADY_PRESENT` and no file is written. This follows the
   precedent of `AudioLayerGroupLibrary.stripAndStoreLayer`.
-- **D6: the origin is attached after analysis, and the first origin wins.** Writing a skeleton
+- **D6 (superseded; see the phase 4 update at the top): the origin is attached after analysis, and
+  the first origin wins.** As implemented, origins are recorded before analysis and a record keeps
+  every origin. The original reasoning follows. Writing a skeleton
   record before analysis looks simpler, but it is unsafe (§5.3). The origin is set when the
   analysed record exists. A record that already has an origin keeps it, which matches the "one
   optional origin" answer in the metadata plan.
@@ -271,6 +273,15 @@ is returned in the report.
 ---
 
 ## 5. Threading the pack name and source into the origin
+
+> **Historical (superseded by the phase 4 update at the top).** §5.1 to §5.5 record the design as
+> first planned, against a single-origin model. The implemented contract is different: the record
+> keeps every origin in `WaveDetails.getOrigins()` (a `SampleOrigins` set), persisted as
+> `repeated SampleOrigin origins = 27` in `WaveDetailData`; there is no `getOrigin()`,
+> `setOrigin()` or `hasOrigin()`. Origins are recorded through `AudioLibrary.getOrigins().record`
+> before analysis is queued (an origin for content with no record yet is held as a pending origin
+> and applied when the record exists), so §5.3 and §5.4 no longer describe the code. Read
+> `SamplePackArchive`, `LibraryOrigins` and `LibraryRecordChanges` for the current behaviour.
 
 ### 5.1 The origin design used (from `402150fe`)
 
@@ -629,7 +640,8 @@ UTF-8 name decoding.
 otherwise `FileWaveDataProviderNodeTest`): `isSupported("a.wav")`, `("A.WAV")`, `("x")` (no throw),
 `("a.wav.part")`, and `("pack.zip")`.
 
-Phase 4 adds, to `SamplePackArchiveTest`: **origin first-wins** (a record that already has an origin
+*(Historical: as implemented, phase 4's origin tests are in `SamplePackArchiveOriginTest` and assert
+that every origin is kept, not first-wins.)* Phase 4 adds, to `SamplePackArchiveTest`: **origin first-wins** (a record that already has an origin
 keeps it after a second pack ships the same sample), **origin repaired on re-import** (clear the
 origin, re-import, and it is recorded), and **caller pack-name override**. These run against a
 store-less `AudioLibrary` in `engine/audio`, so they check the in-memory record (§5.1). A test that
@@ -703,7 +715,8 @@ The harness commits each session as a single commit. These are the logical units
    destination[, limits])`: staging, streaming with digest and limit counters, dedup, placement,
    rollback on abort, phase B indexing and analysis submission. Tests: `SamplePackArchiveTest` items
    1 to 7 without the origin assertions.
-4. **Origins (after `402150fe` merges).** The `SampleOrigin` overload, the pack-name default and
+4. **Origins (after `402150fe` merges; implemented with every origin kept, see the update at the
+   top).** As first planned: the `SampleOrigin` overload, the pack-name default and
    override, `record` with first-origin-wins and `persist`, and the origin assertions plus the three
    phase-4 tests (§9).
 5. **Documentation.** A "Importing sample packs" section in `engine/audio/docs/AUDIO_LIBRARY.md`
@@ -732,7 +745,9 @@ build validator (`checkstyle`, `code_policy`, `test_timeouts`, `duplicate_code`)
   `ArchiveLimits`-style option only if a caller asks for it.
 - **Q4: Should nested ZIPs be expanded recursively?** *Recommended: no.* A nested ZIP is counted as
   `UNSUPPORTED_FORMAT`. Recursion multiplies the bomb surface, and real sample packs rarely nest.
-- **Q5: Which origin should a sample shipped in two packs keep?** *Recommended: the first one*,
+- **Q5: Which origin should a sample shipped in two packs keep?** *Answered: all of them.* The
+  implementation keeps every origin (`WaveDetails.getOrigins()`), so the sample is found under
+  either pack. The original recommendation was *the first one*,
   following the metadata plan's single-origin answer. A list of origins can be added to the record
   later if needed.
 - **Q6: Should unsupported files (licence PDFs, readmes) be expanded next to the audio?**
@@ -763,4 +778,7 @@ build validator (`checkstyle`, `code_policy`, `test_timeouts`, `duplicate_code`)
   `WaveDetailsFactory.forExisting` mutates the existing record in place, so the origin survives.
   If that stops being true, a later re-analysis for a new feature model would drop the origin this
   import recorded. Phase 4's tests should pin it: record an origin, force a re-analysis, and
-  assert the origin is still there.
+  assert the origin is still there. *Answered:* the metadata model did change before phase 4
+  landed. The singular `getOrigin()/setOrigin()/hasOrigin()` API and the "one optional origin"
+  answer were replaced by the repeated-origin contract (`WaveDetails.getOrigins()`,
+  `repeated SampleOrigin origins = 27`) described in the phase 4 update at the top.
