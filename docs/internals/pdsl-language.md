@@ -802,14 +802,14 @@ Each limit below is recorded with its evidence. Fixing any of them changes this 
 - **A `mixture` routes one row per run.** The routing stage makes one decision for its whole input,
   which is right for a model that processes one position at a time (as the decoders in this module
   do) and wrong for a batch of positions, each of which should be routed on its own.
-- **A `mixture` over separate tensors takes every member as a kernel argument.** Each weight the
-  body reads is [stacked](#statements-and-their-block-semantics) without a copy, and the chosen
-  member's row is gathered in place. When the members' tensors are separate collections, the stack
-  is a `concat` producer over them, and the compiled kernel takes every member's tensor as an
-  argument, even though only the chosen rows are read. Metal accepts 29 arguments, so a group of
-  128 experts must be laid out first: `StateDictionary.stackMembers` puts a group's tensors in
-  one collection, row by row, and the stack then reads that collection as one argument.
-  `Qwen3MoeConfig.stackExperts` does this for every layer of a Qwen3 MoE checkpoint.
+- **A `mixture` over many large separate tensors copies them on every run where kernel arguments
+  are limited.** Each weight the body reads is [stacked](#statements-and-their-block-semantics),
+  and the chosen member's row is gathered. When the members' tensors are separate collections, the
+  stack is a `concat` producer over them. Where a kernel can take them all as arguments, the gather
+  reads the chosen rows in place. Metal accepts 29 arguments, so `concat` divides 128 experts into
+  groups that one kernel can read each, and every group is computed by a kernel of its own
+  (`CollectionConcatenateComputation.create`). The gather then reads the groups, but the groups
+  copy every expert's tensor each time the mixture runs.
 - **A checkpoint path cannot name a numeric segment.** After a `.` the parser accepts an
   identifier or a keyword, and `0` lexes as a number, so `weights.ff.0.proj.weight` (the index of a
   module in a PyTorch `nn.Sequential`) is a parse error. Only `stack` reaches numbered members, and
