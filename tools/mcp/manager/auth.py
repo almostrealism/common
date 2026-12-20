@@ -751,7 +751,9 @@ class RateLimitMiddleware:
 
     The refusal happens before the tool wrapper runs, so the limiter writes
     its own action-log record (:func:`action_log.record_rate_limited`): at
-    most one per caller per window, counting the refusals in between. Counted
+    most one per caller per window, counting the refusals in between. A
+    refusal by the token-wide bucket is counted under the token's key, so a
+    fresh session id does not make a fresh caller here either. Counted
     refusals are written once the caller's window closes, on its next request
     or on the limiter's once-a-window sweep, whichever comes first.
     """
@@ -821,12 +823,13 @@ class RateLimitMiddleware:
         now = time.monotonic()
         retry_after = self._admit(buckets, now)
         records = []
+        key = self._refusal_key(buckets, now) if retry_after else buckets[0][0]
         if retry_after:
-            caller = self._caller(scope, buckets[0][0])
-            refusals = self._refusals_to_record(buckets[0][0], now, caller, retry_after)
+            caller = self._caller(scope, key)
+            refusals = self._refusals_to_record(key, now, caller, retry_after)
             if refusals:
                 records.append((caller, retry_after, refusals))
-        records.extend(self._expired_refusals(buckets[0][0], now))
+        records.extend(self._expired_refusals(key, now))
         for caller, after, refusals in records:
             action_log.record_rate_limited(caller, after, self.rpm, refusals)
         if retry_after:
@@ -851,6 +854,31 @@ class RateLimitMiddleware:
 
         await self.app(scope, receive, send)
 
+    def _refusal_key(self, buckets: list, now: float) -> str:
+        """Return the key a refused request's refusal is counted under.
+
+        That is the outermost of *buckets* that is full: a request refused by
+        the token-wide bucket is counted under the token's key, not under the
+        session id the client chose, so rotating session ids cannot add one
+        refusal entry per request. A request refused only by its own bucket,
+        which exists because it once admitted a request, is counted under it.
+
+        Args:
+            buckets: The ``(key, limit)`` pairs from :meth:`_client_buckets`.
+            now: The current :func:`time.monotonic` reading.
+
+        Returns:
+            The key of the outermost full bucket, or the caller's own key when
+            none is full any longer.
+        """
+        cutoff = now - self.window
+        with self._lock:
+            for key, limit in reversed(buckets):
+                live = [t for t in self._buckets.get(key, []) if t > cutoff]
+                if len(live) >= limit:
+                    return key
+        return buckets[0][0]
+
     def _refusals_to_record(self, key: str, now: float, caller: Optional[dict] = None,
                             retry_after: int = 0) -> int:
         """Decide whether a refusal for the caller *key* gets its own record.
@@ -864,7 +892,8 @@ class RateLimitMiddleware:
         again.
 
         Args:
-            key: The caller's own rate-limit key.
+            key: The rate-limit key the refusal is counted under (see
+                :meth:`_refusal_key`).
             now: The current :func:`time.monotonic` reading.
             caller: The refused caller, as :meth:`_caller` describes it.
             retry_after: The seconds the refused caller was told to wait.
@@ -928,7 +957,8 @@ class RateLimitMiddleware:
 
         Args:
             scope: The ASGI scope of the refused request.
-            key: The caller's own rate-limit key, which never holds a token.
+            key: The rate-limit key the refusal is counted under (see
+                :meth:`_refusal_key`), which never holds a token.
 
         Returns:
             ``rate_limit_key`` and, when known, the token ``label``

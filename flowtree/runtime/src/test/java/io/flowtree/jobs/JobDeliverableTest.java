@@ -222,6 +222,38 @@ public class JobDeliverableTest extends TestSuiteBase {
         assertEquals(JobCompletionEvent.Status.SUCCESS, classify(both).getStatus());
     }
 
+    /**
+     * A job that does not publish its work cannot meet a declared commit
+     * deliverable, even when it committed the matching file locally, so it is
+     * FAILED rather than let off the check. Without a declaration, or with
+     * {@code report}, the same job still succeeds.
+     */
+    @Test(timeout = 60000)
+    public void nonPublishingJobDoesNotMeetACommitDeliverable() {
+        PublishedJob dryRun = new PublishedJob(List.of("docs/research/hpc/study.md"));
+        dryRun.setDryRun(true);
+        assertEquals(JobCompletionEvent.Status.SUCCESS, classify(dryRun).getStatus());
+
+        dryRun.enforceChanges().setDeliverable(JobDeliverable.parse("commit:docs/research/hpc/**"));
+        CodingAgentJobEvent event = classify(dryRun);
+        assertEquals(JobCompletionEvent.Status.FAILED, event.getStatus());
+        assertTrue(event.getErrorMessage(),
+                event.getErrorMessage().startsWith("deliverableMissing=commit:docs/research/hpc/**"));
+        assertTrue(event.getErrorMessage(), event.getErrorMessage().contains("does not publish"));
+
+        PublishedJob noTarget = new PublishedJob(List.of("README.md"));
+        noTarget.enforceChanges().setDeliverable(JobDeliverable.parse("commit"));
+        noTarget.setWorkingDirectory(repo.dir().toString());
+        CodingAgentJobEvent untargeted = noTarget.createEvent(null);
+        assertEquals(JobCompletionEvent.Status.FAILED, untargeted.getStatus());
+        assertTrue(untargeted.getErrorMessage(), untargeted.getErrorMessage().contains("its target branch"));
+
+        PublishedJob report = new PublishedJob(List.of());
+        report.setDryRun(true);
+        report.enforceChanges().setDeliverable(JobDeliverable.parse("report"));
+        assertEquals(JobCompletionEvent.Status.SUCCESS, classify(report).getStatus());
+    }
+
     /** A job declared to deliver only a report is not held to a commit. */
     @Test(timeout = 60000)
     public void reportNeedsNoCommit() {

@@ -179,6 +179,27 @@ class TestRateLimit(_LimiterTestCase):
                 f"token:{auth._token_digest(_SHARED)}/session:other"]))
             self.assertEqual(429, _call(limiter, token=_SHARED, session="other")[0])
 
+    def test_token_wide_refusals_are_counted_under_the_token_key(self):
+        limiter = _limiter(rpm=1)
+        token_key = f"token:{auth._token_digest(_SHARED)}"
+        for i in range(auth.SESSIONS_PER_STATIC_TOKEN):
+            self.assertEqual(200, _call(limiter, token=_SHARED, session=f"keep-{i}")[0])
+        for i in range(25):
+            self.assertEqual(429, _call(limiter, token=_SHARED, session=f"rot-{i}")[0])
+        self.assertEqual({token_key}, set(limiter._refusals))
+        self.assertEqual(24, limiter._refusals[token_key][1])
+        records = action_log.query(outcome="refused")
+        self.assertEqual(1, len(records))
+        self.assertEqual(token_key, records[0]["caller"]["rate_limit_key"])
+        self.assertEqual("rot-0", records[0]["caller"]["session_id"])
+
+    def test_own_bucket_refusal_is_counted_under_the_session_key(self):
+        limiter = _limiter(rpm=1)
+        token_key = f"token:{auth._token_digest(_SHARED)}"
+        self.assertEqual(200, _call(limiter, token=_SHARED, session="s-1")[0])
+        self.assertEqual(429, _call(limiter, token=_SHARED, session="s-1")[0])
+        self.assertEqual({f"{token_key}/session:s-1"}, set(limiter._refusals))
+
     def test_session_request_counts_against_session_and_token_buckets(self):
         limiter = _limiter(rpm=3)
         scope = {"headers": [(b"authorization", f"Bearer {_SHARED}".encode()),
