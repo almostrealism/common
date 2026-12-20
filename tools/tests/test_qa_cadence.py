@@ -134,6 +134,9 @@ class _GateTestBase(unittest.TestCase):
             "REMOTE": "origin",
             "FORCE": force,
             "IGNORE_INTERVAL": ignore_interval,
+            # The branch stamps come from _NOW; the gate must age them
+            # against the same clock, or a run straddling midnight fails.
+            "CADENCE_NOW_EPOCH": str(int(_NOW.timestamp())),
             # Unset so the open-PR half is skipped; see the module docstring.
             "GITHUB_REPOSITORY": "",
             "GITHUB_TOKEN": "",
@@ -200,6 +203,24 @@ class QaCadenceTests(_GateTestBase):
     def test_fractional_interval_below_one_day_blocks_the_same_day(self):
         self._branch("qa/docs-%s-010101" % _stamp(0))
         self.assertEqual(("false", "too-recent"), self._decide(interval="0.5"))
+
+    def test_the_caller_clock_decides_the_age(self):
+        """The gate ages branches against CADENCE_NOW_EPOCH, not its own clock."""
+        self._branch("qa/docs-%s-010101" % _stamp(0))
+        later = str(int((_NOW + timedelta(days=2)).timestamp()))
+        self.assertEqual(("true", "due"),
+                         self._decide(interval="1.1", extra={"CADENCE_NOW_EPOCH": later}))
+        self.assertEqual(("false", "too-recent"), self._decide(interval="1.1"))
+
+    def test_an_invalid_clock_is_rejected(self):
+        env = dict(os.environ, BRANCH_PREFIX="qa/docs-", REMOTE="origin",
+                   CADENCE_NOW_EPOCH="yesterday", GITHUB_REPOSITORY="",
+                   GITHUB_TOKEN="")
+        env.pop("GITHUB_OUTPUT", None)
+        result = subprocess.run(["bash", _SCRIPT], cwd=self.work, env=env,
+                                capture_output=True, text=True)
+        self.assertEqual(1, result.returncode)
+        self.assertIn("CADENCE_NOW_EPOCH", result.stderr)
 
     def test_invalid_interval_is_rejected_rather_than_read_as_due(self):
         self._branch("qa/docs-%s-010101" % _stamp(30))

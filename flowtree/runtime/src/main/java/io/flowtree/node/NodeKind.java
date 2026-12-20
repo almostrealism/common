@@ -104,6 +104,14 @@ public enum NodeKind {
 		}
 	};
 
+	/**
+	 * The label key under which every typed Node advertises its kind, so a job can
+	 * require one runtime ({@code node-kind:docker}) where several share a platform.
+	 * It is not {@code kind}, which an existing configuration may already use as an
+	 * ordinary {@code nodes.<i>.labels.kind} label with a meaning of its own.
+	 */
+	public static final String LABEL = "node-kind";
+
 	/** The {@code nodes.<i>.kind} value that selects this constant. */
 	private final String key;
 
@@ -133,6 +141,21 @@ public enum NodeKind {
 	 */
 	boolean describesHost() {
 		return true;
+	}
+
+	/**
+	 * Labels the given Node with this kind under {@link #LABEL}, unless the key
+	 * already has a value: a configured label is never overwritten, as with an
+	 * {@link AutomaticLabel}. Unlike the host's automatic labels this applies to
+	 * every kind, container kinds included, since the kind describes the Node
+	 * itself rather than the machine it runs on.
+	 *
+	 * @param node  The Node this kind was configured for.
+	 */
+	void applyTo(Node node) {
+		if (!node.getLabels().containsKey(LABEL)) {
+			node.setLabel(LABEL, key);
+		}
 	}
 
 	/**
