@@ -30,6 +30,7 @@ _REAL_TASK = str(uuid.uuid4())
 _INVENTED_TASK = (_REAL_TASK[:8] + ("-c95f" if _REAL_TASK[8:13] != "-c95f" else "-d06a")
                   + str(uuid.uuid4())[13:])
 _WORKSTREAM = str(uuid.uuid4())
+_INVENTED_WORKSTREAM = _WORKSTREAM[:-1] + ("f" if _WORKSTREAM[-1] != "f" else "e")
 _JOB = str(uuid.uuid4())
 
 
@@ -102,7 +103,7 @@ class TestPromptIds(_SubmitTestBase):
         with patch.object(server, "_controller_get", side_effect=lambda path, *a, **k: (
                 [{"workstreamId": _WORKSTREAM}] if path.startswith("/api/workstreams")
                 else {"ok": False, "error": "Job not found"})):
-            result = self.submit(f"Continue workstream {_WORKSTREAM[:-1]}f after "
+            result = self.submit(f"Continue workstream {_INVENTED_WORKSTREAM} after "
                                  f"job {_JOB}.")
         self.assertFalse(result["ok"])
         kinds = sorted(p["kind"] for p in result["problems"])
