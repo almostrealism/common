@@ -588,9 +588,11 @@ sessions or enforce limits by it.
 
 Every tool call is appended to a JSONL action log (`AR_MANAGER_ACTION_LOG`, default
 `~/.config/ar/action-log.jsonl`): caller, tool, arguments (long strings recorded as a
-hash, length and head; secret templates redacted), outcome (`ok`, `refused`,
-`rate-limited`, `error`) with the refusal code and text, and the ids the call read or
-created. The file is created owner-only (`0600`, a wider existing file is narrowed).
+hash, length and head; secret templates redacted), outcome (`ok`, `refused` or
+`error`) with the refusal code (a rate-limited call is `refused` with code
+`rate-limited`) and text, the ids the call read (every `*_id`/`*_ids` argument and
+`blocked_by`, string, integer or list) and created, and the FlowTree job ids it
+named or created. The file is created owner-only (`0600`, a wider existing file is narrowed).
 The server refuses to start when a registered tool is not wrapped by the log.
 `action_log_query` (excluded from agent allowlists; refuses job tokens and
 workspace-scoped tokens, since the log covers every workspace) filters it by
@@ -1103,7 +1105,9 @@ unscoped/superadmin token.
   place, so authentication and the rate limiter always see the same caller
 - Per-caller rate limiting (60 req/min sliding window), keyed per job for a job's
   temporary token and per token and MCP session for a static token, so one busy
-  session does not throttle another. A refused call gets a structured 429 body
+  session does not throttle another. The session id is client-chosen, so every
+  session of a static token also counts against a token-wide bucket of four times
+  the per-caller limit, which rotating session ids cannot lift. A refused call gets a structured 429 body
   (`rate_limited`, `retry_after`, `limit_per_minute`). A GitHub rate limit reached
   through the controller proxy is returned the same way, never as an empty success.
 - Tools withheld from agent jobs that change shared state (workspace and

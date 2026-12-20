@@ -129,6 +129,24 @@ class TestRecords(ActionLogTestBase):
         self.assertEqual(record["code"], "permission")
         self.assertEqual(record["caller"]["label"], "nobody")
 
+    def test_read_ids_covers_integer_list_and_blocked_by_arguments(self):
+        ids = action_log.read_ids({
+            "run_id": 42, "comment_id": 0, "workstream_ids": ["ws-a", "", "ws-b"],
+            "blocked_by": "t-1,t-2", "task_id": "  ", "pr_number": 7,
+            "include_resolved": True, "dry_run_id": False, "job_ids": []})
+        self.assertEqual(ids, {"run_id": 42, "workstream_ids": ["ws-a", "ws-b"],
+                               "blocked_by": "t-1,t-2"})
+
+    def test_read_ids_of_no_arguments_is_empty(self):
+        self.assertEqual(action_log.read_ids({}), {})
+
+    def test_job_ids_from_lists_and_strings_but_not_github_job_numbers(self):
+        self.assertEqual(action_log._job_ids({"job_ids": ["j-1", " j-2 ", 3, ""]}, {}),
+                         ["j-1", "j-2"])
+        self.assertEqual(action_log._job_ids({"job_id": "j-1, j-2,"}, {"job": "j-3"}),
+                         ["j-1", "j-2", "j-3"])
+        self.assertEqual(action_log._job_ids({"job_id": 123456}, {}), [])
+
     def test_failure_without_refusal_code_is_an_error(self):
         self.assertEqual(action_log.classify_result({"ok": False, "error": "x"}),
                          ("error", None))

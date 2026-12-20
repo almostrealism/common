@@ -242,19 +242,42 @@ def created_ids(result) -> dict:
     return ids
 
 
+# Id-valued arguments whose names do not end in ``_id`` or ``_ids``.
+_ID_ARGUMENTS = ("blocked_by",)
+
+
+def _is_id_value(value) -> bool:
+    """Report whether *value* is a non-empty id: a string, or an integer such
+    as a GitHub run or comment id (a bool is not an id)."""
+    if isinstance(value, bool):
+        return False
+    return (isinstance(value, str) and bool(value.strip())) or isinstance(value, int)
+
+
 def read_ids(arguments: dict) -> dict:
-    """Return the id-valued arguments of a call: every non-empty argument whose
-    name ends in ``_id`` or ``_ids``.
+    """Return the id-valued arguments of a call: every argument whose name ends
+    in ``_id`` or ``_ids``, or is listed in :data:`_ID_ARGUMENTS`, and whose
+    value is a non-empty string, an integer, or a list of those.
 
     Args:
         arguments: The call's keyword arguments.
 
     Returns:
-        A dict of argument name to value.
+        A dict of argument name to value; a list keeps only its id entries and
+        is left out when none remain. Integer ids of ``0``, which tools use to
+        mean "not given", are left out.
     """
-    return {name: value for name, value in arguments.items()
-            if (name.endswith("_id") or name.endswith("_ids"))
-            and isinstance(value, str) and value}
+    ids = {}
+    for name, value in arguments.items():
+        if not (name.endswith("_id") or name.endswith("_ids") or name in _ID_ARGUMENTS):
+            continue
+        if isinstance(value, (list, tuple)):
+            entries = [v for v in value if _is_id_value(v) and v != 0]
+            if entries:
+                ids[name] = entries
+        elif _is_id_value(value) and value != 0:
+            ids[name] = value
+    return ids
 
 
 def _caller() -> dict:
@@ -284,12 +307,16 @@ def _caller() -> dict:
 
 def _job_ids(arguments: dict, created: dict) -> list:
     """Return the job ids a call touched: the ``job_id``/``job_ids`` it named
-    and the job it created."""
+    (a comma-separated string or a list of strings) and the job it created.
+    An integer ``job_id`` is a GitHub Actions job, not a FlowTree job, and is
+    left out."""
     ids = []
-    for name in ("job_id", "job_ids", "after_job_ids", "acknowledge_blocked_job_id"):
+    for name in ("job_id", "job_ids"):
         value = arguments.get(name)
-        if isinstance(value, str) and value:
-            ids.extend(v.strip() for v in value.split(",") if v.strip())
+        if isinstance(value, str):
+            value = value.split(",")
+        if isinstance(value, (list, tuple)):
+            ids.extend(v.strip() for v in value if isinstance(v, str) and v.strip())
     if created.get("job"):
         ids.append(created["job"])
     return ids

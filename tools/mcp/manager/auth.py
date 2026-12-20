@@ -809,6 +809,7 @@ class RateLimitMiddleware:
         buckets = self._client_buckets(scope)
         retry_after = self._admit(buckets, time.monotonic())
         if retry_after:
+            # TODO(review): this 429 never reaches the tool wrapper, so it leaves no action-log record.
             await send({
                 "type": "http.response.start",
                 "status": 429,
