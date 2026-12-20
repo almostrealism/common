@@ -304,6 +304,30 @@ class TestFullReviewHistory(unittest.TestCase):
         self.assertEqual(10, result["count"])
         self.assertEqual(10, result["next_offset"])
 
+    def test_thread_page_repeating_its_cursor_is_an_error(self, *_):
+        fake = FakeGitHub([_long_thread(130)])
+        fake._thread_page = lambda variables: {"data": {"node": {"comments": {
+            "pageInfo": {"hasNextPage": True, "endCursor": "1"},
+            "nodes": [],
+        }}}}
+        with patch.object(server, "_github_graphql_request", fake):
+            result = server.github_pr_review_comments(
+                pr_number=7, full_history=True, limit=200)
+
+        self.assertFalse(result["ok"])
+        self.assertIn("repeats comment cursor 1", result["error"])
+        self.assertEqual([("LONG", "1")], fake.thread_page_requests(),
+                         "paging stops at the first repeated cursor")
+
+    def test_graphql_error_while_paging_a_thread_is_returned(self, *_):
+        fake = FakeGitHub([_long_thread(130)])
+        fake._thread_page = lambda variables: {"errors": [{"message": "rate limited"}]}
+        with patch.object(server, "_github_graphql_request", fake):
+            result = server.github_pr_review_comments(
+                pr_number=7, full_history=True, limit=200)
+
+        self.assertEqual({"ok": False, "error": "rate limited"}, result)
+
     def test_offset_and_limit_without_full_history_are_refused(self, *_):
         result = server.github_pr_review_comments(pr_number=7, offset=10)
         self.assertFalse(result["ok"])
