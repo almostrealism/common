@@ -41,6 +41,7 @@ import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.uml.Signature;
+import org.almostrealism.algebra.Pair;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.CompressedRowTraversalOrdering;
 import org.almostrealism.collect.ExplicitIndexTraversalOrdering;
@@ -750,6 +751,30 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 		entries.get(1).setMem(1, 7.0);
 		assertEquals(7.0, matrix.toDouble(3));
 		assertEquals("logical element 3 is stored at position 1", 7.0, values.toDouble(1));
+	}
+
+	/**
+	 * The members a supplied bank creates over a view of ordered data that starts past its first
+	 * logical element are that view's logical members: {@link PackedCollection#get(int)} hands the
+	 * bank itself to the supply, so each member inherits the bank's composed ordering rather than
+	 * reading raw memory of the underlying delegate.
+	 */
+	@Test(timeout = 60000)
+	public void suppliedMembersOfOffsetOrderedView() {
+		PackedCollection values = pack(10.0, 20.0, 30.0, 40.0, 50.0, 60.0);
+		PackedCollection reversed = ordered(shape(6), values,
+				new ExplicitIndexTraversalOrdering(pack(5, 4, 3, 2, 1, 0)));
+
+		PackedCollection bank = Pair.bank(2, reversed, 1);
+		assertEquals(50.0, bank.get(0).toDouble(0));
+		assertEquals(40.0, bank.get(0).toDouble(1));
+		assertEquals(30.0, bank.get(1).toDouble(0));
+		assertEquals(20.0, bank.get(1).toDouble(1));
+
+		bank.get(1).setMem(0, 7.0);
+		assertEquals(7.0, reversed.toDouble(3));
+		assertEquals("logical element 3 is stored at position 2", 7.0, values.toDouble(2));
+		assertEquals("neighbouring stored values are untouched", 40.0, values.toDouble(3));
 	}
 
 	/**
