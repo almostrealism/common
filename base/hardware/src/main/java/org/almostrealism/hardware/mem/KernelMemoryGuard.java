@@ -18,7 +18,7 @@ package org.almostrealism.hardware.mem;
 
 import io.almostrealism.code.Memory;
 import io.almostrealism.code.MemoryProvider;
-import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.error.Try;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.io.Console;
@@ -281,7 +281,7 @@ public class KernelMemoryGuard implements ConsoleFeatures {
 				}
 			}
 
-			Destroyable.releaseAll(releases);
+			Try.runAll(releases);
 		}
 
 		/**

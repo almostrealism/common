@@ -17,6 +17,7 @@
 package org.almostrealism.ml;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.model.CompiledModel;
@@ -146,7 +147,7 @@ public class SlidingWindowAutoregressiveModel extends AutoregressiveModel<Intege
 	 */
 	@Override
 	public void destroy() {
-		Destroyable.releaseAll(List.<Runnable>of(
+		Try.runAll(List.<Runnable>of(
 				super::destroy,
 				() -> Destroyable.destroy(inference),
 				input::destroy,

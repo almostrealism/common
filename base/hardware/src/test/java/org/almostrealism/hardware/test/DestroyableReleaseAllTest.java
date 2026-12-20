@@ -16,6 +16,7 @@
 
 package org.almostrealism.hardware.test;
 
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import org.junit.Assert;
 import org.junit.Test;
@@ -25,20 +26,21 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * Validates {@link Destroyable#releaseAll(Iterable)}: every release action runs even when earlier
+ * Validates {@link Try#runAll(Iterable)}: every release action runs even when earlier
  * ones fail, and the first failure is rethrown with the later ones attached as suppressed. Also
  * validates {@link Destroyable#runOnce(Runnable)}, which destroys a one-shot operation after it runs.
  *
  * <p>Unlike most tests in this project, this one does not extend {@code TestSuiteBase}:
  * that class lives in the engine layer, which sits above this module.</p>
  */
+// TODO(review): runAll/runAfterFailure cases duplicate TryTest; rename this class and its release* methods or narrow it to runOnce.
 public class DestroyableReleaseAllTest {
 
 	/** Every action runs, in iteration order, when none of them fails. */
 	@Test(timeout = 10000)
 	public void runsEveryActionInOrder() {
 		List<Integer> ran = new ArrayList<>();
-		Destroyable.releaseAll(List.<Runnable>of(() -> ran.add(1), () -> ran.add(2), () -> ran.add(3)));
+		Try.runAll(List.<Runnable>of(() -> ran.add(1), () -> ran.add(2), () -> ran.add(3)));
 		Assert.assertEquals(List.of(1, 2, 3), ran);
 	}
 
@@ -53,7 +55,7 @@ public class DestroyableReleaseAllTest {
 		IllegalArgumentException second = new IllegalArgumentException("second");
 
 		try {
-			Destroyable.releaseAll(List.<Runnable>of(
+			Try.runAll(List.<Runnable>of(
 					() -> { ran.add(1); throw first; },
 					() -> ran.add(2),
 					() -> { ran.add(3); throw second; },
@@ -75,7 +77,7 @@ public class DestroyableReleaseAllTest {
 		RuntimeException last = new RuntimeException("last");
 
 		try {
-			Destroyable.releaseAll(List.<Runnable>of(() -> ran.add(1), () -> { throw last; }));
+			Try.runAll(List.<Runnable>of(() -> ran.add(1), () -> { throw last; }));
 			Assert.fail("The failure must propagate");
 		} catch (RuntimeException e) {
 			Assert.assertSame(last, e);
@@ -94,7 +96,7 @@ public class DestroyableReleaseAllTest {
 		RuntimeException shared = new RuntimeException("shared");
 
 		try {
-			Destroyable.releaseAll(List.<Runnable>of(() -> { throw shared; }, () -> { throw shared; }));
+			Try.runAll(List.<Runnable>of(() -> { throw shared; }, () -> { throw shared; }));
 			Assert.fail("The failure must propagate");
 		} catch (RuntimeException e) {
 			Assert.assertSame(shared, e);
@@ -114,7 +116,7 @@ public class DestroyableReleaseAllTest {
 		RuntimeException second = new RuntimeException("second");
 
 		try {
-			Destroyable.releaseAll(List.<Runnable>of(
+			Try.runAll(List.<Runnable>of(
 					() -> { ran.add(1); throw first; },
 					() -> ran.add(2),
 					() -> { ran.add(3); throw second; },
@@ -136,7 +138,7 @@ public class DestroyableReleaseAllTest {
 		Error second = new LinkageError("second");
 
 		try {
-			Destroyable.releaseAll(List.<Runnable>of(() -> { throw first; }, () -> { throw second; }));
+			Try.runAll(List.<Runnable>of(() -> { throw first; }, () -> { throw second; }));
 			Assert.fail("The first failure must propagate");
 		} catch (RuntimeException e) {
 			Assert.assertSame(first, e);
@@ -218,7 +220,7 @@ public class DestroyableReleaseAllTest {
 	}
 
 	/**
-	 * {@link Destroyable#releaseOnFailure} runs every release, in order, and returns the failure
+	 * {@link Try#runAfterFailure} runs every release, in order, and returns the failure
 	 * it was given unchanged when none of them fails.
 	 */
 	@Test(timeout = 10000)
@@ -226,7 +228,7 @@ public class DestroyableReleaseAllTest {
 		List<Integer> ran = new ArrayList<>();
 		OutOfMemoryError failure = new OutOfMemoryError("simulated");
 
-		OutOfMemoryError returned = Destroyable.releaseOnFailure(failure, () -> ran.add(1), () -> ran.add(2));
+		OutOfMemoryError returned = Try.runAfterFailure(failure, () -> ran.add(1), () -> ran.add(2));
 
 		Assert.assertSame(failure, returned);
 		Assert.assertEquals(0, returned.getSuppressed().length);
@@ -243,7 +245,7 @@ public class DestroyableReleaseAllTest {
 		IllegalStateException failure = new IllegalStateException("operation failed");
 		LinkageError cleanup = new LinkageError("release failed");
 
-		IllegalStateException returned = Destroyable.releaseOnFailure(failure,
+		IllegalStateException returned = Try.runAfterFailure(failure,
 				() -> { ran.add(1); throw cleanup; },
 				() -> ran.add(2));
 
@@ -261,18 +263,18 @@ public class DestroyableReleaseAllTest {
 	public void releaseOnFailureDoesNotSuppressTheFailureOntoItself() {
 		OutOfMemoryError failure = new OutOfMemoryError("simulated");
 
-		OutOfMemoryError returned = Destroyable.releaseOnFailure(failure, () -> { throw failure; });
+		OutOfMemoryError returned = Try.runAfterFailure(failure, () -> { throw failure; });
 
 		Assert.assertSame(failure, returned);
 		Assert.assertEquals(0, returned.getSuppressed().length);
 	}
 
-	/** {@link Destroyable#releaseOnFailure} with no releases returns the failure unchanged. */
+	/** {@link Try#runAfterFailure} with no releases returns the failure unchanged. */
 	@Test(timeout = 10000)
 	public void releaseOnFailureWithNoReleasesReturnsTheFailure() {
 		RuntimeException failure = new RuntimeException("operation failed");
 
-		Assert.assertSame(failure, Destroyable.releaseOnFailure(failure));
+		Assert.assertSame(failure, Try.runAfterFailure(failure));
 		Assert.assertEquals(0, failure.getSuppressed().length);
 	}
 
@@ -325,8 +327,8 @@ public class DestroyableReleaseAllTest {
 	@Test(timeout = 10000)
 	public void nullAndEmptyAreNoOps() {
 		try {
-			Destroyable.releaseAll(null);
-			Destroyable.releaseAll(Collections.<Runnable>emptyList());
+			Try.runAll(null);
+			Try.runAll(Collections.<Runnable>emptyList());
 		} catch (RuntimeException e) {
 			throw new AssertionError("Releasing nothing must not fail", e);
 		}

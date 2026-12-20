@@ -16,6 +16,7 @@
 
 package org.almostrealism.music.pattern;
 
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.audio.BatchedPatternRenderer;
 import org.almostrealism.collect.PackedCollection;
@@ -181,7 +182,7 @@ public final class BatchedPatternLayerRenderer implements PatternFeatures, Destr
 	 * already in progress on it, since both synchronize on the renderer.</p>
 	 *
 	 * <p>Every renderer is removed from the cache first, then all are destroyed through
-	 * {@link Destroyable#releaseAll} so that one renderer failing to release its buffers does
+	 * {@link Try#runAll} so that one renderer failing to release its buffers does
 	 * not leave the others — already dropped from the map — with their device buffers
 	 * allocated and no longer reachable to release.</p>
 	 *
@@ -200,7 +201,7 @@ public final class BatchedPatternLayerRenderer implements PatternFeatures, Destr
 			BatchedPatternRenderer renderer = rendererCache.remove(shape);
 			if (renderer != null) releases.add(renderer::destroy);
 		}
-		Destroyable.releaseAll(releases);
+		Try.runAll(releases);
 	}
 
 	/**

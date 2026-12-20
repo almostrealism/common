@@ -17,7 +17,7 @@
 package org.almostrealism.studio;
 
 import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.error.Try;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.audio.CellFeatures;
@@ -440,7 +440,7 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 		} catch (RuntimeException | Error constructionFailure) {
 			Collections.reverse(rollback);
 			try {
-				Destroyable.releaseAll(rollback);
+				Try.runAll(rollback);
 			} catch (RuntimeException | Error cleanupFailure) {
 				constructionFailure.addSuppressed(cleanupFailure);
 			}
@@ -786,7 +786,7 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 			 * so it is left untouched here.
 			 *
 			 * <p>These releases are independent, so they are aggregated with
-			 * {@link Destroyable#releaseAll(Iterable)}: a failure in any one of them still
+			 * {@link Try#runAll(Iterable)}: a failure in any one of them still
 			 * runs the rest, so a cleanup-path exception cannot strand the remaining native
 			 * resources. The first failure is rethrown with any later ones suppressed.</p>
 			 */
@@ -797,13 +797,13 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 				for (PdslSide side : sides) releases.add(side::destroy);
 				releases.add(bufferFrameIndex::destroy);
 				for (PackedCollection fx : fxStemSum) releases.add(fx::destroy);
-				Destroyable.releaseAll(releases);
+				Try.runAll(releases);
 			}
 		};
 		} catch (RuntimeException | Error constructionFailure) {
 			Collections.reverse(rollback);
 			try {
-				Destroyable.releaseAll(rollback);
+				Try.runAll(rollback);
 			} catch (RuntimeException | Error cleanupFailure) {
 				constructionFailure.addSuppressed(cleanupFailure);
 			}
