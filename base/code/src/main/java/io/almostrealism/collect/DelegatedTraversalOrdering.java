@@ -120,13 +120,42 @@ public class DelegatedTraversalOrdering implements TraversalOrdering, Delegated<
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Every logical index of the composition is an index of the first ordering, so the
-	 * composition maps the indices the first ordering maps.</p>
+	 * <p>A logical index of the composition is mapped when the first ordering maps it to a
+	 * position the second ordering maps in turn: when the second ordering has a limit (a lookup
+	 * table, or a fixed {@link #getLength() length} its positions stay below), only the leading
+	 * indices of the first ordering whose positions are {@link #getMappedIndexCountBelow(int)
+	 * below} that limit are mapped. Without one, the composition maps what the first ordering
+	 * maps.</p>
 	 */
-	// TODO(review): ignores the second ordering's limit, e.g. from(offset) over a lookup reports no limit
 	@Override
 	public OptionalInt getMappedIndexCount() {
-		return order.getMappedIndexCount();
+		OptionalInt length = getDelegate().getLength();
+		return mappedThrough(length.isPresent()
+				? getDelegate().getMappedIndexCountBelow(length.getAsInt())
+				: getDelegate().getMappedIndexCount());
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The positions of the composition are those of the second ordering, so the indices of the
+	 * second ordering mapped below {@code positions} limit which indices of the first are
+	 * counted.</p>
+	 */
+	@Override
+	public OptionalInt getMappedIndexCountBelow(int positions) {
+		return mappedThrough(getDelegate().getMappedIndexCountBelow(positions));
+	}
+
+	/**
+	 * Returns the number of leading indices of the first ordering whose positions are among the
+	 * given number of leading indices of the second.
+	 *
+	 * @param reach the leading indices of the second ordering that may be used, or empty for all
+	 * @return the number of leading indices of the composition mapped, or empty if unlimited
+	 */
+	private OptionalInt mappedThrough(OptionalInt reach) {
+		return reach.isPresent() ? order.getMappedIndexCountBelow(reach.getAsInt()) : order.getMappedIndexCount();
 	}
 
 	/**

@@ -155,6 +155,28 @@ public interface TraversalOrdering extends IndexSet, Signature {
 	}
 
 	/**
+	 * Returns the number of leading logical indices this ordering maps to a position below
+	 * {@code positions}, or empty if every non-negative index is mapped to one. Index {@code i} is
+	 * counted only when every index before it is counted too, and an index whose position is
+	 * negative (an absent element) counts, since its position is never looked up. This is how a
+	 * {@link #compose(TraversalOrdering) composition} learns how many of its indices the second
+	 * ordering can map: only those whose first position is one of the second ordering's
+	 * {@link #getMappedIndexCount() mapped indices}.
+	 *
+	 * <p>The default knows the positions only through the {@link #getLength() length}. When the
+	 * length is at most {@code positions}, every mapped index has a position below it and this is
+	 * the {@link #getMappedIndexCount() mapped index count}; otherwise no index is known to have
+	 * one, and the result is zero. An ordering that can find its positions refines this.</p>
+	 *
+	 * @param positions the number of positions, from zero, that a position must be below
+	 * @return the number of leading indices mapped below {@code positions}, or empty if unlimited
+	 */
+	default OptionalInt getMappedIndexCountBelow(int positions) {
+		OptionalInt length = getLength();
+		return length.isPresent() && length.getAsInt() <= positions ? getMappedIndexCount() : OptionalInt.of(0);
+	}
+
+	/**
 	 * Returns an enumeration of the members of this ordering in segments of the given number of
 	 * consecutive logical indices, if this ordering stores the members of each such segment
 	 * contiguously and can locate them directly. A computation that needs only the members of

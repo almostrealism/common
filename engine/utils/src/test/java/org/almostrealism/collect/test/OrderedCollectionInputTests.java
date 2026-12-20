@@ -646,8 +646,10 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 
 	/**
 	 * Each lookup ordering maps as many logical indices as its table has entries, independent of
-	 * the extent of the positions it names, and a composition maps the indices its first ordering
-	 * maps. An ordering that computes its positions maps every index.
+	 * the extent of the positions it names. An ordering that computes its positions maps every
+	 * index. A composition maps only the leading indices of its first ordering whose positions
+	 * the second ordering maps: a first ordering whose positions reach past the second's table
+	 * maps none, since its first index would already be looked up past the end of that table.
 	 */
 	@Test(timeout = 60000)
 	public void lookupOrderingsMapOnlyTheirEntries() {
@@ -663,9 +665,115 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 		assertEquals(24, sparse.getMappedIndexCount().getAsInt());
 		assertEquals(8, sparse.getLength().getAsInt());
 
-		assertEquals(3, explicit.compose(split).getMappedIndexCount().getAsInt());
-		assertEquals(4, split.compose(explicit).getMappedIndexCount().getAsInt());
+		assertEquals(0, explicit.compose(split).getMappedIndexCount().getAsInt());
+		assertEquals(0, split.compose(explicit).getMappedIndexCount().getAsInt());
 		assertFalse(new DefaultTraversalOrdering(4).getMappedIndexCount().isPresent());
+	}
+
+	/**
+	 * A composition counts the indices the second ordering can map: those of the first ordering
+	 * whose positions lie below the second's limit, which is the number of entries of a lookup
+	 * table or the fixed length of an identity. A shift over a lookup maps the table's entries
+	 * from the shift on, a first ordering that cannot bound its positions is vouched for by none,
+	 * and with no limit in the second ordering the composition maps what the first maps.
+	 */
+	@Test(timeout = 60000)
+	public void composedOrderingsMapWithinTheSecondOrdering() {
+		ExplicitIndexTraversalOrdering table = new ExplicitIndexTraversalOrdering(pack(2, 0, 3, 1));
+		SplitIndexTraversalOrdering split = SplitIndexTraversalOrdering.of(7, 6, 5, 4);
+
+		assertEquals(3, new ExplicitIndexTraversalOrdering(pack(2, -1, 0)).compose(split)
+				.getMappedIndexCount().getAsInt());
+		assertEquals(0, new ExplicitIndexTraversalOrdering(pack(4, 0)).compose(split)
+				.getMappedIndexCount().getAsInt());
+
+		assertEquals(3, table.from(1).getMappedIndexCount().getAsInt());
+		assertEquals(1, table.from(3).getMappedIndexCount().getAsInt());
+		assertEquals(0, table.from(4).getMappedIndexCount().getAsInt());
+		assertEquals(2, new DefaultTraversalOrdering(4).from(2).getMappedIndexCount().getAsInt());
+
+		assertEquals(0, new ExplicitIndexTraversalOrdering(pack(5, 0))
+				.compose(new DefaultTraversalOrdering(2)).getMappedIndexCount().getAsInt());
+		assertEquals(2, new ExplicitIndexTraversalOrdering(pack(1, 0))
+				.compose(new DefaultTraversalOrdering(2)).getMappedIndexCount().getAsInt());
+
+		TraversalOrdering unbounded = idx -> idx;
+		assertEquals(0, unbounded.compose(table).getMappedIndexCount().getAsInt());
+		assertFalse(unbounded.compose(new DefaultTraversalOrdering()).getMappedIndexCount().isPresent());
+		assertEquals(4, table.compose(new DefaultTraversalOrdering()).getMappedIndexCount().getAsInt());
+		assertEquals(4, table.compose(new RepeatTraversalOrdering(2)).getMappedIndexCount().getAsInt());
+
+		assertEquals(3, new DefaultTraversalOrdering(4).getMappedIndexCountBelow(3).getAsInt());
+		assertEquals(4, new DefaultTraversalOrdering(4).getMappedIndexCountBelow(6).getAsInt());
+		assertEquals(0, table.getMappedIndexCountBelow(3).getAsInt());
+		assertEquals(4, table.getMappedIndexCountBelow(4).getAsInt());
+		assertEquals(3, table.from(1).getMappedIndexCountBelow(4).getAsInt());
+		assertEquals(0, table.from(1).getMappedIndexCountBelow(3).getAsInt());
+	}
+
+	/**
+	 * A view of plain memory is held to the indices its ordering maps just as a view of ordered
+	 * data is: a three-element view read through a one-entry table is refused, whether it is
+	 * created as a collection, delegated afterwards (which then leaves its layout unchanged), or
+	 * asked for its view ordering. A view no longer than the table is accepted.
+	 */
+	@Test(timeout = 60000)
+	public void plainViewLongerThanItsIndexTableIsRefused() {
+		PackedCollection values = pack(10.0, 20.0, 30.0, 40.0);
+		TraversalOrdering one = new ExplicitIndexTraversalOrdering(pack(1));
+
+		try {
+			new PackedCollection(shape(3), 0, values, 0, one);
+			Assert.fail("a view of three elements cannot be read through a table of one entry");
+		} catch (HardwareException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("maps only 1"));
+		}
+
+		Bytes bytes = new Bytes(3);
+		try {
+			bytes.setDelegate(values, 0, one);
+			Assert.fail("a three-element view cannot be delegated through a table of one entry");
+		} catch (HardwareException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("maps only 1"));
+		}
+		Assert.assertNull(bytes.getMemOrdering());
+		Assert.assertNull(bytes.getDelegate());
+
+		try {
+			values.getViewOrdering(one, 0, 3);
+			Assert.fail("the ordering of a three-element view of plain data must map three indices");
+		} catch (HardwareException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("1 of its 3 elements"));
+		}
+
+		PackedCollection single = new PackedCollection(shape(1), 0, values, 0, one);
+		assertEquals(20.0, single.toDouble(0));
+		assertEquals(one, values.getViewOrdering(one, 0, 1));
+	}
+
+	/**
+	 * A view of ordered data whose ordering passes its positions through an identity of fixed
+	 * length is refused when the first positions reach beyond that length, even though the
+	 * composition reports only the identity's length: the first element would otherwise be read
+	 * from beyond the logical elements of the data it views.
+	 */
+	@Test(timeout = 60000)
+	public void orderedViewThroughBoundedIdentityIsRefusedBeyondIt() {
+		PackedCollection permutation = permutation();
+		TraversalOrdering reaching = new ExplicitIndexTraversalOrdering(pack(5, 0))
+				.compose(new DefaultTraversalOrdering(2));
+
+		try {
+			new PackedCollection(shape(2), 0, permutation, 0, reaching);
+			Assert.fail("logical index 5 of a four-element collection does not exist");
+		} catch (HardwareException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("0 of its 2 elements"));
+		}
+
+		PackedCollection within = new PackedCollection(shape(2), 0, permutation, 0,
+				new ExplicitIndexTraversalOrdering(pack(1, 0)).compose(new DefaultTraversalOrdering(2)));
+		assertEquals(10.0, within.toDouble(0));
+		assertEquals(30.0, within.toDouble(1));
 	}
 
 	/**

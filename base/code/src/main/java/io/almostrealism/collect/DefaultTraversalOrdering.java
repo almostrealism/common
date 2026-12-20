@@ -109,6 +109,19 @@ public class DefaultTraversalOrdering implements TraversalOrdering {
 	/**
 	 * {@inheritDoc}
 	 *
+	 * <p>Index {@code i} is at position {@code offset + i}, so the indices below
+	 * {@code positions - offset} are the ones counted. A fixed length also bounds the positions,
+	 * since no position of this ordering reaches it.</p>
+	 */
+	@Override
+	public OptionalInt getMappedIndexCountBelow(int positions) {
+		int limit = length.isPresent() ? Math.min(positions, length.getAsInt()) : positions;
+		return OptionalInt.of(Math.max(0, limit - offset));
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
 	 * <p>The mapping is a closed-form function of the index determined by the offset, so the
 	 * offset identifies it. A fixed length is included because it decides the length of the
 	 * memory a collection read through this ordering has.</p>
