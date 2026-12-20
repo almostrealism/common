@@ -100,5 +100,82 @@ class HoldForReviewThreadsTest(unittest.TestCase):
         self.assertIn("REVIEW_THREADS: ${{ inputs.review-threads }}", text)
 
 
+
+class AcceptAnyReplyTest(unittest.TestCase):
+    """The temporary ``REVIEW_THREADS_ACCEPT_ANY_REPLY`` switch: any reply
+    answers a thread, and the reason always says the check is off."""
+
+    def config(self, value):
+        return labels.Config.from_env({"REVIEW_THREADS_ACCEPT_ANY_REPLY": value})
+
+    def test_on_a_reply_without_the_marker_keeps_ready(self):
+        client = Client([thread("Rename this.", "Renamed.")])
+        self.assertEqual(READY_STATE, labels.hold_for_review_threads(
+            client, {"number": 1}, READY_STATE, self.config("true")))
+
+    def test_off_or_any_other_value_the_same_thread_waits(self):
+        for config in [labels.DEFAULTS, labels.Config.from_env({})] + [
+                self.config(v) for v in ("", "false", "TRUE", " true", "yes")]:
+            self.assertFalse(config.review_threads_accept_any_reply)
+            client = Client([thread("Rename this.", "Renamed.")])
+            label, _, _ = labels.hold_for_review_threads(
+                client, {"number": 1}, READY_STATE, config)
+            self.assertEqual(labels.NEEDS_ATTENTION, label)
+
+    def test_single_comment_thread_waits_either_way(self):
+        for config in (self.config("true"), self.config("false")):
+            client = Client([thread("Rename this.")])
+            label, _, _ = labels.hold_for_review_threads(
+                client, {"number": 1}, READY_STATE, config)
+            self.assertEqual(labels.NEEDS_ATTENTION, label)
+
+    def test_reason_names_the_switch_when_on(self):
+        on = labels.note_accept_any_reply("both runs passed", self.config("true"))
+        self.assertIn("REVIEW_THREADS_ACCEPT_ANY_REPLY", on)
+        self.assertIn("review-thread marker check disabled", on)
+        self.assertTrue(on.startswith("both runs passed "))
+        self.assertEqual("both runs passed", labels.note_accept_any_reply(
+            "both runs passed", self.config("yes")))
+        self.assertEqual("both runs passed",
+                         labels.note_accept_any_reply("both runs passed"))
+
+    def test_main_reports_it_in_every_reason_and_the_summary(self):
+        import contextlib
+        import io
+        import tempfile
+        from unittest import mock
+        pulls = [{"number": 7, "title": "t", "labels": [], "head": {"ref": "b"}}]
+        with tempfile.NamedTemporaryFile("r", suffix=".md") as summary, \
+                mock.patch.dict(os.environ, {
+                    "REPO": "o/r", "GH_TOKEN": "",
+                    "REVIEW_THREADS_ACCEPT_ANY_REPLY": "true",
+                    "GITHUB_STEP_SUMMARY": summary.name}), \
+                mock.patch.object(labels, "StatusClient"), \
+                mock.patch.object(labels, "open_pulls", return_value=pulls), \
+                mock.patch.object(labels, "gather", return_value={}), \
+                mock.patch.object(labels, "derive", return_value=(
+                    labels.VALIDATING, "2026-12-16T00:00:00Z", "validate run running")), \
+                mock.patch.object(labels, "ready_to_launch", return_value=False), \
+                mock.patch.object(labels, "plan_only", return_value=False), \
+                mock.patch.object(labels, "implementation_launched", return_value=False):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(0, labels.main(["--dry-run"]))
+            text = summary.read()
+        pr_line = [line for line in out.getvalue().splitlines() if line.startswith("#7 ")]
+        self.assertEqual(1, len(pr_line))
+        self.assertIn(labels.ACCEPT_ANY_REPLY_NOTE, pr_line[0])
+        self.assertIn(labels.ACCEPT_ANY_REPLY_NOTE, text.split("| PR |")[0])
+        self.assertIn("validate run running " + labels.ACCEPT_ANY_REPLY_NOTE, text)
+
+    def test_workflows_read_the_variable(self):
+        for name in ("pr-status-labels-run.yaml", "companion-sync-run.yaml"):
+            path = os.path.join(ROOT, ".github", "workflows", name)
+            with open(path, encoding="utf-8") as handle:
+                self.assertIn("REVIEW_THREADS_ACCEPT_ANY_REPLY: "
+                              "${{ vars.REVIEW_THREADS_ACCEPT_ANY_REPLY }}",
+                              handle.read(), name)
+
+
 if __name__ == "__main__":
     unittest.main()

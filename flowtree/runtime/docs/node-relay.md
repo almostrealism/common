@@ -224,6 +224,7 @@ Each Node has a `Map<String, String>` of labels set via
 - Environment variable: `FLOWTREE_NODE_LABELS=key1:value1,key2:value2`
 - Auto-detection: `platform` label is set to `macos` or `linux`
 - Auto-detection: `hostname` label identifies the machine (see below)
+- Auto-detection: `gpu` label names the machine's GPU interface (see below)
 - Per-Node properties: `nodes.<i>.labels.<key>=<value>` (typed configuration only)
 
 With the legacy `nodes.initial` count, the group-level labels and the
@@ -282,6 +283,21 @@ on the network overlay, configure the label explicitly with
 `nodes.labels.hostname=<name>` or
 `FLOWTREE_NODE_LABELS=hostname:<name>`. Both are applied before
 auto-detection and are left untouched by it.
+
+### The `gpu` Label
+
+A job that has to run on a particular accelerator requires it, for example
+`gpu:cuda` for a job that builds and tests the CUDA backend, or `gpu:metal`
+for the Metal one. `AutomaticLabel.GPU` detects it: `metal` on every Mac, and
+`cuda` on a Linux machine whose NVIDIA kernel driver is loaded (it publishes
+`/proc/driver/nvidia/version`). A machine with neither has no `gpu` label, and
+its absence is not logged, since most machines have none.
+
+Like every automatic label it reaches only Nodes that run on the host, so a
+job that requires a GPU never lands on a container Node, which cannot reach
+one. A job on a Mac that needs its work checked on CUDA submits a follow-up
+job with `required_labels` `gpu:cuda`, and the controller routes it to a host
+Node of a machine with an NVIDIA GPU.
 
 ### Job Requirements
 

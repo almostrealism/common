@@ -310,6 +310,16 @@ final class PullRequestStateCache {
      * request path, so an outage costs one failed lookup per repository rather
      * than one per branch.</p>
      *
+     * <p>The branch lookups run one after another and together can outlast
+     * {@link #REPOSITORY_TTL_MS}. A page that went stale while they ran is
+     * fetched again before returning, so the listing that follows is answered
+     * rather than reporting every branch as unknown, unless GitHub already
+     * failed a request for that repository during this call, in which case it
+     * is not asked again until a later listing. The new page supersedes
+     * the old one, and a lookup taken against the old page answers alongside
+     * it only while it still {@link RepositoryPage#reachesBack reaches back}
+     * to that lookup.</p>
+     *
      * @param handler     the GitHub client to query
      * @param workstreams the workstreams about to be reported
      */
@@ -320,23 +330,82 @@ final class PullRequestStateCache {
             String ownerRepo = GitHubProxyHandler.extractOwnerRepo(ws.getRepoUrl());
             if (ownerRepo != null) repositoryNames.add(ownerRepo);
         }
+        refreshPages(handler, repositoryNames);
+        Set<String> unreachable = lookUpBranches(handler, workstreams);
+
+        Set<String> expired = new LinkedHashSet<>();
+        long now = clock.getAsLong();
+        for (String ownerRepo : repositoryNames) {
+            if (unreachable.contains(ownerRepo)) continue;
+            RepositoryPage page = repositories.get(ownerRepo);
+            if (page != null && !page.fresh(now)) expired.add(ownerRepo);
+        }
+        refreshPages(handler, expired);
+    }
+
+    /**
+     * Fetches the page of every repository in {@code repositoryNames} whose
+     * page is missing or stale. A page requested earlier than the one the
+     * cache holds never replaces it.
+     *
+     * @param handler         the GitHub client to query
+     * @param repositoryNames the {@code owner/repo} names to refresh
+     */
+    private void refreshPages(GitHubProxyHandler handler, Set<String> repositoryNames) {
         for (String ownerRepo : repositoryNames) {
             RepositoryPage existing = repositories.get(ownerRepo);
             if (existing != null && existing.fresh(clock.getAsLong())) continue;
-            long requestedAt = clock.getAsLong();
-            long order = requestOrder.incrementAndGet();
-            RepositoryPage page = RepositoryPage.of(ownerRepo,
-                    handler.listPullRequestsByRepo(ownerRepo), requestedAt, order);
-            if (page != null) repositories.merge(ownerRepo, page, (held, fetched) -> fetched.replacing(held));
+            refreshPage(handler, ownerRepo);
         }
+    }
 
+    /**
+     * Fetches the page of {@code ownerRepo} and keeps it unless the cache
+     * already holds a page requested later.
+     *
+     * @param handler   the GitHub client to query
+     * @param ownerRepo the {@code owner/repo} to list
+     * @return {@code true} when GitHub answered, {@code false} when the fetch failed
+     */
+    private boolean refreshPage(GitHubProxyHandler handler, String ownerRepo) {
+        long requestedAt = clock.getAsLong();
+        long order = requestOrder.incrementAndGet();
+        RepositoryPage page = RepositoryPage.of(ownerRepo,
+                handler.listPullRequestsByRepo(ownerRepo), requestedAt, order);
+        if (page == null) return false;
+        repositories.merge(ownerRepo, page, (held, fetched) -> fetched.replacing(held));
+        return true;
+    }
+
+    /**
+     * Issues the head-filtered branch lookups {@link #warm} needs, within
+     * {@link #MAX_BRANCH_LOOKUPS_PER_WARM}, stopping on a repository after its
+     * first failed lookup.
+     *
+     * <p>A page the cache holds that has gone stale since the lookups began is
+     * fetched again before the next of its branches is considered, so the
+     * branches after it are still looked up rather than skipped as though its
+     * refresh had failed. A failed re-fetch stops that repository like a failed
+     * branch lookup does.</p>
+     *
+     * @param handler     the GitHub client to query
+     * @param workstreams the workstreams about to be reported
+     * @return the {@code owner/repo} names on which a lookup or re-fetch failed
+     */
+    private Set<String> lookUpBranches(GitHubProxyHandler handler, List<Workstream> workstreams) {
         int budget = MAX_BRANCH_LOOKUPS_PER_WARM;
         Set<String> unreachable = new HashSet<>();
         for (Workstream ws : workstreams) {
             if (budget <= 0) break;
             String ownerRepo = GitHubProxyHandler.extractOwnerRepo(ws.getRepoUrl());
             String branch = ws.getDefaultBranch();
-            if (unreachable.contains(ownerRepo) || !needsBranchLookup(ownerRepo, branch)) continue;
+            if (ownerRepo == null || unreachable.contains(ownerRepo)) continue;
+            RepositoryPage current = repositories.get(ownerRepo);
+            if (current != null && !current.fresh(clock.getAsLong()) && !refreshPage(handler, ownerRepo)) {
+                unreachable.add(ownerRepo);
+                continue;
+            }
+            if (!needsBranchLookup(ownerRepo, branch)) continue;
             budget--;
             RepositoryPage page = repositories.get(ownerRepo);
             if (page == null) continue;
@@ -354,6 +423,7 @@ final class PullRequestStateCache {
                     requestedAt, order);
             branches.merge(new BranchKey(ownerRepo, branch), lookup, (held, fetched) -> fetched.replacing(held));
         }
+        return unreachable;
     }
 
     /**

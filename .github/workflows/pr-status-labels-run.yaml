@@ -42,7 +42,11 @@ name: "PR Status Labels (reusable)"
 # machinery, so a repository with no equivalent gets labels that fit its own
 # pipeline (``ci: validating``, ``ci: needs attention``, ``ci: ready for
 # review``, ``ci: stalled``) and never a label that assumes a job or artifact
-# it does not have. See ``tools/ci/pr-status-labels.py``'s module docstring
+# it does not have. A draft pull request is never ``ci: ready for review`` in
+# any repository: with its runs passed it reads ``ci: ready to launch`` when
+# ``plans-dir`` is set and approving it would launch an implementation, and
+# ``ci: awaiting approval`` otherwise (for example a companion draft whose plan
+# is approved on the owning repository's pull request). See ``tools/ci/pr-status-labels.py``'s module docstring
 # and its ``Config`` class for exactly what each input changes, and
 # ``docs/ci/pr-workflows.md``'s "What the `PR Status Labels` workflow does" for the
 # label meanings and this repository's own caller.
@@ -224,6 +228,9 @@ jobs:
           RETRY_DECISION_MINUTES: ${{ inputs.retry-decision-minutes }}
           EXPECT_TEST_RUN: ${{ inputs.expect-test-run }}
           REVIEW_THREADS: ${{ inputs.review-threads }}
+          # Temporary switch: exactly "true" lets any reply answer a review
+          # thread (tools/ci/README.md). vars is the caller repository's.
+          REVIEW_THREADS_ACCEPT_ANY_REPLY: ${{ vars.REVIEW_THREADS_ACCEPT_ANY_REPLY }}
           PLANS_DIR: ${{ inputs.plans-dir }}
           DOCS_DIR: ${{ inputs.docs-dir }}
           PLAN_EXCLUDE_PATTERN: ${{ inputs.plan-exclude-pattern }}
