@@ -11,6 +11,7 @@ the hook's git queries run exactly as they do in a session.
 import importlib.util
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -225,6 +226,111 @@ class JobWorktreeTests(unittest.TestCase):
         env = dict(self.job, HOME=self.root, SCRATCH=self.root)
         for command in ('cd "$HOME/project/sub" && ls', "git -C ${SCRATCH}/unrelated status"):
             self.assertAllowed(self._decide("Bash", {"command": command}, env=env))
+
+    def test_git_global_options_before_dash_c_into_other_worktree_blocked(self):
+        for command in (f"git -c core.quotePath=false -C {self.tree} status",
+                        "git --no-pager -C ../other-tree push",
+                        "git -c a=b --git-dir .git -C ../other-tree add -A",
+                        f"/usr/bin/git -c a=b -C {self.tree} push"):
+            self._assert_bash_blocked(command)
+
+    def test_git_work_tree_option_into_other_worktree_blocked(self):
+        self._assert_bash_blocked("git --work-tree=../other-tree add -A")
+        self._assert_bash_blocked(f"git --work-tree {self.tree} status")
+
+    def test_git_dash_c_options_chain(self):
+        """``git -C a -C b`` runs in ``a/b``, so the second is resolved from the first."""
+        self._assert_bash_blocked(f"git -C {self.root} -C other-tree push")
+        self._assert_bash_blocked("git -C .. --work-tree other-tree status")
+        self.assertAllowed(self._decide("Bash", {"command": f"git -C {self.root} -C unrelated log"}))
+
+    def test_git_global_options_into_own_tree_allowed(self):
+        for command in (f"git -c core.quotePath=false -C {self.unrelated} status",
+                        "git -c user.name=x status", "git --no-pager log -C",
+                        f"git --work-tree={self.project} status"):
+            self.assertAllowed(self._decide("Bash", {"command": command}))
+
+    def test_shell_wrapper_into_other_worktree_blocked(self):
+        for command in ("bash -c 'cd ../other-tree && git push'",
+                        'sh -c "git -C ../other-tree push"',
+                        "zsh -lc 'cd -P ../other-tree'",
+                        "eval 'cd ../other-tree && git add -A'",
+                        "bash -c \"bash -c 'cd ../other-tree'\"",
+                        "cd .. && bash -c 'cd other-tree && git push'"):
+            self._assert_bash_blocked(command)
+
+    def test_shell_wrapper_nested_too_deep_blocked_as_unresolvable(self):
+        command = "ls"
+        for _ in range(self.core.MAX_NESTING_DEPTH + 2):
+            command = "bash -c " + shlex.quote(command)
+        decision = self._decide("Bash", {"command": command})
+        self.assertBlocked(decision)
+        self.assertIn("nested", decision["reason"])
+
+    def test_shell_wrapper_in_own_tree_allowed(self):
+        for command in ("bash -c 'cd sub && ls'", f"sh -c 'git -C {self.unrelated} status'",
+                        "bash -c \"bash -c 'git status'\""):
+            self.assertAllowed(self._decide("Bash", {"command": command}))
+
+    def test_sequential_cd_resolves_from_the_previous_directory(self):
+        self._assert_bash_blocked("cd .. && cd other-tree && git push")
+        self._assert_bash_blocked(f"cd {self.root}; git -C other-tree push")
+        self.assertAllowed(self._decide("Bash", {"command": "cd .. && cd unrelated && ls"}))
+
+    def test_variable_assigned_by_the_command_blocked_as_unresolvable(self):
+        """The hook's environment does not hold a value the command assigns before the target."""
+        env = dict(self.job, HOME=self.unrelated, SCRATCH=self.unrelated)
+        for command in (f"HOME={self.root}; cd $HOME/other-tree && git push",
+                        f"export SCRATCH={self.root}; git -C ${{SCRATCH}}/other-tree push",
+                        "for SCRATCH in ..; do cd $SCRATCH/other-tree; done",
+                        f"HOME={self.tree}; cd && git push",
+                        f"HOME={self.root} && cd ~/other-tree"):
+            decision = self._decide("Bash", {"command": command}, env=env)
+            self.assertBlocked(decision)
+            self.assertIn("cannot be resolved", decision["reason"])
+        self.assertAllowed(self._decide("Bash", {"command": "cd $HOME/sub && ls"}, env=env))
+
+    def test_backtick_substitution_blocked_as_unresolvable(self):
+        for command in ("cd `printf ../other-tree` && git push",
+                        "git -C `echo ../other-tree` push"):
+            decision = self._decide("Bash", {"command": command})
+            self.assertBlocked(decision)
+            self.assertIn("cannot be resolved", decision["reason"])
+
+    def test_glob_into_other_worktree_blocked(self):
+        for command in ("cd ../other-* && git push", "cd ../other-tre? && git push",
+                        "git -C ../o[t]her-tree push"):
+            decision = self._decide("Bash", {"command": command})
+            self.assertBlocked(decision)
+            self.assertIn(self.tree, decision["reason"])
+
+    def test_glob_matching_several_directories_blocked_as_unresolvable(self):
+        decision = self._decide("Bash", {"command": "cd ../*e* && git push"})
+        self.assertBlocked(decision)
+        self.assertIn("cannot be resolved", decision["reason"])
+
+    def test_brace_expansion_blocked_as_unresolvable(self):
+        for command in ("cd ../other-{tree,x}", "git -C ../{other-tree,} push"):
+            decision = self._decide("Bash", {"command": command})
+            self.assertBlocked(decision)
+            self.assertIn("cannot be resolved", decision["reason"])
+
+    def test_glob_outside_other_worktrees_allowed(self):
+        for command in ("cd ../unrel* && ls", "cd ../no-such-* ; ls", "ls *.txt"):
+            self.assertAllowed(self._decide("Bash", {"command": command}))
+
+    def test_bare_cd_goes_home(self):
+        """``cd`` with no operand goes to ``$HOME``, which may itself be another worktree."""
+        self._assert_bash_blocked("cd && git push", env=dict(self.job, HOME=self.tree))
+        self._assert_bash_blocked("cd; git push", env=dict(self.job, HOME=self.tree))
+        self.assertAllowed(self._decide("Bash", {"command": "cd && ls"},
+                                        env=dict(self.job, HOME=self.unrelated)))
+
+    def test_bare_pushd_blocked_as_unresolvable(self):
+        """``pushd`` with no operand swaps the top two stack entries, which the hook cannot know."""
+        decision = self._decide("Bash", {"command": "pushd && git push"})
+        self.assertBlocked(decision)
+        self.assertIn("cannot be resolved", decision["reason"])
 
     def test_mcp_tool_in_own_tree_or_elsewhere_allowed(self):
         for path in (self.project, os.path.join(self.project, "sub"), self.unrelated, ""):

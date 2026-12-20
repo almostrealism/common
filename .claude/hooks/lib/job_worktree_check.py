@@ -20,12 +20,17 @@ It blocks every route into another worktree that a tool call exposes:
   - ``Edit`` / ``Write`` / ``MultiEdit`` / ``NotebookEdit`` on a file inside
     another worktree of the same repository;
   - ``Bash`` run from inside another worktree, or that moves into one with
-    ``cd`` / ``pushd`` or points git at one with ``git -C``. Builtin options
-    (``-P``, ``-L``, ``-e``, ``-@``, ``-n``, ``--``) are skipped to reach the
-    directory operand, and ``$NAME`` / ``${NAME}`` are expanded from the hook's
-    environment. A target that cannot be known before the command runs (``cd -``,
-    a ``pushd`` stack rotation, a variable the environment does not define, a
-    command substitution) is blocked, since it could name any worktree;
+    ``cd`` / ``pushd`` or points git at one with ``-C`` / ``--work-tree`` among
+    its global options. Builtin options (``-P``, ``-L``, ``-e``, ``-@``, ``-n``,
+    ``--``) are skipped to reach the directory operand; ``cd`` alone goes home.
+    Each ``cd`` / ``pushd`` moves the directory later targets resolve against,
+    and a script handed to a shell (``bash -c '...'``, ``eval '...'``) is read
+    as a command of its own. ``$NAME`` / ``${NAME}`` and a leading ``~`` are
+    expanded from the hook's environment and a glob from the file system. A
+    target that cannot be known before the command runs (``cd -``, a ``pushd``
+    stack rotation, a variable the environment does not define or the command
+    itself assigns, a command substitution, a brace expansion, a glob matching
+    more than one directory) is blocked, since it could name any worktree;
   - an MCP tool given a path into another worktree in one of its
     ``PATH_ARGUMENTS`` (``repo_path`` of the commit tool, ``project`` of the
     build validator, ...), which would commit, build or test that tree.
@@ -39,6 +44,7 @@ Usage (Claude Code adapter): ``python3 job_worktree_check.py --stdin``, with
 the hook payload on stdin; exits 2 with the reason on stderr to block.
 """
 
+import glob
 import json
 import os
 import re
@@ -46,11 +52,18 @@ import shlex
 import subprocess
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from git_command_check import (  # noqa: E402
+    GIT_GLOBAL_OPTS_WITH_ARG, MAX_NESTING_DEPTH, SHELL_INVOKERS)
+
 EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
 SUBAGENT_TOOLS = frozenset({"Agent", "Task"})
 DIRECTORY_CHANGERS = frozenset({"cd", "pushd"})
+GIT_DIRECTORY_OPTIONS = frozenset({"-C", "--work-tree"})
 SHELL_OPERATOR_CHARS = frozenset("();<>|&")
 VARIABLE_REFERENCE = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
+BRACE_EXPANSION = re.compile(r"\{[^{}]*(?:,|\.\.)[^{}]*\}")
+NESTED_TOO_DEEP = "<shell script nested more than %d levels deep>" % MAX_NESTING_DEPTH
 PATH_ARGUMENTS = ("repo_path", "project", "project_dir", "working_directory", "cwd",
                   "path", "file_path", "out_dir", "root")
 
@@ -123,13 +136,14 @@ def other_worktree(path, project):
     return None
 
 
-def _directory_operand(tokens, start):
-    """The directory operand of the cd/pushd whose arguments begin at ``tokens[start]``.
+def _directory_operand(changer, tokens, start):
+    """The directory operand of the ``changer`` (cd/pushd) whose arguments begin at ``tokens[start]``.
 
     Builtin options are skipped up to ``--`` or the first non-option. ``-`` (the
     previous directory) and a ``pushd`` stack rotation (``+N`` / ``-N``) are returned
-    as they are, for ``_resolve_target`` to report as unresolvable; a call with no
-    operand (``cd`` alone goes home) returns None.
+    as they are, for ``_resolve_target`` to report as unresolvable. With no operand,
+    ``cd`` goes home (``~``) and ``pushd`` swaps the top two stack entries, which is
+    the rotation ``+1``.
     """
     index = start
     while index < len(tokens):
@@ -141,45 +155,125 @@ def _directory_operand(tokens, start):
             break
         index += 1
     if index >= len(tokens) or set(tokens[index]) <= SHELL_OPERATOR_CHARS:
-        return None
+        return "~" if changer == "cd" else "+1"
     return tokens[index]
 
 
-def _bash_targets(command):
-    """Directories a command moves into (cd/pushd) or points git at (-C), as written."""
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+def _git_directory_options(tokens, start):
+    """``(option, value)`` for each ``-C`` / ``--work-tree`` among git's global options at ``tokens[start]``.
+
+    Every global option is skipped, with the value of those that take one, up to
+    the subcommand, so ``git -c k=v -C dir`` and ``git --no-pager -C dir`` are read
+    as fully as ``git -C dir``. ``--work-tree=dir`` is reported as ``--work-tree``.
+    """
+    found = []
+    index = start
+    while index < len(tokens) and tokens[index].startswith("-"):
+        option, _, value = tokens[index].partition("=")
+        if value and option in GIT_DIRECTORY_OPTIONS:
+            found.append((option, value))
+        elif option in GIT_GLOBAL_OPTS_WITH_ARG and not value and index + 1 < len(tokens):
+            if option in GIT_DIRECTORY_OPTIONS:
+                found.append((option, tokens[index + 1]))
+            index += 1
+        index += 1
+    return found
+
+
+def _shell_script(tokens, start):
+    """The script a shell invoker whose arguments begin at ``tokens[start]`` runs: its first non-option."""
+    # TODO(review): `bash -o pipefail -c '...'` returns "pipefail", so the real script is never scanned.
+    for token in tokens[start:]:
+        if not token.startswith("-"):
+            return token
+    return None
+
+
+def _is_reassigned(name, command):
+    """Whether ``command`` names the variable ``name`` other than by reading it as ``$name`` / ``${name}``.
+
+    That is how a command assigns it (``name=``, ``export name``, ``read name``,
+    ``for name in``), so its value when a later target is reached is not the one in
+    the hook's environment. A mere mention of the word is treated the same way.
+    """
+    pattern = r"(?<![\w${])" + re.escape(name) + r"(?![\w}])"
+    return re.search(pattern, command) is not None
+
+
+def _resolve_target(target, current, env, command):
+    """Absolute path a Bash target names from ``current``, or None when it cannot be known in advance.
+
+    ``$NAME``, ``${NAME}`` and a leading ``~`` are replaced by their values in
+    ``env`` (``~`` falls back to the hook's own home), unless ``command`` itself
+    assigns the variable. Any ``$`` or backtick left after that, a brace expansion,
+    ``-`` and a ``+N`` / ``-N`` stack rotation are unresolvable. A glob is matched
+    against the file system: one match is the target, none leaves it literal as the
+    shell does, and several are unresolvable.
+    """
+    if target == NESTED_TOO_DEEP or target == "-" or (target[:1] in "+-" and target[1:].isdigit()):
+        return None
+    names = [match.group(1) or match.group(2) for match in VARIABLE_REFERENCE.finditer(target)]
+    if target == "~" or target.startswith("~/"):
+        names.append("HOME")
+    if any(_is_reassigned(name, command) for name in names):
+        return None
+    expanded = VARIABLE_REFERENCE.sub(
+        lambda match: env.get(match.group(1) or match.group(2), match.group(0)), target)
+    if "$" in expanded or "`" in expanded or BRACE_EXPANSION.search(expanded):
+        return None
+    if (expanded == "~" or expanded.startswith("~/")) and env.get("HOME"):
+        expanded = env["HOME"] + expanded[1:]
+    path = os.path.normpath(os.path.join(current, os.path.expanduser(expanded)))
+    if not glob.has_magic(path):
+        return path
+    matches = glob.glob(path)
+    if len(matches) > 1:
+        return None
+    return matches[0] if matches else path
+
+
+def _bash_destinations(command, base, env, script=None, depth=0):
+    """``(target, path)`` for each directory ``command`` moves into or points git at, in order.
+
+    ``target`` is as written and ``path`` is what it resolves to, or None when that
+    cannot be known before the command runs, after which nothing later can be
+    resolved and the caller stops.
+    ``cd`` / ``pushd`` move the directory later targets resolve against; successive
+    ``git -C`` options chain. ``script`` is the text being scanned when it is a
+    script handed to a shell inside ``command``, which is read with the directory
+    the shell starts in; nesting past ``MAX_NESTING_DEPTH`` is unresolvable. A
+    command whose quoting cannot be parsed yields nothing.
+    """
+    lexer = shlex.shlex(command if script is None else script, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
     try:
         tokens = list(lexer)
     except ValueError:
-        return []
-    targets = []
-    for i, token in enumerate(tokens):
+        return
+    current = base
+    for index, token in enumerate(tokens):
+        name = os.path.basename(token)
         if token in DIRECTORY_CHANGERS:
-            operand = _directory_operand(tokens, i + 1)
-            if operand is not None:
-                targets.append(operand)
-        # TODO(review): git global options before -C (git -c k=v -C dir) hide the target; pre-existing gap.
-        elif token == "-C" and 0 < i < len(tokens) - 1 and os.path.basename(tokens[i - 1]) == "git":
-            targets.append(tokens[i + 1])
-    return targets
-
-
-def _resolve_target(target, base, env):
-    """Absolute path a Bash target names, or None when it cannot be known in advance.
-
-    ``$NAME`` and ``${NAME}`` are replaced by their values in ``env``; any ``$`` left
-    after that, ``-`` and a ``+N`` / ``-N`` stack rotation are unresolvable.
-    """
-    if target == "-" or (target[:1] in "+-" and target[1:].isdigit()):
-        return None
-    # TODO(review): a variable the command itself assigns (HOME=/x; cd $HOME/..) expands from the hook env instead.
-    expanded = VARIABLE_REFERENCE.sub(
-        lambda match: env.get(match.group(1) or match.group(2), match.group(0)), target)
-    if "$" in expanded:
-        return None
-    expanded = os.path.expanduser(expanded)
-    return expanded if os.path.isabs(expanded) else os.path.join(base, expanded)
+            target = _directory_operand(token, tokens, index + 1)
+            current = _resolve_target(target, current, env, command)
+            yield target, current
+        elif name == "git":
+            directory = current
+            for option, target in _git_directory_options(tokens, index + 1):
+                path = _resolve_target(target, directory, env, command)
+                yield target, path
+                if path is None:
+                    return
+                if option == "-C":
+                    directory = path
+        elif name in SHELL_INVOKERS:
+            inner = _shell_script(tokens, index + 1)
+            if inner is not None and depth >= MAX_NESTING_DEPTH:
+                yield NESTED_TOO_DEEP, None
+            elif inner is not None:
+                yield from _bash_destinations(command, current, env, inner, depth + 1)
+        if current is None:
+            return
 
 
 def _block(message, project):
@@ -207,9 +301,8 @@ def decide(payload, environ=None):
         tree = other_worktree(cwd, project)
         if tree:
             return _block(REASON_BASH_CWD.format(tree=tree, project=project), project)
-        base = cwd or project
-        for target in _bash_targets(tool_input.get("command") or ""):
-            resolved = _resolve_target(target, base, env)
+        for target, resolved in _bash_destinations(tool_input.get("command") or "",
+                                                   cwd or project, env):
             if resolved is None:
                 return _block(REASON_BASH_UNRESOLVED.format(target=target, project=project),
                               project)

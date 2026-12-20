@@ -206,7 +206,7 @@ _PROTECTED_REMOTE_REF = re.compile(
 
 # git global options that consume the following token as their value, so the
 # subcommand scanner can skip them to find the real subcommand.
-_GIT_GLOBAL_OPTS_WITH_ARG = {
+GIT_GLOBAL_OPTS_WITH_ARG = {
     "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path",
 }
 
@@ -263,7 +263,7 @@ def _git_calls(segment):
             j = i + 1
             while j < len(tokens):
                 token = tokens[j]
-                if token in _GIT_GLOBAL_OPTS_WITH_ARG:
+                if token in GIT_GLOBAL_OPTS_WITH_ARG:
                     j += 2
                     continue
                 if token.startswith("-"):
@@ -431,7 +431,7 @@ def _tokens_run_git_verb(tokens, verbs, follow):
             j = i + 1
             while j < len(tokens):
                 candidate = tokens[j]
-                if candidate in _GIT_GLOBAL_OPTS_WITH_ARG:
+                if candidate in GIT_GLOBAL_OPTS_WITH_ARG:
                     j += 2
                     continue
                 if candidate.startswith("-"):
