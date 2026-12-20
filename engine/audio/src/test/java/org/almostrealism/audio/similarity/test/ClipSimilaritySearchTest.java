@@ -24,6 +24,7 @@ import org.almostrealism.audio.data.WaveDataFeatureProvider;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.WaveDetailsFactory;
 import org.almostrealism.audio.data.WaveDetailsNode;
+import org.almostrealism.audio.data.WaveDetailsStore;
 import org.almostrealism.audio.similarity.SimilaritySearch;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
@@ -36,6 +37,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
@@ -154,6 +156,62 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 		Assert.assertNotNull(factory.forClip(sameRate));
 		Assert.assertSame("audio at the factory's rate is the provider's own", sameRate.get(), sameRate.supplied);
 		Assert.assertNotNull("the provider's shared audio is not destroyed", sameRate.supplied.getData());
+	}
+
+	/**
+	 * Searching around a clip through a store's nearest-neighbor index hands the index the
+	 * clip's pooled embedding while it is live, and releases that temporary once the index has
+	 * answered, so repeated indexed searches do not accumulate native memory.
+	 *
+	 * @throws IOException if the library folder cannot be created
+	 */
+	@Test(timeout = 60000)
+	public void indexedSearchReleasesThePooledQueryEmbedding() throws IOException {
+		Path samples = tempDir.resolve("indexed");
+		Files.createDirectories(samples);
+		RecordingIndexStore store = new RecordingIndexStore();
+		library = new AudioLibrary(new FileWaveDataProviderNode(samples.toFile()), SAMPLE_RATE, store);
+		library.getWaveDetailsFactory().setFeatureProvider(new SpectralFeatureProvider());
+
+		WaveDetails query = library.getWaveDetailsFactory().forClip(new WaveData(tone(233.0), SAMPLE_RATE));
+		Assert.assertTrue("an empty index answers nothing",
+				new SimilaritySearch(library).ranked(query, 4, Set.of()).isEmpty());
+
+		Assert.assertEquals("the index was asked once", 1, store.queries.size());
+		Assert.assertTrue("the index saw a live embedding", store.liveWhenQueried.get(0));
+		Assert.assertTrue("the pooled embedding is released after the search", store.queries.get(0).isDestroyed());
+		Assert.assertNotNull("the query's own features are untouched", query.getFeatureData());
+	}
+
+	/**
+	 * A {@link WaveDetailsStore} with no records whose nearest-neighbor index reports full
+	 * coverage and answers nothing, recording every query vector it is given.
+	 */
+	private static final class RecordingIndexStore implements WaveDetailsStore {
+		/** Every query vector passed to {@link #searchNeighbors}. */
+		private final List<PackedCollection> queries = new ArrayList<>();
+		/** Whether each query vector was live when it was passed. */
+		private final List<Boolean> liveWhenQueried = new ArrayList<>();
+
+		@Override
+		public List<NeighborResult> searchNeighbors(PackedCollection queryVector, int topK) {
+			queries.add(queryVector);
+			liveWhenQueried.add(!queryVector.isDestroyed());
+			return List.of();
+		}
+
+		@Override public int indexedEmbeddingCount() { return 1; }
+		@Override public Set<String> allIdentifiers() { return Set.of(); }
+		@Override public int size() { return 0; }
+		@Override public boolean containsKey(String identifier) { return false; }
+		@Override public WaveDetails get(String identifier) { return null; }
+		@Override public void put(String identifier, WaveDetails details) { }
+		@Override public void put(String identifier, WaveDetails details, PackedCollection embeddingVector) { }
+		@Override public void delete(String identifier) { }
+		@Override public boolean hasEmbedding(String identifier) { return false; }
+		@Override public void insertEmbedding(String identifier, PackedCollection embeddingVector) { }
+		@Override public void flush() { }
+		@Override public void close() { }
 	}
 
 	/** A file provider that remembers the audio it last supplied for a given sample rate. */

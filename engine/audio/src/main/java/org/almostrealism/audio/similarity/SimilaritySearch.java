@@ -221,7 +221,8 @@ public class SimilaritySearch implements ConsoleFeatures {
 	/**
 	 * Returns the identifiers of the complete items nearest the given details by
 	 * mean-pooled embedding, or {@code null} when the nearest-neighbor index
-	 * cannot answer for the whole library.
+	 * cannot answer for the whole library. The query's pooled embedding is
+	 * released once the index has answered.
 	 *
 	 * @param details    the details to search around
 	 * @param candidates how many items to return at most
@@ -239,7 +240,15 @@ public class SimilaritySearch implements ConsoleFeatures {
 		PackedCollection embedding = details.meanPooledEmbedding(library.currentModelId());
 		if (embedding == null) return null;
 
-		List<String> nearest = store.searchNeighbors(embedding, candidates + excluded.size() + 1).stream()
+		List<WaveDetailsStore.NeighborResult> neighbors;
+		try {
+			neighbors = store.searchNeighbors(embedding, candidates + excluded.size() + 1);
+		} finally {
+			// The pooled embedding is a temporary this method owns; the results hold only identifiers
+			embedding.destroy();
+		}
+
+		List<String> nearest = neighbors.stream()
 				.map(WaveDetailsStore.NeighborResult::identifier)
 				.filter(id -> !Objects.equals(id, details.getIdentifier()))
 				.filter(id -> !excluded.contains(id))
