@@ -29,6 +29,7 @@ import org.almostrealism.hardware.metal.MetalComputeContext;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Assume;
+import org.junit.Rule;
 import org.junit.Test;
 
 import java.util.List;
@@ -44,9 +45,15 @@ import java.util.concurrent.atomic.AtomicReference;
  * {@link DestinationEvaluable} for such an assignment. As a {@link Submittable}, it is issued by
  * {@link OperationListRunner} after the previous member's completion, and only the end of the
  * list waits: the results must still reflect the order of the list, and on Metal the whole list
- * must share one command buffer rather than commit once for every member.</p>
+ * must share one command buffer rather than commit once for every member. Every test runs with
+ * the quiet delay lengthened by {@link QuietCommitPin}, so a pause of the host between two
+ * members cannot commit the buffer and add a commit the list did not cause.</p>
  */
 public class DestinationEvaluableChainingTest extends TestSuiteBase {
+	/** Keeps the open command buffer open until the list closes it (see the class documentation). */
+	@Rule
+	public final QuietCommitPin quietCommit = new QuietCommitPin();
+
 	/** Number of elements in each buffer. */
 	private static final int SIZE = 16;
 
