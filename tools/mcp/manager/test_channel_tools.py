@@ -167,6 +167,68 @@ class TestMemoryStoreChannel(_ChannelTestBase):
         self.assertFalse(result["ok"])
         self.client.store.assert_not_called()
 
+    def test_registry_refusal_refuses_the_write(self):
+        self.post.return_value = {"ok": False, "error": "channel cap reached"}
+        result = server.memory_store(content="x", channel="design", workstream_id="w1",
+                                     reformulate=False)
+        self.assertFalse(result["ok"])
+        self.assertEqual("Channel registry refused the write: channel cap reached",
+                         result["error"])
+        self.client.store.assert_not_called()
+
+    def test_bad_channel_name_is_refused_before_the_registry(self):
+        result = server.memory_store(content="x", channel="ws-reserved", workstream_id="w1",
+                                     reformulate=False)
+        self.assertFalse(result["ok"])
+        self.post.assert_not_called()
+        self.client.store.assert_not_called()
+
+
+class TestRequireWritableChannel(_ChannelTestBase):
+    """The registry gate every channel write passes through."""
+
+    def _require(self, answer):
+        with patch.object(server, "_controller_post", return_value=answer) as post:
+            result = channel_tools.require_writable_channel(
+                "message", "messages", WORKSPACE, "design", "w1")
+        self.assertEqual("/api/channels/T-WS/design/use", post.call_args[0][0])
+        self.assertEqual("w1", post.call_args[0][1]["createdByWorkstream"])
+        return result
+
+    def test_new_channel_is_allowed_and_reports_creation(self):
+        registry, err = self._require({"ok": True, "created": True})
+        self.assertIsNone(err)
+        self.assertTrue(registry["created"])
+
+    def test_existing_live_channel_is_allowed(self):
+        registry, err = self._require({"ok": True, "created": False, "archived": False})
+        self.assertIsNone(err)
+        self.assertFalse(registry["created"])
+
+    def test_archived_channel_is_refused_with_the_content_noun(self):
+        registry, err = self._require({"ok": True, "archived": True})
+        self.assertIsNone(registry)
+        self.assertEqual({"ok": False, "error": "Channel 'design' is archived: it stays "
+                                                "readable but refuses new messages."}, err)
+
+    def test_registry_refusal_names_the_write_and_its_detail(self):
+        registry, err = self._require({"ok": False, "error": "channel cap reached"})
+        self.assertIsNone(registry)
+        self.assertEqual("Channel registry refused the message: channel cap reached",
+                         err["error"])
+
+    def test_refusal_without_detail_still_refuses(self):
+        registry, err = self._require({"ok": False})
+        self.assertIsNone(registry)
+        self.assertFalse(err["ok"])
+        self.assertTrue(err["error"].startswith("Channel registry refused the message"))
+
+    def test_non_dict_answer_is_refused(self):
+        registry, err = self._require("controller unreachable")
+        self.assertIsNone(registry)
+        self.assertFalse(err["ok"])
+        self.assertIn("controller unreachable", err["error"])
+
 
 class TestRecallAndContextSubscriptions(_ChannelTestBase):
     """Subscribed channels join ``memory_recall`` and ``workstream_context``."""

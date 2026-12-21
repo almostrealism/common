@@ -228,6 +228,40 @@ def use_channel(workspace_id: str, channel: str, workstream_id: str = "") -> dic
     })
 
 
+def require_writable_channel(write_noun: str, content_noun: str, workspace_id: str,
+                             channel: str, workstream_id: str = "") -> tuple:
+    """Record a write to a channel and refuse it when the channel cannot take it.
+
+    The one gate every channel write passes through (``memory_store`` and
+    ``send_message``): the controller's registry creates an unknown,
+    well-formed channel on first use, and the write is refused when the
+    registry refuses it (e.g. the per-workspace cap) or the channel is archived.
+
+    Args:
+        write_noun: What is being written, for the refusal text ("write",
+            "message").
+        content_noun: What an archived channel refuses, plural ("memories",
+            "messages").
+        workspace_id: The channel's workspace.
+        channel: The normalized channel name.
+        workstream_id: The writing workstream, else the token's.
+
+    Returns:
+        ``(registry_answer, None)`` when the write may proceed, where the
+        answer carries ``created``; ``(None, error_dict)`` when it is refused.
+    """
+    registry = use_channel(workspace_id, channel, workstream_id)
+    if not isinstance(registry, dict) or registry.get("ok") is False:
+        detail = registry.get("error") if isinstance(registry, dict) else registry
+        return None, {"ok": False,
+                      "error": f"Channel registry refused the {write_noun}: {detail}"}
+    if registry.get("archived"):
+        return None, {"ok": False,
+                      "error": f"Channel '{channel}' is archived: it stays readable "
+                               f"but refuses new {content_noun}."}
+    return registry, None
+
+
 def channel_path(workspace_id: str, channel: str, suffix: str = "") -> str:
     """The controller path of a channel, optionally followed by ``/suffix``."""
     path = f"/api/channels/{quote(workspace_id, safe='')}/{quote(channel, safe='')}"

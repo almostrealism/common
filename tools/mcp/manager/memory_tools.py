@@ -455,23 +455,13 @@ def _channel_destination(channel: str, workstream_id: str, repo_url: str,
                      "repo_url/branch, not both. Store twice to keep a note "
                      "in both places.",
         }
-    try:
-        name = channel_tools.normalize_channel_name(channel)
-    except ValueError as exc:
-        return None, "", {"ok": False, "error": str(exc)}
-    workspace, err = channel_tools.resolve_workspace(workstream_id=workstream_id)
+    workspace, name, err = channel_tools.resolve_channel(channel, workstream_id)
     if err:
         return None, "", err
-    registry = channel_tools.use_channel(workspace, name, workstream_id)
-    if not isinstance(registry, dict) or registry.get("ok") is False:
-        detail = registry.get("error") if isinstance(registry, dict) else registry
-        return None, "", {"ok": False, "error": f"Channel registry refused the write: {detail}"}
-    if registry.get("archived"):
-        return None, "", {
-            "ok": False,
-            "error": f"Channel '{name}' is archived: it stays readable but "
-                     "refuses new memories.",
-        }
+    registry, err = channel_tools.require_writable_channel(
+        "write", "memories", workspace, name, workstream_id)
+    if err:
+        return None, "", err
     origin = channel_tools.origin_fields(workstream_id)
     writer = server._find_workstream(origin["origin_workstream_id"]) \
         if origin["origin_workstream_id"] else None

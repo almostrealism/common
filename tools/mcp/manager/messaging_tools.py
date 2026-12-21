@@ -382,14 +382,10 @@ def _send_channel_message(text: str, channel: str, workstream_id: str, job_id: s
     server._require_workstream_in_scope(workstream_id)
     server._audit("send_message", workstream_id=workstream_id, job_id=job_id,
                   channel=name, activity=activity, text=text[:80])
-    # TODO(review): this refusal/archived check duplicates memory_tools.py; move it onto channel_tools.
-    registry = channel_tools.use_channel(workspace, name, workstream_id)
-    if not isinstance(registry, dict) or registry.get("ok") is False:
-        detail = registry.get("error") if isinstance(registry, dict) else registry
-        return {"ok": False, "error": f"Channel registry refused the message: {detail}"}
-    if registry.get("archived"):
-        return {"ok": False, "error": f"Channel '{name}' is archived: it stays readable "
-                                      "but refuses new messages."}
+    registry, err = channel_tools.require_writable_channel(
+        "message", "messages", workspace, name, workstream_id)
+    if err:
+        return err
     sender = _sender_identity(job_id)
     body: dict = {
         "text": text,
