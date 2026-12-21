@@ -19,9 +19,10 @@ The script reads a host's exposure through system commands (``ss``,
 ``PATH`` holding only stub versions of those commands, plus the few real
 tools the script itself needs, so the report is deterministic and nothing
 on the machine running the tests is consulted. The stub ``sudo`` runs its
-command unprivileged; the sudoers files and Docker daemon configuration are
-fixtures, located through the ``SUDOERS_FILE`` and ``DOCKER_DAEMON_JSON``
-overrides.
+command unprivileged; the sudoers files, Docker daemon configuration and
+system-wide tunnel configuration are fixtures, located through the
+``SUDOERS_FILE``, ``DOCKER_DAEMON_JSON`` and ``CLOUDFLARED_SYSTEM_CONFIG``
+overrides (the per-user tunnel configuration follows ``HOME``).
 
 What is pinned is what the inventory must not miss and must not leak:
 IPv6 addresses on macOS, UDP listeners, every uid 0 account, every
@@ -130,6 +131,7 @@ class SecurityInventoryTestBase(unittest.TestCase):
                     "dave ALL=(ALL) NOPASSWD: ALL\n#include sudoers\n")
         self._write(os.path.join(self.root, "host-stubhost"), "carol ALL=(ALL) ALL\n")
         self.daemon_json = os.path.join(self.root, "daemon.json")
+        self.system_tunnel_config = os.path.join(self.root, "etc-cloudflared", "config.yml")
 
     def _write(self, path, content):
         with open(path, "w") as handle:
@@ -147,6 +149,7 @@ class SecurityInventoryTestBase(unittest.TestCase):
             "HOME": self.root,
             "SUDOERS_FILE": self.sudoers,
             "DOCKER_DAEMON_JSON": self.daemon_json,
+            "CLOUDFLARED_SYSTEM_CONFIG": self.system_tunnel_config,
         }
         result = subprocess.run(
             [shutil.which("bash"), _SCRIPT], capture_output=True, text=True,
@@ -483,8 +486,8 @@ class LinuxInventoryTests(SecurityInventoryTestBase):
         out = self.run_inventory()
         self.assertIn("(sudo failed with exit 1; hostnames and services of %s NOT listed)"
                       % config, out)
-        self.assertIn("(sudo failed with exit 1; hostnames and services of "
-                      "/etc/cloudflared/config.yml NOT listed)", out)
+        self.assertIn("(sudo failed with exit 1; hostnames and services of %s NOT listed)"
+                      % self.system_tunnel_config, out)
         self.assertNotIn("app.example.com", out)
 
     def test_tunnel_config_read_failure_is_reported(self):
@@ -504,6 +507,25 @@ class LinuxInventoryTests(SecurityInventoryTestBase):
         self._stub("cloudflared", "exit 0")
         out = self.run_inventory()
         self.assertNotIn("hostnames and services", out)
+
+    def test_system_tunnel_config_is_listed_before_the_user_config(self):
+        user_config = self._tunnel_config()
+        os.mkdir(os.path.dirname(self.system_tunnel_config))
+        self._write(self.system_tunnel_config, textwrap.dedent("""\
+            ingress:
+              - hostname: system.example.com
+                service: http://localhost:7766?token=system-secret
+            """))
+        out = self.run_inventory()
+        system_heading = "hostnames and services of %s" % self.system_tunnel_config
+        user_heading = "hostnames and services of %s" % user_config
+        self.assertIn(system_heading, out)
+        self.assertIn(user_heading, out)
+        self.assertLess(out.index(system_heading), out.index(user_heading))
+        self.assertIn("hostname: system.example.com", out)
+        self.assertIn("service: http://localhost:7766?(removed)", out)
+        self.assertNotIn("system-secret", out)
+        self.assertIn("hostname: app.example.com", out)
 
 
 class LinuxInventoryWithoutPythonTests(SecurityInventoryTestBase):

@@ -19,6 +19,7 @@ run() { printf '$ %s\n' "$*"; "$@" 2>&1 || printf '(exit %s)\n' "$?"; }
 OS="$(uname -s)"
 DOCKER_DAEMON_JSON="${DOCKER_DAEMON_JSON:-/etc/docker/daemon.json}"
 SUDOERS_FILE="${SUDOERS_FILE:-/etc/sudoers}"
+CLOUDFLARED_SYSTEM_CONFIG="${CLOUDFLARED_SYSTEM_CONFIG:-/etc/cloudflared/config.yml}"
 SUDOERS_SEEN="|"
 
 # Daemon settings that decide what the Docker daemon exposes. Anything else in
@@ -250,7 +251,7 @@ fi
 
 section "Public tunnels"
 if have cloudflared; then
-    for config in /etc/cloudflared/config.yml "${HOME}/.cloudflared/config.yml"; do
+    for config in "${CLOUDFLARED_SYSTEM_CONFIG}" "${HOME}/.cloudflared/config.yml"; do
         sudo_probe "${config}"
         case "${PROBE}" in
             absent) continue ;;
