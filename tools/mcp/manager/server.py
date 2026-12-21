@@ -114,7 +114,7 @@ def _get_memory_client():
             return None
         try:
             from memory_http_client import MemoryHTTPClient
-            _memory_client = MemoryHTTPClient()
+            _memory_client = MemoryHTTPClient(scope_provider=lambda: _get_workspace_scopes() or None)
             print(f"ar-manager: Connected to ar-memory at {_memory_client.base_url}",
                   file=sys.stderr)
             return _memory_client
@@ -1503,6 +1503,11 @@ from memory_tools import (  # noqa: E402
     inference_health,
     consult,
 )
+from channel_tools import (  # noqa: E402
+    channel_list,
+    channel_update,
+)
+from syndication_tools import job_syndicate  # noqa: F401,E402
 from workspace_tools import (  # noqa: E402
     workspace_update_config,
     workspace_get_config,

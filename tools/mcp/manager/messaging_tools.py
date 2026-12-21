@@ -12,6 +12,7 @@ import hashlib
 import time
 from urllib.parse import quote
 
+import channel_tools
 import server
 from server import mcp
 
@@ -73,6 +74,7 @@ def send_message(
     job_id: str = "",
     activity: str = "",
     message_id: str = "",
+    channel: str = "",
 ) -> dict:
     """Send a message for archival, notification, and delivery to peers.
 
@@ -129,11 +131,22 @@ def send_message(
             correction-session agents do not need to pass it explicitly.
         message_id: Identity of this message, used to recognise a retry.
             Defaults to a digest of the sender, activity and text.
+        channel: A FlowTree memory channel (not a Slack channel) of your
+            workspace to post to instead of your workstream. Every
+            workstream subscribed to the channel receives the message in
+            its own conversation; the sender's workstream is recorded as
+            its origin. An unknown, well-formed name creates the channel
+            (``channel_created`` in the answer catches a typo); an archived
+            channel refuses the message. Sends are rate-limited per
+            workstream; a limited send answers ``ok=false`` with
+            ``retry_after_seconds``.
+            Defaults to empty (post to the workstream).
 
     Returns:
         Dictionary with ok=true on success or ok=false with error details.
         A recognised retry carries ``duplicate=true`` and the ``seq`` of
-        the message it repeated.
+        the message it repeated. A channel post also reports ``fanout``,
+        the number of subscribing workstreams it was delivered to.
     """
     server._require_scope("write")
 
@@ -220,6 +233,10 @@ def send_message(
                 " carries no workstream binding)",
             ],
         }
+
+    if channel:
+        return _send_channel_message(text, channel, effective_ws, effective_job,
+                                     effective_activity, message_id)
 
     if not effective_job and not workstream_id and not job_id:
         # The caller asked for automatic job-thread routing (passed
@@ -341,6 +358,49 @@ def send_message(
     if effective_activity:
         body["activity"] = effective_activity
     return server._controller_post(path, body)
+
+
+def _send_channel_message(text: str, channel: str, workstream_id: str, job_id: str,
+                          activity: str, message_id: str) -> dict:
+    """Post ``send_message`` text to a FlowTree memory channel.
+
+    The channel's workspace is the sender's own (see
+    :func:`channel_tools.resolve_workspace`); the sending workstream and job
+    travel with the message as its origin so the controller can exclude the
+    sender from the fan-out. The write is first recorded with the channel
+    registry, exactly as ``memory_store`` does, so the first message to an
+    unknown, well-formed channel creates it (``channel_created`` in the
+    answer) and an archived channel is refused before anything is sent.
+    """
+    workspace, name, err = channel_tools.resolve_channel(channel, workstream_id)
+    if err:
+        return err
+    err = (server._check_length(activity, "activity", server.MAX_SHORT_STRING_LEN)
+           or server._check_length(text, "text", server.MAX_CONTENT_LEN))
+    if err:
+        return err
+    server._require_workstream_in_scope(workstream_id)
+    server._audit("send_message", workstream_id=workstream_id, job_id=job_id,
+                  channel=name, activity=activity, text=text[:80])
+    registry, err = channel_tools.require_writable_channel(
+        "message", "messages", workspace, name, workstream_id)
+    if err:
+        return err
+    sender = _sender_identity(job_id)
+    body: dict = {
+        "text": text,
+        "sender": sender,
+        "messageId": message_id or _derived_message_id(sender, activity, text),
+        "workstreamId": workstream_id,
+    }
+    if job_id:
+        body["jobId"] = job_id
+    if activity:
+        body["activity"] = activity
+    result = channel_tools.post_channel_message(workspace, name, body)
+    if isinstance(result, dict):
+        result["channel_created"] = bool(registry.get("created"))
+    return result
 
 
 # The fixed set of block categories, mirroring io.flowtree.jobs.BlockReport.
@@ -571,6 +631,7 @@ def await_message(
     since: int = -1,
     timeout_seconds: int = DEFAULT_AWAIT_SECONDS,
     include_own: bool = False,
+    channel: str = "",
 ) -> dict:
     """Wait for a message from another agent working this workstream.
 
@@ -624,6 +685,11 @@ def await_message(
             the response says so.
         include_own: When true, messages you sent are returned as well.
             Defaults to false, so you do not hear your own echo.
+        channel: A FlowTree memory channel (not a Slack channel) of your
+            workspace to wait on instead of the workstream's conversation.
+            Channel messages also reach every subscribing workstream's own
+            conversation, so this is only needed to read a channel you do
+            not subscribe to. Defaults to empty.
 
     Returns:
         Dictionary with ``ok``, ``messages`` (oldest first, each with
@@ -640,10 +706,12 @@ def await_message(
     clamped = int(timeout_seconds) > MAX_AWAIT_SECONDS
     exclude = "" if include_own else _sender_identity(effective_job)
 
-    server._audit("await_message", workstream_id=effective_ws,
-                  job_id=effective_job, since=since, timeout_seconds=budget)
+    base, err = _mailbox_path(effective_ws, channel)
+    if err:
+        return err
+    server._audit("await_message", workstream_id=effective_ws, job_id=effective_job,
+                  channel=channel, since=since, timeout_seconds=budget)
 
-    base = f"/api/workstreams/{quote(effective_ws, safe='')}/mailbox"
     if exclude:
         base += f"?exclude={quote(exclude, safe='')}&"
     else:
@@ -704,6 +772,7 @@ def mailbox_peek(
     workstream_id: str = "",
     since: int = -1,
     limit: int = DEFAULT_PEEK_LIMIT,
+    channel: str = "",
 ) -> dict:
     """Show a workstream's conversation without waiting and without taking part in it.
 
@@ -728,6 +797,9 @@ def mailbox_peek(
             ``seq`` shows the first ``limit`` messages after it.
         limit: Most messages to return. Defaults to ``DEFAULT_PEEK_LIMIT``
             (20) and is capped at ``MAX_PEEK_LIMIT`` (200).
+        channel: A FlowTree memory channel (not a Slack channel) of your
+            workspace to show instead of the workstream's conversation.
+            Defaults to empty.
 
     Returns:
         Dictionary with ``ok``, ``messages`` (oldest first, each with
@@ -753,10 +825,12 @@ def mailbox_peek(
         return unresolved
 
     count = min(max(int(limit), 1), MAX_PEEK_LIMIT)
-    server._audit("mailbox_peek", workstream_id=effective_ws,
-                  job_id=effective_job, since=since, limit=count)
+    mailbox, err = _mailbox_path(effective_ws, channel)
+    if err:
+        return err
+    server._audit("mailbox_peek", workstream_id=effective_ws, job_id=effective_job,
+                  channel=channel, since=since, limit=count)
 
-    mailbox = f"/api/workstreams/{quote(effective_ws, safe='')}/mailbox"
     if int(since) < 0:
         # One more than is shown: older messages are held back exactly when
         # the controller still retains that extra one.
@@ -783,6 +857,26 @@ def mailbox_peek(
         "latest_seq": result["head"],
         "truncated": truncated,
     }
+
+
+def _mailbox_path(workstream_id: str, channel: str) -> tuple:
+    """The controller path of the conversation a reader asked for.
+
+    Args:
+        workstream_id: The resolved workstream of the reader.
+        channel: A FlowTree memory channel name, or empty for the
+            workstream's own conversation.
+
+    Returns:
+        ``(path, error_dict_or_None)``. A channel is looked up in the
+        reader's own workspace.
+    """
+    if not channel:
+        return f"/api/workstreams/{quote(workstream_id, safe='')}/mailbox", None
+    workspace, name, err = channel_tools.resolve_channel(channel, workstream_id)
+    if err:
+        return "", err
+    return channel_tools.channel_path(workspace, name, "mailbox"), None
 
 
 def _mailbox_read(path: str) -> dict:
