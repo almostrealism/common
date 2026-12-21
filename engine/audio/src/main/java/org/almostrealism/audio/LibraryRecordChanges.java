@@ -182,21 +182,38 @@ final class LibraryRecordChanges implements LibraryOrigins {
 		if (store == null) return;
 
 		store.pendingOrigins().forEach((identifier, origins) -> writes.locked(identifier, () -> {
-			boolean[] exists = { false };
-			change(identifier, details -> {
-				exists[0] = true;
-				boolean changed = false;
-				for (SampleOrigin o : origins) changed |= details.getOrigins().add(o);
-				return changed;
-			});
-
-			if (exists[0]) {
-				markApplied(identifier);
-			} else {
-				pendingOrigins.put(identifier, new ArrayList<>(origins));
-			}
+			if (carryHeldOrigins(identifier, origins)) markApplied(identifier);
 			return null;
 		}));
+	}
+
+	/**
+	 * Puts origins the store holds for an identifier into its record. Must be called under the
+	 * record's lock. When the record exists and lacks any of them, they are added and the
+	 * identifier is {@link #markApplied marked applied}, so the store keeps holding them until
+	 * that write has been flushed; when it does not exist, they are held pending until analysis
+	 * creates it.
+	 *
+	 * @param identifier the content identifier
+	 * @param origins    the origins the store holds for it
+	 * @return {@code true} if the record exists and already carried every one of the origins
+	 */
+	private boolean carryHeldOrigins(String identifier, List<SampleOrigin> origins) {
+		boolean[] exists = { false };
+		boolean added = change(identifier, details -> {
+			exists[0] = true;
+			boolean changed = false;
+			for (SampleOrigin o : origins) changed |= details.getOrigins().add(o);
+			return changed;
+		});
+
+		if (!exists[0]) {
+			pendingOrigins.put(identifier, new ArrayList<>(origins));
+			return false;
+		}
+
+		if (added) markApplied(identifier);
+		return !added;
 	}
 
 	/**
@@ -204,6 +221,12 @@ final class LibraryRecordChanges implements LibraryOrigins {
 	 * written before the flush began, since those records are now on disk. A record written
 	 * while the flush runs (or after it, by an analysis job still finishing) keeps its pending
 	 * origins held until a later flush.
+	 *
+	 * <p>Before forgetting them, the record is checked to still carry every origin the store
+	 * holds for it: a record deleted since it was written, and possibly created again by an
+	 * analysis that knew nothing of the origins, would otherwise lose them for good. Origins
+	 * the record lacks are added to it (and released after a later flush), and origins of a
+	 * record that no longer exists are held pending again until analysis creates it.</p>
 	 *
 	 * <p>An identifier stops being tracked only once the store has forgotten its pending
 	 * origins, so when the store fails to forget them the failure is thrown and a later
@@ -219,7 +242,12 @@ final class LibraryRecordChanges implements LibraryOrigins {
 		written.forEach((identifier, at) -> writes.locked(identifier, () -> {
 			if (!at.equals(appliedPendingOrigins.get(identifier))) return null;
 
-			if (!pendingOrigins.containsKey(identifier)) store.removePendingOrigins(identifier);
+			if (!pendingOrigins.containsKey(identifier)) {
+				List<SampleOrigin> held = store.pendingOrigins().getOrDefault(identifier, List.of());
+				// Otherwise re-marked or pending again, so the store keeps holding them
+				if (held.isEmpty() || carryHeldOrigins(identifier, held)) store.removePendingOrigins(identifier);
+			}
+
 			appliedPendingOrigins.remove(identifier, at);
 			return null;
 		}));

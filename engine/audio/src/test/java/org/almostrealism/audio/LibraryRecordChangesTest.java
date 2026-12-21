@@ -108,6 +108,67 @@ public class LibraryRecordChangesTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A record that carried a pending origin, then was deleted and created again by an
+	 * analysis that knew nothing of the origin, gets the origin back at the release instead
+	 * of the store forgetting it; the store holds it until a later release follows that write.
+	 */
+	@Test(timeout = 10000)
+	public void releaseRestoresOriginOfRecreatedRecord() {
+		Assert.assertTrue(changes.record("c", ORIGIN));
+		changes.writeWithPendingOrigins(new WaveDetails("c"), d -> records.put("c", d));
+		Assert.assertEquals(List.of(ORIGIN), records.get("c").getOrigins().all());
+
+		records.remove("c");
+		changes.writeWithPendingOrigins(new WaveDetails("c"), d -> records.put("c", d));
+		Assert.assertEquals(List.of(), records.get("c").getOrigins().all());
+
+		changes.releaseAppliedPendingOrigins(() -> { });
+		Assert.assertEquals(List.of(ORIGIN), records.get("c").getOrigins().all());
+		Assert.assertEquals("held until the restoring write is flushed",
+				List.of(ORIGIN), store.pendingOrigins().get("c"));
+
+		changes.releaseAppliedPendingOrigins(() -> { });
+		Assert.assertNull(store.pendingOrigins().get("c"));
+		Assert.assertEquals(List.of(ORIGIN), records.get("c").getOrigins().all());
+	}
+
+	/**
+	 * A record that carried a pending origin and was deleted before the release leaves the
+	 * origin held, in the store and pending, so the record analysis creates next carries it.
+	 */
+	@Test(timeout = 10000)
+	public void releaseKeepsOriginOfDeletedRecord() {
+		Assert.assertTrue(changes.record("d", ORIGIN));
+		changes.writeWithPendingOrigins(new WaveDetails("d"), d -> records.put("d", d));
+		Assert.assertEquals(List.of(), changes.pending("d"));
+
+		records.remove("d");
+		changes.releaseAppliedPendingOrigins(() -> { });
+		Assert.assertEquals(List.of(ORIGIN), store.pendingOrigins().get("d"));
+		Assert.assertEquals(List.of(ORIGIN), changes.pending("d"));
+
+		changes.writeWithPendingOrigins(new WaveDetails("d"), d -> records.put("d", d));
+		Assert.assertEquals(List.of(ORIGIN), records.get("d").getOrigins().all());
+
+		changes.releaseAppliedPendingOrigins(() -> { });
+		Assert.assertNull(store.pendingOrigins().get("d"));
+	}
+
+	/**
+	 * A record that already carries every origin the store holds needs no further write, so
+	 * one release forgets them.
+	 */
+	@Test(timeout = 10000)
+	public void releaseForgetsOriginOfRecordCreatedWithIt() {
+		Assert.assertTrue(changes.record("e", ORIGIN));
+		changes.writeWithPendingOrigins(new WaveDetails("e"), d -> records.put("e", d));
+
+		changes.releaseAppliedPendingOrigins(() -> { });
+		Assert.assertNull(store.pendingOrigins().get("e"));
+		Assert.assertEquals(List.of(ORIGIN), records.get("e").getOrigins().all());
+	}
+
+	/**
 	 * A {@link WaveDetailsStore} that holds only pending origins, in memory, and can be made
 	 * to fail their removal the way a store fails when it cannot rewrite them.
 	 */
