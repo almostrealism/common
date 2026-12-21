@@ -456,6 +456,32 @@ public class RemediationStateStore extends ControllerDatabase {
      */
     public synchronized Decision evaluateSubmission(String workstreamId, int budget, String triggerCommit,
                                                     ReviewActivity activity, String dispatchId) {
+        return evaluateSubmission(workstreamId, budget, triggerCommit, activity, dispatchId, false);
+    }
+
+    /**
+     * Decides, atomically, whether a remediation submission should be dispatched,
+     * as {@link #evaluateSubmission(String, int, String, ReviewActivity, String)}
+     * does, treating a pass a person requested as a person's act.
+     *
+     * <p>A person's request resets the count exactly as a commit the loop did not
+     * produce does, before the cap is tested, so it is never refused by the cap
+     * and auto-dispatch can resume after it. It is then counted and recorded as the
+     * last dispatch like any other pass, and the repeat check and fail-closed
+     * reading still apply to it.</p>
+     *
+     * @param workstreamId      the workstream (branch / PR) key
+     * @param budget            the per-PR cap; non-positive disables it
+     * @param triggerCommit     the commit that triggered the submission, or {@code null}
+     * @param activity          the review activity the pass would run against, or
+     *                          {@code null} when it is unknown
+     * @param dispatchId        a fresh identity for this submission, or {@code null}
+     * @param requestedByPerson whether a person requested this pass
+     * @return the submit-time decision; never {@code null}
+     */
+    public synchronized Decision evaluateSubmission(String workstreamId, int budget, String triggerCommit,
+                                                    ReviewActivity activity, String dispatchId,
+                                                    boolean requestedByPerson) {
         if (!isOpen() || workstreamId == null || workstreamId.isEmpty()) {
             return Decision.DISPATCH;
         }
@@ -468,13 +494,14 @@ public class RemediationStateStore extends ControllerDatabase {
             return Decision.UNAVAILABLE;
         }
         if (state == null) state = RemediationState.empty(workstreamId);
-        if (!state.wasProducedByRemediationPass(triggerCommit)) {
+        if (requestedByPerson || !state.wasProducedByRemediationPass(triggerCommit)) {
             state = state.afterForeignCommitReset();
         }
         if (state.budgetExhausted(budget)) {
             return claimNotification(state) ? Decision.BUDGET_SPENT_NOTIFY
                     : Decision.BUDGET_SPENT_SILENT;
         }
+        // TODO(review): decide whether a person's requested pass should skip this repeat check too
         if (state.isRepeatOf(triggerCommit, activity)) {
             if (!state.isLastPassSettled()) return Decision.ALREADY_REVIEWED;
             return activity.hasWaitingThreads() ? Decision.UNANSWERED_THREADS : Decision.ALREADY_SETTLED;

@@ -62,7 +62,10 @@ import java.util.function.Function;
  * A commit the loop did not produce — a person's push, or a manually submitted
  * job's commit — resets the count, so the cap bounds the self-sustaining loop
  * (a pass commits, its commit triggers the next pass) without ever interrupting
- * a PR a person is actively pushing to. A review triggered by a review pass's
+ * a PR a person is actively pushing to. A pass a person requests by Slack command
+ * ({@code /flowtree review}) resets the count the same way and is never refused
+ * by the cap: the cap pauses auto-dispatch pending a person, and that is the
+ * person acting. A review triggered by a review pass's
  * own commit is <em>not</em> skipped: it is dispatched and counts toward the
  * cap, which is what ends the loop on its own (a pass that finds nothing commits
  * nothing, so nothing triggers another pass).</p>
@@ -295,11 +298,35 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
      */
     public Admission admit(String workstreamId, boolean remediationPass, String triggerCommit,
                            String passLabel) {
+        return admit(workstreamId, remediationPass, triggerCommit, passLabel, false);
+    }
+
+    /**
+     * Decides a submission as {@link #admit(String, boolean, String, String)}
+     * does, treating a pass a person requested as a person's act: it is never
+     * refused by the per-PR cap, and it resets the count the way a commit the
+     * loop did not produce does, so auto-dispatch resumes after it. The repeat
+     * check still applies to it.
+     *
+     * <p>{@code requestedByPerson} is never read from a request body. Only the
+     * controller's in-process submission path for a person's Slack command
+     * ({@code FlowTreeApiEndpoint.submit}) sets it, so neither CI nor an agent,
+     * which reach the controller over {@code POST /api/submit}, can claim it.</p>
+     *
+     * @param workstreamId      the workstream (branch / PR) key
+     * @param remediationPass   whether this is a remediation-pass submission
+     * @param triggerCommit     the commit that triggered the submission, or {@code null}
+     * @param passLabel         the submitter's label for the pass, or {@code null}
+     * @param requestedByPerson whether a person requested the pass through Slack
+     * @return the admission; never {@code null}
+     */
+    public Admission admit(String workstreamId, boolean remediationPass, String triggerCommit,
+                           String passLabel, boolean requestedByPerson) {
         if (store == null || !remediationPass || workstreamId == null || workstreamId.isEmpty()) {
             return new Admission(remediationPass, triggerCommit, null, null);
         }
         String dispatchId = UUID.randomUUID().toString();
-        Skip skip = evaluate(workstreamId, triggerCommit, passLabel, dispatchId);
+        Skip skip = evaluate(workstreamId, triggerCommit, passLabel, dispatchId, requestedByPerson);
         if (skip != null) {
             log("Skipping job submission for workstream " + workstreamId + ": " + skip.reason());
             return new Admission(true, triggerCommit, null, skip);
@@ -316,13 +343,15 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
      * @param triggerCommit the commit that triggered the submission, or {@code null}
      * @param passLabel     the submitter's label for the pass, or {@code null}
      * @param dispatchId    the identity to record for the dispatch, when it dispatches
+     * @param requestedByPerson whether a person requested the pass, which resets the count
      * @return the skip, or {@code null} to dispatch
      */
-    private Skip evaluate(String workstreamId, String triggerCommit, String passLabel, String dispatchId) {
+    private Skip evaluate(String workstreamId, String triggerCommit, String passLabel, String dispatchId,
+                          boolean requestedByPerson) {
         PullRequestEscalation pr = pullRequest.apply(workstreamId);
         ReviewActivity activity = pr == null ? null : pr.reviewActivity(passLabel);
-        RemediationStateStore.Decision decision =
-                store.evaluateSubmission(workstreamId, budget, triggerCommit, activity, dispatchId);
+        RemediationStateStore.Decision decision = store.evaluateSubmission(workstreamId, budget,
+                triggerCommit, activity, dispatchId, requestedByPerson);
         if (decision == RemediationStateStore.Decision.BUDGET_SPENT_NOTIFY
                 && !notifyCapReached(workstreamId)) {
             warn("Cap-reached ping for workstream " + workstreamId

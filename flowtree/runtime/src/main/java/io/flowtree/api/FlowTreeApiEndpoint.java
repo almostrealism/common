@@ -811,7 +811,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         if (workspaceConfigResp != null) return workspaceConfigResp;
         if (Method.POST.equals(method)) {
             if ("/api/submit".equals(uri)) {
-                return handleSubmit(readBody(session), null);
+                return handleSubmit(readBody(session), null, false);
             }
 
             if (GitHubWebhookHandler.PATH.equals(uri)) {
@@ -848,7 +848,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
                 } else if ("/blocked".equals(suffix)) {
                     return blockedEndpointHandler().handlePost(session, jobId);
                 } else if ("/submit".equals(suffix)) {
-                    return handleSubmit(readBody(session), workstreamId);
+                    return handleSubmit(readBody(session), workstreamId, false);
                 } else if ("/update".equals(suffix)) {
                     return workstreamRegistrationHandler().handleUpdate(session, workstreamId);
                 } else if ("/settled-ci".equals(suffix)) {
@@ -920,9 +920,11 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      *
      * @param body             the request body, or {@code null} when it could not be read
      * @param pathWorkstreamId the workstream identifier from the URL path (fallback)
+     * @param byPerson         whether a person's Slack command submitted the job in-process
+     *                         ({@link #submit}); never set from the request body
      * @return JSON response with {@code ok}, {@code jobId}, and {@code workstreamId}
      */
-    private Response handleSubmit(String body, String pathWorkstreamId) {
+    private Response handleSubmit(String body, String pathWorkstreamId, boolean byPerson) {
         if (body == null) {
             return errorResponse("Failed to read request body");
         }
@@ -1065,7 +1067,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         boolean remediationPass = JsonFieldExtractor.getBoolean(body, "remediationPass", false);
         String triggerCommit = JsonFieldExtractor.extractString(body, "triggerCommit");
         RemediationBudgetGuard.Admission admission = remediationGuard.admit(workstreamId, remediationPass,
-                triggerCommit, JsonFieldExtractor.extractString(body, "description"));
+                triggerCommit, JsonFieldExtractor.extractString(body, "description"), byPerson);
         RemediationBudgetGuard.Skip remediationSkip = admission.skip();
         if (remediationSkip != null) {
             return newFixedLengthResponse(Response.Status.OK, "application/json", "{\"ok\":true,"
@@ -1312,11 +1314,14 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
     }
 
     /**
-     * Submits a job from a JSON request body by exactly the path
-     * {@code POST /api/submit} takes, so an in-process submitter (a Slack
-     * command, for one) is held to every submit-time guard: the test-execution
-     * limits, the per-PR remediation cap, the git-identity and no-agents
-     * checks, and the stale-submission guard. A guard that skips the job
+     * Submits a job a person requested by Slack command from a JSON request
+     * body by exactly the path {@code POST /api/submit} takes, so it is held to
+     * every submit-time guard — the test-execution limits, the git-identity and
+     * no-agents checks, and the stale-submission guard — except the per-PR
+     * remediation cap: being a person's act, it resets that count instead
+     * ({@link RemediationBudgetGuard#admit(String, boolean, String, String, boolean)}).
+     * Only this in-process path carries that exemption; a body that claims a
+     * Slack {@code submittedBy} over HTTP gets none. A guard that skips the job
      * answers {@code skipped: true} with its {@code reason}.
      *
      * @param body the request body, with the same fields {@code POST /api/submit} accepts
@@ -1324,7 +1329,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      */
     @Override
     public String submit(String body) {
-        try (InputStream data = handleSubmit(body, null).getData()) {
+        try (InputStream data = handleSubmit(body, null, true).getData()) {
             return new String(data.readAllBytes(), StandardCharsets.UTF_8);
         } catch (IOException e) {
             return "{\"ok\":false,\"error\":\"" + JsonFieldExtractor.escapeJson(e.getMessage()) + "\"}";
