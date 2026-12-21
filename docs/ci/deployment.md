@@ -141,7 +141,7 @@ retires any `flowtree-agent-N` Server container an older deploy left behind,
 and then asserts that none remains (`docker ps -aq --filter
 'name=^/?flowtree-agent-'` must print nothing). `rebuild.sh --agents` starts no
 agent and reads no agent credentials. A running agent changes only when
-`deploy-macos-agent` (below) reinstalls the host Server, which bundles the
+`deploy-agent` (below) reinstalls the host Servers, which bundle the
 flowtree JARs — so a change under `flowtree/agents` (the tool policy a
 coding-agent session runs under, for instance) reaches agents through that job.
 Answer `false` to the `redeploy_agents` input when dispatching to deploy the
@@ -153,7 +153,7 @@ cannot read (which the wait loop counts as zero), and also on an unreachable
 controller, since losing it proves nothing about the host Servers' jobs. In
 `deploy` the guard runs whenever the drain ran: a controller that was already
 unreachable is one the stack deploy may be there to repair. In
-`deploy-macos-agent` the guard is gated on `skip_drain` alone, and closing
+each `deploy-agent` leg the guard is gated on `skip_drain` alone, and closing
 intake is itself required: when the `POST` fails, whether because the controller
 is unreachable or because it answered an error, the quiesce step fails the job
 before `install.sh` unless `skip_drain` is set. Reinstalling the host Server
@@ -214,38 +214,128 @@ workflow wiring.
 The `deploy` job passes no agent env file: `rebuild.sh --agents` needs no agent
 credentials, and `FLOWTREE_AGENT_ENV` is read by `rebuild.sh` only for
 `--with-llm`. The host Server's own env file (`agent.env` beside its install,
-or `FLOWTREE_MACOS_AGENT_ENV`) belongs to `deploy-macos-agent`.
+or `FLOWTREE_MACOS_AGENT_ENV` on a Mac) belongs to `deploy-agent`.
 
-**The host Server is the second job, on a third runner.** The machine runs one
-FlowTree host Server — a JVM under launchd — with a native Node (Metal, for
-jobs that require `platform=macos`) plus Colima Nodes that start one worker
-container per job. `deploy-macos-agent` is the whole agent deploy for the
-host: `flowtree/runtime/agent/macos/install.sh` rebuilds the JARs and the
-worker image (into the Colima context its node list names, in the agent
-account's Colima) and restarts the Server, so that account needs its own
-Colima (a LaunchDaemon with `UserName` set to it) and `docker` on its tool
-PATH. It `needs: deploy` (two drains
-racing would let one job reopen intake while the other is still rebuilding),
-is gated on the same `DEPLOY_AGENTS` decision, and shares the `production`
-environment (one approval covers both jobs). It asks for
-`[self-hosted, macos, ar-deploy-agent]` — **not** `ar-deploy` — because the
-agent runs as the `worker` account and the job writes that account's install
-directory and restarts that account's process; only the owner can do either.
-A runner registered as the Docker owner would install into the Docker owner's
-home, so the job checks `id -un` against the expected account (`worker` by
-default, overridable with the repository variable
-`FLOWTREE_MACOS_AGENT_ACCOUNT`) and fails before `install.sh` runs if they do
-not match. Never add `ar-deploy-agent` to the `ar-deploy` runner; register a
-separate runner as `worker` (see `tools/ci/macos/README.md`, "Deploying the
+**The host Servers are the second job, once per agent host, each on that
+host's own runner.** Every agent host runs one FlowTree host Server — a JVM
+under launchd on macOS, under systemd on Linux — with host Nodes (which run
+jobs with the host's GPU: Metal, or CUDA) and container Nodes that start one
+worker container per job. `deploy-agent` is the whole agent deploy: a matrix
+over the agent hosts, one repository variable per host,
+`FLOWTREE_AGENT_HOST_<SERVER>` (the server upper-cased, `-` becoming `_`),
+holding `{"server", "os", "account"}`, which `deploy` gathers into the matrix.
+Its leg for each host runs on the
+runner labelled `ar-deploy-agent-<server>` and runs
+`flowtree/runtime/agent/<os>/install.sh`, which rebuilds the JARs and the
+worker image and restarts the Server. Nobody writes the variables by hand:
+the install of a host's deploy-agent runner writes its host's variable once
+the runner is online (`runner_role_publish_instance` in
+`tools/ci/runner-role.sh`), so adding a machine never edits this workflow.
+GitHub has no conditional write of a variable, which is why each host has a
+variable of its own: hosts installed at the same time never write the same
+one, so none can drop another's entry, as a shared list updated by read and
+write back could. The install still reads its variable back after each write
+and repeats the write until it holds the entry, which covers two installs of
+the same host at once. A Linux machine joins with one command,
+`tools/bin/fleet linux host` (see `tools/ci/linux/README.md`); a Mac with
+`tools/bin/fleet macos install --instance deploy-agent-<server>` once its
+account and Colima are set up (see `tools/ci/macos/README.md`, "Deploying the
 native macOS agent").
 
-The agent host may be a different machine from the controller's: the host
-Server is installed wherever the single `ar-deploy-agent` runner runs. Both
-agent jobs then reach the controller through the repository variable
-`FLOWTREE_AGENT_CONTROLLER_URL`, read before `FLOWTREE_LOCAL_CONTROLLER_URL`,
-because `localhost` on the agent host is not the controller (see
-`tools/ci/macos/README.md`, "An agent host that is not the controller's
-machine").
+**Migrating a fleet listed in `FLOWTREE_AGENT_HOSTS`.** Hosts installed before
+the per-host variables were introduced are listed only in the old shared
+variable `FLOWTREE_AGENT_HOSTS`, a JSON array of the same
+`{"server", "os", "account"}` entries. `deploy` does not read its hosts, and
+while it exists a deploy with `DEPLOY_AGENTS` true refuses to start, so a
+partly migrated fleet is never deployed with the unmigrated hosts left out.
+Migrate once, as an administrator of the repository, by copying every entry
+into the variable named for its server and then deleting the old variable.
+Each entry is first checked against the shape `deploy` accepts (below), and
+one that does not match is not copied. A server listed a second time is not
+copied either: both entries name the same variable, so the second would
+silently replace the first. The old variable is deleted only when it was
+read, every entry was well formed, no server was listed twice and every copy
+succeeded; otherwise it is kept, so after fixing the list a failed or partial
+copy can simply be run again:
+
+```bash
+repo=OWNER/REPO
+copied=no
+seen=" "
+if entries="$(set -o pipefail
+              gh variable get FLOWTREE_AGENT_HOSTS --repo "${repo}" | jq -c '.[]')" &&
+   [ -n "${entries}" ]; then
+    copied=yes
+    while read -r entry; do
+        if ! jq -e 'type == "object" and (keys == ["account", "os", "server"])
+                and (.server | type == "string" and test("^[a-z0-9][a-z0-9-]*$"))
+                and (.os == "macos" or .os == "linux")
+                and (.account | type == "string" and test("^[a-z_][a-z0-9._-]*$"))
+                and .account != "root"' <<<"${entry}" >/dev/null; then
+            echo "not copied, malformed: ${entry}" >&2
+            copied=no
+            continue
+        fi
+        server="$(jq -r .server <<<"${entry}")" || { copied=no; continue; }
+        name="FLOWTREE_AGENT_HOST_$(printf '%s' "${server//-/_}" | tr '[:lower:]' '[:upper:]')"
+        case "${seen}" in
+            *" ${name} "*) echo "not copied, server listed twice: ${entry}" >&2
+                           copied=no
+                           continue ;;
+        esac
+        seen="${seen}${name} "
+        gh variable set "${name}" --repo "${repo}" --body "${entry}" || copied=no
+    done <<<"${entries}"
+fi
+if [ "${copied}" = yes ]; then
+    gh variable delete FLOWTREE_AGENT_HOSTS --repo "${repo}"
+else
+    echo "FLOWTREE_AGENT_HOSTS kept: it could not be read, an entry is malformed or repeated, or a copy failed" >&2
+fi
+```
+
+Re-running a host's deploy-agent runner install writes the same variable for
+that host, so a host can also be migrated by reinstalling its runner. This
+one-time copy is the only time the variables are written by hand.
+
+`deploy-agent` `needs: deploy`, is gated on the same `DEPLOY_AGENTS`
+decision, and shares the `production` environment (one approval covers every
+job). When `DEPLOY_AGENTS` is true, `deploy` refuses to start while the old
+`FLOWTREE_AGENT_HOSTS` variable exists (its migration, above, is unfinished),
+and unless at least one `FLOWTREE_AGENT_HOST_<SERVER>` variable exists and every one holds
+exactly the shape `runner_role_publish_host` writes — a `server` the fleet
+installers' `--instance` would accept (lowercase letters, digits and `-`), so
+a `deploy-agent-<server>` runner can exist for it, an `os` of `macos` or `linux`, and an `account` the fleet
+installers' `--user` would accept (lowercase, never `root`),
+and the variable named for that `server`, so no server is listed twice,
+since each leg runs on its server's `ar-deploy-agent-<server>` label and a
+repeated server would reinstall one host twice ("Collect the agent hosts to
+deploy to", before intake is closed): GitHub
+rejects an empty or unparseable matrix, and a malformed entry fails its leg,
+only after `deploy` has rebuilt the stack, and an operator with no host
+listed yet deploys the stack alone with `redeploy_agents=false`. Each leg brackets its install with its own quiesce, drain, `--confirm`
+and reopen, and the legs run one at a time (`max-parallel: 1`): parallel legs
+would let one reopen intake while another is still rebuilding, and a fresh job
+could then land on a host Server moments before it is restarted. Run one at a
+time, intake is closed only while a host is actually being replaced, and a
+listed host whose runner is offline holds up only the legs behind it, never
+job intake. After the install, the leg checks on the host that the build it
+installed is the commit it checked out (`verify-deployed-build.sh`).
+
+The leg asks for `ar-deploy-agent-<server>` — **not** `ar-deploy` — because
+the agent runs as the host's service account (`flowtree` on hosts set up by
+`fleet linux host`, `worker` on the first Mac) and the job writes that
+account's install directory and restarts that account's process; only the
+owner can do either. A runner registered as another account would install into
+that account's home, so the leg checks `id -un` against the account the host's
+entry records and fails before `install.sh` runs if they do not match. Never
+add `ar-deploy-agent` to the `ar-deploy` runner.
+
+Agent hosts are usually not the controller's machine: the agent jobs reach the
+controller through the repository variable `FLOWTREE_AGENT_CONTROLLER_URL`,
+read before `FLOWTREE_LOCAL_CONTROLLER_URL`, because `localhost` on an agent
+host is not the controller (see `tools/ci/macos/README.md`, "An agent host
+that is not the controller's machine").
 
 The agent is a **LaunchDaemon in the system domain** (`UserName: worker`),
 registered once by an administrator, and the job needs no launchd privilege:

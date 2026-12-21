@@ -154,6 +154,8 @@ assemble_runtime() {
     fi
 
     mkdir -p "${AGENT_HOME}/bin" "${AGENT_HOME}/conf" "${AGENT_HOME}/logs"
+    # Repairs a directory an earlier run made under a looser umask; register-unit.sh refuses those.
+    chmod go-w "${AGENT_HOME}" "${AGENT_HOME}/bin" "${AGENT_HOME}/conf" "${AGENT_HOME}/logs"
 
     staging="${AGENT_HOME}/lib.staging"
     rm -rf "${staging}"
@@ -383,8 +385,12 @@ require_account_access() {
 
 # Installs the module's agent.properties with the operator's node list
 # appended. Assembled beside its destination and moved over it, so a Server
-# restarting at this moment reads either the old file or the new one.
+# restarting at this moment reads either the old file or the new one. A
+# temporary file an interrupted install left behind is removed first and the
+# new one given a set mode, so a loose mode it carried is never renamed into
+# the agent.properties the Server trusts.
 install_agent_properties() {
+    rm -f "${AGENT_HOME}/conf/agent.properties.new"
     {
         cat "${MODULE_DIR}/conf/agent.properties"
         if [ -f "${NODES_FILE:-}" ]; then
@@ -393,5 +399,6 @@ install_agent_properties() {
             cat "${NODES_FILE}"
         fi
     } > "${AGENT_HOME}/conf/agent.properties.new"
-    mv "${AGENT_HOME}/conf/agent.properties.new" "${AGENT_HOME}/conf/agent.properties"
+    chmod 644 "${AGENT_HOME}/conf/agent.properties.new"
+    mv -f "${AGENT_HOME}/conf/agent.properties.new" "${AGENT_HOME}/conf/agent.properties"
 }

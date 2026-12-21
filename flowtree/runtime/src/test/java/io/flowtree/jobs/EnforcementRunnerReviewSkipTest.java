@@ -101,4 +101,32 @@ public class EnforcementRunnerReviewSkipTest extends TestSuiteBase {
         assertEquals("the review session must run once when there are changes",
                 1, job.correctionRules().stream().filter("review"::equals).count());
     }
+
+    /**
+     * A job whose work was only in a dependent repository leaves the primary
+     * checkout unchanged. None of the phases that review the primary checkout's
+     * changes — and could commit to it — runs then, while a rule outside that set
+     * still does.
+     */
+    @Test(timeout = 30000)
+    public void primaryChangeRulesAreSkippedWhenPrimaryMadeNoChanges() {
+        SpyJob job = new SpyJob(false);
+        for (String name : EnforcementRunner.PRIMARY_CHANGE_RULES) {
+            job.addEnforcementRule(EnforcementRule.singleFire(name, "fix " + name));
+        }
+        job.addEnforcementRule(EnforcementRule.singleFire("custom-check", "fix it"));
+        job.runEnforcementRules();
+        assertEquals(List.of("custom-check"), job.correctionRules());
+    }
+
+    /** The same phases run when the primary phase did change the primary checkout. */
+    @Test(timeout = 30000)
+    public void primaryChangeRulesRunWhenPrimaryMadeChanges() {
+        SpyJob job = new SpyJob(true);
+        job.addEnforcementRule(EnforcementRule.singleFire("organizational-placement", "fix placement"));
+        job.addEnforcementRule(EnforcementRule.singleFire("object-oriented-design", "fix design"));
+        job.runEnforcementRules();
+        assertTrue(job.correctionRules().contains("organizational-placement"));
+        assertTrue(job.correctionRules().contains("object-oriented-design"));
+    }
 }

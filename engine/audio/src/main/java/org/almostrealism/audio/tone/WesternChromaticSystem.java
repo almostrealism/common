@@ -16,6 +16,8 @@
 
 package org.almostrealism.audio.tone;
 
+import java.util.List;
+
 /**
  * The Western 12-tone chromatic pitch system: the one {@link PitchSystem} in
  * production use. It wraps {@link WesternChromatic} as its {@link KeyPosition}
@@ -87,6 +89,14 @@ public final class WesternChromaticSystem implements PitchSystem<WesternChromati
 
 	@Override
 	public KeyNaming defaultNaming() { return naming; }
+
+	/**
+	 * Offers the major and natural-minor shapes, the two modes the key estimator reports.
+	 *
+	 * @return the major and minor scale shapes
+	 */
+	@Override
+	public List<ScaleShape> scaleShapes() { return List.of(WesternScales.majorShape(), WesternScales.minorShape()); }
 
 	@Override
 	public WesternChromatic keyPosition(int absolutePosition) {

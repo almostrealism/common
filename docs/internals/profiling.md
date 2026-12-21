@@ -130,8 +130,9 @@ profile("my_profile", (OperationList) op.optimize())
 active.** An operation compiled earlier — a warm-up run, or a prior run whose signature is
 still in the JVM-wide instruction cache — is served from cache without recompiling, so no
 source is recorded and `get_source` returns nothing for it. To force a fresh compile when a
-warm-up is unavoidable, set `ScopeSettings.enableInstructionSetReuse = false` around the
-profiled `get(...)`.
+warm-up is unavoidable, clear the shared cache with
+`Hardware.getLocalHardware().getComputer().evictAllInstructions()` before the profiled
+`get(...)`. `ScopeSettings.enableInstructionSetReuse` cannot be changed while the JVM runs.
 
 ### Inspecting Source with ar-profile-analyzer
 

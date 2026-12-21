@@ -20,6 +20,7 @@ import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.JsonFieldExtractor;
 import io.flowtree.controller.JobLifecycleRecorder;
+import io.flowtree.github.CiTrigger;
 import io.flowtree.jobs.JobCompletionEvent;
 import io.flowtree.slack.NotifierRegistry;
 import org.almostrealism.io.ConsoleFeatures;
@@ -147,7 +148,9 @@ final class StatusEventHandler implements ConsoleFeatures {
             autoPrPublisher.discard(jobId);
         }
 
-        settledCiHandler.onJobCompleted(workstreamId, event);
+        // A refused start is reported on the pull request with the pass's outcome.
+        event.withSettledCiRefused(
+                settledCiHandler.onJobCompleted(workstreamId, event) == CiTrigger.Outcome.FAILED);
 
         // Every status event is also a liveness signal, so the stuck-job
         // scanner sees progress without the agent posting anything extra.

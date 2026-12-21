@@ -19,6 +19,7 @@ package org.almostrealism.ml.test;
 import io.almostrealism.code.Precision;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
+import org.almostrealism.persist.assets.Asset;
 import org.almostrealism.persist.assets.CollectionEncoder;
 import org.almostrealism.protobuf.Collections;
 import org.almostrealism.util.TestSuiteBase;
@@ -29,6 +30,9 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
 
 /**
  * Pins that a weight library is read from where it was written.
@@ -180,5 +184,96 @@ public class StateDictionaryLocationTest extends TestSuiteBase {
 				valuesOf(located, "first"), 0.0);
 		Assert.assertArrayEquals(valuesOf(parsed, "second"),
 				valuesOf(located, "second"), 0.0);
+	}
+
+	/**
+	 * Creates a dictionary whose loading fails with the given {@link Error}, and whose
+	 * {@link StateDictionary#destroy()} counts its calls, releases the dictionary and then runs
+	 * {@code cleanup}, which may itself throw.
+	 *
+	 * @param failure   what locating the weights throws
+	 * @param cleanup   what releasing them does after the release, possibly throwing
+	 * @param destroyed counts the releases
+	 * @return never; the constructor always fails
+	 * @throws IOException never; declared by the constructor
+	 */
+	private StateDictionary failingLoad(Error failure, Runnable cleanup,
+										AtomicInteger destroyed) throws IOException {
+		return new StateDictionary(new ArrayList<Asset>()) {
+			@Override
+			public Stream<File> files() {
+				throw failure;
+			}
+
+			@Override
+			public void destroy() {
+				destroyed.incrementAndGet();
+				super.destroy();
+				cleanup.run();
+			}
+		};
+	}
+
+	/**
+	 * An {@link Error} while loading, such as running out of memory part way through a large
+	 * checkpoint, still releases what was located: the dictionary is never returned, so nothing
+	 * else could. The error itself reaches the caller unchanged.
+	 */
+	@Test(timeout = 60000)
+	public void anErrorWhileLoadingReleasesTheDictionary() throws IOException {
+		OutOfMemoryError failure = new OutOfMemoryError("simulated");
+		AtomicInteger destroyed = new AtomicInteger();
+
+		try {
+			failingLoad(failure, () -> { }, destroyed);
+			Assert.fail("Loading should have failed");
+		} catch (OutOfMemoryError e) {
+			Assert.assertSame(failure, e);
+			Assert.assertEquals(0, e.getSuppressed().length);
+		}
+
+		Assert.assertEquals(1, destroyed.get());
+	}
+
+	/**
+	 * When releasing a dictionary whose loading failed fails too, the loading failure is still
+	 * what reaches the caller, carrying the release's failure as a suppressed exception.
+	 */
+	@Test(timeout = 60000)
+	public void aFailedReleaseIsSuppressedByTheLoadingError() throws IOException {
+		StackOverflowError failure = new StackOverflowError("simulated");
+		IllegalStateException cleanup = new IllegalStateException("release failed");
+		AtomicInteger destroyed = new AtomicInteger();
+
+		try {
+			failingLoad(failure, () -> { throw cleanup; }, destroyed);
+			Assert.fail("Loading should have failed");
+		} catch (StackOverflowError e) {
+			Assert.assertSame(failure, e);
+			Assert.assertArrayEquals(new Throwable[] { cleanup }, e.getSuppressed());
+		}
+
+		Assert.assertEquals(1, destroyed.get());
+	}
+
+	/**
+	 * When releasing a dictionary whose loading failed throws that very same error again, as
+	 * the JVM does when it reuses a preallocated {@link OutOfMemoryError}, the error reaches the
+	 * caller unchanged rather than being replaced by a self-suppression failure.
+	 */
+	@Test(timeout = 60000)
+	public void aReleaseFailingWithTheSameErrorRethrowsIt() throws IOException {
+		OutOfMemoryError failure = new OutOfMemoryError("simulated");
+		AtomicInteger destroyed = new AtomicInteger();
+
+		try {
+			failingLoad(failure, () -> { throw failure; }, destroyed);
+			Assert.fail("Loading should have failed");
+		} catch (OutOfMemoryError e) {
+			Assert.assertSame(failure, e);
+			Assert.assertEquals(0, e.getSuppressed().length);
+		}
+
+		Assert.assertEquals(1, destroyed.get());
 	}
 }

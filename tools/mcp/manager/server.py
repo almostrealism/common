@@ -114,7 +114,7 @@ def _get_memory_client():
             return None
         try:
             from memory_http_client import MemoryHTTPClient
-            _memory_client = MemoryHTTPClient()
+            _memory_client = MemoryHTTPClient(scope_provider=lambda: _get_workspace_scopes() or None)
             print(f"ar-manager: Connected to ar-memory at {_memory_client.base_url}",
                   file=sys.stderr)
             return _memory_client
@@ -208,6 +208,7 @@ from auth import (
     _validate_temp_token,
     _mint_temp_token,
     _require_scope,
+    _require_person,
     _audit,
     _check_length,
     _check_short_strings,
@@ -311,13 +312,6 @@ github_api.configure(
 
 # ---------------------------------------------------------------------------
 # MCP server and tool definitions
-# TODO(review): server.py is 5578 lines — still well above the 1500-line soft limit after
-# the prior session's extraction of auth/config/controller_client/tracker_client/workspace_map.
-# Next extraction targets: github_tools.py (~900 lines), tracker_tools.py (~300 lines),
-# workstream_tools.py (~600 lines), memory_tools.py (~300 lines). KEY CONSTRAINT:
-# McpToolDiscoveryTest.java scans server.py for @mcp.tool() — the scanner must be updated
-# (or taught to scan multiple files) before tool functions can move. See review-followup
-# memory workstream:98600d20-225d-488c-ad3b-cfa4a1e547aa for the full analysis.
 # ---------------------------------------------------------------------------
 
 from schema_bound import SchemaBoundMCP
@@ -418,6 +412,8 @@ def controller_update_config(
         Dictionary with the current ``acceptAutomatedJobs`` setting.
     """
     _require_scope("write")
+    _require_person("controller_update_config", "it changes whether the"
+                    " controller accepts automated jobs for every workspace.")
     # Global controller config is superadmin-only: workspace-scoped tokens
     # cannot flip this switch because its effect is global across workspaces.
     if _get_workspace_scopes():
@@ -440,12 +436,6 @@ def controller_update_config(
         "Use controller_health to check controller status",
     ])
     return result
-
-
-
-
-
-
 
 
 # Phase configuration parsing, validation, and clearing semantics are in
@@ -1510,6 +1500,11 @@ from memory_tools import (  # noqa: E402
     inference_health,
     consult,
 )
+from channel_tools import (  # noqa: E402
+    channel_list,
+    channel_update,
+)
+from syndication_tools import job_syndicate  # noqa: F401,E402
 from workspace_tools import (  # noqa: E402
     workspace_update_config,
     workspace_get_config,

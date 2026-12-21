@@ -1,8 +1,10 @@
 """Overall-status derivation for ``github_pr_check_status``.
 
 Kept out of ``github_tools.py`` so that module does not grow past its length
-cap, and so the status vocabulary has a single home. These are pure functions
-over already-fetched GitHub payloads — all HTTP stays in the tool.
+cap, and so the status vocabulary has a single home. :func:`read_head` reads a
+head commit's signals through ``server`` (so the test suite's patches on
+``server._github_request`` apply); the rest are pure functions over
+already-fetched GitHub payloads.
 
 The degradation path exists because a fine-grained personal access token can
 be granted ``Actions: read`` but not ``Checks: read`` on a given repository,
@@ -12,8 +14,18 @@ overall status from the workflow runs and the combined commit status instead
 of failing the whole call — see :func:`overall_status`.
 """
 
+from urllib.parse import quote
+
 # Conclusions that count as a clean pass.
 _PASSING = ("success", "skipped", "neutral")
+
+# Check-run and workflow-run listings are read 100 entries (GitHub's maximum)
+# to a page, over at most this many pages, so a surprising total cannot loop.
+_PAGE_SIZE = 100
+_MAX_PAGES = 20
+
+# The values GitHub's combined commit status reports as its ``state``.
+COMMIT_STATUS_STATES = frozenset({"success", "pending", "failure", "error"})
 
 
 def commit_status_signal(state: str):
@@ -37,6 +49,78 @@ def commit_status_signal(state: str):
     return ("in_progress", None)
 
 
+def combined_commit_state(payload) -> tuple:
+    """The signal a combined commit-status answer carries, if it is readable.
+
+    The fallback is trusted only when GitHub's answer is well formed: a
+    ``total_count`` that is a non-negative integer and, when it counts any
+    status, a ``state`` from :data:`COMMIT_STATUS_STATES`. A count of zero is a
+    head with no statuses, which carries no signal and is not an error.
+    Anything else (a string or boolean count, an unknown or empty state, a
+    payload that is not an object) is an error, never a signal.
+
+    Args:
+        payload: the ``GET /commits/{sha}/status`` response.
+
+    Returns:
+        ``(state, error)``: the state to fold into the overall status (empty
+        when there is none) and an error message (``None`` when readable).
+    """
+    if not isinstance(payload, dict):
+        return "", "the combined commit status could not be read"
+    count = payload.get("total_count")
+    if not _orderable(count) or count < 0:
+        return "", "the combined commit status carried no valid total_count"
+    if count == 0:
+        return "", None
+    state = payload.get("state")
+    if not isinstance(state, str) or state not in COMMIT_STATUS_STATES:
+        return "", f"the combined commit status carried an unknown state {state!r}"
+    return state, None
+
+
+def latest_check_runs(check_runs: list) -> list:
+    """The check runs that are still in force: the newest attempt of each check.
+
+    Re-running a workflow adds new check runs to the same check suite and keeps
+    the earlier attempts listed, so a failed first attempt would otherwise count
+    against a head whose retry passed. Runs are grouped by check suite and name,
+    and the highest id (ids increase with creation) wins, as in the labeller's
+    ``check_conclusion``. The suite is part of the key so that two workflows
+    with a job of the same name are never merged, which would let one hide the
+    other's failure. A run without an integer id cannot be ordered, a run
+    without an integer suite id cannot be told apart from a same-named run of
+    another workflow, and a run without a non-empty string name cannot be told
+    apart from another check of its own suite; each such run is kept as is
+    rather than grouped, so malformed check data can neither hide an older
+    failure behind a newer pass nor raise on an unhashable key.
+
+    Args:
+        check_runs: shaped check runs, each with ``id``, ``check_suite_id`` and
+            ``name``.
+
+    Returns:
+        the newest run of each check, in the order the checks were first seen.
+    """
+    newest: dict = {}
+    for position, run in enumerate(check_runs):
+        name = run.get("name")
+        if not _orderable(run.get("id")) or not _orderable(run.get("check_suite_id")) \
+                or not isinstance(name, str) or not name:
+            key = ("ungrouped", position, None)
+        else:
+            key = (run["check_suite_id"], name)
+        current = newest.get(key)
+        if current is None or run["id"] > current["id"]:
+            newest[key] = run
+    return list(newest.values())
+
+
+def _orderable(run_id) -> bool:
+    """Whether an id or count from GitHub is usable as one: an integer, not a bool."""
+    return isinstance(run_id, int) and not isinstance(run_id, bool)
+
+
 def _signals(workflow_runs: list, check_runs: list, commit_status_state: str):
     """The ``(status, conclusion)`` pairs the overall status is derived from.
 
@@ -44,9 +128,12 @@ def _signals(workflow_runs: list, check_runs: list, commit_status_state: str):
     keeps behaviour identical for repositories whose checks the token can
     read. When they are absent — unreadable on this repository, for example —
     the workflow runs and the combined commit status stand in for them.
+    Superseded attempts of a check are dropped first (see
+    :func:`latest_check_runs`).
     """
     if check_runs:
-        return [(r.get("status"), r.get("conclusion")) for r in check_runs]
+        return [(r.get("status"), r.get("conclusion"))
+                for r in latest_check_runs(check_runs)]
     signals = [(r.get("status"), r.get("conclusion")) for r in workflow_runs]
     if commit_status_state:
         signals.append(commit_status_signal(commit_status_state))
@@ -90,3 +177,301 @@ def overall_status(workflow_runs: list, check_runs: list,
     if all(c in _PASSING for c in conclusions):
         return "success"
     return "mixed"
+
+
+def _read_listing(path: str, key: str, label: str) -> dict:
+    """Read every page of one GitHub listing whose entries sit under ``key``.
+
+    GitHub returns at most one page per request (30 unless asked for more, 100
+    at most), and matrix shards retried over several attempts can put a commit
+    well past that, so a failing run may sit on a later page. Pages are
+    requested until the reported ``total_count`` is collected, bounded by
+    :data:`_MAX_PAGES`. A short page ends the listing only when no
+    ``total_count`` was reported; a short page that leaves the reported total
+    uncollected is an incomplete listing and is returned as an error, as is a
+    page that is not an object, whose ``key`` is missing, not a list or holds
+    anything but objects, or whose ``total_count`` is present but not a
+    non-negative integer (an explicit ``null`` included): an unreadable page
+    is never taken for an empty one. Only a page that omits ``total_count``
+    altogether keeps the total an earlier page reported. A ``total_count``
+    below an earlier page's, or below the entries already read, contradicts
+    what was collected and is an error too, so a later page cannot shrink the
+    total to declare the listing complete without the entries still missing,
+    and a page whose ``total_count`` is smaller than the entries read so far,
+    its own included, contradicts itself and is rejected rather than having
+    its total rewritten to the count read. Entries are counted, not runs, so
+    every entry must carry an integer ``id`` no other entry of the listing
+    carries: an entry with no usable ``id``, two entries of one page sharing
+    one, or a later page that lists an ``id`` an earlier page already listed
+    (a repeated page, or one GitHub shifted while it was read) is an error.
+    Otherwise repeated entries could fill the reported total while the page
+    actually holding the remaining runs, perhaps a failure, is never read.
+
+    Args:
+        path: the listing's path, already carrying its query string, if any.
+        key: the field of each page that holds the listed objects.
+        label: what the listing holds, for error messages (``"check-run"``).
+
+    Returns:
+        ``{key: [...], "total_count": n}`` holding every page's entries, or the
+        error dict of the first request that failed. A listing still
+        incomplete after the page bound is reported as an error too, so a
+        caller never mistakes part of a listing for all of it.
+    """
+    noun = label.replace("-", " ") + "s"
+    separator = "&" if "?" in path else "?"
+    collected: list = []
+    seen_ids: set = set()
+    total = None
+    for page in range(1, _MAX_PAGES + 1):
+        result = server._github_request(
+            "GET", f"{path}{separator}per_page={_PAGE_SIZE}&page={page}")
+        if isinstance(result, dict) and result.get("ok") is False:
+            return result
+        if not isinstance(result, dict):
+            return {"ok": False, "error": f"Unexpected response listing {noun}"}
+        listed = result.get(key)
+        if not isinstance(listed, list) or not all(isinstance(r, dict) for r in listed):
+            return {"ok": False,
+                    "error": f"the {label} listing carried no {key} list"}
+        reported = result["total_count"] if "total_count" in result else total
+        if "total_count" in result and (isinstance(reported, bool)
+                                        or not isinstance(reported, int)):
+            return {"ok": False,
+                    "error": f"the {label} listing carried no numeric total_count"}
+        if reported is not None and reported < 0:
+            return {"ok": False,
+                    "error": f"the {label} listing carried a negative total_count"}
+        page_ids = [entry.get("id") for entry in listed]
+        if not all(_orderable(i) for i in page_ids):
+            return {"ok": False,
+                    "error": f"page {page} of the {label} listing carried "
+                             f"{noun} with no integer id"}
+        if len(set(page_ids)) < len(page_ids):
+            return {"ok": False,
+                    "error": f"page {page} of the {label} listing repeated "
+                             f"{noun} within the page"}
+        if seen_ids.intersection(page_ids):
+            return {"ok": False,
+                    "error": f"page {page} of the {label} listing repeated "
+                             f"{noun} already read on an earlier page"}
+        seen_ids.update(page_ids)
+        read = len(collected) + len(listed)
+        if reported is not None and (reported < read
+                                     or (total is not None and reported < total)):
+            return {"ok": False,
+                    "error": f"the {label} listing's total_count fell to "
+                             f"{reported} after {read} {noun} were read"}
+        collected.extend(listed)
+        total = reported
+        if total is not None and len(collected) >= total:
+            return {key: collected, "total_count": len(collected)}
+        if len(listed) < _PAGE_SIZE:
+            if total is not None:
+                return {"ok": False,
+                        "error": f"the {label} listing ended after "
+                                 f"{len(collected)} of {total} {noun}"}
+            return {key: collected, "total_count": len(collected)}
+    return {"ok": False,
+            "error": f"more than {_MAX_PAGES * _PAGE_SIZE} {noun}; "
+                     "the listing was not read in full"}
+
+
+def readable_run(run: dict) -> bool:
+    """Whether a listed check run or workflow run states its outcome.
+
+    A run is readable when its ``status`` is a non-empty string and, once that
+    status is ``completed``, its ``conclusion`` is a non-empty string too. A
+    run that fails this would otherwise be shaped with an empty status or a
+    missing conclusion, which :func:`overall_status` drops, so it could
+    vanish from a ``success`` beside a passing run.
+
+    Args:
+        run: one entry of a check-run or workflow-run listing.
+
+    Returns:
+        ``True`` when the run's status, and conclusion if completed, are given.
+    """
+    status = run.get("status")
+    if not isinstance(status, str) or not status:
+        return False
+    if status != "completed":
+        return True
+    conclusion = run.get("conclusion")
+    return isinstance(conclusion, str) and bool(conclusion)
+
+
+def _require_readable_runs(result: dict, key: str, label: str) -> dict:
+    """Return ``result`` unchanged, or an error dict when any of its ``key``
+    entries fails :func:`readable_run`, so a listing with a run whose outcome
+    cannot be read is treated as unread rather than as a pass."""
+    if result.get("ok") is False:
+        return result
+    unreadable = [run for run in result.get(key, []) if not readable_run(run)]
+    if unreadable:
+        return {"ok": False,
+                "error": f"{len(unreadable)} {label}(s) in the listing carried "
+                         "no readable status or conclusion"}
+    return result
+
+
+def read_check_runs(owner: str, repo: str, head_sha: str) -> dict:
+    """Read every check run of one commit, following the listing's pages.
+
+    Args:
+        owner: Repository owner.
+        repo: Repository name.
+        head_sha: The commit whose check runs are read.
+
+    Returns:
+        ``{"check_runs": [...], "total_count": n}``, or an error dict when the
+        listing could not be read in full (see :func:`_read_listing`).
+    """
+    return _read_listing(f"/repos/{owner}/{repo}/commits/{head_sha}/check-runs",
+                         "check_runs", "check-run")
+
+
+def read_workflow_runs(owner: str, repo: str, head_sha: str) -> dict:
+    """Read every workflow run of one commit, following the listing's pages.
+
+    A head re-run many times, or one that triggers many workflows, can carry
+    more runs than one page holds, and a failed or still-running run on a
+    later page must not be missed when the workflow runs are the signal the
+    overall status rests on.
+
+    Args:
+        owner: Repository owner.
+        repo: Repository name.
+        head_sha: The commit whose workflow runs are read.
+
+    Returns:
+        ``{"workflow_runs": [...], "total_count": n}``, or an error dict when
+        the listing could not be read in full (see :func:`_read_listing`).
+    """
+    return _read_listing(
+        f"/repos/{owner}/{repo}/actions/runs?head_sha={quote(head_sha, safe='')}",
+        "workflow_runs", "workflow-run")
+
+
+def read_head(owner: str, repo: str, head_sha: str) -> dict:
+    """Read every CI signal GitHub holds for one head commit.
+
+    The workflow runs, the check runs and, when those could not be read, the
+    combined commit status, folded into one overall-status word by
+    :func:`overall_status`. Shared by ``github_pr_check_status``, which shows
+    them, and the merge-readiness derivation (``merge_readiness``), which reads
+    a PR's own head and each companion PR's head through it.
+
+    Args:
+        owner: Repository owner.
+        repo: Repository name.
+        head_sha: The commit whose CI is read.
+
+    Returns:
+        dict with ``workflow_runs`` and ``check_runs`` (shaped lists),
+        ``pipeline_current`` (whether a signal targets ``head_sha``),
+        ``overall_status`` and ``errors`` (the failed sub-requests, empty when
+        every request succeeded).
+    """
+    # Sub-request failures are collected here rather than failing the whole
+    # call: a token may be able to read one endpoint but not another on the
+    # same repository, and a partial answer is more useful than none.
+    partial_errors: dict = {}
+
+    runs_result = _require_readable_runs(read_workflow_runs(owner, repo, head_sha),
+                                         "workflow_runs", "workflow run")
+    if runs_result.get("ok") is False:
+        partial_errors["workflow_runs_error"] = runs_result
+        runs_result = {}
+    listed_runs = runs_result.get("workflow_runs", [])
+
+    workflow_runs = []
+    pipeline_current = False
+
+    for run in listed_runs:
+        if run.get("head_sha") == head_sha:
+            pipeline_current = True
+        workflow_runs.append({
+            "run_id": run.get("id"),
+            "name": run.get("name", ""),
+            "status": run.get("status", ""),
+            "conclusion": run.get("conclusion"),
+            "head_sha": run.get("head_sha", ""),
+            "created_at": run.get("created_at", ""),
+            "updated_at": run.get("updated_at", ""),
+            "html_url": run.get("html_url", ""),
+        })
+
+    check_result = _require_readable_runs(read_check_runs(owner, repo, head_sha),
+                                          "check_runs", "check run")
+
+    if isinstance(check_result, dict) and check_result.get("ok") is False:
+        # A fine-grained PAT may have Actions:read but not Checks:read on a
+        # given repository, so check-runs 403s while workflow runs succeed.
+        # Record the error and fall back to workflow runs / commit status
+        # below rather than discarding the data already fetched.
+        partial_errors["check_runs_error"] = check_result
+        check_result = {}
+
+    check_runs = []
+    if isinstance(check_result, dict):
+        for check in check_result.get("check_runs", []):
+            # check_runs are scoped to head_sha by the URL, so any returned
+            # entry is also evidence that the pipeline targets the current
+            # commit. workflow_runs and check_runs come from independent
+            # GitHub endpoints — relying on workflow_runs alone misses cases
+            # where check_runs is populated but workflow_runs is empty.
+            pipeline_current = True
+            check_info = {
+                "id": check.get("id"),
+                "check_suite_id": (check.get("check_suite")
+                                   if isinstance(check.get("check_suite"), dict)
+                                   else {}).get("id"),
+                "name": check.get("name", ""),
+                "status": check.get("status", ""),
+                "conclusion": check.get("conclusion"),
+                "html_url": check.get("html_url", ""),
+                "started_at": check.get("started_at"),
+                "completed_at": check.get("completed_at"),
+            }
+            if check.get("conclusion") == "failure":
+                check_info["details_url"] = check.get("details_url", "")
+            check_runs.append(check_info)
+
+    # When the primary signals could not be read, the combined commit status
+    # is a second, independently-permissioned signal (Commit statuses: read),
+    # so try it as a fallback rather than returning a status derived from
+    # nothing. This covers a forbidden check-runs request and equally a
+    # forbidden workflow-runs request that left no check runs to fall back on.
+    commit_status_state = ""
+    if partial_errors and not check_runs:
+        status_result = server._github_request(
+            "GET",
+            f"/repos/{owner}/{repo}/commits/{head_sha}/status",
+        )
+        if isinstance(status_result, dict) and status_result.get("ok") is False:
+            partial_errors["commit_status_error"] = status_result
+        else:
+            commit_status_state, status_error = combined_commit_state(status_result)
+            if status_error:
+                partial_errors["commit_status_error"] = {"ok": False,
+                                                         "error": status_error}
+            pipeline_current = pipeline_current or bool(commit_status_state)
+
+    overall = overall_status(
+        workflow_runs, check_runs, commit_status_state, pipeline_current,
+        bool(partial_errors),
+    )
+
+    return {
+        "workflow_runs": workflow_runs,
+        "check_runs": check_runs,
+        "pipeline_current": pipeline_current,
+        "overall_status": overall,
+        "errors": partial_errors,
+    }
+
+
+# Bound last: ``read_head`` needs ``server`` only when called, and ``server``
+# may import this module while it loads (see ``companion_prs``).
+import server  # noqa: E402

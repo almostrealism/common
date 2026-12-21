@@ -139,12 +139,12 @@ resolved issues). Requires `security_events: write` permission on the PAT.
 | Tool | Scope | Description |
 |------|-------|-------------|
 | `github_pr_find` | github | Find a PR by branch/number |
-| `github_pr_reviews` | github | Get review bodies on a PR (e.g. GitHub Copilot's per-round overview) |
-| `github_pr_review_comments` | github | Get review thread comments on a PR (unresolved by default; pass `include_resolved=true` for resolved threads too) |
+| `github_pr_reviews` | github | Get review bodies on a PR (e.g. GitHub Copilot's per-round overview); `offset`/`limit` paging and an `author` filter |
+| `github_pr_review_comments` | github | Get review thread comments on a PR (unresolved by default; pass `include_resolved=true` for resolved threads too, `full_history=true` with `offset`/`limit` to page through every comment) |
 | `github_pr_conversation` | github | Get the issue-style conversation comments on a PR |
 | `github_pr_reply` | github | Reply to a PR review thread |
-| `github_pr_check_status` | github | Get CI/check status for a PR head commit |
-| `github_pr_labels` | github | Read a PR's labels, draft status and merge state (merged, merged_at, base_branch) by number (read-only) |
+| `github_pr_check_status` | github | Get CI/check status for a PR head commit, with the derived `merge_readiness` (draft, labels, head CI, unresolved threads, companion PRs) |
+| `github_pr_labels` | github | Read a PR's labels, draft status, merge state (merged, merged_at, base_branch) and derived `merge_readiness` by number (read-only). `draft` is `null` when GitHub did not report it as a boolean. `ready_to_merge` needs an open (`state` exactly `open`), non-draft PR with readable labels carrying a `ci:` stage from the labeller (none reads as `ci_in_progress`), fully readable passing CI on the head, GitHub mergeability computed, reported mergeable and neither conflicted, branch-protection blocked nor `unstable`, and no unresolved thread or blocking stage on it or a companion PR; every page of check runs is read (a listing short of its reported total, a null or negative `total_count`, a run with no readable status or conclusion, or an unreadable workflow-runs answer, is incomplete) and only the newest attempt of each check counts, an incomplete review-thread answer reads as unreadable, and a dependent repository the caller's scope leaves unread, or a `dependentRepos` that is not a list of strings, blocks (`merge_readiness.py`) |
 | `github_list_workflow_runs` | github | Search GitHub Actions workflow runs (by workflow/branch/event/status) |
 | `github_workflow_run_status` | github | Get a workflow run's jobs and failed steps by run id. Reads the latest attempt by default; optional `attempt` (1-based) reads an earlier one through `runs/{id}/attempts/{n}/jobs`. Reports `attempt` (the one read) and `attempts` (how many the run has) |
 | `github_job_logs` | github | Read a workflow job's log (tail, optionally filtered by `grep`) |
@@ -177,14 +177,40 @@ Review threads are handled in `review_threads.py`. Each comment returned by
 to, or `null` on a thread's root, and `thread_root_id`: the id of its thread's
 root, the id to pass to `github_pr_reply`. Each root comment also carries its thread's
 state: `thread_comment_count`, `thread_last_author` and `thread_answered`.
-`thread_answered` is `true` when the latest comment is from the agent account
-(`agent_login`, the account the controller's GitHub token authenticates as)
-and `false` when a reviewer spoke last. A thread is read as its root plus its
-newest 50 comments, so a long thread never loses either. Across companion
+`thread_answered` is `true` only when the thread has a reply after its root
+and its latest comment ends with the agent reply marker
+(`review_threads.AGENT_REPLY_MARKER`, a hidden HTML comment `github_pr_reply`
+appends to every reply), and `false` otherwise, so a single-comment thread is
+never answered. It is never decided by the login: agents post through the
+owner's account, so `agent_login` (the account the controller's GitHub token
+authenticates as) is also the login of the owner's own review comments. The
+same rule is implemented in `tools/ci/review_thread_state.py` and
+`io.flowtree.github.ReviewThread`, all three driven by
+`tools/ci/testdata/review-thread-cases.json`. By default a thread is read as its
+root plus its newest 50 comments, so a long thread never loses either, and the
+answer is the newest 50 comments plus their thread roots. `full_history=true`
+returns every comment of every thread instead, one page at a time: `offset` and
+`limit` (up to 200, default 100) over a stable order — thread by thread, the
+thread with the oldest root first, each thread's comments in order — with the
+middle of a long thread read by paging the thread's `comments` connection. Every
+answer carries `total` and `truncated`; a page also carries `next_offset`
+(`null` on the last page) and `complete` (`true` only when nothing was left
+out), and any answer that leaves comments out says how many (`omitted`, or
+`omitted_before`/`omitted_after`). The listing reads only each thread's root;
+only threads overlapping the page are paged in full, and one whose comment
+count changed between the two reads is named in `changed_threads` and leaves
+the page not `complete`. Each page reads the live listing, so it also carries
+`listing_version`, a digest of every thread's id, comment count and newest
+comment id in order (so a deletion and an addition in one thread still change it):
+when it differs between two pages the history changed in between, positions may
+have shifted, and the listing must be read again from offset 0. `github_pr_reviews` pages the same way with
+`offset`/`limit` (up to 100; `0` returns every review, as before; each page
+reports its `limit`) and takes an optional `author` filter. Across companion
 repositories, each `prs` entry carries its own `agent_login` (repositories in
 different orgs can use different tokens), and the top-level `agent_login` is
 present only when they agree. `github_pr_reply` always posts through
-GitHub's reply endpoint (`POST /pulls/{n}/comments/{root}/replies`, body only),
+GitHub's reply endpoint (`POST /pulls/{n}/comments/{root}/replies`, the body
+followed by the marker),
 so the answer is nested in the reviewer's thread. It follows a reply's
 `in_reply_to_id` chain to the thread root first, and reports an error if GitHub
 returns a comment outside that thread.
@@ -251,6 +277,53 @@ Pass `reformulated=true` to see the rewrite instead — the response then also
 carries the original for comparison plus a `notice` about the feature's state.
 See [Memory Text: Original vs Reformulated](#memory-text-original-vs-reformulated)
 for the full contract.
+
+### FlowTree memory channels
+
+A *channel* is a named place inside a workspace, with no repository and no
+branch. (It is a FlowTree memory channel, unrelated to Slack channels.) Any
+agent in the workspace can store memories in it and post messages to it, and
+a workstream can **subscribe** to channels, whose memories then join its own
+reads. The channel's workspace is always the caller's own: the workspace of a
+scoped token, or for an unscoped token the workspace of the named (or the
+token's) workstream. A scoped caller cannot name another workspace.
+
+| Tool / parameter | What it does |
+|------------------|--------------|
+| `channel_list` (memory-read) | The workspace's channels, each with description, creation, archived flag, memory count, latest write and subscriber count |
+| `channel_update` (write, operator only) | Set a channel's description or archived flag. An archived channel stays readable and refuses new memories and messages |
+| `memory_store(channel=...)` | Store in a channel instead of a branch. A memory has one destination, so `channel` with `repo_url`/`branch` is refused. A new well-formed name creates the channel; the response's `channel_created` catches a typo |
+| `memory_recall(channel=...)` | Search only that channel |
+| `memory_recall` / `workstream_context` / `consult` `include_subscriptions` (default true) | Union the subscribed channels into the read, leaving out what the reading workstream itself wrote. `workstream_context` interleaves channel memories by recency and gives them at most half of `limit`; loops are detected on the branch's own memories only |
+| `memory_namespaces(channel=...)` | Namespace counts of a channel |
+| `send_message(channel=...)` | Post to the channel instead of the workstream. Like `memory_store`, a new well-formed name creates the channel (`channel_created`) and an archived channel refuses the message. Every subscriber receives it in its own conversation; sends are rate-limited per workstream (`retry_after_seconds` on refusal) |
+| `await_message(channel=...)` / `mailbox_peek(channel=...)` | Read a channel's conversation directly |
+| `workstream_register` / `workstream_update_config` `subscribed_channels`, `syndication_channels` | Comma list or JSON array; empty leaves the list unchanged, `"[]"` clears it. A subscription entry ending in `+slack` also posts channel messages to the workstream's Slack channel |
+| `workspace_update_config` `syndication_daily_limit`, `syndication_enabled` | The workspace's daily cap on job summaries and its on/off switch |
+
+Every memory read through these tools carries `channel` (`null` for a branch
+memory); a channel memory also carries `origin_workstream_id` and the
+`origin_repo_url`/`origin_branch` of the workstream that wrote it. `memory_recall`
+sets `recall_truncated` when a subscription search ran out of candidates.
+
+**Consult tiers.** A channel note has no branch, so the branch rules do not
+apply: it is tier B inside the recency window and C outside it. A note
+written by a workstream on another repository is not checked against this
+repository's snapshot (its names are that repository's, not this one's).
+
+**Names.** `^[a-z0-9][a-z0-9-]{1,62}$` after trimming and lower-casing; the
+prefixes `ws-` and `job-` are reserved.
+
+**Syndication.** When a job on a workstream with `syndication_channels` ends
+(SUCCESS, FAILED, DEGRADED or BLOCKED), the controller calls `job_syndicate`
+with its own token (scope `syndicate`, which job tokens never carry; the tool
+also refuses any token bound to a workstream or job). One consult synthesis
+answers a fixed question about the job from its own record, memories and
+messages, the citation verifier drops unsupported sentences, and the summary
+is stored in namespace `syndication` of each channel, tagged `syndicated`,
+`status:<status>` and `prompt:<version>`, with a provenance footer. A channel
+that already holds the job's summary for the current prompt version is
+skipped; an answer of `NOTHING-TO-REPORT` stores nothing.
 
 ### Enforcement loops in `workstream_context`
 
@@ -1045,6 +1118,11 @@ unscoped/superadmin token.
 
 - Timing-safe token comparison (`hmac.compare_digest`)
 - Per-client rate limiting (60 req/min sliding window)
+- Tools withheld from agent jobs that change shared state (workspace and
+  controller configuration, archiving and deleting workstreams, host-side secret
+  rendering, tracker deletions and project or release changes) refuse a job's
+  token on the server too, not only through the harness allowlist
+  (`_require_person` in `auth.py`)
 - Input length validation on all parameters
 - Path traversal protection on `project_commit_plan`
 - Audit logging with token labels
