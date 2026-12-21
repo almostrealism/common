@@ -278,6 +278,53 @@ carries the original for comparison plus a `notice` about the feature's state.
 See [Memory Text: Original vs Reformulated](#memory-text-original-vs-reformulated)
 for the full contract.
 
+### FlowTree memory channels
+
+A *channel* is a named place inside a workspace, with no repository and no
+branch. (It is a FlowTree memory channel, unrelated to Slack channels.) Any
+agent in the workspace can store memories in it and post messages to it, and
+a workstream can **subscribe** to channels, whose memories then join its own
+reads. The channel's workspace is always the caller's own: the workspace of a
+scoped token, or for an unscoped token the workspace of the named (or the
+token's) workstream. A scoped caller cannot name another workspace.
+
+| Tool / parameter | What it does |
+|------------------|--------------|
+| `channel_list` (memory-read) | The workspace's channels, each with description, creation, archived flag, memory count, latest write and subscriber count |
+| `channel_update` (write, operator only) | Set a channel's description or archived flag. An archived channel stays readable and refuses new memories and messages |
+| `memory_store(channel=...)` | Store in a channel instead of a branch. A memory has one destination, so `channel` with `repo_url`/`branch` is refused. A new well-formed name creates the channel; the response's `channel_created` catches a typo |
+| `memory_recall(channel=...)` | Search only that channel |
+| `memory_recall` / `workstream_context` / `consult` `include_subscriptions` (default true) | Union the subscribed channels into the read, leaving out what the reading workstream itself wrote. `workstream_context` interleaves channel memories by recency and gives them at most half of `limit`; loops are detected on the branch's own memories only |
+| `memory_namespaces(channel=...)` | Namespace counts of a channel |
+| `send_message(channel=...)` | Post to the channel instead of the workstream. Like `memory_store`, a new well-formed name creates the channel (`channel_created`) and an archived channel refuses the message. Every subscriber receives it in its own conversation; sends are rate-limited per workstream (`retry_after_seconds` on refusal) |
+| `await_message(channel=...)` / `mailbox_peek(channel=...)` | Read a channel's conversation directly |
+| `workstream_register` / `workstream_update_config` `subscribed_channels`, `syndication_channels` | Comma list or JSON array; empty leaves the list unchanged, `"[]"` clears it. A subscription entry ending in `+slack` also posts channel messages to the workstream's Slack channel |
+| `workspace_update_config` `syndication_daily_limit`, `syndication_enabled` | The workspace's daily cap on job summaries and its on/off switch |
+
+Every memory read through these tools carries `channel` (`null` for a branch
+memory); a channel memory also carries `origin_workstream_id` and the
+`origin_repo_url`/`origin_branch` of the workstream that wrote it. `memory_recall`
+sets `recall_truncated` when a subscription search ran out of candidates.
+
+**Consult tiers.** A channel note has no branch, so the branch rules do not
+apply: it is tier B inside the recency window and C outside it. A note
+written by a workstream on another repository is not checked against this
+repository's snapshot (its names are that repository's, not this one's).
+
+**Names.** `^[a-z0-9][a-z0-9-]{1,62}$` after trimming and lower-casing; the
+prefixes `ws-` and `job-` are reserved.
+
+**Syndication.** When a job on a workstream with `syndication_channels` ends
+(SUCCESS, FAILED, DEGRADED or BLOCKED), the controller calls `job_syndicate`
+with its own token (scope `syndicate`, which job tokens never carry; the tool
+also refuses any token bound to a workstream or job). One consult synthesis
+answers a fixed question about the job from its own record, memories and
+messages, the citation verifier drops unsupported sentences, and the summary
+is stored in namespace `syndication` of each channel, tagged `syndicated`,
+`status:<status>` and `prompt:<version>`, with a provenance footer. A channel
+that already holds the job's summary for the current prompt version is
+skipped; an answer of `NOTHING-TO-REPORT` stores nothing.
+
 ### Enforcement loops in `workstream_context`
 
 When a branch goes round an enforcement loop — an agent edits, a rule rejects, a

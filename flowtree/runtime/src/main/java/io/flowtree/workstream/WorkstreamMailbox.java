@@ -170,13 +170,32 @@ public class WorkstreamMailbox implements ConsoleFeatures {
      */
     public synchronized Message append(String text, String sender, String jobId,
                                        String activity, String messageId) {
+        return append(text, sender, jobId, activity, messageId, null);
+    }
+
+    /**
+     * Appends a message that carries an identity and a {@link Provenance}, and
+     * wakes every reader waiting for one.
+     *
+     * @param text       the message body; must not be {@code null} or empty
+     * @param sender     identity of the sender; {@code null} becomes {@code "unknown"}
+     * @param jobId      job the message was sent from, or {@code null}
+     * @param activity   enforcement phase the message belongs to, or {@code null}
+     * @param messageId  caller-supplied identity of the message, or {@code null}
+     * @param provenance the channel the message was posted to and the
+     *                   workstream that posted it, or {@code null} for a
+     *                   message posted directly to this mailbox
+     * @return the appended message, carrying its assigned {@code seq}
+     */
+    public synchronized Message append(String text, String sender, String jobId,
+                                       String activity, String messageId, Provenance provenance) {
         if (text == null || text.isEmpty()) {
             throw new IllegalArgumentException("text must not be null or empty");
         }
 
         Message message = new Message(nextSeq++, System.currentTimeMillis(),
                 sender == null || sender.isEmpty() ? "unknown" : sender,
-                jobId, activity, text, messageId);
+                jobId, activity, text, messageId, provenance);
         messages.add(message);
 
         if (pruneExpired()) {
@@ -318,9 +337,29 @@ public class WorkstreamMailbox implements ConsoleFeatures {
      */
     public synchronized Dedupe appendIfNew(String text, String sender, String jobId,
                                            String activity, String messageId) {
+        return appendIfNew(text, sender, jobId, activity, messageId, null);
+    }
+
+    /**
+     * Atomically checks {@code messageId} against recent duplicates and
+     * appends a message with the given {@link Provenance} only when none is
+     * found.
+     *
+     * @param text       the message body; must not be {@code null} or empty
+     * @param sender     identity of the sender
+     * @param jobId      job the message was sent from, or {@code null}
+     * @param activity   enforcement phase, or {@code null}
+     * @param messageId  caller-supplied identity, or {@code null} to always append
+     * @param provenance channel and origin workstream, or {@code null}
+     * @return the outcome: the resulting message and whether it was newly
+     *         appended by this call
+     */
+    public synchronized Dedupe appendIfNew(String text, String sender, String jobId,
+                                           String activity, String messageId,
+                                           Provenance provenance) {
         Message existing = recent(messageId);
         if (existing != null) return new Dedupe(existing, false);
-        return new Dedupe(append(text, sender, jobId, activity, messageId), true);
+        return new Dedupe(append(text, sender, jobId, activity, messageId, provenance), true);
     }
 
     /**
@@ -502,6 +541,21 @@ public class WorkstreamMailbox implements ConsoleFeatures {
     }
 
     /**
+     * Where a message delivered through a FlowTree memory channel came from.
+     *
+     * <p>A message posted to a channel is appended to the channel's own
+     * mailbox and copied into the mailbox of every subscribing workstream;
+     * both carry the channel name and the workstream that posted it, so a
+     * reader can tell a channel message from one addressed to its own
+     * workstream, and the poster's own copy can be recognised.</p>
+     *
+     * @param channel            the channel the message was posted to
+     * @param originWorkstreamId the workstream that posted it, or {@code null}
+     */
+    public record Provenance(String channel, String originWorkstreamId) {
+    }
+
+    /**
      * One message on a workstream's log.
      *
      * @param seq             position in the total order, assigned on append
@@ -513,9 +567,28 @@ public class WorkstreamMailbox implements ConsoleFeatures {
      * @param messageId       caller-supplied identity, by which a retry is
      *                        recognised; {@code null} for a message that
      *                        carried none
+     * @param provenance      the channel the message came through, or
+     *                        {@code null} for a message posted directly
      */
     public record Message(long seq, long createdAtMillis, String sender,
-                          String jobId, String activity, String text, String messageId) {
+                          String jobId, String activity, String text, String messageId,
+                          Provenance provenance) {
+
+        /**
+         * Creates a message posted directly to a mailbox, not through a channel.
+         *
+         * @param seq             position in the total order
+         * @param createdAtMillis wall-clock time the message was appended
+         * @param sender          identity of the sender
+         * @param jobId           job the message was sent from, or {@code null}
+         * @param activity        enforcement phase, or {@code null}
+         * @param text            the message body
+         * @param messageId       caller-supplied identity, or {@code null}
+         */
+        public Message(long seq, long createdAtMillis, String sender,
+                       String jobId, String activity, String text, String messageId) {
+            this(seq, createdAtMillis, sender, jobId, activity, text, messageId, null);
+        }
 
         /**
          * Creates a message that carries no caller-supplied identity.
@@ -529,7 +602,7 @@ public class WorkstreamMailbox implements ConsoleFeatures {
          */
         public Message(long seq, long createdAtMillis, String sender,
                        String jobId, String activity, String text) {
-            this(seq, createdAtMillis, sender, jobId, activity, text, null);
+            this(seq, createdAtMillis, sender, jobId, activity, text, null, null);
         }
 
         /**
@@ -557,6 +630,16 @@ public class WorkstreamMailbox implements ConsoleFeatures {
             if (activity != null && !activity.isEmpty()) {
                 out.append(",\"activity\":\"")
                         .append(JsonFieldExtractor.escapeJson(activity)).append('"');
+            }
+
+            if (provenance != null && provenance.channel() != null) {
+                out.append(",\"channel\":\"")
+                        .append(JsonFieldExtractor.escapeJson(provenance.channel())).append('"');
+                if (provenance.originWorkstreamId() != null) {
+                    out.append(",\"originWorkstreamId\":\"")
+                            .append(JsonFieldExtractor.escapeJson(provenance.originWorkstreamId()))
+                            .append('"');
+                }
             }
 
             return out.append(",\"text\":\"").append(JsonFieldExtractor.escapeJson(text))
@@ -593,12 +676,16 @@ public class WorkstreamMailbox implements ConsoleFeatures {
             }
 
             String sender = JsonFieldExtractor.extractString(json, "sender");
+            String channel = JsonFieldExtractor.extractString(json, "channel");
+            Provenance provenance = channel == null || channel.isEmpty() ? null
+                    : new Provenance(channel, JsonFieldExtractor.extractString(json, "originWorkstreamId"));
             return new Message(seq, createdAtMillis,
                     sender == null || sender.isEmpty() ? "unknown" : sender,
                     JsonFieldExtractor.extractString(json, "jobId"),
                     JsonFieldExtractor.extractString(json, "activity"),
                     text,
-                    JsonFieldExtractor.extractString(json, "messageId"));
+                    JsonFieldExtractor.extractString(json, "messageId"),
+                    provenance);
         }
     }
 }

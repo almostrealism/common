@@ -408,7 +408,8 @@ If the agent believes a new module is needed, it must document the requirement i
 
 Never run `git commit` yourself; the `block-git-commit` hook refuses it. Stage changes with
 `git add`, write the message to `commit.txt` at the top of the working tree, and call
-`mcp__ar-commit__commit` (pass `repo_path` when working in another worktree) when the developer
+`mcp__ar-commit__commit` (never with a `repo_path` in another worktree: all work stays in the
+session's own working tree, see `block-job-worktree.sh`) when the developer
 has asked for a commit. It refuses the commit when the message attributes authorship or carries
 a private link, temporary identifier or private product name, when the staged lines carry a
 temporary identifier or private product name, or when the branch is a default or detached one;

@@ -48,6 +48,9 @@ import java.util.Map;
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class WorkspaceEntry implements PhaseConfigContainer {
+    /** Default for {@link #getSyndicationDailyLimit()}. */
+    public static final int DEFAULT_SYNDICATION_DAILY_LIMIT = 200;
+
     /**
      * Operator-chosen workspace identifier. For legacy {@code slackWorkspaces:}
      * entries the YAML key {@code workspaceId} is accepted via
@@ -88,6 +91,16 @@ public class WorkspaceEntry implements PhaseConfigContainer {
     private Map<String, GitHubOrgEntry> githubOrgs = new LinkedHashMap<>();
     /** Secrets declared as available to workstreams in this workspace. */
     private List<WorkspaceSecretEntry> secrets = new ArrayList<>();
+    /**
+     * Most job summaries the workspace's workstreams may syndicate into
+     * FlowTree memory channels per day; the ar-manager enforces it.
+     */
+    private int syndicationDailyLimit = DEFAULT_SYNDICATION_DAILY_LIMIT;
+    /**
+     * Whether finished jobs of this workspace's workstreams are syndicated into
+     * their syndication channels. Off by default: syndication is opt-in.
+     */
+    private boolean syndicationEnabled;
     /**
      * Workspace-level default {@link io.flowtree.jobs.agent.AgentRunner}
      * applied to workstreams in this workspace when neither the workstream
@@ -300,7 +313,31 @@ public class WorkspaceEntry implements PhaseConfigContainer {
                     .append(JsonFieldExtractor.escapeJson(defaultChannel))
                     .append("\"");
         }
+        json.append(",\"syndicationDailyLimit\":").append(syndicationDailyLimit);
+        json.append(",\"syndicationEnabled\":").append(syndicationEnabled);
         PhaseConfigResolver.appendBundleJson(json, toPhaseConfigBundle());
         json.append("}");
     }
+
+    /** Returns the most job summaries syndicated per day across this workspace. */
+    public int getSyndicationDailyLimit() { return syndicationDailyLimit; }
+
+    /**
+     * Sets the most job summaries syndicated per day across this workspace.
+     *
+     * @param syndicationDailyLimit the limit; must not be negative
+     * @throws IllegalArgumentException when negative
+     */
+    public void setSyndicationDailyLimit(int syndicationDailyLimit) {
+        if (syndicationDailyLimit < 0) {
+            throw new IllegalArgumentException("syndicationDailyLimit must not be negative: " + syndicationDailyLimit);
+        }
+        this.syndicationDailyLimit = syndicationDailyLimit;
+    }
+
+    /** Returns whether job syndication is enabled for this workspace. */
+    public boolean isSyndicationEnabled() { return syndicationEnabled; }
+
+    /** Enables or disables job syndication for this workspace. */
+    public void setSyndicationEnabled(boolean syndicationEnabled) { this.syndicationEnabled = syndicationEnabled; }
 }

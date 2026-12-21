@@ -422,8 +422,8 @@ The generalizations already done are its model: `goal-decomposition.yaml`,
 and the retrospective round parameterised by template variables and `@include`
 fragments. One decisive constraint shapes the round: its branch is a
 `qa/generalize-…` branch, not a `ci/…` one, so the CI-file lock and the harness
-file stager drop any edit it makes under `.github/workflows/`, `.github/actions/`
-or `tools/ci/` (the latter including `tools/ci/prompts/` and
+file stager drop any edit it makes under `.github/workflows/`, `.github/actions/`,
+`.claude/hooks/` or `tools/ci/` (the latter including `tools/ci/prompts/` and
 `tools/ci/agent-protection/`). A capability living under a locked path is
 therefore captured as a `docs/plans/` plan plus a `tracker_create_task` follow-up
 for a person to land on a `ci/…` branch, never edited in place; a capability
