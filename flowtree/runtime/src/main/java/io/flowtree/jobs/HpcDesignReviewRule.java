@@ -103,10 +103,11 @@ class HpcDesignReviewRule extends ChangedClassReviewRule {
      * the rest. A session may decorate or label the id ({@code **H1**: FIXED},
      * {@code H1 (no-device-choice): FIXED}) and emphasise the status word ({@code H1: **FIXED**}),
      * so up to the colon the id may be followed by a short label that holds no path separator, which
-     * keeps a file verdict line from being read as a status.
+     * keeps a file verdict line from being read as a status. The id is at most nine digits, so it
+     * always parses as an {@code int}; a longer one cannot name a hypothesis and the line is not a status.
      */
     private static final Pattern STATUS_LINE =
-            Pattern.compile("^H(\\d+)\\b[^:/]{0,60}:[\\s*_]*([A-Za-z]+)(.*)$");
+            Pattern.compile("^H(\\d{1,9})\\b[^:/]{0,60}:[\\s*_]*([A-Za-z]+)(.*)$");
 
     /** Where the review stands in the current job. */
     enum Stage {

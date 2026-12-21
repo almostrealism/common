@@ -346,6 +346,33 @@ public class HpcDesignReviewRuleTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A status line whose id is too large to be a hypothesis number is ignored rather than failing the
+	 * review: the lines around it are still read and the class still settles.
+	 *
+	 * @throws IOException if the scratch cannot be written
+	 */
+	@Test(timeout = 30000)
+	public void oversizedHypothesisIdIsIgnored() throws IOException {
+		ReviewedJob job = new ReviewedJob();
+		CannedRule rule = new CannedRule(root.resolve("ledger.tsv")).flags(FLAGGED, Signal.DEVICE_CHOICE);
+		rule.buildCorrectionPrompt(job);
+		writeHypotheses();
+		rule.onCorrectionAttempted(job);
+		rule.buildCorrectionPrompt(job);
+		write(HpcDesignReviewRule.VERDICT_PATH,
+				"H99999999999: FIXED - an id past the range of an int",
+				"H1: FIXED - removed moveToKernelMemory",
+				"H2: REFUTED - concat is used unchanged at " + FLAGGED + ":42",
+				FLAGGED + ": FIXED - removed the device choice");
+		rule.onCorrectionAttempted(job);
+
+		assertTrue(rule.getHypotheses().get(0).isCleared());
+		assertTrue(rule.getHypotheses().get(1).isCleared());
+		assertEquals(List.of(FLAGGED), new ArrayList<>(rule.getSettled()));
+		assertFalse(rule.isViolated(job));
+	}
+
+	/**
 	 * A refutation without a {@code file:line} citation does not clear its hypothesis, so the class
 	 * stays unsettled even though its own verdict says CLEAN, and the open hypothesis is reported.
 	 *
