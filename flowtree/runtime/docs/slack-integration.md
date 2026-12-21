@@ -106,6 +106,8 @@ appear in `/flowtree help`.
 - **Works when auto-dispatch is paused.** The per-PR remediation cap pauses auto-dispatch
   pending a person, and the command is that person acting, so the cap never refuses it.
   Like a person's commit, it resets the pass count, so auto-dispatch resumes after it.
+  Nor is it refused as a repeat of the last pass on the same head: the repeat check
+  stops automated re-triggers, and a person asking again has decided the pass should run.
   Only the in-process path a Slack command takes carries this; a `POST /api/submit` body
   that claims a `slack:` `submittedBy` is capped like any other pass.
 - **Acknowledged first.** The handler hands the submission to `StandardJobs`' submitter

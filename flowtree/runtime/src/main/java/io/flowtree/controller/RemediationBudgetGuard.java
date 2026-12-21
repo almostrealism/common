@@ -305,8 +305,9 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
      * Decides a submission as {@link #admit(String, boolean, String, String)}
      * does, treating a pass a person requested as a person's act: it is never
      * refused by the per-PR cap, and it resets the count the way a commit the
-     * loop did not produce does, so auto-dispatch resumes after it. The repeat
-     * check still applies to it.
+     * loop did not produce does, so auto-dispatch resumes after it. Nor is it
+     * skipped as a repeat of the last pass: a person asking again has decided it
+     * should run.
      *
      * <p>{@code requestedByPerson} is never read from a request body. Only the
      * controller's in-process submission path for a person's Slack command

@@ -466,9 +466,13 @@ public class RemediationStateStore extends ControllerDatabase {
      *
      * <p>A person's request resets the count exactly as a commit the loop did not
      * produce does, before the cap is tested, so it is never refused by the cap
-     * and auto-dispatch can resume after it. It is then counted and recorded as the
-     * last dispatch like any other pass, and the repeat check and fail-closed
-     * reading still apply to it.</p>
+     * and auto-dispatch can resume after it. Nor is it skipped as a repeat of the
+     * last pass ({@link RemediationState#isRepeatOf}): that check stops an automated
+     * re-trigger from re-running a pass nothing has changed for, while a person
+     * asking again — after a pass that failed, or with new instructions — has
+     * decided it should run. It is then counted and recorded as the last dispatch
+     * like any other pass, so CI's repeat of it is still skipped, and the
+     * fail-closed reading and writing still apply to it.</p>
      *
      * @param workstreamId      the workstream (branch / PR) key
      * @param budget            the per-PR cap; non-positive disables it
@@ -501,8 +505,7 @@ public class RemediationStateStore extends ControllerDatabase {
             return claimNotification(state) ? Decision.BUDGET_SPENT_NOTIFY
                     : Decision.BUDGET_SPENT_SILENT;
         }
-        // TODO(review): decide whether a person's requested pass should skip this repeat check too
-        if (state.isRepeatOf(triggerCommit, activity)) {
+        if (!requestedByPerson && state.isRepeatOf(triggerCommit, activity)) {
             if (!state.isLastPassSettled()) return Decision.ALREADY_REVIEWED;
             return activity.hasWaitingThreads() ? Decision.UNANSWERED_THREADS : Decision.ALREADY_SETTLED;
         }
