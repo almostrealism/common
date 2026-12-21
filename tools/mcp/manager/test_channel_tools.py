@@ -455,6 +455,24 @@ class TestJobSyndicate(_ChannelTestBase):
         result = server.job_syndicate(workstream_id="w1", job_id="j1")
         self.assertEqual({"ops"}, set(result["channels"]))
 
+    def test_a_failed_channel_store_fails_the_call_so_the_retry_fills_it(self):
+        self.client.store.side_effect = [{"id": "s1"}, ConnectionError("down")]
+        result = server.job_syndicate(workstream_id="w1", job_id="j1")
+        self.assertFalse(result["ok"])
+        self.assertEqual("failed", result["outcome"])
+        self.assertTrue(result["channels"]["digest"]["ok"])
+        self.assertFalse(result["channels"]["ops"]["ok"])
+
+        self.client.store.reset_mock(side_effect=True)
+        self.client.store.return_value = {"id": "s2"}
+        self.client.search_by_origin_job.side_effect = lambda job_id, **kw: (
+            [{"channel": "digest", "tags": ["syndicated", "prompt:1"]}]
+            if kw.get("origin_kind") == "syndication" else [])
+        retry = server.job_syndicate(workstream_id="w1", job_id="j1")
+        self.assertEqual("stored", retry["outcome"])
+        self.assertEqual({"ops"}, set(retry["channels"]))
+        self.assertEqual("ops", self.client.store.call_args.kwargs["channel"])
+
     def test_nothing_to_report_stores_nothing(self):
         self.llm.synthesize.return_value = Synthesis("NOTHING-TO-REPORT", "fake")
         result = server.job_syndicate(workstream_id="w1", job_id="j1")

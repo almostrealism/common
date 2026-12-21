@@ -224,7 +224,9 @@ def job_syndicate(workstream_id: str, job_id: str) -> dict:
 
     Returns:
         dict with ``ok``, ``outcome`` (``stored``, ``nothing``,
-        ``already-stored`` or ``failed``), ``channels`` (each channel's
+        ``already-stored`` or ``failed``; ``failed`` when any pending
+        channel's store failed, so the controller's retry stores the summary
+        in the channels still missing it), ``channels`` (each channel's
         result), ``backend`` and ``prompt_version``; ``degraded=true`` when
         the inference backend was unavailable.
     """
@@ -317,7 +319,7 @@ def job_syndicate(workstream_id: str, job_id: str) -> dict:
         except ConnectionError as e:
             log.warning("syndication store failed channel=%s job=%s: %s", channel, job_id, e)
             results[channel] = {"ok": False, "error": str(e)}
-    stored = any(r["ok"] for r in results.values())
+    stored = all(r["ok"] for r in results.values())
     return {"ok": stored, "outcome": "stored" if stored else "failed",
             "channels": results, "backend": synthesis.backend,
             "prompt_version": version}
