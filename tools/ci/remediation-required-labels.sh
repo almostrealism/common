@@ -1,11 +1,20 @@
 #!/usr/bin/env bash
 # ─── Decide which Node an auto-resolve agent must run on ─────────────
 #
-# A test failure on the Metal lanes (test-mac, test-media-mac, and their
-# matrix entries) can only be reproduced where Metal is available. An agent
-# placed on a Node without it cannot run the failing tests, so it can only
-# guess at a fix. When any such lane failed in the attempt being resolved,
-# this pins the submission to a macOS Node.
+# A test failure on a GPU lane can only be reproduced where that GPU is. An
+# agent placed on a Node without it cannot run the failing tests, so it can
+# only guess at a fix. When such a lane failed in the attempt being resolved,
+# this pins the submission to a Node that has the GPU:
+#
+#   - a Metal lane (test-mac, test-media-mac, and their matrix entries) to a
+#     macOS Node, {"platform":"macos"};
+#   - a CUDA lane (test-cuda, test-media-cuda, and their matrix entries) to a
+#     Node the host Server labels gpu=cuda (a host Node on a machine with the
+#     NVIDIA driver loaded), {"gpu":"cuda"}.
+#
+# One agent runs on one Node, so when lanes of both kinds failed the Metal
+# lanes win, as before CUDA lanes were pinned, and a warning says the CUDA
+# failures cannot be reproduced there.
 #
 # The decision is read from the GitHub API for the completed run, never from
 # the staged request: that request was written by the pull request's own
@@ -47,6 +56,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/github-api.sh"
 
 MACOS_LABELS='{"platform":"macos"}'
+CUDA_LABELS='{"gpu":"cuda"}'
 
 emit() {
     echo "required_labels=$1"
@@ -58,25 +68,36 @@ emit() {
 FAILED_JOBS=$(ci_gh_api --paginate \
     "/repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs" \
     --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | .name') || {
-    echo "::error::Could not list the jobs of run $RUN_ID attempt $RUN_ATTEMPT — cannot tell whether a Metal lane failed"
+    echo "::error::Could not list the jobs of run $RUN_ID attempt $RUN_ATTEMPT — cannot tell whether a GPU lane failed"
     exit 1
 }
 
+# The lanes are named exactly, so a new GPU lane is added deliberately; the
+# wiring tests in test_remediation_required_labels.py keep each list equal to
+# the jobs analysis.yaml runs on that GPU, so a rename fails CI.
+METAL_FAILED=""
+CUDA_FAILED=""
 while IFS= read -r name; do
     case "$name" in
-        # test-mac, test-media-mac, and matrix entries such as "test-mac (2)".
-        # Named exactly: a new Metal lane is added here deliberately, not
-        # picked up because its name happens to end in "mac". test_the_named_
-        # metal_lanes_are_the_macos_jobs (test_remediation_required_labels.py)
-        # keeps this list and analysis.yaml's macOS jobs in step, so a rename
-        # of either job fails CI instead of silently unpinning.
         test-mac|test-media-mac|"test-mac "*|"test-media-mac "*)
-            echo "::notice::Metal lane failed ($name) — the agent must run on a macOS Node"
-            emit "$MACOS_LABELS"
-            exit 0
+            METAL_FAILED="${METAL_FAILED:-$name}"
+            ;;
+        test-cuda|test-media-cuda|"test-cuda "*|"test-media-cuda "*)
+            CUDA_FAILED="${CUDA_FAILED:-$name}"
             ;;
     esac
 done <<< "$FAILED_JOBS"
 
-echo "::notice::No Metal lane failed — any Node may take the job"
-emit ""
+if [ -n "$METAL_FAILED" ]; then
+    echo "::notice::Metal lane failed ($METAL_FAILED) — the agent must run on a macOS Node"
+    if [ -n "$CUDA_FAILED" ]; then
+        echo "::warning::CUDA lane failed too ($CUDA_FAILED); the agent runs on macOS and cannot reproduce it there"
+    fi
+    emit "$MACOS_LABELS"
+elif [ -n "$CUDA_FAILED" ]; then
+    echo "::notice::CUDA lane failed ($CUDA_FAILED) — the agent must run on a Node labelled gpu=cuda"
+    emit "$CUDA_LABELS"
+else
+    echo "::notice::No GPU lane failed — any Node may take the job"
+    emit ""
+fi

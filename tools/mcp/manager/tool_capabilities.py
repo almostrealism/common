@@ -41,6 +41,7 @@ GRANTED_TOOLS = (
     "send_alert",
     "memory_recall",
     "memory_namespaces",
+    "channel_list",
     "consult",
     "inference_health",
     "memory_store",
@@ -111,6 +112,8 @@ EXCLUDED_TOOLS = (
     "workspace_secret_list_names",
     "workspace_secret_render_file",
     "workstream_introspect",
+    "channel_update",
+    "job_syndicate",
 )
 
 # Restored to a dispatch-capable workstream's allowlist. Mirrors

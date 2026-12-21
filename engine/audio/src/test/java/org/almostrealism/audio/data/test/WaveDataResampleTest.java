@@ -17,6 +17,7 @@
 package org.almostrealism.audio.data.test;
 
 import org.almostrealism.audio.data.WaveData;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -86,6 +87,132 @@ public class WaveDataResampleTest extends TestSuiteBase {
 		Assert.assertArrayEquals(expected, resampled(ramp0to3(), 8, 4), 1e-5);
 	}
 
+	/**
+	 * Resampling between rates whose reduced ratio has a period above one reads every frame at
+	 * {@code i * fromRate / toRate}, across many periods, both up and down, including a ratio
+	 * whose reduced advance exceeds its period ({@code 441/160}); repeating the call gives the
+	 * same samples.
+	 */
+	@Test(timeout = 60000)
+	public void multiFramePeriodsReadExactPositions() {
+		Assert.assertArrayEquals(new double[] { 0.0, 1.5, 3.0, 4.5 },
+				resampled(PackedCollection.of(0.0, 1.0, 2.0, 3.0, 4.0, 5.0), 3, 2), 1e-5);
+		Assert.assertArrayEquals(new double[] { 0.0, 2.0 / 3.0, 4.0 / 3.0, 2.0, 8.0 / 3.0, 3.0 },
+				resampled(ramp0to3(), 2, 3), 1e-5);
+
+		int frames = 1000;
+		int length = WaveData.resampledFrameCount(frames, 44100, 16000);
+		Assert.assertEquals(363, length);
+
+		double[] expected = new double[length];
+		for (int i = 0; i < length; i++) expected[i] = i * 441.0 / 160.0;
+
+		double[] first = resampled(integers(0, frames).evaluate(), 44100, 16000);
+		Assert.assertArrayEquals(expected, first, 1e-3);
+		Assert.assertArrayEquals(first, resampled(integers(0, frames).evaluate(), 44100, 16000), 0.0);
+	}
+
+	/**
+	 * Coprime rates whose residue products exceed 2<sup>24</sup> still read exact positions:
+	 * 44101 to 16000 does not reduce, so a whole second covers every residue of the period,
+	 * and the product {@code r*12101} reaches about 1.9e8. A parity source (0, 1, 0, 1, ...)
+	 * makes a left neighbour that is one frame off visible as an error near one, and a ramp
+	 * checks the interpolated position itself, including residue 4198 whose rounded product
+	 * would otherwise select source frame 11571 instead of 11570.
+	 */
+	@Test(timeout = 120000)
+	public void coprimeRatesReadExactPositions() {
+		int from = 44101;
+		int to = 16000;
+		int frames = from;
+		int length = WaveData.resampledFrameCount(frames, from, to);
+		Assert.assertEquals(to, length);
+
+		double[] parity = new double[length];
+		double[] ramp = new double[length];
+		for (int i = 0; i < length; i++) {
+			long numerator = (long) i * from;
+			long left = numerator / to;
+			double fraction = (numerator % to) / (double) to;
+			parity[i] = left % 2 == 0 ? fraction : 1.0 - fraction;
+			ramp[i] = left + fraction;
+		}
+
+		Assert.assertEquals(11570, (4198L * from) / to);
+		double[] parityResult = resampled(mod(integers(0, frames), c(2)).evaluate(), from, to);
+		Assert.assertArrayEquals(parity, parityResult, 1e-4);
+		double[] rampResult = resampled(integers(0, frames).evaluate(), from, to);
+		Assert.assertEquals(ramp[4198], rampResult[4198], 1e-2);
+		Assert.assertArrayEquals(ramp, rampResult, 1e-2);
+	}
+
+	/** A period above {@link WaveData#MAX_RESAMPLE_PERIOD} is rejected rather than resampled inexactly. */
+	@Test(timeout = 60000)
+	public void periodsAboveTheExactBoundAreRejected() {
+		int rate = WaveData.MAX_RESAMPLE_PERIOD + 1;
+		try {
+			mono(PackedCollection.of(0.5, 0.25), 1).resample(0, rate);
+			Assert.fail("a period above the exact bound must be rejected");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains(String.valueOf(rate)));
+		}
+	}
+
+	/**
+	 * A resampled frame count beyond {@link Integer#MAX_VALUE} is refused rather than
+	 * wrapping to a negative count that would be clamped to a single frame: 2048 frames at
+	 * 1 Hz become 2<sup>31</sup> frames at 2<sup>20</sup> Hz. The largest count that fits
+	 * is still returned.
+	 */
+	@Test(timeout = 60000)
+	public void frameCountsBeyondTheIntRangeAreRejected() {
+		int rate = WaveData.MAX_RESAMPLE_PERIOD;
+		assertRefused(() -> WaveData.resampledFrameCount(2048, 1, rate),
+				"Resampling 2048 frames from 1 to " + rate + " Hz produces 2147483648 frames, above 2147483647");
+		Assert.assertEquals(2047 * rate, WaveData.resampledFrameCount(2047, 1, rate));
+
+		try (PackedCollection samples = new PackedCollection(2048)) {
+			assertRefused(() -> mono(samples, 1).resample(0, rate),
+					"Resampling 2048 frames from 1 to " + rate + " Hz produces 2147483648 frames, above 2147483647");
+		}
+	}
+
+	/**
+	 * A frame count that fits in an {@code int} but whose position table, rounded up to
+	 * whole periods, does not is refused: 6143 frames at 3 Hz become 2147134123 frames at
+	 * 2<sup>20</sup> Hz, which needs 2048 periods of 2<sup>20</sup> entries.
+	 */
+	@Test(timeout = 60000)
+	public void positionTablesBeyondTheIntRangeAreRejected() {
+		int rate = WaveData.MAX_RESAMPLE_PERIOD;
+		Assert.assertEquals(2147134123, WaveData.resampledFrameCount(6143, 3, rate));
+
+		try (PackedCollection samples = new PackedCollection(6143)) {
+			assertRefused(() -> mono(samples, 3).resample(0, rate),
+					"Resampling to 2147134123 frames needs a position table of 2147483648 entries, above 2147483647");
+		}
+	}
+
+	/**
+	 * A count that falls exactly half-way between two integers rounds up even when the
+	 * product of the frame count and the target rate exceeds 2<sup>53</sup>, where a
+	 * double-precision product would lose the half and round down: 852741104 frames from
+	 * 1705482208 to 1492188009 Hz is exactly 746094004.5 frames. Below and above the
+	 * half-way point the count rounds to the nearer integer, and a half-way count of a
+	 * small clip (3 frames halved) also rounds up.
+	 */
+	@Test(timeout = 60000)
+	public void halfWayCountsRoundUpExactly() {
+		Assert.assertEquals(746094005, WaveData.resampledFrameCount(852741104, 1705482208, 1492188009));
+		Assert.assertEquals(536765437, WaveData.resampledFrameCount(837900572, 1675801144, 1073530873));
+		Assert.assertEquals(2, WaveData.resampledFrameCount(3, 2, 1));
+		Assert.assertEquals(1, WaveData.resampledFrameCount(4, 3, 1));
+		Assert.assertEquals(2, WaveData.resampledFrameCount(5, 3, 1));
+		Assert.assertEquals(Integer.MAX_VALUE,
+				WaveData.resampledFrameCount(Integer.MAX_VALUE, Integer.MAX_VALUE, Integer.MAX_VALUE - 1)
+						+ 1);
+	}
+
 	/** A clip too short to keep a frame at the lower rate still keeps one. */
 	@Test(timeout = 60000)
 	public void aClipTooShortToKeepAFrameKeepsOne() {
@@ -137,5 +264,219 @@ public class WaveDataResampleTest extends TestSuiteBase {
 		} catch (IllegalArgumentException expected) {
 			// expected
 		}
+	}
+
+	/** {@link WaveData#mono(int)} at the same rate averages the channels of multi-channel audio. */
+	@Test(timeout = 60000)
+	public void monoAtTheSameRateAveragesTheChannels() {
+		WaveData stereo = new WaveData(PackedCollection.of(1.0, 2.0, 3.0, 3.0, 2.0, -1.0).reshape(2, 3), 32000);
+		WaveData mono = stereo.mono(32000);
+		Assert.assertEquals(32000, mono.getSampleRate());
+		Assert.assertArrayEquals(new double[] { 2.0, 2.0, 1.0 },
+				mono.getChannelData(0).toArray(0, mono.getFrameCount()), 1e-6);
+	}
+
+	/** {@link WaveData#mono(int)} returns mono audio already at the rate itself. */
+	@Test(timeout = 60000)
+	public void monoOfMonoAtTheSameRateIsUnchanged() {
+		WaveData audio = mono(PackedCollection.of(0.5, -0.25, 0.375), 32000);
+		WaveData mono = audio.mono(32000);
+		Assert.assertSame(audio, mono);
+		Assert.assertArrayEquals(new double[] { 0.5, -0.25, 0.375 },
+				mono.getChannelData(0).toArray(0, mono.getFrameCount()), 0.0);
+	}
+
+	/**
+	 * {@link WaveData#mono(int)} at a lower rate keeps a tone the new rate can represent and
+	 * attenuates one it cannot, instead of folding it into the band below the new Nyquist
+	 * frequency: from 44.1 kHz to 16 kHz, a 1 kHz tone in one channel survives at half its
+	 * amplitude (the mixdown averages it with the other channel), while a 12 kHz tone in the
+	 * other, which plain resampling folds to 4 kHz, all but vanishes.
+	 */
+	@Test(timeout = 60000)
+	public void monoAtALowerRateAttenuatesWhatTheRateCannotRepresent() {
+		int frames = 44100;
+		CollectionProducer time = integers(0, frames).multiply(c(2 * Math.PI / 44100));
+		PackedCollection samples = concat(0,
+				sin(time.multiply(c(1000.0))).reshape(shape(1, frames)),
+				sin(time.multiply(c(12000.0))).reshape(shape(1, frames))).evaluate();
+
+		WaveData mono = new WaveData(samples.reshape(2, frames), 44100).mono(16000);
+		Assert.assertEquals(16000, mono.getSampleRate());
+		Assert.assertEquals(16000, mono.getFrameCount());
+
+		double[] output = mono.getChannelData(0).toArray(0, mono.getFrameCount());
+		double kept = amplitude(output, 1000.0, 16000);
+		double folded = amplitude(output, 4000.0, 16000);
+		log("kept=" + kept + " folded=" + folded);
+		Assert.assertEquals(0.5, kept, 0.02);
+		Assert.assertTrue("folded tone of amplitude " + folded, folded < 0.01);
+	}
+
+	/**
+	 * {@link WaveData#leading(int)} copies the first frames of every channel, in the layout of
+	 * the source, and refuses a length that is not positive or longer than the audio.
+	 */
+	@Test(timeout = 60000)
+	public void leadingCopiesTheFirstFramesOfEveryChannel() {
+		WaveData stereo = new WaveData(PackedCollection.of(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0).reshape(2, 4), 8000);
+		WaveData head = stereo.leading(3);
+		Assert.assertEquals(2, head.getChannelCount());
+		Assert.assertEquals(3, head.getFrameCount());
+		Assert.assertEquals(8000, head.getSampleRate());
+		Assert.assertArrayEquals(new double[] { 1.0, 2.0, 3.0 }, head.getChannelData(0).toArray(0, 3), 0.0);
+		Assert.assertArrayEquals(new double[] { 5.0, 6.0, 7.0 }, head.getChannelData(1).toArray(0, 3), 0.0);
+
+		WaveData mono = mono(PackedCollection.of(0.5, -0.25, 0.375), 8000);
+		WaveData first = mono.leading(1);
+		Assert.assertEquals(1, first.getData().getShape().getDimensions());
+		Assert.assertArrayEquals(new double[] { 0.5 }, first.getChannelData(0).toArray(0, 1), 0.0);
+		Assert.assertArrayEquals(new double[] { 0.5, -0.25, 0.375 },
+				mono.leading(3).getChannelData(0).toArray(0, 3), 0.0);
+
+		assertRefused(() -> mono.leading(0), "Cannot keep 0 of 3 frames");
+		assertRefused(() -> mono.leading(4), "Cannot keep 4 of 3 frames");
+		assertRefused(() -> stereo.leading(-1), "Cannot keep -1 of 4 frames");
+	}
+
+	/**
+	 * {@link WaveData#withFrameCount(int)} truncates or zero-pads every channel to exactly the
+	 * requested length, keeps the rank, channel count and sample rate, returns a new copy even
+	 * when the length is unchanged, and refuses a length that is not positive.
+	 */
+	@Test(timeout = 60000)
+	public void withFrameCountTruncatesOrPadsEveryChannel() {
+		WaveData stereo = new WaveData(PackedCollection.of(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0).reshape(2, 4), 8000);
+		WaveData longer = stereo.withFrameCount(6);
+		Assert.assertEquals(2, longer.getChannelCount());
+		Assert.assertEquals(6, longer.getFrameCount());
+		Assert.assertEquals(8000, longer.getSampleRate());
+		Assert.assertArrayEquals(new double[] { 1.0, 2.0, 3.0, 4.0, 0.0, 0.0 },
+				longer.getChannelData(0).toArray(0, 6), 0.0);
+		Assert.assertArrayEquals(new double[] { 5.0, 6.0, 7.0, 8.0, 0.0, 0.0 },
+				longer.getChannelData(1).toArray(0, 6), 0.0);
+
+		WaveData shorter = stereo.withFrameCount(2);
+		Assert.assertEquals(2, shorter.getFrameCount());
+		Assert.assertArrayEquals(new double[] { 5.0, 6.0 }, shorter.getChannelData(1).toArray(0, 2), 0.0);
+
+		WaveData mono = mono(PackedCollection.of(0.5, -0.25, 0.375), 8000);
+		WaveData same = mono.withFrameCount(3);
+		Assert.assertNotSame(mono, same);
+		Assert.assertNotSame(mono.getData(), same.getData());
+		Assert.assertEquals(1, same.getData().getShape().getDimensions());
+		Assert.assertArrayEquals(new double[] { 0.5, -0.25, 0.375 }, same.getChannelData(0).toArray(0, 3), 0.0);
+
+		WaveData padded = mono.withFrameCount(5);
+		Assert.assertEquals(1, padded.getData().getShape().getDimensions());
+		Assert.assertArrayEquals(new double[] { 0.5, -0.25, 0.375, 0.0, 0.0 },
+				padded.getChannelData(0).toArray(0, 5), 0.0);
+
+		assertRefused(() -> mono.withFrameCount(0), "Cannot fit audio to 0 frames");
+		assertRefused(() -> stereo.withFrameCount(-2), "Cannot fit audio to -2 frames");
+	}
+
+	/**
+	 * {@link WaveData#mono(int, int)} keeps exactly the beginning of {@link WaveData#mono(int)}
+	 * when lowering, raising or keeping the rate of stereo audio, so converting only the frames a
+	 * clip needs changes none of them.
+	 */
+	@Test(timeout = 60000)
+	public void boundedMonoMatchesTheBeginningOfTheFullConversion() {
+		int frames = 44100;
+		CollectionProducer time = integers(0, frames).multiply(c(2 * Math.PI / 44100));
+		PackedCollection samples = concat(0,
+				sin(time.multiply(c(440.0))).reshape(shape(1, frames)),
+				sin(time.multiply(c(9000.0))).reshape(shape(1, frames))).evaluate();
+		WaveData stereo = new WaveData(samples.reshape(2, frames), 44100);
+
+		assertBoundedMatchesFull(stereo, 16000, 4000);
+		assertBoundedMatchesFull(stereo, 48000, 1000);
+		assertBoundedMatchesFull(stereo, 44100, 2500);
+	}
+
+	/**
+	 * {@link WaveData#mono(int, int)} returns the whole conversion when it already fits, returns
+	 * mono audio at the rate itself when it is short enough, copies a long mono clip at the rate
+	 * rather than returning it, and refuses a bound or a rate that is not positive.
+	 */
+	@Test(timeout = 60000)
+	public void boundedMonoBoundaries() {
+		WaveData stereo = new WaveData(PackedCollection.of(1.0, 2.0, 3.0, 3.0, 2.0, -1.0).reshape(2, 3), 32000);
+		WaveData whole = stereo.mono(32000, 10);
+		Assert.assertEquals(3, whole.getFrameCount());
+		Assert.assertArrayEquals(new double[] { 2.0, 2.0, 1.0 }, whole.getChannelData(0).toArray(0, 3), 1e-6);
+
+		WaveData audio = mono(PackedCollection.of(0.5, -0.25, 0.375), 32000);
+		Assert.assertSame(audio, audio.mono(32000, 3));
+
+		WaveData head = audio.mono(32000, 2);
+		Assert.assertNotSame(audio, head);
+		Assert.assertEquals(2, head.getFrameCount());
+		Assert.assertArrayEquals(new double[] { 0.5, -0.25 }, head.getChannelData(0).toArray(0, 2), 0.0);
+		Assert.assertArrayEquals(new double[] { 0.5, -0.25, 0.375 },
+				audio.getChannelData(0).toArray(0, 3), 0.0);
+
+		assertRefused(() -> audio.mono(32000, 0), "Cannot keep 0 frames");
+		assertRefused(() -> audio.mono(32000, Integer.MIN_VALUE), "Cannot keep " + Integer.MIN_VALUE + " frames");
+		assertRefused(() -> audio.mono(0, 10), "Sample rates must be positive");
+	}
+
+	/**
+	 * Asserts that {@link WaveData#mono(int, int)} returns {@code maxFrames} frames equal to the
+	 * first {@code maxFrames} frames of {@link WaveData#mono(int)}.
+	 *
+	 * @param audio      audio longer than the bound, at its rate and the new one
+	 * @param sampleRate the new sample rate
+	 * @param maxFrames  the bound
+	 */
+	private void assertBoundedMatchesFull(WaveData audio, int sampleRate, int maxFrames) {
+		WaveData full = audio.mono(sampleRate);
+		WaveData bounded = audio.mono(sampleRate, maxFrames);
+		Assert.assertTrue(full.getFrameCount() > maxFrames);
+		Assert.assertEquals(sampleRate, bounded.getSampleRate());
+		Assert.assertEquals(1, bounded.getChannelCount());
+		Assert.assertEquals(maxFrames, bounded.getFrameCount());
+		Assert.assertArrayEquals(full.getChannelData(0).toArray(0, maxFrames),
+				bounded.getChannelData(0).toArray(0, maxFrames), 1e-5);
+	}
+
+	/**
+	 * Asserts that an action is refused with an {@link IllegalArgumentException} of the given
+	 * message.
+	 *
+	 * @param action  the action
+	 * @param message the message expected
+	 */
+	private static void assertRefused(Runnable action, String message) {
+		try {
+			action.run();
+		} catch (IllegalArgumentException e) {
+			Assert.assertEquals(message, e.getMessage());
+			return;
+		}
+
+		Assert.fail("Expected the refusal: " + message);
+	}
+
+	/**
+	 * The amplitude of one frequency in the middle half of a signal, as a single DFT bin.
+	 *
+	 * @param signal     the samples
+	 * @param frequency  the frequency, in Hz
+	 * @param sampleRate the sample rate, in Hz
+	 * @return the amplitude
+	 */
+	private static double amplitude(double[] signal, double frequency, int sampleRate) {
+		int start = signal.length / 4;
+		int length = signal.length / 2;
+		double re = 0;
+		double im = 0;
+		for (int i = start; i < start + length; i++) {
+			double angle = 2 * Math.PI * frequency * i / sampleRate;
+			re += signal[i] * Math.cos(angle);
+			im += signal[i] * Math.sin(angle);
+		}
+		return 2 * Math.hypot(re, im) / length;
 	}
 }
