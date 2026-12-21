@@ -42,6 +42,8 @@ def workspace_update_config(
     new_id: str = "",
     slack_team_id: str = server._WORKSPACE_UNSET,
     slack_workspace_id: str = "",
+    syndication_daily_limit: int = -1,
+    syndication_enabled: str = "",
     # Removed legacy config parameters — see server._reject_removed_config_params.
     # Untyped so they stay out of the declared tool schema while still being
     # captured here for a clear rejection error.
@@ -128,6 +130,13 @@ def workspace_update_config(
             name is still declared so passing it is answered with that
             correction: an undeclared parameter is dropped silently, which
             would look like a workspace that took effect.
+        syndication_daily_limit: Most job summaries syndicated into the
+            workspace's FlowTree memory channels (not Slack channels) per
+            UTC day; further jobs are skipped and one alert is raised. ``-1``
+            (the default) leaves it unchanged; ``0`` syndicates nothing.
+        syndication_enabled: ``"true"`` or ``"false"``: the workspace-wide
+            switch for job syndication, effective without a restart. Empty
+            leaves it unchanged.
 
     Returns:
         dict with ``ok=True`` and the updated workspace fields, or
@@ -197,6 +206,14 @@ def workspace_update_config(
         payload["defaultPhaseConfig"] = parsed_default_phase_config
     if parsed_phase_configs is not None:
         payload["phaseConfigs"] = parsed_phase_configs
+    if syndication_daily_limit < -1:
+        return {"ok": False, "error": "syndication_daily_limit must be -1 (unchanged) or >= 0"}
+    if syndication_daily_limit >= 0:
+        payload["syndicationDailyLimit"] = syndication_daily_limit
+    if syndication_enabled not in ("", "true", "false"):
+        return {"ok": False, "error": "syndication_enabled must be 'true', 'false' or empty"}
+    if syndication_enabled:
+        payload["syndicationEnabled"] = syndication_enabled == "true"
 
     if not payload:
         return {

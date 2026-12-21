@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """Tell a FlowTree job session apart from an interactive one.
 
-Some policies exist only because of how the FlowTree harness captures a job's
-work: it stages, commits and pushes the job's own working tree, and nothing
-else. Work done anywhere else -- above all in a second git worktree -- is lost
-when the job ends, while the job still reports success. A developer at a
-terminal has no such harness and can use worktrees freely, so those policies
-apply to job sessions only.
+A policy can be limited to job sessions through this test (see
+``JOB_ONLY_POLICIES`` in git_command_check.py). The worktree policies are not:
+work in a second git worktree escapes the hooks of the session's own tree in
+any session, and in a job is also lost, since the harness stages, commits and
+pushes only the job's own working tree while the job still reports success.
 
 The harness marks every agent process it starts with ``AR_FLOWTREE_JOB=1``
 (``AgentRunRequest.ENV_FLOWTREE_JOB``, set in
