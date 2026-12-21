@@ -17,6 +17,7 @@
 package org.almostrealism.hardware.test;
 
 import io.almostrealism.code.AdaptProducer;
+import io.almostrealism.code.ArgumentProvider;
 import io.almostrealism.code.ComputeContext;
 import io.almostrealism.code.DataContext;
 import io.almostrealism.code.ExpressionFeatures;
@@ -25,12 +26,14 @@ import io.almostrealism.code.Computation;
 import io.almostrealism.code.ScopeLifecycle;
 import io.almostrealism.collect.CollectionExpression;
 import io.almostrealism.collect.DefaultCollectionExpression;
+import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.Mask;
 import io.almostrealism.expression.Sum;
 import io.almostrealism.kernel.KernelIndex;
+import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.lang.LanguageOperations;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.scope.Scope;
@@ -106,6 +109,12 @@ public class ArgumentLimitFoldTest extends TestSuiteBase implements ExpressionFe
 	 * differs from that of the computation the kernel was compiled for.
 	 */
 	private static final double REUSE_SCALE = 10.0;
+
+	/**
+	 * Number of elements in the input of a {@link PreparationSensitiveComputation}; past the
+	 * aggregation size limit, so the input is never placed in an aggregate.
+	 */
+	private static final int PREPARATION_PROBE_SIZE = 4 * MemoryDataArgumentMap.maxAggregateLength;
 
 	/**
 	 * The decision itself: with no known limit every kernel folds, and with a known limit only a
@@ -990,6 +999,66 @@ public class ArgumentLimitFoldTest extends TestSuiteBase implements ExpressionFe
 	}
 
 	/**
+	 * A {@link PreparationSensitiveComputation} adds {@code 1} to its input when its scope is
+	 * generated after it was prepared and {@code -1} when it was not, so an all-ones input
+	 * produces all twos only from a correctly prepared scope. Its input is too large to aggregate.
+	 * Under a limit the kernel provably fits, the reusing computation is never prepared, because
+	 * its argument map performs no aggregation; with no known limit its map aggregates, so it is
+	 * prepared to replay the fold. In both cases the kernel is reused rather than compiled again,
+	 * and both computations produce all twos.
+	 */
+	@Test(timeout = 60000)
+	public void reusedKernelIsTheCorrectlyPreparedScope() {
+		for (boolean limited : new boolean[] { true, false }) {
+			String name = "argumentLimitPreparationProbe_" + (limited ? "limited" : "unlimited");
+			int bound = new MaskedSumProbe(new LimitedComputeContext(OptionalInt.empty()),
+					preparationProbe(name)).getBound(Integer.MAX_VALUE - 1);
+			LimitedComputeContext context = new LimitedComputeContext(limited
+					? OptionalInt.of(bound) : OptionalInt.empty());
+
+			PreparationSensitiveComputation compiledComputation = preparationProbe(name);
+			MaskedSumProbe compiled = new MaskedSumProbe(context, compiledComputation);
+			assertPreparationProbeOutput(compiled.evaluate());
+			Assert.assertTrue("limited=" + limited, compiled.getCompiler().isCompiled());
+			Assert.assertTrue("limited=" + limited, compiledComputation.isPrepared());
+
+			PreparationSensitiveComputation reusingComputation = preparationProbe(name);
+			MaskedSumProbe reused = new MaskedSumProbe(context, reusingComputation);
+			assertPreparationProbeOutput(reused.evaluate());
+			Assert.assertFalse("limited=" + limited, reused.getCompiler().isCompiled());
+			Assert.assertEquals("limited=" + limited, 0, reused.getFolded());
+			Assert.assertEquals("limited=" + limited, !limited, reusingComputation.isPrepared());
+
+			assertPreparationProbeOutput(reused.evaluate());
+		}
+	}
+
+	/**
+	 * Creates a {@link PreparationSensitiveComputation} over a fresh input filled with ones.
+	 *
+	 * @param name the name of the computation, shared by computations meant to share a kernel
+	 * @return the computation
+	 */
+	private PreparationSensitiveComputation preparationProbe(String name) {
+		PackedCollection input = new PackedCollection(PREPARATION_PROBE_SIZE).fill(1.0);
+		return new PreparationSensitiveComputation(name, shape(PREPARATION_PROBE_SIZE), cp(input));
+	}
+
+	/**
+	 * Asserts that every element of a {@link PreparationSensitiveComputation}'s output over an
+	 * all-ones input is {@code 2}, the value only a correctly prepared scope produces.
+	 *
+	 * @param output the output to check
+	 */
+	private void assertPreparationProbeOutput(PackedCollection output) {
+		double[] values = output.toArray();
+		Assert.assertEquals(PREPARATION_PROBE_SIZE, values.length);
+		for (double value : values) {
+			assertEquals(2.0, value);
+		}
+	}
+
+	/**
 	 * Builds the probe assignment over fresh inputs, runs it under the given context, and checks
 	 * that every output element is the sum of the inputs.
 	 *
@@ -1212,6 +1281,48 @@ public class ArgumentLimitFoldTest extends TestSuiteBase implements ExpressionFe
 		/** Returns the arguments compilation may add to this operation's kernel. */
 		int getAllowance() {
 			return getArgumentAllowance();
+		}
+	}
+
+	/**
+	 * A computation whose scope depends on whether it was prepared: each element is its input
+	 * element plus {@code 1} when its expression is built after
+	 * {@link #prepareScope(ArgumentProvider, KernelStructureContext) scope preparation}, and plus
+	 * {@code -1} when it is built without it. It generates a signature, so computations of the same
+	 * name and shape share one compiled kernel.
+	 */
+	private static class PreparationSensitiveComputation extends DefaultTraversableExpressionComputation
+			implements ExpressionFeatures {
+		/** Whether this computation's scope has been prepared. */
+		private boolean prepared;
+
+		/**
+		 * Creates the computation over the given input.
+		 *
+		 * @param name  the name of the computation
+		 * @param shape the shape of the input and of the output
+		 * @param input the input
+		 */
+		PreparationSensitiveComputation(String name, TraversalPolicy shape, Producer<PackedCollection> input) {
+			super(name, shape, true, args -> null, input);
+		}
+
+		/** Returns whether this computation's scope has been prepared. */
+		boolean isPrepared() {
+			return prepared;
+		}
+
+		@Override
+		public void prepareScope(ArgumentProvider manager, KernelStructureContext context) {
+			super.prepareScope(manager, context);
+			prepared = true;
+		}
+
+		@Override
+		protected CollectionExpression getExpression(TraversableExpression... args) {
+			double offset = prepared ? 1.0 : -1.0;
+			return DefaultCollectionExpression.create(getShape(),
+					idx -> Sum.of(args[1].getValueAt(idx), e(offset)));
 		}
 	}
 
