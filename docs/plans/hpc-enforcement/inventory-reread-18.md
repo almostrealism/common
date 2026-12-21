@@ -183,15 +183,24 @@ Each row replaces the row in [inventory-common-0980-1401.md](inventory-common-09
 | #1369 | [r6429325610](https://github.com/almostrealism/common/pull/1369#pullrequestreview-6429325610) | 2026-12-20 | — | copilot-pressure | Copilot | low | Copilot pushes the other way after the owner's objection: "the checkpoint-loading path may leave most decoder weights file-backed instead of in kernel memory, undermining the claimed performance improvement" (also r6429156086: "most checkpoint weights remaining lazy file-backed and potentially being restaged during decoding"). No agent reply acted on it. |
 | #1369 | [c4948130867](https://github.com/almostrealism/common/pull/1369#discussion_r4948130867) | 2026-12-16 | engine/audio/src/main/java/org/almostrealism/audio/data/WaveData.java:450 | host-roundtrip | Copilot (not owner-endorsed) | low | Copilot root with no owner comment in the thread, so it is not owner-endorsed, and it did not push the agent into a violation (the agent moved the tables on-device). The agent-admission row c4948879017 stands on its own. |
 
-## Copilot review-body leads (not rows)
+## Copilot leads (not rows)
 
-<!-- TODO(review): several leads below cite c-prefixed review-thread comment ids, not review bodies; reconcile the section title/intro with them. -->
+These leads come from two surfaces, told apart by the id prefix:
 
-Copilot's per-round summaries exist only as review bodies, so no owner can
-endorse them in a thread. Every Copilot body on these PRs was read in full. None
-is owner-endorsed. The items below are recorded as leads for the enforcement
-plan, not as rows: each shows Copilot pressing for something the framework's
-design rules out, and none has been traced to a change an agent made.
+- `r...` ids are Copilot review bodies (per-round summaries). A review body has
+  no thread, so no owner can endorse it there. Every Copilot body on these PRs
+  was read in full.
+- `c...` ids are Copilot review-thread comments, mostly thread roots. None of
+  the ones cited here has an owner-authored comment in its thread, so none is
+  owner-endorsed.
+
+Each lead shows Copilot pressing for something the framework's design rules
+out. They are recorded for the enforcement plan, not counted as rows. Most have
+not been traced to a change an agent made. The exceptions are the threads that
+already appear above as `copilot-pressure` rows (c4809983924, c4861674807,
+c4872760277), where an agent did act, and #1268 c4884332075, which is a
+corrected `Copilot (not owner-endorsed)` row; those ids are repeated here only to
+place them in the pattern, and they are not counted twice.
 
 - **#1095, restoring a switch the owner removed.** After the owner asked for
   `enableNonUniformCompilation` to be removed (c4728191480), Copilot pressed in
@@ -202,7 +211,7 @@ design rules out, and none has been traced to a change an agent made.
 - **#1095, transient-buffer pinning.** A chain of pinning demands (c4728861194,
   c4809566020, c4809428521, c4711313617) came before the global retainer flag
   recorded above as `copilot-pressure` (c4809983924).
-- **#1252, release callbacks.** On 2026-12-06 Copilot's summaries pressed to
+- **#1252, release callbacks.** On 2026-12-06 Copilot's review-thread comments pressed to
   "Forward output release callbacks through CompletionConsumer" (c4815276629)
   and "Transfer heap ownership when a streaming consumer adopts the output"
   (c4817503856). On 2026-12-07 the owner objected to release callbacks and

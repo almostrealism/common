@@ -147,7 +147,8 @@ or pressed to restore one the owner had rejected. Batch 1 has 7: #1152, #1293,
 opt-out from `Process.optimize`, skips for missing checkpoints, host-side
 read-modify-write in memory code, global retainer state, and an ad-hoc
 ownership registry. [inventory-reread-18.md](inventory-reread-18.md) also lists
-Copilot review-body leads that were not traced to a change: pressure to restore
+Copilot leads (review bodies and unendorsed review-thread comments), most not
+traced to a change: pressure to restore
 a compilation switch the owner removed, compatibility bridges for fields the
 owner said were never deployed, and requests to delete vendor-promotion log
 entries.
