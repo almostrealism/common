@@ -611,10 +611,11 @@ When the `FrequencyCache` exceeds capacity 500:
 
 **In code:**
 
-```java
-// Disable instruction set reuse (forces per-operation compilation)
-ScopeSettings.enableInstructionSetReuse = false;
+`ScopeSettings.enableInstructionSetReuse` is `final`: it is read from
+`AR_INSTRUCTION_SET_REUSE` once and never changes while the JVM runs. To force a fresh
+compilation in a test, clear the shared cache with `DefaultComputer.evictAllInstructions()`.
 
+```java
 // Disable redundant compilation (second evaluable with same
 // signature skips compilation if instructions already exist)
 AcceleratedComputationEvaluable.enableRedundantCompilation = false;

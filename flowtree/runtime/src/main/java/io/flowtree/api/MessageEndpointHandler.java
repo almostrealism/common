@@ -20,13 +20,8 @@ import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoHTTPD.IHTTPSession;
 import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.JsonFieldExtractor;
+import io.flowtree.channel.MemoryService;
 
-import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URI;
-import java.nio.charset.StandardCharsets;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -84,8 +79,8 @@ public final class MessageEndpointHandler {
     private final NotifierRegistry notifiers;
     /** Holds the per-workstream conversation each message is appended to. */
     private final MailboxRegistry mailboxes;
-    /** Base URL of the ar-memory HTTP server; {@code null}/empty disables memory storage. */
-    private final String memoryServerUrl;
+    /** The ar-memory server; {@code null} or unconfigured disables memory storage. */
+    private final MemoryService memory;
     /** Reads the POST body from a NanoHTTPD session; reused from the parent endpoint. */
     private final Function<IHTTPSession, String> readBody;
     /** Builds a 400 error response with the given message. */
@@ -102,8 +97,8 @@ public final class MessageEndpointHandler {
      *
      * @param notifiers       the workspace notifier registry
      * @param mailboxes       the workstream conversation registry
-     * @param memoryServerUrl base URL of the ar-memory HTTP server, or
-     *                        {@code null}/empty to disable memory storage
+     * @param memory          the ar-memory server, or {@code null} (or an
+     *                        unconfigured one) to disable memory storage
      * @param readBody        body reader supplied by the parent endpoint
      * @param errorResponse   400-error response factory
      * @param log             log line consumer
@@ -112,14 +107,14 @@ public final class MessageEndpointHandler {
      *                        carries a {@code phase} field
      */
     MessageEndpointHandler(NotifierRegistry notifiers, MailboxRegistry mailboxes,
-                           String memoryServerUrl,
+                           MemoryService memory,
                            Function<IHTTPSession, String> readBody,
                            Function<String, Response> errorResponse,
                            Consumer<String> log, Consumer<String> warn,
                            BiConsumer<String, String> phaseRecorder) {
         this.notifiers = notifiers;
         this.mailboxes = mailboxes;
-        this.memoryServerUrl = memoryServerUrl;
+        this.memory = memory;
         this.readBody = readBody;
         this.errorResponse = errorResponse;
         this.log = log;
@@ -179,11 +174,9 @@ public final class MessageEndpointHandler {
 
         // Store as memory — hard error if memory server is configured but fails,
         // warning if memory server is not configured at all (minimal deployment)
-        String repoUrl = workstream.getRepoUrl();
-        String branch = workstream.getDefaultBranch();
-        String storeError = storeMessageAsMemory(text, repoUrl, branch, activity);
+        String storeError = storeMessageAsMemory(text, workstream, jobId, activity);
         if (storeError != null) {
-            if (memoryServerUrl != null && !memoryServerUrl.isEmpty()) {
+            if (isMemoryConfigured()) {
                 // Memory server is configured but storage failed — hard error
                 warn.accept("Failed to store message as memory: " + storeError);
                 return errorResponse.apply("Failed to store message: " + storeError);
@@ -242,61 +235,52 @@ public final class MessageEndpointHandler {
     }
 
     /**
-     * Stores a message in the ar-memory server's "messages" namespace.
-     * A non-empty {@code activity} is appended as an {@code activity:<value>} tag.
+     * Stores a message in the ar-memory server's "messages" namespace, recording
+     * where it came from: {@code origin_kind} {@code message}, the originating
+     * workstream and job, and the workstream's workspace. A non-empty
+     * {@code activity} is appended as an {@code activity:<value>} tag.
      *
-     * @param text     the message text
-     * @param repoUrl  repository URL of the owning workstream
-     * @param branch   branch name of the owning workstream
-     * @param activity enforcement phase name, or {@code null}/empty for primary work
+     * @param text       the message text
+     * @param workstream the owning workstream
+     * @param jobId      the job the message came from, or {@code null}
+     * @param activity   enforcement phase name, or {@code null}/empty for primary work
      * @return {@code null} on success, or an error description on failure
      */
-    private String storeMessageAsMemory(String text, String repoUrl, String branch, String activity) {
-        if (memoryServerUrl == null || memoryServerUrl.isEmpty()) {
+    private String storeMessageAsMemory(String text, Workstream workstream, String jobId, String activity) {
+        if (!isMemoryConfigured()) {
             return "memory server URL not configured";
         }
+        String repoUrl = workstream.getRepoUrl();
+        String branch = workstream.getDefaultBranch();
         if (repoUrl == null || repoUrl.isEmpty() || branch == null || branch.isEmpty()) {
             return "workstream missing repoUrl or defaultBranch";
         }
         String tagsJson = (activity != null && !activity.isEmpty())
             ? "[\"message\"," + FlowTreeApiEndpoint.escapeJsonValue("activity:" + activity) + "]"
             : "[\"message\"]";
-
-        String url = memoryServerUrl.replaceAll("/+$", "") + "/api/memory/store";
-        String payload = "{\"content\":" + FlowTreeApiEndpoint.escapeJsonValue(text)
-            + ",\"repo_url\":" + FlowTreeApiEndpoint.escapeJsonValue(repoUrl)
-            + ",\"branch\":" + FlowTreeApiEndpoint.escapeJsonValue(branch)
-            + ",\"namespace\":\"messages\""
-            + ",\"tags\":" + tagsJson
-            + ",\"source\":\"ar-manager\"}";
-        try {
-            HttpURLConnection conn = (HttpURLConnection) URI.create(url).toURL().openConnection();
-            conn.setRequestMethod("POST");
-            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-            conn.setDoOutput(true);
-            conn.setConnectTimeout(5000);
-            conn.setReadTimeout(10000);
-
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(payload.getBytes(StandardCharsets.UTF_8));
-            }
-
-            int status = conn.getResponseCode();
-            if (status >= 200 && status < 300) {
-                return null; // success
-            }
-
-            // Read error body
-            try (InputStream is = conn.getErrorStream()) {
-                if (is != null) {
-                    String errBody = new String(is.readAllBytes(), StandardCharsets.UTF_8);
-                    return "memory server returned " + status + ": " + SlackNotifier.truncate(errBody, 200);
-                }
-            }
-            return "memory server returned " + status;
-        } catch (IOException e) {
-            return "memory server unreachable: " + e.getMessage();
+        StringBuilder payload = new StringBuilder("{\"content\":")
+            .append(FlowTreeApiEndpoint.escapeJsonValue(text))
+            .append(",\"repo_url\":").append(FlowTreeApiEndpoint.escapeJsonValue(repoUrl))
+            .append(",\"branch\":").append(FlowTreeApiEndpoint.escapeJsonValue(branch))
+            .append(",\"namespace\":\"messages\"")
+            .append(",\"tags\":").append(tagsJson)
+            .append(",\"source\":\"ar-manager\"")
+            .append(",\"origin_kind\":\"message\"")
+            .append(",\"origin_workstream_id\":")
+            .append(FlowTreeApiEndpoint.escapeJsonValue(workstream.getWorkstreamId()));
+        if (jobId != null && !jobId.isEmpty()) {
+            payload.append(",\"origin_job_id\":").append(FlowTreeApiEndpoint.escapeJsonValue(jobId));
         }
+        String workspaceId = workstream.getWorkspaceId();
+        if (workspaceId != null && !workspaceId.isEmpty()) {
+            payload.append(",\"workspace_id\":").append(FlowTreeApiEndpoint.escapeJsonValue(workspaceId));
+        }
+        payload.append("}");
+        return memory.store(payload.toString());
     }
 
+    /** Returns whether an ar-memory server is configured. */
+    private boolean isMemoryConfigured() {
+        return memory != null && memory.isConfigured();
+    }
 }

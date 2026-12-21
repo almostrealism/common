@@ -178,9 +178,7 @@ import java.util.function.Supplier;
  *
  * <h3>Using with Signature-Based Caching</h3>
  * <pre>{@code
- * // Enable instruction set reuse
- * ScopeSettings.enableInstructionSetReuse = true;
- *
+ * // Instruction set reuse is on unless AR_INSTRUCTION_SET_REUSE disables it for the JVM
  * // Create computation with signature
  * Computation<PackedCollection> op = ...;
  * op.getMetadata().setSignature("myOperation");
