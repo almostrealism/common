@@ -246,6 +246,32 @@ For the end-to-end worked example — the audio tower's fixed-window segmentatio
 and cache-lifetime contracts — see
 [CLAP2 Audio–Text Tagging](../../docs/internals/clap-audio-text-tagging.md).
 
+### 8. Qwen3-Omni Audio Captioning
+
+`Qwen3OmniCaptioner` (`org.almostrealism.ml.qwen3`) describes a clip of audio in prose with a
+Qwen3-Omni captioner checkpoint (such as Qwen3-Omni-30B-A3B-Captioner), read directly from its
+directory: `config.json`, the safetensors shards, and the tokenizer files, which
+`Qwen3Tokenizer.fromCheckpoint` reads.
+
+```java
+try (Qwen3OmniCaptioner captioner = Qwen3OmniCaptioner.load(checkpointDirectory, 30.0, 512)) {
+    // mono samples at captioner.getAudioConfig().sampleRate (16 kHz)
+    String caption = captioner.caption(waveform, 512);
+}
+```
+
+The clip's Whisper features (`SpectrogramFeatures.whisperLogMelSpectrogram`) and the audio
+encoder (`/pdsl/qwen3_omni_audio.pdsl`) are compiled together for each clip length. The prompt is
+the checkpoint's chat template for a user message holding the clip, with one `<|audio_pad|>` per
+encoder row, and the captioner extends `Qwen3` by feeding those rows in place of the
+placeholders' embeddings. The decoder (`/pdsl/qwen3_moe.pdsl`, 48 layers of 128 experts) is
+compiled once and holds about 116 GB of 32-bit weights, so it needs
+`AR_HARDWARE_MEMORY_SCALE=10`. On a large Apple silicon host it decodes about three tokens per
+second, though decoding sometimes slows to about 1.8 s per token for minutes at a time, for a
+reason not yet found.
+`engine/ml/scripts/qwen3_omni_caption_reference.py` computes the same caption with numpy alone.
+For describing a whole sample library, see `SampleCaptions` in `studio/compose`.
+
 ## Key Interfaces and Classes
 
 ### StateDictionary

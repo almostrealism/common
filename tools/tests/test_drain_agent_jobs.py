@@ -173,7 +173,7 @@ class DeployWorkflowWiringTest(unittest.TestCase):
                     following.get("run", "").strip(),
                     "./tools/ci/drain-agent-jobs.sh --confirm",
                     "job %r drains without confirming the drain" % name)
-        self.assertEqual(drains, 2, "expected the deploy and deploy-macos-agent drains")
+        self.assertEqual(drains, 2, "expected the deploy and deploy-agent drains")
 
     def test_the_controller_stack_deploy_confirms_whenever_it_drained(self):
         # The stack deploy may be repairing a controller that is down, so its
@@ -188,9 +188,9 @@ class DeployWorkflowWiringTest(unittest.TestCase):
         # Reinstalling the host Server kills its running jobs. A controller
         # that could not close intake proves nothing about them, so the guard
         # must not be gated on the quiesce step: only skip_drain lifts it.
-        job = self._jobs()["deploy-macos-agent"]
+        job = self._jobs()["deploy-agent"]
         confirm = self._confirm_step(job)
-        self.assertIsNotNone(confirm, "deploy-macos-agent has no --confirm step")
+        self.assertIsNotNone(confirm, "deploy-agent has no --confirm step")
         gate = confirm.get("if", "")
         self.assertNotIn("reopen", gate)
         self.assertNotIn("always()", gate)
@@ -198,6 +198,48 @@ class DeployWorkflowWiringTest(unittest.TestCase):
         names = [s.get("name") for s in job["steps"]]
         self.assertLess(names.index(confirm["name"]),
                         names.index("Build, install and restart the native agent"))
+
+
+class AgentHostMatrixTest(unittest.TestCase):
+    """deploy-agent installs the host Server on every host a FLOWTREE_AGENT_HOST_<SERVER> variable lists.
+
+    Hosts join the list when their deploy-agent runner is installed, so adding
+    a machine never edits the workflow; each leg runs on its own host's runner
+    and the legs never overlap, since each closes and reopens job intake.
+    """
+
+    def setUp(self):
+        self.job = DeployWorkflowWiringTest._jobs()["deploy-agent"]
+
+    def test_the_hosts_come_from_the_repository_variable(self):
+        self.assertIn("needs.deploy.outputs.agent_hosts", self.job["strategy"]["matrix"]["host"])
+
+    def test_each_leg_runs_on_its_own_hosts_runner(self):
+        self.assertEqual(["self-hosted", "ar-deploy-agent",
+                          "ar-deploy-agent-${{ matrix.host.server }}"], self.job["runs-on"])
+
+    def test_the_legs_run_one_at_a_time_and_independently(self):
+        self.assertEqual(1, self.job["strategy"]["max-parallel"])
+        self.assertFalse(self.job["strategy"]["fail-fast"])
+
+    def test_each_leg_checks_the_account_and_installs_for_its_os(self):
+        env = self.job["env"]
+        self.assertEqual("${{ matrix.host.account }}", env["EXPECTED_AGENT_ACCOUNT"])
+        self.assertEqual("${{ matrix.host.os }}", env["AGENT_OS"])
+        install = next(s for s in self.job["steps"]
+                       if s.get("name") == "Build, install and restart the native agent")
+        self.assertIn('"./flowtree/runtime/agent/${AGENT_OS}/install.sh"', install["run"])
+
+    def test_each_leg_verifies_the_build_it_installed(self):
+        names = [s.get("name") for s in self.job["steps"]]
+        self.assertLess(names.index("Build, install and restart the native agent"),
+                        names.index("Verify the deployed build is the one that was installed"))
+        self.assertLess(names.index("Verify the deployed build is the one that was installed"),
+                        names.index("Resume accepting agent jobs"))
+
+    def test_the_canary_waits_for_every_host(self):
+        canary = DeployWorkflowWiringTest._jobs()["verify-agent-canary"]
+        self.assertEqual("deploy-agent", canary["needs"])
 
 
 class ControllerUrlWiringTest(unittest.TestCase):
@@ -229,7 +271,7 @@ class ControllerUrlWiringTest(unittest.TestCase):
 
     def test_agent_host_jobs_prefer_the_agent_controller_url(self):
         jobs = self._jobs_on("ar-deploy-agent")
-        self.assertEqual(sorted(jobs), ["deploy-macos-agent", "verify-agent-canary"])
+        self.assertEqual(sorted(jobs), ["deploy-agent", "verify-agent-canary"])
         for name, job in jobs.items():
             urls = self._controller_urls(job)
             self.assertTrue(urls, "job %r sets no CONTROLLER_URL" % name)
@@ -247,7 +289,7 @@ class ControllerUrlWiringTest(unittest.TestCase):
 
 
 class HostAgentQuiesceTest(unittest.TestCase):
-    """Runs deploy-macos-agent's quiesce script against a fake ``curl``.
+    """Runs deploy-agent's quiesce script against a fake ``curl``.
 
     With intake left open a job can start after the zero-count confirmation
     and still be killed by the host Server restart, so a failed intake close
@@ -258,7 +300,7 @@ class HostAgentQuiesceTest(unittest.TestCase):
         import yaml
         path = os.path.join(_REPO_ROOT, ".github", "workflows", "deploy.yaml")
         with open(path) as handle:
-            job = yaml.safe_load(handle)["jobs"]["deploy-macos-agent"]
+            job = yaml.safe_load(handle)["jobs"]["deploy-agent"]
         step = next(s for s in job["steps"] if s.get("id") == "quiesce")
         self.assertEqual(step["env"]["SKIP_DRAIN"],
                          "${{ github.event.inputs.skip_drain }}")

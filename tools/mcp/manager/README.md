@@ -139,8 +139,8 @@ resolved issues). Requires `security_events: write` permission on the PAT.
 | Tool | Scope | Description |
 |------|-------|-------------|
 | `github_pr_find` | github | Find a PR by branch/number |
-| `github_pr_reviews` | github | Get review bodies on a PR (e.g. GitHub Copilot's per-round overview) |
-| `github_pr_review_comments` | github | Get review thread comments on a PR (unresolved by default; pass `include_resolved=true` for resolved threads too) |
+| `github_pr_reviews` | github | Get review bodies on a PR (e.g. GitHub Copilot's per-round overview); `offset`/`limit` paging and an `author` filter |
+| `github_pr_review_comments` | github | Get review thread comments on a PR (unresolved by default; pass `include_resolved=true` for resolved threads too, `full_history=true` with `offset`/`limit` to page through every comment) |
 | `github_pr_conversation` | github | Get the issue-style conversation comments on a PR |
 | `github_pr_reply` | github | Reply to a PR review thread |
 | `github_pr_check_status` | github | Get CI/check status for a PR head commit, with the derived `merge_readiness` (draft, labels, head CI, unresolved threads, companion PRs) |
@@ -186,8 +186,26 @@ owner's account, so `agent_login` (the account the controller's GitHub token
 authenticates as) is also the login of the owner's own review comments. The
 same rule is implemented in `tools/ci/review_thread_state.py` and
 `io.flowtree.github.ReviewThread`, all three driven by
-`tools/ci/testdata/review-thread-cases.json`. A thread is read as its root plus its
-newest 50 comments, so a long thread never loses either. Across companion
+`tools/ci/testdata/review-thread-cases.json`. By default a thread is read as its
+root plus its newest 50 comments, so a long thread never loses either, and the
+answer is the newest 50 comments plus their thread roots. `full_history=true`
+returns every comment of every thread instead, one page at a time: `offset` and
+`limit` (up to 200, default 100) over a stable order — thread by thread, the
+thread with the oldest root first, each thread's comments in order — with the
+middle of a long thread read by paging the thread's `comments` connection. Every
+answer carries `total` and `truncated`; a page also carries `next_offset`
+(`null` on the last page) and `complete` (`true` only when nothing was left
+out), and any answer that leaves comments out says how many (`omitted`, or
+`omitted_before`/`omitted_after`). The listing reads only each thread's root;
+only threads overlapping the page are paged in full, and one whose comment
+count changed between the two reads is named in `changed_threads` and leaves
+the page not `complete`. Each page reads the live listing, so it also carries
+`listing_version`, a digest of every thread's id, comment count and newest
+comment id in order (so a deletion and an addition in one thread still change it):
+when it differs between two pages the history changed in between, positions may
+have shifted, and the listing must be read again from offset 0. `github_pr_reviews` pages the same way with
+`offset`/`limit` (up to 100; `0` returns every review, as before; each page
+reports its `limit`) and takes an optional `author` filter. Across companion
 repositories, each `prs` entry carries its own `agent_login` (repositories in
 different orgs can use different tokens), and the top-level `agent_login` is
 present only when they agree. `github_pr_reply` always posts through
@@ -1053,6 +1071,11 @@ unscoped/superadmin token.
 
 - Timing-safe token comparison (`hmac.compare_digest`)
 - Per-client rate limiting (60 req/min sliding window)
+- Tools withheld from agent jobs that change shared state (workspace and
+  controller configuration, archiving and deleting workstreams, host-side secret
+  rendering, tracker deletions and project or release changes) refuse a job's
+  token on the server too, not only through the harness allowlist
+  (`_require_person` in `auth.py`)
 - Input length validation on all parameters
 - Path traversal protection on `project_commit_plan`
 - Audit logging with token labels
