@@ -109,43 +109,6 @@ public class FlowTreeController implements ConsoleFeatures {
     private static final String DEFAULT_AR_MANAGER_URL = "http://ar-manager:8010";
 
     /**
-     * Runtime state for a single Slack workspace connection (tokens, Bolt app,
-     * SocketModeApp, notifier). In single-workspace mode only
-     * {@link #defaultConnection} is populated; in multi-workspace mode
-     * {@link #workspaceConnections} holds one entry per workspace.
-     */
-    public static class WorkspaceConnection {
-        /** Slack team ID (T...) identifying this workspace. */
-        public final String workspaceId;
-        /** Bot User OAuth token for posting messages (xoxb-...). */
-        public final String botToken;
-        /** App-level token for Socket Mode delivery (xapp-...). */
-        public final String appToken;
-        /** Bolt application instance for this workspace. */
-        public App app;
-        /** Socket Mode connection for this workspace. */
-        public SocketModeApp socketModeApp;
-        /** Bot's own Slack user ID; used to suppress echoed messages. */
-        public String botUserId;
-        /** Notifier backed by this workspace's bot token. */
-        public final SlackNotifier notifier;
-
-        /**
-         * Creates a workspace connection with the given tokens.
-         *
-         * @param workspaceId human-readable or team-ID label
-         * @param botToken    Slack bot user token (xoxb-...)
-         * @param appToken    Slack app-level token (xapp-...)
-         */
-        public WorkspaceConnection(String workspaceId, String botToken, String appToken) {
-            this.workspaceId = workspaceId;
-            this.botToken = botToken;
-            this.appToken = appToken;
-            this.notifier = new SlackNotifier(botToken);
-        }
-    }
-
-    /**
      * Per-workspace Slack connections, keyed by workspace ID.
      * Populated by {@link #loadConfig(File)} from the {@code slackWorkspaces} config list.
      * Empty when running in single-workspace (legacy) mode.
@@ -776,8 +739,8 @@ public class FlowTreeController implements ConsoleFeatures {
         try {
             AuthTestResponse authTest = defaultConnection.app.client().authTest(r -> r.token(botToken));
             if (authTest.isOk()) {
-                defaultConnection.botUserId = authTest.getUserId();
-                log("Bot User ID: " + defaultConnection.botUserId);
+                defaultConnection.identify(authTest.getUserId(), authTest.getBotId());
+                log("Bot User ID: " + defaultConnection.getBotUserId());
                 log("Bot Name: " + authTest.getUser());
                 log("Team: " + authTest.getTeam());
             } else {
@@ -817,8 +780,8 @@ public class FlowTreeController implements ConsoleFeatures {
             try {
                 AuthTestResponse authTest = conn.app.client().authTest(r -> r.token(botToken));
                 if (authTest.isOk()) {
-                    conn.botUserId = authTest.getUserId();
-                    log("Workspace " + conn.workspaceId + " bot user ID: " + conn.botUserId);
+                    conn.identify(authTest.getUserId(), authTest.getBotId());
+                    log("Workspace " + conn.workspaceId + " bot user ID: " + conn.getBotUserId());
                 } else {
                     warn("Workspace " + conn.workspaceId + " auth test failed: " + authTest.getError());
                 }
@@ -872,12 +835,8 @@ public class FlowTreeController implements ConsoleFeatures {
 
             log("App mention in " + channelId + " (workspace " + workspaceId + "): " + text);
 
-            // Skip bot's own messages; check against the connection's botUserId
             WorkspaceConnection conn = resolveConnection(workspaceId);
-            String botUserId = conn != null ? conn.botUserId : null;
-            if (userId != null && userId.equals(botUserId)) {
-                return ctx.ack();
-            }
+            if (conn != null && conn.isOwnPost(userId, event.getBotId())) return ctx.ack();
 
             // Acknowledge first (off-thread submission); see slackEventExecutor.
             slackEventExecutor.submit(() ->
@@ -900,12 +859,8 @@ public class FlowTreeController implements ConsoleFeatures {
             String messageTs = event.getTs();
             String threadTs = event.getThreadTs();
 
-            // Skip bot's own messages
             WorkspaceConnection conn = resolveConnection(workspaceId);
-            String botUserId = conn != null ? conn.botUserId : null;
-            if (userId != null && userId.equals(botUserId)) {
-                return ctx.ack();
-            }
+            if (conn != null && conn.isOwnPost(userId, event.getBotId())) return ctx.ack();
 
             log("DM from " + userId + " (workspace " + workspaceId + "): " + text);
             // Acknowledge first (off-thread submission); see slackEventExecutor.
@@ -1231,6 +1186,7 @@ public class FlowTreeController implements ConsoleFeatures {
                     log("Loaded workspace mapping for " + orgToWorkspace.size() + " org(s)");
                 }
                 apiEndpoint.setWorkspaceLookup(loadedConfig::findWorkspace);
+                apiEndpoint.getMemoryIntegration().setWorkspaces(loadedConfig);
                 apiEndpoint.setGitHubWebhookSecret(loadedConfig.getGithubWebhookSecret());
                 apiEndpoint.setWorkspaceRenameHook((oldId, newId) -> loadedConfig.renameWorkspace(oldId, newId, listener.getWorkstreams().values()));
             }
@@ -1241,6 +1197,7 @@ public class FlowTreeController implements ConsoleFeatures {
             String arManagerUrl = SystemUtils.getNonEmptyProperty("AR_MANAGER_URL", DEFAULT_AR_MANAGER_URL);
             String trackerUrl = SystemUtils.getNonEmptyProperty("AR_TRACKER_URL", "http://ar-tracker:8030");
             apiEndpoint.setMemoryServerUrl(memoryUrl);
+            apiEndpoint.getMemoryIntegration().pushWorkspaces();
             apiEndpoint.setArManagerUrl(arManagerUrl);
             apiEndpoint.setTrackerService(trackerUrl, SystemUtils.getProperty("AR_TRACKER_AUTH_TOKEN"));
             apiEndpoint.startTaskCloseOut();

@@ -17,6 +17,7 @@
 package io.flowtree.workstream;
 
 import io.flowtree.JsonFieldExtractor;
+import io.flowtree.channel.ChannelSubscriptions;
 import io.flowtree.github.CiTrigger;
 import io.flowtree.github.GitHubProxyHandler;
 import io.flowtree.jobs.CodingAgentJob;
@@ -160,6 +161,9 @@ public class Workstream {
      * re-enabled) re-reads the world and resumes.</p>
      */
     private List<String> completionListeners;
+
+    /** The FlowTree memory channels this workstream reads and syndicates into. */
+    private ChannelSubscriptions channelSubscriptions = ChannelSubscriptions.NONE;
 
     /** Default Node labels applied to jobs when no job-level labels are specified. */
     private Map<String, String> requiredLabels;
@@ -755,6 +759,14 @@ public class Workstream {
             }
         }
         this.completionListeners = copy;
+    }
+
+    /** Returns the FlowTree memory channels this workstream reads and syndicates into. */
+    public ChannelSubscriptions getChannelSubscriptions() { return channelSubscriptions; }
+
+    /** Replaces this workstream's FlowTree memory channel subscriptions; {@code null} clears them. */
+    public void setChannelSubscriptions(ChannelSubscriptions subscriptions) {
+        this.channelSubscriptions = subscriptions == null ? ChannelSubscriptions.NONE : subscriptions;
     }
 
     /**
@@ -1447,28 +1459,16 @@ public class Workstream {
         if (dormantForCompletionListeners) {
             json.append(",\"dormantForCompletionListeners\":true");
         }
-        // kind is omitted when it is the default ("feature") so the common
-        // case adds no noise to the listing. Non-default values are emitted
-        // so an operator scanning a list can see which rows are
-        // orchestrator/standing without opening each one.
+        // kind is omitted when it is the default ("feature") so the common case adds no noise.
         if (!"feature".equals(getKind())) {
             json.append(",\"kind\":\"").append(JsonFieldExtractor.escapeJson(getKind())).append("\"");
         }
 
         appendStringArray(json, "dependentRepos", getDependentRepos());
 
-        if (requiredLabels != null && !requiredLabels.isEmpty()) {
-            json.append(",\"requiredLabels\":{");
-            boolean first = true;
-            for (Map.Entry<String, String> entry : requiredLabels.entrySet()) {
-                if (!first) json.append(",");
-                first = false;
-                json.append("\"").append(JsonFieldExtractor.escapeJson(entry.getKey())).append("\":");
-                json.append("\"").append(JsonFieldExtractor.escapeJson(entry.getValue())).append("\"");
-            }
-            json.append("}");
-        }
-
+        if (requiredLabels != null && !requiredLabels.isEmpty())
+            json.append(",\"requiredLabels\":").append(JsonFieldExtractor.toJsonObject(requiredLabels));
+        channelSubscriptions.appendJson(json);
         json.append("}");
         return json.toString();
     }

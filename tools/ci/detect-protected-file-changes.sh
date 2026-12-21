@@ -19,7 +19,8 @@
 # $GITHUB_ENV so submit-agent-job.sh picks them up from the environment.
 #
 # The two grants map to the two gates that stand in the way:
-#   - A CI/workflow file (.github/workflows/, .github/actions/, tools/ci/) is
+#   - A CI/workflow file (.github/workflows/, .github/actions/, tools/ci/,
+#     .claude/hooks/) is
 #     blocked by the harness CI-file staging lock and check-ci-file-lock.sh on
 #     any branch not named ci/..., so a branch that changes one and is not a
 #     ci/ branch gets SENSITIVE_FILE_PROTECTION_ENABLED=false (the controller
@@ -27,7 +28,9 @@
 #     exempt from both locks, so it needs no grant for these.
 #   - Anything under .claude/ is blocked by the agent runtime's own per-call
 #     refusal of writes it deems sensitive, which no branch name lifts, so a
-#     branch that changes one gets BYPASS_AGENT_PERMISSION_PROMPTS=true.
+#     branch that changes one gets BYPASS_AGENT_PERMISSION_PROMPTS=true. A hook
+#     on a non-ci/ branch therefore gets both grants; other .claude/ content
+#     (settings, agents) is not CI-locked and gets only this one.
 # Test files (src/test/, src/it/) are governed by PROTECT_TEST_FILES, a separate
 # per-job decision, and are deliberately not considered here.
 #
@@ -62,8 +65,9 @@ set -euo pipefail
 HEAD_REF="${HEAD_SHA:-$BRANCH}"
 
 # Anchored at the start of a repository-relative path, matching
-# check-ci-file-lock.sh's LOCKED_PATH_PATTERN and the harness's CI-file scope.
-CI_FILE_PATTERN='^(\.github/workflows/|\.github/actions/|tools/ci/)'
+# check-ci-file-lock.sh's LOCKED_PATH_PATTERN and the harness's CI-file scope
+# (FileStagingConfig.isCiWorkflowFile), which both include .claude/hooks/.
+CI_FILE_PATTERN='^(\.github/workflows/|\.github/actions/|tools/ci/|\.claude/hooks/)'
 CLAUDE_FILE_PATTERN='^\.claude/'
 
 # --paginate splits the comparison by commits (gh asks for 100 per page), and

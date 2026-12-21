@@ -26,7 +26,9 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -286,6 +288,42 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Verifies that the FlowTree memory channel parameters are declared in the
+	 * signatures of the ar-manager tools that take them, so each one is part of
+	 * the tool's MCP schema rather than read from the body.
+	 */
+	@Test(timeout = 30000)
+	public void managerChannelParametersAreDeclaredInSignatures() {
+		List<Path> managerSources = McpToolDiscovery.locateManagerSources();
+		assertFalse("manager tool sources must be locatable", managerSources.isEmpty());
+
+		Map<String, List<String>> required = new LinkedHashMap<>();
+		required.put("memory_store", Arrays.asList("channel"));
+		required.put("memory_recall", Arrays.asList("channel", "include_subscriptions"));
+		required.put("memory_namespaces", Arrays.asList("channel"));
+		required.put("consult", Arrays.asList("include_subscriptions"));
+		required.put("workstream_context", Arrays.asList("include_subscriptions"));
+		required.put("send_message", Arrays.asList("channel"));
+		required.put("await_message", Arrays.asList("channel"));
+		required.put("mailbox_peek", Arrays.asList("channel"));
+		required.put("channel_list", Arrays.asList("workspace_id"));
+		required.put("channel_update", Arrays.asList("name", "description", "archived", "workspace_id"));
+		required.put("job_syndicate", Arrays.asList("workstream_id", "job_id"));
+		required.put("workstream_register", Arrays.asList("subscribed_channels", "syndication_channels"));
+		required.put("workstream_update_config", Arrays.asList("subscribed_channels", "syndication_channels"));
+		required.put("workspace_update_config", Arrays.asList("syndication_daily_limit", "syndication_enabled"));
+
+		for (Map.Entry<String, List<String>> tool : required.entrySet()) {
+			List<String> params = McpToolDiscovery.discoverToolParameters(managerSources, tool.getKey());
+			for (String param : tool.getValue()) {
+				assertTrue(tool.getKey() + " must declare " + param + " in its signature so the"
+						+ " FlowTree memory channel parameter is part of the MCP schema",
+					params.contains(param));
+			}
+		}
+	}
+
+	/**
 	 * Verifies that every tool expected in the ar-manager MCP server is actually
 	 * registered with the {@code @mcp.tool()} decorator in {@code server.py}.
 	 *
@@ -329,6 +367,9 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 			"project_read_plan",
 			"memory_recall",
 			"memory_namespaces",
+			"channel_list",
+			"channel_update",
+			"job_syndicate",
 			"consult",
 			"inference_health",
 			"workstream_context",
