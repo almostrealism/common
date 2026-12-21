@@ -106,7 +106,6 @@ GUARD_FILES=(
     ".claude/hooks/lib/test_exfiltration_guard_interpreter.py"
     ".claude/hooks/lib/test_exfiltration_guard_worktree.py"
     ".claude/hooks/lib/test_exfiltration_guard_pinning.py"
-    # TODO(review): also list this file in analysis.yaml PROTECTED_FILES and the exfiltration-guard.md table
     ".claude/hooks/lib/test_exfiltration_guard_owner_acts.py"
     ".claude/hooks/exfil-allowlist.txt"
     "tools/ci/agent-protection/verify-exfiltration-guard.sh"
