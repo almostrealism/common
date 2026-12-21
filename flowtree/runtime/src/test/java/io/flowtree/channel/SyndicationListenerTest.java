@@ -20,6 +20,8 @@ import io.flowtree.jobs.JobCompletionEvent;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -252,6 +254,73 @@ public class SyndicationListenerTest extends TestSuiteBase {
         assertEquals(SyndicationLedger.DROPPED, ledger.outcome("late", SyndicationListener.PROMPT_VERSION));
         assertTrue(listener.drain(Duration.ofSeconds(1)));
         assertTrue(listener.calls.isEmpty());
+    }
+
+    /**
+     * A job dropped by a full queue is recorded with the queue-full reason,
+     * and jobs dropped by closing the listener, whether waiting at close or
+     * completed after it, with the closed reason.
+     *
+     * @throws InterruptedException if interrupted while waiting
+     */
+    @Test(timeout = 20000)
+    public void dropReasonNamesTheCause() throws InterruptedException {
+        SyndicationLedger ledger = new SyndicationLedger(null);
+        assertDropReasons(ledger);
+    }
+
+    /**
+     * The drop reasons are written to the database-backed ledger as well as
+     * to the in-memory one.
+     *
+     * @throws Exception if the temporary database cannot be created
+     */
+    @Test(timeout = 30000)
+    public void dropReasonIsPersisted() throws Exception {
+        Path dir = Files.createTempDirectory("syndication-ledger");
+        SyndicationLedger ledger = new SyndicationLedger(
+                dir.resolve(SyndicationLedger.DATABASE_NAME).toString());
+        try {
+            assertTrue(ledger.initialize());
+            assertDropReasons(ledger);
+            assertEquals(null, ledger.reason("unknown", SyndicationListener.PROMPT_VERSION));
+        } finally {
+            ledger.close();
+        }
+    }
+
+    /**
+     * Overfills a busy listener's queue, closes it with a job waiting, completes
+     * one more job, and checks the outcome and reason of each dropped job.
+     *
+     * @param ledger the ledger the listener records into
+     * @throws InterruptedException if interrupted while waiting
+     */
+    private void assertDropReasons(SyndicationLedger ledger) throws InterruptedException {
+        ScriptedListener listener = new ScriptedListener(
+                new SyndicationListener.Target("T01", List.of("digest"), true, 1000), ledger);
+        listener.gate = new CountDownLatch(1);
+        complete(listener, "w1", "running", JobCompletionEvent.Status.SUCCESS);
+        for (int i = 0; i < 200 && listener.calls.isEmpty(); i++) Thread.sleep(10);
+        assertEquals(List.of("running"), listener.calls);
+        for (int i = 0; i <= SyndicationListener.QUEUE_CAPACITY; i++) {
+            complete(listener, "w1", "queued-" + i, JobCompletionEvent.Status.SUCCESS);
+        }
+
+        listener.close();
+        complete(listener, "w1", "late", JobCompletionEvent.Status.SUCCESS);
+
+        String version = SyndicationListener.PROMPT_VERSION;
+        assertEquals(SyndicationLedger.DROPPED, ledger.outcome("queued-0", version));
+        assertEquals(SyndicationListener.DROPPED_QUEUE_FULL, ledger.reason("queued-0", version));
+        assertEquals(SyndicationLedger.DROPPED, ledger.outcome("queued-1", version));
+        assertEquals(SyndicationListener.DROPPED_CLOSED, ledger.reason("queued-1", version));
+        assertEquals(SyndicationListener.DROPPED_CLOSED,
+                ledger.reason("queued-" + SyndicationListener.QUEUE_CAPACITY, version));
+        assertEquals(SyndicationLedger.DROPPED, ledger.outcome("late", version));
+        assertEquals(SyndicationListener.DROPPED_CLOSED, ledger.reason("late", version));
+        assertEquals("failed", ledger.outcome("running", version));
+        assertEquals("interrupted", ledger.reason("running", version));
     }
 
     /** The outcome is read from a plain or event-stream tool result. */

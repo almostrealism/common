@@ -60,7 +60,11 @@ public class SyndicationLedger extends ControllerDatabase {
     /** Outcome recorded when the daily limit stopped the job being summarised. */
     public static final String SKIPPED_LIMIT = "skipped-limit";
 
-    /** Outcome recorded when a full queue dropped the job before it was summarised. */
+    /**
+     * Outcome recorded when the listener dropped the job before it was
+     * summarised: its queue was full, or it had been closed. The recorded
+     * reason says which.
+     */
     public static final String DROPPED = "dropped";
 
     /** Schema of the one table: a row per job and prompt version. */
@@ -84,10 +88,11 @@ public class SyndicationLedger extends ControllerDatabase {
      *
      * @param workspaceId the job's workspace
      * @param outcome     {@code pending}, {@code stored}, {@code nothing},
-     *                    {@code already-stored}, {@code skipped-limit} or {@code failed}
+     *                    {@code already-stored}, {@code skipped-limit}, {@code dropped} or {@code failed}
+     * @param reason      the short reason recorded with the outcome, or {@code null}
      * @param recordedAt  when the row was written
      */
-    private record Row(String workspaceId, String outcome, Instant recordedAt) { }
+    private record Row(String workspaceId, String outcome, String reason, Instant recordedAt) { }
 
     /**
      * Creates a ledger backed by the HSQLDB file at {@code dbPath}.
@@ -122,7 +127,7 @@ public class SyndicationLedger extends ControllerDatabase {
                                       String workspaceId, String workstreamId) {
         if (!isOpen()) {
             return memoryRows.putIfAbsent(key(jobId, promptVersion),
-                    new Row(workspaceId, PENDING, Instant.now())) == null;
+                    new Row(workspaceId, PENDING, null, Instant.now())) == null;
         }
         try (PreparedStatement ps = connection().prepareStatement(
                 "INSERT INTO syndication (job_id, prompt_version, workspace_id, workstream_id, "
@@ -153,7 +158,8 @@ public class SyndicationLedger extends ControllerDatabase {
                                     String reason, Double costUsd) {
         if (!isOpen()) {
             memoryRows.computeIfPresent(key(jobId, promptVersion),
-                    (k, row) -> new Row(row.workspaceId(), outcome, row.recordedAt()));
+                    (k, row) -> new Row(row.workspaceId(), outcome,
+                            reason == null ? null : truncate(reason), row.recordedAt()));
             return;
         }
         try (PreparedStatement ps = connection().prepareStatement(
@@ -176,7 +182,7 @@ public class SyndicationLedger extends ControllerDatabase {
 
     /**
      * Counts the jobs of a workspace claimed today (UTC) that were neither
-     * stopped by the limit nor dropped from a full queue, which is what the
+     * stopped by the limit nor dropped before they ran, which is what the
      * daily limit is compared with.
      *
      * @param workspaceId the workspace
@@ -219,15 +225,43 @@ public class SyndicationLedger extends ControllerDatabase {
             Row row = memoryRows.get(key(jobId, promptVersion));
             return row == null ? null : row.outcome();
         }
+        return readColumn("outcome", jobId, promptVersion);
+    }
+
+    /**
+     * Returns the reason recorded with a job's outcome, for tests and
+     * diagnostics.
+     *
+     * @param jobId         the job
+     * @param promptVersion the prompt version
+     * @return the reason, or {@code null} when the job has no row or no reason
+     */
+    public synchronized String reason(String jobId, String promptVersion) {
+        if (!isOpen()) {
+            Row row = memoryRows.get(key(jobId, promptVersion));
+            return row == null ? null : row.reason();
+        }
+        return readColumn("reason", jobId, promptVersion);
+    }
+
+    /**
+     * Reads one column of a job's row from the database.
+     *
+     * @param column        {@code outcome} or {@code reason}
+     * @param jobId         the job
+     * @param promptVersion the prompt version
+     * @return the value, or {@code null} when there is no row or the read fails
+     */
+    private String readColumn(String column, String jobId, String promptVersion) {
         try (PreparedStatement ps = connection().prepareStatement(
-                "SELECT outcome FROM syndication WHERE job_id = ? AND prompt_version = ?")) {
+                "SELECT " + column + " FROM syndication WHERE job_id = ? AND prompt_version = ?")) {
             ps.setString(1, jobId);
             ps.setString(2, promptVersion);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? rs.getString(1) : null;
             }
         } catch (SQLException e) {
-            warn("Failed to read syndication outcome for " + jobId + ": " + e.getMessage());
+            warn("Failed to read syndication " + column + " for " + jobId + ": " + e.getMessage());
             return null;
         }
     }

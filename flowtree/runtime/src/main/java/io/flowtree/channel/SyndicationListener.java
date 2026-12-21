@@ -81,6 +81,12 @@ public class SyndicationListener implements JobCompletionListener, ConsoleFeatur
     /** Most queued calls; the oldest is dropped beyond this. */
     public static final int QUEUE_CAPACITY = 100;
 
+    /** Ledger reason of a job dropped because the queue was full. */
+    public static final String DROPPED_QUEUE_FULL = "syndication queue full";
+
+    /** Ledger reason of a job dropped because the listener was closed. */
+    public static final String DROPPED_CLOSED = "syndication listener closed";
+
     /** Delay before the single retry of a failed call. */
     public static final Duration RETRY_DELAY = Duration.ofSeconds(60);
 
@@ -215,25 +221,26 @@ public class SyndicationListener implements JobCompletionListener, ConsoleFeatur
                     return thread;
                 }, (rejected, executor) -> {
                     if (executor.isShutdown()) {
-                        recordDropped(rejected);
+                        recordDropped(DROPPED_CLOSED, rejected);
                         return;
                     }
-                    recordDropped(executor.getQueue().poll());
-                    if (!executor.getQueue().offer(rejected)) recordDropped(rejected);
+                    recordDropped(DROPPED_QUEUE_FULL, executor.getQueue().poll());
+                    if (!executor.getQueue().offer(rejected)) recordDropped(DROPPED_QUEUE_FULL, rejected);
                 });
     }
 
     /**
-     * Records a job the full queue dropped, so that its claim does not stay
-     * {@link SyndicationLedger#PENDING} for ever.
+     * Records a job that was dropped before it ran, so that its claim does not
+     * stay {@link SyndicationLedger#PENDING} for ever.
      *
+     * @param reason  why it was dropped: {@link #DROPPED_QUEUE_FULL} or
+     *                {@link #DROPPED_CLOSED}
      * @param dropped the dropped queue entry, or {@code null} when none was dropped
      */
-    private void recordDropped(Runnable dropped) {
+    private void recordDropped(String reason, Runnable dropped) {
         if (!(dropped instanceof Queued queued)) return;
-        // TODO(review): the warning and ledger reason say "queue full" also for drops after close(); pass the cause in.
-        warn("Syndication queue full; dropped job " + queued.jobId());
-        ledger.record(queued.jobId(), PROMPT_VERSION, SyndicationLedger.DROPPED, "syndication queue full", null);
+        warn("Dropped syndication of job " + queued.jobId() + ": " + reason);
+        ledger.record(queued.jobId(), PROMPT_VERSION, SyndicationLedger.DROPPED, reason, null);
     }
 
     /**
@@ -387,7 +394,7 @@ public class SyndicationListener implements JobCompletionListener, ConsoleFeatur
      */
     @Override
     public void close() {
-        for (Runnable waiting : worker.shutdownNow()) recordDropped(waiting);
+        for (Runnable waiting : worker.shutdownNow()) recordDropped(DROPPED_CLOSED, waiting);
         try {
             if (!worker.awaitTermination(CLOSE_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)) {
                 warn("Syndication worker did not stop within " + CLOSE_TIMEOUT);
