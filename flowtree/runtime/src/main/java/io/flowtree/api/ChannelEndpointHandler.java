@@ -54,14 +54,18 @@ final class ChannelEndpointHandler {
     /** Path of the listing; the per-channel routes are below it. */
     static final String URL_PREFIX = "/api/channels";
 
-    /** Final path segment of the write-recording route. */
-    private static final String USE_SUFFIX = "/use";
+    /**
+     * Third path segment of the write-recording route. Routes are told apart
+     * by their segment count, so a channel may itself be named {@code use},
+     * {@code messages} or {@code mailbox}.
+     */
+    private static final String USE_ACTION = "use";
 
-    /** Final path segment of the channel-message send route. */
-    private static final String MESSAGES_SUFFIX = "/messages";
+    /** Third path segment of the channel-message send route. */
+    private static final String MESSAGES_ACTION = "messages";
 
-    /** Final path segment of the channel conversation read route. */
-    private static final String MAILBOX_SUFFIX = "/mailbox";
+    /** Third path segment of the channel conversation read route. */
+    private static final String MAILBOX_ACTION = "mailbox";
 
     /** The channel registry, or {@code null} when the controller has no data directory. */
     private final ChannelRegistry registry;
@@ -117,20 +121,20 @@ final class ChannelEndpointHandler {
             }
             return list(RequestParameters.first(session, "workspaceId", null));
         }
-        String rest = uri.substring(URL_PREFIX.length() + 1);
-        Response conversation = conversation(rest, session);
-        if (conversation != null) return conversation;
+        String[] parts = uri.substring(URL_PREFIX.length() + 1).split("/", -1);
+        String action = parts.length == 3 ? parts[2] : null;
+        if (MESSAGES_ACTION.equals(action) || MAILBOX_ACTION.equals(action)) {
+            return conversation(parts[0], parts[1], MESSAGES_ACTION.equals(action), session);
+        }
         if (!Method.POST.equals(session.getMethod())) {
             return errorResponse.apply("Use POST for " + URL_PREFIX + "/{workspaceId}/{name}");
         }
-        boolean use = rest.endsWith(USE_SUFFIX);
-        if (use) rest = rest.substring(0, rest.length() - USE_SUFFIX.length());
-        String[] parts = rest.split("/");
-        if (parts.length != 2 || parts[0].isEmpty() || parts[1].isEmpty()) {
-            return errorResponse.apply("Expected " + URL_PREFIX + "/{workspaceId}/{name}[/use]");
-        }
         String body = readBody.apply(session);
         if (body == null) return errorResponse.apply("Failed to read request body");
+        boolean use = USE_ACTION.equals(action);
+        if (!(parts.length == 2 || use) || parts[0].isEmpty() || parts[1].isEmpty()) {
+            return errorResponse.apply("Expected " + URL_PREFIX + "/{workspaceId}/{name}[/" + USE_ACTION + "]");
+        }
         try {
             ChannelName name = ChannelName.of(parts[1]);
             return use ? use(parts[0], name, body) : update(parts[0], name, body);
@@ -145,26 +149,25 @@ final class ChannelEndpointHandler {
     /**
      * Dispatches a channel conversation route to {@link ChannelMessageHandler}.
      *
-     * @param rest    the path below {@link #URL_PREFIX}
-     * @param session the HTTP session
-     * @return the response, or {@code null} when {@code rest} is not a conversation route
+     * @param workspaceId the workspace path segment
+     * @param rawName     the channel name path segment
+     * @param send        {@code true} for the send route, {@code false} for the mailbox read
+     * @param session     the HTTP session
+     * @return the response
      */
-    private Response conversation(String rest, IHTTPSession session) {
-        boolean send = rest.endsWith(MESSAGES_SUFFIX);
-        if (!send && !rest.endsWith(MAILBOX_SUFFIX)) return null;
-        String[] parts = rest.substring(0, rest.lastIndexOf('/')).split("/");
+    private Response conversation(String workspaceId, String rawName, boolean send, IHTTPSession session) {
         Method expected = send ? Method.POST : Method.GET;
-        if (parts.length != 2 || parts[0].isEmpty() || parts[1].isEmpty() || messages == null
+        if (workspaceId.isEmpty() || rawName.isEmpty() || messages == null
                 || !expected.equals(session.getMethod())) {
             if (Method.POST.equals(session.getMethod()) && readBody.apply(session) == null) {
                 return errorResponse.apply("Failed to read request body");
             }
             return errorResponse.apply("Expected " + expected + " " + URL_PREFIX
-                    + "/{workspaceId}/{name}" + (send ? MESSAGES_SUFFIX : MAILBOX_SUFFIX));
+                    + "/{workspaceId}/{name}/" + (send ? MESSAGES_ACTION : MAILBOX_ACTION));
         }
-        if (send) return messages.post(session, parts[0], parts[1]);
+        if (send) return messages.post(session, workspaceId, rawName);
         try {
-            return messages.read(session, parts[0], ChannelName.of(parts[1]));
+            return messages.read(session, workspaceId, ChannelName.of(rawName));
         } catch (IllegalArgumentException e) {
             return errorResponse.apply(e.getMessage());
         }

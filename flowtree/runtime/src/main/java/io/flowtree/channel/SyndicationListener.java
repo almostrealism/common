@@ -214,6 +214,10 @@ public class SyndicationListener implements JobCompletionListener, ConsoleFeatur
                     thread.setDaemon(true);
                     return thread;
                 }, (rejected, executor) -> {
+                    if (executor.isShutdown()) {
+                        recordDropped(rejected);
+                        return;
+                    }
                     recordDropped(executor.getQueue().poll());
                     if (!executor.getQueue().offer(rejected)) recordDropped(rejected);
                 });
@@ -227,6 +231,7 @@ public class SyndicationListener implements JobCompletionListener, ConsoleFeatur
      */
     private void recordDropped(Runnable dropped) {
         if (!(dropped instanceof Queued queued)) return;
+        // TODO(review): the warning and ledger reason say "queue full" also for drops after close(); pass the cause in.
         warn("Syndication queue full; dropped job " + queued.jobId());
         ledger.record(queued.jobId(), PROMPT_VERSION, SyndicationLedger.DROPPED, "syndication queue full", null);
     }

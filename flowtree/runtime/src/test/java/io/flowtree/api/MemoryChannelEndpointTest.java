@@ -214,6 +214,43 @@ public class MemoryChannelEndpointTest extends TestSuiteBase {
     }
 
     /**
+     * A channel may be named after a route action ({@code use}, {@code messages},
+     * {@code mailbox}): it can be created, written to, read and archived like
+     * any other, and a path with too many segments is refused.
+     */
+    @Test(timeout = 20000)
+    public void channelsNamedAfterRouteActionsAreAddressable() throws Exception {
+        String message = "{\"text\":\"hello\",\"workstreamId\":\"ws-a\"}";
+        for (String name : new String[] {"use", "messages", "mailbox"}) {
+            String base = "/api/channels/" + WORKSPACE_ID + "/" + name;
+            Reply created = post(base + "/use", "{}");
+            assertEquals(name, 200, created.status());
+            assertTrue(name + " is created", created.json().get("created").asBoolean());
+
+            Reply sent = post(base + "/messages", message);
+            assertEquals(name, 200, sent.status());
+            JsonNode read = get(base + "/mailbox?since=0").json();
+            assertEquals(name, 1, read.get("messages").size());
+            assertEquals("hello", read.get("messages").get(0).get("text").asText());
+
+            Reply updated = post(base, "{\"description\":\"named " + name + "\",\"archived\":true}");
+            assertEquals(name + " can be updated", 200, updated.status());
+            assertEquals(name, updated.json().get("channel").get("name").asText());
+            assertEquals("named " + name, updated.json().get("channel").get("description").asText());
+            assertTrue(updated.json().get("channel").get("archived").asBoolean());
+            assertEquals(name + " refuses messages once archived", 409,
+                    post(base + "/messages", message).status());
+        }
+        assertEquals(3, get("/api/channels?workspaceId=" + WORKSPACE_ID).json().get("channels").size());
+
+        assertEquals(400, post("/api/channels/" + WORKSPACE_ID + "/design/extra/use", "{}").status());
+        assertEquals(400, post("/api/channels/" + WORKSPACE_ID + "/design/other", "{}").status());
+        assertEquals(400, post("/api/channels/" + WORKSPACE_ID, "{}").status());
+        assertEquals("a refused path creates nothing", 3,
+                get("/api/channels?workspaceId=" + WORKSPACE_ID).json().get("channels").size());
+    }
+
+    /**
      * Subscribing through a workstream update validates the names, creates the
      * channels, shows them in the workstream listing and counts the subscriber;
      * an empty array clears the subscriptions.

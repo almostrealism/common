@@ -234,6 +234,26 @@ public class SyndicationListenerTest extends TestSuiteBase {
         assertTrue(listener.drain(Duration.ofSeconds(1)));
     }
 
+    /**
+     * A job completed after the listener is closed is recorded as dropped
+     * rather than parked in the stopped worker's queue, and is never called.
+     *
+     * @throws InterruptedException if interrupted while draining
+     */
+    @Test(timeout = 20000)
+    public void completionAfterCloseIsRecordedAsDropped() throws InterruptedException {
+        SyndicationLedger ledger = new SyndicationLedger(null);
+        ScriptedListener listener = new ScriptedListener(
+                new SyndicationListener.Target("T01", List.of("digest"), true, 100), ledger);
+        listener.close();
+
+        complete(listener, "w1", "late", JobCompletionEvent.Status.SUCCESS);
+
+        assertEquals(SyndicationLedger.DROPPED, ledger.outcome("late", SyndicationListener.PROMPT_VERSION));
+        assertTrue(listener.drain(Duration.ofSeconds(1)));
+        assertTrue(listener.calls.isEmpty());
+    }
+
     /** The outcome is read from a plain or event-stream tool result. */
     @Test(timeout = 10000)
     public void outcomeIsParsedFromToolResults() {
