@@ -154,9 +154,14 @@ class HpcRiskGate {
     /** Placeholder that stands in for a host read, its arguments removed, while arithmetic is sought. */
     private static final String READ_MARK = ".HOST_READ";
 
-    /** Java arithmetic: a compound assignment, a binary operator, or a {@code Math} function. */
+    /**
+     * Java arithmetic: a compound assignment, a binary operator, or a {@code Math} function. A binary
+     * {@code +} or {@code -} is recognised spaced ({@code a - b}) or unspaced after an operand
+     * ({@code a-b}), but not as an increment, a decrement, or a lambda arrow.
+     */
     private static final Pattern ARITHMETIC = Pattern.compile(
-            "[-+*/%]=|(?<![-+*/=<>!&|(,])\\s*[*/%](?![=*/])|\\s[-+]\\s|\\bMath\\.\\w+\\s*\\(");
+            "[-+*/%]=|(?<![-+*/=<>!&|(,])\\s*[*/%](?![=*/])|\\s[-+]\\s|(?<=[\\w)\\]])[-+](?![-+=>])"
+                    + "|\\bMath\\.\\w+\\s*\\(");
 
     /** Manual isolation, including through a static import. */
     private static final Pattern MANUAL_ISOLATION = Pattern.compile(

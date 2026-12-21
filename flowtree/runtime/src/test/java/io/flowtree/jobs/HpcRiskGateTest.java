@@ -100,6 +100,21 @@ public class HpcRiskGateTest extends TestSuiteBase {
 		assertFalse(production("double v = x.toDouble(i * stride + 1);").contains(Signal.JAVA_TENSOR_ARITHMETIC));
 	}
 
+	/**
+	 * An unspaced binary {@code +} or {@code -} on a value read from a collection fires; an increment,
+	 * a decrement or a lambda arrow on the same line as a read does not.
+	 */
+	@Test(timeout = 30000)
+	public void unspacedTensorArithmetic() {
+		assertTrue(production("sum = sum+x.toDouble(i);").contains(Signal.JAVA_TENSOR_ARITHMETIC));
+		assertTrue(production("double d = a.toDouble(i)-b.toDouble(i);").contains(Signal.JAVA_TENSOR_ARITHMETIC));
+		assertTrue(production("double d = offsets[k]-x.toDouble(k);").contains(Signal.JAVA_TENSOR_ARITHMETIC));
+		assertTrue(production("double d = (x.toDouble(k))+1;").contains(Signal.JAVA_TENSOR_ARITHMETIC));
+		assertFalse(production("values[i++] = x.toDouble(j);").contains(Signal.JAVA_TENSOR_ARITHMETIC));
+		assertFalse(production("values[i--] = x.toDouble(j);").contains(Signal.JAVA_TENSOR_ARITHMETIC));
+		assertFalse(production("list.forEach(i->out.add(x.toDouble(i)));").contains(Signal.JAVA_TENSOR_ARITHMETIC));
+	}
+
 	/** Isolating by hand fires, including through a static import; asking whether to isolate does not. */
 	@Test(timeout = 30000)
 	public void manualIsolation() {
