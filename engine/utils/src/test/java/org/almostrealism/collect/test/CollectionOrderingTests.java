@@ -36,6 +36,9 @@ import org.almostrealism.collect.computations.CollectionProviderProducer;
 import org.almostrealism.collect.IndexMaskTraversalOrdering;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.SplitIndexTraversalOrdering;
+import org.almostrealism.color.RGB;
+import org.almostrealism.geometry.Ray;
+import org.almostrealism.geometry.TransformMatrix;
 import org.almostrealism.hardware.HardwareException;
 import org.almostrealism.hardware.mem.Bytes;
 import org.junit.Assert;
@@ -792,5 +795,54 @@ public class CollectionOrderingTests extends TestSuiteBase {
 		assertTrue(Arrays.equals(new double[] { 10.0, 40.0, 20.0 }, vector.toArray()));
 		assertEquals(10.0, vector.getX());
 		assertEquals(20.0, vector.getZ());
+	}
+
+	/**
+	 * The host accessors of a ray, of a transform matrix and of a color over ordered data read
+	 * its logical elements, and a color updated through them writes its sums back to the logical
+	 * elements it views, leaving the elements outside the view unchanged.
+	 */
+	@Test(timeout = 10000)
+	public void geometryAndColorAccessorsReadOrderedDataInLogicalOrder() {
+		Ray ray = new Ray(reversed(8), 1);
+		assertTrue(Arrays.equals(new double[] { 6.0, 5.0, 4.0, 3.0, 2.0, 1.0 }, ray.toArray()));
+		assertTrue(Arrays.equals(new double[] { 6.0, 5.0, 4.0 }, ray.getOrigin().toArray()));
+		assertTrue(Arrays.equals(new double[] { 3.0, 2.0, 1.0 }, ray.getDirection().toArray()));
+
+		TransformMatrix matrix = new TransformMatrix(reversed(17), 1);
+		double[] expected = new double[16];
+		Arrays.setAll(expected, i -> 15.0 - i);
+		assertTrue(Arrays.equals(expected, matrix.toArray()));
+		assertEquals(15.0, matrix.getMatrix()[0][0]);
+		assertEquals(4.0, matrix.getMatrix()[2][3]);
+		assertEquals(0.0, matrix.getMatrix()[3][3]);
+
+		PackedCollection colors = reversed(4);
+		RGB color = new RGB(colors, 1);
+		assertEquals(2.0, color.getRed());
+		assertEquals(1.0, color.getGreen());
+		assertEquals(0.0, color.getBlue());
+
+		color.addTo(new RGB(10.0, 20.0, 30.0));
+		assertEquals(12.0, color.getRed());
+		assertEquals(21.0, color.getGreen());
+		assertEquals(30.0, color.getBlue());
+		assertTrue(Arrays.equals(new double[] { 3.0, 12.0, 21.0, 30.0 }, colors.toArray()));
+	}
+
+	/**
+	 * Returns a collection of {@code n} elements stored as {@code 0 .. n-1} whose ordering
+	 * reverses them, so that its logical elements are {@code n-1 .. 0}.
+	 *
+	 * @param n the number of elements
+	 * @return the reversed collection
+	 */
+	private PackedCollection reversed(int n) {
+		double[] stored = new double[n];
+		double[] table = new double[n];
+		Arrays.setAll(stored, i -> i);
+		Arrays.setAll(table, i -> n - 1 - i);
+		return new PackedCollection(shape(n), 0, pack(stored), 0,
+				new ExplicitIndexTraversalOrdering(pack(table)));
 	}
 }
