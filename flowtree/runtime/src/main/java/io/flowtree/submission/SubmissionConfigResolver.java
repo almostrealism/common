@@ -185,6 +185,8 @@ public final class SubmissionConfigResolver {
                 .append(factory.isEnforceOrganizationalPlacement());
         json.append(",\"objectOrientedReviewEnabled\":")
                 .append(factory.isObjectOrientedReviewEnabled());
+        json.append(",\"hpcDesignReviewEnabled\":")
+                .append(factory.isHpcDesignReviewEnabled());
         json.append(",\"retrospectiveEnabled\":")
                 .append(factory.isRetrospectiveEnabled());
         json.append(",\"falsificationEnabled\":")
