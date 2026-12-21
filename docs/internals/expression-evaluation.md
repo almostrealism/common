@@ -101,8 +101,8 @@ Compiled operations are cached to avoid recompilation:
 **Key class**: `ComputeCache` / `InstructionSetCache`
 
 ```java
-// Enable/disable caching
-ScopeSettings.enableInstructionSetReuse = true;  // default
+// Fixed for the JVM's lifetime; set AR_INSTRUCTION_SET_REUSE=false to disable
+boolean reuse = ScopeSettings.enableInstructionSetReuse;  // default true
 ```
 
 **Cache key components**:

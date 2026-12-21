@@ -168,12 +168,12 @@
         ]
       },
       {
-        "matcher": "EnterWorktree|Agent|Task|Edit|MultiEdit|Write|NotebookEdit|Bash",
+        "matcher": "EnterWorktree|Agent|Task|Edit|MultiEdit|Write|NotebookEdit|Bash|mcp__.*",
         "hooks": [
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/block-job-worktree.sh",
-            "description": "In a FlowTree job, block EnterWorktree, worktree-isolated subagents, edits in another worktree and commands run from one \u2014 the harness captures only the job's own working tree; interactive sessions are unaffected"
+            "description": "In every session, block EnterWorktree, worktree-isolated subagents, edits in another worktree, commands run from or moving into one, and MCP tools given a path into one \u2014 hooks load from and check only the session's own working tree"
           }
         ]
       },

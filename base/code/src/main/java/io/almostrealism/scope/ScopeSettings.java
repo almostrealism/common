@@ -51,8 +51,13 @@ public class ScopeSettings {
 	/**
 	 * When {@code true}, instruction-set sub-expressions are eligible for reuse across
 	 * compilation units. Controlled by {@code AR_INSTRUCTION_SET_REUSE}.
+	 *
+	 * <p>This is fixed for the lifetime of the JVM: whether an operation shares a compiled
+	 * instruction set is decided when it is compiled, and a setting that changed afterwards would
+	 * leave operations compiled under both regimes side by side. A test that needs a fresh
+	 * compilation clears the shared instruction cache instead.</p>
 	 */
-	public static boolean enableInstructionSetReuse =
+	public static final boolean enableInstructionSetReuse =
 			SystemUtils.isEnabled("AR_INSTRUCTION_SET_REUSE").orElse(true);
 
 	/** When {@code true}, masking is applied to instance-level reference expressions. */
