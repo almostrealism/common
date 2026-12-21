@@ -22,7 +22,6 @@ import io.almostrealism.lang.LanguageOperations;
 import io.almostrealism.lang.ScopeEncoder;
 import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.scope.Scope;
-import io.almostrealism.scope.ScopeSettings;
 import io.almostrealism.streams.Semaphore;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.MemoryData;
@@ -65,7 +64,7 @@ public class CudaComputeContext extends AbstractComputeContext<CudaDataContext> 
 	/** The maximum number of blocks in a grid, for the device. */
 	private final int maxGridSize;
 
-	/** Compiled instruction sets, by signature or name. */
+	/** Compiled instruction sets, by scope name. */
 	private Map<String, CudaOperatorMap> instructionSets;
 
 	/**
@@ -93,15 +92,10 @@ public class CudaComputeContext extends AbstractComputeContext<CudaDataContext> 
 
 	@Override
 	public synchronized InstructionSet deliver(Scope scope) {
-		String key = instructionSetKey(scope.getName(), scope.signature());
+		String key = scope.getName();
 
 		if (instructionSets.containsKey(key)) {
-			if (ScopeSettings.enableInstructionSetReuse) {
-				warn("Compiling instruction set " + scope.getName() + " with duplicate signature");
-			} else {
-				warn("Recompiling instruction set " + scope.getName());
-			}
-
+			warn("Recompiling instruction set " + key);
 			instructionSets.get(key).destroy();
 		}
 
@@ -175,15 +169,19 @@ public class CudaComputeContext extends AbstractComputeContext<CudaDataContext> 
 	/**
 	 * Removes a destroyed instruction set from the cache.
 	 *
-	 * @throws IllegalArgumentException if no such instruction set is cached
+	 * <p>The entry is found by identity rather than by its scope name, so that destroying an
+	 * instruction set that {@link #deliver(Scope)} has already replaced with a recompilation of the
+	 * same scope cannot remove the replacement.</p>
+	 *
+	 * <p>An instruction set that is no longer cached is ignored. A map reports its release only
+	 * after leaving its own monitor, so a concurrent {@link #deliver(Scope)} can find the map
+	 * already released and replace its entry before the report arrives here.</p>
+	 *
+	 * @param instructions the destroyed instruction set
 	 */
-	protected synchronized void destroyed(String name, String signature) {
+	protected synchronized void destroyed(CudaOperatorMap instructions) {
 		if (instructionSets != null) {
-			String key = instructionSetKey(name, signature);
-
-			if (instructionSets.remove(key) == null) {
-				throw new IllegalArgumentException("No instruction set found for " + key);
-			}
+			instructionSets.values().removeIf(cached -> cached == instructions);
 		}
 	}
 
@@ -191,15 +189,27 @@ public class CudaComputeContext extends AbstractComputeContext<CudaDataContext> 
 	 * Destroys the context. The stream runner is destroyed first, which waits for every kernel
 	 * still on the stream and runs their completion callbacks, so no instruction set's module is
 	 * unloaded while a kernel from it is still pending.
+	 *
+	 * <p>The cached instruction sets are released even when destroying the runner fails, whose
+	 * failure is rethrown afterwards: the context is already marked destroyed at that point, so a
+	 * later call could not retry the release.</p>
+	 *
+	 * <p>Destroying a context that is already destroyed does nothing, so no resource is released
+	 * twice.</p>
 	 */
 	@Override
 	public synchronized void destroy() {
-		super.destroy();
-		runner.destroy();
+		if (isDestroyed()) return;
 
-		List<CudaOperatorMap> toDestroy = new ArrayList<>(instructionSets.values());
-		toDestroy.forEach(CudaOperatorMap::destroy);
-		instructionSets = null;
+		super.destroy();
+
+		try {
+			runner.destroy();
+		} finally {
+			List<CudaOperatorMap> toDestroy = new ArrayList<>(instructionSets.values());
+			instructionSets = null;
+			toDestroy.forEach(CudaOperatorMap::destroy);
+		}
 	}
 
 	@Override

@@ -17,6 +17,7 @@ import logging
 from typing import Optional
 from urllib.parse import quote, urlencode
 
+import channel_tools
 import github_api
 import loop_summary
 import repo_config
@@ -479,7 +480,10 @@ def workstream_get_job(job_id: str) -> dict:
     Returns:
         Dictionary with jobId, status, state, description, timestamp, and
         optional fields such as submittedAt, workstreamId, targetBranch,
-        commitHash, pullRequestUrl, errorMessage, phase and costUsd.
+        commitHash, pullRequestUrl, errorMessage, phase and costUsd. While
+        the controller still holds the job's completion event in memory
+        (it does not survive a restart), the answer also carries the
+        job's ``prompt``, its ``stagedFiles`` and its ``numTurns``.
     """
     server._require_scope("read")
     err = server._check_short_strings(job_id=job_id)
@@ -752,6 +756,7 @@ def workstream_context(
     collapse_loops: bool = True,
     max_memories: Optional[int] = None,
     max_activities: Optional[str] = None,
+    include_subscriptions: bool = True,
 ) -> dict:
     """Reconstruct the narrative of a workstream — what agents have been
     thinking about and doing on a branch. This is the primary tool for
@@ -851,6 +856,14 @@ def workstream_context(
             the loop does not crowd out the substantive notes. Pass false to
             keep every individual entry; the ``loops`` summary is computed
             either way.
+        include_subscriptions: When true (default), memories of the
+            FlowTree memory channels the workstream subscribes to are
+            interleaved by recency, taking at most half of ``limit``. Each
+            carries ``channel`` and its ``origin_repo_url``/``origin_branch``;
+            branch memories carry ``channel: null``. Loop detection covers
+            only the branch's own memories. The subscribing workstream is
+            ``workstream_id``, or the token's when no repository or branch
+            is named.
 
     Returns:
         Dictionary with branch memories, optionally commits, and optionally
@@ -980,15 +993,25 @@ def workstream_context(
 
         memories = [m for m in memories if _activity_allowed(m)]
 
+    channel_rows = []
+    if include_memories and include_subscriptions:
+        channel_rows = channel_tools.subscribed_channel_memories(
+            client, channel_tools.subscription_target(workstream_id, repo_url, branch),
+            lookup_namespace, limit // 2)
+        if effective_include != "all":
+            channel_rows = [m for m in channel_rows if _activity_allowed(m)]
+
     # Resolve which version of each memory's text the narrative shows. This
     # also unwraps the dual-text JSON out of ``source``, so the entries that
     # went through Consultant reformulation look like every other entry.
-    memories, notice = present(
-        memories,
-        reformulated=reformulated or repo_config.repo_setting(
-            effective_repo, "preferReformulatedOnRead", prefers_reformulated(),
-        ),
+    show_reformulated = reformulated or repo_config.repo_setting(
+        effective_repo, "preferReformulatedOnRead", prefers_reformulated(),
     )
+    memories, notice = present(memories, reformulated=show_reformulated)
+    for memory in memories:
+        memory.setdefault("channel", None)
+    if channel_rows:
+        channel_rows, _ = present(channel_rows, reformulated=show_reformulated)
 
     # Fetch commit history from GitHub Compare API if requested
     commits = None
@@ -1165,6 +1188,10 @@ def workstream_context(
     memories = loop_result["memories"]
     jobs_timeline = loop_result["jobs"]
     detected_loops = loop_result["loops"]
+    if channel_rows:
+        memories = channel_tools.interleave_by_recency(memories, channel_rows, limit)
+    if memories:
+        channel_tools.log_returned("workstream_context", memories)
 
     result = {
         "ok": True,
