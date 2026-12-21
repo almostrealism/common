@@ -419,6 +419,7 @@ def _check_gh_pr_action(rest):
         raise _GuardError(GH_PR_OWNER_ACTS[action])
 
 
+# TODO(review): gh run rerun is allowed and replays a prior dispatch's inputs, including an override.
 def _check_gh_workflow_run(rest):
     """Refuse ``gh workflow run`` when it sets ``override_integrity_checks``,
     or when it passes inputs the guard cannot read."""
