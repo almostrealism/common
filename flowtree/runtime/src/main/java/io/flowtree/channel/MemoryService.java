@@ -38,11 +38,28 @@ import java.util.List;
  * workspace-scoped tokens and channel reads can be checked against the real
  * set. Every request carries the controller's bearer token when one is
  * configured ({@code AR_MEMORY_TOKEN}, falling back to
- * {@code AR_MEMORY_AUTH_TOKEN}). A failed request is reported to the caller as
+ * {@code AR_MEMORY_AUTH_TOKEN}) together with {@link #SCOPE_HEADER}, because
+ * the controller's token is a delegating one. A failed request is reported to the caller as
  * a description, never thrown: ar-memory being down must not stop the
  * controller.</p>
  */
 public class MemoryService {
+
+    /**
+     * The header in which a delegating ar-memory token states the workspace
+     * scope it acts with. ar-memory gives a delegating token that sends no
+     * such header an empty scope, which would refuse every channel write and
+     * the workspace push, so the controller always sends it with its token.
+     */
+    public static final String SCOPE_HEADER = "X-AR-Workspace-Scopes";
+
+    /**
+     * The scope the controller asserts: every workspace. The controller is the
+     * authority on workspaces, and it checks that a channel write belongs to
+     * the sender's workspace before it stores anything; ar-memory still
+     * intersects this with the scope configured for the controller's token.
+     */
+    public static final String ALL_WORKSPACES = "*";
 
     /** Connect timeout of every request. */
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(5);
@@ -153,7 +170,10 @@ public class MemoryService {
                     .timeout(REQUEST_TIMEOUT)
                     .header("Content-Type", "application/json; charset=utf-8")
                     .method(method, HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
-            if (authToken != null) request.header("Authorization", "Bearer " + authToken);
+            if (authToken != null) {
+                request.header("Authorization", "Bearer " + authToken);
+                request.header(SCOPE_HEADER, ALL_WORKSPACES);
+            }
             HttpResponse<String> reply = client.send(request.build(),
                     HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             if (reply.statusCode() >= 200 && reply.statusCode() < 300) return null;

@@ -135,8 +135,11 @@ def send_message(
             workspace to post to instead of your workstream. Every
             workstream subscribed to the channel receives the message in
             its own conversation; the sender's workstream is recorded as
-            its origin. Sends are rate-limited per workstream; a limited
-            send answers ``ok=false`` with ``retry_after_seconds``.
+            its origin. An unknown, well-formed name creates the channel
+            (``channel_created`` in the answer catches a typo); an archived
+            channel refuses the message. Sends are rate-limited per
+            workstream; a limited send answers ``ok=false`` with
+            ``retry_after_seconds``.
             Defaults to empty (post to the workstream).
 
     Returns:
@@ -364,7 +367,10 @@ def _send_channel_message(text: str, channel: str, workstream_id: str, job_id: s
     The channel's workspace is the sender's own (see
     :func:`channel_tools.resolve_workspace`); the sending workstream and job
     travel with the message as its origin so the controller can exclude the
-    sender from the fan-out.
+    sender from the fan-out. The write is first recorded with the channel
+    registry, exactly as ``memory_store`` does, so the first message to an
+    unknown, well-formed channel creates it (``channel_created`` in the
+    answer) and an archived channel is refused before anything is sent.
     """
     workspace, name, err = channel_tools.resolve_channel(channel, workstream_id)
     if err:
@@ -376,6 +382,14 @@ def _send_channel_message(text: str, channel: str, workstream_id: str, job_id: s
     server._require_workstream_in_scope(workstream_id)
     server._audit("send_message", workstream_id=workstream_id, job_id=job_id,
                   channel=name, activity=activity, text=text[:80])
+    # TODO(review): this refusal/archived check duplicates memory_tools.py; move it onto channel_tools.
+    registry = channel_tools.use_channel(workspace, name, workstream_id)
+    if not isinstance(registry, dict) or registry.get("ok") is False:
+        detail = registry.get("error") if isinstance(registry, dict) else registry
+        return {"ok": False, "error": f"Channel registry refused the message: {detail}"}
+    if registry.get("archived"):
+        return {"ok": False, "error": f"Channel '{name}' is archived: it stays readable "
+                                      "but refuses new messages."}
     sender = _sender_identity(job_id)
     body: dict = {
         "text": text,
@@ -387,7 +401,10 @@ def _send_channel_message(text: str, channel: str, workstream_id: str, job_id: s
         body["jobId"] = job_id
     if activity:
         body["activity"] = activity
-    return channel_tools.post_channel_message(workspace, name, body)
+    result = channel_tools.post_channel_message(workspace, name, body)
+    if isinstance(result, dict):
+        result["channel_created"] = bool(registry.get("created"))
+    return result
 
 
 # The fixed set of block categories, mirroring io.flowtree.jobs.BlockReport.

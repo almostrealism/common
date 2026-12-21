@@ -238,19 +238,55 @@ class TestChannelMessaging(_ChannelTestBase):
         self.addCleanup(patch.stopall)
 
     @patch.object(server, "_controller_post",
-                  return_value={"ok": True, "seq": 7, "fanout": 3})
+                  side_effect=[{"ok": True, "created": False, "archived": False},
+                               {"ok": True, "seq": 7, "fanout": 3}])
     def test_send_posts_to_the_channel_with_origin(self, post):
         result = server.send_message(text="hello", workstream_id="w1", job_id="j1",
                                      channel="Design")
+        self.assertEqual(2, post.call_count)
         self.assertEqual("/api/channels/T-WS/design/messages", post.call_args[0][0])
         body = post.call_args[0][1]
         self.assertEqual("w1", body["workstreamId"])
         self.assertEqual("j1", body["jobId"])
         self.assertEqual("job:j1", body["sender"])
         self.assertEqual(3, result["fanout"])
+        self.assertIs(False, result["channel_created"])
 
     @patch.object(server, "_controller_post",
-                  return_value={"ok": False, "error": "rate", "retryAfterSeconds": 12})
+                  side_effect=[{"ok": True, "created": True, "archived": False},
+                               {"ok": True, "seq": 1, "fanout": 0}])
+    def test_first_send_to_an_unknown_channel_creates_it(self, post):
+        result = server.send_message(text="hello", workstream_id="w1", job_id="j1",
+                                     channel="New-Topic")
+        self.assertTrue(result["ok"])
+        self.assertIs(True, result["channel_created"])
+        use_path, use_body = post.call_args_list[0][0]
+        self.assertEqual("/api/channels/T-WS/new-topic/use", use_path)
+        self.assertEqual("w1", use_body["createdByWorkstream"])
+        self.assertEqual("/api/channels/T-WS/new-topic/messages", post.call_args_list[1][0][0])
+
+    @patch.object(server, "_controller_post",
+                  return_value={"ok": True, "created": False, "archived": True})
+    def test_archived_channel_refuses_the_send_before_posting(self, post):
+        result = server.send_message(text="hello", workstream_id="w1", job_id="j1",
+                                     channel="design")
+        self.assertFalse(result["ok"])
+        self.assertIn("archived", result["error"])
+        self.assertEqual(1, post.call_count)
+        self.assertTrue(post.call_args[0][0].endswith("/design/use"))
+
+    @patch.object(server, "_controller_post",
+                  return_value={"ok": False, "error": "Workspace 'T-WS' already has 200 live channels"})
+    def test_registry_refusal_is_reported_and_nothing_is_sent(self, post):
+        result = server.send_message(text="hello", workstream_id="w1", job_id="j1",
+                                     channel="design")
+        self.assertFalse(result["ok"])
+        self.assertIn("200 live channels", result["error"])
+        self.assertEqual(1, post.call_count)
+
+    @patch.object(server, "_controller_post",
+                  side_effect=[{"ok": True, "created": False, "archived": False},
+                               {"ok": False, "error": "rate", "retryAfterSeconds": 12}])
     def test_rate_limited_send_reports_retry_after(self, _post):
         result = server.send_message(text="hello", workstream_id="w1", job_id="j1",
                                      channel="design")

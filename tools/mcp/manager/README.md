@@ -296,7 +296,7 @@ token's) workstream. A scoped caller cannot name another workspace.
 | `memory_recall(channel=...)` | Search only that channel |
 | `memory_recall` / `workstream_context` / `consult` `include_subscriptions` (default true) | Union the subscribed channels into the read, leaving out what the reading workstream itself wrote. `workstream_context` interleaves channel memories by recency and gives them at most half of `limit`; loops are detected on the branch's own memories only |
 | `memory_namespaces(channel=...)` | Namespace counts of a channel |
-| `send_message(channel=...)` | Post to the channel instead of the workstream. Every subscriber receives it in its own conversation; sends are rate-limited per workstream (`retry_after_seconds` on refusal) |
+| `send_message(channel=...)` | Post to the channel instead of the workstream. Like `memory_store`, a new well-formed name creates the channel (`channel_created`) and an archived channel refuses the message. Every subscriber receives it in its own conversation; sends are rate-limited per workstream (`retry_after_seconds` on refusal) |
 | `await_message(channel=...)` / `mailbox_peek(channel=...)` | Read a channel's conversation directly |
 | `workstream_register` / `workstream_update_config` `subscribed_channels`, `syndication_channels` | Comma list or JSON array; empty leaves the list unchanged, `"[]"` clears it. A subscription entry ending in `+slack` also posts channel messages to the workstream's Slack channel |
 | `workspace_update_config` `syndication_daily_limit`, `syndication_enabled` | The workspace's daily cap on job summaries and its on/off switch |

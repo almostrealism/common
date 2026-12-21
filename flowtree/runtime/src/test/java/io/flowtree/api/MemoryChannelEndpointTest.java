@@ -78,9 +78,11 @@ public class MemoryChannelEndpointTest extends TestSuiteBase {
      * @param method        the HTTP method
      * @param path          the request path
      * @param authorization the Authorization header, or {@code null}
+     * @param scopes        the {@link MemoryService#SCOPE_HEADER} header, or {@code null}
      * @param body          the request body
      */
-    private record Received(String method, String path, String authorization, String body) { }
+    private record Received(String method, String path, String authorization, String scopes,
+                            String body) { }
 
     /** One reply from the endpoint under test. */
     private record Reply(int status, JsonNode json) { }
@@ -115,7 +117,8 @@ public class MemoryChannelEndpointTest extends TestSuiteBase {
                 body = new String(in.readAllBytes(), StandardCharsets.UTF_8);
             }
             received.add(new Received(exchange.getRequestMethod(), exchange.getRequestURI().getPath(),
-                    exchange.getRequestHeaders().getFirst("Authorization"), body));
+                    exchange.getRequestHeaders().getFirst("Authorization"),
+                    exchange.getRequestHeaders().getFirst(MemoryService.SCOPE_HEADER), body));
             byte[] reply = "{\"ok\":true}".getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(200, reply.length);
             try (OutputStream out = exchange.getResponseBody()) {
@@ -424,6 +427,35 @@ public class MemoryChannelEndpointTest extends TestSuiteBase {
             System.clearProperty("AR_MEMORY_TOKEN");
             System.clearProperty("AR_MEMORY_AUTH_TOKEN");
         }
+    }
+
+    /**
+     * The controller's token is a delegating one, and ar-memory gives a
+     * delegating token that states no scope an empty scope. Every request made
+     * with a token therefore asserts the unrestricted scope: the workspace
+     * push and a channel message archive both carry it. Without a token there
+     * is nothing to delegate and no header is sent.
+     */
+    @Test(timeout = 20000)
+    public void tokenRequestsAssertTheControllerScope() throws Exception {
+        Workstream reader = workstream("ws-b");
+        reader.setChannelSubscriptions(new ChannelSubscriptions(List.of("design"), null));
+        notifier.registerWorkstream(reader);
+        post("/api/channels/" + WORKSPACE_ID + "/design/use", "{}");
+        assertEquals(200, post("/api/channels/" + WORKSPACE_ID + "/design/messages",
+                "{\"text\":\"scoped\",\"workstreamId\":\"ws-a\"}").status());
+        Received archived = last("POST", "/api/memory/store");
+        assertEquals("design", MAPPER.readTree(archived.body()).get("channel").asText());
+        assertEquals(MemoryService.ALL_WORKSPACES, archived.scopes());
+
+        String url = "http://localhost:" + memoryStub.getAddress().getPort();
+        assertNull(new MemoryService(url, TOKEN).putWorkspaces(List.of(workspace)));
+        assertEquals(MemoryService.ALL_WORKSPACES, last("PUT", "/api/workspaces").scopes());
+
+        assertNull(new MemoryService(url, null).putWorkspaces(List.of(workspace)));
+        Received anonymous = last("PUT", "/api/workspaces");
+        assertNull(anonymous.authorization());
+        assertNull("no token, no delegated scope", anonymous.scopes());
     }
 
     /** Creates a workstream in the test workspace with a repository and branch. */

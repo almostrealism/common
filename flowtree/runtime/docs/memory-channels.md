@@ -63,7 +63,9 @@ Subscribing to a channel creates it. A workstream has at most
 ## Channel messages
 
 `POST /api/channels/{ws}/{name}/messages` takes `{text, workstreamId, jobId, sender,
-activity, messageId}`. `send_message channel=` posts it. The handler:
+activity, messageId}`. `send_message channel=` posts it, after first calling `use` for the
+channel, so the first message to an unknown, well-formed channel creates it and reports
+`channel_created`. The handler:
 
 1. checks that `text` is present and at most `ChannelMessageHandler.MAX_TEXT_LENGTH`
    characters, and that the sending workstream belongs to the workspace (403 otherwise);
