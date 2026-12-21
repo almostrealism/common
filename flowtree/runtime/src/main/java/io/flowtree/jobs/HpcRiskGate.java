@@ -142,7 +142,10 @@ class HpcRiskGate {
     private static final Pattern LOOP = Pattern.compile(
             "\\bfor\\s*\\(|\\bwhile\\s*\\(|\\bIntStream\\.|\\.forEach\\s*\\(");
 
-    /** How many earlier added lines a loop opening may sit on and still enclose a host access. */
+    /**
+     * How many earlier added lines an enclosing construct's opening (a loop, or an environment-keyed
+     * guard) may sit on and still enclose a host access or a {@code return}.
+     */
     private static final int LOOP_REACH = 3;
 
     /** A call that reads one value out of a collection. */
@@ -162,12 +165,18 @@ class HpcRiskGate {
     /** A {@code Features} mixin obtained as an instance. */
     private static final Pattern FEATURES_INSTANCE = Pattern.compile("\\b\\w*Features\\s*\\.\\s*getInstance\\s*\\(");
 
-    // TODO(review): an env-keyed return split over lines (if (getenv(..) == null) { / return;) is not flagged
     /** A test skip: an assumption, a disabling annotation, a skipping property or an environment-keyed return. */
     private static final Pattern TEST_SKIP = Pattern.compile(
             "\\bAssume\\s*\\.|\\bAssumptions\\s*\\.|\\bassume(?:True|False|NotNull|That|NoException)\\s*\\("
                     + "|@Disabled\\b|@Ignore\\b|\\b(?:knownIssue|highMemory|excludeProfiles|audioDeviceRequired)\\s*="
                     + "|\\bgetenv\\s*\\(.*\\breturn\\b|\\bgetProperty\\s*\\(.*\\breturn\\b");
+
+    /** A condition that probes the environment or a system property, opening a guard a later line may return from. */
+    private static final Pattern ENVIRONMENT_GUARD = Pattern.compile(
+            "\\bif\\s*\\(.*\\b(?:getenv|getProperty)\\s*\\(");
+
+    /** A {@code return} statement. */
+    private static final Pattern RETURN = Pattern.compile("\\breturn\\b");
 
     /** A method declaration with at least one modifier; captures the method's name. */
     private static final Pattern METHOD_DECLARATION = Pattern.compile(
@@ -203,6 +212,11 @@ class HpcRiskGate {
             for (String line : code) {
                 if (TEST_SKIP.matcher(line).find()) signals.add(Signal.TEST_SKIP);
             }
+            for (int i = 0; i < code.size(); i++) {
+                if (RETURN.matcher(code.get(i)).find() && precededBy(code, i, ENVIRONMENT_GUARD)) {
+                    signals.add(Signal.TEST_SKIP);
+                }
+            }
             return signals;
         }
 
@@ -211,7 +225,7 @@ class HpcRiskGate {
             String line = code.get(i);
             if (DEVICE_CHOICE.matcher(line).find()) signals.add(Signal.DEVICE_CHOICE);
             if (EVALUATION.matcher(line).find()) signals.add(Signal.EVALUATION);
-            if (HOST_ACCESS.matcher(line).find() && insideLoop(code, i)) signals.add(Signal.HOST_ELEMENT_LOOP);
+            if (HOST_ACCESS.matcher(line).find() && precededBy(code, i, LOOP)) signals.add(Signal.HOST_ELEMENT_LOOP);
             if (hasTensorArithmetic(line)) signals.add(Signal.JAVA_TENSOR_ARITHMETIC);
             if (MANUAL_ISOLATION.matcher(line).find()) signals.add(Signal.MANUAL_ISOLATION);
             if (FEATURES_INSTANCE.matcher(line).find()) signals.add(Signal.FEATURES_INSTANCE);
@@ -258,15 +272,18 @@ class HpcRiskGate {
     }
 
     /**
-     * Returns whether a host access sits inside a loop the branch added.
+     * Returns whether a line sits within reach of an added line that opens a construct enclosing it:
+     * a host access inside a loop, or a {@code return} inside an environment-keyed guard, where the
+     * opening and the enclosed statement are commonly written on separate lines.
      *
-     * @param code  the added code lines
-     * @param index the line holding a host access
-     * @return whether that line, or one of the {@link #LOOP_REACH} added lines before it, opens a loop
+     * @param code    the added code lines
+     * @param index   the line holding the enclosed statement
+     * @param opening the pattern of the enclosing construct's opening
+     * @return whether that line, or one of the {@link #LOOP_REACH} added lines before it, matches {@code opening}
      */
-    private static boolean insideLoop(List<String> code, int index) {
+    private static boolean precededBy(List<String> code, int index, Pattern opening) {
         for (int i = Math.max(0, index - LOOP_REACH); i <= index; i++) {
-            if (LOOP.matcher(code.get(i)).find()) return true;
+            if (opening.matcher(code.get(i)).find()) return true;
         }
         return false;
     }

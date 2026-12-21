@@ -169,6 +169,39 @@ public class HpcRiskGateTest extends TestSuiteBase {
 		assertFalse(test("assertTrue(Files.exists(path));").contains(Signal.TEST_SKIP));
 	}
 
+	/**
+	 * An environment-keyed guard whose {@code return} sits on a later line fires, for both the
+	 * environment and the system-property probe; a return outside such a guard, or beyond the gate's
+	 * reach of it, does not.
+	 */
+	@Test(timeout = 30000)
+	public void testSkipSplitAcrossLines() {
+		assertTrue(test(
+				"if (System.getenv(\"AR_LIBRARY\") == null) {",
+				"    return;",
+				"}").contains(Signal.TEST_SKIP));
+		assertTrue(test(
+				"if (SystemUtils.getProperty(\"AR_MODEL\") == null",
+				"        || !Files.exists(path)) {",
+				"    log(\"model missing\");",
+				"    return;",
+				"}").contains(Signal.TEST_SKIP));
+		assertFalse(test(
+				"String library = System.getenv(\"AR_LIBRARY\");",
+				"return library;").contains(Signal.TEST_SKIP));
+		assertFalse(test(
+				"if (count == 0) {",
+				"    return;",
+				"}").contains(Signal.TEST_SKIP));
+		assertFalse(test(
+				"if (System.getenv(\"AR_LIBRARY\") != null) {",
+				"    a();",
+				"    b();",
+				"    c();",
+				"}",
+				"return;").contains(Signal.TEST_SKIP));
+	}
+
 	/** A test source is checked only for skips: evaluation at the top of the call stack is not a signal. */
 	@Test(timeout = 30000)
 	public void testSourcesAreCheckedOnlyForSkips() {
