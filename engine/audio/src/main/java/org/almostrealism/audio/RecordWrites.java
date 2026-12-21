@@ -34,6 +34,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /**
  * The one place that coordinates every write and removal of an individual library record,
@@ -227,6 +228,23 @@ public final class RecordWrites implements ConsoleFeatures {
 			} finally {
 				if (!written) discard.accept(details);
 			}
+		}
+	}
+
+	/**
+	 * Runs {@code action} under the lock of the record with the given identifier, so state kept
+	 * beside the record (an origin waiting for the record to be created, say) changes atomically
+	 * with the record's own writes. The lock is reentrant, so {@code action} may itself
+	 * {@link #update} that record.
+	 *
+	 * @param identifier the record's identifier
+	 * @param action     the work to run under the lock
+	 * @param <T>        the type of the action's result
+	 * @return the action's result
+	 */
+	public <T> T locked(String identifier, Supplier<T> action) {
+		synchronized (acquire(identifier)) {
+			return action.get();
 		}
 	}
 
