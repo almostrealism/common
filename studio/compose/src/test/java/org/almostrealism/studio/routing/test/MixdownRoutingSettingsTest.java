@@ -167,7 +167,7 @@ public class MixdownRoutingSettingsTest extends TestSuiteBase {
 	public void brokenRoutingLoadsOpaquelyAndFallsBack() throws IOException {
 		File seeded = seedSettingsFile(s -> {
 			s.setBpm(97.0);
-			s.setRouting("layer mixdown_master_wet(channels: int {");
+			s.setRouting(MixdownRoutingFixtures.unreadableText());
 			s.setRoutingVersion(MixdownRouting.FORMAT_VERSION);
 		});
 

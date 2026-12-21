@@ -148,8 +148,7 @@ public class MixdownRoutingResolverTest extends TestSuiteBase {
 	/** A document that does not parse falls back, and the resolver does not throw. */
 	@Test(timeout = 60000)
 	public void parseErrorFallsBack() {
-		assertFallback(resolveWithoutBuild(MixdownRouting.of(MixdownRouting.FORMAT_VERSION,
-				"layer mixdown_master(channels: int {")), MixdownRoutingCheck.PARSE);
+		assertFallback(resolveWithoutBuild(MixdownRoutingFixtures.unreadable()), MixdownRoutingCheck.PARSE);
 	}
 
 	/** A document missing the mixdown layer, or declaring other layers, breaks the contract. */
@@ -160,14 +159,14 @@ public class MixdownRoutingResolverTest extends TestSuiteBase {
 		assertFallback(resolveWithoutBuild(MixdownRouting.of(MixdownRouting.FORMAT_VERSION, renamed)),
 				MixdownRoutingCheck.CONTRACT);
 
-		String extraLayer = bundledText() + "\nlayer my_extra_bus(channels: int, signal_size: int)"
-				+ " -> [1, signal_size] {\n    sum_channels()\n}\n";
+		String extraLayer = bundledText() + "\n"
+				+ MixdownRoutingFixtures.read(MixdownRoutingFixtures.EXTRA_LAYER_RESOURCE);
 		assertFallback(resolveWithoutBuild(MixdownRouting.of(MixdownRouting.FORMAT_VERSION, extraLayer)),
 				MixdownRoutingCheck.CONTRACT);
 
 		String changedParameter = bundledText().replace(
-				"layer mixdown_master(channels: int, signal_size: int, fir_taps: int,",
-				"layer mixdown_master(channels: int, signal_size: int, taps: int,");
+				"mixdown_master(channels: int, signal_size: int, fir_taps",
+				"mixdown_master(channels: int, signal_size: int, taps");
 		Assert.assertNotEquals(bundledText(), changedParameter);
 		assertFallback(resolveWithoutBuild(MixdownRouting.of(MixdownRouting.FORMAT_VERSION, changedParameter)),
 				MixdownRoutingCheck.CONTRACT);

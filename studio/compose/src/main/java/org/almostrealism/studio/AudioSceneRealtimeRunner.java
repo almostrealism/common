@@ -264,10 +264,8 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 			return createPdsl(output, resolved, bufferSize, options);
 		}
 
-		// The CellList runner is not built from a routing document, so a scene-supplied
-		// routing is not used: record that as a capability fallback (PDSL mixdown switched
-		// off, or a selection it cannot render) rather than leave it looking accepted. The
-		// default routing needs no record, since nothing it asked for is being replaced
+		// The CellList runner ignores routing documents, so record a scene-supplied one as a
+		// capability fallback rather than leave it looking accepted (the default needs no record)
 		if (!scene.getMixdownRouting().getSource().isDefault()) {
 			resolveRouting(resolved, bufferSize);
 		}

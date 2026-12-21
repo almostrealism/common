@@ -27,6 +27,7 @@ import org.almostrealism.studio.routing.MixdownRouting;
 import org.almostrealism.studio.routing.MixdownRoutingCheck;
 import org.almostrealism.studio.routing.MixdownRoutingResolution;
 import org.almostrealism.studio.routing.MixdownRoutingResolver;
+import org.almostrealism.studio.routing.test.MixdownRoutingFixtures;
 import org.almostrealism.util.TestDepth;
 import org.junit.Assert;
 import org.junit.Test;
@@ -138,11 +139,8 @@ public class MixdownRoutingRenderTest extends AudioSceneTestBase {
 			log("custom/default RMS ratio = " + ratio);
 			Assert.assertEquals("the half-gain routing must render at half the level", 0.5, ratio, 0.1);
 
-			// Cost once both are warm: a repeat build reuses the cached validation, so the custom
-			// routing should cost what the default does. Logged rather than asserted (wall time).
-			// The same-shape variant changes one constant, so it compiles the same graph as the
-			// default and isolates the cost of routing selection itself; the half-gain variant
-			// adds a stage per side.
+			// Warm cost, logged not asserted: same-shape compiles the default's graph (selection
+			// cost only); half-gain adds a stage per side
 			String bundled = MixdownRouting.defaultDocument(MixdownRoutingResolver.newLoader());
 			MixdownRouting sameShape = MixdownRouting.of(MixdownRouting.FORMAT_VERSION,
 					bundled.replace("clip(-1.0, 1.0)", "clip(-0.95, 0.95)"));
@@ -156,9 +154,7 @@ public class MixdownRoutingRenderTest extends AudioSceneTestBase {
 						+ " ms, half-gain custom " + halfGainNanos / 1_000_000 + " ms");
 			}
 
-			double[] broken = render(scene,
-					MixdownRouting.of(MixdownRouting.FORMAT_VERSION, "layer mixdown_master_wet(channels: int {"),
-					"routing_unreadable.wav");
+			double[] broken = render(scene, MixdownRoutingFixtures.unreadable(), "routing_unreadable.wav");
 			assertFiniteNonSilent("unreadable routing (played through the default)", broken);
 			Assert.assertEquals(MixdownRoutingCheck.PARSE,
 					scene.getMixdownRouting().getStatus().getFailedCheck());
