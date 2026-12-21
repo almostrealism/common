@@ -62,8 +62,9 @@ set -euo pipefail
 HEAD_REF="${HEAD_SHA:-$BRANCH}"
 
 # Anchored at the start of a repository-relative path, matching
-# check-ci-file-lock.sh's LOCKED_PATH_PATTERN and the harness's CI-file scope.
-CI_FILE_PATTERN='^(\.github/workflows/|\.github/actions/|tools/ci/)'
+# check-ci-file-lock.sh's LOCKED_PATH_PATTERN and the harness's CI-file scope
+# (FileStagingConfig.isCiWorkflowFile), which both include .claude/hooks/.
+CI_FILE_PATTERN='^(\.github/workflows/|\.github/actions/|tools/ci/|\.claude/hooks/)'
 CLAUDE_FILE_PATTERN='^\.claude/'
 
 # --paginate splits the comparison by commits (gh asks for 100 per page), and
