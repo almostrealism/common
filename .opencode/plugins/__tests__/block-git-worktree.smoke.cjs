@@ -26,8 +26,8 @@ function expect(cond, msg) {
   }
 }
 
-// The policy holds only in a FlowTree job session, so every call runs as one
-// unless it asks for an interactive session.
+// The policy holds in every session; a call runs as a FlowTree job unless it
+// asks for an interactive session, so both are exercised.
 function callCore(command, job = true) {
   const env = { ...process.env }
   delete env.AR_WORKSTREAM_URL
@@ -52,10 +52,10 @@ console.log("== tool.execute.before: block path ==")
   expect(d.reason.includes("working tree"), "block reason mentions the working tree rule")
 }
 
-console.log("== interactive session: worktrees allowed ==")
+console.log("== interactive session: worktrees blocked too ==")
 {
   const d = callCore("git worktree add /tmp/wt", false)
-  expect(d.action === "allow", "git worktree add outside a FlowTree job → allow")
+  expect(d.action === "block", "git worktree add outside a FlowTree job → block")
 }
 
 console.log("== tool.execute.before: allow path ==")

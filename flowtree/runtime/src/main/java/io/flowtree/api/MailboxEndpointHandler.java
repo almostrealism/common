@@ -101,7 +101,20 @@ public final class MailboxEndpointHandler {
             return errorResponse.apply("Unknown workstream: " + workstreamId);
         }
 
-        WorkstreamMailbox mailbox = mailboxes.mailboxFor(workstreamId);
+        return read(session, mailboxes.mailboxFor(workstreamId));
+    }
+
+    /**
+     * Answers a read of {@code mailbox} shaped by the request's {@code since},
+     * {@code wait}, {@code exclude}, {@code limit} and {@code tail}
+     * parameters. Shared by every conversation the API exposes: a
+     * workstream's and a channel's.
+     *
+     * @param session the HTTP session carrying the read parameters
+     * @param mailbox the conversation to read
+     * @return a JSON response carrying the messages and the reader's next cursor
+     */
+    static Response read(IHTTPSession session, WorkstreamMailbox mailbox) {
         String exclude = RequestParameters.first(session, "exclude", null);
         int limit = (int) Math.max(Math.min(RequestParameters.number(session, "limit",
                 WorkstreamMailbox.UNLIMITED), Integer.MAX_VALUE), WorkstreamMailbox.UNLIMITED);
