@@ -20,6 +20,7 @@ if _MANAGER_DIR not in sys.path:
 
 from manager_test_support import (  # noqa: E402
     server, _grant_all_scopes, neutralize_submit_collision_guard,
+    _set_workspaces, _clear_workspaces,
 )
 import id_guard  # noqa: E402
 import submit_preflight  # noqa: E402
@@ -170,6 +171,72 @@ class TestPromptIds(_SubmitTestBase):
         result = self.submit(f"Fix task {_REAL_TASK}.")
         self.assertFalse(result["ok"])
         self.assertEqual("unverifiable-id", result["refusal"])
+
+
+class TestTaskIdScope(_SubmitTestBase):
+    """A workspace-limited caller never learns another workspace's task id."""
+
+    def setUp(self):
+        super().setUp()
+        self.mine = str(uuid.uuid4())
+        self.theirs = str(uuid.uuid4())
+        self.mocks["tracker"].side_effect = _tracker({
+            self.mine: {"id": self.mine, "workspace_id": "W-MINE", "status": "open"},
+            self.theirs: {"id": self.theirs, "workspace_id": "W-OTHER", "status": "open"},
+        })
+        _set_workspaces("W-MINE")
+        self.addCleanup(_clear_workspaces)
+
+    def test_prefix_of_an_out_of_scope_task_is_refused_without_its_id(self):
+        refusal = id_guard.require_existing("task", self.theirs[:8])
+        self.assertEqual("unknown-id", refusal["refusal"])
+        self.assertNotIn("matches", refusal)
+        self.assertNotIn(self.theirs, refusal["error"])
+
+    def test_full_id_of_an_out_of_scope_task_is_unknown(self):
+        refusal = id_guard.require_existing("task", self.theirs)
+        self.assertEqual("unknown-id", refusal["refusal"])
+        result = self.submit(f"Fix task {self.theirs}.")
+        self.assertFalse(result["ok"])
+        self.mocks["post"].assert_not_called()
+
+    def test_in_scope_task_is_still_resolved(self):
+        self.assertIsNone(id_guard.require_existing("task", self.mine))
+        refusal = id_guard.require_existing("task", self.mine[:8])
+        self.assertEqual([self.mine], refusal["matches"])
+        self.assertIn("is a prefix", refusal["error"])
+
+    def test_ambiguous_prefix_offers_only_in_scope_matches(self):
+        shared = secrets.token_hex(4)
+        mine = shared + str(uuid.uuid4())[8:]
+        theirs = shared + str(uuid.uuid4())[8:]
+        self.mocks["tracker"].side_effect = _tracker({
+            mine: {"id": mine, "workspace_id": "W-MINE"},
+            theirs: {"id": theirs, "workspace_id": "W-OTHER"},
+        })
+        refusal = id_guard.require_existing("task", shared)
+        self.assertEqual([mine], refusal["matches"])
+        self.assertNotIn(theirs, refusal["error"])
+        near = id_guard.require_existing("task", shared + "-0000-0000")
+        self.assertEqual([mine], near["matches"])
+        self.assertNotIn(theirs, near["error"])
+
+    def test_ambiguous_prefix_of_only_out_of_scope_tasks_is_unknown(self):
+        shared = secrets.token_hex(4)
+        first = shared + str(uuid.uuid4())[8:]
+        second = shared + str(uuid.uuid4())[8:]
+        self.mocks["tracker"].side_effect = _tracker({
+            first: {"id": first, "workspace_id": "W-OTHER"},
+            second: {"id": second, "workspace_id": "W-OTHER"},
+        })
+        refusal = id_guard.require_existing("task", shared)
+        self.assertEqual("unknown-id", refusal["refusal"])
+        self.assertNotIn("matches", refusal)
+
+    def test_unlimited_caller_sees_every_match(self):
+        _clear_workspaces()
+        refusal = id_guard.require_existing("task", self.theirs[:8])
+        self.assertEqual([self.theirs], refusal["matches"])
 
 
 class TestTaskPreflight(_SubmitTestBase):

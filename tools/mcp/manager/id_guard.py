@@ -114,18 +114,60 @@ def _check_workstream(value: str) -> Optional[dict]:
     return _refusal("workstream", value, f"unknown workstream id {value}", near[:10])
 
 
+def _task_visible(task) -> bool:
+    """Report whether the caller's workspace scope lets it see *task*, a
+    tracker task record (see ``server._require_tracker_record_in_scope``)."""
+    try:
+        server._require_tracker_record_in_scope(task, "task")
+    except PermissionError:
+        return False
+    return True
+
+
+def _visible_task_ids(ids) -> list:
+    """Return the ids in *ids* naming tasks the caller may see.
+
+    The tracker resolves prefixes across every workspace, so a match it
+    reports may belong to a workspace outside the caller's scope. A caller
+    not limited to a workspace sees every id unchanged; for a limited caller
+    each id is read back and kept only when its task is in scope, so a
+    refusal never discloses another workspace's task id.
+    """
+    ids = [i for i in (ids or []) if i]
+    if not server._get_workspace_scopes():
+        return ids
+    visible = []
+    for task_id in ids:
+        answer = server._tracker_get(f"/v1/tasks/{task_id}")
+        task = answer.get("task") if isinstance(answer, dict) and answer.get("ok") else None
+        if isinstance(task, dict) and task.get("id") == task_id and _task_visible(task):
+            visible.append(task_id)
+    return visible
+
+
 def _check_task(value: str) -> Optional[dict]:
-    """Check a task id against the tracker (see :func:`require_existing`)."""
+    """Check a task id against the tracker (see :func:`require_existing`).
+
+    A task outside the caller's workspace scope is reported exactly as an
+    unknown id is, and only in-scope ids are offered as matches, so a
+    workspace-limited caller cannot learn another workspace's task id by
+    submitting a prefix of it."""
     result = server._tracker_get(f"/v1/tasks/{value}")
     if isinstance(result, dict) and result.get("ok"):
         task = result.get("task") or {}
+        if not _task_visible(task):
+            return _refusal("task", value, f"unknown task id {value}")
         if task.get("id") == value:
             return None
         return _refusal("task", value, f"{value} is a prefix, not a task id",
                         [task.get("id")])
     if isinstance(result, dict) and result.get("refusal") == "ambiguous-prefix":
-        return _refusal("task", value, f"{value} is an ambiguous prefix",
-                        result.get("matches"))
+        matches = _visible_task_ids(result.get("matches"))
+        if len(matches) == 1:
+            return _refusal("task", value, f"{value} is a prefix, not a task id", matches)
+        if not matches:
+            return _refusal("task", value, f"unknown task id {value}")
+        return _refusal("task", value, f"{value} is an ambiguous prefix", matches)
     if not _not_found(result):
         return _unverifiable("task", value, (result or {}).get("error", "no answer"))
     near = []
@@ -135,7 +177,7 @@ def _check_task(value: str) -> Optional[dict]:
             near = [(nearby.get("task") or {}).get("id")]
         elif isinstance(nearby, dict):
             near = nearby.get("matches") or []
-    return _refusal("task", value, f"unknown task id {value}", [n for n in near if n])
+    return _refusal("task", value, f"unknown task id {value}", _visible_task_ids(near))
 
 
 def _check_job(value: str) -> Optional[dict]:

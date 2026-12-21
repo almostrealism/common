@@ -16,12 +16,14 @@
 
 package io.flowtree.jobs;
 
+import io.flowtree.jobs.agent.AgentRunResult;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
@@ -82,6 +84,17 @@ public class JobDeliverableTest extends TestSuiteBase {
 
         @Override
         public List<String> getStagedFiles() { return committed; }
+
+        /**
+         * Records a primary session that ran for 90 seconds and was then
+         * killed by SIGTERM (exit 143), as the signal-kill path sees it.
+         */
+        void killPrimaryBySignal() {
+            absorbResult(new AgentRunResult(143, false, "partial work output", "sess-killed",
+                    90_000L, 0L, 2, 0.0, "error", true,
+                    Collections.emptyList(), Collections.emptyMap()));
+            capturePrimaryOutcome();
+        }
     }
 
     /**
@@ -252,6 +265,45 @@ public class JobDeliverableTest extends TestSuiteBase {
         report.setDryRun(true);
         report.enforceChanges().setDeliverable(JobDeliverable.parse("report"));
         assertEquals(JobCompletionEvent.Status.SUCCESS, classify(report).getStatus());
+    }
+
+    /**
+     * A signal-killed job whose only commit landed in a dependent repository,
+     * or stayed local, would otherwise be the auto-publishable DEGRADED a
+     * killed-but-productive job earns; a declared commit deliverable makes it
+     * FAILED with the deliverable shortfall and the kill cause. Without a
+     * declaration it stays DEGRADED, and a killed job whose primary commit
+     * was pushed meets the deliverable and stays DEGRADED as well.
+     */
+    @Test(timeout = 60000)
+    public void signalKilledJobIsHeldToItsDeliverable() {
+        PublishedJob undeclared = new PublishedJob(List.of(), true);
+        undeclared.killPrimaryBySignal();
+        CodingAgentJobEvent degraded = classify(undeclared);
+        assertEquals(JobCompletionEvent.Status.DEGRADED, degraded.getStatus());
+        assertTrue(degraded.isAutoPublishWhenDegraded());
+
+        PublishedJob dependentOnly = new PublishedJob(List.of(), true);
+        dependentOnly.enforceChanges().setDeliverable(JobDeliverable.parse("commit"));
+        dependentOnly.killPrimaryBySignal();
+        CodingAgentJobEvent event = classify(dependentOnly);
+        assertEquals(JobCompletionEvent.Status.FAILED, event.getStatus());
+        assertTrue(event.getErrorMessage(), event.getErrorMessage().startsWith("deliverableMissing=commit"));
+        assertTrue(event.getErrorMessage(), event.getErrorMessage().contains("SIGTERM"));
+        assertFalse(event.isAutoPublishWhenDegraded());
+
+        PublishedJob local = new PublishedJob(List.of("README.md"));
+        local.setPushToOrigin(false);
+        local.enforceChanges().setDeliverable(JobDeliverable.parse("commit"));
+        local.killPrimaryBySignal();
+        CodingAgentJobEvent unpushed = classify(local);
+        assertEquals(JobCompletionEvent.Status.FAILED, unpushed.getStatus());
+        assertTrue(unpushed.getErrorMessage(), unpushed.getErrorMessage().startsWith("deliverableMissing=commit"));
+
+        PublishedJob delivered = new PublishedJob(List.of("README.md"));
+        delivered.enforceChanges().setDeliverable(JobDeliverable.parse("commit"));
+        delivered.killPrimaryBySignal();
+        assertEquals(JobCompletionEvent.Status.DEGRADED, classify(delivered).getStatus());
     }
 
     /** A job declared to deliver only a report is not held to a commit. */
