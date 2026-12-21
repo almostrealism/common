@@ -285,22 +285,18 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	 *
 	 * <p>Data that keeps the memory it already has (a {@code null} delegate) cannot be given a
 	 * layout that, from {@code offset}, addresses more elements than that memory, which is not
-	 * reallocated, nor a negative offset into it. A shorter layout is accepted, and the memory is
-	 * still deallocated with the length it was allocated with.</p>
+	 * reallocated, nor a negative offset into it. A layout addressing fewer positions than that
+	 * memory (such as a mask that stores only some elements) is accepted, and the memory is still
+	 * deallocated with the length it was allocated with.</p>
 	 *
 	 * <p>Whatever the delegate, {@code order} must be defined over every one of the
 	 * {@link #getMemLength() elements} of this data, its {@link TraversalOrdering#getIndexCount()
-	 * index count}: a lookup table with fewer entries would be read past its end.</p>
-	 *
-	 * <p>A view (a non-{@code null} delegate) is bounded by the {@link #getDelegatedLength()
-	 * delegated length}, the length of {@code order}, so each of its elements must have a
-	 * position within that length ({@link TraversalOrdering#getIndexCountWithinLength()}): a
-	 * fixed-length identity shorter than the view would otherwise read elements beyond the region
-	 * checked against the delegate. Data that keeps its own memory reads any position within it.</p>
+	 * index count}: a lookup table with fewer entries would be read past its end, and a
+	 * fixed-length identity shorter than this data would read its last elements from beyond the
+	 * {@link #getDelegatedLength() delegated length} that the delegate, or the memory of this
+	 * data, was checked against.</p>
 	 *
 	 * @throws HardwareException if {@code order} is defined over fewer indices than this data has elements,
-	 *                           or this data is a view of {@code m} with elements whose positions
-	 *                           are beyond the length of {@code order},
 	 *                           or if this data has memory of its own, {@code m} is {@code null},
 	 *                           and {@code offset} is negative or {@code order} addresses more
 	 *                           elements from {@code offset} than that memory
@@ -318,12 +314,6 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 			if (indices.isPresent() && getMemLength() > indices.getAsInt()) {
 				throw new HardwareException("A layout defined over only " + indices.getAsInt() +
 						" indices cannot order the " + getMemLength() + " elements of this data");
-			}
-
-			OptionalInt reached = m == null || order == null ? OptionalInt.empty() : order.getIndexCountWithinLength();
-			if (reached.isPresent() && getMemLength() > reached.getAsInt()) {
-				throw new HardwareException("A layout of " + getDelegatedLength() + " elements places only " +
-						reached.getAsInt() + " of the " + getMemLength() + " elements of this view within it");
 			}
 
 			if (m == null && allocated >= 0 && (offset < 0 || (long) offset + getDelegatedLength() > allocated)) {

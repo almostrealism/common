@@ -135,6 +135,12 @@ public interface TraversalOrdering extends IndexSet, Signature {
 	 * and bound-check memory, and is not the number of logical indices the ordering is defined
 	 * over, which is its {@link #getIndexCount() index count}.
 	 *
+	 * <p>The two must agree: "every non-negative position is less than the length" holds only
+	 * over the indices the ordering is defined over, so an ordering with a length is never
+	 * defined over an index whose position would reach it. Its index count is at most
+	 * {@link #getIndexCountWithin(int) getIndexCountWithin(length)}; a fixed-length identity,
+	 * for example, is defined over exactly the indices below its length.</p>
+	 *
 	 * @return the optional physical element count
 	 */
 	default OptionalInt getLength() {
@@ -164,22 +170,6 @@ public interface TraversalOrdering extends IndexSet, Signature {
 	default OptionalInt getIndexCountWithin(int positions) {
 		OptionalInt length = getLength();
 		return length.isPresent() && length.getAsInt() <= positions ? getIndexCount() : OptionalInt.of(0);
-	}
-
-	/**
-	 * Returns how many of the leading indices of this ordering have positions within its own
-	 * {@link #getLength() length}, or empty when it has no length or every index it is defined
-	 * over has one. Data read through this ordering from memory of that length can have no more
-	 * elements than this: an element beyond it would be read from a position past the memory the
-	 * ordering claims to address. A fixed-length identity, which is defined over every index, has
-	 * a position within its length only for the indices below that length.
-	 *
-	 * @return the number of leading indices with positions within the length, or empty if there
-	 *         is no limit
-	 */
-	default OptionalInt getIndexCountWithinLength() {
-		OptionalInt length = getLength();
-		return length.isPresent() ? getIndexCountWithin(length.getAsInt()) : OptionalInt.empty();
 	}
 
 	/**

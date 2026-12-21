@@ -564,7 +564,7 @@ public class Vector extends PackedCollection implements VectorFeatures, Cloneabl
 	 */
 	@Override
 	public double[] toArray() {
-		return getMem().toArray(getOffset(), 3);
+		return toArray(0, 3);
 	}
 
 	/**

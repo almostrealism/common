@@ -27,6 +27,8 @@ import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.IntegerConstant;
 import io.almostrealism.expression.StaticReference;
 import io.almostrealism.kernel.KernelIndex;
+import org.almostrealism.algebra.Pair;
+import org.almostrealism.algebra.Vector;
 import org.almostrealism.collect.CompressedRowTraversalOrdering;
 import org.almostrealism.collect.ExplicitIndexTraversalOrdering;
 import org.almostrealism.collect.computations.CollectionProvider;
@@ -688,19 +690,20 @@ public class CollectionOrderingTests extends TestSuiteBase {
 	}
 
 	/**
-	 * The indices of an ordering with positions within its own length: every index of a lookup
-	 * table, the indices below the length of a fixed-length identity, and no limit for an
-	 * ordering without a length.
+	 * An ordering with a length is defined only over the indices whose positions lie within it:
+	 * every index of a lookup table, and the indices below the length of a fixed-length identity,
+	 * from the start of a shifted view of one too. An ordering without a length, or one that
+	 * leaves the indices beyond its entries absent, has no limit.
 	 */
 	@Test(timeout = 10000)
-	public void indexCountWithinLength() {
-		assertEquals(2, new DefaultTraversalOrdering(2).getIndexCountWithinLength().getAsInt());
+	public void indexCountIsBoundedByTheLength() {
+		assertEquals(2, new DefaultTraversalOrdering(2).getIndexCount().getAsInt());
 		assertEquals(4, new ExplicitIndexTraversalOrdering(pack(2, 0, 3, 1))
-				.getIndexCountWithinLength().getAsInt());
-		assertEquals(2, new DefaultTraversalOrdering(4).from(2).getIndexCountWithinLength().getAsInt());
-		assertFalse(new DefaultTraversalOrdering().getIndexCountWithinLength().isPresent());
-		assertFalse(new RepeatTraversalOrdering(3).getIndexCountWithinLength().isPresent());
-		assertFalse(new IndexMaskTraversalOrdering(pack(0, 3)).getIndexCountWithinLength().isPresent());
+				.getIndexCount().getAsInt());
+		assertEquals(2, new DefaultTraversalOrdering(4).from(2).getIndexCount().getAsInt());
+		assertFalse(new DefaultTraversalOrdering().getIndexCount().isPresent());
+		assertFalse(new RepeatTraversalOrdering(3).getIndexCount().isPresent());
+		assertFalse(new IndexMaskTraversalOrdering(pack(0, 3)).getIndexCount().isPresent());
 	}
 
 	/**
@@ -719,7 +722,7 @@ public class CollectionOrderingTests extends TestSuiteBase {
 			view.setDelegate(values, 2, new DefaultTraversalOrdering(2));
 			Assert.fail("a three element view through a layout of two would read past the delegate");
 		} catch (HardwareException expected) {
-			assertTrue(expected.getMessage(), expected.getMessage().contains("only 2 of the 3 elements"));
+			assertTrue(expected.getMessage(), expected.getMessage().contains("only 2 indices"));
 		}
 
 		Assert.assertNull(view.getMemOrdering());
@@ -729,7 +732,7 @@ public class CollectionOrderingTests extends TestSuiteBase {
 			view.setDelegate(values, 0, new DefaultTraversalOrdering(2));
 			Assert.fail("a three element view through a layout of two is refused within the delegate too");
 		} catch (HardwareException expected) {
-			assertTrue(expected.getMessage(), expected.getMessage().contains("only 2 of the 3 elements"));
+			assertTrue(expected.getMessage(), expected.getMessage().contains("only 2 indices"));
 		}
 
 		view.setDelegate(values, 1, new DefaultTraversalOrdering(3));
@@ -739,5 +742,55 @@ public class CollectionOrderingTests extends TestSuiteBase {
 		Bytes masked = new Bytes(3);
 		masked.setDelegate(values, 0, new IndexMaskTraversalOrdering(pack(0, 2)));
 		assertTrue(Arrays.equals(new double[] { 1.0, 0.0, 2.0 }, masked.toArray()));
+	}
+
+	/**
+	 * A collection with memory of its own is refused a fixed-length identity shorter than it,
+	 * whether the layout is given when the collection is created, which would allocate only the
+	 * length of the layout, or later to memory already allocated, and a refused layout leaves the
+	 * collection as it was.
+	 */
+	@Test(timeout = 10000)
+	public void ownedCollectionLongerThanItsIdentityLayoutIsRefused() {
+		try {
+			new PackedCollection(shape(2), 0, null, 0, new DefaultTraversalOrdering(1));
+			Assert.fail("a two element collection through a layout of one would read past its memory");
+		} catch (HardwareException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("only 1 indices"));
+		}
+
+		PackedCollection owned = pack(1.0, 2.0, 3.0);
+		try {
+			owned.setDelegate(null, 0, new DefaultTraversalOrdering(2));
+			Assert.fail("a three element collection through a layout of two reads past the layout");
+		} catch (HardwareException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("only 2 indices"));
+		}
+
+		Assert.assertNull(owned.getMemOrdering());
+		assertTrue(Arrays.equals(new double[] { 1.0, 2.0, 3.0 }, owned.toArray()));
+
+		owned.setDelegate(null, 0, new DefaultTraversalOrdering(3));
+		assertTrue(Arrays.equals(new double[] { 1.0, 2.0, 3.0 }, owned.toArray()));
+	}
+
+	/**
+	 * The host accessors of a pair and of a vector over ordered data return its logical
+	 * elements, as {@link PackedCollection#toDouble(int)} and kernels do, not the order in which
+	 * the data happens to be stored.
+	 */
+	@Test(timeout = 10000)
+	public void hostAccessorsReadOrderedDataInLogicalOrder() {
+		PackedCollection permutation = new PackedCollection(shape(4), 0,
+				pack(10.0, 20.0, 30.0, 40.0), 0, new ExplicitIndexTraversalOrdering(pack(2, 0, 3, 1)));
+
+		Pair pair = new Pair(permutation, 2);
+		assertEquals(40.0, pair.getX());
+		assertEquals(20.0, pair.getY());
+
+		Vector vector = new Vector(permutation, 1);
+		assertTrue(Arrays.equals(new double[] { 10.0, 40.0, 20.0 }, vector.toArray()));
+		assertEquals(10.0, vector.getX());
+		assertEquals(20.0, vector.getZ());
 	}
 }

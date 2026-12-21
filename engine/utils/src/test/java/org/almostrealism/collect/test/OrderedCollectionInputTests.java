@@ -647,7 +647,8 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 	/**
 	 * Each lookup ordering is defined over as many indices as its table has entries, its
 	 * {@link IndexSet#getIndexCount() index count}, independent of the extent of the positions it
-	 * names. An ordering that computes its positions is defined over every index. A composition
+	 * names. An ordering that computes its positions is defined over every index unless it has a
+	 * length, as a fixed-length identity is defined only over the indices below it. A composition
 	 * counts only the leading indices of its first ordering whose positions the second ordering is
 	 * defined over: a first ordering whose positions reach past the second's table counts none,
 	 * since its first index would already be looked up past the end of that table.
@@ -668,7 +669,8 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 
 		assertEquals(0, explicit.compose(split).getIndexCount().getAsInt());
 		assertEquals(0, split.compose(explicit).getIndexCount().getAsInt());
-		assertFalse(new DefaultTraversalOrdering(4).getIndexCount().isPresent());
+		assertFalse(new DefaultTraversalOrdering().getIndexCount().isPresent());
+		assertEquals(4, new DefaultTraversalOrdering(4).getIndexCount().getAsInt());
 	}
 
 	/**
@@ -1267,6 +1269,16 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 	}
 
 	/**
+	 * Returns a layout of four elements that stores only the first and the last, at the two
+	 * positions it addresses, which is shorter than memory holding all four.
+	 *
+	 * @return a mask of length two over four elements
+	 */
+	private TraversalOrdering storedPair() {
+		return new IndexMaskTraversalOrdering(pack(0, 3));
+	}
+
+	/**
 	 * Owned memory given a shorter layout is still deallocated with the length it was allocated
 	 * with, by destruction and by reassignment, and so is each version of it cached on another
 	 * provider; a layout up to that length remains acceptable after a shorter one.
@@ -1276,11 +1288,11 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 		RecordingProvider first = new RecordingProvider();
 		Bytes owned = new Bytes(first.allocate(4), 4, true) { };
 
-		owned.setDelegate(null, 0, new DefaultTraversalOrdering(2));
+		owned.setDelegate(null, 0, storedPair());
 		assertEquals(2, owned.getDelegatedLength());
 		owned.setDelegate(null, 0, new DefaultTraversalOrdering(4));
 		assertEquals(4, owned.getDelegatedLength());
-		owned.setDelegate(null, 0, new DefaultTraversalOrdering(2));
+		owned.setDelegate(null, 0, storedPair());
 
 		owned.destroy();
 		Assert.assertEquals(List.of(4), first.deallocated);
@@ -1288,7 +1300,7 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 		RecordingProvider original = new RecordingProvider();
 		RecordingProvider other = new RecordingProvider();
 		Bytes versioned = new Bytes(original.allocate(4), 4, true) { };
-		versioned.setDelegate(null, 0, new DefaultTraversalOrdering(2));
+		versioned.setDelegate(null, 0, storedPair());
 
 		versioned.reallocate(other);
 		Assert.assertEquals(List.of(2), other.allocated);
@@ -1315,7 +1327,7 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 		original.setMem(initial, 0, new double[] { 1.0, 2.0, 3.0, 4.0 }, 0, 4);
 		Bytes data = new Bytes(initial, 4, true) { };
 
-		data.setDelegate(null, 0, new DefaultTraversalOrdering(2));
+		data.setDelegate(null, 0, storedPair());
 		data.reallocate(other);
 		data.reallocate(original);
 		Assert.assertEquals(List.of(2), other.allocated);
