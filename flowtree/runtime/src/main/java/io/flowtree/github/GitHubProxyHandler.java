@@ -348,7 +348,8 @@ public class GitHubProxyHandler implements ConsoleFeatures {
                 is.close();
             }
 
-            return wrapResponse(status, linkHeader, responseBody, contentType);
+            return wrapResponse(status, linkHeader, responseBody, contentType,
+                    GitHubRateLimit.from(conn::getHeaderField));
         } catch (Exception e) {
             log("GitHub proxy error: " + e.getMessage());
             return error.respond("GitHub proxy error: " + e.getMessage());
@@ -394,7 +395,8 @@ public class GitHubProxyHandler implements ConsoleFeatures {
             return wrapResponse(response.statusCode(),
                     response.headers().firstValue("Link").orElse(null),
                     response.body() == null ? new byte[0] : response.body().getBytes(StandardCharsets.UTF_8),
-                    response.headers().firstValue("Content-Type").orElse(null));
+                    response.headers().firstValue("Content-Type").orElse(null),
+                    GitHubRateLimit.from(name -> response.headers().firstValue(name).orElse(null)));
         } catch (IOException e) {
             log("GitHub proxy error: " + e.getMessage());
             return error.respond("GitHub proxy error: " + e.getMessage());
@@ -414,12 +416,14 @@ public class GitHubProxyHandler implements ConsoleFeatures {
      * @param linkHeader   the pagination {@code Link} header, or {@code null}
      * @param responseBody the raw response body
      * @param contentType  the response content type, or {@code null}
+     * @param rateLimit    the response's rate-limit headers
      * @return a 200 response carrying the envelope
      */
-    private Response wrapResponse(int status, String linkHeader,
-                                  byte[] responseBody, String contentType) {
+    private Response wrapResponse(int status, String linkHeader, byte[] responseBody,
+                                  String contentType, GitHubRateLimit rateLimit) {
         return NanoHTTPD.newFixedLengthResponse(Response.Status.OK, "application/json",
-                new GitHubProxyEnvelope(status, linkHeader, responseBody, contentType).toJson());
+                new GitHubProxyEnvelope(status, linkHeader, responseBody, contentType,
+                        rateLimit).toJson());
     }
 
     /**

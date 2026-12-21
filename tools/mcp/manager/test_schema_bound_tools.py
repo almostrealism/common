@@ -2,8 +2,8 @@
 
 The mechanism lives in ``tools/mcp/common/schema_bound.py`` and is covered by
 ``tools/mcp/common/test_schema_bound.py``. These tests pin what it means for
-this server: every tool seals, ``queue_behind_inflight`` is a declared,
-described schema property, an undeclared argument never reaches the
+this server: every tool seals, the removed ``queue_behind_inflight`` is a
+declared, described schema property refused by name, an undeclared argument never reaches the
 controller, a served call carries the boundary's caller identity to the
 handler process, and startup refuses a tool the harness allowlist has not
 classified.
@@ -78,14 +78,16 @@ class TestUndeclaredArgumentsNeverReachTheController(unittest.TestCase):
         self.detect.assert_called_once()
 
     @mock.patch.object(server, "_controller_post")
-    def test_declared_queue_behind_inflight_skips_the_guard(self, post):
-        post.return_value = {"ok": True, "jobId": "job-2", "workstreamId": "ws-test"}
+    def test_declared_queue_behind_inflight_reaches_the_handler(self, post):
+        """The removed flag is still declared, so it reaches the handler and is
+        refused by name there instead of being stripped as undeclared."""
         result = dispatch_tool("workstream_submit_task", **{
             "prompt": "Fix the bug", "workstream_id": "ws-test",
             "queue_behind_inflight": True})
         self.detect.assert_not_called()
         self.assertNotIn(IGNORED_ARGUMENTS_KEY, result)
-        self.assertNotIn("queue_behind_inflight", json.dumps(post.call_args[0][1]))
+        self.assertEqual("removed-parameter", result["refusal"])
+        post.assert_not_called()
 
 
     @mock.patch.object(server, "_controller_post")

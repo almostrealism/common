@@ -546,6 +546,29 @@ class TrackerStore:
             ).fetchone()
             return self._with_blockers([dict(row)])[0] if row else None
 
+    def find_task_ids_by_prefix(self, prefix: str, limit: int = 10) -> list:
+        """Return the ids of tasks whose id starts with *prefix*.
+
+        Lets a caller holding only the short id a listing displays reach the
+        task without inventing the rest of the id. ``%`` and ``_`` are not
+        accepted in a prefix, so it cannot act as a wildcard.
+
+        Args:
+            prefix: The leading characters of a task id.
+            limit: The most ids to return.
+
+        Returns:
+            The matching ids in id order; empty for an unusable prefix.
+        """
+        if not prefix or "%" in prefix or "_" in prefix:
+            return []
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id FROM tasks WHERE id LIKE ? ORDER BY id LIMIT ?",
+                (prefix.lower() + "%", limit),
+            ).fetchall()
+            return [row["id"] for row in rows]
+
     def _require_ready_slot_free(self, workstream_id: str, task_id: str) -> None:
         """Raise :class:`ReadySlotTaken` when a task other than *task_id* holds
         the ready slot of *workstream_id*. The caller holds the store lock."""

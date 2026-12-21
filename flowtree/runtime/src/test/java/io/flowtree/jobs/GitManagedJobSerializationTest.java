@@ -29,6 +29,7 @@ import java.util.List;
 
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
@@ -418,6 +419,29 @@ public class GitManagedJobSerializationTest extends TestSuiteBase {
 
 		CodingAgentJob defaulted = roundTrip(new CodingAgentJob("task-enforce-default", "Prompt"));
 		assertEquals(CodingAgentJob.DEFAULT_MAX_RULE_RETRIES, defaulted.getMaxEnforceChangesRetries());
+	}
+
+	/**
+	 * Verifies that a declared deliverable with a wildcard path glob survives
+	 * the factory round-trip, reaches
+	 * the job the factory configures, and survives the job's own round-trip to a
+	 * worker; and that an undeclared deliverable stays undeclared.
+	 */
+	@Test(timeout = 30000)
+	public void deliverableRoundTrip() {
+		CodingAgentJob.Factory factory = new CodingAgentJob.Factory("Prompt");
+		factory.setDeliverable(JobDeliverable.parse("commit:docs/research/hpc/**"));
+
+		CodingAgentJob.Factory restored = roundTripFactory(factory);
+		assertEquals("commit:docs/research/hpc/**", restored.getDeliverable().toWire());
+
+		CodingAgentJob job = (CodingAgentJob) restored.nextJob();
+		assertNotNull("factory must produce a job", job);
+		assertEquals("commit:docs/research/hpc/**", job.enforceChanges().getDeliverable().toWire());
+		assertEquals("commit:docs/research/hpc/**",
+				roundTrip(job).enforceChanges().getDeliverable().toWire());
+
+		assertNull(roundTripFactory(new CodingAgentJob.Factory("Prompt")).getDeliverable());
 	}
 
 	/**

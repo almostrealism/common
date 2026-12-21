@@ -12,6 +12,7 @@ before that point is the failure this module's surface check now catches.
 import os
 import sys
 
+import action_log
 import tool_capabilities
 from auth import (
     _load_tokens,
@@ -25,8 +26,12 @@ from server import mcp
 
 
 def _verify_tool_surface():
-    """Exit unless the tool surface is complete, classified and schema-bound.
+    """Exit unless the tool surface is complete, classified, schema-bound and logged.
 
+    A server whose calls the action log does not record (see
+    :func:`action_log.install`) would run tools unrecorded, so it stops
+    startup too; that is checked first, because the recorder cannot be
+    installed once the server is sealed.
     A startup path that runs before ``server.py``'s trailing tool-module
     imports would advertise a fraction of the tools and look healthy doing
     it: ``/_health`` answers 200 from a static handler that cannot see the
@@ -36,6 +41,16 @@ def _verify_tool_surface():
     nor excluded is refused too, so the classification lists cannot drift from
     the registry.
     """
+    unlogged = action_log.unlogged_tools(mcp)
+    if unlogged:
+        print(
+            f"ar-manager: FATAL: {len(unlogged)} tool(s) bypass the action log "
+            f"({', '.join(unlogged[:10])}). The server must have "
+            "action_log.install applied before it is sealed, so every call is "
+            "recorded.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
     try:
         count = mcp.seal()
     except ToolRegistrationError as exc:
@@ -99,6 +114,7 @@ def main():
           file=sys.stderr)
 
     _verify_tool_surface()
+    action_log.record_server_start()
 
     port = int(os.environ.get("MCP_PORT", "8010"))
 
@@ -151,7 +167,7 @@ def main():
     app = BearerAuthMiddleware(app, tokens, issuer_url=issuer_url)
     app = OAuthMiddleware(app, tokens, issuer_url=issuer_url,
                           state_file=oauth_state_file)
-    app = RateLimitMiddleware(app, requests_per_minute=RATE_LIMIT)
+    app = RateLimitMiddleware(app, requests_per_minute=RATE_LIMIT, tokens=tokens)
     app = HealthMiddleware(app)
 
     # Warn if binding publicly without TLS

@@ -20,6 +20,7 @@ import org.almostrealism.audio.data.InstrumentClassification;
 import org.almostrealism.audio.data.OverridableValue;
 import org.almostrealism.audio.data.ValueOption;
 import org.almostrealism.audio.data.SampleOrigin;
+import org.almostrealism.audio.data.SampleOrigins;
 import org.almostrealism.audio.data.Tempo;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.tone.KeyPosition;
@@ -32,6 +33,8 @@ import org.almostrealism.audio.tone.WesternScales;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
+
+import java.util.List;
 
 /**
  * Verifies the in-memory contract of the instrument/type, key, tempo and origin
@@ -73,8 +76,8 @@ public class SampleMetadataTest extends TestSuiteBase {
 		Assert.assertNull(details.getInstrument());
 		Assert.assertNull(details.getKey());
 		Assert.assertNull(details.getTempo());
-		Assert.assertFalse(details.hasOrigin());
-		Assert.assertNull(details.getOrigin());
+		Assert.assertTrue(details.getOrigins().isEmpty());
+		Assert.assertNull(details.getOrigins().first());
 		Assert.assertFalse(details.isInstrumentUserSet());
 		Assert.assertFalse(details.isKeyUserSet());
 		Assert.assertFalse(details.isTempoUserSet());
@@ -364,11 +367,101 @@ public class SampleMetadataTest extends TestSuiteBase {
 	public void originRecordedAsGiven() {
 		WaveDetails details = new WaveDetails("id");
 		SampleOrigin origin = new SampleOrigin("", "Pack é", null);
-		details.setOrigin(origin);
-		Assert.assertTrue(details.hasOrigin());
-		Assert.assertEquals("", details.getOrigin().sourceName());
-		Assert.assertEquals("Pack é", details.getOrigin().packName());
-		Assert.assertNull(details.getOrigin().sourceUrl());
+		details.getOrigins().set(origin);
+		Assert.assertFalse(details.getOrigins().isEmpty());
+		Assert.assertEquals("", details.getOrigins().first().sourceName());
+		Assert.assertEquals("Pack é", details.getOrigins().first().packName());
+		Assert.assertNull(details.getOrigins().first().sourceUrl());
+	}
+
+	/**
+	 * Several origins are held first-recorded first; adding an equal origin changes
+	 * nothing; the first stays {@link SampleOrigins#first()}; clearing clears all.
+	 */
+	@Test(timeout = 10000)
+	public void severalOriginsFirstRecordedFirst() {
+		SampleOrigin first = new SampleOrigin("store-a.com", "Pack 1", "https://store-a.com/p1");
+		SampleOrigin second = new SampleOrigin("store-a.com", "Pack 2", null);
+		SampleOrigin third = new SampleOrigin(null, "Loose", null);
+
+		WaveDetails details = new WaveDetails("id");
+		Assert.assertTrue(details.getOrigins().isEmpty());
+		Assert.assertTrue(details.getOrigins().add(first));
+		Assert.assertTrue(details.getOrigins().add(second));
+		Assert.assertFalse("an equal origin adds nothing",
+				details.getOrigins().add(new SampleOrigin("store-a.com", "Pack 1", "https://store-a.com/p1")));
+		Assert.assertFalse(details.getOrigins().add(second));
+		Assert.assertFalse(details.getOrigins().add(null));
+		Assert.assertTrue(details.getOrigins().add(third));
+
+		Assert.assertEquals(List.of(first, second, third), details.getOrigins().all());
+		Assert.assertEquals(first, details.getOrigins().first());
+		try {
+			details.getOrigins().all().add(third);
+			Assert.fail("the origins list must be unmodifiable");
+		} catch (UnsupportedOperationException expected) {
+			// the list is read-only
+		}
+
+		details.getOrigins().set(null);
+		Assert.assertNull(details.getOrigins().first());
+		Assert.assertTrue(details.getOrigins().isEmpty());
+	}
+
+	/**
+	 * {@link SampleOrigins#contains(SampleOrigin)} matches an origin equal in all three
+	 * components and nothing else, never {@code null}; {@link SampleOrigins#isEmpty()}
+	 * follows every add, replacement and clear.
+	 */
+	@Test(timeout = 10000)
+	public void containsMatchesOnlyEqualOrigins() {
+		SampleOrigin held = new SampleOrigin("store-a.com", "Pack 1", "https://store-a.com/p1");
+		SampleOrigins origins = new WaveDetails("id").getOrigins();
+		Assert.assertTrue(origins.isEmpty());
+		Assert.assertFalse(origins.contains(held));
+		Assert.assertFalse(origins.contains(null));
+
+		Assert.assertTrue(origins.add(held));
+		Assert.assertFalse(origins.isEmpty());
+		Assert.assertTrue("an equal, distinct instance is held",
+				origins.contains(new SampleOrigin("store-a.com", "Pack 1", "https://store-a.com/p1")));
+		Assert.assertFalse("a different link is a different origin",
+				origins.contains(new SampleOrigin("store-a.com", "Pack 1", null)));
+		Assert.assertFalse(origins.contains(new SampleOrigin("store-a.com", "Pack 2", "https://store-a.com/p1")));
+		Assert.assertFalse(origins.contains(null));
+
+		SampleOrigin other = new SampleOrigin(null, "Loose", null);
+		origins.set(other);
+		Assert.assertFalse("replaced origins are no longer held", origins.contains(held));
+		Assert.assertTrue(origins.contains(other));
+
+		origins.set(null);
+		Assert.assertTrue(origins.isEmpty());
+		Assert.assertFalse(origins.contains(other));
+	}
+
+	/**
+	 * Replacing a non-null origin with {@link SampleOrigins#set(SampleOrigin)} drops
+	 * every additional origin, so no stale provenance survives the replacement;
+	 * {@link SampleOrigins#add(SampleOrigin)} still appends afterwards.
+	 */
+	@Test(timeout = 10000)
+	public void setOriginReplacesEveryOrigin() {
+		SampleOrigin a = new SampleOrigin("a", null, null);
+		SampleOrigin b = new SampleOrigin("b", null, null);
+		SampleOrigin c = new SampleOrigin("c", null, null);
+
+		WaveDetails details = new WaveDetails("id");
+		details.getOrigins().add(a);
+		details.getOrigins().add(b);
+		Assert.assertEquals(List.of(a, b), details.getOrigins().all());
+
+		details.getOrigins().set(c);
+		Assert.assertEquals(c, details.getOrigins().first());
+		Assert.assertEquals(List.of(c), details.getOrigins().all());
+
+		Assert.assertTrue(details.getOrigins().add(a));
+		Assert.assertEquals(List.of(c, a), details.getOrigins().all());
 	}
 
 	/**

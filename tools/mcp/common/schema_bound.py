@@ -60,6 +60,7 @@ import logging
 import os
 import sysconfig
 import textwrap
+import time
 import types
 import typing
 import weakref
@@ -177,6 +178,7 @@ IGNORED_ARGUMENTS_KEY = "ignored_arguments"
 #: server is sealed, rebinding any of them raises.
 FROZEN_ATTRIBUTES = frozenset({
     "_bound",
+    "_call_recorder",
     "_caller_context",
     "_handler_process",
     "_mcp_server",
@@ -679,6 +681,7 @@ class SchemaBoundMCP(FastMCP):
         self._default_structured_output = structured_output
         self._caller_context = tuple(caller_context)
         self._handler_process: Optional[HandlerProcess] = None
+        self._call_recorder: Optional[Callable[..., Any]] = None
         handlers = self._mcp_server.request_handlers
         self._protocol_handlers = types.MappingProxyType({
             CallToolRequest: handlers.get(CallToolRequest),
@@ -742,6 +745,30 @@ class SchemaBoundMCP(FastMCP):
             name=tool_name, tool=tool, fn=fn,
             declared=frozenset((tool.parameters.get("properties") or {}).keys()),
             schema=json.loads(json.dumps(tool.parameters)))
+
+    def record_calls(self, recorder: Callable[..., Any]) -> None:
+        """Have every tool call reported to ``recorder`` when it finishes.
+
+        The recorder runs where the tool runs (the handler process for a served
+        call), around the tool itself, so no tool can be reached without it.
+        It is called as ``recorder(name, arguments, started, result=...)`` or
+        ``recorder(name, arguments, started, exception=...)``, where
+        ``arguments`` are the declared arguments the tool received, ``started``
+        is ``time.time()`` when the call began and ``exception`` is what the
+        handler itself raised.
+
+        Raises:
+            ToolRegistrationError: When the server has already been sealed.
+        """
+        if self.sealed:
+            raise ToolRegistrationError(
+                f"{self.name}: a call recorder cannot be installed after sealing")
+        self._call_recorder = recorder
+
+    @property
+    def call_recorder(self) -> Optional[Callable[..., Any]]:
+        """The recorder installed by :meth:`record_calls`, or None."""
+        return self._call_recorder
 
     def _refuse_boundary_code(self, kind: str):
         """Refuse a registration whose code would run in the boundary process."""
@@ -1049,7 +1076,7 @@ class SchemaBoundMCP(FastMCP):
         kept, ignored = self.bind_arguments(name, arguments)
         tool = self._bound[name].tool
         try:
-            result = await tool.run(kept, context=None, convert_result=False)
+            result = await self.run_tool(name, kept)
         except ToolError as exc:
             raise ToolError(_with_ignored(str(exc), ignored)) from exc
         return _report_ignored(tool, result, ignored)
@@ -1076,11 +1103,39 @@ class SchemaBoundMCP(FastMCP):
             if entry:
                 variable.set(entry[0])
         try:
-            result = await bound.tool.run(dict(message.get("arguments") or {}),
-                                          context=None, convert_result=False)
+            result = await self.run_tool(bound.name, dict(message.get("arguments") or {}))
         except ToolError as exc:
             return {"error": str(exc)}
         return {"result": _encoded_result(bound.tool, result)}
+
+    async def run_tool(self, name: str, arguments: Dict[str, Any]):
+        """Run tool ``name`` in this process and report the call to the call recorder.
+
+        Every call runs through here, served (in the handler process) or not.
+        ``arguments`` must already be bound to the schema (see
+        :meth:`bind_arguments`). The exception reported to the recorder is the
+        one the handler raised; FastMCP wraps it in the :class:`ToolError`
+        that propagates.
+
+        Returns:
+            The handler's result, unconverted.
+
+        Raises:
+            ToolError: When the handler fails.
+            KeyError: When no such tool is registered.
+        """
+        tool = self._bound[name].tool
+        started = time.time()
+        try:
+            result = await tool.run(arguments, context=None, convert_result=False)
+        except BaseException as exc:
+            if self._call_recorder is not None:
+                cause = exc.__cause__ if isinstance(exc, ToolError) and exc.__cause__ else exc
+                self._call_recorder(name, arguments, started, exception=cause)
+            raise
+        if self._call_recorder is not None:
+            self._call_recorder(name, arguments, started, result=result)
+        return result
 
 
 #: Marks a context variable with no value in the current context.
