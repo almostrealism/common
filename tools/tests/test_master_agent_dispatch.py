@@ -45,7 +45,8 @@ _QA_SCRIPTS = [
 # The QA rounds running as pilots. A pilot participates in the shared backlog
 # gate like every QA round; promoting one to a full-cadence round means
 # removing it here.
-_PILOTS = ("flaky-qa", "concept-qa", "generalization-qa", "backlog-triage", "security-qa")
+_PILOTS = ("flaky-qa", "concept-qa", "generalization-qa", "backlog-triage", "security-qa",
+           "autonomy-qa")
 
 # The jobs that start planning rounds, which share the MAX_PROJECT_BRANCHES
 # limit and so must share one concurrency group.
@@ -218,6 +219,7 @@ class MasterAgentDispatchTests(unittest.TestCase):
             "qa-retrospective": 7,
             "backlog-triage": 1,
             "security-qa": 7,
+            "autonomy-qa": 8,
         }
         actual = {name: int(job["env"]["MIN_INTERVAL_DAYS"])
                   for name, job in self.qa_jobs.items()}

@@ -363,6 +363,17 @@ edit_tools_ci() {
     edit_production "$1"
 }
 
+edit_hook_file() {
+    mkdir -p "$1/.claude/hooks/lib"
+    echo "def decide(cmd): return None" > "$1/.claude/hooks/lib/guard_check.py"
+    edit_production "$1"
+}
+
+edit_claude_agent_only() {
+    mkdir -p "$1/.claude/agents"
+    echo "agent body" > "$1/.claude/agents/reviewer.md"
+}
+
 py_append_test_function() {
     cat >> "$1/tools/example/test_example.py" <<'PY'
 
@@ -527,6 +538,9 @@ run_case "workflow-only edit blocked"           4 "$CI_LOCK" feature/x "$SECRET"
 run_case "tools/ci edit blocked on feature"     4 "$CI_LOCK" feature/x "$SECRET" edit_tools_ci
 run_case "action edit blocked on feature"       4 "$CI_LOCK" feature/x "$SECRET" edit_action_file
 run_case "action-only edit blocked"             4 "$CI_LOCK" feature/x "$SECRET" edit_action_only
+run_case "hook edit blocked on feature"         4 "$CI_LOCK" feature/x "$SECRET" edit_hook_file
+run_case "hook edit allowed on ci/"             0 "$CI_LOCK" ci/issue-1 "$SECRET" edit_hook_file
+run_case "other .claude/ content not locked"    0 "$CI_LOCK" feature/x "$SECRET" edit_claude_agent_only
 run_case "action edit allowed on ci/"           0 "$CI_LOCK" ci/issue-1 "$SECRET" edit_action_file
 run_case "workflow edit allowed on ci/"         0 "$CI_LOCK" ci/issue-1 "$SECRET" edit_ci_file
 run_case "workflow edit allowed on ci/a/b"      0 "$CI_LOCK" ci/issues/2 "$SECRET" edit_ci_file
