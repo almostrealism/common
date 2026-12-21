@@ -374,6 +374,48 @@ public class HpcDesignReviewRuleTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A class whose verdict is UNRESOLVED is not settled even when every hypothesis about it cleared,
+	 * and a class the hunt recorded no verdict for is reported as such; neither enters the ledger.
+	 *
+	 * @throws IOException if the scratch cannot be written
+	 */
+	@Test(timeout = 30000)
+	public void unresolvedOrMissingVerdictIsNeverSettled() throws IOException {
+		ReviewedJob job = new ReviewedJob();
+		CannedRule rule = new CannedRule(root.resolve("ledger.tsv")).flags(FLAGGED, Signal.DEVICE_CHOICE);
+		rule.buildCorrectionPrompt(job);
+		writeHypotheses();
+		rule.onCorrectionAttempted(job);
+		rule.buildCorrectionPrompt(job);
+		write(HpcDesignReviewRule.VERDICT_PATH,
+				"H1: FIXED - removed moveToKernelMemory",
+				"H2: REFUTED - concat is used unchanged at " + FLAGGED + ":42",
+				FLAGGED + ": UNRESOLVED - the first-step copy is still slow");
+		rule.onCorrectionAttempted(job);
+
+		assertTrue(rule.getHypotheses().get(0).isCleared());
+		assertTrue(rule.getHypotheses().get(1).isCleared());
+		assertTrue(rule.getSettled().isEmpty());
+		assertTrue(job.reported("did not settle " + FLAGGED + ": UNRESOLVED"));
+		assertFalse(job.reported("with hypotheses still open"));
+
+		ReviewedJob silent = new ReviewedJob();
+		CannedRule next = new CannedRule(root.resolve("ledger.tsv")).flags(FLAGGED, Signal.DEVICE_CHOICE);
+		assertTrue("an UNRESOLVED class is reviewed again by the next job", next.isViolated(silent));
+		next.buildCorrectionPrompt(silent);
+		writeHypotheses();
+		next.onCorrectionAttempted(silent);
+		next.buildCorrectionPrompt(silent);
+		write(HpcDesignReviewRule.VERDICT_PATH,
+				"H1: FIXED - removed moveToKernelMemory",
+				"H2: REFUTED - concat is used unchanged at " + FLAGGED + ":42");
+		next.onCorrectionAttempted(silent);
+
+		assertTrue(next.getSettled().isEmpty());
+		assertTrue(silent.reported("did not settle " + FLAGGED + ": no verdict recorded"));
+	}
+
+	/**
 	 * A brainstorm that writes no usable hypothesis still leads to a hunt, told to search the flagged
 	 * files itself, and the empty brainstorm is reported.
 	 */
