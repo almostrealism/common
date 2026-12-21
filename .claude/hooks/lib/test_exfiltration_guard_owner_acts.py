@@ -110,6 +110,35 @@ class OverrideDispatchTests(GuardFixture):
                                    "override_integrity_checks", "owner's act")
 
 
+class RunRerunTests(GuardFixture):
+    """``gh run rerun`` replays the original dispatch's inputs, so it is refused."""
+
+    def test_gh_run_rerun_blocks(self):
+        for cmd in ("gh run rerun", "gh run rerun 123", "gh run rerun 123 --failed",
+                    "gh run rerun 123 --job 456", "gh run rerun --failed 123",
+                    "gh run -R almostrealism/common rerun 123",
+                    "gh run --repo=almostrealism/common rerun 123",
+                    "gh run view 123 && gh run rerun 123"):
+            with self.subTest(cmd=cmd):
+                self.assertBlocked(self.bash(cmd), "gh run rerun", "override_integrity_checks")
+
+    def test_gh_run_action_computed_at_run_time_blocks(self):
+        self.assertBlocked(self.bash("gh run $ACTION 123"), "computed at run time")
+
+    def test_gh_api_rerun_post_blocks(self):
+        for endpoint in ("repos/almostrealism/common/actions/runs/123/rerun",
+                         "repos/almostrealism/common/actions/runs/123/rerun-failed-jobs"):
+            with self.subTest(endpoint=endpoint):
+                self.assertBlocked(self.bash(f"gh api -X POST {endpoint}"), "mutating")
+
+    def test_gh_run_reads_allow(self):
+        for cmd in ("gh run list", "gh run list --branch ci/x --limit 5", "gh run view 123",
+                    "gh run view 123 --log-failed", "gh run watch 123",
+                    "gh run -R almostrealism/common view 123", "gh run view rerun"):
+            with self.subTest(cmd=cmd):
+                self.assertAllowed(self.bash(cmd))
+
+
 class PullRequestReadsTests(GuardFixture):
     """The ``gh pr`` reads an agent needs still pass."""
 

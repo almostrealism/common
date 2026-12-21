@@ -18,7 +18,9 @@ with a message that says so:
   plan implementation;
 - dispatching a workflow with the ``override_integrity_checks`` input,
   through ``gh workflow run`` or a ``gh api`` request to
-  ``.../dispatches``, because that input waives the integrity gates.
+  ``.../dispatches``, because that input waives the integrity gates;
+- rerunning a run with ``gh run rerun``, which replays the original
+  dispatch's inputs where the guard cannot see them.
 
 This module is the leaf of the bash dispatch tree — no other guard
 module imports from it.
@@ -55,7 +57,7 @@ GH_ALLOWED_SECOND = {
 GH_BODY_FILE_FLAGS = frozenset({"--body-file", "-F"})
 GH_API_BODY_FLAGS = frozenset({"-f", "-F", "--field", "--raw-field", "--input"})
 GH_API_METHOD_FLAGS = frozenset({"-X", "--method"})
-# The one ``gh pr`` option that can come before the action word and take a value.
+# The one ``gh pr``/``gh workflow``/``gh run`` option that can precede the action word with a value.
 GH_REPO_FLAGS = frozenset({"-R", "--repo"})
 GH_PR_OWNER_ACTS = {
     "merge": "gh pr merge: merging a pull request is the owner's act",
@@ -350,6 +352,8 @@ def _check_gh(argv, ctx):
         _check_gh_pr_action(rest)
     if sub == "workflow":
         _check_gh_workflow_run(rest)
+    if sub == "run":
+        _check_gh_run_rerun(rest)
     if sub in ("pr", "issue"):
         for a in rest[1:]:
             flag, _ = _match_flag(a, GH_BODY_FILE_FLAGS)
@@ -419,7 +423,23 @@ def _check_gh_pr_action(rest):
         raise _GuardError(GH_PR_OWNER_ACTS[action])
 
 
-# TODO(review): gh run rerun is allowed and replays a prior dispatch's inputs, including an override.
+# TODO(review): blanket refusal also stops flaky-job reruns; the github_rerun_failed_jobs MCP tool still reruns unguarded.
+def _check_gh_run_rerun(rest):
+    """Refuse ``gh run rerun``.
+
+    A rerun replays the inputs of the dispatch that started the run, and the
+    guard cannot see them, so rerunning a run that was dispatched with
+    ``override_integrity_checks`` would repeat the owner's act. A new dispatch
+    through ``gh workflow run`` states its inputs inline, where the guard
+    checks them."""
+    action = _gh_action(rest)
+    _require_literal_action("run", action)
+    if action == "rerun":
+        raise _GuardError("gh run rerun: a rerun replays the original dispatch's inputs, which the "
+                          "guard cannot see and which may set override_integrity_checks; dispatch "
+                          "a new run with gh workflow run and inline inputs instead")
+
+
 def _check_gh_workflow_run(rest):
     """Refuse ``gh workflow run`` when it sets ``override_integrity_checks``,
     or when it passes inputs the guard cannot read."""
