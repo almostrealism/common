@@ -427,6 +427,83 @@ public class MemoryChannelEndpointTest extends TestSuiteBase {
     }
 
     /**
+     * A channel send is refused, and nothing is recorded, when the sender is
+     * missing or unknown, belongs to another workspace, sends no text, or
+     * sends more than the length limit.
+     */
+    @Test(timeout = 20000)
+    public void channelSendsAreRefusedForBadSendersAndText() throws Exception {
+        Workstream outsider = workstream("ws-other");
+        outsider.setWorkspaceId("other-workspace");
+        notifier.registerWorkstream(outsider);
+        post("/api/channels/" + WORKSPACE_ID + "/design/use", "{}");
+        String base = "/api/channels/" + WORKSPACE_ID + "/design/messages";
+
+        assertEquals(400, post(base, "{\"text\":\"hi\"}").status());
+        assertEquals(400, post(base, "{\"text\":\"hi\",\"workstreamId\":\"ws-ghost\"}").status());
+        Reply foreign = post(base, "{\"text\":\"hi\",\"workstreamId\":\"ws-other\"}");
+        assertEquals(403, foreign.status());
+        assertTrue(foreign.json().get("error").asText().contains(WORKSPACE_ID));
+        assertEquals(400, post(base, "{\"text\":\"\",\"workstreamId\":\"ws-a\"}").status());
+
+        String tooLong = "x".repeat(ChannelMessageHandler.MAX_TEXT_LENGTH + 1);
+        Reply longReply = post(base, "{\"text\":\"" + tooLong + "\",\"workstreamId\":\"ws-a\"}");
+        assertEquals(400, longReply.status());
+        assertTrue(longReply.json().get("error").asText()
+                .contains(String.valueOf(ChannelMessageHandler.MAX_TEXT_LENGTH)));
+
+        assertEquals("no refused send reaches the conversation", 0,
+                get("/api/channels/" + WORKSPACE_ID + "/design/mailbox?since=0").json().get("messages").size());
+        assertEquals(200, post(base, "{\"text\":\"" + "x".repeat(ChannelMessageHandler.MAX_TEXT_LENGTH)
+                + "\",\"workstreamId\":\"ws-a\"}").status());
+    }
+
+    /**
+     * Over the per-workstream rate limit a send is refused with HTTP 429 and
+     * a positive {@code retryAfterSeconds}; another workstream may still send.
+     */
+    @Test(timeout = 30000)
+    public void channelSendsOverTheRateLimitAreRefused() throws Exception {
+        notifier.registerWorkstream(workstream("ws-b"));
+        post("/api/channels/" + WORKSPACE_ID + "/design/use", "{}");
+        String base = "/api/channels/" + WORKSPACE_ID + "/design/messages";
+        for (int i = 0; i < ChannelMessageHandler.MAX_SENDS_PER_MINUTE; i++) {
+            assertEquals("send " + i, 200,
+                    post(base, "{\"text\":\"m" + i + "\",\"workstreamId\":\"ws-a\"}").status());
+        }
+        Reply limited = post(base, "{\"text\":\"one too many\",\"workstreamId\":\"ws-a\"}");
+        assertEquals(429, limited.status());
+        assertFalse(limited.json().get("ok").asBoolean());
+        long retryAfter = limited.json().get("retryAfterSeconds").asLong();
+        assertTrue("retryAfterSeconds=" + retryAfter, retryAfter >= 1 && retryAfter <= 60);
+        assertEquals(200, post(base, "{\"text\":\"from b\",\"workstreamId\":\"ws-b\"}").status());
+        assertEquals(ChannelMessageHandler.MAX_SENDS_PER_MINUTE + 1,
+                get("/api/channels/" + WORKSPACE_ID + "/design/mailbox?since=0").json().get("messages").size());
+    }
+
+    /**
+     * A non-integer or non-numeric daily limit is refused and leaves the
+     * workspace unchanged, and the syndication switch can be turned off again.
+     */
+    @Test(timeout = 20000)
+    public void workspaceSyndicationSettingsRejectNonIntegersAndDisable() throws Exception {
+        post("/api/workspaces/" + WORKSPACE_ID + "/config",
+                "{\"syndicationDailyLimit\":12,\"syndicationEnabled\":true}");
+        assertEquals(400, post("/api/workspaces/" + WORKSPACE_ID + "/config",
+                "{\"syndicationDailyLimit\":2.5}").status());
+        assertEquals(400, post("/api/workspaces/" + WORKSPACE_ID + "/config",
+                "{\"syndicationDailyLimit\":\"many\"}").status());
+        assertEquals(12, workspace.getSyndicationDailyLimit());
+        assertTrue(workspace.isSyndicationEnabled());
+
+        Reply off = post("/api/workspaces/" + WORKSPACE_ID + "/config",
+                "{\"syndicationDailyLimit\":0,\"syndicationEnabled\":false}");
+        assertEquals(200, off.status());
+        assertEquals(0, workspace.getSyndicationDailyLimit());
+        assertFalse(workspace.isSyndicationEnabled());
+    }
+
+    /**
      * A workstream's syndication target combines its syndication channels
      * with its workspace's switch and daily limit.
      */
