@@ -472,8 +472,9 @@ def workstream_submit_task(
             objects, mirroring ``phase_configs`` but at the fallback level. A
             fallback entry applies as a whole only to a phase the workstream
             leaves unset. Empty (default) sends no per-phase fallback.
-        model: REMOVED. The legacy ``model`` parameter is no longer accepted;
-            passing it fails with a 400-style error. Use
+        model: REMOVED. The legacy ``model`` parameter is no longer in the schema;
+            a value passed for it is stripped and named in
+            ``ignored_arguments``. Use
             ``default_phase_config`` or ``phase_configs`` to set models.
         effort: REMOVED. The legacy ``effort`` parameter is no longer
             accepted. Use ``default_phase_config`` or ``phase_configs``.

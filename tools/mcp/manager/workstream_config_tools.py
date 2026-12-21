@@ -266,8 +266,9 @@ def workstream_register(
             ``workstream_update_config``. ``"deployment:test"`` starts this
             repository's test run. Empty (the default) for none.
 
-        model: REMOVED. The legacy ``model`` parameter is no longer accepted;
-            passing it fails with a 400-style error. Use
+        model: REMOVED. The legacy ``model`` parameter is no longer in the schema;
+            a value passed for it is stripped and named in
+            ``ignored_arguments``. Use
             ``default_phase_config`` or ``phase_configs`` to set models.
         effort: REMOVED. The legacy ``effort`` parameter is no longer
             accepted. Use ``default_phase_config`` or ``phase_configs``.
@@ -612,8 +613,9 @@ def workstream_update_config(
             workflow. Started at most once per head commit. ``""`` clears
             it; omitted (``None``) leaves it unchanged. An unparseable value
             is rejected by the controller.
-        model: REMOVED. The legacy ``model`` parameter is no longer accepted;
-            passing it fails with a 400-style error. Use
+        model: REMOVED. The legacy ``model`` parameter is no longer in the schema;
+            a value passed for it is stripped and named in
+            ``ignored_arguments``. Use
             ``default_phase_config`` or ``phase_configs`` to set models.
         effort: REMOVED. The legacy ``effort`` parameter is no longer
             accepted. Use ``default_phase_config`` or ``phase_configs``.

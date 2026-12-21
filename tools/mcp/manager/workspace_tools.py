@@ -32,7 +32,6 @@ _WORKSPACE_PUBLIC_CONFIG_FIELDS = (
 )
 
 
-# TODO(review): docstring says default_runner/runners fail with a 400 error; they are now stripped into ignored_arguments.
 @mcp.tool()
 def workspace_update_config(
     workspace_id: str = "",
@@ -98,7 +97,8 @@ def workspace_update_config(
             phase's override. Empty string leaves the per-phase map unchanged.
             Each named phase overrides ``default_phase_config`` field-by-field.
         default_runner: REMOVED. The legacy ``default_runner`` parameter is no
-            longer accepted; passing it fails with a 400-style error. Use
+            longer in the schema; a value passed for it is stripped and
+            named in ``ignored_arguments``. Use
             ``default_phase_config='{"runner": "..."}'``.
         runners: REMOVED. The legacy ``runners`` map is no longer accepted.
             Use ``phase_configs`` (per-phase) or ``default_phase_config``.
