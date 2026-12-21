@@ -615,6 +615,17 @@ class JobWorktreeTests(unittest.TestCase):
             self.assertAllowed(self._decide("Bash", {"command": "bash -c 'git status'"},
                                             env=dict(self.job, BASH_ENV=value)))
 
+    def test_inherited_bash_env_name_is_matched_as_a_whole_word(self):
+        """Only a whole-word mention of the inherited ``BASH_ENV`` file counts as naming it."""
+        short = self._write_script("rc", "set -u\n")
+        env = dict(self.job, BASH_ENV=short)
+        for command in ("grep -rn src .", "ls rc.bak", "cat my-rc", "bash -c 'git status'"):
+            self.assertAllowed(self._decide("Bash", {"command": command}, env=env))
+        for command in ("echo 'cd ..' > rc; bash -c true", "cat ./rc", f"vi {short}"):
+            decision = self._decide("Bash", {"command": command}, env=env)
+            self.assertBlocked(decision)
+            self.assertIn("may write before running it", decision["reason"], command)
+
     def test_popd_returns_to_the_directory_pushd_left(self):
         """``popd`` restores the directory before the matching ``pushd``; one past that stack is unknown."""
         for command in ("pushd ../unrelated; popd; cd ../other-tree",

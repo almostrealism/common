@@ -560,8 +560,7 @@ def _inherited_startup_destinations(command, directory, env):
     if not name:
         return
     path = _resolve_target(name, directory, env, command)
-    # TODO(review): the basename test is a raw substring, unlike the word-bounded mention in _script_file_destinations.
-    named = "BASH_ENV" in command or (path is not None and os.path.basename(path) in command)
+    named = "BASH_ENV" in command or (path is not None and _file_mentions(command, path) > 0)
     if path is not None and not os.path.isfile(path) and not named:
         return
     if named:
@@ -1162,6 +1161,17 @@ def _resolved_only(destinations):
             yield target, path
 
 
+def _file_mentions(command, path):
+    """How many times the basename of ``path`` appears as a whole word in ``command``.
+
+    A word here is bounded by anything other than a word character, ``.`` or
+    ``-``, so ``rc`` is counted in ``cat ./rc`` but not in ``src`` or ``rc.bak``.
+    A command that names a file this way may write it before the shell reads it.
+    """
+    mention = r"(?<![\w.-])" + re.escape(os.path.basename(path)) + r"(?![\w.-])"
+    return len(re.findall(mention, command))
+
+
 def _script_file_destinations(command, directory, env, name, depth):
     """``_bash_destinations`` of the script file ``name`` that ``command`` runs or sources from ``directory``.
 
@@ -1177,8 +1187,7 @@ def _script_file_destinations(command, directory, env, name, depth):
     if path is None:
         yield name, None
         return None
-    mention = r"(?<![\w.-])" + re.escape(os.path.basename(path)) + r"(?![\w.-])"
-    if len(re.findall(mention, command)) > 1:
+    if _file_mentions(command, path) > 1:
         yield SCRIPT_NAMED_AGAIN.format(name=name), None
         return None
     text = None
