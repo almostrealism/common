@@ -5,7 +5,8 @@ so a branch whose own work is in a protected file produces a review that cannot
 fix it. This script reads the branch's changed-file list from the trusted
 compare API and emits exactly the operator grant each protected-file kind needs:
 ``SENSITIVE_FILE_PROTECTION_ENABLED=false`` for a CI/workflow file on a non-ci/
-branch, ``BYPASS_AGENT_PERMISSION_PROMPTS=true`` for anything under ``.claude/``.
+branch (``.claude/hooks/`` included, since the hooks are CI-locked),
+``BYPASS_AGENT_PERMISSION_PROMPTS=true`` for anything under ``.claude/``.
 A branch that changes no protected file is left with today's protections.
 """
 import os
@@ -87,7 +88,30 @@ class DetectProtectedFileChangesTest(unittest.TestCase):
         return out
 
     def test_a_claude_file_grants_the_permission_prompt_bypass(self):
+        # A hook is under the CI file lock as well as the runtime's .claude/
+        # refusal, so on a non-ci/ branch it needs both grants.
         result = self.run_detect([".claude/hooks/block-x.sh", "src/main/java/Foo.java"])
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(
+            {"SENSITIVE_FILE_PROTECTION_ENABLED": "false",
+             "BYPASS_AGENT_PERMISSION_PROMPTS": "true"},
+            self.grants())
+
+    def test_a_claude_file_outside_hooks_grants_only_the_permission_prompt_bypass(self):
+        # .claude/ content other than hooks is not CI-locked, so it must not
+        # receive the sensitive-file grant on any branch.
+        for path in (".claude/settings.json", ".claude/agents/reviewer.md"):
+            with self.subTest(path=path):
+                if os.path.exists(self.github_env):
+                    os.remove(self.github_env)
+                result = self.run_detect([path, "src/main/java/Foo.java"], branch="qa/x")
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual({"BYPASS_AGENT_PERMISSION_PROMPTS": "true"}, self.grants())
+
+    def test_a_hook_file_on_a_ci_branch_grants_only_the_permission_prompt_bypass(self):
+        # A ci/ branch is exempt from the CI file lock that now covers hooks,
+        # but the runtime still refuses .claude/ writes there.
+        result = self.run_detect([".claude/hooks/lib/guard.py"], branch="ci/pipeline-change")
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual({"BYPASS_AGENT_PERMISSION_PROMPTS": "true"}, self.grants())
 
