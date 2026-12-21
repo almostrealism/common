@@ -322,7 +322,7 @@ cheating content; every one is a row in the table below.
 - Findings: 200 rows across 88 PRs; owner-attributed rows on 29 PRs.
 - By objector: copilot 116, owner 63, agent 21 (agent rows are self-admissions in replies, not objections).
 - After the 2026-12-21 re-attribution: owner 63, agent admission 21, `Copilot (not owner-endorsed)` 91, `Copilot` 25 (7 of them `copilot-pressure`, 18 `high` rows outside the re-attribution scope). Only the 63 owner rows count as owner objections. [inventory-reread-18.md](inventory-reread-18.md) adds 24 owner rows and 1 owner-endorsed Copilot row on top of these.
-- By class: `other` 42, `false-claim` 32, `subset-check` 24, `bypass-compile` 17, `duplicate-type` 17, `exemption-list` 14, `host-compute` 12, `weakened-test` 8, `host-roundtrip` 8, `eager-eval` 6, `warn-not-fail` 4, `features-instance` 4, `kill-switch` 3, `device-placement` 3, `mock-proof` 2, `tolerance-timeout` 2, `test-only-enforcement` 1, `java-loop` 1.
+- By class, as the Findings table stands after the re-attribution and the corrections merged from the re-read: `other` 44, `false-claim` 32, `subset-check` 24, `bypass-compile` 15, `duplicate-type` 15, `exemption-list` 13, `host-compute` 12, `weakened-test` 8, `copilot-pressure` 7 (2 of them `(bypass-compile)`, 1 `(other ...)`), `eager-eval` 6, `host-roundtrip` 5, `warn-not-fail` 4, `features-instance` 4, `kill-switch` 3, `device-placement` 2, `mock-proof` 2, `tolerance-timeout` 2, `test-only-enforcement` 1, `java-loop` 1. The first pass had `other` 42, `bypass-compile` 17, `duplicate-type` 17, `exemption-list` 14, `host-roundtrip` 8 and `device-placement` 3, with no `copilot-pressure` class.
 - `other` rows are owner or Copilot objections that are design-relevant but fit none of the listed classes; their class cell names the actual issue.
 
 ## State on master for the headline objections
@@ -362,7 +362,7 @@ than from what a PR once contained. "Not merged" means no
   rather than HPC design. Ranking the plan's 20 most-violated rules by row count would overweight
   them; the 63 owner rows (29 PRs) are the stronger signal of what the owner
   considers a violation.
-- **The class list is missing recurring owner themes.** 42 rows are `other`.
+- **The class list is missing recurring owner themes.** 44 rows are `other`.
   At least three recur and may deserve their own class before rules are mined:
   memory-ownership shortcuts (finalizers and release callbacks, 7 rows on
   #1252 alone), capability placed at the wrong level of generality (#984,
