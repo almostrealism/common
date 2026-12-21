@@ -19,6 +19,7 @@ package io.flowtree.api;
 import io.flowtree.controller.JobStatsStore;
 import io.flowtree.controller.RemediationBudgetGuard;
 import io.flowtree.controller.RemediationStateStore;
+import io.flowtree.jobs.CodingAgentJobFactory;
 import io.flowtree.workstream.Workstream;
 import org.junit.After;
 import org.junit.Assert;
@@ -178,8 +179,15 @@ public class RemediationGateSubmitTest extends FlowTreeApiSubmitTestBase {
                 1, remediationStore.get(WORKSTREAM_ID).getPassCount());
         assertFalse("the cap-reached flag clears", remediationStore.get(WORKSTREAM_ID).isNotified());
 
-        assertEquals(200, postRemediationPassFor("c-after-person").getResponseCode());
-        assertEquals("CI's next pass dispatches again", 2, server.queued.size());
+        String personJob = ((CodingAgentJobFactory) server.queued.get(0)).getTaskId();
+        remediationStore.completeJob(personJob, WORKSTREAM_ID, "fix/some-branch", "c-person", true);
+        HttpURLConnection next = postRemediationPassFor("c-person");
+        assertEquals(200, next.getResponseCode());
+        String nextResponse = readBody(next);
+        assertFalse(nextResponse, nextResponse.contains("\"skipped\":true"));
+        assertEquals("CI's next pass, on the person's pass's commit, dispatches", 2, server.queued.size());
+        assertEquals("the loop's own commit continues the count the person restarted",
+                2, remediationStore.get(WORKSTREAM_ID).getPassCount());
     }
 
     /**
