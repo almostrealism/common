@@ -243,7 +243,7 @@ final class LibraryRecordChanges implements LibraryOrigins {
 			if (!at.equals(appliedPendingOrigins.get(identifier))) return null;
 
 			if (!pendingOrigins.containsKey(identifier)) {
-				List<SampleOrigin> held = store.pendingOrigins().getOrDefault(identifier, List.of());
+				List<SampleOrigin> held = store.pendingOrigins(identifier);
 				// Otherwise re-marked or pending again, so the store keeps holding them
 				if (held.isEmpty() || carryHeldOrigins(identifier, held)) store.removePendingOrigins(identifier);
 			}

@@ -465,6 +465,18 @@ public interface WaveDetailsStore extends Closeable {
 	}
 
 	/**
+	 * Returns the pending origins this store holds for one content identifier, in the order
+	 * each was recorded. The default looks the identifier up in {@link #pendingOrigins()};
+	 * a store that keeps many pending origins should override it to avoid copying them all.
+	 *
+	 * @param identifier the content identifier
+	 * @return its pending origins; empty, never {@code null}, when it has none
+	 */
+	default List<SampleOrigin> pendingOrigins(String identifier) {
+		return pendingOrigins().getOrDefault(identifier, List.of());
+	}
+
+	/**
 	 * Flush pending data to disk without closing the store.
 	 */
 	void flush();

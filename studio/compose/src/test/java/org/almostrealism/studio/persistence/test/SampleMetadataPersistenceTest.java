@@ -629,6 +629,46 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 	}
 
 	/**
+	 * The per-identifier lookup returns the same origins as the whole map, read from the
+	 * sidecar after a reopen, an empty list for an identifier with none, and a copy the
+	 * caller cannot use to change what the store holds.
+	 */
+	@Test(timeout = 60000)
+	public void pendingOriginsOfOneIdentifier() throws IOException {
+		File dir = Files.createTempDirectory("pending-origins-one").toFile();
+		SampleOrigin other = new SampleOrigin("other.example", null, null);
+
+		ProtobufWaveDetailsStore store = new ProtobufWaveDetailsStore(dir);
+		try {
+			Assert.assertEquals(List.of(), store.pendingOrigins("a"));
+			store.putPendingOrigin("a", ORIGIN);
+			store.putPendingOrigin("a", other);
+		} finally {
+			store.close();
+		}
+
+		ProtobufWaveDetailsStore reopened = new ProtobufWaveDetailsStore(dir);
+		try {
+			List<SampleOrigin> origins = reopened.pendingOrigins("a");
+			Assert.assertEquals(List.of(ORIGIN, other), origins);
+			Assert.assertEquals(reopened.pendingOrigins().get("a"), origins);
+			Assert.assertEquals(List.of(), reopened.pendingOrigins("missing"));
+			try {
+				origins.add(ORIGIN);
+				Assert.fail("the returned origins must not be modifiable");
+			} catch (UnsupportedOperationException expected) {
+				// The store's origins cannot be changed through the returned list
+			}
+
+			reopened.removePendingOrigins("a");
+			Assert.assertEquals(List.of(), reopened.pendingOrigins("a"));
+			Assert.assertEquals(List.of(ORIGIN, other), origins);
+		} finally {
+			reopened.close();
+		}
+	}
+
+	/**
 	 * A pending origin whose sidecar write fails is not kept in memory, so retrying once
 	 * the write can succeed writes it to the file instead of being skipped as present.
 	 */

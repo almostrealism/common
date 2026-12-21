@@ -703,6 +703,14 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 		}
 	}
 
+	@Override
+	public List<SampleOrigin> pendingOrigins(String identifier) {
+		synchronized (writeLock) {
+			List<SampleOrigin> origins = loadedPendingOrigins().get(identifier);
+			return origins == null ? List.of() : List.copyOf(origins);
+		}
+	}
+
 	/**
 	 * Returns the pending origins, reading them from their sidecar file the first time.
 	 * An unreadable file is reported and moved aside ({@link #quarantine}) before the store
