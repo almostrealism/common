@@ -27,8 +27,10 @@ What is pinned is what the inventory must not miss and must not leak:
 IPv6 addresses on macOS, UDP listeners, every uid 0 account, every
 root-equivalent group and every sudoers rule (not only passwordless ones,
 and including those reached through ``#include``/``@include`` directives),
-a failure to list Docker contexts, and only the network settings of
-``daemon.json``, never credentials stored beside them.
+a failure to list Docker contexts, a Linux host whose firewall no known
+tool could inspect, and only the network settings of ``daemon.json``, never
+credentials stored beside them, nor a credential in the userinfo, query or
+fragment of a tunnel service URL.
 """
 
 import json
@@ -50,6 +52,7 @@ _LINUX_STUBS = {
     "ip": 'echo "ip $*"',
     "ss": 'echo "ss $*"; echo "udp UNCONN 0 0 0.0.0.0:5353 users:((\\"mdns\\"))"',
     "sudo": 'exec "$@"',
+    "nft": 'echo "nft $*"',
     "getent": textwrap.dedent("""\
         if [ "$1" = passwd ]; then
             echo "root:x:0:0:root:/root:/bin/bash"
@@ -307,6 +310,47 @@ class LinuxInventoryTests(SecurityInventoryTestBase):
         self.assertNotIn("tunnel-secret", out)
         self.assertNotIn("user:", out)
         self.assertNotIn("tunnel.json", out)
+
+    def test_tunnel_query_and_fragment_credentials_are_removed(self):
+        self._stub("cloudflared", "exit 0")
+        os.mkdir(os.path.join(self.root, ".cloudflared"))
+        config = os.path.join(self.root, ".cloudflared", "config.yml")
+        self._write(config, textwrap.dedent("""\
+            ingress:
+              - hostname: app.example.com
+                service: https://origin.internal:8443/api?access_token=query-secret&x=1
+              - service: "http://u:pw-secret@origin.internal/#token=fragment-secret"
+              - service: http://localhost:7780 # plain comment
+            """))
+        out = self.run_inventory()
+        self.assertIn("    service: https://origin.internal:8443/api?(removed)\n", out)
+        self.assertIn('  - service: "http://(removed)@origin.internal/?(removed)"\n', out)
+        self.assertIn("  - service: http://localhost:7780 # plain comment\n", out)
+        self.assertNotIn("query-secret", out)
+        self.assertNotIn("fragment-secret", out)
+        self.assertNotIn("pw-secret", out)
+        self.assertNotIn("x=1", out)
+
+    def test_firewalld_is_inspected(self):
+        self._stub("firewall-cmd", 'echo "firewall-cmd $*"')
+        out = self.run_inventory()
+        self.assertIn("$ sudo firewall-cmd --state", out)
+        self.assertIn("firewall-cmd --list-all-zones", out)
+        self.assertIn("nft list ruleset", out)
+        self.assertNotIn("firewall state NOT listed", out)
+
+    def test_firewalld_alone_counts_as_an_inspected_firewall(self):
+        os.remove(os.path.join(self.bin, "nft"))
+        self._stub("firewall-cmd", 'echo "firewall-cmd $*"')
+        out = self.run_inventory()
+        self.assertIn("firewall-cmd --list-all-zones", out)
+        self.assertNotIn("firewall state NOT listed", out)
+
+    def test_host_with_no_firewall_tool_is_reported(self):
+        os.remove(os.path.join(self.bin, "nft"))
+        out = self.run_inventory()
+        self.assertIn("(none of ufw, firewall-cmd, nft or iptables is installed; "
+                      "firewall state NOT listed)", out)
 
     def test_reports_every_uid_zero_account_without_password_fields(self):
         out = self.run_inventory()

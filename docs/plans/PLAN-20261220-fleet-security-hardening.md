@@ -34,6 +34,7 @@ the operator's own records:
 | Surface | Platform default |
 |---|---|
 | Controller HTTP API (`FlowTreeApiEndpoint`) | No authentication of its own; it relies on whatever fronts it. The controller compose file publishes it on every interface of the controller host, not only loopback. Submitting a job here runs code on the fleet. |
+| Memory and tracker services (ar-memory, ar-tracker) | The controller compose file publishes both on every interface of the controller host, like the controller API. Each checks a bearer token only when its `AR_MEMORY_AUTH_TOKEN` / `AR_TRACKER_AUTH_TOKEN` is set, and the compose file defaults both to empty, so by default anyone who reaches the port reads and writes the fleet's memories and tasks, which agents act on. |
 | Node transport (`NodeProxy`) | Plaintext TCP. Only the controller listens (host Servers set `server.port=-1` and connect outbound), and the controller compose file publishes the port on every interface. Confidentiality rests on the network underneath. The optional `group.proxy.password` mode is `PBEWithMD5AndDES`, which is classically weak and not a fix. Deserialization is locked down (`PeerObjectInputStream` refuses every class descriptor), so the exposure is impersonation, not object injection: anyone who can connect can act as a peer, receive jobs and the credentials serialized with them, and possibly send jobs. |
 | ar-manager | Built to be reachable from outside the operator's network, by remote MCP clients and by agents. Jobs authenticate with an HMAC temporary token; interactive clients with OAuth. It is the front door for remote submission. |
 | Overlay network | A deployment that carries FlowTree traffic over an overlay VPN inherits that network's reach: without access rules, every device on it can reach the controller's ports. |
@@ -60,8 +61,11 @@ the operator controls.
   override would work for the hosts but not for containers, which do not
   read the host's `/etc/hosts` (a container Node adds no `extra_hosts`).
   The controller's wired address needs a DHCP reservation.
-- **Binding.** The controller compose file publishes 7766 and 7780 on the
-  wired address and loopback only, not on every interface. Host Servers
+- **Binding.** The controller compose file publishes 7766 and 7780, and the
+  ar-memory and ar-tracker ports (8020 and 8030 by default), on the wired
+  address and loopback only, not on every interface; the two services also
+  get an auth token each, since their compose defaults leave them open.
+  ar-manager stays reachable by design (it authenticates its callers). Host Servers
   already listen on nothing. How a specific host address behaves under the
   controller host's container runtime (some runtimes forward published
   ports through a process of their own) is checked before this changes; a
@@ -202,7 +206,9 @@ practical:
 2. Overlay-network access rules: only the operator's administration devices
    and the fleet reach the fleet, and only the fleet reaches the
    controller's ports.
-3. Bind the controller's published ports to the addresses that need them.
+3. Bind the controller host's published ports (the controller API, the Node
+   transport, ar-memory and ar-tracker) to the addresses that need them,
+   and set the ar-memory and ar-tracker auth tokens.
 4. Host firewalls: inbound from the private subnet (and the overlay
    network, while it carries administration) only.
 5. Hardware-key two-factor authentication on the owner's GitHub account;

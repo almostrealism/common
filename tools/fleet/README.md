@@ -224,9 +224,10 @@ exposes: its IPv4 and IPv6 addresses, listening TCP and UDP sockets (with
 owners, through sudo), the ports each Docker context publishes (saying so
 when the contexts cannot be listed) and the network settings of the Docker
 daemon (never the rest of `daemon.json`, which can hold credentials), its
-firewall rules, its Tailscale serve and funnel settings, any public tunnel
-configuration (its hostnames and services, with any credentials in a service
-URL removed), the accounts with root-equivalent access (every uid 0
+firewall rules (ufw, firewalld, nftables and the `DOCKER-USER` chain on
+Linux, saying so when none of them is installed), its Tailscale serve and funnel settings, any public tunnel
+configuration (its hostnames and services, with the userinfo, query and fragment
+of every service URL removed, since each can carry a credential), the accounts with root-equivalent access (every uid 0
 account, the `sudo`, `wheel`, `admin` and `docker` groups, and every rule
 sudo reads, with or without a password, following `#include`/`@include`
 and `#includedir`/`@includedir` from `/etc/sudoers` as sudo does, and

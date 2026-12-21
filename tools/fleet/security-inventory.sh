@@ -38,6 +38,26 @@ print("(%d other setting(s) not shown)" % (len(settings) - len(shown)))
 ' "${DAEMON_NETWORK_KEYS}"
 }
 
+# Copies stdin to stdout with every URL's credentials removed: the userinfo
+# ("scheme://user:pass@host" becomes "scheme://(removed)@host") and the whole
+# query and fragment ("?access_token=..." and "#..." become "?(removed)"),
+# since either can carry a token. Text outside URLs, indentation included, is
+# kept as it is.
+redact_urls() {
+    awk '{
+        rest = $0
+        out = ""
+        while (match(rest, /:\/\/[^[:space:]"'"'"']*/)) {
+            url = substr(rest, RSTART, RLENGTH)
+            sub(/^:\/\/[^\/?#@]*@/, "://(removed)@", url)
+            if (sub(/[?#].*$/, "", url)) url = url "?(removed)"
+            out = out substr(rest, 1, RSTART - 1) url
+            rest = substr(rest, RSTART + RLENGTH)
+        }
+        print out rest
+    }'
+}
+
 # Sets PROBE to "present" or "absent" according to whether the path $1 exists
 # as root sees it, or to "sudo failed with exit N" when sudo itself cannot run,
 # so a failed lookup is never taken for a missing file.
@@ -204,9 +224,14 @@ fi
 
 section "Firewall"
 if [ "${OS}" = Linux ]; then
-    have ufw && run sudo ufw status verbose
-    have nft && run sudo nft list ruleset
-    have iptables && run sudo iptables -S DOCKER-USER
+    inspected=0
+    if have ufw; then run sudo ufw status verbose; inspected=1; fi
+    if have firewall-cmd; then run sudo firewall-cmd --state; run sudo firewall-cmd --list-all-zones; inspected=1; fi
+    if have nft; then run sudo nft list ruleset; inspected=1; fi
+    if have iptables; then run sudo iptables -S DOCKER-USER; inspected=1; fi
+    if [ "${inspected}" -eq 0 ]; then
+        echo "(none of ufw, firewall-cmd, nft or iptables is installed; firewall state NOT listed)"
+    fi
 else
     run /usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate
     run /usr/libexec/ApplicationFirewall/socketfilterfw --getstealthmode
@@ -239,9 +264,9 @@ if have cloudflared; then
                 "${config}" "${status}"
             continue
         fi
-        printf '$ hostnames and services of %s (URL credentials removed)\n' "${config}"
-        awk '/hostname|service/ { gsub(/:\/\/[^\/@[:space:]]*@/, "://(removed)@"); print }' \
-            <<< "${SUDO_CONTENT}"
+        printf '$ hostnames and services of %s (URL credentials, queries and fragments removed)\n' \
+            "${config}"
+        awk '/hostname|service/' <<< "${SUDO_CONTENT}" | redact_urls
     done
 else
     echo "cloudflared not installed"
