@@ -172,7 +172,7 @@ public class SampleCaptionsTest extends TestSuiteBase {
 	public void malformedFileIsRefused() throws IOException {
 		Path dir = Files.createTempDirectory("sample-captions");
 		File file = dir.resolve("captions.json").toFile();
-		for (String contents : new String[] { "[\"a/kick.wav\"]", "\"a/kick.wav\"", "{\"a/kick.wav\":" }) {
+		for (String contents : new String[] { "[\"a/kick.wav\"]", "\"a/kick.wav\"", "{\"a/kick.wav\":}" }) {
 			Files.writeString(file.toPath(), contents, StandardCharsets.UTF_8);
 			try {
 				new SampleCaptions(file, null, 1);
