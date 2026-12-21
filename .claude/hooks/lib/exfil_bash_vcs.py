@@ -423,7 +423,6 @@ def _check_gh_pr_action(rest):
         raise _GuardError(GH_PR_OWNER_ACTS[action])
 
 
-# TODO(review): blanket refusal also stops flaky-job reruns; the github_rerun_failed_jobs MCP tool still reruns unguarded.
 def _check_gh_run_rerun(rest):
     """Refuse ``gh run rerun``.
 
@@ -431,7 +430,12 @@ def _check_gh_run_rerun(rest):
     guard cannot see them, so rerunning a run that was dispatched with
     ``override_integrity_checks`` would repeat the owner's act. A new dispatch
     through ``gh workflow run`` states its inputs inline, where the guard
-    checks them."""
+    checks them.
+
+    The refusal covers every rerun, flaky-job retries included. The ar-manager
+    ``github_rerun_failed_jobs`` tool is a separate route this shell guard does
+    not see; screening its replayed inputs belongs to that tool and is tracked
+    in the backlog."""
     action = _gh_action(rest)
     _require_literal_action("run", action)
     if action == "rerun":
