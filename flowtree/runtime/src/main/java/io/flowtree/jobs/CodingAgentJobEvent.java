@@ -785,6 +785,13 @@ public class CodingAgentJobEvent extends JobCompletionEvent {
      * {@code exited with code N}, so a killed launch is not mistaken for an
      * ordinary non-zero exit.</p>
      *
+     * <p>A declared {@link JobDeliverable} is a contract on every terminal path,
+     * the signal-kill path included: a killed job whose only commit stayed local
+     * or landed only in a dependent repository did not deliver a commit on its
+     * target branch, so it is {@link Status#FAILED} with the
+     * {@code deliverableMissing=} reason rather than the auto-publishable
+     * {@link Status#DEGRADED} its commit would otherwise earn.</p>
+     *
      * <p>A job with {@link CodingAgentJob#isEnforceChanges()} on that exited
      * cleanly with nothing committed is reported {@link Status#DEGRADED}. It
      * had to produce a change, and {@link EnforceChangesRule} has spent its
@@ -831,7 +838,12 @@ public class CodingAgentJobEvent extends JobCompletionEvent {
             return blocked(job.getTaskId(), job.getTaskString(), acc.blockReport());
         }
         PrimaryPhaseOutcome primary = job.primaryOutcome();
+        String missing = job.workOutcome().describeMissing(job.enforceChanges().getDeliverable());
         if (primary.killedBySignal()) {
+            if (missing != null) {
+                return failed(job.getTaskId(), job.getTaskString(),
+                        primary.describeSignalKillWithMissingDeliverable(missing), null);
+            }
             if (job.hasPublishedCommit() || job.hasAgentCommitted()) {
                 CodingAgentJobEvent event = degraded(job.getTaskId(), job.getTaskString(),
                         primary.describeSignalKill());
@@ -870,6 +882,9 @@ public class CodingAgentJobEvent extends JobCompletionEvent {
         String unpublished = job.workOutcome().describeUnpublishedWork();
         if (unpublished != null) {
             return failed(job.getTaskId(), job.getTaskString(), unpublished, null);
+        }
+        if (missing != null) {
+            return failed(job.getTaskId(), job.getTaskString(), missing, null);
         }
         if (job.isEnforceChanges() && job.workOutcome().publishedNothing()) {
             return degraded(job.getTaskId(), job.getTaskString(),

@@ -311,12 +311,15 @@ github_api.configure(
 
 
 # ---------------------------------------------------------------------------
-# MCP server and tool definitions
+# MCP server and tool definitions. Every tool registered on ``mcp`` is wrapped
+# by the action log (action_log.install), and startup refuses an unwrapped one.
 # ---------------------------------------------------------------------------
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import FastMCP  # noqa: E402
+import action_log  # noqa: E402
 
 mcp = FastMCP("ar-manager")
+action_log.install(mcp)
 
 
 # -- Tier 1: Universal tools -----------------------------------------------
@@ -1539,6 +1542,7 @@ from workstream_tools import (  # noqa: E402
     workstream_context,
 )
 from throughput_tools import throughput_window  # noqa: F401,E402
+from action_log_tools import action_log_query  # noqa: F401,E402
 from github_tools import (  # noqa: E402
     github_pr_find,
     github_pr_review_comments,

@@ -358,6 +358,7 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 			"workstream_archive",
 			"workstream_archive_many",
 			"workstream_introspect",
+			"action_log_query",
 			"workstream_unarchive_many",
 			"workstream_unarchive",
 			"workstream_delete",
