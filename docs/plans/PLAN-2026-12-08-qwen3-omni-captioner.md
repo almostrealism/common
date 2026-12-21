@@ -84,13 +84,26 @@ tags the platform already computes.
      - The whole path from a waveform matches the reference to a few parts in a million.
 4. **End-to-end captioning** of samples from the sample library, compared with the reference
    implementation's captions and logits, and timed on the large host.
+   - `Qwen3OmniCaptioner` extends `Qwen3`. It feeds the encoder's rows in place of the prompt's
+     `<|audio_pad|>` embeddings and decodes greedily until `<|im_end|>`. The prompt is the
+     checkpoint's chat template.
+   - `Qwen3Tokenizer.fromCheckpoint` reads the checkpoint's own tokenizer files.
+   - `AutoregressiveModel.generate` runs a prompt and its continuation.
+   - The features and the encoder compile together per clip length; the decoder compiles once.
+   - `qwen3_omni_caption_reference.py` captions with numpy alone. The decoder reference now has
+     a key/value cache, so generation costs minutes rather than hours.
+   - `WaveData.mono(int)` low-passes before lowering the sample rate. Plain linear resampling
+     folded content above 8 kHz into the mel bands.
+   - `SampleCaptions` (studio/compose) captions a library into a JSON file and resumes where it
+     stopped.
 
 ## Open questions
 
 - Prefill: the PDSL decoders process one token per step, which is what the `mixture` lowering
   assumes (one routing decision per step). A batched prefill would gather per token.
-- Stacking is lazy: `WeightGroup.stacked` returns a `concat` producer over the experts' own
-  memory-mapped tensors, and the routed member gathers the chosen row from it in place, so no
-  second allocation of the expert weights is made. Whether every expert tensor of a layer being
-  an argument of its kernel stays within the backend's argument limits at full model size is
-  still to be measured on the large host.
+- Argument limits, now answered: the experts did not fit. With every expert tensor a separate
+  argument, a layer's `weightedSum` declared 131 arguments, and Metal accepts 29. Since the lazy
+  `concat` stacking landed, the decoder test had failed this way, and CI does not run it.
+  `StateDictionary.stackMembers` now lays out each layer's experts as rows of one collection
+  (`Qwen3MoeConfig.stackExperts`), and `WeightGroup.stacked` reads that collection as one
+  argument. Decoding runs at about 0.56 s per token on the large host.
