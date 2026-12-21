@@ -18,7 +18,9 @@ package org.almostrealism.audio.test;
 
 import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.Process;
 import io.almostrealism.expression.Expression;
+import io.almostrealism.relation.Producer;
 import io.almostrealism.kernel.DefaultKernelStructureContext;
 import org.almostrealism.audio.CellFeatures;
 import org.almostrealism.audio.CellList;
@@ -157,6 +159,29 @@ public class CompiledCellLoopTest extends TestSuiteBase implements CellFeatures 
 		Assert.assertFalse("a reshape prepared for a parallel kernel must not be traversable",
 				reshape.isTraversable());
 		Assert.assertNull("a reshape prepared for a parallel kernel has no inline value",
+				reshape.getValueAt(e(0)));
+	}
+
+	/**
+	 * A reshape whose producer the optimizer has isolated keeps that isolation: an isolated
+	 * process is not a {@link io.almostrealism.code.Computation}, so even when prepared for a
+	 * single-work-item kernel the reshape does not read the wrapped computation's output
+	 * variable, and the isolated producer remains an argument evaluated in a kernel of its own.
+	 */
+	@Test(timeout = 60000)
+	public void reshapeOfIsolatedComputationRemainsArgument() {
+		DefaultEnvelopeComputation envelope = new DefaultEnvelopeComputation(cp(pack(0.5)));
+		Process<?, ?> isolated = envelope.isolate();
+		Assert.assertNotSame("the envelope must be isolable", envelope, isolated);
+
+		ReshapeProducer reshape = new ReshapeProducer(new TraversalPolicy(1).traverse(1),
+				(Producer<PackedCollection>) isolated);
+
+		prepare(reshape);
+
+		Assert.assertFalse("a reshape of an isolated computation must not be traversable",
+				reshape.isTraversable());
+		Assert.assertNull("a reshape of an isolated computation has no inline value",
 				reshape.getValueAt(e(0)));
 	}
 
