@@ -162,6 +162,7 @@ class HpcRiskGate {
     /** A {@code Features} mixin obtained as an instance. */
     private static final Pattern FEATURES_INSTANCE = Pattern.compile("\\b\\w*Features\\s*\\.\\s*getInstance\\s*\\(");
 
+    // TODO(review): an env-keyed return split over lines (if (getenv(..) == null) { / return;) is not flagged
     /** A test skip: an assumption, a disabling annotation, a skipping property or an environment-keyed return. */
     private static final Pattern TEST_SKIP = Pattern.compile(
             "\\bAssume\\s*\\.|\\bAssumptions\\s*\\.|\\bassume(?:True|False|NotNull|That|NoException)\\s*\\("
