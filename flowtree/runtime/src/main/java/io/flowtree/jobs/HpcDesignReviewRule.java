@@ -98,9 +98,15 @@ class HpcDesignReviewRule extends ChangedClassReviewRule {
     /** A citation of a file and line, which a refutation must carry. */
     private static final Pattern CITATION = Pattern.compile("[\\w./-]+\\.\\w+:\\d+");
 
-    // TODO(review): "**H1**: FIXED" or "H1 (rule): FIXED" fails this pattern, leaving the hypothesis open.
-    /** A hypothesis status line: its id, its status word, and the rest. */
-    private static final Pattern STATUS_LINE = Pattern.compile("^H(\\d+)\\s*:\\s*([A-Za-z]+)(.*)$");
+    /**
+     * A hypothesis status line, after {@link #stripDecoration(String)}: its id, its status word, and
+     * the rest. A session may decorate or label the id ({@code **H1**: FIXED},
+     * {@code H1 (no-device-choice): FIXED}) and emphasise the status word ({@code H1: **FIXED**}),
+     * so up to the colon the id may be followed by a short label that holds no path separator, which
+     * keeps a file verdict line from being read as a status.
+     */
+    private static final Pattern STATUS_LINE =
+            Pattern.compile("^H(\\d+)\\b[^:/]{0,60}:[\\s*_]*([A-Za-z]+)(.*)$");
 
     /** Where the review stands in the current job. */
     enum Stage {
@@ -710,7 +716,7 @@ class HpcDesignReviewRule extends ChangedClassReviewRule {
          */
         void answer(String word, String rest) {
             this.status = word.toUpperCase(Locale.ROOT);
-            this.evidence = rest.replaceFirst("^[\\s:\\-]+", "").trim();
+            this.evidence = rest.replaceFirst("^[\\s:\\-*_]+", "").trim();
         }
 
         /**

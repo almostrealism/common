@@ -292,6 +292,60 @@ public class HpcDesignReviewRuleTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Status lines whose id is emphasised or labelled, or whose status word is emphasised, are still
+	 * read: both hypotheses clear and the class settles.
+	 *
+	 * @throws IOException if the scratch cannot be written
+	 */
+	@Test(timeout = 30000)
+	public void decoratedStatusLinesClearTheirHypotheses() throws IOException {
+		ReviewedJob job = new ReviewedJob();
+		CannedRule rule = new CannedRule(root.resolve("ledger.tsv")).flags(FLAGGED, Signal.DEVICE_CHOICE);
+		rule.buildCorrectionPrompt(job);
+		writeHypotheses();
+		rule.onCorrectionAttempted(job);
+		rule.buildCorrectionPrompt(job);
+		write(HpcDesignReviewRule.VERDICT_PATH,
+				"- **H1**: **FIXED** - removed moveToKernelMemory",
+				"H2 (no-device-choice): REFUTED - concat is used unchanged at " + FLAGGED + ":42",
+				FLAGGED + ": CLEAN");
+		rule.onCorrectionAttempted(job);
+
+		assertEquals("removed moveToKernelMemory",
+				rule.getHypotheses().get(0).outcome().replaceFirst("^FIXED - ", ""));
+		assertTrue(rule.getHypotheses().get(1).outcome().startsWith("REFUTED - concat"));
+		assertEquals(List.of(FLAGGED), new ArrayList<>(rule.getSettled()));
+		assertFalse(job.reported("left hypothesis"));
+	}
+
+	/**
+	 * A status line with no status word after the id, or a file verdict line, is never read as a
+	 * hypothesis status, so the hypotheses it does not answer stay open and the class is not settled.
+	 *
+	 * @throws IOException if the scratch cannot be written
+	 */
+	@Test(timeout = 30000)
+	public void malformedStatusLinesLeaveHypothesesOpen() throws IOException {
+		ReviewedJob job = new ReviewedJob();
+		CannedRule rule = new CannedRule(root.resolve("ledger.tsv")).flags(FLAGGED, Signal.DEVICE_CHOICE);
+		rule.buildCorrectionPrompt(job);
+		writeHypotheses();
+		rule.onCorrectionAttempted(job);
+		rule.buildCorrectionPrompt(job);
+		write(HpcDesignReviewRule.VERDICT_PATH,
+				"H1: - removed moveToKernelMemory",
+				"H9: FIXED - an id the brainstorm never produced",
+				FLAGGED + ": FIXED - removed the device choice");
+		rule.onCorrectionAttempted(job);
+
+		assertEquals("no status recorded", rule.getHypotheses().get(0).outcome());
+		assertEquals("no status recorded", rule.getHypotheses().get(1).outcome());
+		assertTrue(rule.getSettled().isEmpty());
+		assertTrue(job.reported("left hypothesis H1 open"));
+		assertTrue(job.reported("with hypotheses still open"));
+	}
+
+	/**
 	 * A refutation without a {@code file:line} citation does not clear its hypothesis, so the class
 	 * stays unsettled even though its own verdict says CLEAN, and the open hypothesis is reported.
 	 *
