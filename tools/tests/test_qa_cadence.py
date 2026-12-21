@@ -554,5 +554,54 @@ class BacklogConditionTests(_GateTestBase):
         self.assertEqual(("true", "first-run"), self._decide(extra=extra))
 
 
+class AutonomyRoundCadenceTests(_GateTestBase):
+    """The agent-autonomy round runs every 8 days, which GitHub cron cannot say.
+
+    Master Agent Dispatch is evaluated hourly and on every merge; the round's
+    interval is the min-interval-days its caller passes to this gate, read here
+    from the workflow itself so the test drives the gate with the value the
+    round actually runs with. A round 7 days old must hold the next one off
+    (a weekly cadence would not), and one 8 days old must let it start."""
+
+    _PREFIX = "qa/autonomy-"
+
+    def setUp(self):
+        super().setUp()
+        import yaml
+        workflow = os.path.join(_REPO_ROOT, ".github", "workflows",
+                                "master-agent-dispatch.yaml")
+        with open(workflow) as f:
+            caller = yaml.safe_load(f)["jobs"]["autonomy-qa"]
+        self.interval = str(caller["with"]["min-interval-days"])
+
+    def test_the_round_interval_is_eight_days(self):
+        self.assertEqual("8", self.interval)
+
+    def test_the_first_round_starts(self):
+        self.assertEqual(("true", "first-run"),
+                         self._decide(prefix=self._PREFIX, interval=self.interval))
+
+    def test_a_round_seven_days_old_holds_the_next_off(self):
+        self._branch(self._PREFIX + "%s-010101" % _stamp(7))
+        self.assertEqual(("false", "too-recent"),
+                         self._decide(prefix=self._PREFIX, interval=self.interval))
+
+    def test_a_round_eight_days_old_lets_the_next_start(self):
+        self._branch(self._PREFIX + "%s-010101" % _stamp(8))
+        self.assertEqual(("true", "due"),
+                         self._decide(prefix=self._PREFIX, interval=self.interval))
+
+    def test_a_manual_run_may_lift_only_the_interval(self):
+        self._branch(self._PREFIX + "%s-010101" % _stamp(1))
+        self.assertEqual(("true", "interval-ignored"),
+                         self._decide(prefix=self._PREFIX, interval=self.interval,
+                                      ignore_interval="true"))
+
+    def test_another_rounds_branches_do_not_set_its_cadence(self):
+        self._branch("qa/security-%s-010101" % _stamp(0))
+        self.assertEqual(("true", "first-run"),
+                         self._decide(prefix=self._PREFIX, interval=self.interval))
+
+
 if __name__ == "__main__":
     unittest.main()
