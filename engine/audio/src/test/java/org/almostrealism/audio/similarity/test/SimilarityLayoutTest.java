@@ -92,8 +92,8 @@ public class SimilarityLayoutTest extends TestSuiteBase {
 	 * @return the squared distance between their positions
 	 */
 	private static double distanceSquared(SimilarityLayout layout, String a, String b) {
-		double[] p = layout.position(layout.indexOf(a));
-		double[] q = layout.position(layout.indexOf(b));
+		double[] p = layout.position(layout.indexOf(a)).toArray();
+		double[] q = layout.position(layout.indexOf(b)).toArray();
 		double total = 0.0;
 		for (int i = 0; i < p.length; i++) total += (p[i] - q[i]) * (p[i] - q[i]);
 		return total;
@@ -152,7 +152,7 @@ public class SimilarityLayoutTest extends TestSuiteBase {
 
 		Assert.assertEquals(first.getIdentifiers(), second.getIdentifiers());
 		for (int row = 0; row < first.size(); row++) {
-			Assert.assertArrayEquals(first.position(row), second.position(row), 0.0);
+			Assert.assertArrayEquals(first.position(row).toArray(), second.position(row).toArray(), 0.0);
 		}
 	}
 
@@ -170,7 +170,7 @@ public class SimilarityLayoutTest extends TestSuiteBase {
 		double largest = 0.0;
 
 		for (int row = 0; row < layout.size(); row++) {
-			for (double value : layout.position(row)) {
+			for (double value : layout.position(row).toArray()) {
 				Assert.assertTrue(value + " outside [-1, 1]", Math.abs(value) <= 1.0 + 1e-6);
 				largest = Math.max(largest, Math.abs(value));
 			}
@@ -233,5 +233,139 @@ public class SimilarityLayoutTest extends TestSuiteBase {
 		Assert.assertTrue("east and west are " + eastWest, eastWest > 1.0);
 		Assert.assertTrue("east and north (" + eastNorth + ") are closer than east and west (" + eastWest + ")",
 				eastNorth < eastWest);
+	}
+
+	/**
+	 * The positions are one {@code (n, dimensions)} collection whose rows are the
+	 * samples' positions, and every accessor reads the same values from it.
+	 */
+	@Test(timeout = 120000)
+	public void coordinatesAreOneCollectionOfRows() {
+		Map<String, PackedCollection> embeddings = clusteredEmbeddings();
+		SimilarityLayout layout;
+		try {
+			layout = new SimilarityLayout(embeddings);
+		} finally {
+			destroyAll(embeddings);
+		}
+
+		try {
+			PackedCollection coordinates = layout.getCoordinates();
+			Assert.assertEquals(CLUSTERS * MEMBERS, coordinates.getShape().length(0));
+			Assert.assertEquals(3, coordinates.getShape().length(1));
+
+			double[] all = coordinates.toArray();
+			for (int row = 0; row < layout.size(); row++) {
+				PackedCollection position = layout.position(row);
+				Assert.assertEquals(3, position.getShape().getTotalSize());
+				for (int axis = 0; axis < 3; axis++) {
+					Assert.assertEquals(all[row * 3 + axis], position.toDouble(axis), 0.0);
+					Assert.assertEquals(all[row * 3 + axis], layout.coordinate(row, axis), 0.0);
+				}
+			}
+		} finally {
+			layout.destroy();
+		}
+
+		Assert.assertNull(layout.getCoordinates());
+	}
+
+	/** Narrow embeddings are padded with zero columns, so the collection still has every axis. */
+	@Test(timeout = 120000)
+	public void narrowEmbeddingsArePaddedToTheLayoutsDimensions() {
+		Map<String, PackedCollection> embeddings = new HashMap<>();
+		embeddings.put("east", PackedCollection.of(1.0, 0.0));
+		embeddings.put("north", PackedCollection.of(0.0, 1.0));
+		embeddings.put("west", PackedCollection.of(-1.0, 0.0));
+
+		SimilarityLayout layout;
+		try {
+			layout = new SimilarityLayout(embeddings, 4);
+		} finally {
+			destroyAll(embeddings);
+		}
+
+		try {
+			PackedCollection coordinates = layout.getCoordinates();
+			Assert.assertEquals(3, coordinates.getShape().length(0));
+			Assert.assertEquals(4, coordinates.getShape().length(1));
+
+			double[] all = coordinates.toArray();
+			double largest = 0.0;
+			for (int row = 0; row < 3; row++) {
+				Assert.assertEquals(0.0, all[row * 4 + 2], 0.0);
+				Assert.assertEquals(0.0, all[row * 4 + 3], 0.0);
+				largest = Math.max(largest, Math.max(Math.abs(all[row * 4]), Math.abs(all[row * 4 + 1])));
+			}
+
+			Assert.assertEquals(1.0, largest, 1e-3);
+		} finally {
+			layout.destroy();
+		}
+	}
+
+	/** A single sample sits at the origin; no samples leave no positions at all. */
+	@Test(timeout = 120000)
+	public void singleAndEmptyLayouts() {
+		Map<String, PackedCollection> embeddings = new HashMap<>();
+		embeddings.put("only", PackedCollection.of(0.3, 0.4, 0.5));
+
+		SimilarityLayout single;
+		try {
+			single = new SimilarityLayout(embeddings);
+		} finally {
+			destroyAll(embeddings);
+		}
+
+		try {
+			Assert.assertEquals(1, single.size());
+			Assert.assertArrayEquals(new double[] { 0.0, 0.0, 0.0 }, single.position(0).toArray(), 0.0);
+		} finally {
+			single.destroy();
+		}
+
+		SimilarityLayout empty = new SimilarityLayout(Map.of());
+		Assert.assertEquals(0, empty.size());
+		Assert.assertNull(empty.getCoordinates());
+		empty.destroy();
+	}
+
+	/** Rows and axes outside the layout are rejected rather than read from another sample. */
+	@Test(timeout = 120000)
+	public void outOfRangeReadsAreRejected() {
+		Map<String, PackedCollection> embeddings = new HashMap<>();
+		embeddings.put("a", PackedCollection.of(1.0, 0.0, 0.0));
+		embeddings.put("b", PackedCollection.of(0.0, 1.0, 0.0));
+
+		SimilarityLayout layout;
+		try {
+			layout = new SimilarityLayout(embeddings);
+		} finally {
+			destroyAll(embeddings);
+		}
+
+		try {
+			assertOutOfBounds(() -> layout.position(2));
+			assertOutOfBounds(() -> layout.position(-1));
+			assertOutOfBounds(() -> layout.coordinate(2, 0));
+			assertOutOfBounds(() -> layout.coordinate(0, 3));
+			assertOutOfBounds(() -> layout.coordinate(0, -1));
+		} finally {
+			layout.destroy();
+		}
+	}
+
+	/**
+	 * Asserts that a read throws {@link IndexOutOfBoundsException}.
+	 *
+	 * @param read the read
+	 */
+	private static void assertOutOfBounds(Runnable read) {
+		try {
+			read.run();
+			Assert.fail("Expected IndexOutOfBoundsException");
+		} catch (IndexOutOfBoundsException expected) {
+			// The read was rejected
+		}
 	}
 }

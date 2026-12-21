@@ -16,6 +16,8 @@
 
 package org.almostrealism.audio.similarity;
 
+import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import org.almostrealism.algebra.VectorFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -72,8 +74,14 @@ import java.util.stream.Collectors;
  *   <li>The axes have no fixed meaning, and adding or removing samples changes the
  *       components and so can rotate, reflect or rescale the whole layout.</li>
  * </ul>
+ *
+ * <p>Every step, including widening a narrow projection to the layout's
+ * dimensions, is a {@link CollectionProducer} computation. The positions are kept
+ * in a {@link PackedCollection} that belongs to the layout and is released by
+ * {@link #destroy()}, or when the layout is garbage collected if it is never
+ * destroyed.</p>
  */
-public class SimilarityLayout implements VectorFeatures {
+public class SimilarityLayout implements VectorFeatures, Destroyable {
 	/** The number of dimensions of a layout unless another is requested. */
 	public static final int DEFAULT_DIMENSIONS = 3;
 
@@ -92,8 +100,12 @@ public class SimilarityLayout implements VectorFeatures {
 	/** The number of dimensions of the layout. */
 	private final int dimensions;
 
-	/** The position of every placed sample, row by row, each value in {@code [-1, 1]}. */
-	private final double[] coordinates;
+	/**
+	 * The position of every placed sample, shape {@code (n, dimensions)}, each
+	 * value in {@code [-1, 1]}; {@code null} when no sample is placed.
+	 */
+	@Owned
+	private PackedCollection coordinates;
 
 	/**
 	 * Lays out the given samples in {@link #DEFAULT_DIMENSIONS} dimensions.
@@ -181,26 +193,64 @@ public class SimilarityLayout implements VectorFeatures {
 	}
 
 	/**
-	 * Returns one coordinate of a placed sample.
+	 * Returns the positions of every placed sample, one row per sample in layout
+	 * order. The collection belongs to this layout and is released with it.
+	 *
+	 * @return the positions, shape {@code (n, dimensions)}, each value in
+	 *         {@code [-1, 1]}; {@code null} when no sample is placed
+	 */
+	public PackedCollection getCoordinates() { return coordinates; }
+
+	/**
+	 * Reads one coordinate of a placed sample, for code outside the framework
+	 * (such as a scene graph) that needs a single number.
 	 *
 	 * @param row       the sample's row
 	 * @param dimension the axis, from {@code 0} to {@link #getDimensions()} - 1
 	 * @return the coordinate, in {@code [-1, 1]}
+	 * @throws IndexOutOfBoundsException if the row or axis is outside the layout
 	 */
 	public double coordinate(int row, int dimension) {
-		return coordinates[row * dimensions + dimension];
+		checkRow(row);
+		if (dimension < 0 || dimension >= dimensions) {
+			throw new IndexOutOfBoundsException("Axis " + dimension + " of a layout of " + dimensions);
+		}
+
+		return coordinates.toDouble(row * dimensions + dimension);
 	}
 
 	/**
-	 * Returns the position of a placed sample.
+	 * Returns the position of a placed sample, as a view of its row of
+	 * {@link #getCoordinates()} (so it is released with this layout).
 	 *
 	 * @param row the sample's row
-	 * @return its coordinates, each in {@code [-1, 1]}
+	 * @return its coordinates, shape {@code (dimensions)}, each in {@code [-1, 1]}
+	 * @throws IndexOutOfBoundsException if the row is outside the layout
 	 */
-	public double[] position(int row) {
-		double[] position = new double[dimensions];
-		System.arraycopy(coordinates, row * dimensions, position, 0, dimensions);
-		return position;
+	public PackedCollection position(int row) {
+		checkRow(row);
+		return coordinates.range(shape(dimensions), row * dimensions);
+	}
+
+	/**
+	 * Releases the positions. The layout must not be read afterwards.
+	 */
+	@Override
+	public void destroy() {
+		if (coordinates != null) coordinates.destroy();
+		coordinates = null;
+	}
+
+	/**
+	 * Checks that a row belongs to a placed sample.
+	 *
+	 * @param row the row
+	 * @throws IndexOutOfBoundsException if it does not
+	 */
+	private void checkRow(int row) {
+		if (row < 0 || row >= size()) {
+			throw new IndexOutOfBoundsException("Row " + row + " of a layout of " + size());
+		}
 	}
 
 	/**
@@ -222,21 +272,23 @@ public class SimilarityLayout implements VectorFeatures {
 
 	/**
 	 * Computes the layout of the given embeddings as described on this class.
+	 * When the embeddings are narrower than the layout, the projection is padded
+	 * with zero columns up to the layout's dimensions.
 	 *
 	 * @param embeddings the embeddings, in layout order, each of the given width
 	 * @param width      the width of every embedding
-	 * @return the coordinates, row by row
+	 * @return the positions, shape {@code (n, dimensions)}, or {@code null} when
+	 *         there are no embeddings
 	 */
-	private double[] layout(List<PackedCollection> embeddings, int width) {
+	private PackedCollection layout(List<PackedCollection> embeddings, int width) {
 		int n = embeddings.size();
-		double[] coordinates = new double[n * dimensions];
-		if (n <= 1) return coordinates;
+		if (n == 0) return null;
+		if (n == 1) return new PackedCollection(shape(1, dimensions));
 
 		int axes = Math.min(dimensions, width);
 		PackedCollection matrix = new PackedCollection(shape(n, width));
 		PackedCollection unit = null;
 		PrincipalComponents components = null;
-		PackedCollection scaled = null;
 
 		try {
 			for (int i = 0; i < n; i++) matrix.setFrom(i * width, embeddings.get(i), 0, width);
@@ -244,21 +296,15 @@ public class SimilarityLayout implements VectorFeatures {
 			CollectionProducer stacked = cp(matrix);
 			unit = scale(stacked, length(stacked).add(EPSILON).pow(-1.0)).evaluate();
 			components = new PrincipalComponents(unit.reshape(shape(n, width)), axes);
-			CollectionProducer projected = components.project(cp(unit.reshape(shape(n, width))))
-					.reshape(shape(n * axes));
-			scaled = projected.divide(projected.abs().max().add(EPSILON)).evaluate();
-
-			double[] values = scaled.toArray();
-			for (int i = 0; i < n; i++) {
-				System.arraycopy(values, i * axes, coordinates, i * dimensions, axes);
-			}
-
-			return coordinates;
+			CollectionProducer projected = components.project(cp(unit.reshape(shape(n, width))));
+			CollectionProducer flat = projected.reshape(shape(n * axes));
+			CollectionProducer scaled = flat.divide(flat.abs().max().add(EPSILON)).reshape(shape(n, axes));
+			CollectionProducer positions = axes < dimensions ? pad(shape(n, dimensions), scaled, 0, 0) : scaled;
+			return positions.reshape(shape(n, dimensions)).evaluate();
 		} finally {
 			matrix.destroy();
 			if (unit != null) unit.destroy();
 			if (components != null) components.destroy();
-			if (scaled != null) scaled.destroy();
 		}
 	}
 }

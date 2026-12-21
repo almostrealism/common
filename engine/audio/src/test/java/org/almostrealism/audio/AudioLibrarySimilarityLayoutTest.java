@@ -135,8 +135,8 @@ public class AudioLibrarySimilarityLayoutTest extends TestSuiteBase {
 	 * @return the Euclidean distance between their positions
 	 */
 	private static double distance(SimilarityLayout layout, String a, String b) {
-		double[] p = layout.position(layout.indexOf(a));
-		double[] q = layout.position(layout.indexOf(b));
+		double[] p = layout.position(layout.indexOf(a)).toArray();
+		double[] q = layout.position(layout.indexOf(b)).toArray();
 		double sum = 0;
 		for (int i = 0; i < p.length; i++) sum += (p[i] - q[i]) * (p[i] - q[i]);
 		return Math.sqrt(sum);
@@ -186,8 +186,8 @@ public class AudioLibrarySimilarityLayoutTest extends TestSuiteBase {
 		Assert.assertEquals(3, second.size());
 		Assert.assertTrue(second.getUnplaced().isEmpty());
 		for (String id : List.of("a", "b", "c")) {
-			Assert.assertArrayEquals(first.position(first.indexOf(id)),
-					second.position(second.indexOf(id)), 1e-9);
+			Assert.assertArrayEquals(first.position(first.indexOf(id)).toArray(),
+					second.position(second.indexOf(id)).toArray(), 1e-9);
 		}
 
 		try (PackedCollection embedding = library.get("a").meanPooledEmbedding(CURRENT_MODEL)) {
