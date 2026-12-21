@@ -838,11 +838,9 @@ public class CollectionOrderingTests extends TestSuiteBase {
 	 * @return the reversed collection
 	 */
 	private PackedCollection reversed(int n) {
-		double[] stored = new double[n];
-		double[] table = new double[n];
-		Arrays.setAll(stored, i -> i);
-		Arrays.setAll(table, i -> n - 1 - i);
-		return new PackedCollection(shape(n), 0, pack(stored), 0,
-				new ExplicitIndexTraversalOrdering(pack(table)));
+		PackedCollection stored = integers(0, n).evaluate();
+		PackedCollection table = integers(0, n).minus().add(n - 1).evaluate();
+		return new PackedCollection(shape(n), 0, stored, 0,
+				new ExplicitIndexTraversalOrdering(table));
 	}
 }
