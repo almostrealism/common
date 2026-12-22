@@ -536,6 +536,8 @@ jobs:
           MAX_OPEN_PRS: ${{ inputs.max-open-prs }}
           BRANCH: ${{ steps.qa_branch.outputs.branch }}
           SUBMITTED: ${{ steps.submit.outcome }}
+          REQUIRE_LEADS: ${{ inputs.require-leads }}
+          LEADS_FOUND: ${{ steps.leads.outputs.found }}
         run: |
           {
             echo "## QA Round — ${ROUND_NAME}"
@@ -544,9 +546,11 @@ jobs:
             echo "**Decision:** \`${RUN:-not run}\` (${REASON:-not run})"
             echo "**Minimum interval:** ${MIN_INTERVAL_DAYS} days"
             echo ""
-            # TODO(review): a failed earlier step also leaves submit "skipped"; key this on steps.leads.outputs.found instead.
-            if [ "$RUN" = "true" ] && [ "$SUBMITTED" = "skipped" ]; then
+            # A failed earlier step also leaves submit "skipped", so only the leads output means "nothing to act on".
+            if [ "$RUN" = "true" ] && [ "$REQUIRE_LEADS" = "true" ] && [ "$LEADS_FOUND" = "false" ]; then
               echo "Created \`${BRANCH}\`; the round's leads found nothing to act on, so no coding-agent job was submitted."
+            elif [ "$RUN" = "true" ] && [ "$SUBMITTED" != "success" ]; then
+              echo "The ${ROUND_NAME} round failed before its coding-agent job was submitted (submit: \`${SUBMITTED}\`); see the failed step above."
             elif [ "$RUN" = "true" ]; then
               echo "Created \`${BRANCH}\` and submitted a coding-agent job for the ${ROUND_NAME} round."
             else
