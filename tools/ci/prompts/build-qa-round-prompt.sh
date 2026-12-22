@@ -54,11 +54,6 @@
 #   FRAMEWORK_TRACKER_PROJECT - the tracker project a consuming repository files
 #                             its harness findings into; named only by the
 #                             consumer findings fragment.
-#
-# The post-merge-sweep and stalled-pr built-ins read TRACKER_PROJECT, the
-# name of the caller's own tracker project, from TEMPLATE_VARS. It has no
-# default: a caller that omits it fails the build on the surviving placeholder
-# rather than having the round guess which project is its own.
 #   MIN_INTERVAL_DAYS    - the round's configured interval in days (qa-round.yaml
 #                          passes its min-interval-days input). When set, the
 #                          builder derives the round's look-back window from it
@@ -81,6 +76,11 @@
 #                          ${LEADS} without this set — or with a missing or
 #                          empty file — gets an empty section; a template that
 #                          does not name it is unaffected.
+#
+# The post-merge-sweep and stalled-pr built-ins read TRACKER_PROJECT, the
+# name of the caller's own tracker project, from TEMPLATE_VARS. It has no
+# default: a caller that omits it fails the build on the surviving placeholder
+# rather than having the round guess which project is its own.
 #
 # Exit codes:
 #   0 - prompt written successfully

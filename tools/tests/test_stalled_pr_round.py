@@ -260,6 +260,17 @@ class DigestTests(unittest.TestCase):
         self.assertNotEqual(digest.fingerprint(facts), digest.fingerprint(moved))
         self.assertNotEqual(digest.fingerprint(facts), digest.fingerprint(answered))
 
+    def test_a_section_becoming_readable_changes_the_fingerprint(self):
+        """A comment that reported unreadable statuses or a truncated rescue
+        list is stale once that changes, even when every other fact agrees."""
+        facts = {"head_sha": "a", "labels": [], "unanswered_threads": [],
+                 "statuses_unreadable": True, "companion": False, "capped": False,
+                 "verdict": None, "rescues": [], "rescues_truncated": False}
+        readable = dict(facts, statuses_unreadable=False)
+        truncated = dict(facts, rescues_truncated=True)
+        self.assertNotEqual(digest.fingerprint(facts), digest.fingerprint(readable))
+        self.assertNotEqual(digest.fingerprint(facts), digest.fingerprint(truncated))
+
     def test_nothing_is_printed_when_no_pull_request_qualifies(self):
         client = FakeClient({"pulls?state=open": [_pr(2, _ago(days=1))],
                              "issues/2/events": []})

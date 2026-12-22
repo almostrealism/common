@@ -223,10 +223,13 @@ def fingerprint(facts):
     """A short hash of the facts that describe the pull request's state. Time
     alone never changes it: the hours stalled and days open are left out, so
     the same state read a day later has the same fingerprint, while a new
-    commit, label, check result, thread, verdict or rescue branch changes it."""
+    commit, label, check result, thread, verdict or rescue branch changes it.
+    Whether a section could be read is part of the state: a comment that said
+    the statuses were unreadable is not left standing once they can be read."""
     stable = {key: facts.get(key) for key in (
         "head_sha", "mergeable_state", "conflict_resolving", "failing_checks",
-        "companion", "capped", "verdict", "rescues", "draft")}
+        "companion", "capped", "verdict", "rescues", "draft",
+        "statuses_unreadable", "rescues_truncated")}
     stable["labels"] = sorted(facts.get("labels", ()))
     threads = facts.get("unanswered_threads")
     stable["threads"] = None if threads is None else sorted(
