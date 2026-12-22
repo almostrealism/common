@@ -160,6 +160,41 @@ public class ShapeRequirementTests extends TestSuiteBase {
 	}
 
 	/**
+	 * {@link Shape#requireSize} returns the very same value when it holds exactly the required
+	 * number of elements, whatever its dimensions.
+	 */
+	@Test(timeout = 30000)
+	public void requireSizeAcceptsMatchingSize() {
+		PackedCollection value = new PackedCollection(shape(4, 6));
+		Assert.assertSame(value, Shape.requireSize("Rows", value, 24));
+
+		PackedCollection flat = value.reshape(shape(2, 12));
+		Assert.assertSame(flat, Shape.requireSize("Rows", flat, 24));
+
+		Producer<PackedCollection> producer = cp(value);
+		Assert.assertSame(producer, Shape.requireSize("Rows", producer, 24));
+	}
+
+	/**
+	 * {@link Shape#requireSize} rejects a value holding one element too few or too many, and a
+	 * value that is not a {@link Shape} at all, naming the operation in each message.
+	 */
+	@Test(timeout = 30000)
+	public void requireSizeRejectsMismatchedSize() {
+		PackedCollection value = new PackedCollection(shape(4, 6));
+		assertRejected("Rows must hold 23 values, got 24",
+				() -> Shape.requireSize("Rows", value, 23));
+		assertRejected("Rows must hold 25 values, got 24",
+				() -> Shape.requireSize("Rows", value, 25));
+		assertRejected("Rows must hold 0 values, got 24",
+				() -> Shape.requireSize("Rows", value, 0));
+		assertRejected("Rows cannot be performed without a TraversalPolicy",
+				() -> Shape.requireSize("Rows", shapeless(), 24));
+		assertRejected("Rows cannot be performed without a TraversalPolicy",
+				() -> Shape.requireSize("Rows", null, 24));
+	}
+
+	/**
 	 * Both {@link Shape#asShape} and {@link Shape#requireShape} reject a value
 	 * that is not a {@link Shape}, including {@code null}, naming the operation
 	 * given as the first argument.
