@@ -16,8 +16,7 @@
 
 package org.almostrealism.bioscience.connectome.test;
 
-import com.google.gson.JsonArray;
-import com.google.gson.JsonObject;
+import com.fasterxml.jackson.databind.JsonNode;
 import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.bioscience.connectome.ConnectomeNetwork;
 import org.almostrealism.bioscience.connectome.NeuronConnectome;
@@ -264,7 +263,7 @@ public class ConnectomeNetworkTest extends NeuronConnectomeChecks {
 	 * @throws IOException if the manifest cannot be read
 	 */
 	protected int[] spikesPerNeuron(File reference) throws IOException {
-		return ints(json(reference, "manifest.json").getAsJsonObject().getAsJsonArray("spikes_per_neuron"));
+		return ints(json(reference, "manifest.json").get("spikes_per_neuron"));
 	}
 
 	/**
@@ -326,11 +325,11 @@ public class ConnectomeNetworkTest extends NeuronConnectomeChecks {
 	 */
 	protected int[] assertMatchesBrian2(File directory, String resource, int replicas) throws IOException {
 		File reference = resourceDirectory(resource + "manifest.json");
-		JsonObject manifest = json(reference, "manifest.json").getAsJsonObject();
-		int steps = manifest.get("steps").getAsInt();
-		double synapseWeight = manifest.get("synapse_mv").getAsDouble();
-		int[] driven = ints(manifest.getAsJsonArray("driven"));
-		int[] silenced = manifest.has("silenced") ? ints(manifest.getAsJsonArray("silenced")) : new int[0];
+		JsonNode manifest = json(reference, "manifest.json");
+		int steps = manifest.get("steps").asInt();
+		double synapseWeight = manifest.get("synapse_mv").asDouble();
+		int[] driven = ints(manifest.get("driven"));
+		int[] silenced = manifest.has("silenced") ? ints(manifest.get("silenced")) : new int[0];
 		int[] counts = spikesPerNeuron(reference);
 
 		try (NeuronConnectome connectome = NeuronConnectome.load(directory);
@@ -347,7 +346,7 @@ public class ConnectomeNetworkTest extends NeuronConnectomeChecks {
 
 			double[] actual = spikes.getBuffer().toArray();
 			int[][] expected = byNeuron(brian.getSpikes(), n);
-			int total = manifest.get("spikes").getAsInt();
+			int total = manifest.get("spikes").asInt();
 			for (int r = 0; r < replicas; r++) {
 				int replica = r;
 				int[] events = IntStream.range(0, steps * n)
@@ -396,14 +395,14 @@ public class ConnectomeNetworkTest extends NeuronConnectomeChecks {
 	 * @return the events, which the caller closes
 	 * @throws IOException if the reference cannot be read
 	 */
-	protected Brian2Events brian2Events(File reference, JsonObject manifest) throws IOException {
+	protected Brian2Events brian2Events(File reference, JsonNode manifest) throws IOException {
 		if (new File(reference, EVENTS_FILE).exists()) {
-			JsonObject events = json(reference, EVENTS_FILE).getAsJsonObject();
-			int[] neurons = ints(events.getAsJsonArray("kick_neurons"));
-			PackedCollection values = c(manifest.get("kick_mv").getAsDouble())
+			JsonNode events = json(reference, EVENTS_FILE);
+			int[] neurons = ints(events.get("kick_neurons"));
+			PackedCollection values = c(manifest.get("kick_mv").asDouble())
 					.repeat(neurons.length).reshape(shape(neurons.length)).evaluate();
-			return new Brian2Events(ints(events.getAsJsonArray("kick_offsets")), neurons,
-					values, ints(events.getAsJsonArray("spikes")), values);
+			return new Brian2Events(ints(events.get("kick_offsets")), neurons,
+					values, ints(events.get("spikes")), values);
 		}
 
 		StateDictionary brian = new StateDictionary(reference.getPath());
@@ -423,8 +422,8 @@ public class ConnectomeNetworkTest extends NeuronConnectomeChecks {
 	 * @param array the array
 	 * @return its elements
 	 */
-	protected static int[] ints(JsonArray array) {
-		return StreamSupport.stream(array.spliterator(), false).mapToInt(e -> e.getAsInt()).toArray();
+	protected static int[] ints(JsonNode array) {
+		return StreamSupport.stream(array.spliterator(), false).mapToInt(e -> e.asInt()).toArray();
 	}
 
 	/**
