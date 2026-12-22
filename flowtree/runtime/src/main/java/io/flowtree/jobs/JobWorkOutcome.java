@@ -194,6 +194,48 @@ class JobWorkOutcome {
     }
 
     /**
+     * Returns a description of what the job was submitted to deliver and did
+     * not, or {@code null} when nothing is missing.
+     *
+     * <p>Only work the harness published counts. A file the agent left under
+     * an ignored path, or an answer it gave only in its session, is not a
+     * deliverable: it reaches nobody. A commit made only locally, by a job
+     * configured not to push to {@code origin}, is not published and does not
+     * meet a commit deliverable. Neither does anything a job that does not
+     * publish at all (a dry run, no target branch, no git operations) produces:
+     * a declared commit deliverable is a contract, and a job that cannot meet
+     * it fails rather than being let off the check.</p>
+     *
+     * <p>Only the primary repository's commit counts, because the deliverable
+     * names the target branch there and {@link GitManagedJob#getStagedFiles()}
+     * lists only primary-repository files. A job that committed only to a
+     * dependent repository left the target branch without a commit, so that
+     * commit is read from {@link GitManagedJob#getCommitHash()} rather than
+     * from {@link GitManagedJob#hasPublishedCommit()}, which counts every
+     * repository.</p>
+     *
+     * @param deliverable what the job was submitted to deliver, or {@code null}
+     *                    when its submitter declared nothing
+     * @return a description beginning {@code deliverableMissing=}, or {@code null}
+     */
+    String describeMissing(JobDeliverable deliverable) {
+        if (deliverable == null) return null;
+        boolean publishes = publishes();
+        List<String> committed = publishes ? job.getStagedFiles() : Collections.emptyList();
+        String primaryCommit = job.getCommitHash();
+        boolean pushed = publishes && primaryCommit != null && !primaryCommit.isEmpty() && job.isPushToOrigin();
+        if (deliverable.isMetBy(pushed, committed)) return null;
+        String required = "deliverableMissing=" + deliverable.toWire() + ": the job was submitted to deliver "
+                + deliverable.describe(publishes ? job.getTargetBranch() : "its target branch");
+        if (!publishes) {
+            return required + ", but it does not publish its work (it is a dry run, has no target"
+                    + " branch, or performs no git operations)";
+        }
+        return required + ", and its published commit carried "
+                + (committed.isEmpty() ? "no files" : String.join(", ", committed));
+    }
+
+    /**
      * Returns whether the job publishes its work at all: it has a target
      * branch, performs git operations, and is not a dry run.
      *

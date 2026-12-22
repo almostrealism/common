@@ -16,7 +16,7 @@
 
 package org.almostrealism.bioscience.connectome.test;
 
-import com.google.gson.JsonObject;
+import com.fasterxml.jackson.databind.JsonNode;
 import io.almostrealism.compute.ComputeRequirement;
 import org.almostrealism.bioscience.connectome.ConnectomeNetwork;
 import org.almostrealism.bioscience.connectome.NeuronConnectome;
@@ -195,9 +195,9 @@ public class ConnectomeNetworkDatasetTest extends NeuronConnectomeChecks {
 	@TestProperties(longRunning = true, excludeProfiles = TestUtils.PIPELINE)
 	public void sugar100HzFastestSilenced() throws IOException {
 		File reference = flywireReference("sugar-silence-53886_630_100Hz");
-		JsonObject manifest = json(reference, "manifest.json").getAsJsonObject();
+		JsonNode manifest = json(reference, "manifest.json");
 		Assert.assertEquals(String.valueOf(SUGAR_100HZ_FASTEST),
-				manifest.getAsJsonArray("silenced").get(0).getAsString());
+				manifest.get("silenced").get(0).asText());
 		assertMatchesBrian2(flywire630(), reference, MN9);
 	}
 
@@ -214,7 +214,7 @@ public class ConnectomeNetworkDatasetTest extends NeuronConnectomeChecks {
 	@TestProperties(longRunning = true, excludeProfiles = TestUtils.PIPELINE)
 	public void sugar100HzAgainstBitter40Hz() throws IOException {
 		File reference = flywireReference("sugar-bitter_630_100Hz_40Hz");
-		JsonObject manifest = json(reference, "manifest.json").getAsJsonObject();
+		JsonNode manifest = json(reference, "manifest.json");
 		Assert.assertArrayEquals(LongStream.of(BITTER).sorted().toArray(),
 				LongStream.of(bodyIds(manifest, "stimulated2")).sorted().toArray());
 		assertMatchesBrian2(flywire630(), reference, MN9);
@@ -336,14 +336,14 @@ public class ConnectomeNetworkDatasetTest extends NeuronConnectomeChecks {
 	@TestProperties(longRunning = true, excludeProfiles = TestUtils.PIPELINE)
 	public void maleCnsNonGustatoryInputIsSelectiveForMn9() throws IOException {
 		File reference = maleCnsReference(150);
-		JsonObject manifest = json(reference, "manifest.json").getAsJsonObject();
+		JsonNode manifest = json(reference, "manifest.json");
 		try (NeuronConnectome connectome = NeuronConnectome.load(maleCns());
 			 StateDictionary brian = new StateDictionary(reference.getPath())) {
 			int[] gustatory = IntStream.range(0, connectome.getNeuronCount())
 					.filter(i -> "gustatory".equals(connectome.getNeuronClass(i))).toArray();
 			double[] sugar = brian.get("rates").toArray();
 			Assert.assertEquals(connectome.getNeuronCount(), sugar.length);
-			assertControlIsSelectiveForMn9(connectome, manifest.getAsJsonArray("stimulated_indices").size(),
+			assertControlIsSelectiveForMn9(connectome, manifest.get("stimulated_indices").size(),
 					synapseWeight(manifest), gustatory, sugar, MALE_CNS_MN9);
 		}
 	}
@@ -433,10 +433,10 @@ public class ConnectomeNetworkDatasetTest extends NeuronConnectomeChecks {
 	 * @throws IOException if the connectome or the reference cannot be read
 	 */
 	protected void assertMatchesBrian2(File directory, File reference, long... recorded) throws IOException {
-		JsonObject manifest = json(reference, "manifest.json").getAsJsonObject();
-		double rate = manifest.get("rate_hz").getAsDouble();
-		int trials = manifest.get("trials").getAsInt();
-		int steps = (int) Math.round(manifest.get("duration_s").getAsDouble() * 1000 / ConnectomeNetwork.DT);
+		JsonNode manifest = json(reference, "manifest.json");
+		double rate = manifest.get("rate_hz").asDouble();
+		int trials = manifest.get("trials").asInt();
+		int steps = (int) Math.round(manifest.get("duration_s").asDouble() * 1000 / ConnectomeNetwork.DT);
 		int[] stimulated = indices(manifest, "stimulated_indices");
 		long[] stimulatedIds = bodyIds(manifest, "stimulated");
 		int[] stimulated2 = indices(manifest, "stimulated2_indices");
@@ -455,11 +455,11 @@ public class ConnectomeNetworkDatasetTest extends NeuronConnectomeChecks {
 
 			ConnectomeNetwork network = new ConnectomeNetwork(connectome, null, synapseWeight(manifest),
 					trials, rate, 0, stimulated);
-			if (stimulated2.length > 0) network.stimulate(manifest.get("rate2_hz").getAsDouble(), stimulated2);
+			if (stimulated2.length > 0) network.stimulate(manifest.get("rate2_hz").asDouble(), stimulated2);
 			network.silence(silenced);
 			long start = System.currentTimeMillis();
 			double[] actual = network.meanRates(trials, steps).evaluate().toArray();
-			log("experiment=" + manifest.get("experiment").getAsString() + " stimulated=" + stimulated.length
+			log("experiment=" + manifest.get("experiment").asText() + " stimulated=" + stimulated.length
 					+ " stimulated2=" + stimulated2.length + " silenced=" + silenced.length
 					+ " simulatedSeconds=" + trials * steps * ConnectomeNetwork.DT / 1000
 					+ " wallSeconds=" + (System.currentTimeMillis() - start) / 1000.0);
