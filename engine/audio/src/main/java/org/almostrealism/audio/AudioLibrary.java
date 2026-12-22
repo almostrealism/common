@@ -1092,6 +1092,18 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
+	 * Returns whether this library can {@link #describeClip describe} a clip yet: describing
+	 * needs the factory's feature provider, which may not be configured until a feature model
+	 * has loaded. Checking this first tells a library that is not ready apart from a clip that
+	 * cannot be read.
+	 *
+	 * @return true if a feature provider is configured to describe clips with
+	 */
+	public boolean canDescribeClips() {
+		return factory.getFeatureProvider() != null;
+	}
+
+	/**
 	 * Returns the library's items that sound most like the audio supplied by a provider, which
 	 * need not belong to the library, most similar first. The audio is
 	 * {@link #describeClip described} and ranked with {@link SimilaritySearch#ranked} (approximate
