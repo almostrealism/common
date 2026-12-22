@@ -1,0 +1,3 @@
+// Deliberately unreadable routing document: a declaration cut off mid-parameter list.
+// Routing tests use it to check that a document which does not parse falls back.
+layer mixdown_master_wet(channels: int {
