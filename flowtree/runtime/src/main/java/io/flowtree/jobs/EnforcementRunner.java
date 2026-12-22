@@ -153,6 +153,10 @@ class EnforcementRunner implements ConsoleFeatures {
             // content-protection rules so its session cannot spend the attempt cap before they run.
             rules.add(new ObjectOrientedDesignRule());
         }
+        if (reviewRule != null && job.isHpcDesignReviewEnabled()) {
+            // Two sessions (brainstorm, then hunt) only when its risk gate flags a changed class.
+            rules.add(new HpcDesignReviewRule());
+        }
         if (job.getTargetBranch() != null && !job.getTargetBranch().isEmpty()) {
             // Checked after the content rules above, right before the final
             // commit-message check -- see StagingSkipRule's class javadoc.

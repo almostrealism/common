@@ -69,6 +69,17 @@ public class JobKindTest extends TestSuiteBase {
         assertEquals(JobKind.CODING, JobKind.classify("manual", "falsification"));
     }
 
+    /**
+     * A job the controller submitted again on other Node labels after it ended
+     * blocked is the same kind of work as the job it continues: coding unless
+     * its phase names another purpose.
+     */
+    @Test(timeout = 30000)
+    public void blockedRerunIsClassifiedLikeTheWorkItContinues() {
+        assertEquals(JobKind.CODING, JobKind.classify("blocked_rerun", null));
+        assertEquals(JobKind.CI_REVIEW, JobKind.classify("blocked_rerun", "code-review"));
+    }
+
     /** A planning phase on an automated dispatch marks a planning job. */
     @Test(timeout = 30000)
     public void planningPhaseIsPlanning() {
