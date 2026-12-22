@@ -34,12 +34,45 @@ class VersionKeyTest(unittest.TestCase):
     """Version ordering ignores Final, GA and jre markers."""
 
     def test_markers_are_ignored(self):
-        self.assertEqual(summarize_osv.version_key("4.1.19.Final"), (4, 1, 19))
-        self.assertEqual(summarize_osv.version_key("31.1-jre"), (31, 1))
-        self.assertEqual(summarize_osv.version_key("9.4.6.v20170531"), (9, 4, 6))
+        self.assertEqual(summarize_osv.version_key("4.1.19.Final"), (4, 1, 19, 0))
+        self.assertEqual(summarize_osv.version_key("31.1-jre"), (31, 1, 0))
+        self.assertEqual(summarize_osv.version_key("9.4.6.v20170531"), (9, 4, 6, 0))
 
     def test_ordering(self):
         self.assertLess(summarize_osv.version_key("9.0.4"), summarize_osv.version_key("9.0.121"))
+
+    def assertAscending(self, *versions):
+        keys = [summarize_osv.version_key(v) for v in versions]
+        for lower, higher, a, b in zip(keys, keys[1:], versions, versions[1:]):
+            self.assertLess(lower, higher, "%s should sort below %s" % (a, b))
+
+    def test_pre_release_sorts_below_release(self):
+        self.assertAscending("1.9.9", "2.0.0-rc1", "2.0.0", "2.0.0.1", "2.0.1")
+        self.assertAscending("12.0.0.beta0", "12.0.0")
+        self.assertAscending("5.4.0.CR1", "5.4.0.Final")
+        self.assertAscending("2.0-M1", "2.0")
+        self.assertAscending("1.0a1", "1.0")
+        self.assertAscending("1.0-SNAPSHOT", "1.0")
+
+    def test_pre_release_qualifier_order(self):
+        self.assertAscending("2.0.0.dev1", "2.0.0-alpha", "2.0.0-alpha.2", "2.0.0-beta1",
+                             "2.0.0-M3", "2.0.0-RC1", "2.0.0-rc.2", "2.0.0-SNAPSHOT",
+                             "2.0.0")
+
+    def test_pre_release_key(self):
+        self.assertEqual(summarize_osv.version_key("2.0.0-rc1"), (2, 0, 0, -1, 4, 1))
+        self.assertEqual(summarize_osv.version_key("2.0.0-beta"), (2, 0, 0, -1, 2, 0))
+        self.assertEqual(summarize_osv.version_key("1.0.0-alpha-3.7"), (1, 0, 0, -1, 1, 3))
+
+    def test_words_containing_qualifiers_are_not_qualifiers(self):
+        self.assertEqual(summarize_osv.version_key("2.0.0-incubating"), (2, 0, 0, 0))
+        self.assertEqual(summarize_osv.version_key("1.2.3-source"), (1, 2, 3, 0))
+        self.assertEqual(summarize_osv.version_key("1.0-beta"), (1, 0, -1, 2, 0))
+        self.assertEqual(summarize_osv.version_key("1.0-betamax"), (1, 0, 0))
+
+    def test_no_digits(self):
+        self.assertEqual(summarize_osv.version_key(""), (0,))
+        self.assertEqual(summarize_osv.version_key("latest"), (0,))
 
 
 class SummaryTest(unittest.TestCase):
@@ -125,6 +158,27 @@ class RangeCoversTest(unittest.TestCase):
         self.assertTrue(self.covered(rng, "1.4"))
         self.assertFalse(self.covered(rng, "1.4.1"))
         self.assertFalse(self.covered(rng, "0.9"))
+
+    def test_pre_release_fix_clears_final_release(self):
+        rng = {"events": [{"introduced": "0"}, {"fixed": "2.0.0-rc1"}]}
+        self.assertFalse(self.covered(rng, "2.0.0"))
+        self.assertFalse(self.covered(rng, "2.0.0-rc2"))
+        self.assertTrue(self.covered(rng, "2.0.0-beta3"))
+        self.assertTrue(self.covered(rng, "1.9.9"))
+
+    def test_pre_release_introduced_covers_final_release(self):
+        rng = {"events": [{"introduced": "3.0.0-M1"}, {"fixed": "3.0.2"}]}
+        self.assertTrue(self.covered(rng, "3.0.0"))
+        self.assertTrue(self.covered(rng, "3.0.0-M1"))
+        self.assertFalse(self.covered(rng, "2.9.9"))
+
+    def test_row_does_not_report_final_release_fixed_by_pre_release(self):
+        vuln = {"id": "A", "affected": [{"package": {"name": "g:a"}, "ranges": [
+            {"events": [{"introduced": "0"}, {"fixed": "2.0.0-rc1"}]}]}]}
+        record = {"modules": {"m"}, "groups": {"CVE-A": 5.0}, "vulns": {"A": vuln}}
+        self.assertEqual(summarize_osv.row("g:a", "2.0.0", record)[6], "?")
+        self.assertEqual(summarize_osv.row("g:a", "2.0.0-beta1", record)[5:7],
+                         ["2.0.0-rc1", "2.0.0-rc1"])
 
     def test_empty_range(self):
         self.assertFalse(self.covered({"events": []}, "1.0"))

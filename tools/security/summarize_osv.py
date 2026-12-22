@@ -22,12 +22,36 @@ import re
 import sys
 
 
+PRE_RELEASE_RANKS = {"dev": 0, "alpha": 1, "a": 1, "beta": 2, "b": 2,
+                     "milestone": 3, "m": 3, "rc": 4, "cr": 4, "pre": 4,
+                     "preview": 4, "snapshot": 5}
+
+PRE_RELEASE = re.compile(
+    r"(?i)(?:(?<=[.\-_])|(?<=\d))"
+    r"(dev|alpha|beta|milestone|rc|cr|preview|pre|snapshot|[abm](?=\d))(?![a-z])"
+    r"[.\-_]?(\d*)")
+
+
 def version_key(version):
-    """Return a sortable key for ``version``, ignoring Final/GA/jre/v-date markers."""
-    # TODO(review): pre-release qualifiers sort above the release ("2.0.0-rc1" > "2.0.0"); order them below it.
+    """Return a sortable key for ``version``, ignoring Final/GA/jre/v-date markers.
+
+    The key is the release's numeric parts followed by a marker: ``0`` for a
+    release, or ``-1``, the qualifier's rank and its number for a pre-release
+    (dev < alpha < beta < milestone < rc/cr < snapshot), so that every
+    pre-release of a version sorts below the version itself:
+    ``"2.0.0-rc1" < "2.0.0" < "2.0.0.1"``. Digits after the qualifier's own
+    number, and unrecognised qualifiers, are ignored.
+    """
     cleaned = re.sub(r"(?i)[.\-](final|ga|jre|android)$", "", version)
     cleaned = re.sub(r"\.v\d{8}$", "", cleaned)
-    return tuple(int(part) for part in re.findall(r"\d+", cleaned))
+    qualifier = PRE_RELEASE.search(cleaned)
+    release = cleaned[:qualifier.start()] if qualifier else cleaned
+    # TODO(review): trailing zeros are not normalised, so "2.0" sorts below "2.0.0-rc1".
+    parts = tuple(int(part) for part in re.findall(r"\d+", release))
+    if qualifier is None:
+        return parts + (0,)
+    rank = PRE_RELEASE_RANKS[qualifier.group(1).lower()]
+    return parts + (-1, rank, int(qualifier.group(2) or 0))
 
 
 def fixed_versions(package, vulnerability):
