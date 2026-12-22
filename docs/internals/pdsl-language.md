@@ -761,8 +761,11 @@ model tiny_decoder(weights: checkpoint) {
 The platform's shipped assets, under `engine/ml/src/main/resources/pdsl/`, are the larger
 examples. `attention.pdsl` and `transformer.pdsl` are the autoregressive attention block and
 pre-norm transformer layer. `sequence_attention.pdsl`, `sdpa.pdsl` and
-`differential_attention.pdsl` are full-sequence attention. `feed_forward.pdsl` holds the
-feed-forward networks. `resampling_transformer.pdsl` is one layer of a learned-resampling
+`differential_attention.pdsl` are full-sequence attention. `linear_attention.pdsl` is linear
+attention over a 2-D feature map: each head gathers its values into a small context through the
+keys, and every position reads that context through its query, two `scaled_dot_product` stages
+whose operands are `branch`es. `feed_forward.pdsl` holds the feed-forward networks.
+`resampling_transformer.pdsl` is one layer of a learned-resampling
 transformer: differential attention within each attention chunk and a gated feed-forward, both
 normalized with `dynamic_tanh`. `qwen2.pdsl`, `qwen3.pdsl` and `t5gemma_encoder.pdsl` are whole
 models and encoders. `qwen3_moe.pdsl` is the Qwen3 mixture-of-experts decoder (the text decoder of
