@@ -541,30 +541,14 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * computed when this is called. The records are read as every other read of
 	 * this library reads them (resolved and marked with the current model, see
 	 * {@link #allDetails()}); a store snapshot is released as soon as its
-	 * embedding has been pooled, and every pooled embedding is released before
-	 * this returns or throws.
+	 * embedding has been pooled (see {@link SimilarityLayout#pooled}).
 	 *
 	 * @param dimensions the number of dimensions of the layout
 	 * @return the layout
 	 * @see SimilarityLayout
 	 */
 	public SimilarityLayout toSimilarityLayout(int dimensions) {
-		String modelId = currentModelId();
-		Map<String, PackedCollection> embeddings = new HashMap<>();
-
-		try {
-			allDetails().forEach(d -> {
-				try {
-					embeddings.put(d.getIdentifier(), d.meanPooledEmbedding(modelId));
-				} finally {
-					ownership.releaseRead(d);
-				}
-			});
-
-			return new SimilarityLayout(embeddings, dimensions);
-		} finally {
-			embeddings.values().stream().filter(Objects::nonNull).forEach(PackedCollection::destroy);
-		}
+		return SimilarityLayout.pooled(allDetails(), currentModelId(), ownership::releaseRead, dimensions);
 	}
 
 	/**
@@ -1474,10 +1458,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 */
 	public IncrementalSimilarityComputation.Result computeAllSimilaritiesIncremental(
 			double approximateThreshold) {
-		List<WaveDetails> all = allDetails().toList();
-		IncrementalSimilarityComputation computation =
-				new IncrementalSimilarityComputation(factory, all, approximateThreshold);
-		return computation.compute();
+		return new IncrementalSimilarityComputation(factory, allDetails().toList(), approximateThreshold).compute();
 	}
 
 	/**
@@ -1588,14 +1569,9 @@ public class AudioLibrary implements ConsoleFeatures {
 				.map(WaveDataProvider::getIdentifier).filter(Objects::nonNull)
 				.collect(Collectors.toSet());
 
-		// Exclude persistent entries and those associated with active files
-		// or otherwise explicitly preserved. Uses the persistentIdentifiers set
-		// to avoid loading evicted entries from disk just to check persistence.
-		List<String> toRemove = new ArrayList<>(completeIdentifiers).stream()
-				.filter(id -> !persistentIdentifiers.contains(id))
-				.filter(id -> !activeIds.contains(id))
-				.filter(id -> preserve == null || !preserve.test(id))
-				.toList();
+		// Persistence is read from persistentIdentifiers, so evicted entries are not loaded from disk to check it
+		List<String> toRemove = completeIdentifiers.unkept(id -> persistentIdentifiers.contains(id)
+				|| activeIds.contains(id) || (preserve != null && preserve.test(id)));
 
 		// Remove the rest under each record's lock, with a tombstone (RecordWrites#removeIf), unless made persistent
 		// since the scan: every add to persistentIdentifiers (store, include, publish) holds this same lock
