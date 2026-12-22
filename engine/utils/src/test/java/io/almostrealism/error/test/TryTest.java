@@ -157,6 +157,26 @@ public class TryTest extends TestSuiteBase {
 		Assert.assertArrayEquals(new Throwable[] { second }, thrown.getSuppressed());
 	}
 
+	/**
+	 * When several actions throw the same instance (as with a preallocated {@link OutOfMemoryError}),
+	 * {@link Try#runAll} rethrows it once without suppressing it onto itself, and still runs every action.
+	 */
+	@Test(timeout = 10000)
+	public void runAllIgnoresARepeatedFailureInstance() {
+		List<String> ran = new ArrayList<>();
+		OutOfMemoryError shared = new OutOfMemoryError("preallocated");
+		IllegalStateException other = new IllegalStateException("other");
+
+		Throwable thrown = thrownBy(() -> Try.runAll(List.<Runnable>of(
+				() -> { ran.add("a"); throw shared; },
+				() -> { ran.add("b"); throw shared; },
+				() -> { ran.add("c"); throw other; })));
+
+		Assert.assertSame(shared, thrown);
+		Assert.assertArrayEquals(new Throwable[] { other }, thrown.getSuppressed());
+		Assert.assertEquals(List.of("a", "b", "c"), ran);
+	}
+
 	/** Empty, null, and empty-with-no-further-actions inputs run nothing and throw nothing. */
 	@Test(timeout = 10000)
 	public void runAllWithNoActionsDoesNothing() {
