@@ -536,7 +536,7 @@ an open source platform alongside a closed-source product.
 
 ## Do Not Change pom.xml Structure Outside a `structure/` Branch
 
-Never add dependencies. Write code assuming the dependency exists, run `mvn compile`, and inform the user if it fails. The transitive dependency graph is complex and you will get it wrong.
+Outside a `structure/` branch, never add dependencies. Write code assuming the dependency exists, run `mvn compile`, and inform the user if it fails. The transitive dependency graph is complex and you will get it wrong.
 
 ### The `structure/` Branch Prefix
 
@@ -547,7 +547,7 @@ The dependency and module structure of the build changes only on a branch whose 
 - **A `structure/` branch may not** change CI files (`.github/workflows/`, `.github/actions/`, `tools/ci/`, `.claude/hooks/`): only a `ci/` branch unlocks those, and a `ci/` branch does not unlock pom structure. Every other check (test integrity, code policy, review) applies unchanged.
 - **The owner reviews it like any other branch.** The prefix permits the change; it does not approve it.
 
-Enforced in four places, all from one classifier (`.claude/hooks/lib/pom_structure_check.py`): the `block-pom-write.sh` edit hook (Write, Edit, MultiEdit), the shell-write check (`check-source-writes.sh`, which reports a pom.xml a command changed), the harness's Maven dependency rule (`MavenDependencyProtectionRule`), and CI (`tools/ci/agent-protection/check-pom-structure.sh` in the `changes` job, run from the branch's merge base so a branch cannot exempt itself). The hook reads the branch of the repository holding the pom.xml and refuses a structural edit when it cannot determine it.
+Enforced in four places. Three share one classifier (`.claude/hooks/lib/pom_structure_check.py`): the `block-pom-write.sh` edit hook (Write, Edit, MultiEdit), the shell-write check (`check-source-writes.sh`, which reports a pom.xml a command changed), and CI (`tools/ci/agent-protection/check-pom-structure.sh` in the `changes` job, run from the branch's merge base so a branch cannot exempt itself). The fourth, the harness's `MavenDependencyProtectionRule`, applies the same `structure/` exemption but has its own diff check, which covers `<dependency>` entries only. The hook reads the branch of the repository holding the pom.xml and refuses a structural edit when it cannot determine it.
 
 ## Never Reference Version Numbers
 
