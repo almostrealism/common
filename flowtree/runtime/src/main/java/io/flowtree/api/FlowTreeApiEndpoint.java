@@ -104,7 +104,7 @@ import io.flowtree.submission.PhaseConfigResolver;
  *   <tr><td>POST</td><td>/api/workstreams/{id}/archive|/unarchive|/delete</td><td>{@code {"archiveSlackChannel":true}} or {@code {"force":false}}</td><td>Archive, unarchive, or delete a workstream — see {@link WorkstreamLifecycleHandler}</td></tr>
  *   <tr><td>POST</td><td>/api/workstreams/{id}</td><td>{@code {"jobId":"...","status":"..."}}</td><td>Receive a status event for the workstream</td></tr>
  *   <tr><td>POST</td><td>/api/workstreams/{id}/jobs/{jobId}</td><td>{@code {"jobId":"...","status":"..."}}</td><td>Receive a job status event</td></tr>
- *   <tr><td>POST|GET</td><td>/api/workstreams/{id}/jobs/{jobId}/blocked</td><td>{@code {"category":"...","detail":"..."}} (POST)</td><td>Record or read an agent's claim that the job is blocked — see {@link BlockedEndpointHandler}</td></tr>
+ *   <tr><td>POST|GET</td><td>/api/workstreams/{id}/jobs/{jobId}/blocked</td><td>{@code {"category":"...","detail":"...","rerunRequiredLabels":{...}}} (POST; the labels are optional)</td><td>Record or read an agent's claim that the job is blocked, and its request to continue on other Node labels — see {@link BlockedEndpointHandler}</td></tr>
  *   <tr><td>GET</td><td>/api/github/proxy?url=...</td><td>--</td><td>Proxy a GET request to the GitHub API</td></tr>
  *   <tr><td>POST</td><td>/api/github/proxy?url=...</td><td><i>raw JSON payload</i></td><td>Proxy a POST request to the GitHub API</td></tr>
  *   <tr><td>PUT</td><td>/api/github/proxy?url=...</td><td><i>raw JSON payload</i></td><td>Proxy a PUT request to the GitHub API</td></tr>
@@ -327,6 +327,13 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
     private PendingJobRecovery pendingJobRecovery;
 
     /**
+     * Re-runs a job that ended blocked on the Node labels its agent named; see {@link BlockedJobRerun}.
+     * It submits through {@link #submitRequest}, not {@link #submit}: a re-run is the controller's own
+     * decision, never a person's, so no exemption meant for a person's command may apply to it.
+     */
+    private final BlockedJobRerun blockedRerun;
+
+    /**
      * Creates a new API endpoint on the specified port, using a single
      * primary notifier (legacy single-workspace mode).
      *
@@ -363,6 +370,12 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         this.secretsHandler = new SecretsRequestHandler(notifiers);
         this.jobQueryHandler = new JobQueryHandler(this.notifiers, () -> statsQueryHandler);
         this.githubWebhook = new GitHubWebhookHandler(notifiers, bodyReader);
+        this.blockedRerun = new BlockedJobRerun(
+                jobId -> pendingJobRecovery == null ? null : pendingJobRecovery.submission(jobId),
+                this::submitRequest, automatedJobs::isAccepting,
+                (jobId, reason) -> statsQueryHandler.recordTriggerReason(jobId, reason),
+                notifiers::postWorkstreamNotice);
+        notifiers.addCompletionListener(blockedRerun);
     }
 
     /** Sets the FlowTree server used for job submission, and the dispatch queue bound to it. */
@@ -772,39 +785,8 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
             return mailboxEndpointHandler().handle(session, workstreamId);
         }
 
-        if (Method.GET.equals(method) && uri.startsWith("/api/workstreams/")
-                && uri.endsWith("/jobs/active")) {
-            String workstreamId = uri.substring("/api/workstreams/".length(),
-                    uri.length() - "/jobs/active".length());
-            return statsQueryHandler.handleActiveJobs(workstreamId);
-        }
-
-        if (Method.GET.equals(method) && uri.startsWith("/api/workstreams/")
-                && uri.endsWith("/jobs/pending")) {
-            String workstreamId = uri.substring("/api/workstreams/".length(),
-                    uri.length() - "/jobs/pending".length());
-            return statsQueryHandler.handlePendingJobs(workstreamId);
-        }
-
-        if (Method.GET.equals(method) && uri.startsWith("/api/workstreams/") && uri.endsWith("/jobs")) {
-            String workstreamId = uri.substring("/api/workstreams/".length(),
-                    uri.length() - "/jobs".length());
-            String limitParam = session.getParameters().getOrDefault("limit",
-                    List.of("10")).get(0);
-            int limit = 10;
-            try { limit = Integer.parseInt(limitParam); } catch (NumberFormatException ignored) { }
-            return jobQueryHandler.listJobs(workstreamId, limit);
-        }
-
-        // Must precede the /api/jobs/{id} branch, which would else shadow it.
-        if (Method.GET.equals(method) && "/api/jobs/in-flight".equals(uri)) {
-            return statsQueryHandler.handleInFlight();
-        }
-
-        if (Method.GET.equals(method) && uri.startsWith("/api/jobs/")) {
-            String jobId = uri.substring("/api/jobs/".length());
-            return jobQueryHandler.getJob(jobId);
-        }
+        Response jobResp = jobQueryHandler.handleIfMatches(method, uri, session);
+        if (jobResp != null) return jobResp;
 
         if (AutomatedJobsSwitch.PATH.equals(uri)) {
             Response response = automatedJobs.handle(method,
@@ -1290,7 +1272,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         remediationGuard.dispatched(factory.getTaskId(), workstreamId, admission);
         // Persist for restart recovery; cleared at the terminal choke point.
         if (pendingJobRecovery != null) {
-            pendingJobRecovery.persist(factory.getTaskId(), factory.toWire());
+            pendingJobRecovery.persist(factory.getTaskId(), factory.toWire(), body);
         }
 
         // Notify that the job has been submitted (not yet executing)
@@ -1347,6 +1329,18 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      */
     @Override
     public String submit(String body) {
+        return submitRequest(body);
+    }
+
+    /**
+     * Submits a job from a JSON request body exactly as {@code POST /api/submit}
+     * would, with no exemption for who asked: the path the controller's own
+     * submissions take, such as the re-run of a blocked job ({@link BlockedJobRerun}).
+     *
+     * @param body the request body, with the same fields {@code POST /api/submit} accepts
+     * @return the JSON body {@code POST /api/submit} would have returned
+     */
+    private String submitRequest(String body) {
         try (InputStream data = handleSubmit(body, null).getData()) {
             return new String(data.readAllBytes(), StandardCharsets.UTF_8);
         } catch (IOException e) {
@@ -1417,6 +1411,10 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      * — the fan-out also wakes the completing job's OWN workstream via
      * {@link CompletionListenerFanout#fanoutSelf}, subject to the same
      * ceilings as an ordinary listener.</p>
+     *
+     * <p>A job that ended blocked after asking to continue on other Node labels
+     * is submitted again there by {@link BlockedJobRerun}, one of the completion
+     * listeners, after the workspace's own notifier has been told how it ended.</p>
      *
      * @param workstreamId the workstream the job belongs to
      * @param event        the terminal event to dispatch
@@ -1543,7 +1541,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      * @return a fresh handler reading and recording through {@link #blockReports}
      */
     private BlockedEndpointHandler blockedEndpointHandler() {
-        return new BlockedEndpointHandler(blockReports, this::readBody,
+        return new BlockedEndpointHandler(blockReports, blockedRerun, this::readBody,
                 this::errorResponse, this::log);
     }
 

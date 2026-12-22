@@ -198,10 +198,9 @@ The overlay is a non-owning view like `group(...)`: destroying it releases nothi
 and the replacements must outlive every model built from it. Each replacement must name a tensor
 the base has, in the same shape; all of them are checked before the overlay is built.
 
-An overlay holds the base's tensor instances as they are when it is taken, so take it after any
-`stackMembers(...)` layout of the base (for example the expert layout of a mixture-of-experts
-checkpoint): the layout releases the members' original tensors, which an earlier overlay would
-still hold. An overlay is non-owning and cannot itself be laid out.
+An overlay holds the base's tensor instances as they are when it is taken, so a group of the
+overlay, and `stacked(...)` of that group (for example the experts of a mixture-of-experts
+checkpoint), reads each replacement in its member's place and every other member from the base.
 
 ## Saving and Serialization
 

@@ -18,9 +18,7 @@ package org.almostrealism.ml;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.lifecycle.Destroyable;
-import org.almostrealism.Ops;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.hardware.OperationList;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.model.WeightGroup;
 import org.almostrealism.persist.assets.Asset;
@@ -110,12 +108,6 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * weights the root dictionary (and any sibling group) still rely on.
 	 */
 	private final boolean owning;
-
-	/**
-	 * The collections {@link #stackMembers} laid groups out in. The entries of their members are
-	 * views of these, which releasing a view does not release, so {@link #destroy()} releases them.
-	 */
-	private final List<PackedCollection> stacks = new ArrayList<>();
 
 	/**
 	 * Create a {@link StateDictionary} by loading weights from the specified directory.
@@ -473,11 +465,9 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * tensors are not modified, so the base, and any number of overlays of it, can be used side by
 	 * side.</p>
 	 *
-	 * <p>An overlay holds the base's tensor instances as they are when it is taken. Like a
-	 * {@link #group}, it must therefore be taken after any {@link #stackMembers} layout of the base
-	 * (such as laying out the experts of a mixture-of-experts checkpoint): the layout releases the
-	 * members' original tensors, which an overlay taken earlier would still hold. An overlay is
-	 * itself non-owning, so it cannot be laid out; lay out the base first, then overlay it.</p>
+	 * <p>An overlay holds the base's tensor instances as they are when it is taken, so a group of
+	 * the overlay, and {@link WeightGroup#stacked} of that group, reads each replacement in its
+	 * member's place and every other member's tensor from the base.</p>
 	 *
 	 * @param replacements the tensors to use in place of this dictionary's, by the same names
 	 * @return the overlaid dictionary
@@ -501,77 +491,6 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 		encodings.keySet().removeAll(replacements.keySet());
 		encodings.putAll(replacements.sourceEncodings);
 		return new StateDictionary(overlaid, encodings, false);
-	}
-
-	/**
-	 * Lays out the members of a group contiguously: for each weight name the members share, one
-	 * new collection holds every member's tensor as a row, in {@link #members() member order}, and
-	 * each member's entry becomes a view of its row. The members' original tensors are released, so
-	 * the layout costs no memory beyond the weights themselves once it is done.
-	 *
-	 * <p>{@link WeightGroup#stacked} of a group laid out this way reads the rows in place as one
-	 * tensor. A computation that chooses among the members at run time, such as a PDSL
-	 * {@code mixture}, then takes a single argument for each weight name rather than one for every
-	 * member, which a backend with a small limit on kernel arguments requires.</p>
-	 *
-	 * <p>The rows are filled by one compiled assignment per member, all of the same program, run
-	 * one after another rather than compiled into a single kernel, which would take every member
-	 * as an argument. A
-	 * {@link #group} or {@link #overlay} taken before the layout keeps the released tensors, so the
-	 * layout is done before the groups and overlays that read the members are taken.</p>
-	 *
-	 * @param name a name, or dotted path of names, of a group within this dictionary
-	 * @throws IllegalStateException    if this dictionary is a non-owning {@link #group} view
-	 * @throws IllegalArgumentException if the group has no members, or a member lacks a weight
-	 *                                  the first member has or holds it in another shape; every
-	 *                                  member is checked before any is laid out, so a refused
-	 *                                  group leaves the dictionary as it was
-	 */
-	public void stackMembers(String name) {
-		if (!owning) {
-			throw new IllegalStateException("Only the dictionary that owns its weights can lay them out");
-		}
-
-		StateDictionary group = group(name);
-		List<String> members = group.members();
-		String first = group.firstMember("lay out the members of " + name);
-		List<String> keys = new ArrayList<>(group.group(first).keySet());
-		for (String key : keys) {
-			TraversalPolicy memberShape = group.group(first).require(key).getShape();
-			for (String member : members) {
-				PackedCollection weight = group.group(member).require(key);
-				if (!weight.getShape().equalsIgnoreAxis(memberShape)) {
-					throw new IllegalArgumentException("Cannot lay out " + key + " of " + name + ": member "
-							+ member + " has shape " + weight.getShape());
-				}
-			}
-		}
-
-		Ops o = Ops.o();
-		for (String key : keys) {
-			PackedCollection stack = new PackedCollection(
-					group.group(first).require(key).getShape().prependDimension(members.size()));
-			stacks.add(stack);
-			int size = stack.getShape().subset(1).getTotalSize();
-
-			OperationList fill = new OperationList("stackMembers", false);
-			List<PackedCollection> rows = new ArrayList<>(members.size());
-			for (int i = 0; i < members.size(); i++) {
-				PackedCollection weight = group.group(members.get(i)).require(key);
-				PackedCollection row = stack.range(weight.getShape(), i * size);
-				fill.add(o.a(o.cp(row), o.cp(weight)));
-				rows.add(row);
-			}
-
-			Runnable run = fill.get();
-			run.run();
-			Destroyable.destroy(run);
-
-			for (int i = 0; i < members.size(); i++) {
-				String path = name + "." + members.get(i) + "." + key;
-				weights.put(path, rows.get(i)).destroy();
-			}
-		}
 	}
 
 	/**
@@ -733,17 +652,12 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * Destroy all loaded weight data this dictionary owns. A {@link #group} is a non-owning view,
 	 * so destroying one clears its own view of the shared tensors without releasing them — the
 	 * root dictionary and any sibling group keep working — while destroying an owning dictionary
-	 * releases the tensors every group drew from. The collections {@link #stackMembers(String)}
-	 * laid members out in are released before the weights, which are rows of them, so no row is
-	 * destroyed while the memory it views is still held.
+	 * releases the tensors every group drew from.
 	 *
 	 * @see PackedCollection#destroy()
 	 */
 	@Override
 	public void destroy() {
-		stacks.forEach(PackedCollection::destroy);
-		stacks.clear();
-
 		if (weights != null) {
 			if (owning) weights.values().forEach(PackedCollection::destroy);
 			weights.clear();

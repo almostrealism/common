@@ -159,12 +159,11 @@ public class StateDictionaryOverlayTest extends TestSuiteBase {
 	}
 
 	/**
-	 * An overlay taken after the base lays out a group's members holds the laid-out rows, with
-	 * their values, for every member it does not replace, and stacks the group with the
-	 * replacement in its member's place. The overlay is non-owning, so it cannot be laid out.
+	 * An overlay of a group's members holds the base's tensors, with their values, for every
+	 * member it does not replace, and stacks the group with the replacement in its member's place.
 	 */
 	@Test(timeout = 120000)
-	public void overlayAfterLayoutReadsTheLaidOutMembers() {
+	public void overlayStacksTheReplacementInItsMembersPlace() {
 		Map<String, PackedCollection> experts = new HashMap<>();
 		for (int i = 0; i < 3; i++) {
 			experts.put("experts." + i + ".w", c(shape(2, 3), i * 10.0, i * 10.0 + 1, i * 10.0 + 2,
@@ -176,7 +175,6 @@ public class StateDictionaryOverlayTest extends TestSuiteBase {
 		Map<String, PackedCollection> replaced = new HashMap<>();
 		replaced.put("experts.1.w", replacement);
 		try (StateDictionary replacements = new StateDictionary(replaced)) {
-			base.stackMembers("experts");
 			StateDictionary overlay = base.overlay(replacements);
 
 			Assert.assertSame(base.get("experts.0.w"), overlay.get("experts.0.w"));
@@ -188,13 +186,6 @@ public class StateDictionaryOverlayTest extends TestSuiteBase {
 			double[] stacked = overlay.group("experts").stacked("w").evaluate().toArray();
 			Assert.assertArrayEquals(new double[] {
 					0, 1, 2, 3, 4, 5, -1, -2, -3, -4, -5, -6, 20, 21, 22, 23, 24, 25 }, stacked, 0.0);
-
-			try {
-				overlay.stackMembers("experts");
-				Assert.fail("A non-owning overlay was laid out");
-			} catch (IllegalStateException expected) {
-				Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("owns its weights"));
-			}
 		} finally {
 			base.destroy();
 		}
