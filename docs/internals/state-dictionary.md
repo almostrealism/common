@@ -180,6 +180,24 @@ for (int i = 0; i < config.layerCount; i++) {
 
 See `Qwen3.java` for a complete example of this pattern.
 
+## Overlaying Replacement Tensors
+
+`overlay(StateDictionary replacements)` returns the dictionary with the named tensors of
+`replacements` in place of its own, for example a base checkpoint's projections with low-rank
+adapters merged into them (`W + B A`, computed on the device with a Producer graph such as
+`cp(w).add(matmul(cp(b), cp(a))).evaluate()`). Every other name holds the base dictionary's own
+tensor instance, so the base is neither copied nor read, and its file-mapped tensors stay lazy:
+
+```java
+StateDictionary base = new StateDictionary(checkpointDirectory);
+StateDictionary adapters = new StateDictionary(merged);  // the replacement tensors, by base name
+Qwen3 adapted = new Qwen3(config, base.overlay(adapters), tokenizer);
+```
+
+The overlay is a non-owning view like `group(...)`: destroying it releases nothing, and the base
+and the replacements must outlive every model built from it. Each replacement must name a tensor
+the base has, in the same shape; all of them are checked before the overlay is built.
+
 ## Saving and Serialization
 
 StateDictionary uses protobuf (`CollectionLibraryData`) for persistence. Each weight

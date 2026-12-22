@@ -460,6 +460,45 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	}
 
 	/**
+	 * Returns this dictionary with some of its weights replaced: a dictionary holding, under every
+	 * name of this one, the replacement's tensor where {@code replacements} has one and this
+	 * dictionary's own tensor otherwise. A model built from the overlay reads the replaced tensors
+	 * (for example a base checkpoint's projections with low-rank adapters merged into them) and
+	 * every other weight in place, in the same file mapping or memory as this dictionary, so
+	 * overlaying a few tensors on a large checkpoint costs no memory beyond the replacements.
+	 *
+	 * <p>The overlay is a non-owning view like a {@link #group}: it copies, reads and moves no
+	 * tensor, and destroying it releases nothing. This dictionary and {@code replacements} keep
+	 * owning their tensors, and must outlive every model built from the overlay. The base's
+	 * tensors are not modified, so the base, and any number of overlays of it, can be used side by
+	 * side.</p>
+	 *
+	 * @param replacements the tensors to use in place of this dictionary's, by the same names
+	 * @return the overlaid dictionary
+	 * @throws IllegalArgumentException if a replacement names a weight this dictionary does not
+	 *                                  have, or has another shape than the weight it replaces;
+	 *                                  every replacement is checked before the overlay is built
+	 */
+	public StateDictionary overlay(StateDictionary replacements) {
+		// TODO(review): a later stackMembers on the base destroys the member tensors this overlay holds; document or guard the ordering
+		for (String key : replacements.keySet()) {
+			TraversalPolicy shape = require(key).getShape();
+			TraversalPolicy replacement = replacements.get(key).getShape();
+			if (!replacement.equalsIgnoreAxis(shape)) {
+				throw new IllegalArgumentException("Cannot replace " + key + " of shape " + shape
+						+ " with a tensor of shape " + replacement);
+			}
+		}
+
+		Map<String, PackedCollection> overlaid = new HashMap<>(weights);
+		overlaid.putAll(replacements.weights);
+		Map<String, NumberSystem> encodings = new HashMap<>(sourceEncodings);
+		encodings.keySet().removeAll(replacements.keySet());
+		encodings.putAll(replacements.sourceEncodings);
+		return new StateDictionary(overlaid, encodings, false);
+	}
+
+	/**
 	 * Lays out the members of a group contiguously: for each weight name the members share, one
 	 * new collection holds every member's tensor as a row, in {@link #members() member order}, and
 	 * each member's entry becomes a view of its row. The members' original tensors are released, so

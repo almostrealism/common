@@ -272,6 +272,23 @@ reason not yet found.
 `engine/ml/scripts/qwen3_omni_caption_reference.py` computes the same caption with numpy alone.
 For describing a whole sample library, see `SampleCaptions` in `studio/compose`.
 
+A user message can also hold two clips and a text question after them, which the chat template
+renders in that order (`<|audio_start|>` placeholders `<|audio_end|>` for each clip, then the
+question's text):
+
+```java
+String answer = captioner.describe(waveform, "Is the bass sustained or plucked?");
+String compared = captioner.describe(first, second, "Which of the two is brighter?");
+int[] tokens = captioner.describeTokens(List.of(first, second), question, 64);
+```
+
+The published captioner's model card describes it as taking one clip and no text prompt; the
+template and processor accept both forms, and the framework builds them exactly as the reference
+does, but how well that fine-tune answers questions is a property of the checkpoint. The
+reference script takes `--question` and several `--synthetic-wave`/`--wav` values for the same
+prompts. `SampleQuestion` in `studio/compose` asks a question about one or two audio files from
+the command line.
+
 ## Key Interfaces and Classes
 
 ### StateDictionary
