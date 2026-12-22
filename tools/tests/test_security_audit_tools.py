@@ -145,6 +145,47 @@ class SummaryTest(unittest.TestCase):
         self.assertTrue(summarize_osv.covers(vuln, "g:a", "2.0-beta"))
         self.assertEqual(summarize_osv.row("g:a", "1.9", record)[6], "2.0.0-rc1")
 
+    def test_newest_fixed_is_not_affected_by_another_line(self):
+        a = {"id": "A", "affected": [{"package": {"name": "g:a"}, "ranges": [
+            {"events": [{"introduced": "0"}, {"fixed": "9.0.50"},
+                        {"introduced": "10.0.0"}, {"fixed": "10.0.5"}]}]}]}
+        b = {"id": "B", "affected": [{"package": {"name": "g:a"}, "ranges": [
+            {"events": [{"introduced": "0"}, {"fixed": "10.0.2"}]}]}]}
+        record = {"modules": {"m"}, "groups": {"CVE-A": 5.0, "CVE-B": 7.0},
+                  "vulns": {"A": a, "B": b}}
+        columns = summarize_osv.row("g:a", "9.0.4", record)
+        self.assertEqual(columns[5], "9.0.50")
+        self.assertEqual(columns[6], "10.0.5")
+        self.assertFalse(summarize_osv.covers(a, "g:a", columns[6]))
+        self.assertFalse(summarize_osv.covers(b, "g:a", columns[6]))
+
+    def test_in_line_fix_is_not_reintroduced_on_the_line(self):
+        a = {"id": "A", "affected": [{"package": {"name": "g:a"}, "ranges": [
+            {"events": [{"introduced": "0"}, {"fixed": "9.0.10"},
+                        {"introduced": "9.0.20"}, {"fixed": "9.0.40"}]}]}]}
+        b = {"id": "B", "affected": [{"package": {"name": "g:a"}, "ranges": [
+            {"events": [{"introduced": "0"}, {"fixed": "9.0.30"}]}]}]}
+        record = {"modules": {"m"}, "groups": {"CVE-A": 5.0, "CVE-B": 7.0},
+                  "vulns": {"A": a, "B": b}}
+        self.assertEqual(summarize_osv.row("g:a", "9.0.4", record)[5:7], ["9.0.40", "9.0.40"])
+
+    def test_no_fix_clears_every_advisory_is_none(self):
+        a = {"id": "A", "affected": [{"package": {"name": "g:a"}, "ranges": [
+            {"events": [{"introduced": "0"}, {"fixed": "2.0"}]}]}]}
+        b = {"id": "B", "affected": [{"package": {"name": "g:a"}, "ranges": [
+            {"events": [{"introduced": "0"}, {"fixed": "1.5"}, {"introduced": "2.0"}]}]}]}
+        record = {"modules": {"m"}, "groups": {"CVE-A": 5.0, "CVE-B": 7.0},
+                  "vulns": {"A": a, "B": b}}
+        self.assertEqual(summarize_osv.row("g:a", "1.0", record)[6], "none")
+
+    def test_lowest_clearing(self):
+        a = {"id": "A", "affected": [{"package": {"name": "g:a"}, "ranges": [
+            {"events": [{"introduced": "0"}, {"fixed": "1.3"}]}]}]}
+        self.assertEqual(summarize_osv.lowest_clearing("g:a", {"1.4", "1.2", "1.3"}, [a]), "1.3")
+        self.assertEqual(summarize_osv.lowest_clearing("g:a", {"1.1"}, [a]), None)
+        self.assertEqual(summarize_osv.lowest_clearing("g:a", set(), [a]), None)
+        self.assertEqual(summarize_osv.lowest_clearing("g:a", {"1.1"}, []), "1.1")
+
     def test_uncovered_version_is_question_mark(self):
         vuln = {"id": "A", "affected": [{"package": {"name": "other"}, "ranges": [
             {"events": [{"introduced": "0"}, {"fixed": "2.0"}]}]}]}

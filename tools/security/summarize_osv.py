@@ -12,9 +12,10 @@ Prints one tab-separated row per vulnerable component version::
 ``modules`` lists the SBOMs (modules) that ship the component, ``advisories`` is
 the number of distinct advisory groups, ``fixed_in_line`` is the lowest version
 on the current major.minor line that clears every advisory whose fix is on that
-line (or ``-`` when none is), ``newest_fixed`` is the lowest version that fixes
-every advisory (``none`` when some advisory has no fixed release, ``?`` when no
-advisory's range covers the version), and ``ids`` are CVE ids where known,
+line (or ``-`` when none is), ``newest_fixed`` is the lowest listed fixed
+version that no advisory's range covers (``none`` when some advisory has no
+fixed release or no listed fix clears them all, ``?`` when no advisory's range
+covers the version), and ``ids`` are CVE ids where known,
 otherwise the advisory id. Files only; no network access.
 """
 import json
@@ -138,26 +139,41 @@ def summarize(results):
     return table
 
 
+def lowest_clearing(package, candidates, vulnerabilities):
+    """Return the lowest of ``candidates`` that no advisory covers, or None.
+
+    A fixed version listed by one advisory can still be affected by another,
+    for example when the other advisory is fixed on a different maintained
+    line, so each candidate is checked against every advisory's ranges.
+    """
+    for candidate in sorted(candidates, key=version_key):
+        if not any(covers(vuln, package, candidate) for vuln in vulnerabilities):
+            return candidate
+    return None
+
+
 def row(package, version, record):
     """Return the output columns for one component version."""
     current = version_key(version)
-    fixes = []
-    unfixed = False
-    for vuln in record["vulns"].values():
-        if not covers(vuln, package, version):
-            continue
-        above = sorted((f for f in fixed_versions(package, vuln)
-                        if version_key(f) > current), key=version_key)
-        if above:
-            fixes.append(above[0])
-        else:
-            unfixed = True
-    in_line = [f for f in fixes if version_key(f)[:2] == current[:2]]
-    newest = "none" if unfixed else (max(fixes, key=version_key) if fixes else "?")
+    covering = [v for v in record["vulns"].values() if covers(v, package, version)]
+    fixes = {}
+    for vuln in covering:
+        fixes[vuln["id"]] = {f for f in fixed_versions(package, vuln)
+                             if version_key(f) > current}
+    in_line = {ident: {f for f in found if version_key(f)[:2] == current[:2]}
+               for ident, found in fixes.items()}
+    in_line_vulns = [v for v in covering if in_line[v["id"]]]
+    fixed_in_line = lowest_clearing(
+        package, set().union(*in_line.values()), in_line_vulns) if in_line_vulns else None
+    if not covering:
+        newest = "?"
+    elif not all(fixes.values()):
+        newest = "none"
+    else:
+        newest = lowest_clearing(package, set().union(*fixes.values()), covering) or "none"
     return [package, version, ",".join(sorted(record["modules"])),
             str(len(record["groups"])), "%.1f" % max(record["groups"].values()),
-            max(in_line, key=version_key) if in_line else "-", newest,
-            ",".join(sorted(record["groups"]))]
+            fixed_in_line or "-", newest, ",".join(sorted(record["groups"]))]
 
 
 def main(argv):
