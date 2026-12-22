@@ -360,12 +360,8 @@ public class Qwen3TokenizerTest extends TestSuiteBase {
 	@Test(timeout = 5000)
 	public void nonIntegerAddedTokenIdIsRejected() throws IOException {
 		for (String key : new String[] { "x1", "1.5", "", "99999999999" }) {
-			Path directory = Files.createTempDirectory("qwen3-tokenizer");
+			Path directory = checkpointWithAddedToken(key);
 			try {
-				Files.writeString(directory.resolve("vocab.json"), "{\"a\": 0}");
-				Files.writeString(directory.resolve("merges.txt"), "#version: 0.2\n");
-				Files.writeString(directory.resolve("tokenizer_config.json"),
-						"{\"added_tokens_decoder\": {\"" + key + "\": {\"content\": \"<|x|>\"}}}");
 				try {
 					Qwen3Tokenizer.fromCheckpoint(directory.toString());
 					Assert.fail("added token key '" + key + "' was accepted");
@@ -379,6 +375,48 @@ public class Qwen3TokenizerTest extends TestSuiteBase {
 				deleteCheckpoint(directory);
 			}
 		}
+	}
+
+	/**
+	 * An {@code added_tokens_decoder} entry keyed by a negative integer is rejected with an
+	 * {@link IllegalArgumentException} that names the key, rather than the
+	 * {@link ArrayIndexOutOfBoundsException} building the vocabulary would otherwise raise.
+	 *
+	 * @throws IOException if the checkpoint files cannot be written
+	 */
+	@Test(timeout = 5000)
+	public void negativeAddedTokenIdIsRejected() throws IOException {
+		for (String key : new String[] { "-1", "-2147483648" }) {
+			Path directory = checkpointWithAddedToken(key);
+			try {
+				try {
+					Qwen3Tokenizer.fromCheckpoint(directory.toString());
+					Assert.fail("added token key '" + key + "' was accepted");
+				} catch (IllegalArgumentException expected) {
+					Assert.assertEquals("Expected a non-negative token id in added_tokens_decoder but found " + key,
+							expected.getMessage());
+				}
+			} finally {
+				deleteCheckpoint(directory);
+			}
+		}
+	}
+
+	/**
+	 * Writes a checkpoint whose vocabulary has the single token {@code a} and whose
+	 * {@code added_tokens_decoder} has one entry, keyed as given.
+	 *
+	 * @param key the key of the added token's entry
+	 * @return the checkpoint directory, which the caller deletes
+	 * @throws IOException if the checkpoint files cannot be written
+	 */
+	private static Path checkpointWithAddedToken(String key) throws IOException {
+		Path directory = Files.createTempDirectory("qwen3-tokenizer");
+		Files.writeString(directory.resolve("vocab.json"), "{\"a\": 0}");
+		Files.writeString(directory.resolve("merges.txt"), "#version: 0.2\n");
+		Files.writeString(directory.resolve("tokenizer_config.json"),
+				"{\"added_tokens_decoder\": {\"" + key + "\": {\"content\": \"<|x|>\"}}}");
+		return directory;
 	}
 
 	/**

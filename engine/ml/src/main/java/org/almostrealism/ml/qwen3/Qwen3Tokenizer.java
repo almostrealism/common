@@ -158,7 +158,7 @@ public class Qwen3Tokenizer extends ByteLevelBPETokenizer implements ConsoleFeat
 	 * @throws IOException if one of the three files cannot be read
 	 * @throws IllegalArgumentException if {@code vocab.json} is not an object of integer ids, or
 	 *                                  {@code added_tokens_decoder} is not an object of token objects
-	 *                                  keyed by integer id
+	 *                                  keyed by non-negative integer id
 	 */
 	public static Qwen3Tokenizer fromCheckpoint(String directory) throws IOException {
 		Path path = Paths.get(directory);
@@ -214,15 +214,23 @@ public class Qwen3Tokenizer extends ByteLevelBPETokenizer implements ConsoleFeat
 	 *
 	 * @param key the entry's key
 	 * @return the token id
-	 * @throws IllegalArgumentException if the key is not an integer
+	 * @throws IllegalArgumentException if the key is not an integer, or is negative
 	 */
 	private static int tokenId(String key) {
+		int id;
 		try {
-			return Integer.parseInt(key);
+			id = Integer.parseInt(key);
 		} catch (NumberFormatException e) {
 			throw new IllegalArgumentException("Expected an integer token id in added_tokens_decoder but found "
 					+ key, e);
 		}
+
+		if (id < 0) {
+			throw new IllegalArgumentException("Expected a non-negative token id in added_tokens_decoder but found "
+					+ key);
+		}
+
+		return id;
 	}
 
 	/**
