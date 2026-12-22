@@ -1,4 +1,7 @@
 """Tests for the dependency audit helpers in tools/security."""
+import contextlib
+import io
+import json
 import os
 import sys
 import tempfile
@@ -193,6 +196,85 @@ class SummaryTest(unittest.TestCase):
         columns = summarize_osv.row("g:a", "1.4", record)
         self.assertEqual(columns[5], "-")
         self.assertEqual(columns[6], "?")
+
+
+def scan_entry(name, version, groups, vulns):
+    """Return one OSV-Scanner package entry."""
+    return {"package": {"name": name, "version": version},
+            "groups": groups, "vulnerabilities": vulns}
+
+
+def advisory(ident, fixed, package="g:a"):
+    """Return an advisory on ``package`` affecting everything below ``fixed``."""
+    return {"id": ident, "affected": [{"package": {"name": package}, "ranges": [
+        {"events": [{"introduced": "0"}, {"fixed": fixed}]}]}]}
+
+
+class AggregationTest(unittest.TestCase):
+    """OSV-Scanner results are merged per component version across SBOMs."""
+
+    RESULTS = [
+        {"source": {"path": "/s/engine_ml.cdx.json"}, "packages": [
+            scan_entry("g:a", "1.0", [
+                {"ids": ["GHSA-1"], "aliases": ["GHSA-1", "CVE-2020-1"], "max_severity": "9.8"},
+                {"ids": ["GHSA-2"], "aliases": ["GHSA-2"], "max_severity": ""}],
+                [advisory("GHSA-1", "1.1"), advisory("GHSA-2", "1.2")]),
+            scan_entry("g:clean", "1.0", [], [])]},
+        {"source": {"path": "/s/base_io.cdx.json"}, "packages": [
+            scan_entry("g:a", "1.0", [
+                {"ids": ["GHSA-1"], "aliases": ["CVE-2020-1"], "max_severity": "9.8"},
+                {"ids": ["GHSA-3"], "aliases": [], "max_severity": "n/a"}],
+                [advisory("GHSA-3", "1.0.5")]),
+            scan_entry("g:b", "2.0", [
+                {"ids": ["GHSA-4"], "aliases": [], "max_severity": "4.0"}],
+                [advisory("GHSA-4", "2.1", "g:b")])]}]
+
+    def test_summarize_merges_modules_and_advisories(self):
+        table = summarize_osv.summarize(self.RESULTS)
+        self.assertEqual(sorted(table), [("g:a", "1.0"), ("g:b", "2.0")])
+        record = table[("g:a", "1.0")]
+        self.assertEqual(record["modules"], {"engine_ml", "base_io"})
+        self.assertEqual(record["groups"], {"CVE-2020-1": 9.8, "GHSA-2": 0.0, "GHSA-3": 0.0})
+        self.assertEqual(sorted(record["vulns"]), ["GHSA-1", "GHSA-2", "GHSA-3"])
+
+    def test_row_over_merged_record(self):
+        record = summarize_osv.summarize(self.RESULTS)[("g:a", "1.0")]
+        self.assertEqual(summarize_osv.row("g:a", "1.0", record), [
+            "g:a", "1.0", "base_io,engine_ml", "3", "9.8", "1.0.5", "1.2",
+            "CVE-2020-1,GHSA-2,GHSA-3"])
+
+    def test_main_prints_most_severe_first(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = os.path.join(work, "all.json")
+            with open(path, "w") as handle:
+                json.dump({"results": self.RESULTS}, handle)
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                summarize_osv.main(["summarize_osv.py", path])
+        lines = output.getvalue().splitlines()
+        self.assertEqual([line.split("\t")[:2] for line in lines],
+                         [["g:a", "1.0"], ["g:b", "2.0"]])
+        self.assertEqual(lines[1].split("\t")[4:7], ["4.0", "-", "2.1"])
+
+    def test_sbom_file_name_is_the_summary_module(self):
+        with tempfile.TemporaryDirectory() as work:
+            module = os.path.join(work, "engine", "ml")
+            os.makedirs(os.path.join(module, "target"))
+            with open(os.path.join(module, "target", "audit-deps.txt"), "w") as handle:
+                handle.write("   g:a:jar:1.0:compile\n")
+            os.makedirs(os.path.join(work, "empty"))
+            out = os.path.join(work, "sbom")
+            cwd = os.getcwd()
+            os.chdir(work)
+            try:
+                resolved_to_sbom.main(["resolved_to_sbom.py", out, "engine/ml/", "empty"])
+            finally:
+                os.chdir(cwd)
+            self.assertEqual(os.listdir(out), ["engine_ml.cdx.json"])
+            with open(os.path.join(out, "engine_ml.cdx.json")) as handle:
+                document = json.load(handle)
+        self.assertEqual(document["metadata"]["component"]["name"], "engine/ml/")
+        self.assertEqual(document["components"][0]["purl"], "pkg:maven/g/a@1.0")
 
 
 class RangeCoversTest(unittest.TestCase):
