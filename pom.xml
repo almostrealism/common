@@ -15,8 +15,8 @@
 		<jacoco.version>0.8.11</jacoco.version>
 		<kotlin.version>1.8.20</kotlin.version>
 
-		<protobuf.version>3.21.7</protobuf.version>
-		<protoc.version>3.21.7</protoc.version>
+		<protobuf.version>4.37.1</protobuf.version>
+		<protoc.version>4.37.1</protoc.version>
 
 		<!-- TODO - These should not be necessary -->
 		<javafx.version>21.0.13.1</javafx.version>
