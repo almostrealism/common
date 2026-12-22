@@ -16,18 +16,22 @@
 
 package org.almostrealism.audio.similarity.test;
 
+import org.almostrealism.audio.data.WaveDetails;
+import org.almostrealism.audio.data.WaveFeatures;
 import org.almostrealism.audio.similarity.SimilarityLayout;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Random;
+import java.util.stream.Stream;
 
 /**
  * Verifies that {@link SimilarityLayout} places samples with similar embeddings
@@ -350,6 +354,95 @@ public class SimilarityLayoutTest extends TestSuiteBase {
 			assertOutOfBounds(() -> layout.coordinate(2, 0));
 			assertOutOfBounds(() -> layout.coordinate(0, 3));
 			assertOutOfBounds(() -> layout.coordinate(0, -1));
+		} finally {
+			layout.destroy();
+		}
+	}
+
+	/**
+	 * Creates a record whose features, from the given model, are a single frame
+	 * holding the given values, so its mean-pooled embedding is those values.
+	 * The caller releases it with {@link WaveDetails#releaseAllData()}.
+	 *
+	 * @param id     the record identifier
+	 * @param model  the model that produced the features
+	 * @param values the feature values
+	 * @return the record
+	 */
+	private static WaveDetails record(String id, String model, double... values) {
+		PackedCollection data = PackedCollection.of(values).reshape(1, values.length);
+		WaveDetails d = new WaveDetails(id, 44100);
+		d.setFrameCount(44100);
+		d.putFeatures(new WaveFeatures(model, 10.0, 1, values.length, 1, data));
+		return d;
+	}
+
+	/**
+	 * {@link SimilarityLayout#pooled} places the records that hold the model's
+	 * features, leaves a record with only another model's features unplaced,
+	 * and hands every record to {@code release} once, in stream order.
+	 */
+	@Test(timeout = 120000)
+	public void pooledPlacesRecordsWithTheModelsFeatures() {
+		List<WaveDetails> records = List.of(
+				record("kick", "m", 1.0, 0.0, 0.0),
+				record("kick-2", "m", 0.9, 0.1, 0.0),
+				record("hat", "m", 0.0, 0.0, 1.0),
+				record("other", "n", 1.0, 0.0, 0.0));
+		List<String> released = new ArrayList<>();
+
+		SimilarityLayout layout = null;
+		try {
+			layout = SimilarityLayout.pooled(records.stream(), "m",
+					d -> released.add(d.getIdentifier()), 2);
+
+			Assert.assertEquals(List.of("kick", "kick-2", "hat", "other"), released);
+			Assert.assertEquals(2, layout.getDimensions());
+			Assert.assertEquals(3, layout.size());
+			Assert.assertEquals(List.of("other"), layout.getUnplaced());
+			Assert.assertEquals(-1, layout.indexOf("other"));
+
+			try (PackedCollection embedding = records.get(0).meanPooledEmbedding("m")) {
+				Assert.assertNotNull("the records keep their features after pooling", embedding);
+				Assert.assertEquals(1.0, embedding.toDouble(0), 1e-6);
+			}
+		} finally {
+			if (layout != null) layout.destroy();
+			records.forEach(WaveDetails::releaseAllData);
+		}
+	}
+
+	/**
+	 * When the layout cannot be built, {@link SimilarityLayout#pooled} still
+	 * releases every record it consumed before the constructor's
+	 * {@link IllegalArgumentException} reaches the caller.
+	 */
+	@Test(timeout = 120000)
+	public void pooledReleasesEveryRecordWhenTheLayoutIsRejected() {
+		List<WaveDetails> records = List.of(record("a", "m", 1.0, 0.0), record("b", "m", 0.0, 1.0));
+		List<String> released = new ArrayList<>();
+
+		try {
+			SimilarityLayout.pooled(records.stream(), "m", d -> released.add(d.getIdentifier()), 0);
+			Assert.fail("Expected IllegalArgumentException for zero dimensions");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertEquals(List.of("a", "b"), released);
+		} finally {
+			records.forEach(WaveDetails::releaseAllData);
+		}
+	}
+
+	/** An empty stream gives an empty layout and releases nothing. */
+	@Test(timeout = 120000)
+	public void pooledEmptyStreamGivesAnEmptyLayout() {
+		List<String> released = new ArrayList<>();
+		SimilarityLayout layout = SimilarityLayout.pooled(Stream.empty(), "m",
+				d -> released.add(d.getIdentifier()), 3);
+
+		try {
+			Assert.assertEquals(0, layout.size());
+			Assert.assertEquals(3, layout.getDimensions());
+			Assert.assertTrue(released.isEmpty());
 		} finally {
 			layout.destroy();
 		}
