@@ -473,6 +473,12 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * tensors are not modified, so the base, and any number of overlays of it, can be used side by
 	 * side.</p>
 	 *
+	 * <p>An overlay holds the base's tensor instances as they are when it is taken. Like a
+	 * {@link #group}, it must therefore be taken after any {@link #stackMembers} layout of the base
+	 * (such as laying out the experts of a mixture-of-experts checkpoint): the layout releases the
+	 * members' original tensors, which an overlay taken earlier would still hold. An overlay is
+	 * itself non-owning, so it cannot be laid out; lay out the base first, then overlay it.</p>
+	 *
 	 * @param replacements the tensors to use in place of this dictionary's, by the same names
 	 * @return the overlaid dictionary
 	 * @throws IllegalArgumentException if a replacement names a weight this dictionary does not
@@ -480,7 +486,6 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 *                                  every replacement is checked before the overlay is built
 	 */
 	public StateDictionary overlay(StateDictionary replacements) {
-		// TODO(review): a later stackMembers on the base destroys the member tensors this overlay holds; document or guard the ordering
 		for (String key : replacements.keySet()) {
 			TraversalPolicy shape = require(key).getShape();
 			TraversalPolicy replacement = replacements.get(key).getShape();
@@ -512,8 +517,8 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * <p>The rows are filled by one compiled assignment per member, all of the same program, run
 	 * one after another rather than compiled into a single kernel, which would take every member
 	 * as an argument. A
-	 * {@link #group} taken before the layout keeps the released tensors, so the layout is done
-	 * before the groups that read the members are taken.</p>
+	 * {@link #group} or {@link #overlay} taken before the layout keeps the released tensors, so the
+	 * layout is done before the groups and overlays that read the members are taken.</p>
 	 *
 	 * @param name a name, or dotted path of names, of a group within this dictionary
 	 * @throws IllegalStateException    if this dictionary is a non-owning {@link #group} view
