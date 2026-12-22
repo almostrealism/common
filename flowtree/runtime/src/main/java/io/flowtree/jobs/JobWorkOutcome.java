@@ -19,6 +19,7 @@ package io.flowtree.jobs;
 import io.flowtree.git.GitOperations;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.function.Predicate;
@@ -35,8 +36,10 @@ import java.util.function.Predicate;
  * suspicious: a question that could not be answered is answered as though work
  * were lost, never as though none existed.</p>
  *
- * <p>Holds no state of its own — it is a view onto its job, reading the
- * job's commit results and working tree through the job's own accessors.</p>
+ * <p>A view onto its job, reading the job's commit results and working tree
+ * through the job's own accessors. The state it holds is what it recorded
+ * itself: the repositories as the work found them, and the capture taken
+ * when the work ended.</p>
  *
  * @author Michael Murray
  */
@@ -54,6 +57,12 @@ class JobWorkOutcome {
     /** The branch's repositories as recorded by {@link #capture(boolean, Exception)}, or {@code null} before it runs. */
     private BranchPullRequests capturedPullRequests;
 
+    /** The repositories' state when the work started, or {@code null} before {@link #recordPreWorkState()}. */
+    private WorkingTreeBaseline preWork;
+
+    /** Why change validation refused the work, or {@code null} when it did not. */
+    private ValidationRefusal refusal;
+
     /** Preserves the work of a job that fails after producing it. */
     private final WorkingTreeRescue rescue;
 
@@ -68,12 +77,81 @@ class JobWorkOutcome {
     }
 
     /**
-     * Records the working tree's state just before the job's work starts, so
-     * a later rescue can tell the work's changes from the harness's own; see
-     * {@link WorkingTreeRescue#recordPreWorkState()}.
+     * Records the state of the primary repository and every dependent
+     * repository just before the job's work starts, so a later question about
+     * what the work changed is answered against the trees the work found, not
+     * against the base branch; see {@link #changedByWork(String)} and
+     * {@link WorkingTreeRescue#recordPreWorkState(WorkingTreeBaseline)}.
      */
     void recordPreWorkState() {
-        rescue.recordPreWorkState();
+        List<String> repositories = new ArrayList<>();
+        repositories.add(job.getWorkingDirectory());
+        repositories.addAll(job.getDependentRepoPaths());
+        preWork = WorkingTreeBaseline.record(job, repositories);
+        rescue.recordPreWorkState(preWork);
+    }
+
+    /**
+     * Returns whether the job's work changed the repository at
+     * {@code repoPath} — a new commit or different uncommitted changes since
+     * {@link #recordPreWorkState()}. Before the work started there is no
+     * baseline, and every repository reads as changed: "unchanged" is the
+     * permission to skip a phase, so it is never granted on a guess.
+     *
+     * @param repoPath the primary working directory or a dependent repository
+     * @return {@code true} unless the repository is provably as the work found it
+     */
+    boolean changedByWork(String repoPath) {
+        return preWork == null || preWork.changed(repoPath);
+    }
+
+    /**
+     * Records why change validation refused the job's work, when it did.
+     *
+     * @param refusal the refusal, or {@code null} when validation passed
+     * @return {@code true} when a refusal was recorded, so the caller's
+     *         validation should fail
+     */
+    boolean refuse(ValidationRefusal refusal) {
+        if (refusal != null) this.refusal = refusal;
+        return refusal != null;
+    }
+
+    /**
+     * Returns why change validation refused the job's work.
+     *
+     * @return the refusal, or {@code null} when none was recorded
+     */
+    ValidationRefusal refusal() {
+        return refusal;
+    }
+
+    /**
+     * Returns the failure message of a job whose work change validation
+     * refused: that nothing was committed, where the changes are, and — when a
+     * rule recorded one — the rule that refused them, the refused paths and the
+     * rule's message, so the job record says why without the session output.
+     *
+     * @return the failure message
+     */
+    String describeValidationFailure() {
+        String text = "Job failed: change validation rejected this job's work, so nothing"
+                + " was committed or pushed. The changes are still in the working tree on the"
+                + " agent host.";
+        return refusal == null
+                ? text + " No rule recorded why; see the validation diagnostics in the session output."
+                : text + " " + refusal.describe();
+    }
+
+    /**
+     * Adds what became of the job's failed work to its completion event: the
+     * rescue location and instructions, and the validation refusal.
+     *
+     * @param event the job's completion event
+     */
+    void describe(JobCompletionEvent event) {
+        rescue.describe(event);
+        event.withValidationRefusal(refusal);
     }
 
     /**
