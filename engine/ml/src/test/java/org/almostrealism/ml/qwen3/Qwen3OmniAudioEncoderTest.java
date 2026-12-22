@@ -16,6 +16,9 @@
 
 package org.almostrealism.ml.qwen3;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.almostrealism.Ops;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -209,6 +212,34 @@ public class Qwen3OmniAudioEncoderTest extends TestSuiteBase {
 					() -> Qwen3OmniAudioConfig.fromCheckpoint(tower, 128, 4, 50, 0));
 			assertRejected("a negative window length",
 					() -> Qwen3OmniAudioConfig.fromCheckpoint(tower, 128, 4, 50, -800));
+		}
+	}
+
+	/**
+	 * The sizes the weights do not show are read from the encoder's section of
+	 * {@code config.json}, and a section missing one of them is rejected.
+	 *
+	 * @throws JsonProcessingException if a test section cannot be parsed
+	 */
+	@Test(timeout = 60000)
+	public void configSectionSuppliesWhatWeightsDoNotShow() throws JsonProcessingException {
+		Map<String, PackedCollection> weights = new HashMap<>();
+		weights.put("conv2d1.weight", new PackedCollection(shape(8, 1, 3, 3)));
+		weights.put("conv_out.weight", new PackedCollection(shape(12, 8 * 16)));
+		weights.put("proj2.weight", new PackedCollection(shape(24, 12)));
+
+		try (StateDictionary tower = new StateDictionary(weights)) {
+			Qwen3OmniAudioConfig config = Qwen3OmniAudioConfig.fromCheckpoint(tower, new ObjectMapper().readTree(
+					"{\"num_mel_bins\":128,\"encoder_attention_heads\":4,\"n_window\":50,\"n_window_infer\":800}"));
+			Assert.assertEquals(128, config.bands);
+			Assert.assertEquals(100, config.chunkFrames);
+			Assert.assertEquals(4, config.heads);
+			Assert.assertEquals(8, config.windowChunks);
+
+			JsonNode withoutWindow = new ObjectMapper().readTree(
+					"{\"num_mel_bins\":128,\"encoder_attention_heads\":4,\"n_window_infer\":800}");
+			assertRejected("a section without n_window",
+					() -> Qwen3OmniAudioConfig.fromCheckpoint(tower, withoutWindow));
 		}
 	}
 

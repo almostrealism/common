@@ -16,6 +16,7 @@
 
 package org.almostrealism.studio;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.databind.DeserializationContext;
@@ -36,6 +37,7 @@ import org.almostrealism.music.pattern.ChordProgressionManager;
 import org.almostrealism.music.pattern.PatternSystemManager;
 import org.almostrealism.studio.arrange.MixdownManager;
 import org.almostrealism.studio.generative.GenerationManager;
+import org.almostrealism.studio.routing.MixdownRouting;
 import org.almostrealism.space.Animation;
 
 import java.io.File;
@@ -246,6 +248,22 @@ public class AudioSceneLoader {
 		/** Generation manager settings for ML-based audio generation. */
 		private GenerationManager.Settings generation;
 
+		/**
+		 * The scene's own mixdown routing document (PDSL text), or {@code null} to use the
+		 * bundled default. Kept as an opaque string: it is never parsed while settings are
+		 * deserialised, so a malformed document cannot stop the rest of the settings loading.
+		 */
+		@JsonInclude(JsonInclude.Include.NON_NULL)
+		private String routing;
+
+		/**
+		 * The routing-format version {@link #routing} was written for, or {@code null} when
+		 * there is no routing. An unknown version makes the scene fall back to the bundled
+		 * default without parsing the document.
+		 */
+		@JsonInclude(JsonInclude.Include.NON_NULL)
+		private String routingVersion;
+
 		/** Creates a new {@code Settings} instance with default pattern system and generation settings. */
 		public Settings() {
 			patternSystem = new PatternSystemManager.Settings();
@@ -302,6 +320,34 @@ public class AudioSceneLoader {
 
 		public GenerationManager.Settings getGeneration() { return generation; }
 		public void setGeneration(GenerationManager.Settings generation) { this.generation = generation; }
+
+		/**
+		 * Returns the scene's own mixdown routing document.
+		 *
+		 * @return the PDSL text, or {@code null} for the bundled default
+		 */
+		public String getRouting() { return routing; }
+
+		/**
+		 * Sets the scene's own mixdown routing document.
+		 *
+		 * @param routing the PDSL text, or {@code null} for the bundled default
+		 */
+		public void setRouting(String routing) { this.routing = routing; }
+
+		/**
+		 * Returns the routing-format version of {@link #getRouting()}.
+		 *
+		 * @return the version, or {@code null} when there is no routing
+		 */
+		public String getRoutingVersion() { return routingVersion; }
+
+		/**
+		 * Sets the routing-format version of {@link #getRouting()}.
+		 *
+		 * @param routingVersion the version, or {@code null}
+		 */
+		public void setRoutingVersion(String routingVersion) { this.routingVersion = routingVersion; }
 
 		/**
 		 * A named structural section of the composition, defined by a start measure
@@ -393,6 +439,12 @@ public class AudioSceneLoader {
 
 			settings.setGeneration(scene.getGenerationManager().getSettings());
 
+			MixdownRouting routing = scene.getMixdownRouting().getSource();
+			if (!routing.isDefault()) {
+				settings.setRouting(routing.getDocument());
+				settings.setRoutingVersion(routing.getVersion());
+			}
+
 			return settings;
 		}
 
@@ -442,6 +494,7 @@ public class AudioSceneLoader {
 			}
 
 			scene.getGenerationManager().setSettings(getGeneration());
+			scene.getMixdownRouting().setSource(MixdownRouting.of(getRoutingVersion(), getRouting()));
 
 			if (scene.getTuning() != null) {
 				scene.setTuning(scene.getTuning());

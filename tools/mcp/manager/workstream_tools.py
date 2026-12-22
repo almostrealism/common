@@ -17,6 +17,7 @@ import logging
 from typing import Optional
 from urllib.parse import quote, urlencode
 
+import channel_tools
 import github_api
 import loop_summary
 import repo_config
@@ -345,6 +346,39 @@ def _stalled_job_counts(entries: list) -> dict:
     return counts
 
 
+def _pending_rescues_warning(rescues: list) -> str:
+    """Describe a workstream's rescued jobs, separating those still undecided.
+
+    A rescue whose ``laterSuccess`` is false is work no job on the branch has
+    committed since, so it waits on a person to accept or discard it. One
+    whose ``laterSuccess`` is true was followed by a successful job, which may
+    already have redone or dropped that work, so the warning says only that it
+    should be checked before it is discarded, not that it is uncommitted.
+
+    Args:
+        rescues: The rescue entries returned by the controller.
+
+    Returns:
+        The warning text naming every rescue and its ``rescueRef``.
+    """
+    def describe(entries):
+        return ", ".join(f"{r.get('jobId')} at {r.get('rescueRef')}" for r in entries)
+
+    undecided = [r for r in rescues if not r.get("laterSuccess")]
+    superseded = [r for r in rescues if r.get("laterSuccess")]
+    parts = []
+    if undecided:
+        parts.append(f"{len(undecided)} failed job(s) left rescued work that no "
+                     f"later job has committed: {describe(undecided)}.")
+    if superseded:
+        parts.append(f"{len(superseded)} failed job(s) left rescued work that a "
+                     "later successful job may already have redone or dropped: "
+                     f"{describe(superseded)}.")
+    parts.append("Accept or discard each; a refused one names the rule in "
+                 "validationRefusal.")
+    return " ".join(parts)
+
+
 @mcp.tool()
 def workstream_get_status(workstream_id: str, period: str = "weekly",
                           include_active_jobs: bool = True) -> dict:
@@ -374,7 +408,11 @@ def workstream_get_status(workstream_id: str, period: str = "weekly",
             ``agent_dispatched_labels`` — the subset of those labels
             (``ci: auto-review`` / ``ci: auto-fix`` / ``ci: implementing``)
             meaning a coding agent is already working the branch, so a new job
-            would collide. The key is omitted when there is no open PR. Set
+            would collide. The key is omitted when there is no open PR. When
+            failed jobs left rescued work, ``pending_rescues`` lists each one
+            (``jobId``, ``rescueRef``, ``failedAt``, ``laterSuccess``, and the
+            ``validationRefusal`` that refused it, if any) with a
+            ``pending_rescues_warning``. Set
             ``False`` to skip the extra controller and GitHub reads.
 
     Returns:
@@ -433,6 +471,12 @@ def workstream_get_status(workstream_id: str, period: str = "weekly",
                     f"but never started on any worker: {names}."
                 )
 
+        # Failed jobs whose work waits on a rescue branch or patch for a decision.
+        rescues = server._controller_get(f"/api/workstreams/{workstream_id}/rescues")
+        if isinstance(rescues, list) and rescues:
+            result["pending_rescues"] = rescues
+            result["pending_rescues_warning"] = _pending_rescues_warning(rescues)
+
         # Open-PR labels, from the workstream's own repoUrl/defaultBranch only
         # (no local-git fallback). Best-effort: a missing repository or a
         # failed lookup simply omits the pull_request key.
@@ -479,7 +523,14 @@ def workstream_get_job(job_id: str) -> dict:
     Returns:
         Dictionary with jobId, status, state, description, timestamp, and
         optional fields such as submittedAt, workstreamId, targetBranch,
-        commitHash, pullRequestUrl, errorMessage, phase and costUsd.
+        commitHash, pullRequestUrl, errorMessage, phase and costUsd. A
+        failed job whose work was preserved carries ``rescueRef`` (a
+        ``rescue/<jobId>`` branch, or the controller path serving its patch),
+        and one refused by change validation carries ``validationRefusal``
+        (``rule``, ``paths``, ``message``). While
+        the controller still holds the job's completion event in memory
+        (it does not survive a restart), the answer also carries the
+        job's ``prompt``, its ``stagedFiles`` and its ``numTurns``.
     """
     server._require_scope("read")
     err = server._check_short_strings(job_id=job_id)
@@ -752,6 +803,7 @@ def workstream_context(
     collapse_loops: bool = True,
     max_memories: Optional[int] = None,
     max_activities: Optional[str] = None,
+    include_subscriptions: bool = True,
 ) -> dict:
     """Reconstruct the narrative of a workstream — what agents have been
     thinking about and doing on a branch. This is the primary tool for
@@ -851,6 +903,14 @@ def workstream_context(
             the loop does not crowd out the substantive notes. Pass false to
             keep every individual entry; the ``loops`` summary is computed
             either way.
+        include_subscriptions: When true (default), memories of the
+            FlowTree memory channels the workstream subscribes to are
+            interleaved by recency, taking at most half of ``limit``. Each
+            carries ``channel`` and its ``origin_repo_url``/``origin_branch``;
+            branch memories carry ``channel: null``. Loop detection covers
+            only the branch's own memories. The subscribing workstream is
+            ``workstream_id``, or the token's when no repository or branch
+            is named.
 
     Returns:
         Dictionary with branch memories, optionally commits, and optionally
@@ -980,15 +1040,25 @@ def workstream_context(
 
         memories = [m for m in memories if _activity_allowed(m)]
 
+    channel_rows = []
+    if include_memories and include_subscriptions:
+        channel_rows = channel_tools.subscribed_channel_memories(
+            client, channel_tools.subscription_target(workstream_id, repo_url, branch),
+            lookup_namespace, limit // 2)
+        if effective_include != "all":
+            channel_rows = [m for m in channel_rows if _activity_allowed(m)]
+
     # Resolve which version of each memory's text the narrative shows. This
     # also unwraps the dual-text JSON out of ``source``, so the entries that
     # went through Consultant reformulation look like every other entry.
-    memories, notice = present(
-        memories,
-        reformulated=reformulated or repo_config.repo_setting(
-            effective_repo, "preferReformulatedOnRead", prefers_reformulated(),
-        ),
+    show_reformulated = reformulated or repo_config.repo_setting(
+        effective_repo, "preferReformulatedOnRead", prefers_reformulated(),
     )
+    memories, notice = present(memories, reformulated=show_reformulated)
+    for memory in memories:
+        memory.setdefault("channel", None)
+    if channel_rows:
+        channel_rows, _ = present(channel_rows, reformulated=show_reformulated)
 
     # Fetch commit history from GitHub Compare API if requested
     commits = None
@@ -1165,6 +1235,10 @@ def workstream_context(
     memories = loop_result["memories"]
     jobs_timeline = loop_result["jobs"]
     detected_loops = loop_result["loops"]
+    if channel_rows:
+        memories = channel_tools.interleave_by_recency(memories, channel_rows, limit)
+    if memories:
+        channel_tools.log_returned("workstream_context", memories)
 
     result = {
         "ok": True,

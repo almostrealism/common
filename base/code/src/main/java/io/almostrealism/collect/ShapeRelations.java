@@ -85,7 +85,7 @@ public interface ShapeRelations {
 	 * Returns whether a collection of the given shape, reading the memory of a collection of this
 	 * shape directly through the ordering of the given shape, is another view of the same members
 	 * rather than an ordering of the logical elements of this shape. That holds when both shapes
-	 * carry an ordering and the ordering of the given shape is the ordering of this shape itself,
+	 * carry an ordering and the ordering of the given shape equals the ordering of this shape,
 	 * or the {@link TraversalOrdering#transpose(int, int) transpose} of the matrix this shape
 	 * describes carried by a shape of the transposed dimensions {@code (cols, rows)}; the ordering
 	 * of the transpose decodes positions with those dimensions, so another shape of the same size
@@ -104,11 +104,11 @@ public interface ShapeRelations {
 		TraversalOrdering otherOrder = other.getOrder();
 		TraversalOrdering order = getOrder();
 		if (order == null || otherOrder == null) return false;
-		if (otherOrder == order) return true;
+		if (otherOrder.equals(order)) return true;
 		if (getDimensions() != 2 || other.getDimensions() != 2) return false;
 		if (other.lengthLong(0) != lengthLong(1) || other.lengthLong(1) != lengthLong(0)) return false;
 		return order.transpose(length(0), length(1))
-				.filter(t -> t == otherOrder).isPresent();
+				.filter(otherOrder::equals).isPresent();
 	}
 
 	/**

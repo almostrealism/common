@@ -21,8 +21,9 @@
 #   BRANCH          - branch name for the round's work
 #   BASE_BRANCH     - base branch (the caller's default branch)
 #   PROMPT          - a built-in selector (defect-hunt | doc-qa |
-#                     consolidation | flaky-hunt | retrospective), or the path,
-#                     relative to <caller-root>, of a template the caller supplies
+#                     consolidation | flaky-hunt | post-merge-sweep |
+#                     stalled-pr | retrospective), or the path, relative to
+#                     <caller-root>, of a template the caller supplies
 #
 # Optional environment variables:
 #   REPO_URL             - the round's repository, substituted as ${REPO_URL}
@@ -76,6 +77,11 @@
 #                          empty file — gets an empty section; a template that
 #                          does not name it is unaffected.
 #
+# The post-merge-sweep and stalled-pr built-ins read TRACKER_PROJECT, the
+# name of the caller's own tracker project, from TEMPLATE_VARS. It has no
+# default: a caller that omits it fails the build on the surviving placeholder
+# rather than having the round guess which project is its own.
+#
 # Exit codes:
 #   0 - prompt written successfully
 #   1 - invalid arguments, missing env vars, or an unsubstituted placeholder
@@ -125,7 +131,7 @@ export LEADS
 # relative to the caller's checkout, read as data. Reject an absolute path or
 # one that climbs out of the checkout.
 case "$PROMPT" in
-    defect-hunt|doc-qa|consolidation|flaky-hunt)
+    defect-hunt|doc-qa|consolidation|flaky-hunt|post-merge-sweep|stalled-pr)
         TEMPLATE="${SCRIPT_DIR}/${PROMPT}.txt"
         ;;
     retrospective)

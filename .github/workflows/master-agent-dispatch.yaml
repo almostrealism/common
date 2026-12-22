@@ -21,7 +21,8 @@ name: "Master Agent Dispatch"
 # workflow per lifecycle event keeps the Actions UI navigable; a separate file
 # per job multiplies the sidebar without separating anything. Every job added
 # since — test coverage, consolidation, concept alignment, performance, PDSL migration,
-# retrospective, agent autonomy — belongs
+# retrospective, agent autonomy, the post-merge defect sweep, the stalled-pull-request
+# round — belongs
 # here for the same reason.
 #
 # Each job keeps its own concurrency group, so they still serialize
@@ -86,6 +87,8 @@ on:
           - "backlog-triage"
           - "security"
           - "autonomy"
+          - "defect-sweep"
+          - "stalled-pr"
       force:
         description: "Submit even if at capacity or one ran recently"
         required: false
@@ -152,6 +155,16 @@ on:
         type: boolean
       ignore_interval_autonomy:
         description: "Run the agent-autonomy round even if its minimum interval has not passed (a round still in progress blocks it)"
+        required: false
+        default: false
+        type: boolean
+      ignore_interval_defect_sweep:
+        description: "Run the post-merge defect sweep even if its minimum interval has not passed (a round still in progress blocks it)"
+        required: false
+        default: false
+        type: boolean
+      ignore_interval_stalled_pr:
+        description: "Run the stalled-pull-request round even if its minimum interval has not passed (a round still in progress blocks it)"
         required: false
         default: false
         type: boolean
@@ -1222,7 +1235,7 @@ jobs:
       force: ${{ github.event.inputs.force || 'false' }}
       ignore-interval: ${{ github.event.inputs.ignore_interval_retrospective || 'false' }}
       prompt: retrospective
-      template-vars: '{"REVIEW_SINCE": "14 days ago", "QA_PREFIXES": "qa/docs- qa/defect- qa/flaky- qa/coverage- qa/consolidate- qa/concept- qa/generalize- qa/performance- qa/pdsl- qa/retro- qa/backlog-triage- qa/security- qa/autonomy- qa/master-fix- ci/qa-"}'
+      template-vars: '{"REVIEW_SINCE": "14 days ago", "QA_PREFIXES": "qa/docs- qa/defect- qa/flaky- qa/coverage- qa/consolidate- qa/concept- qa/generalize- qa/performance- qa/pdsl- qa/retro- qa/backlog-triage- qa/security- qa/autonomy- qa/master-fix- qa/post-merge-sweep- qa/stalled-pr- ci/qa-"}'
       protect-test-files: "true"
       enforce-changes: "true"
       max-enforce-changes-retries: "0"
@@ -1413,6 +1426,118 @@ jobs:
       max-enforce-changes-retries: "0"
       phase-configs: '{"primary": {"runner": "claude", "model": "opus", "effort": "max", "provider": "anthropic"}}'
       description: "Give agents one more piece of control over their own compute allocation"
+      controller-url: ${{ vars.FLOWTREE_CONTROLLER_URL }}
+      cf-access-client-id: ${{ vars.FLOWTREE_CF_ACCESS_CLIENT_ID }}
+    secrets:
+      FLOWTREE_CF_ACCESS_CLIENT_SECRET: ${{ secrets.FLOWTREE_CF_ACCESS_CLIENT_SECRET }}
+
+  # ── Post-Merge Defect Sweep (pilot) ──────────────────────
+  # Sweeps the code merged since the previous sweep for defects, which no other
+  # round looks at: the defect hunt is deliberately unscoped in time, the
+  # documentation round reads recent merges only for drift, and a master-fix
+  # round starts only from a test that already fails. It splits the window's
+  # merges into areas, verifies each candidate by a failing reproduction or an
+  # exact code reading, checks the open backlog before filing, and files each
+  # verified defect as a backlog task carrying its evidence and the merge that
+  # introduced it. Unverified candidates stay in its memory, never the tracker.
+  #
+  # The backlog already grows faster than it is triaged, so the sweep is bounded
+  # in what it files: only verified defects, at most ten a sweep (the rest are
+  # listed in its summary), each with a priority set from its impact rather than
+  # the default — which is why it holds the planner role, the tracker's
+  # condition for setting a priority on a new task. It never sets a stage or a
+  # release. Its summary counts the candidates it rejected, and why.
+  #
+  # Tracker-only, like backlog-triage: it changes no files, not even a
+  # vendor-promotion log entry, so a run commits nothing and opens no pull
+  # request; it carries no enforce-changes. Every 3 days, a pilot on the shared
+  # MAX_OPEN_PRS. Pins claude/opus, as the defect hunt does: verifying a
+  # candidate is adversarial work. Its template is the built-in
+  # post-merge-sweep, so a consuming repository adopts it with a caller of
+  # its own, naming its tracker project in template-vars.
+  post-merge-sweep:
+    if: >-
+      github.event_name != 'workflow_dispatch' ||
+      github.event.inputs.agent == 'all' ||
+      github.event.inputs.agent == 'defect-sweep'
+    permissions:
+      contents: write
+      pull-requests: write
+
+    # Serialize so two merges landing together cannot both pass the gate.
+    concurrency:
+      group: post-merge-sweep
+      cancel-in-progress: false
+
+    uses: ./.github/workflows/qa-round.yaml
+    with:
+      round-name: "post-merge-sweep"
+      branch-prefix: "qa/post-merge-sweep-"
+      min-interval-days: 3
+      # The workflow's MAX_OPEN_PRS; see the note above the jobs.
+      max-open-prs: 14
+      force: ${{ github.event.inputs.force || 'false' }}
+      ignore-interval: ${{ github.event.inputs.ignore_interval_defect_sweep || 'false' }}
+      prompt: post-merge-sweep
+      template-vars: '{"TRACKER_PROJECT": "Common"}'
+      # Setting a priority on a task it files needs the planner role.
+      tracker-capabilities: planner
+      phase-configs: '{"primary": {"runner": "claude", "model": "opus", "provider": "anthropic"}}'
+      description: "Sweep recently merged code for defects and file each verified one"
+      controller-url: ${{ vars.FLOWTREE_CONTROLLER_URL }}
+      cf-access-client-id: ${{ vars.FLOWTREE_CF_ACCESS_CLIENT_ID }}
+    secrets:
+      FLOWTREE_CF_ACCESS_CLIENT_SECRET: ${{ secrets.FLOWTREE_CF_ACCESS_CLIENT_SECRET }}
+
+  # ── Stalled Pull Requests (pilot) ────────────────────────
+  # For every open pull request labelled "ci: stalled" for a day, or open for a
+  # week, writes one comment a person can act on in a minute: what blocks the
+  # merge (a conflict, failing or unreadable checks, unanswered review threads,
+  # a companion pull request, a pending rescue branch, an owner-only verdict),
+  # what the last passes changed, and the one decision it needs from a person.
+  # Everything but that last sentence is gathered without an agent by the
+  # leads-script, tools/ci/stalled-pr-digest.py, which also leaves out a pull
+  # request whose facts have not changed since its last comment. require-leads
+  # means a run with nothing to say submits no job at all.
+  #
+  # It changes no files and pushes nothing. Posting waits on a tool: ar-manager
+  # cannot yet post a top-level pull request comment, so until it can, the
+  # round delivers each comment's text in its summary message and memory; the
+  # prompt names the step. Daily, a pilot on the shared MAX_OPEN_PRS. The
+  # digest reads check runs and commit statuses, so the caller grants
+  # checks: read and statuses: read for the collect step to receive them. The
+  # template is the built-in stalled-pr, so a consuming repository adopts it
+  # with a thin caller of its own, naming its tracker project in template-vars.
+  stalled-pr:
+    if: >-
+      github.event_name != 'workflow_dispatch' ||
+      github.event.inputs.agent == 'all' ||
+      github.event.inputs.agent == 'stalled-pr'
+    permissions:
+      contents: write
+      pull-requests: write
+      checks: read
+      statuses: read
+
+    # Serialize so two merges landing together cannot both pass the gate.
+    concurrency:
+      group: stalled-pr
+      cancel-in-progress: false
+
+    uses: ./.github/workflows/qa-round.yaml
+    with:
+      round-name: "stalled-pr"
+      branch-prefix: "qa/stalled-pr-"
+      min-interval-days: 1
+      # The workflow's MAX_OPEN_PRS; see the note above the jobs.
+      max-open-prs: 14
+      force: ${{ github.event.inputs.force || 'false' }}
+      ignore-interval: ${{ github.event.inputs.ignore_interval_stalled_pr || 'false' }}
+      prompt: stalled-pr
+      leads-script: tools/ci/stalled-pr-digest.py
+      require-leads: "true"
+      template-vars: '{"TRACKER_PROJECT": "Common"}'
+      description: "Say what blocks each stalled pull request and the one decision it needs"
       controller-url: ${{ vars.FLOWTREE_CONTROLLER_URL }}
       cf-access-client-id: ${{ vars.FLOWTREE_CF_ACCESS_CLIENT_ID }}
     secrets:

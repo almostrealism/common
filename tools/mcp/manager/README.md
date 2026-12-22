@@ -278,6 +278,53 @@ carries the original for comparison plus a `notice` about the feature's state.
 See [Memory Text: Original vs Reformulated](#memory-text-original-vs-reformulated)
 for the full contract.
 
+### FlowTree memory channels
+
+A *channel* is a named place inside a workspace, with no repository and no
+branch. (It is a FlowTree memory channel, unrelated to Slack channels.) Any
+agent in the workspace can store memories in it and post messages to it, and
+a workstream can **subscribe** to channels, whose memories then join its own
+reads. The channel's workspace is always the caller's own: the workspace of a
+scoped token, or for an unscoped token the workspace of the named (or the
+token's) workstream. A scoped caller cannot name another workspace.
+
+| Tool / parameter | What it does |
+|------------------|--------------|
+| `channel_list` (memory-read) | The workspace's channels, each with description, creation, archived flag, memory count, latest write and subscriber count |
+| `channel_update` (write, operator only) | Set a channel's description or archived flag. An archived channel stays readable and refuses new memories and messages |
+| `memory_store(channel=...)` | Store in a channel instead of a branch. A memory has one destination, so `channel` with `repo_url`/`branch` is refused. A new well-formed name creates the channel; the response's `channel_created` catches a typo |
+| `memory_recall(channel=...)` | Search only that channel |
+| `memory_recall` / `workstream_context` / `consult` `include_subscriptions` (default true) | Union the subscribed channels into the read, leaving out what the reading workstream itself wrote. `workstream_context` interleaves channel memories by recency and gives them at most half of `limit`; loops are detected on the branch's own memories only |
+| `memory_namespaces(channel=...)` | Namespace counts of a channel |
+| `send_message(channel=...)` | Post to the channel instead of the workstream. Like `memory_store`, a new well-formed name creates the channel (`channel_created`) and an archived channel refuses the message. Every subscriber receives it in its own conversation; sends are rate-limited per workstream (`retry_after_seconds` on refusal) |
+| `await_message(channel=...)` / `mailbox_peek(channel=...)` | Read a channel's conversation directly |
+| `workstream_register` / `workstream_update_config` `subscribed_channels`, `syndication_channels` | Comma list or JSON array; empty leaves the list unchanged, `"[]"` clears it. A subscription entry ending in `+slack` also posts channel messages to the workstream's Slack channel |
+| `workspace_update_config` `syndication_daily_limit`, `syndication_enabled` | The workspace's daily cap on job summaries and its on/off switch |
+
+Every memory read through these tools carries `channel` (`null` for a branch
+memory); a channel memory also carries `origin_workstream_id` and the
+`origin_repo_url`/`origin_branch` of the workstream that wrote it. `memory_recall`
+sets `recall_truncated` when a subscription search ran out of candidates.
+
+**Consult tiers.** A channel note has no branch, so the branch rules do not
+apply: it is tier B inside the recency window and C outside it. A note
+written by a workstream on another repository is not checked against this
+repository's snapshot (its names are that repository's, not this one's).
+
+**Names.** `^[a-z0-9][a-z0-9-]{1,62}$` after trimming and lower-casing; the
+prefixes `ws-` and `job-` are reserved.
+
+**Syndication.** When a job on a workstream with `syndication_channels` ends
+(SUCCESS, FAILED, DEGRADED or BLOCKED), the controller calls `job_syndicate`
+with its own token (scope `syndicate`, which job tokens never carry; the tool
+also refuses any token bound to a workstream or job). One consult synthesis
+answers a fixed question about the job from its own record, memories and
+messages, the citation verifier drops unsupported sentences, and the summary
+is stored in namespace `syndication` of each channel, tagged `syndicated`,
+`status:<status>` and `prompt:<version>`, with a provenance footer. A channel
+that already holds the job's summary for the current prompt version is
+skipped; an answer of `NOTHING-TO-REPORT` stores nothing.
+
 ### Enforcement loops in `workstream_context`
 
 When a branch goes round an enforcement loop — an agent edits, a rule rejects, a
@@ -364,8 +411,9 @@ so the caller can confirm it.
 |------|---------|------------------|---------------|-------------------|
 | `organizational_placement_enabled` | off | `enforceOrganizationalPlacement` | `organizationalPlacementEnabled` | Organizational placement review of new files. Forwarded only when `True`; an omitted or `False` flag leaves it off |
 | `object_oriented_review_enabled` | **on** | `objectOrientedReviewEnabled` | `objectOrientedReviewEnabled` | `ObjectOrientedDesignRule`: a single design-review session over the changed production classes a deterministic risk gate flags. Always forwarded, so `False` switches it off for a job. Takes effect only while `review_enabled` is also `True` |
+| `hpc_design_review_enabled` | **on** | `hpcDesignReviewEnabled` | `hpcDesignReviewEnabled` | `HpcDesignReviewRule`: an adversarial HPC design review of the changed classes a deterministic risk gate flags — a brainstorm session writes branch-specific hypotheses of how the diff could break the HPC design rules while looking compliant, and a fresh hunt session, given only those hypotheses, checks and fixes them. No session when nothing is flagged. Always forwarded, so `False` switches it off for a job. Takes effect only while `review_enabled` is also `True` |
 
-Both are job-level settings; there is no workstream or workspace default for them.
+All three are job-level settings; there is no workstream or workspace default for them.
 Organizational placement stays off unless a submission requests it. The
 object-oriented design review is on by default, and the risk gate keeps its cost
 low by spending a session only on classes whose design it flags; a submission can
@@ -562,10 +610,63 @@ tools, before any PR lookup is routed to it. A workstream resolved from `target_
 alone is read only when it is in the caller's scope. Anything outside that scope is
 neither read nor described in a refusal, and the controller decides the submission.
 
-`queue_behind_inflight=true` submits anyway, for a caller who has decided the new work
-must follow the in-flight job — it does not reorder or wait, it simply submits now.
-Unlike `sensitive_file_protection_enabled` / `skip_agent_permission_prompts`, this is a
-normal caller decision, not a capability escalation, so an in-flight agent may set it.
+`concurrent_on_branch=true` submits anyway, for a caller who has decided the new job
+should run beside the in-flight one (for example, work on disjoint files). It does not
+reorder or wait: the job starts now. To run *after* the in-flight work, wait for that
+job to finish (`workstream_get_job`) and submit then. Unlike
+`sensitive_file_protection_enabled` / `skip_agent_permission_prompts`, this is a normal
+caller decision, not a capability escalation, so an in-flight agent may set it. The
+removed `queue_behind_inflight` flag, whose name promised the queueing it never did, is
+refused by name.
+
+### Submission preflight
+
+Before anything is sent to the controller, `workstream_submit_task` also refuses a job
+whose purpose is already void or whose instructions point at something that does not
+exist. Each refusal carries a machine-readable `refusal` code:
+
+- `unknown-id` / `unverifiable-id` — the prompt names a task, job or workstream id
+  (an id written beside one of those words) that does not resolve. Near matches are
+  listed. The prompt is never rewritten.
+- `too-many-ids` — the prompt names more task, job or workstream ids than one
+  submission checks (20); it is refused whole rather than checked in part.
+- `preflight:task-closed`, `preflight:task-declined`, `preflight:task-merged` — the
+  `task_id` given is closed, declined, or its workstream's pull request merged after
+  the task was last updated. Without `task_id`, every task the prompt names gets the
+  same check; with it, other tasks the prompt names are context. `preflight:unverifiable` — the
+  task record or that pull request lookup could not be read (the tracker, GitHub or the
+  controller did not answer, or reported a merged pull request without its merge time), so
+  the job is not dispatched on an unchecked assumption.
+- `preflight:plan-not-approved` — the prompt asks to implement a `docs/plans/` document
+  whose header status is not `approved` or `in-progress`, including a document read
+  with no front matter or an invalid status (only an unreadable document passes).
+- `invalid-deliverable` — `deliverable` is not `commit`, `commit:<path-glob>` or
+  `report`. A declared deliverable travels with the job; a job that ends without it is
+  FAILED with `deliverableMissing=` in its error.
+
+Every submission records `submittedBy` (the caller's token label and MCP session id),
+so the controller's job record tells an orchestrator's jobs apart from CI's. It is
+attribution only: the session id is client-chosen (the server is stateless and does not
+validate it) and `/api/submit` stores the field unauthenticated, so nothing may isolate
+sessions or enforce limits by it.
+
+### Action log
+
+Every tool call is appended to a JSONL action log (`AR_MANAGER_ACTION_LOG`, default
+`~/.config/ar/action-log.jsonl`): caller, tool, arguments (long strings recorded as a
+hash, length and head; a submitted prompt always recorded that way, with a head of at
+most half its text, so it is never kept whole; secret templates redacted), outcome (`ok`, `refused` or
+`error`) with the refusal code (a rate-limited call is `refused` with code
+`rate-limited`; a request the HTTP limiter refuses before any tool runs is
+recorded with `tool` null, no arguments, and a `refusals` count, at most once
+per caller per minute; refusals counted in between are written once the caller's
+minute closes, on its next request or the limiter's once-a-minute sweep) and text, the ids the call read (every `*_id`/`*_ids` argument and
+`blocked_by`, string, integer or list) and created, and the FlowTree job ids it
+named or created. The file is created owner-only (`0600`, a wider existing file is narrowed).
+The server refuses to start when a registered tool is not wrapped by the log.
+`action_log_query` (excluded from agent allowlists; refuses job tokens and
+workspace-scoped tokens, since the log covers every workspace) filters it by
+caller, tool, time range, outcome and job id.
 
 The same labels are surfaced in the read tools so the signal is visible before a
 submission is even attempted: `workstream_get_status` and `workstream_context` add a
@@ -1070,7 +1171,17 @@ unscoped/superadmin token.
 ### Security
 
 - Timing-safe token comparison (`hmac.compare_digest`)
-- Per-client rate limiting (60 req/min sliding window)
+- The `Authorization` scheme is read case-insensitively (`Bearer`, `bearer`), in one
+  place, so authentication and the rate limiter always see the same caller
+- Per-caller rate limiting (60 req/min sliding window), keyed per job for a job's
+  temporary token and per token and MCP session for a static token, so one busy
+  session does not throttle another. The session id is client-chosen, so every
+  session of a static token also counts against a token-wide bucket of four times
+  the per-caller limit, which rotating session ids cannot lift. A once-a-minute sweep drops
+  every bucket with no request inside the window, so rotating session ids or addresses cannot
+  grow the limiter's memory either. A refused call gets a structured 429 body
+  (`rate_limited`, `retry_after`, `limit_per_minute`). A GitHub rate limit reached
+  through the controller proxy is returned the same way, never as an empty success.
 - Tools withheld from agent jobs that change shared state (workspace and
   controller configuration, archiving and deleting workstreams, host-side secret
   rendering, tracker deletions and project or release changes) refuse a job's

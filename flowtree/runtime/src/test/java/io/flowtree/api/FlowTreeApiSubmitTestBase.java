@@ -72,6 +72,11 @@ public abstract class FlowTreeApiSubmitTestBase extends TestSuiteBase {
         return conn;
     }
 
+    /** Read the body of a successful response from an HTTP connection. */
+    protected static String readBody(HttpURLConnection conn) throws IOException {
+        return new String(conn.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+    }
+
     /** Read the error stream from an HTTP connection. */
     protected static String readErrorBody(HttpURLConnection conn) throws IOException {
         return new String(conn.getErrorStream().readAllBytes(), StandardCharsets.UTF_8);

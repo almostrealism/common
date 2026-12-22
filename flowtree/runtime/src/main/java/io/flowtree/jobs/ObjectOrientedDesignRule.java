@@ -16,19 +16,12 @@
 
 package io.flowtree.jobs;
 
-import io.flowtree.git.GitOperations;
-
-import java.io.File;
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Set;
 import java.util.StringJoiner;
 import java.util.stream.Collectors;
@@ -90,12 +83,16 @@ import java.util.stream.Collectors;
  * content-protection rules and before the staging and commit-message checks, so its session cannot
  * exhaust the job's enforcement budget before those rules run.</p>
  *
+ * <p>The class selection, ledger, verdict-file handling and metering it shares with the other
+ * changed-class reviews live in {@link ChangedClassReviewRule}.</p>
+ *
  * @see ObjectOrientedRiskGate
  * @see ObjectOrientedReviewLedger
+ * @see ChangedClassReviewRule
  * @see ReviewRule
  * @see EnforcementRunner
  */
-class ObjectOrientedDesignRule implements EnforcementRule {
+class ObjectOrientedDesignRule extends ChangedClassReviewRule {
 
     /** Repository-relative file each review session appends its verdict to; scratch space, never committed. */
     static final String VERDICT_PATH = ".flowtree/oop-review.md";
@@ -139,26 +136,20 @@ class ObjectOrientedDesignRule implements EnforcementRule {
     /** The selection computed on the rule's first evaluation this job; never recomputed. */
     private List<Candidate> selection;
 
-    /** When the current review session's prompt was built, in epoch milliseconds. */
-    private long sessionStartMillis;
-
-    /** The job-wide cost when the current review session's prompt was built. */
-    private double sessionStartCost;
-
     /** The working tree's changed-line count when the current review session's prompt was built. */
     private int sessionStartLines;
 
-    /** Wall-clock time spent in review sessions this job, in milliseconds. */
-    private long reviewMillis;
-
-    /** USD cost of review sessions this job. */
-    private double reviewCost;
-
-    /** The branch's verdict ledger, resolved once per job. */
-    private ObjectOrientedReviewLedger ledger;
-
     @Override
     public String getName() { return "object-oriented-design"; }
+
+    @Override
+    protected String reviewTitle() { return "Object-oriented design review"; }
+
+    @Override
+    protected String verdictPath() { return VERDICT_PATH; }
+
+    @Override
+    protected String ledgerSuffix() { return ".tsv"; }
 
     /**
      * Allows as many sessions per enforcement pass as the runner's per-pass ceiling, so that the
@@ -211,20 +202,18 @@ class ObjectOrientedDesignRule implements EnforcementRule {
         List<Candidate> remaining = unreviewed(job);
         int room = Math.max(0, MAX_CLASSES - reviewed.size());
         pending = remaining.subList(0, Math.min(room, remaining.size()));
-        discardVerdictFiles(job, verdictFiles(pending));
+        discardFiles(job, verdictFiles(pending));
         StringJoiner classes = new StringJoiner(", ");
         for (Candidate candidate : pending) {
-            job.log("Object-oriented design review selected " + candidate.path
+            job.log("Object-oriented design review selected " + candidate.path()
                     + "; signals=" + candidate.signalNames());
-            classes.add(simpleName(candidate.path));
+            classes.add(candidate.simpleName());
         }
         job.harnessStatus().notice("Object-oriented design review session covering "
                 + pending.size() + " class(es): " + classes);
-        sessionStartMillis = System.currentTimeMillis();
-        sessionStartCost = job.getTotalCost();
+        beginSession(job);
         sessionStartLines = changedLineCount(job);
-        String base = job.getBaseBranch() != null ? job.getBaseBranch() : "master";
-        return buildReviewPrompt(pending, base);
+        return buildReviewPrompt(pending, baseBranch(job));
     }
 
     /**
@@ -250,8 +239,8 @@ class ObjectOrientedDesignRule implements EnforcementRule {
 
         sessionsRun++;
         Set<String> files = verdictFiles(pending);
-        recordVerdicts(job, pending, verdictLines(job, files));
-        discardVerdictFiles(job, files);
+        recordVerdicts(job, pending, readLines(job, files));
+        discardFiles(job, files);
         reportSession(job, pending);
         pending = null;
         if (sessionsRun >= MAX_SESSIONS_PER_JOB && !unreviewed(job).isEmpty()) {
@@ -270,56 +259,27 @@ class ObjectOrientedDesignRule implements EnforcementRule {
      * <p>A line that names a class by its full repository-relative path settles that class, which is
      * unambiguous because paths are unique. A line that uses a looser form — a bare simple name, a
      * {@code .java} file name, a path suffix, or a fully-qualified name — settles a class only when it
-     * identifies exactly one pending candidate ({@link #resolve}), so a verdict for one {@code Window}
-     * never silently settles another {@code Window} in a different package that the session did not
-     * review. A looser identifier that matches more than one pending candidate settles none of them,
+     * identifies exactly one pending candidate ({@link #resolve(Collection, String)}), so a verdict
+     * for one {@code Window} never silently settles another {@code Window} in a different package
+     * that the session did not review. A looser identifier that matches more than one pending candidate settles none of them,
      * leaving each to be offered again rather than recorded as reviewed without having been.</p>
      *
      * @param job          the job after the review session
      * @param pending      the classes the session was asked to review
      * @param verdictLines the trimmed verdict lines the session wrote
      */
-    private void recordVerdicts(CodingAgentJob job, List<Candidate> pending, Set<String> verdictLines) {
+    private void recordVerdicts(CodingAgentJob job, List<Candidate> pending, List<String> verdictLines) {
         for (String line : verdictLines) {
-            String stripped = Candidate.stripDecoration(line);
+            String stripped = stripDecoration(line);
             int colon = stripped.indexOf(':');
             if (colon < 0) continue;
-            String word = Candidate.leadingWord(stripped.substring(colon + 1));
+            String word = leadingWord(stripped.substring(colon + 1));
             if (!ObjectOrientedReviewLedger.REVIEW_VERDICTS.contains(word)) continue;
-            Candidate target = resolve(pending, Candidate.stripDecoration(stripped.substring(0, colon)));
+            Candidate target = resolve(pending, stripDecoration(stripped.substring(0, colon)));
             if (target == null) continue;
-            reviewed.add(target.path);
-            ledger(job).record(target.path, target.blobId, word);
-            String after = blobId(job, target.path);
-            if (after != null && !after.equals(target.blobId)) {
-                ledger(job).record(target.path, after, word);
-            }
+            reviewed.add(target.path());
+            settle(job, target, word);
         }
-    }
-
-    /**
-     * Finds the one pending candidate a verdict identifier names: the candidate whose full
-     * repository-relative path it equals, or — failing an exact path — the single candidate it matches
-     * by a looser form. A looser form that matches more than one pending candidate is ambiguous and
-     * resolves to nothing, so a same-named class the session did not review is never settled by
-     * another's verdict.
-     *
-     * @param pending    the classes the session was asked to review
-     * @param identifier the text before a verdict's colon, with decoration removed
-     * @return the one candidate it identifies, or {@code null} when none or more than one match loosely
-     */
-    private static Candidate resolve(List<Candidate> pending, String identifier) {
-        for (Candidate candidate : pending) {
-            if (candidate.matchesPath(identifier)) return candidate;
-        }
-        Candidate loose = null;
-        for (Candidate candidate : pending) {
-            if (candidate.matchesLeniently(identifier)) {
-                if (loose != null) return null;
-                loose = candidate;
-            }
-        }
-        return loose;
     }
 
     /**
@@ -331,12 +291,8 @@ class ObjectOrientedDesignRule implements EnforcementRule {
      * @param reviewedClasses the classes the session covered
      */
     private void reportSession(CodingAgentJob job, List<Candidate> reviewedClasses) {
-        reviewMillis += Math.max(0L, System.currentTimeMillis() - sessionStartMillis);
-        reviewCost += Math.max(0.0, job.getTotalCost() - sessionStartCost);
-        String bound = job.isCostIncomplete() ? " (lower bound: a session's cost was lost)" : "";
         job.harnessStatus().notice("Object-oriented design review so far: " + reviewed.size()
-                + " class(es) reviewed, " + HarnessStatusReporter.formatDuration(reviewMillis)
-                + String.format(Locale.ROOT, ", $%.2f", reviewCost) + bound);
+                + " class(es) reviewed, " + endSession(job));
 
         int primaryLines = reviewedClasses.stream().mapToInt(Candidate::addedLineCount).sum();
         int sessionLines = Math.max(0, changedLineCount(job) - sessionStartLines);
@@ -350,40 +306,6 @@ class ObjectOrientedDesignRule implements EnforcementRule {
     }
 
     /**
-     * Returns an approximate count of the lines the working tree adds relative to the base branch:
-     * the added lines {@code git diff --numstat} reports for tracked files plus the lines of every
-     * untracked, non-ignored file. A rewritten line counts once and deletions are not counted, which
-     * is enough for the proportionality warning it feeds. Package-private and non-{@code static} so
-     * a test can supply canned counts without a git working tree.
-     *
-     * @param job the job whose working tree is measured
-     * @return the added-line count, or {@code 0} when git cannot be read
-     */
-    int changedLineCount(CodingAgentJob job) {
-        String base = job.getBaseBranch() != null ? job.getBaseBranch() : "master";
-        int total = 0;
-        try {
-            for (String line : job.executeGitWithOutput("diff", "--numstat", "origin/" + base).split("\n")) {
-                String[] columns = line.trim().split("\t");
-                if (columns.length >= 3 && columns[0].matches("\\d+")) {
-                    total += Integer.parseInt(columns[0]);
-                }
-            }
-            for (String path : job.executeGitWithOutput("ls-files", "--others", "--exclude-standard").split("\n")) {
-                String trimmed = path.trim();
-                if (trimmed.isEmpty() || GitOperations.isExcludedPath(trimmed)) continue;
-                String content = readContent(job, trimmed);
-                if (content != null) total += (int) content.lines().count();
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        } catch (IOException e) {
-            job.warn("Object-oriented design review: failed to count changed lines: " + e.getMessage());
-        }
-        return total;
-    }
-
-    /**
      * Returns the flagged, unsettled classes not yet reviewed this job.
      *
      * @param job the job whose working tree is inspected
@@ -391,7 +313,7 @@ class ObjectOrientedDesignRule implements EnforcementRule {
      */
     private List<Candidate> unreviewed(CodingAgentJob job) {
         return selection(job).stream()
-                .filter(candidate -> !reviewed.contains(candidate.path))
+                .filter(candidate -> !reviewed.contains(candidate.path()))
                 .collect(Collectors.toList());
     }
 
@@ -405,12 +327,12 @@ class ObjectOrientedDesignRule implements EnforcementRule {
      */
     private List<Candidate> selection(CodingAgentJob job) {
         if (selection != null) return selection;
-        String base = job.getBaseBranch() != null ? job.getBaseBranch() : "master";
+        String base = baseBranch(job);
         selection = new ArrayList<>();
         for (String path : getChangedClasses(job)) {
             Candidate candidate = inspect(job, path, base);
             if (candidate == null) continue;
-            if (ledger(job).isReviewed(candidate.path, candidate.blobId)) continue;
+            if (ledger(job).isReviewed(candidate.path(), candidate.blobId())) continue;
             if (candidate.signals.isEmpty()) continue;
             selection.add(candidate);
         }
@@ -431,203 +353,11 @@ class ObjectOrientedDesignRule implements EnforcementRule {
         String blobId = blobId(job, path);
         if (blobId == null) return null;
         boolean newClass = !existsAtBase(job, path, base);
-        List<String> addedLines = addedLines(job, path, base);
+        List<String> addedLines = addedLines(diff(job, path, base));
         String content = readContent(job, path);
         EnumSet<ObjectOrientedRiskGate.Signal> signals =
-                gate.evaluate(simpleName(path), newClass, addedLines, content);
+                gate.evaluate(ChangedClass.simpleName(path), newClass, addedLines, content);
         return new Candidate(path, blobId, signals, addedLines.size());
-    }
-
-    /**
-     * Returns the git blob id of a class's current content: on selection, the content to be
-     * reviewed; after a session, the content the session left. Package-private and
-     * non-{@code static} so a test can supply canned ids without a git working tree.
-     *
-     * @param job  the job whose working tree holds the class
-     * @param path the repository-relative path of the class
-     * @return the git blob id of the class's current content, or {@code null} on failure
-     */
-    String blobId(CodingAgentJob job, String path) {
-        try {
-            String out = job.executeGitWithOutput("hash-object", path).trim();
-            return out.isEmpty() ? null : out;
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return null;
-        } catch (IOException e) {
-            job.warn("Object-oriented design review: failed to hash " + path + ": " + e.getMessage());
-            return null;
-        }
-    }
-
-    /**
-     * @param job  the job whose working tree holds the class
-     * @param path the repository-relative path of the class
-     * @param base the base branch
-     * @return whether the class exists on {@code origin/base} (so is not new on this branch)
-     */
-    private boolean existsAtBase(CodingAgentJob job, String path, String base) {
-        try {
-            return job.executeGit("cat-file", "-e", "origin/" + base + ":" + path) == 0;
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return true;
-        } catch (IOException e) {
-            return true;
-        }
-    }
-
-    /**
-     * @param job  the job whose working tree holds the class
-     * @param path the repository-relative path of the class
-     * @param base the base branch
-     * @return the lines the branch added to the class, with the diff {@code +} stripped
-     */
-    private List<String> addedLines(CodingAgentJob job, String path, String base) {
-        List<String> added = new ArrayList<>();
-        try {
-            for (String line : job.executeGitWithOutput("diff", "origin/" + base, "--", path).split("\n")) {
-                if (line.startsWith("+") && !line.startsWith("+++")) added.add(line.substring(1));
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        } catch (IOException e) {
-            job.warn("Object-oriented design review: failed to diff " + path + ": " + e.getMessage());
-        }
-        return added;
-    }
-
-    /**
-     * @param job  the job whose working tree holds the class
-     * @param path the repository-relative path of the class
-     * @return the class's current source, or {@code null} when it cannot be read
-     */
-    private String readContent(CodingAgentJob job, String path) {
-        try {
-            return Files.readString(Path.of(job.getWorkingDirectory(), path), StandardCharsets.UTF_8);
-        } catch (IOException e) {
-            return null;
-        }
-    }
-
-    /**
-     * Returns the branch's verdict ledger, resolving it once per job. A job without a working
-     * directory or target branch gets a ledger over no file, which never skips or records.
-     * Package-private and non-{@code static} so a test can redirect it to a temporary file.
-     *
-     * @param job the job whose branch the ledger is for
-     * @return the ledger
-     */
-    ObjectOrientedReviewLedger ledger(CodingAgentJob job) {
-        if (ledger != null) return ledger;
-        ledger = ObjectOrientedReviewLedger.forBranch(job, ".tsv", ObjectOrientedReviewLedger.REVIEW_VERDICTS);
-        return ledger;
-    }
-
-    /**
-     * Returns the existing production Java classes the branch added or modified.
-     *
-     * @param job the job whose working tree is inspected
-     * @return repository-relative paths, new classes first
-     */
-    private List<String> getChangedClasses(CodingAgentJob job) {
-        File root = new File(job.getWorkingDirectory());
-        return job.extractChangedFilePaths().stream()
-                .filter(this::isProductionClass)
-                .filter(path -> new File(root, path).isFile())
-                .distinct()
-                .collect(Collectors.toList());
-    }
-
-    /**
-     * Returns whether a path is a production Java type: a {@code .java} file under a
-     * {@code src/main/java} source root, other than package and module descriptors.
-     *
-     * @param path a repository-relative path
-     * @return whether the path holds a production class
-     */
-    private boolean isProductionClass(String path) {
-        return path.endsWith(".java")
-                && (path.startsWith("src/main/java/") || path.contains("/src/main/java/"))
-                && !path.endsWith("package-info.java")
-                && !path.endsWith("module-info.java");
-    }
-
-    /**
-     * @param path a repository-relative class path
-     * @return the class's simple name, without package or {@code .java} extension
-     */
-    private static String simpleName(String path) {
-        String name = path.substring(path.lastIndexOf('/') + 1);
-        return name.endsWith(".java") ? name.substring(0, name.length() - ".java".length()) : name;
-    }
-
-    /**
-     * Returns the repository-relative verdict files a review session may have written. A session is
-     * told to write the repository-root {@link #VERDICT_PATH}, but an agent that worked from a module
-     * directory writes {@code <module>/.flowtree/oop-review.md} instead; both are checked so a verdict
-     * is never missed because of where it landed.
-     *
-     * @param candidates the classes under review, whose module roots give the files to check
-     * @return the repository-relative verdict files to read and, once read, discard
-     */
-    private Set<String> verdictFiles(List<Candidate> candidates) {
-        Set<String> files = new LinkedHashSet<>();
-        files.add(VERDICT_PATH);
-        for (Candidate candidate : candidates) {
-            String module = moduleRoot(candidate.path);
-            if (!module.isEmpty()) files.add(module + "/" + VERDICT_PATH);
-        }
-        return files;
-    }
-
-    /**
-     * Reads every verdict line in the given files, trimmed and unioned across them.
-     *
-     * @param job   the job whose working tree holds the verdict files
-     * @param files the repository-relative verdict files to read
-     * @return the trimmed verdict lines found, unioned across every verdict file
-     */
-    private Set<String> verdictLines(CodingAgentJob job, Set<String> files) {
-        Set<String> lines = new LinkedHashSet<>();
-        for (String relative : files) {
-            Path verdicts = Path.of(job.getWorkingDirectory(), relative);
-            if (!Files.isRegularFile(verdicts)) continue;
-            try {
-                Files.readAllLines(verdicts, StandardCharsets.UTF_8).stream()
-                        .map(String::trim).forEach(lines::add);
-            } catch (IOException e) {
-                job.warn("Object-oriented design review: failed to read " + relative + ": " + e.getMessage());
-            }
-        }
-        return lines;
-    }
-
-    /**
-     * Deletes the given verdict files after a session's lines have been read, so a verdict never
-     * outlives the session that wrote it. The files are git-ignored scratch; a leftover line would
-     * otherwise be read by a later session or job and settle a class it never reviewed.
-     *
-     * @param job   the job whose working tree holds the verdict files
-     * @param files the repository-relative verdict files to delete
-     */
-    private void discardVerdictFiles(CodingAgentJob job, Set<String> files) {
-        for (String relative : files) {
-            try {
-                Files.deleteIfExists(Path.of(job.getWorkingDirectory(), relative));
-            } catch (IOException e) {
-                job.warn("Object-oriented design review: failed to clear " + relative + ": " + e.getMessage());
-            }
-        }
-    }
-
-    /**
-     * @param path a repository-relative class path
-     * @return the module root (the part before {@code /src/main/java/}), or empty for a root module
-     */
-    private static String moduleRoot(String path) {
-        int src = path.indexOf("/src/main/java/");
-        return src > 0 ? path.substring(0, src) : "";
     }
 
     /**
@@ -654,7 +384,7 @@ class ObjectOrientedDesignRule implements EnforcementRule {
         sb.append("procedural; treat the existing shape of each class as suspect, not as a given.\n\n");
         sb.append("CLASSES TO REVIEW (each with the design signals that flagged it):\n");
         for (Candidate candidate : candidates) {
-            sb.append("  ").append(candidate.path).append("  [").append(candidate.signalDescriptions()).append("]\n");
+            sb.append("  ").append(candidate.path()).append("  [").append(candidate.signalDescriptions()).append("]\n");
         }
         sb.append("\nReview each class in turn. For each one:\n\n");
         sb.append("STEP 1 - Read. Read the whole class, every supertype and interface it extends or ");
@@ -731,13 +461,7 @@ class ObjectOrientedDesignRule implements EnforcementRule {
      * One changed production class considered for review, with the git blob id of its current
      * content and the design signals the gate fired on it.
      */
-    static final class Candidate {
-
-        /** The repository-relative path of the class. */
-        private final String path;
-
-        /** The git blob id of the class's current content. */
-        private final String blobId;
+    static final class Candidate extends ChangedClass {
 
         /** The design signals the gate fired on the class. */
         private final EnumSet<ObjectOrientedRiskGate.Signal> signals;
@@ -753,8 +477,7 @@ class ObjectOrientedDesignRule implements EnforcementRule {
          */
         Candidate(String path, String blobId, EnumSet<ObjectOrientedRiskGate.Signal> signals,
                   int addedLineCount) {
-            this.path = path;
-            this.blobId = blobId;
+            super(path, blobId);
             this.signals = signals;
             this.addedLineCount = addedLineCount;
         }
@@ -766,13 +489,6 @@ class ObjectOrientedDesignRule implements EnforcementRule {
          * @return the added-line count
          */
         int addedLineCount() { return addedLineCount; }
-
-        /**
-         * Returns the class's repository-relative path.
-         *
-         * @return the repository-relative path of the class
-         */
-        String path() { return path; }
 
         /**
          * Returns the signals that flagged the class.
@@ -801,74 +517,6 @@ class ObjectOrientedDesignRule implements EnforcementRule {
             StringJoiner joiner = new StringJoiner("; ");
             for (ObjectOrientedRiskGate.Signal signal : signals) joiner.add(signal.description());
             return joiner.toString();
-        }
-
-        /** The simple name of this class, without package or {@code .java} extension. */
-        private String simpleName() { return ObjectOrientedDesignRule.simpleName(path); }
-
-        /**
-         * Whether a verdict identifier is this class's full repository-relative path. Paths are
-         * unique, so a path identifier names exactly this class and settles it unambiguously.
-         *
-         * @param identifier the text before a verdict's colon, with decoration already removed
-         * @return whether it is this class's full repository-relative path
-         */
-        boolean matchesPath(String identifier) { return identifier.equals(path); }
-
-        /**
-         * Whether a verdict identifier names this class by a looser form than its full path: its bare
-         * simple name, its simple name with the {@code .java} suffix, a path ending in that file name,
-         * or a fully-qualified name ending in that simple name.
-         *
-         * <p>A session writes the class name in whatever form reads naturally into the markdown scratch
-         * file, so these looser forms must be recognised or a verdict the rule cannot read becomes a
-         * class it never settles and reviews again and again. But a looser form can name more than one
-         * class — two {@code Window} classes in different packages share a simple name, a file name, and
-         * an FQN suffix — so the rule settles a class by a looser form only when it matches exactly one
-         * pending candidate ({@link ObjectOrientedDesignRule#resolve}). The verdict word after the first
-         * colon must still be exactly {@code CLEAN} or {@code FIXED}; any other word leaves the class
-         * unsettled.</p>
-         *
-         * @param identifier the text before a verdict's colon, with decoration already removed
-         * @return whether the identifier names this class by a non-path form
-         */
-        boolean matchesLeniently(String identifier) {
-            String simple = simpleName();
-            return identifier.equals(simple)
-                    || identifier.equals(simple + ".java")
-                    || identifier.endsWith("/" + simple + ".java")
-                    || identifier.endsWith("." + simple);
-        }
-
-        /**
-         * Removes markdown bullets, emphasis, backticks and surrounding whitespace that a session may
-         * wrap a verdict line or identifier in, so the identifier and verdict can be read plainly. Both
-         * ends are stripped: an emphasised identifier such as {@code **Window**} leaves decoration after
-         * the name as well as before it, and a trailing {@code **} left on the identifier would stop it
-         * matching the class.
-         *
-         * @param text a verdict line or the identifier portion of one
-         * @return the text without leading or trailing markdown decoration
-         */
-        static String stripDecoration(String text) {
-            return text.replace("`", "")
-                    .replaceAll("^[\\s\\-*>#.]+", "")
-                    .replaceAll("[\\s*>#]+$", "")
-                    .trim();
-        }
-
-        /**
-         * Returns the verdict word a line carries after the class's colon.
-         *
-         * @param text the portion of a verdict line after the class's colon
-         * @return its leading run of letters, upper-cased, or empty when it starts with no letter
-         */
-        static String leadingWord(String text) {
-            int start = 0;
-            while (start < text.length() && !Character.isLetter(text.charAt(start))) start++;
-            int end = start;
-            while (end < text.length() && Character.isLetter(text.charAt(end))) end++;
-            return text.substring(start, end).toUpperCase(Locale.ROOT);
         }
     }
 }

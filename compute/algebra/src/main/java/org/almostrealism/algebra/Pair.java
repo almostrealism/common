@@ -180,7 +180,7 @@ public class Pair extends PackedCollection {
 	 * @return the first value
 	 */
 	public double getX() {
-		return getMem().toArray(getOffset(), 2)[0];
+		return toArray(0, 2)[0];
 	}
 
 	/**
@@ -189,7 +189,7 @@ public class Pair extends PackedCollection {
 	 * @return the second value
 	 */
 	public double getY() {
-		return getMem().toArray(getOffset(), 2)[1];
+		return toArray(0, 2)[1];
 	}
 
 	/** Returns the first value (A). Alias for {@link #getX()}. @return the first value */

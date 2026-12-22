@@ -46,7 +46,7 @@ _QA_SCRIPTS = [
 # gate like every QA round; promoting one to a full-cadence round means
 # removing it here.
 _PILOTS = ("flaky-qa", "concept-qa", "generalization-qa", "backlog-triage", "security-qa",
-           "autonomy-qa")
+           "autonomy-qa", "post-merge-sweep", "stalled-pr")
 
 # The jobs that start planning rounds, which share the MAX_PROJECT_BRANCHES
 # limit and so must share one concurrency group.
@@ -220,6 +220,8 @@ class MasterAgentDispatchTests(unittest.TestCase):
             "backlog-triage": 1,
             "security-qa": 7,
             "autonomy-qa": 8,
+            "post-merge-sweep": 3,
+            "stalled-pr": 1,
         }
         actual = {name: int(job["env"]["MIN_INTERVAL_DAYS"])
                   for name, job in self.qa_jobs.items()}
@@ -1266,16 +1268,20 @@ class MasterAgentDispatchTests(unittest.TestCase):
         `ready` stage and the active release). It is a privilege, so it is
         granted to exactly the rounds whose prompt performs that raise: the
         master-fix round (in master-failure-dispatch.yaml) and the backlog-triage
-        round, and no other QA round. A grant spreading to every round is what
-        this pins against."""
+        round — and to the post-merge defect sweep, which sets a priority on each
+        task it files, a field the tracker lets only a planner set — and no
+        other QA round. A grant spreading to every round is what this pins
+        against."""
         granted = {name for name, caller in self.jobs.items()
                    if caller.get("uses", "").endswith("qa-round.yaml")
                    and str(caller.get("with", {}).get("tracker-capabilities", "")).strip()}
-        self.assertEqual({"backlog-triage"}, granted,
-                         "only backlog-triage should grant a tracker role among the "
-                         "master-agent-dispatch QA rounds")
+        self.assertEqual({"backlog-triage", "post-merge-sweep"}, granted,
+                         "only backlog-triage and the post-merge defect sweep should "
+                         "grant a tracker role among the master-agent-dispatch QA rounds")
         self.assertEqual(
             "planner", self.jobs["backlog-triage"]["with"]["tracker-capabilities"])
+        self.assertEqual(
+            "planner", self.jobs["post-merge-sweep"]["with"]["tracker-capabilities"])
 
         with open(_MASTER_FAILURE) as f:
             master_fix = yaml.safe_load(f)["jobs"]["master-fix"]
