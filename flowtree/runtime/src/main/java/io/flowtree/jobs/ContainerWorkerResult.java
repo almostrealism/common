@@ -45,6 +45,16 @@ import java.util.Base64;
  * <p>The encoded output is Base64-encoded so the line is newline-safe and a multi-line
  * transcript never splits the framed record.</p>
  *
+ * <p>A worker image built before this framing (an install run with {@code --no-build}
+ * keeps the image it already has) writes the earlier result line instead: the same
+ * marked prefix, then the agent exit code and the Base64 session id, prompt and output
+ * separated by single spaces, where the current line carries a single Base64 value. {@link #parseLine(String)} still accepts that
+ * line and restores it as the {@link CodingAgentJobOutput} it was copied from, with an
+ * absent session id or prompt as the empty string the earlier format wrote for it.
+ * The reverse is not readable: a host running code from before this framing ignores the
+ * new result line, so the worker image must never be newer than the host Server, which
+ * the host install ensures by building the images and swapping the Server together.</p>
+ *
  * @author  Michael Murray
  * @see CodingAgentJobWorker
  */
@@ -58,6 +68,9 @@ public class ContainerWorkerResult {
 
 	/** Leading marker that distinguishes the result line from agent logging. */
 	private static final String RESULT_PREFIX = CONTROL_MARKER + "flowtree-worker-result ";
+
+	/** The number of space-separated values after {@link #RESULT_PREFIX} in an earlier worker image's line. */
+	private static final int LEGACY_FIELD_COUNT = 4;
 
 	/** The liveness line the worker emits while the job runs. */
 	public static final String HEARTBEAT_LINE = CONTROL_MARKER + "flowtree-worker-heartbeat";
@@ -96,7 +109,8 @@ public class ContainerWorkerResult {
 	}
 
 	/**
-	 * Decodes a framed result line produced by {@link #encodeLine()}.
+	 * Decodes a framed result line produced by {@link #encodeLine()}, or the result line
+	 * of an earlier worker image (see the class notes).
 	 *
 	 * @param line  a line read from the container's standard output.
 	 * @return  the decoded result, or {@code null} if the line is not a result line
@@ -105,10 +119,12 @@ public class ContainerWorkerResult {
 	public static ContainerWorkerResult parseLine(String line) {
 		if (line == null || !line.startsWith(RESULT_PREFIX)) return null;
 
+		String payload = line.substring(RESULT_PREFIX.length());
+		if (payload.indexOf(' ') >= 0) return parseLegacyPayload(payload);
+
 		String encoded;
 		try {
-			encoded = new String(Base64.getDecoder().decode(
-					line.substring(RESULT_PREFIX.length())), StandardCharsets.UTF_8);
+			encoded = new String(Base64.getDecoder().decode(payload), StandardCharsets.UTF_8);
 		} catch (IllegalArgumentException e) {
 			return null;
 		}
@@ -116,6 +132,31 @@ public class ContainerWorkerResult {
 		if (!encoded.contains(JobOutput.ENTRY_SEPARATOR)) return null;
 		JobOutput output = JobOutput.decode(encoded);
 		return output == null ? null : new ContainerWorkerResult(output);
+	}
+
+	/**
+	 * Decodes the payload of an earlier worker image's result line: the exit code, then
+	 * the Base64 session id, prompt and output. The task id is left empty, because the
+	 * host sets it from its own job before forwarding the output.
+	 *
+	 * @param payload  the text after {@link #RESULT_PREFIX}; it contains a space, which
+	 *                 a single Base64 value never does.
+	 * @return  the decoded result, or {@code null} if the payload is malformed.
+	 */
+	private static ContainerWorkerResult parseLegacyPayload(String payload) {
+		String[] parts = payload.split(" ", LEGACY_FIELD_COUNT);
+		if (parts.length != LEGACY_FIELD_COUNT) return null;
+
+		try {
+			Base64.Decoder decoder = Base64.getDecoder();
+			return new ContainerWorkerResult(new CodingAgentJobOutput("",
+					new String(decoder.decode(parts[2]), StandardCharsets.UTF_8),
+					new String(decoder.decode(parts[3]), StandardCharsets.UTF_8),
+					new String(decoder.decode(parts[1]), StandardCharsets.UTF_8),
+					Integer.parseInt(parts[0])));
+		} catch (IllegalArgumentException e) {
+			return null;
+		}
 	}
 
 	/**
