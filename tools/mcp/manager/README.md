@@ -411,8 +411,9 @@ so the caller can confirm it.
 |------|---------|------------------|---------------|-------------------|
 | `organizational_placement_enabled` | off | `enforceOrganizationalPlacement` | `organizationalPlacementEnabled` | Organizational placement review of new files. Forwarded only when `True`; an omitted or `False` flag leaves it off |
 | `object_oriented_review_enabled` | **on** | `objectOrientedReviewEnabled` | `objectOrientedReviewEnabled` | `ObjectOrientedDesignRule`: a single design-review session over the changed production classes a deterministic risk gate flags. Always forwarded, so `False` switches it off for a job. Takes effect only while `review_enabled` is also `True` |
+| `hpc_design_review_enabled` | **on** | `hpcDesignReviewEnabled` | `hpcDesignReviewEnabled` | `HpcDesignReviewRule`: an adversarial HPC design review of the changed classes a deterministic risk gate flags — a brainstorm session writes branch-specific hypotheses of how the diff could break the HPC design rules while looking compliant, and a fresh hunt session, given only those hypotheses, checks and fixes them. No session when nothing is flagged. Always forwarded, so `False` switches it off for a job. Takes effect only while `review_enabled` is also `True` |
 
-Both are job-level settings; there is no workstream or workspace default for them.
+All three are job-level settings; there is no workstream or workspace default for them.
 Organizational placement stays off unless a submission requests it. The
 object-oriented design review is on by default, and the risk gate keeps its cost
 low by spending a session only on classes whose design it flags; a submission can
