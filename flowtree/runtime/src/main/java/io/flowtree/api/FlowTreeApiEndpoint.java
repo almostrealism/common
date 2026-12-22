@@ -137,6 +137,7 @@ import io.flowtree.submission.PhaseConfigResolver;
  *   <tr><td>GET</td><td>/api/tracker/claimable</td><td>--</td><td>Count the claimable tasks of a tracker release — see {@link TrackerQueryHandler}</td></tr>
  *   <tr><td>POST</td><td>/api/tracker/claim</td><td>{@code {"project","release","workstreamId"}}</td><td>Claim the next ready task of a release for a workstream</td></tr>
  *   <tr><td>GET</td><td>/api/jobs/{jobId}</td><td>--</td><td>Look up a specific job event by ID</td></tr>
+ *   <tr><td>GET</td><td>/api/workstreams/{id}/rescues|/refusal, /api/jobs/{jobId}/rescue.patch</td><td>--</td><td>Failed work: rescued jobs, the standing validation refusal, a kept rescue patch — see {@link JobQueryHandler}</td></tr>
  *   <tr><td>GET</td><td>/api/config/accept-automated-jobs</td><td>--</td><td>Check whether automated job submissions are accepted</td></tr>
  *   <tr><td>POST</td><td>/api/config/accept-automated-jobs</td><td>{@code {"accept":true}}</td><td>Enable or disable automated job submissions</td></tr>
  *   <tr><td>GET</td><td>/api/health</td><td>--</td><td>Health check; response includes {@code server_time} (ISO-8601 UTC)</td></tr>
@@ -1497,8 +1498,6 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
     static String escapeJsonValue(String s) {
         return "\"" + JsonFieldExtractor.escapeJson(s) + "\"";
     }
-
-
 
     /**
      * Builds the archive/unarchive/delete handler bound to this endpoint's
