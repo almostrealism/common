@@ -467,30 +467,14 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * computed when this is called. The records are read as every other read of
 	 * this library reads them (resolved and marked with the current model, see
 	 * {@link #allDetails()}); a store snapshot is released as soon as its
-	 * embedding has been pooled, and every pooled embedding is released before
-	 * this returns or throws.
+	 * embedding has been pooled (see {@link SimilarityLayout#pooled}).
 	 *
 	 * @param dimensions the number of dimensions of the layout
 	 * @return the layout
 	 * @see SimilarityLayout
 	 */
 	public SimilarityLayout toSimilarityLayout(int dimensions) {
-		String modelId = currentModelId();
-		Map<String, PackedCollection> embeddings = new HashMap<>();
-
-		try {
-			allDetails().forEach(d -> {
-				try {
-					embeddings.put(d.getIdentifier(), d.meanPooledEmbedding(modelId));
-				} finally {
-					records.releaseRead(d);
-				}
-			});
-
-			return new SimilarityLayout(embeddings, dimensions);
-		} finally {
-			embeddings.values().stream().filter(Objects::nonNull).forEach(PackedCollection::destroy);
-		}
+		return SimilarityLayout.pooled(allDetails(), currentModelId(), records::releaseRead, dimensions);
 	}
 
 	/**
@@ -1321,10 +1305,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 */
 	public IncrementalSimilarityComputation.Result computeAllSimilaritiesIncremental(
 			double approximateThreshold) {
-		List<WaveDetails> all = allDetails().toList();
-		IncrementalSimilarityComputation computation =
-				new IncrementalSimilarityComputation(factory, all, approximateThreshold);
-		return computation.compute();
+		return new IncrementalSimilarityComputation(factory, allDetails().toList(), approximateThreshold).compute();
 	}
 
 	/**
