@@ -49,17 +49,32 @@ def covers(vulnerability, package, version):
             continue
         if version in affected.get("versions", []):
             return True
-        for rng in affected.get("ranges", []):
-            # TODO(review): only the last introduced/fixed pair is checked; test each interval of a multi-interval range.
-            start, end = None, None
-            for event in rng.get("events", []):
-                if "introduced" in event:
-                    start = version_key(event["introduced"])
-                if "fixed" in event:
-                    end = version_key(event["fixed"])
-            if start is not None and key >= start and (end is None or key < end):
-                return True
+        if any(range_covers(rng, key) for rng in affected.get("ranges", [])):
+            return True
     return False
+
+
+def range_covers(rng, key):
+    """True when any interval of one OSV range includes the version ``key``.
+
+    An OSV range is an ordered event list that may hold several intervals, one
+    per maintained line: each ``introduced`` opens an interval, closed by the
+    next ``fixed`` (exclusive) or ``last_affected`` (inclusive); an interval
+    left open at the end covers every later version.
+    """
+    start = None
+    for event in rng.get("events", []):
+        if "introduced" in event:
+            start = version_key(event["introduced"])
+        elif start is not None and "fixed" in event:
+            if start <= key < version_key(event["fixed"]):
+                return True
+            start = None
+        elif start is not None and "last_affected" in event:
+            if start <= key <= version_key(event["last_affected"]):
+                return True
+            start = None
+    return start is not None and key >= start
 
 
 def summarize(results):

@@ -12,6 +12,7 @@ Audit of every third-party dependency the framework pins or ships. No dependency
 | Input to the scanner | One CycloneDX SBOM per Maven module, built from `mvn dependency:list -DincludeScope=runtime` (39 modules, 282 distinct third-party components) plus a hand-made SBOM of 36 components found inside jars or filed under other coordinates |
 | Natives and shaded code | Listed by hand with `tools/security/list_embedded_components.py` and checked against upstream advisories (section below) |
 
+<!-- TODO(review): the merge list names the two commons-codec pins (one coordinate) but omits slack-api-client/bolt-socket-mode (row 29), and row 46 is not a coordinate. -->
 Totals: 48 pinned or declared coordinates reported as 46 rows (tomcat-embed-core and tomcat-catalina share a row, as do logback-classic and logback-core, and the two commons-codec pins). 282 resolved shipped components were scanned and 28 components embedded in jars were checked by hand. 44 vulnerable component versions matched 199 distinct advisories, 21 of them CVSS 9.0 or higher. 19 rows need action, 27 are held (25 have no known advisory; 2 have a known vulnerability with no fixed release).
 
 Scope note: the scan covers the runtime classpath of each module. Test-scope dependencies are not shipped and were not scanned, apart from the `junit` pin that `engine/utils` ships at compile scope.

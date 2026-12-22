@@ -61,6 +61,52 @@ class SummaryTest(unittest.TestCase):
         self.assertEqual(summarize_osv.row("g:a", "1.0", record)[6], "none")
 
 
+class RangeCoversTest(unittest.TestCase):
+    """Every interval of a multi-interval OSV range is tested, not just the last."""
+
+    TWO_LINES = {"events": [{"introduced": "0"}, {"fixed": "1.0"},
+                            {"introduced": "2.0"}, {"fixed": "2.5"}]}
+
+    def covered(self, rng, version):
+        return summarize_osv.range_covers(rng, summarize_osv.version_key(version))
+
+    def test_earlier_interval(self):
+        self.assertTrue(self.covered(self.TWO_LINES, "0.5"))
+
+    def test_later_interval(self):
+        self.assertTrue(self.covered(self.TWO_LINES, "2.4.9"))
+
+    def test_fixed_bounds_are_exclusive(self):
+        self.assertFalse(self.covered(self.TWO_LINES, "1.0"))
+        self.assertFalse(self.covered(self.TWO_LINES, "2.5"))
+        self.assertTrue(self.covered(self.TWO_LINES, "2.0"))
+
+    def test_gap_between_intervals(self):
+        self.assertFalse(self.covered(self.TWO_LINES, "1.5"))
+
+    def test_open_ended_interval(self):
+        rng = {"events": [{"introduced": "0"}, {"fixed": "1.0"}, {"introduced": "3.0"}]}
+        self.assertTrue(self.covered(rng, "7.1"))
+        self.assertFalse(self.covered(rng, "2.0"))
+
+    def test_last_affected_is_inclusive(self):
+        rng = {"events": [{"introduced": "1.0"}, {"last_affected": "1.4"}]}
+        self.assertTrue(self.covered(rng, "1.4"))
+        self.assertFalse(self.covered(rng, "1.4.1"))
+        self.assertFalse(self.covered(rng, "0.9"))
+
+    def test_empty_range(self):
+        self.assertFalse(self.covered({"events": []}, "1.0"))
+        self.assertFalse(self.covered({}, "1.0"))
+
+    def test_row_counts_advisory_in_earlier_interval(self):
+        vuln = {"id": "GHSA-z", "affected": [{"package": {"name": "g:a"},
+                                               "ranges": [self.TWO_LINES]}]}
+        record = {"modules": {"m"}, "groups": {"CVE-3": 9.8}, "vulns": {"GHSA-z": vuln}}
+        columns = summarize_osv.row("g:a", "0.5", record)
+        self.assertEqual(columns[6], "1.0")
+
+
 class SbomTest(unittest.TestCase):
     """The SBOM carries a purl per component."""
 
