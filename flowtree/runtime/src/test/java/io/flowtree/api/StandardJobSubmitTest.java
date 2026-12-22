@@ -53,8 +53,9 @@ import static org.junit.Assert.assertTrue;
 /**
  * Tests the {@code /flowtree review} standard job end to end: the Slack command
  * renders CI's own review prompt and submits it through the endpoint's
- * {@code /api/submit} path, so the per-PR remediation cap and the
- * one-job-in-flight rule refuse it with a reply saying why.
+ * {@code /api/submit} path, so the one-job-in-flight rule refuses it with a
+ * reply saying why, while the per-PR remediation cap, which pauses auto-dispatch
+ * pending a person, never refuses it and is reset by it.
  */
 public class StandardJobSubmitTest extends FlowTreeApiSubmitTestBase {
 
@@ -206,7 +207,7 @@ public class StandardJobSubmitTest extends FlowTreeApiSubmitTestBase {
         CodingAgentJobFactory factory = (CodingAgentJobFactory) server.queued.get(0);
         assertEquals(StandardJobs.REVIEW_DESCRIPTION, factory.getDescription());
         assertEquals(BRANCH, factory.getTargetBranch());
-        assertEquals("the review counts against the per-PR cap",
+        assertEquals("the review is recorded as a remediation pass",
                 1, remediationStore.get(WORKSTREAM_ID).getPassCount());
         Assert.assertEquals("the review is recorded against the pull request's head",
                 HEAD, remediationStore.get(WORKSTREAM_ID).getLastDispatchedCommit());
@@ -250,10 +251,12 @@ public class StandardJobSubmitTest extends FlowTreeApiSubmitTestBase {
 
     /**
      * Once remediation passes have spent the per-PR cap on the pull request's
-     * head, the review is refused, the reply says why, and nothing is queued.
+     * head and auto-dispatch is paused, the review a person requests is still
+     * submitted: it is the person the cap waits for. It resets the count and the
+     * cap-reached flag, so CI's next pass dispatches again.
      */
     @Test(timeout = 60000)
-    public void capRefusalIsReported() {
+    public void reviewAtTheCapIsSubmittedAndResetsTheCount() {
         int budget = RemediationBudgetGuard.budgetFromEnv();
         for (int i = 0; i < budget; i++) {
             String jobId = "pass-" + i;
@@ -261,12 +264,21 @@ public class StandardJobSubmitTest extends FlowTreeApiSubmitTestBase {
             remediationStore.registerJob(jobId, WORKSTREAM_ID);
             remediationStore.completeJob(jobId, WORKSTREAM_ID, BRANCH, HEAD, true);
         }
+        assertTrue("the cap is reached on the head",
+                remediationStore.get(WORKSTREAM_ID).budgetExhausted(budget));
+        assertTrue(remediationStore.markNotified(WORKSTREAM_ID));
 
         String reply = run("review", CHANNEL);
 
-        assertTrue(reply, reply.contains("was not submitted"));
-        assertTrue(reply, reply.contains("Per-PR remediation cap of " + budget));
-        assertTrue("nothing is queued once the cap refuses", server.queued.isEmpty());
+        assertTrue(reply, reply.startsWith(":rocket: Submitted"));
+        assertFalse(reply, reply.contains("remediation cap"));
+        assertEquals("the review is queued at the cap", 1, server.queued.size());
+        assertTrue(reply, reply.contains(((CodingAgentJobFactory) server.queued.get(0)).getTaskId()));
+        assertEquals("the count restarts with the requested review",
+                1, remediationStore.get(WORKSTREAM_ID).getPassCount());
+        assertFalse("the cap-reached flag clears", remediationStore.get(WORKSTREAM_ID).isNotified());
+        assertFalse("auto-dispatch can resume",
+                remediationStore.get(WORKSTREAM_ID).budgetExhausted(budget));
     }
 
     /** A second review while the first is still waiting for a worker is refused, naming the job. */
@@ -315,6 +327,8 @@ public class StandardJobSubmitTest extends FlowTreeApiSubmitTestBase {
 
         String help = run("help", "C_NONE");
         assertTrue(help, help.contains("`/flowtree review [instructions]`"));
+        assertTrue("the help says the review works while auto-dispatch is paused: " + help,
+                help.contains("Works even when the remediation cap has paused auto-dispatch"));
     }
 
     /**
