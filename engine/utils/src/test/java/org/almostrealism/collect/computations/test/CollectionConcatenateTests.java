@@ -59,6 +59,40 @@ public class CollectionConcatenateTests extends TestSuiteBase {
 	}
 
 	/**
+	 * Builds {@link #INPUTS} collections of shape {@code [2, 600]}, input {@code e} holding
+	 * {@code 10000 e + j} at position {@code j}.
+	 *
+	 * @return the inputs
+	 */
+	private List<PackedCollection> columnInputs() {
+		List<PackedCollection> inputs = new ArrayList<>();
+		for (int e = 0; e < INPUTS; e++) {
+			inputs.add(integers(0, SIZE).add(c(10000.0 * e)).reshape(shape(2, 600)).evaluate());
+		}
+		return inputs;
+	}
+
+	/**
+	 * Evaluates a concatenation of the {@link #columnInputs()} along their second axis and asserts
+	 * it has shape {@code [2, INPUTS * 600]} and places every input's rows side by side, in order.
+	 *
+	 * @param concat the concatenation
+	 */
+	private void assertColumns(CollectionProducer concat) {
+		try (PackedCollection result = concat.evaluate()) {
+			Assert.assertEquals(2, result.getShape().length(0));
+			Assert.assertEquals(INPUTS * 600, result.getShape().length(1));
+			double[] values = result.toArray();
+			for (int i = 0; i < values.length; i++) {
+				int row = i / (INPUTS * 600);
+				int input = (i % (INPUTS * 600)) / 600;
+				int column = i % 600;
+				Assert.assertEquals(10000.0 * input + 600 * row + column, values[i], 0.0);
+			}
+		}
+	}
+
+	/**
 	 * Concatenating {@link #INPUTS} large inputs along their leading axis produces every input as
 	 * a row, in order.
 	 */
@@ -82,24 +116,10 @@ public class CollectionConcatenateTests extends TestSuiteBase {
 	 */
 	@Test(timeout = 120000)
 	public void concatenatesMoreLargeInputsThanAKernelTakesAlongALaterAxis() {
-		List<PackedCollection> inputs = new ArrayList<>();
-		for (int e = 0; e < INPUTS; e++) {
-			inputs.add(integers(0, SIZE).add(c(10000.0 * e)).reshape(shape(2, 600)).evaluate());
-		}
-
+		List<PackedCollection> inputs = columnInputs();
 		try {
 			Producer[] producers = inputs.stream().map(this::cp).toArray(Producer[]::new);
-			try (PackedCollection result = concat(1, producers).evaluate()) {
-				Assert.assertEquals(2, result.getShape().length(0));
-				Assert.assertEquals(INPUTS * 600, result.getShape().length(1));
-				double[] values = result.toArray();
-				for (int i = 0; i < values.length; i++) {
-					int row = i / (INPUTS * 600);
-					int input = (i % (INPUTS * 600)) / 600;
-					int column = i % 600;
-					Assert.assertEquals(10000.0 * input + 600 * row + column, values[i], 0.0);
-				}
-			}
+			assertColumns(concat(1, producers));
 		} finally {
 			inputs.forEach(PackedCollection::destroy);
 		}
@@ -164,6 +184,33 @@ public class CollectionConcatenateTests extends TestSuiteBase {
 			}
 
 			assertRows(concat);
+		} finally {
+			inputs.forEach(PackedCollection::destroy);
+		}
+	}
+
+	/**
+	 * For a limit of 8 arguments, {@link #INPUTS} inputs of shape {@code [2, 600]} concatenated
+	 * along their second axis are divided in order into groups of 7, and each group spans the
+	 * full leading axis and only its own members' columns, so the groups are {@code [2, 4200]}
+	 * except the last, {@code [2, 3000]}. The result still places every input's rows side by side.
+	 */
+	@Test(timeout = 120000)
+	public void explicitLimitGroupsInputsAlongALaterAxis() {
+		List<PackedCollection> inputs = columnInputs();
+		try {
+			Producer[] producers = inputs.stream().map(this::cp).toArray(Producer[]::new);
+			CollectionConcatenateComputation concat = (CollectionConcatenateComputation)
+					CollectionConcatenateComputation.create(shape(2, INPUTS * 600), 1, 8, producers);
+			Assert.assertEquals(6, concat.getInputShapes().length);
+			for (int g = 0; g < 6; g++) {
+				CollectionConcatenateComputation group = (CollectionConcatenateComputation) concat.getInputs().get(g + 1);
+				Assert.assertTrue(group.isGroup());
+				Assert.assertEquals(2, group.getShape().length(0));
+				Assert.assertEquals((g < 5 ? 7 : 5) * 600, group.getShape().length(1));
+			}
+
+			assertColumns(concat);
 		} finally {
 			inputs.forEach(PackedCollection::destroy);
 		}
