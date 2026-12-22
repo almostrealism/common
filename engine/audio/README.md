@@ -607,7 +607,7 @@ hard links to one file are two paths and do form a group.
 ### Internal Data Structures
 
 - `identifiers` map: key (file path) -> identifier (MD5 hash)
-- `detailsCache`: a bounded `FrequencyCache<String, WaveDetails>` keyed by identifier
+- `records` (`LibraryRecords`): the stored `WaveDetails` (the backing store, or a bounded `DetailsCache` keyed by identifier), the persistence index, and every write to them
 - `completeIdentifiers`: a `CompleteIdentifierSet` (an `AbstractSet<String>`) that is the authoritative record of which identifiers have complete data for the current embedding model; it is thread-safe so the analysis worker can add entries while callers scan it
 - `fileIndex` (`ContentIndex`): identifier → every recorded path for that content, populated by `indexFiles()`, the tree-refresh path and `indexFile(File)`. The first existing path is what a lookup resolves to; the rest back the duplicate-group query. A generation counter, advanced only when what an identifier resolves to changes, lets derivations notice when the library has moved on
 - `jobs` (`WaveDetailsJobQueue`): the single background worker that runs analysis jobs highest priority first, with the job counts behind `getProgress()`

@@ -158,6 +158,7 @@ public class Qwen3Tokenizer extends ByteLevelBPETokenizer implements ConsoleFeat
 	 * @throws IOException if one of the three files cannot be read
 	 * @throws IllegalArgumentException if {@code vocab.json} is not an object of integer ids, or
 	 *                                  {@code added_tokens_decoder} is not an object of token objects
+	 *                                  keyed by non-negative integer id
 	 */
 	public static Qwen3Tokenizer fromCheckpoint(String directory) throws IOException {
 		Path path = Paths.get(directory);
@@ -167,7 +168,7 @@ public class Qwen3Tokenizer extends ByteLevelBPETokenizer implements ConsoleFeat
 
 		Map<String, Integer> ids = new HashMap<>();
 		entries.properties().forEach(e -> ids.put(e.getKey(), CheckpointJson.integer(entries, e.getKey())));
-		added.properties().forEach(e -> ids.put(content(added, e.getKey()), Integer.parseInt(e.getKey())));
+		added.properties().forEach(e -> ids.put(content(added, e.getKey()), tokenId(e.getKey())));
 
 		String[] vocab = new String[ids.values().stream().mapToInt(Integer::intValue).max().orElse(-1) + 1];
 		ids.forEach((token, id) -> vocab[id] = token);
@@ -179,7 +180,7 @@ public class Qwen3Tokenizer extends ByteLevelBPETokenizer implements ConsoleFeat
 
 		Qwen3Tokenizer tokenizer = new Qwen3Tokenizer(vocab, new float[vocab.length]);
 		for (String key : added.properties().stream().map(Map.Entry::getKey).toList()) {
-			int id = Integer.parseInt(key);
+			int id = tokenId(key);
 			(flag(added, key, "normalized") ? tokenizer.normalizedAddedTokens : tokenizer.addedTokens)
 					.put(content(added, key), id);
 			if (flag(added, key, "special")) tokenizer.specialAddedTokens.add(id);
@@ -206,6 +207,30 @@ public class Qwen3Tokenizer extends ByteLevelBPETokenizer implements ConsoleFeat
 		}
 
 		return ids[0];
+	}
+
+	/**
+	 * Reads the id an entry of {@code added_tokens_decoder} is keyed by.
+	 *
+	 * @param key the entry's key
+	 * @return the token id
+	 * @throws IllegalArgumentException if the key is not an integer, or is negative
+	 */
+	private static int tokenId(String key) {
+		int id;
+		try {
+			id = Integer.parseInt(key);
+		} catch (NumberFormatException e) {
+			throw new IllegalArgumentException("Expected an integer token id in added_tokens_decoder but found "
+					+ key, e);
+		}
+
+		if (id < 0) {
+			throw new IllegalArgumentException("Expected a non-negative token id in added_tokens_decoder but found "
+					+ key);
+		}
+
+		return id;
 	}
 
 	/**
