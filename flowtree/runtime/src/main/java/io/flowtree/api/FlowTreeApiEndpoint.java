@@ -1162,10 +1162,13 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         if (JsonFieldExtractor.hasField(body, "enforceOrganizationalPlacement"))
             factory.setEnforceOrganizationalPlacement(
                     JsonFieldExtractor.extractBoolean(body, "enforceOrganizationalPlacement"));
-        // Object-oriented design review — disabled by default; opt in explicitly
+        // Object-oriented and HPC design reviews — enabled by default; false switches one off
         if (JsonFieldExtractor.hasField(body, "objectOrientedReviewEnabled"))
             factory.setObjectOrientedReviewEnabled(
                     JsonFieldExtractor.extractBoolean(body, "objectOrientedReviewEnabled"));
+        if (JsonFieldExtractor.hasField(body, "hpcDesignReviewEnabled"))
+            factory.setHpcDesignReviewEnabled(
+                    JsonFieldExtractor.extractBoolean(body, "hpcDesignReviewEnabled"));
         // Retrospective phase — disabled by default; opt in explicitly
         if (JsonFieldExtractor.hasField(body, "retrospectiveEnabled"))
             factory.setRetrospectiveEnabled(
