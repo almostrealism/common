@@ -405,15 +405,18 @@ mcp_source() {
 }
 
 # Copies .mcp.json, .claude/settings.json, tools/mcp and docs/mcp from the
-# checkout to $(mcp_source), leaving out run records and caches.
+# checkout to $(mcp_source), leaving out run records and caches, together with
+# the files ar-commit imports from outside tools/mcp (SUPPORT_PATHS of
+# host_environment.py): the hook checks, their allowlist and the
+# temporary-identifier script.
 stage_mcp_source() {
     local staging="${AGENT_HOME}/mcp.staging" target
     target="$(mcp_source)"
     rm -rf "${staging}"
     mkdir -p "${staging}"
-    # TODO(review): ar-commit imports .claude/hooks/lib and scripts/check-temporary-identifiers.py; stage them or its check fails.
     (cd "${PROJECT_ROOT}" && tar --exclude runs --exclude __pycache__ --exclude .pytest_cache \
-        -cf - .mcp.json .claude/settings.json tools/mcp docs/mcp) | tar -C "${staging}" -xf -
+        -cf - .mcp.json .claude/settings.json tools/mcp docs/mcp .claude/hooks/lib \
+        .claude/hooks/exfil-allowlist.txt scripts/check-temporary-identifiers.py) | tar -C "${staging}" -xf -
     rm -rf "${target}.previous"
     if [ -d "${target}" ]; then
         mv "${target}" "${target}.previous"

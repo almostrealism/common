@@ -80,6 +80,15 @@ PRIMARY_REQUIREMENTS = os.path.join("tools", "mcp", "requirements.txt")
 #: Directory names never copied into the scratch tree a check runs servers from.
 SCRATCH_IGNORED = ("runs", "__pycache__", ".pytest_cache", "venv", ".venv")
 
+#: Files outside ``tools/mcp`` that a server imports at start-up: ``ar-commit``'s
+#: ``commit_check`` loads the hook checks (and their allowlist) and the
+#: temporary-identifier script. ``stage_mcp_source`` in ``install-lib.sh`` stages the same paths.
+SUPPORT_PATHS = (
+    os.path.join(".claude", "hooks", "lib"),
+    os.path.join(".claude", "hooks", "exfil-allowlist.txt"),
+    os.path.join("scripts", "check-temporary-identifiers.py"),
+)
+
 #: Environment variable name fragments withheld from a server started by a check.
 WITHHELD_VARIABLES = ("TOKEN", "KEY", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL")
 
@@ -252,20 +261,23 @@ def declared_servers(source):
 
 
 def scratch_copy(source, servers, destination):
-    """Copies ``.mcp.json``, the settings and each server's top two directories into ``destination``.
+    """Copies ``.mcp.json``, the settings, each server's top two directories and
+    the ``SUPPORT_PATHS`` that exist into ``destination``.
 
     A check runs servers from a copy the checking account owns, as a job runs
     them from its own checkout: a server writes its run records beside itself.
     """
-    # TODO(review): ar-commit also needs .claude/hooks/lib and scripts/check-temporary-identifiers.py copied here.
     roots = sorted({os.path.join(*path.split("/")[:2]) for _, path in servers if path.count("/") >= 2})
     for root in roots:
         shutil.copytree(os.path.join(source, root), os.path.join(destination, root),
                         ignore=shutil.ignore_patterns(*SCRATCH_IGNORED))
-    for relative in (".mcp.json", os.path.join(".claude", "settings.json")):
-        if os.path.isfile(os.path.join(source, relative)):
-            os.makedirs(os.path.dirname(os.path.join(destination, relative)), exist_ok=True)
-            shutil.copy2(os.path.join(source, relative), os.path.join(destination, relative))
+    for relative in (".mcp.json", os.path.join(".claude", "settings.json")) + SUPPORT_PATHS:
+        origin, target = os.path.join(source, relative), os.path.join(destination, relative)
+        if os.path.isdir(origin):
+            shutil.copytree(origin, target, ignore=shutil.ignore_patterns(*SCRATCH_IGNORED))
+        elif os.path.isfile(origin):
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            shutil.copy2(origin, target)
 
 
 def server_environment():

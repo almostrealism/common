@@ -214,6 +214,9 @@ class _InstallFixture(unittest.TestCase):
         _write(os.path.join(repo, ".mcp.json"), '{"mcpServers": {}}\n')
         _write(os.path.join(repo, ".claude", "settings.json"), "{}\n")
         _write(os.path.join(repo, "docs", "mcp", "server.py"), "")
+        _write(os.path.join(repo, ".claude", "hooks", "lib", "private_url_check.py"), "")
+        _write(os.path.join(repo, ".claude", "hooks", "exfil-allowlist.txt"), "")
+        _write(os.path.join(repo, "scripts", "check-temporary-identifiers.py"), "")
         _write(os.path.join(repo, "tools", "mcp", "requirements.txt"), "mcp\n")
         _write(os.path.join(repo, "tools", "mcp", "host_environment.py"), _FAKE_HOST_ENVIRONMENT, True)
         self.mcp_log = os.path.join(self.tmp, "mcp.log")
@@ -411,6 +414,13 @@ class McpProvisioningTests(_InstallFixture):
         for staged in (".mcp.json", ".claude/settings.json", "tools/mcp/requirements.txt", "docs/mcp/server.py"):
             self.assertTrue(os.path.isfile(os.path.join(source, staged)), staged)
         self.assertFalse(os.path.exists(os.path.join(self.agent_home, "mcp.staging")))
+
+    def test_install_stages_the_files_ar_commit_imports(self):
+        self.render()
+        source = os.path.join(self.agent_home, "mcp")
+        for staged in (".claude/hooks/lib/private_url_check.py", ".claude/hooks/exfil-allowlist.txt",
+                       "scripts/check-temporary-identifiers.py"):
+            self.assertTrue(os.path.isfile(os.path.join(source, staged)), staged)
 
     def test_a_server_that_does_not_start_stops_the_install_before_the_swap(self):
         result = self.run_install(FAKE_MCP_CHECK_EXIT="1")

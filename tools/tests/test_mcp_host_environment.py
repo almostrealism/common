@@ -51,7 +51,10 @@ for line in sys.stdin:
     print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
 """
 
-_UNIMPORTABLE_SERVER = "from mcp.server import Server\n"
+# Drops site-packages first, so mcp is missing even where the running interpreter has it installed.
+_UNIMPORTABLE_SERVER = ("import sys\n"
+                        "sys.path[:] = [p for p in sys.path if not p.endswith(('site-packages', 'dist-packages'))]\n"
+                        "from mcp.server import Server\n")
 
 _SILENT_SERVER = "import time\ntime.sleep(60)\n"
 
@@ -118,6 +121,25 @@ class DeclaredServerTests(_Tree):
         names = [n for n, _ in host_environment.declared_servers(_REPO_ROOT)]
         for mandatory in ("ar-test-runner", "ar-build-validator", "ar-jmx", "ar-profile-analyzer", "ar-commit"):
             self.assertIn(mandatory, names)
+
+
+class ScratchCopyTests(_Tree):
+
+    def test_the_files_ar_commit_imports_are_copied(self):
+        self.declare({"ar-commit": ""})
+        support = {os.path.join(".claude", "hooks", "lib", "private_url_check.py"): "",
+                   os.path.join(".claude", "hooks", "exfil-allowlist.txt"): "[lab-hosts]\n",
+                   os.path.join("scripts", "check-temporary-identifiers.py"): ""}
+        for relative, text in support.items():
+            _write(os.path.join(self.source, relative), text)
+        destination = os.path.join(self.tmp, "scratch")
+        host_environment.scratch_copy(self.source, host_environment.declared_servers(self.source), destination)
+        for relative in list(support) + ["tools/mcp/ar-commit/server.py", ".mcp.json"]:
+            self.assertTrue(os.path.isfile(os.path.join(destination, relative)), relative)
+
+    def test_this_repository_has_every_support_path(self):
+        for relative in host_environment.SUPPORT_PATHS:
+            self.assertTrue(os.path.exists(os.path.join(_REPO_ROOT, relative)), relative)
 
 
 class CheckTests(_Tree):
