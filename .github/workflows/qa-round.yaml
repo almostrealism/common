@@ -129,7 +129,7 @@ name: "QA Round"
 #         FLOWTREE_CF_ACCESS_CLIENT_SECRET: ${{ secrets.FLOWTREE_CF_ACCESS_CLIENT_SECRET }}
 #
 # The post-merge defect sweep is adopted the same way, with
-# prompt: post-merge-defect-sweep, the same TRACKER_PROJECT template-var and
+# prompt: post-merge-sweep, the same TRACKER_PROJECT template-var and
 # tracker-capabilities: planner (it sets a priority on each task it files).
 #
 # The round is gated three ways, in order, by the shared cadence script
@@ -192,7 +192,7 @@ on:
         default: "false"
         type: string
       prompt:
-        description: "A built-in template selector (defect-hunt | doc-qa | consolidation | flaky-hunt | post-merge-defect-sweep | stalled-pr | retrospective), or a path, relative to the caller's checkout, of the caller's own template"
+        description: "A built-in template selector (defect-hunt | doc-qa | consolidation | flaky-hunt | post-merge-sweep | stalled-pr | retrospective), or a path, relative to the caller's checkout, of the caller's own template"
         required: true
         type: string
       template-vars:

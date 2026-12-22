@@ -1453,9 +1453,9 @@ jobs:
   # request; it carries no enforce-changes. Every 3 days, a pilot on the shared
   # MAX_OPEN_PRS. Pins claude/opus, as the defect hunt does: verifying a
   # candidate is adversarial work. Its template is the built-in
-  # post-merge-defect-sweep, so a consuming repository adopts it with a caller of
+  # post-merge-sweep, so a consuming repository adopts it with a caller of
   # its own, naming its tracker project in template-vars.
-  post-merge-defect-sweep:
+  post-merge-sweep:
     if: >-
       github.event_name != 'workflow_dispatch' ||
       github.event.inputs.agent == 'all' ||
@@ -1466,19 +1466,19 @@ jobs:
 
     # Serialize so two merges landing together cannot both pass the gate.
     concurrency:
-      group: post-merge-defect-sweep
+      group: post-merge-sweep
       cancel-in-progress: false
 
     uses: ./.github/workflows/qa-round.yaml
     with:
-      round-name: "post-merge-defect-sweep"
+      round-name: "post-merge-sweep"
       branch-prefix: "qa/post-merge-sweep-"
       min-interval-days: 3
       # The workflow's MAX_OPEN_PRS; see the note above the jobs.
       max-open-prs: 14
       force: ${{ github.event.inputs.force || 'false' }}
       ignore-interval: ${{ github.event.inputs.ignore_interval_defect_sweep || 'false' }}
-      prompt: post-merge-defect-sweep
+      prompt: post-merge-sweep
       template-vars: '{"TRACKER_PROJECT": "Common"}'
       # Setting a priority on a task it files needs the planner role.
       tracker-capabilities: planner

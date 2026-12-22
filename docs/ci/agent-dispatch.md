@@ -12,7 +12,7 @@ once an hour (`schedule`), so a round that is due, or a tracker task marked
 ready, does not wait for the next merge. The jobs are `plan-next-task` (Project Manager),
 `plan-release-task` (Task Planning), `doc-qa`
 (Quality Assurance), `defect-hunt`, `flaky-qa`, `coverage-qa`, `consolidation-qa`,
-`concept-qa`, `generalization-qa`, `performance-qa`, `pdsl-qa`, `qa-retrospective`, `backlog-triage`, `security-qa`, `autonomy-qa`, `post-merge-defect-sweep` and `stalled-pr`. The `plan-next-task`, `doc-qa` and `defect-hunt`
+`concept-qa`, `generalization-qa`, `performance-qa`, `pdsl-qa`, `qa-retrospective`, `backlog-triage`, `security-qa`, `autonomy-qa`, `post-merge-sweep` and `stalled-pr`. The `plan-next-task`, `doc-qa` and `defect-hunt`
 jobs were separate workflows with byte-identical triggers; merging them keeps the
 Actions sidebar navigable without changing what any of them does, and each job
 added since — `plan-release-task` among them — lands here for the same reason.
@@ -35,7 +35,7 @@ creates its branch; until one exists, this check removes the common case (a
 round that starts while intake is already closed).
 
 The fifteen QA-style jobs (`doc-qa`, `defect-hunt`, `flaky-qa`, `coverage-qa`,
-`consolidation-qa`, `concept-qa`, `generalization-qa`, `performance-qa`, `pdsl-qa`, `qa-retrospective`, `backlog-triage`, `security-qa`, `autonomy-qa`, `post-merge-defect-sweep`, `stalled-pr`) share a shape:
+`consolidation-qa`, `concept-qa`, `generalization-qa`, `performance-qa`, `pdsl-qa`, `qa-retrospective`, `backlog-triage`, `security-qa`, `autonomy-qa`, `post-merge-sweep`, `stalled-pr`) share a shape:
 `tools/ci/qa-cadence.sh` decides whether to run from the job's own
 `BRANCH_PREFIX` (`qa/docs-`, `qa/defect-`, `qa/flaky-`, `qa/coverage-`, `qa/consolidate-`,
 `qa/concept-`, `qa/generalize-`, `qa/performance-`, `qa/pdsl-`, `qa/retro-`, `qa/backlog-triage-`, `qa/security-`, `qa/autonomy-`, `qa/post-merge-sweep-`, `qa/stalled-pr-`), `tools/ci/archive-stale-workstreams.sh` retires
@@ -115,7 +115,7 @@ coverage-shaped round, a new inline job); either way it still gets its own
 input.
 
 Each QA job's `MIN_INTERVAL_DAYS` is 1 (`backlog-triage`, `stalled-pr`), 2 (`defect-hunt`,
-`coverage-qa`, `consolidation-qa`, `performance-qa`), 3 (`post-merge-defect-sweep`), 5 (`doc-qa`, `concept-qa`,
+`coverage-qa`, `consolidation-qa`, `performance-qa`), 3 (`post-merge-sweep`), 5 (`doc-qa`, `concept-qa`,
 `generalization-qa`, `pdsl-qa`), 7 (`flaky-qa`, `qa-retrospective`, `security-qa`) or 8 (`autonomy-qa`). Every one of
 them also has its own boolean `workflow_dispatch` input,
 `ignore_interval_<job>` (`docs`, `defect_hunt`, `flaky`, `coverage`, `consolidation`,
@@ -172,7 +172,7 @@ checks that, and that neither planning job runs `open-pr-backlog.sh`.
 `MAX_OPEN_PRS` is the reviewer's capacity, set by the owner. It is **not** a
 count of QA rounds, so adding a round does not raise it. `flaky-qa`,
 `concept-qa`, `generalization-qa`, `backlog-triage`, `security-qa`, `autonomy-qa`,
-`post-merge-defect-sweep` and `stalled-pr` are **pilots**: each is gated by the shared value like every QA round.
+`post-merge-sweep` and `stalled-pr` are **pilots**: each is gated by the shared value like every QA round.
 `test_the_flaky_pilot_does_not_raise_the_open_pr_limit`,
 `test_the_concept_pilot_does_not_raise_the_open_pr_limit`,
 `test_the_generalization_pilot_does_not_raise_the_open_pr_limit`,
@@ -578,9 +578,9 @@ empty result is reported DEGRADED without paying for a re-run. It files
 follow-ups with `tracker_create_task`, which needs no tracker role, and carries no
 `REQUIRED_LABELS`.
 
-`post-merge-defect-sweep` is the pilot post-merge defect sweep (the built-in
-`tools/ci/prompts/post-merge-defect-sweep.txt`, selector
-`post-merge-defect-sweep`). No other round looks for defects in recently merged
+`post-merge-sweep` is the pilot post-merge defect sweep (the built-in
+`tools/ci/prompts/post-merge-sweep.txt`, selector
+`post-merge-sweep`). No other round looks for defects in recently merged
 code: the defect hunt is unscoped in time, `doc-qa` reads recent merges only for
 documentation drift, and a master-fix round starts from a test that already
 fails. Every 3 days it takes the merges since the previous sweep (the head the
@@ -625,7 +625,7 @@ gating and the caller.
 Each job carries its **own** `concurrency` group — except the two planning
 jobs, which share `project-branches` because they share one limit (see above) —
 (`project-branches`, `quality-assurance`, `defect-hunt`, `flaky-qa`, `coverage-qa`, `consolidation-qa`,
-`concept-qa`, `generalization-qa`, `performance-qa`, `pdsl-qa`, `qa-retrospective`, `backlog-triage`, `security-qa`, `autonomy-qa`, `post-merge-defect-sweep`, `stalled-pr`, none cancelling in progress), so they serialize
+`concept-qa`, `generalization-qa`, `performance-qa`, `pdsl-qa`, `qa-retrospective`, `backlog-triage`, `security-qa`, `autonomy-qa`, `post-merge-sweep`, `stalled-pr`, none cancelling in progress), so they serialize
 independently rather than queueing behind one another. Workflow-level
 concurrency would couple them — do not add one.
 
@@ -690,7 +690,7 @@ assigning the active release — and editing a task it does not own needs that
 role, so the grant is what makes the escalation operative rather than refused.
 The grant is scoped to this round; the other QA callers of `qa-round.yaml` pass
 no tracker role (`backlog-triage` is one exception, for the same escalation
-and its evidence-gated closing of already-fixed tasks; `post-merge-defect-sweep`
+and its evidence-gated closing of already-fixed tasks; `post-merge-sweep`
 is the other, because setting a priority on a task it files needs the role).
 
 Where it runs is decided by the gate too: it prints `required_labels`, which is

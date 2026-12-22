@@ -305,7 +305,7 @@ class RequireLeadsTests(unittest.TestCase):
     def test_the_input_defaults_to_the_existing_behaviour(self):
         self.assertEqual("false", self.inputs["require-leads"]["default"])
         self.assertIn("stalled-pr", self.inputs["prompt"]["description"])
-        self.assertIn("post-merge-defect-sweep", self.inputs["prompt"]["description"])
+        self.assertIn("post-merge-sweep", self.inputs["prompt"]["description"])
 
     def test_no_prompt_workstream_or_job_without_leads(self):
         clause = "(inputs.require-leads != 'true' || steps.leads.outputs.found == 'true')"

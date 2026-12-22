@@ -97,7 +97,7 @@ controller secret** — no `framework-ref` input and no `secrets:` block.
   from which `build-qa-round-prompt.sh` derives `${LOOKBACK_DAYS}` and
   `${LOOKBACK_SINCE}` for a template that reviews recent activity); the
   `prompt` input is a built-in template selector (`defect-hunt`,
-  `doc-qa`, `consolidation`, `flaky-hunt`, `post-merge-defect-sweep`,
+  `doc-qa`, `consolidation`, `flaky-hunt`, `post-merge-sweep`,
   `stalled-pr`, `retrospective`) or a path to the
   caller's own template, read as data by `build-qa-round-prompt.sh` and rendered
   but never executed. A round may name a framework `leads-script` whose output
@@ -108,7 +108,7 @@ controller secret** — no `framework-ref` input and no `secrets:` block.
   `require-leads: "true"` and its tracker project as the `TRACKER_PROJECT`
   template-var, and granting `checks: read` and `statuses: read` beside the
   usual `contents: write` and `pull-requests: write`; the post-merge defect sweep
-  needs `prompt: post-merge-defect-sweep`, `TRACKER_PROJECT` and
+  needs `prompt: post-merge-sweep`, `TRACKER_PROJECT` and
   `tracker-capabilities: planner`. Its job's `concurrency` group keys on the calling repository and the
   round name, so two merges to one repository cannot both pass a round's gate
   while different rounds do not serialize against each other. This repository's

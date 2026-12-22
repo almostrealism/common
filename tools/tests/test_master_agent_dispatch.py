@@ -46,7 +46,7 @@ _QA_SCRIPTS = [
 # gate like every QA round; promoting one to a full-cadence round means
 # removing it here.
 _PILOTS = ("flaky-qa", "concept-qa", "generalization-qa", "backlog-triage", "security-qa",
-           "autonomy-qa", "post-merge-defect-sweep", "stalled-pr")
+           "autonomy-qa", "post-merge-sweep", "stalled-pr")
 
 # The jobs that start planning rounds, which share the MAX_PROJECT_BRANCHES
 # limit and so must share one concurrency group.
@@ -220,7 +220,7 @@ class MasterAgentDispatchTests(unittest.TestCase):
             "backlog-triage": 1,
             "security-qa": 7,
             "autonomy-qa": 8,
-            "post-merge-defect-sweep": 3,
+            "post-merge-sweep": 3,
             "stalled-pr": 1,
         }
         actual = {name: int(job["env"]["MIN_INTERVAL_DAYS"])
@@ -1262,13 +1262,13 @@ class MasterAgentDispatchTests(unittest.TestCase):
         granted = {name for name, caller in self.jobs.items()
                    if caller.get("uses", "").endswith("qa-round.yaml")
                    and str(caller.get("with", {}).get("tracker-capabilities", "")).strip()}
-        self.assertEqual({"backlog-triage", "post-merge-defect-sweep"}, granted,
+        self.assertEqual({"backlog-triage", "post-merge-sweep"}, granted,
                          "only backlog-triage and the post-merge defect sweep should "
                          "grant a tracker role among the master-agent-dispatch QA rounds")
         self.assertEqual(
             "planner", self.jobs["backlog-triage"]["with"]["tracker-capabilities"])
         self.assertEqual(
-            "planner", self.jobs["post-merge-defect-sweep"]["with"]["tracker-capabilities"])
+            "planner", self.jobs["post-merge-sweep"]["with"]["tracker-capabilities"])
 
         with open(_MASTER_FAILURE) as f:
             master_fix = yaml.safe_load(f)["jobs"]["master-fix"]

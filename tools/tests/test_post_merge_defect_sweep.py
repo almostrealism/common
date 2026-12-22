@@ -22,7 +22,7 @@ from test_master_agent_dispatch import _REPO_ROOT, _ON, _qa_jobs, _workflow
 
 _PROMPT_DIR = os.path.join(_REPO_ROOT, "tools", "ci", "prompts")
 _BUILDER = os.path.join(_PROMPT_DIR, "build-qa-round-prompt.sh")
-_JOB = "post-merge-defect-sweep"
+_JOB = "post-merge-sweep"
 
 
 def render(prompt, template_vars, interval="3", leads=None):
@@ -74,7 +74,7 @@ class PostMergeDefectSweepPromptTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.result, cls.text = render("post-merge-defect-sweep",
+        cls.result, cls.text = render("post-merge-sweep",
                                       {"TRACKER_PROJECT": "Example"})
 
     def test_it_renders_with_only_the_tracker_project_supplied(self):
@@ -86,7 +86,7 @@ class PostMergeDefectSweepPromptTests(unittest.TestCase):
     def test_a_caller_that_names_no_tracker_project_fails_the_build(self):
         """The round files into a project; guessing which one is how a task
         lands in another repository's backlog."""
-        result, _ = render("post-merge-defect-sweep", {})
+        result, _ = render("post-merge-sweep", {})
         self.assertNotEqual(0, result.returncode)
         self.assertIn("TRACKER_PROJECT", result.stderr)
 
@@ -94,7 +94,7 @@ class PostMergeDefectSweepPromptTests(unittest.TestCase):
         """The window is the merges since the previous sweep, read from that
         sweep's memory, falling back to the interval-derived window — never a
         literal number of days that drifts from the configured interval."""
-        template = open(os.path.join(_PROMPT_DIR, "post-merge-defect-sweep.txt")).read()
+        template = open(os.path.join(_PROMPT_DIR, "post-merge-sweep.txt")).read()
         for name in ("${LOOKBACK_DAYS}", "${LOOKBACK_SINCE}"):
             with self.subTest(name=name):
                 self.assertIn(name, template)
@@ -176,7 +176,7 @@ class PostMergeDefectSweepCallerTests(unittest.TestCase):
                 self.assertFalse(prefix.startswith(other) or other.startswith(prefix))
 
     def test_it_renders_the_builtin_template_for_its_own_tracker_project(self):
-        self.assertEqual("post-merge-defect-sweep", self.caller["with"]["prompt"])
+        self.assertEqual("post-merge-sweep", self.caller["with"]["prompt"])
         self.assertEqual({"TRACKER_PROJECT": "Common"},
                          json.loads(self.caller["with"]["template-vars"]))
 

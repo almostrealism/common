@@ -146,7 +146,7 @@ The title states the defect itself. The description states:
 ## 6. Before you finish
 
 Store one memory with `memory_store` (namespace `progress`, tags
-`post-merge-defect-sweep` and `defect-sweep`) recording: the window (its first
+`post-merge-sweep` and `defect-sweep`) recording: the window (its first
 and last commit, and the head of `origin/${BASE_BRANCH}` you ended at, which the
 next sweep starts from); the areas you swept and the ones you did not reach;
 every task you filed, with its id and priority; every verified defect you listed
