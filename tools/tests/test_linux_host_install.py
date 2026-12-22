@@ -128,10 +128,13 @@ exit 0
 
 _FAKE_SUDO = r"""#!/bin/bash
 # Records its arguments to ${FAKE_SUDO_LOG} and exits ${FAKE_SUDO_EXIT:-0},
-# or ${FAKE_SUDO_MCP_EXIT:-0} for an account worker's `mcp` mode.
+# or ${FAKE_SUDO_MCP_EXIT:-0} for an account worker's `mcp` mode, which
+# drains its stdin first when FAKE_SUDO_MCP_READS_STDIN is set (as a prompting pip would).
 echo "$*" >> "${FAKE_SUDO_LOG:?}"
 case " $* " in
-    *" mcp "*) exit "${FAKE_SUDO_MCP_EXIT:-0}" ;;
+    *" mcp "*)
+        [ -n "${FAKE_SUDO_MCP_READS_STDIN:-}" ] && cat > /dev/null
+        exit "${FAKE_SUDO_MCP_EXIT:-0}" ;;
 esac
 exit "${FAKE_SUDO_EXIT:-0}"
 """
@@ -461,6 +464,16 @@ class McpProvisioningTests(_InstallFixture):
         script = os.path.join(self.agent_home, "bin", "account-worker.sh")
         self.assertEqual(["-n -H -u agent1 -- %s mcp check" % script], self.sudo_calls())
         self.assertIn("MCP servers for account agent1", _read(summary))
+
+    def test_an_account_reading_stdin_does_not_hide_the_next_account(self):
+        _write(os.path.join(self.agent_home, "nodes.properties"),
+               "nodes.0.kind=account\nnodes.0.account=agent1\n"
+               "nodes.1.kind=account\nnodes.1.account=agent2\n")
+        result = self.run_check(FAKE_SUDO_MCP_READS_STDIN="1")
+        self.assertEqual(0, result.returncode, result.stderr)
+        script = os.path.join(self.agent_home, "bin", "account-worker.sh")
+        self.assertEqual(["-n -H -u agent1 -- %s mcp check" % script,
+                          "-n -H -u agent2 -- %s mcp check" % script], self.sudo_calls())
 
     def test_check_fails_naming_the_host_when_a_server_does_not_start(self):
         result = self.run_check(FAKE_MCP_CHECK_EXIT="1")

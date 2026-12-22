@@ -454,7 +454,8 @@ account_mcp_environments() {
     while read -r index account; do
         [ "${account}" = "-" ] && continue
         status=0
-        output="$(sudo -n -H -u "${account}" -- "${script}" mcp "${mode}" 2>&1)" || status=$?
+        # stdin is the node list; a prompting pip or server must not consume the accounts after this one.
+        output="$(sudo -n -H -u "${account}" -- "${script}" mcp "${mode}" 2>&1 < /dev/null)" || status=$?
         printf '%s\n' "${output}"
         if [ -n "${summary}" ]; then
             # The account cannot write the summary file itself; its result lines go in as a code block.
