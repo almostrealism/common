@@ -26,6 +26,8 @@ PRE_RELEASE_RANKS = {"dev": 0, "alpha": 1, "a": 1, "beta": 2, "b": 2,
                      "milestone": 3, "m": 3, "rc": 4, "cr": 4, "pre": 4,
                      "preview": 4, "snapshot": 5}
 
+RELEASE_WIDTH = 3
+
 PRE_RELEASE = re.compile(
     r"(?i)(?:(?<=[.\-_])|(?<=\d))"
     r"(dev|alpha|beta|milestone|rc|cr|preview|pre|snapshot|[abm](?=\d))(?![a-z])"
@@ -41,13 +43,20 @@ def version_key(version):
     pre-release of a version sorts below the version itself:
     ``"2.0.0-rc1" < "2.0.0" < "2.0.0.1"``. Digits after the qualifier's own
     number, and unrecognised qualifiers, are ignored.
+
+    The numeric parts are normalised to major.minor.patch: missing parts are
+    padded with zeros and zeros after the patch are dropped, so ``"2.0"``,
+    ``"2.0.0"`` and ``"2.0.0.0"`` share one key, every pre-release of any of
+    them sorts below it, and ``key[:2]`` is always the major.minor line.
     """
     cleaned = re.sub(r"(?i)[.\-](final|ga|jre|android)$", "", version)
     cleaned = re.sub(r"\.v\d{8}$", "", cleaned)
     qualifier = PRE_RELEASE.search(cleaned)
     release = cleaned[:qualifier.start()] if qualifier else cleaned
-    # TODO(review): trailing zeros are not normalised, so "2.0" sorts below "2.0.0-rc1".
-    parts = tuple(int(part) for part in re.findall(r"\d+", release))
+    parts = [int(part) for part in re.findall(r"\d+", release)]
+    while len(parts) > RELEASE_WIDTH and parts[-1] == 0:
+        parts.pop()
+    parts = tuple(parts + [0] * (RELEASE_WIDTH - len(parts)))
     if qualifier is None:
         return parts + (0,)
     rank = PRE_RELEASE_RANKS[qualifier.group(1).lower()]

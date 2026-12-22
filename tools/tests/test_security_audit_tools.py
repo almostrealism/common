@@ -35,7 +35,7 @@ class VersionKeyTest(unittest.TestCase):
 
     def test_markers_are_ignored(self):
         self.assertEqual(summarize_osv.version_key("4.1.19.Final"), (4, 1, 19, 0))
-        self.assertEqual(summarize_osv.version_key("31.1-jre"), (31, 1, 0))
+        self.assertEqual(summarize_osv.version_key("31.1-jre"), (31, 1, 0, 0))
         self.assertEqual(summarize_osv.version_key("9.4.6.v20170531"), (9, 4, 6, 0))
 
     def test_ordering(self):
@@ -67,12 +67,25 @@ class VersionKeyTest(unittest.TestCase):
     def test_words_containing_qualifiers_are_not_qualifiers(self):
         self.assertEqual(summarize_osv.version_key("2.0.0-incubating"), (2, 0, 0, 0))
         self.assertEqual(summarize_osv.version_key("1.2.3-source"), (1, 2, 3, 0))
-        self.assertEqual(summarize_osv.version_key("1.0-beta"), (1, 0, -1, 2, 0))
-        self.assertEqual(summarize_osv.version_key("1.0-betamax"), (1, 0, 0))
+        self.assertEqual(summarize_osv.version_key("1.0-beta"), (1, 0, 0, -1, 2, 0))
+        self.assertEqual(summarize_osv.version_key("1.0-betamax"), (1, 0, 0, 0))
+
+    def test_trailing_zeros_are_normalised(self):
+        key = summarize_osv.version_key
+        self.assertEqual(key("2"), (2, 0, 0, 0))
+        self.assertEqual(key("2.0"), key("2.0.0"))
+        self.assertEqual(key("2.0.0.0"), key("2.0.0"))
+        self.assertEqual(key("2.0-rc1"), key("2.0.0-rc1"))
+        self.assertEqual(key("1.2.3.0.0"), (1, 2, 3, 0))
+        self.assertEqual(key("1.0.0.1"), (1, 0, 0, 1, 0))
+        self.assertAscending("2.0.0-rc1", "2.0")
+        self.assertAscending("2.0-rc1", "2.0.0")
+        self.assertAscending("2.0", "2.0.0.1", "2.0.1", "2.1")
+        self.assertAscending("1.9.9.9", "2")
 
     def test_no_digits(self):
-        self.assertEqual(summarize_osv.version_key(""), (0,))
-        self.assertEqual(summarize_osv.version_key("latest"), (0,))
+        self.assertEqual(summarize_osv.version_key(""), (0, 0, 0, 0))
+        self.assertEqual(summarize_osv.version_key("latest"), (0, 0, 0, 0))
 
 
 class SummaryTest(unittest.TestCase):
@@ -115,6 +128,22 @@ class SummaryTest(unittest.TestCase):
         columns = summarize_osv.row("g:a", "1.4", record)
         self.assertEqual(columns[5], "-")
         self.assertEqual(columns[6], "2.0")
+
+    def test_in_line_fix_with_shorter_version(self):
+        vuln = {"id": "A", "affected": [{"package": {"name": "g:a"}, "ranges": [
+            {"events": [{"introduced": "0"}, {"fixed": "2.0.1"}]}]}]}
+        record = {"modules": {"m"}, "groups": {"CVE-A": 5.0}, "vulns": {"A": vuln}}
+        columns = summarize_osv.row("g:a", "2", record)
+        self.assertEqual(columns[5], "2.0.1")
+        self.assertEqual(columns[6], "2.0.1")
+
+    def test_pre_release_fix_at_lower_precision_clears_release(self):
+        vuln = {"id": "A", "affected": [{"package": {"name": "g:a"}, "ranges": [
+            {"events": [{"introduced": "0"}, {"fixed": "2.0.0-rc1"}]}]}]}
+        record = {"modules": {"m"}, "groups": {"CVE-A": 5.0}, "vulns": {"A": vuln}}
+        self.assertFalse(summarize_osv.covers(vuln, "g:a", "2.0"))
+        self.assertTrue(summarize_osv.covers(vuln, "g:a", "2.0-beta"))
+        self.assertEqual(summarize_osv.row("g:a", "1.9", record)[6], "2.0.0-rc1")
 
     def test_uncovered_version_is_question_mark(self):
         vuln = {"id": "A", "affected": [{"package": {"name": "other"}, "ranges": [
