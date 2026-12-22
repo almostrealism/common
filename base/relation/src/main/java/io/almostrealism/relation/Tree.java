@@ -70,8 +70,10 @@ import java.util.stream.Stream;
  * trees of code generation, and the abstract syntax tree of the Producer DSL
  * ({@code org.almostrealism.dsl.PdslNode} in {@code domain/graph}, whose
  * {@link Parent#getChildren() children} are a node's sub-statements and sub-expressions in
- * source order). Stating such a hierarchy as a {@link Tree} lets the traversals above apply to
- * it unchanged.</p>
+ * source order), and the record of what a PDSL build produced
+ * ({@code org.almostrealism.dsl.PdslTrace.BlockRecord}, whose children are the block records
+ * built within a statement, such as the body of a called layer). Stating such a hierarchy as a
+ * {@link Tree} lets the traversals above apply to it unchanged.</p>
  *
  * @param <T> the type of tree nodes (must extend Tree itself)
  *
