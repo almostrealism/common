@@ -413,6 +413,19 @@ public class ReducedDeltaRulesTest extends TestSuiteBase implements GradientTest
 	}
 
 	/**
+	 * The rectifier {@code max(x, 0)} scales the weight (or the tangent) by its step, one where
+	 * the input is positive and zero elsewhere, without forming the diagonal Jacobian of the
+	 * function. Before it declared its element-wise partial, its reduced delta contracted that
+	 * Jacobian, so the adjoint step of a rate population formed a computation the size of the
+	 * square of the population.
+	 */
+	@Test(timeout = 60000)
+	public void rectifier() {
+		assertElementwise(this::rectify, new PackedCollection(shape(WIDE)).randnFill(),
+				x -> x > 0 ? 1.0 : 0.0);
+	}
+
+	/**
 	 * A power whose exponent depends on the target, {@code x^x}, declares no element-wise
 	 * partial for its exponent, so its deltas fall back to the general rule and still have
 	 * the derivative {@code x^x · (ln x + 1)} on every axis.

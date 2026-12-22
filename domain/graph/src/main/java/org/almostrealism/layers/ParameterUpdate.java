@@ -34,7 +34,7 @@ import java.util.function.Supplier;
  *   <li>{@link #scaled(double)} — plain gradient descent with a fixed learning rate</li>
  *   <li>{@link #scaled(Producer)} — gradient descent with a dynamic learning rate</li>
  *   <li>{@link #of(Factor)} — gradient descent using a custom gradient transform</li>
- *   <li>{@link #disabled()} — no-op update for frozen weights</li>
+ *   <li>{@link #disabled()} — no-op update for frozen weights, not {@link #isEnabled() enabled}</li>
  * </ul>
  *
  * @param <T> the concrete {@link PackedCollection} subtype used for weights and gradients
@@ -54,6 +54,15 @@ public interface ParameterUpdate<T extends PackedCollection> {
 	 * @return a supplier of the update operation
 	 */
 	Supplier<Runnable> apply(String name, Producer<T> weights, Producer<T> gradient);
+
+	/**
+	 * Returns whether this update changes the weights at all. A trainer may skip forming the
+	 * gradient of a parameter whose update is not enabled, since the gradient would be discarded.
+	 * Every update is enabled unless it says otherwise; {@link #disabled()} is not.
+	 *
+	 * @return true unless this update leaves the weights unchanged by construction
+	 */
+	default boolean isEnabled() { return true; }
 
 	/**
 	 * Creates an update that subtracts {@code operator.getResultant(gradient)} from the weights.
@@ -96,6 +105,23 @@ public interface ParameterUpdate<T extends PackedCollection> {
 	 * @return a parameter update that performs no operation
 	 */
 	static ParameterUpdate<PackedCollection> disabled() {
-		return (name, weights, gradient) -> new OperationList();
+		return new Disabled();
+	}
+
+	/**
+	 * The no-op update returned by {@link #disabled()}: it applies an empty operation list and
+	 * reports that it is not {@link #isEnabled() enabled}.
+	 */
+	final class Disabled implements ParameterUpdate<PackedCollection> {
+		/** Returns an empty operation list. */
+		@Override
+		public Supplier<Runnable> apply(String name, Producer<PackedCollection> weights,
+										Producer<PackedCollection> gradient) {
+			return new OperationList();
+		}
+
+		/** Returns false: this update never changes the weights. */
+		@Override
+		public boolean isEnabled() { return false; }
 	}
 }

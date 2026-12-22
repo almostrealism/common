@@ -37,6 +37,7 @@ import org.almostrealism.collect.computations.CollectionLogarithmComputation;
 import org.almostrealism.collect.computations.CollectionMinusComputation;
 import org.almostrealism.collect.computations.CollectionProductComputation;
 import org.almostrealism.collect.computations.CollectionQuotientComputation;
+import org.almostrealism.collect.computations.CollectionRectifyComputation;
 import org.almostrealism.collect.computations.DefaultTraversableExpressionComputation;
 import org.almostrealism.collect.computations.EpsilonConstantComputation;
 import org.almostrealism.collect.computations.SingleConstantComputation;
@@ -642,14 +643,15 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 
 	/**
 	 * Applies element-wise rectification (ReLU) to a collection producer, clamping all
-	 * negative values to zero and leaving non-negative values unchanged.
+	 * negative values to zero and leaving non-negative values unchanged. The computation
+	 * declares its element-wise partial (one where the input is positive, zero elsewhere), so
+	 * a reduced delta through it scales the upstream weight instead of forming a Jacobian.
 	 *
 	 * @param a the collection producer to rectify
 	 * @return a {@link CollectionProducer} computing max(0, x) for each element of {@code a}
 	 */
 	default CollectionProducer rectify(Producer<PackedCollection> a) {
-		return CollectionFeatures.getInstance().compute("rectify", shape -> args ->
-						rectify(shape, args[1]), a);
+		return new CollectionRectifyComputation(shape(a), a);
 	}
 
 	/**

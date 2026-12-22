@@ -29,6 +29,7 @@ import org.almostrealism.graph.Receptor;
 import org.almostrealism.io.Console;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
+import org.almostrealism.model.TrainableModel;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -109,8 +110,8 @@ import java.util.function.Supplier;
  * @author Michael Murray
  */
 public class ModelOptimizer implements CodeFeatures {
-	/** The compiled neural network model being trained. */
-	private final CompiledModel model;
+	/** The model being trained: a compiled layer graph or any other {@link TrainableModel}. */
+	private final TrainableModel model;
 
 	/** Supplier for the training dataset; called at the start of each training run. */
 	private Supplier<Dataset<?>> dataset;
@@ -250,6 +251,27 @@ public class ModelOptimizer implements CodeFeatures {
 	 * @param dataset supplier for the training dataset
 	 */
 	public ModelOptimizer(CompiledModel model, Supplier<Dataset<?>> dataset) {
+		this((TrainableModel) model, dataset);
+	}
+
+	/**
+	 * Creates a model optimizer for any {@link TrainableModel}, such as a recurrent system trained
+	 * by backpropagation through time ({@link org.almostrealism.model.TrajectoryModel}).
+	 *
+	 * @param model the model to train
+	 */
+	public ModelOptimizer(TrainableModel model) {
+		this(model, null);
+	}
+
+	/**
+	 * Creates a model optimizer for any {@link TrainableModel} with a dataset. The default loss
+	 * function is Mean Squared Error.
+	 *
+	 * @param model   the model to train
+	 * @param dataset supplier for the training dataset
+	 */
+	public ModelOptimizer(TrainableModel model, Supplier<Dataset<?>> dataset) {
 		this.model = model;
 		this.averageLoss = -1;
 		this.expectedOutput = container(model.getOutputShape().traverseEach());

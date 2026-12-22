@@ -67,7 +67,9 @@ import java.util.function.Supplier;
  *       <strong>boundary listeners</strong> ({@link #addBoundaryListener(int, LongConsumer)}),
  *       which run before every {@code interval}-th step.</li>
  *   <li><strong>Recording</strong> ({@link #record(Producer, int, int)}) of any producer of the
- *       state into a device buffer every {@code interval} steps.</li>
+ *       state into a device buffer every {@code interval} steps, after the step, or before it
+ *       ({@link #recordBeforeStep(Producer, int, int)}), which also captures the initial
+ *       condition.</li>
  * </ul>
  *
  * <h2>The step contract</h2>
@@ -86,13 +88,18 @@ import java.util.function.Supplier;
  * <ol>
  *   <li>Boundary listeners that are due are called with the index of the step about to run,
  *       once every operation submitted before them has completed.</li>
- *   <li>Boundary inputs that are due are submitted.</li>
+ *   <li>Boundary inputs that are due are submitted, in the order they were added.</li>
+ *   <li>Before-step recordings that are due write one sample, so they capture the state the
+ *       step reads, including whatever a boundary input wrote at that step.</li>
  *   <li>The compiled step runs (the system's tick, then the counter advance).</li>
- *   <li>Recordings that are due write one sample.</li>
+ *   <li>After-step recordings that are due write one sample.</li>
  * </ol>
  * <p>A listener or input with interval {@code k} is due before steps {@code 0, k, 2k, ...}; a
  * recording with interval {@code k} samples the state after steps {@code k, 2k, ...}, so its
- * sample {@code j} holds the state at time {@code (j + 1) * k * dt}. The system's setup, if the
+ * sample {@code j} holds the state at time {@code (j + 1) * k * dt}. A before-step recording with
+ * interval {@code k} samples before steps {@code 0, k, 2k, ...}, so its sample {@code j} holds the
+ * state entering step {@code j * k}, and with {@code k = 1} row {@code t} is the state that step
+ * {@code t} reads. The system's setup, if the
  * system is a {@link Setup}, runs once, together with the counter reset, before the first step
  * of the first {@link #run(long)} (and again after {@link #reset()}).</p>
  *
@@ -161,7 +168,10 @@ public class SimulationRunner extends TemporalRunner {
 	/** Host boundary listeners, each with its interval. */
 	private final List<Scheduled<LongConsumer>> listeners;
 
-	/** The recordings created by {@link #record(Producer, int, int)}. */
+	/**
+	 * The recordings created by {@link #record(Producer, int, int)} and
+	 * {@link #recordBeforeStep(Producer, int, int)}.
+	 */
 	private final List<Recording> recordings;
 
 	/** A runnable performing {@code run(1)}, returned by the inherited entry points. */
@@ -420,14 +430,37 @@ public class SimulationRunner extends TemporalRunner {
 	}
 
 	/**
+	 * Records {@code selected} into a device buffer of {@code capacity} samples <em>before</em>
+	 * every {@code interval}-th step: before steps {@code 0, interval, 2 * interval, ...}. Row
+	 * {@code j} holds the value entering step {@code j * interval}, so with {@code interval = 1}
+	 * row {@code t} is the state step {@code t} reads, and row 0 is the initial condition. The
+	 * sample is written after the boundary listeners and inputs due at that step and immediately
+	 * before the step, so it captures any state an input wrote there. The buffer, slot update,
+	 * sample index and row addressing are those of {@link #record(Producer, int, int)}. A run that
+	 * would record more than {@code capacity} samples fails before any step runs.
+	 *
+	 * @param selected any producer of (a selection of) the state
+	 * @param interval the number of steps between samples; must be positive
+	 * @param capacity the maximum number of samples; must be positive
+	 * @return the recording, owned and released by this runner
+	 * @throws IllegalArgumentException if {@code interval} or {@code capacity} is not positive
+	 */
+	public Recording recordBeforeStep(Producer<PackedCollection> selected, int interval, int capacity) {
+		Recording recording = new BeforeStepRecording(selected, interval, capacity, getProfile());
+		recordings.add(recording);
+		return recording;
+	}
+
+	/**
 	 * Runs {@code steps} steps of the simulation. This is the simulation loop: each iteration
 	 * dispatches compiled operations and performs {@code long} arithmetic for scheduling, and
 	 * nothing in it evaluates a producer or reads device memory.
 	 *
 	 * <p>Everything the loop issues is a {@link Submittable}, submitted in the order of the loop
-	 * with the completion of the work submitted before it: due listeners, due inputs, the step
-	 * and due recordings. The loop itself never decides when to wait; each submission is ordered
-	 * after its dependency by whatever runs it. A compiled operation is submitted to its
+	 * with the completion of the work submitted before it: due listeners, due inputs, due
+	 * before-step recordings, the step and due after-step recordings. The loop itself never
+	 * decides when to wait; each submission is ordered after its dependency by whatever runs it.
+	 * A compiled operation is submitted to its
 	 * backend, which chains it without a host wait (a backend that batches dispatches, such as
 	 * Metal, accumulates many steps into one command buffer). A boundary listener is host code,
 	 * so it takes part as a host submission (see {@link Submittable#of(Runnable)}), which waits
@@ -468,11 +501,19 @@ public class SimulationRunner extends TemporalRunner {
 					if (input.isDue(index)) pending = Submittable.of(input.getAction()).submit(pending);
 				}
 
+				for (Recording recording : recordings) {
+					if (recording.isBeforeStep() && recording.isDue(index)) {
+						pending = recording.write(pending);
+					}
+				}
+
 				pending = compiledStep.submit(pending);
 				stepCount++;
 
 				for (Recording recording : recordings) {
-					if (recording.isDue(stepCount)) pending = recording.write(pending);
+					if (!recording.isBeforeStep() && recording.isDue(stepCount)) {
+						pending = recording.write(pending);
+					}
 				}
 			}
 		} catch (RuntimeException | Error e) {
@@ -688,12 +729,21 @@ public class SimulationRunner extends TemporalRunner {
 		public int getInterval() { return interval; }
 
 		/**
-		 * Returns whether a sample is due after the given number of steps.
+		 * Returns whether a sample is due at the given step boundary. For an after-step recording
+		 * the argument is the number of steps run so far, including the step just completed; for
+		 * a {@link #isBeforeStep() before-step} recording it is the index of the step about to run.
 		 *
-		 * @param stepCount the number of steps run so far, including the step just completed
-		 * @return true when {@code stepCount} is a multiple of the interval
+		 * @param boundary the step boundary
+		 * @return true when {@code boundary} is a multiple of the interval
 		 */
-		protected boolean isDue(long stepCount) { return stepCount % interval == 0; }
+		protected boolean isDue(long boundary) { return boundary % interval == 0; }
+
+		/**
+		 * Returns whether this recording samples before the step rather than after it.
+		 *
+		 * @return false for a recording created by {@link SimulationRunner#record(Producer, int, int)}
+		 */
+		public boolean isBeforeStep() { return false; }
 
 		/** Returns the maximum number of samples. */
 		public int getCapacity() { return capacity; }
@@ -721,11 +771,24 @@ public class SimulationRunner extends TemporalRunner {
 		 * @throws IllegalStateException if the capacity would be exceeded
 		 */
 		protected void checkCapacity(long from, long steps) {
-			long projected = sampleCount + (from + steps) / interval - from / interval;
+			long projected = sampleCount + dueCount(from, steps);
 			if (projected > capacity) {
 				throw new IllegalStateException("Running " + steps + " steps would record "
 						+ projected + " samples, exceeding the capacity of " + capacity);
 			}
+		}
+
+		/**
+		 * Returns the number of samples a run of {@code steps} steps from host step {@code from}
+		 * takes: the multiples of the interval in {@code (from, from + steps]}, the after-step
+		 * boundaries.
+		 *
+		 * @param from  the host step count before the run
+		 * @param steps the number of steps to run
+		 * @return the number of samples the run writes
+		 */
+		protected long dueCount(long from, long steps) {
+			return (from + steps) / interval - from / interval;
 		}
 
 		/**
@@ -754,6 +817,57 @@ public class SimulationRunner extends TemporalRunner {
 					() -> Destroyable.destroy(resetIndex),
 					buffer::destroy,
 					index::destroy));
+		}
+	}
+
+	/**
+	 * A {@link Recording} that samples before the step rather than after it, created by
+	 * {@link SimulationRunner#recordBeforeStep(Producer, int, int)}. It is due before steps
+	 * {@code 0, k, 2k, ...}, so a run of {@code steps} steps from host step {@code from} samples at
+	 * the multiples of the interval in {@code [from, from + steps)}, and its capacity projection
+	 * counts those instead of the after-step boundaries. Both projections agree whenever
+	 * {@code from} and {@code steps} are multiples of the interval.
+	 */
+	public static class BeforeStepRecording extends Recording {
+		/**
+		 * Creates a before-step recording.
+		 *
+		 * @param selected the producer to record
+		 * @param interval the number of steps between samples
+		 * @param capacity the maximum number of samples
+		 * @param profile  the profile used when compiling, or {@code null}
+		 * @throws IllegalArgumentException if {@code interval} or {@code capacity} is not positive
+		 */
+		protected BeforeStepRecording(Producer<PackedCollection> selected, int interval, int capacity,
+									  OperationProfile profile) {
+			super(selected, interval, capacity, profile);
+		}
+
+		/** Returns true: this recording samples before the step. */
+		@Override
+		public boolean isBeforeStep() { return true; }
+
+		/**
+		 * Returns the number of multiples of the interval in {@code [from, from + steps)}, the
+		 * before-step boundaries a run of {@code steps} steps from host step {@code from} visits.
+		 *
+		 * @param from  the host step count before the run
+		 * @param steps the number of steps to run
+		 * @return the number of samples the run writes
+		 */
+		@Override
+		protected long dueCount(long from, long steps) {
+			return ceilDiv(from + steps) - ceilDiv(from);
+		}
+
+		/**
+		 * Returns {@code ceil(value / interval)} for a non-negative value.
+		 *
+		 * @param value a non-negative step count
+		 * @return the number of multiples of the interval in {@code [0, value)}
+		 */
+		private long ceilDiv(long value) {
+			return (value + getInterval() - 1) / getInterval();
 		}
 	}
 }

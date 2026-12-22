@@ -81,6 +81,13 @@ The training loop drives the backward pass, but the derivatives themselves come 
 each layer's gradient is formed as an `OUT`-reduced delta and how `ModelOptimizer` and the backward
 cells apply it.
 
+## Recurrent Systems
+
+A recurrent `Temporal` system trains through the same loop: `TrajectoryModel` implements
+`TrainableModel`, which `ModelOptimizer` accepts alongside `CompiledModel`, and its forward and
+backward passes each call `SimulationRunner.run` once, so the step loops stay with the simulation
+loop owner. See [Backpropagation Through Time](backpropagation-through-time.md).
+
 ## Historical Context
 
 This rule exists because `AudioDiffusionFineTuner` was originally implemented with a duplicate training loop, violating this principle. See `/workspace/project/common/DESIGN_PROCESS_FAILURE.md` for the full analysis.

@@ -131,6 +131,29 @@ public interface Shape<T> extends Traversable<T>, IndexSet, Describable {
 	}
 
 	/**
+	 * Requires that a value holds exactly {@code size} elements, whatever its dimensions, returning
+	 * the value so the validated input can be used inline. This is the requirement of an operation
+	 * that reads its input as a flat run of values, such as a sequence of rows addressed by offset.
+	 *
+	 * @param operation the name of the operation or argument, used in the error message
+	 * @param value     the input the operation requires to hold {@code size} elements
+	 * @param size      the number of elements {@code value} is required to hold
+	 * @param <T>       the declared type of {@code value}
+	 * @return {@code value}
+	 * @throws IllegalArgumentException if {@code value} is not a {@link Shape}, or holds a different
+	 *                                  number of elements
+	 */
+	static <T> T requireSize(String operation, T value, long size) {
+		TraversalPolicy actual = requireShape(operation, value);
+		if (actual.getTotalSizeLong() != size) {
+			throw new IllegalArgumentException(operation + " must hold " + size + " values, got "
+					+ actual.getTotalSizeLong());
+		}
+
+		return value;
+	}
+
+	/**
 	 * Reshapes this object to the specified dimensions. The total number of elements
 	 * must remain the same. A dimension value of -1 indicates that dimension should
 	 * be inferred from the total size and other dimensions.

@@ -97,7 +97,7 @@ import java.util.List;
  * @see Model#compile(boolean, boolean, OperationProfile)
  * @author Michael Murray
  */
-public class CompiledModel implements Destroyable, CodeFeatures {
+public class CompiledModel implements TrainableModel, CodeFeatures {
 	/**
 	 * Whether a compile without backpropagation establishes a {@link MemorySharingRegime} for
 	 * its forward pass, which shares the memory of transient buffers, such as layer outputs,
@@ -222,6 +222,7 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	 *
 	 * @return the shape of the model output
 	 */
+	@Override
 	public TraversalPolicy getOutputShape() { return output.getShape(); }
 
 	/**
@@ -230,6 +231,7 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	 *
 	 * @return the output collection
 	 */
+	@Override
 	public PackedCollection getOutput() { return output; }
 
 	/**
@@ -274,6 +276,7 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	 * @param args      additional inputs for multi-input models
 	 * @return the completion of the pass, or {@code null} if nothing it issued remains in flight
 	 */
+	@Override
 	public Semaphore submitForward(Semaphore dependsOn, PackedCollection input, PackedCollection... args) {
 		inputs.get(0).set(input);
 		for (int i = 1; i < inputs.size(); i++) {
@@ -312,6 +315,7 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	 * @param gradient  the gradient of the loss with respect to model output
 	 * @return the completion of the pass, or {@code null} if nothing it issued remains in flight
 	 */
+	@Override
 	public Semaphore submitBackward(Semaphore dependsOn, PackedCollection gradient) {
 		outputGradient.set(gradient);
 		return Submittable.of(backward).submit(dependsOn);

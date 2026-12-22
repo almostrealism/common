@@ -425,8 +425,12 @@ For long runs, record at an interval (`record(selected, interval, capacity)` wit
 ## 8. Firing-rate populations
 
 `RatePopulation` (`domain/graph`) models firing rates instead of spikes:
-`tau * dr/dt = -r + f(g * s (.) (W r) + input)`, with a saturating rectifier `f` and exponential
-Euler integration, which keeps the rates in `[0, rMax]` for any step size. Unlike the LIF
+`tau (.) dr/dt = -r + f(g (.) s (.) (W r) + b + input)`, with a saturating rectifier `f` and
+exponential Euler integration, which keeps the rates in `[0, rMax]` for any step size and any
+positive time constant. The gain `g` and time constant `tau` hold one value or one per unit, and
+the bias `b` one per unit; all three are collections read from device memory, so the population is
+a `DifferentiableTemporal` that can be trained by backpropagation through time (see
+[Backpropagation Through Time](backpropagation-through-time.md)). Unlike the LIF
 population it **is** a `Temporal`, so it goes straight into `new SimulationRunner(population, dt)`
 with no adapter. Its update reads every unit's rate through `W r`, which is a coupled read, so
 `tick()` writes a next-state buffer and copies it back in a second operation, as the step contract
@@ -453,7 +457,8 @@ matrix. Use the spiking population when spike timing, refractoriness or delays m
   `lessThan`. Comparisons have zero derivative almost everywhere. The repository defines no
   surrogate gradient (a search of the Java sources for "surrogate" finds only an unrelated
   tokenizer), so there is no backpropagation through time for spiking dynamics. The population is
-  for simulation, not training.
+  for simulation, not training. `RatePopulation` is differentiable and is trained through
+  `TrajectoryModel` ([Backpropagation Through Time](backpropagation-through-time.md)).
 - **One global synchronization per operation.** The runner dispatches every assignment of the
   step separately (section 7), and each boundary between them is a global synchronization. The
   measured per-step and per-dispatch costs are in

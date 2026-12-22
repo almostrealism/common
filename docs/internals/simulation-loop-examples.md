@@ -94,9 +94,10 @@ Each boundary between operations is a global synchronization.
 ## Order of One Step
 
 1. Boundary listeners that are due are called with the index of the step about to run.
-2. Boundary inputs that are due are dispatched.
-3. The compiled step runs: the system's tick, then the counter advance.
-4. Recordings that are due write one sample.
+2. Boundary inputs that are due are dispatched, in the order they were added.
+3. Before-step recordings that are due write one sample.
+4. The compiled step runs: the system's tick, then the counter advance.
+5. After-step recordings that are due write one sample.
 
 Every one of these is submitted, chained on the completion of the work submitted before it, and
 `run` waits once, after the last step (see [asynchronous-submission.md](asynchronous-submission.md)).
@@ -134,6 +135,13 @@ A listener must not read the system's state back from the device on every call.
 a `CollectionSlotUpdateComputation` replacing row `index` of the buffer, assigned back over the
 buffer, then an index advance. A write costs `O(capacity * width)`. A run that would exceed the
 capacity fails before any step runs.
+
+`recordBeforeStep(selected, interval, capacity)` samples *before* the step instead, after the due
+listeners and inputs, so with interval 1 row `t` is the state step `t` reads (row 0 is the initial
+condition, including any state a boundary input wrote before step 0). Its capacity check counts the
+multiples of the interval in `[from, from + steps)`, which differs from the after-step count on a
+run that does not start on an interval boundary. The trajectory a backward pass restores from is a
+before-step recording; see [Backpropagation Through Time](backpropagation-through-time.md).
 
 ## Frame Sequences
 
@@ -277,6 +285,9 @@ stayed flat and every run completed, so no dispatch-count stall showed up at thi
 node was available for this measurement.
 
 ## See Also
+
+- [Backpropagation Through Time](backpropagation-through-time.md): training a recurrent system the
+  runner steps, with the backward sweep stepped by a second runner
 
 - [Simulating a Spiking Neural Population](neural-population-simulation.md): a worked example of
   stepping `LeakyIntegrateAndFirePopulation`s with `SimulationRunner`, including the two-population

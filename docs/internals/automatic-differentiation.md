@@ -397,6 +397,9 @@ longer holds should be dropped from this list, not restated.
 
 ## See also
 
+- [Backpropagation Through Time](backpropagation-through-time.md) — `OUT`-reduced deltas of one
+  step of a recurrent system, swept backward by a `SimulationRunner`
+
 - [Training a Language Model](training-a-language-model.md) — weight gradients of dense layers, measured
 - [Training Loop Examples](training-loop-examples.md) — `ModelOptimizer` patterns
 - [End-to-End Computation](end-to-end-computation.md) — the forward story this page continues
