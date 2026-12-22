@@ -16,6 +16,7 @@ mkdir -p "$WORK/sbom" "$WORK/osv"
 
 git ls-files '*/pom.xml' | xargs python3 -I tools/security/list_pinned_dependencies.py . > "$WORK/pins.tsv"
 
+# TODO(review): -o (offline) contradicts the header's Maven Central requirement; fails if maven-dependency-plugin is not cached.
 mvn -B -q -o dependency:list -DincludeScope=runtime \
     -DoutputFile=target/audit-deps.txt -DappendOutput=false
 
