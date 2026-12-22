@@ -1493,7 +1493,7 @@ public class AudioLibrary implements ConsoleFeatures {
 			// is a persistent item that never needed a file (a drawing or generated
 			// source); an orphaned non-persistent file record is skipped, not resynthesised.
 			stale.stream()
-					.filter(id -> !scan.index().contains(id))
+					.filter(id -> !scan.found().contains(id))
 					.map(this::resolveDetails)
 					.filter(d -> d != null && d.isPersistent())
 					.map(d -> resolveProvider(d.getIdentifier()))

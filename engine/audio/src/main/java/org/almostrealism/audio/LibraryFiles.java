@@ -45,7 +45,6 @@ import java.util.stream.Stream;
  * @see AudioLibrary#fileFor(String)
  * @see AudioLibrary#refresh()
  */
-// TODO(review): engine/audio README.md and docs/AUDIO_LIBRARY.md still describe a fileIndex field on AudioLibrary.
 class LibraryFiles {
 	/** The file tree providing access to the audio files of the library. */
 	private final FileWaveDataProviderTree<? extends Supplier<FileWaveDataProvider>> root;
@@ -184,8 +183,8 @@ class LibraryFiles {
 	/**
 	 * The result of {@link #rescan}.
 	 *
-	 * @param index      the builder the new index was installed from, which reports what the walk found
+	 * @param found      the builder the new index was installed from, which reports what the walk found
 	 * @param unanalysed the providers whose content still needs analysis, one per item
 	 */
-	record Scan(ContentIndex.Builder index, List<WaveDataProvider> unanalysed) { }
+	record Scan(ContentIndex.Builder found, List<WaveDataProvider> unanalysed) { }
 }
