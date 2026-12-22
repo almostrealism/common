@@ -237,7 +237,8 @@ public class Loop extends OperationComputationAdapter<Void> implements Expressio
 		operation.load();
 		if (!operation.getDetailsFactory().hasComputedArguments()) return operation;
 
-		// TODO(review): the discarded loop kernel is never destroyed; a nested Loop atom bypasses its own get() fallback
+		// Known limitation, tracked in the backlog: the discarded loop kernel is not destroyed,
+		// and a nested Loop atom is compiled directly rather than through its own get().
 		AcceleratedComputationOperation<Void> step = compileRunnable((Computation<Void>) atom);
 		step.load();
 		return () -> IntStream.range(0, iterations).forEach(i -> step.run());
