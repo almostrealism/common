@@ -286,7 +286,7 @@ public class StateDictionary implements WeightGroup, Destroyable {
     public PackedCollection require(String key);   // fails, naming the closest keys
     public StateDictionary group(String name);     // non-owning view of the keys under name
     public List<String> members();                 // first segments of the keys (layers numerically)
-    public void stackMembers(String name);         // lays a group's members out as rows of one collection
+    public CollectionProducer stacked(String key); // (WeightGroup) each member's weight key as rows of one producer
 
     @Override
     public void destroy();  // Cleanup resources
