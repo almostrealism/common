@@ -282,10 +282,9 @@ def violations(repo_root):
             continue
 
         if lines and _fresh(seen, "pom-structure", path, text):
-            # TODO(review): refusal() opens with "BLOCKED: This pom.xml edit", but this route only reports a shell change.
             found.append(pom_structure_check.refusal(
                 path, lines, pom_structure_check.repository_branch(
-                    os.path.join(repo_root, path)))
+                    os.path.join(repo_root, path)), blocked=False)
                 + "\nUndo the structural lines the way they were made, or restore "
                   "the file from HEAD when it holds no other change; CI fails "
                   "them on this branch.")

@@ -93,6 +93,10 @@ class EditHookTest(_Repository):
         self.assertIn("structure/", stderr)
         self.assertIn("<dependency>", stderr)
 
+    def test_structural_edit_refusal_says_blocked(self):
+        self.on("project/add-dependency")
+        self.assertIn("BLOCKED: This pom.xml edit changes", self.hook(self.add_dependency())[1])
+
     def test_structural_edit_is_allowed_on_structure_branch(self):
         self.on("structure/add-dependency")
         self.assertEqual(0, self.hook(self.add_dependency())[0])
@@ -186,6 +190,14 @@ class ShellWriteRouteTest(_Repository):
         self.write_on_disk(POM.replace("  </dependencies>", NEW_DEPENDENCY))
         found = source_write_check.violations(self.root)
         self.assertTrue(any("structure/" in report for report in found), found)
+
+    def test_shell_write_report_does_not_claim_a_block(self):
+        self.on("project/sed")
+        self.write_on_disk(POM.replace("  </dependencies>", NEW_DEPENDENCY))
+        reports = [r for r in source_write_check.violations(self.root) if "structure/" in r]
+        self.assertTrue(reports)
+        self.assertFalse(any(r.startswith("BLOCKED") for r in reports), reports)
+        self.assertTrue(any(r.startswith("A shell command changed") for r in reports), reports)
 
     def test_structural_shell_write_is_quiet_on_structure_branch(self):
         self.on("structure/sed")

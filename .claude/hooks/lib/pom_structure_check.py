@@ -156,17 +156,25 @@ def _payload_lines(tool, tool_input, file_path):
     return []
 
 
-def refusal(file_path, lines, branch):
-    """Return the message a refused structural edit receives.
+def refusal(file_path, lines, branch, blocked=True):
+    """Return the message a structural change receives.
+
+    The edit hook refuses the edit before it happens, so its message opens with
+    ``BLOCKED``. The shell-write check only learns of a change after a command
+    has made it, so it passes ``blocked=False`` and the message reports the
+    change instead of claiming to have stopped it.
 
     :param file_path: the pom.xml being changed
     :param lines: the structural lines the change adds or removes
     :param branch: the branch of the pom's repository, or ``None`` when unknown
+    :param blocked: whether the change was refused, rather than already made
     """
     where = ("branch %r" % branch) if branch else (
         "a branch that could not be determined (detached HEAD, or no repository)")
+    opening = ("BLOCKED: This pom.xml edit changes" if blocked
+               else "A shell command changed this pom.xml's")
     return "\n".join(
-        ["BLOCKED: This pom.xml edit changes the dependency or module structure, "
+        [opening + " dependency or module structure, "
          "which may change only on a structure/ branch.",
          "",
          "File: %s" % file_path,

@@ -1157,24 +1157,16 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
             factory.setMaxDeduplicationPasses(maxDeduplicationPasses);
         }
         // Organizational placement — disabled by default; opt in explicitly
-        if (JsonFieldExtractor.hasField(body, "enforceOrganizationalPlacement"))
-            factory.setEnforceOrganizationalPlacement(
-                    JsonFieldExtractor.extractBoolean(body, "enforceOrganizationalPlacement"));
+        JsonFieldExtractor.ifBooleanPresent(body, "enforceOrganizationalPlacement",
+                factory::setEnforceOrganizationalPlacement);
         // Object-oriented and HPC design reviews — enabled by default; false switches one off
-        if (JsonFieldExtractor.hasField(body, "objectOrientedReviewEnabled"))
-            factory.setObjectOrientedReviewEnabled(
-                    JsonFieldExtractor.extractBoolean(body, "objectOrientedReviewEnabled"));
-        if (JsonFieldExtractor.hasField(body, "hpcDesignReviewEnabled"))
-            factory.setHpcDesignReviewEnabled(
-                    JsonFieldExtractor.extractBoolean(body, "hpcDesignReviewEnabled"));
+        JsonFieldExtractor.ifBooleanPresent(body, "objectOrientedReviewEnabled",
+                factory::setObjectOrientedReviewEnabled);
+        JsonFieldExtractor.ifBooleanPresent(body, "hpcDesignReviewEnabled", factory::setHpcDesignReviewEnabled);
         // Retrospective phase — disabled by default; opt in explicitly
-        if (JsonFieldExtractor.hasField(body, "retrospectiveEnabled"))
-            factory.setRetrospectiveEnabled(
-                    JsonFieldExtractor.extractBoolean(body, "retrospectiveEnabled"));
+        JsonFieldExtractor.ifBooleanPresent(body, "retrospectiveEnabled", factory::setRetrospectiveEnabled);
         // Falsification phase — disabled by default; opt in explicitly
-        if (JsonFieldExtractor.hasField(body, "falsificationEnabled"))
-            factory.setFalsificationEnabled(
-                    JsonFieldExtractor.extractBoolean(body, "falsificationEnabled"));
+        JsonFieldExtractor.ifBooleanPresent(body, "falsificationEnabled", factory::setFalsificationEnabled);
         // Collaboration with a peer agent — disabled by default; opt in explicitly
         if (JsonFieldExtractor.hasField(body, "collaborative"))
             factory.setCollaborative(JsonFieldExtractor.extractBoolean(body, "collaborative"));
