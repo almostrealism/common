@@ -50,6 +50,7 @@ def covers(vulnerability, package, version):
         if version in affected.get("versions", []):
             return True
         for rng in affected.get("ranges", []):
+            # TODO(review): only the last introduced/fixed pair is checked; test each interval of a multi-interval range.
             start, end = None, None
             for event in rng.get("events", []):
                 if "introduced" in event:

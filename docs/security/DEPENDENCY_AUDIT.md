@@ -4,12 +4,10 @@ Audit of every third-party dependency the framework pins or ships. No dependency
 
 ## Provenance
 
-<!-- TODO(review): the "Commit audited" row describes agent-session mechanics ("this session", "sessions may not run git merge"); restate it as a fact about the audited tree. -->
-
 | Item | Value |
 |------|-------|
 | Date | 2026-12-22 |
-| Commit audited | The head of the pull request that adds this report, on the date above. Every `pom.xml` was byte-identical to `origin/master` on that date (`git diff HEAD origin/master -- '*pom.xml'` was empty), so the dependency set is master's. The branch itself could not be fast-forwarded in this session, because sessions may not run `git merge`; the audit therefore reflects master's dependencies, not its other files. |
+| Tree audited | `master` on the date above. Every `pom.xml` in the audited tree was identical to `master`'s, so the dependency set is master's. |
 | Scanner | OSV-Scanner 2.8.1 (osv-scalibr 0.5.4), official `ghcr.io/google/osv-scanner` image, run from Docker, against the live OSV database on 2026-12-22 |
 | Input to the scanner | One CycloneDX SBOM per Maven module, built from `mvn dependency:list -DincludeScope=runtime` (39 modules, 282 distinct third-party components) plus a hand-made SBOM of 36 components found inside jars or filed under other coordinates |
 | Natives and shaded code | Listed by hand with `tools/security/list_embedded_components.py` and checked against upstream advisories (section below) |

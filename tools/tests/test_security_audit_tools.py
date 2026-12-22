@@ -1,12 +1,33 @@
 """Tests for the dependency audit helpers in tools/security."""
 import os
 import sys
+import tempfile
 import unittest
+import xml.etree.ElementTree as ET
+import zipfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "security"))
 
+import list_embedded_components  # noqa: E402
+import list_pinned_dependencies  # noqa: E402
 import resolved_to_sbom  # noqa: E402
 import summarize_osv  # noqa: E402
+
+POM = """<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <properties><lib.version>2.0</lib.version></properties>
+  <dependencyManagement><dependencies>
+    <dependency><groupId>g</groupId><artifactId>managed</artifactId><version>1.5</version></dependency>
+  </dependencies></dependencyManagement>
+  <dependencies>
+    <dependency><groupId>org.almostrealism</groupId><artifactId>ar-io</artifactId></dependency>
+    <dependency><groupId>g</groupId><artifactId>managed</artifactId></dependency>
+    <dependency><groupId>g</groupId><artifactId>lit</artifactId><version>${lib.version}</version>
+      <scope>test</scope><optional>true</optional>
+      <exclusions><exclusion><groupId>x</groupId><artifactId>y</artifactId></exclusion></exclusions>
+    </dependency>
+    <dependency><groupId>g</groupId><artifactId>missing</artifactId></dependency>
+  </dependencies>
+</project>"""
 
 
 class VersionKeyTest(unittest.TestCase):
@@ -46,6 +67,72 @@ class SbomTest(unittest.TestCase):
     def test_purl(self):
         document = resolved_to_sbom.sbom("m", [("g", "a", "1")])
         self.assertEqual(document["components"][0]["purl"], "pkg:maven/g/a@1")
+
+    def test_components_parse_dependency_list(self):
+        listing = (
+            "The following files have been resolved:\n"
+            "   g:a:jar:1.0:compile -- module a\n"
+            "   g:c:jar:linux:2.0:runtime\n"
+            "   g:a:jar:1.0:compile\n"
+            "   org.almostrealism:ar-io:jar:0.1:compile\n"
+            "   g:opt:jar:3.0:compile (optional)\n")
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as handle:
+            handle.write(listing)
+        try:
+            self.assertEqual(resolved_to_sbom.components(handle.name),
+                             [("g", "a", "1.0"), ("g", "c", "2.0"), ("g", "opt", "3.0")])
+        finally:
+            os.unlink(handle.name)
+
+
+class EmbeddedComponentsTest(unittest.TestCase):
+    """Natives and shaded poms are reported; the jar's own pom is not."""
+
+    def test_is_own(self):
+        self.assertTrue(list_embedded_components.is_own("lib-1.0", "lib", "1.0"))
+        self.assertTrue(list_embedded_components.is_own("lib-1.0-linux", "lib", "1.0"))
+        self.assertFalse(list_embedded_components.is_own("tomcat-util-scan-9.0", "util", "9.0"))
+        self.assertFalse(list_embedded_components.is_own("lib-1.0", "lib", "2.0"))
+
+    def test_rows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "tool-util-1.0.jar")
+            with zipfile.ZipFile(path, "w") as jar:
+                jar.writestr("META-INF/maven/g/tool-util/pom.properties", "version=1.0\n")
+                jar.writestr("META-INF/maven/h/util/pom.properties", "#c\nversion=2.5\n")
+                jar.writestr("META-INF/maven/pom.properties", "version=9\n")
+                jar.writestr("lib/linux/libx.so", b"")
+                jar.writestr("lib/libz.so.1", b"")
+                jar.writestr("A.class", b"")
+            found = list(list_embedded_components.rows(path))
+        self.assertEqual(sorted(found), [
+            ("native", "lib/libz.so.1"), ("native", "lib/linux/libx.so"),
+            ("shaded", "h:util:2.5")])
+
+
+class PinnedDependenciesTest(unittest.TestCase):
+    """Pins are classified as managed, literal or inherited."""
+
+    def test_expand(self):
+        self.assertEqual(list_pinned_dependencies.expand("${a}-${b}", {"a": "1"}), "1-${b}")
+        self.assertIsNone(list_pinned_dependencies.expand(None, {}))
+
+    def test_rows(self):
+        root = ET.fromstring(POM)
+        props = list_pinned_dependencies.properties(root)
+        ns = list_pinned_dependencies.NS
+        managed = {}
+        for row in list_pinned_dependencies.rows(
+                root.find("m:dependencyManagement/m:dependencies", ns),
+                "(root)", "managed", props, managed):
+            managed[row[2]] = row[3]
+        self.assertEqual(managed, {"g:managed": "1.5"})
+        rows = list(list_pinned_dependencies.rows(
+            root.find("m:dependencies", ns), "mod", "module", props, managed))
+        self.assertEqual(rows, [
+            ("inherited", "mod", "g:managed", "1.5", "compile", ""),
+            ("literal", "mod", "g:lit", "2.0", "test", "optional,excludes"),
+            ("inherited", "mod", "g:missing", "?", "compile", "")])
 
 
 if __name__ == "__main__":

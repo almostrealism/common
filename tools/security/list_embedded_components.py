@@ -20,8 +20,19 @@ NATIVE = (".so", ".dll", ".dylib", ".jnilib")
 
 
 def own_coordinates(name):
-    """Return the artifact part of a jar file name, to skip its own pom."""
+    """Return a jar file name without directory and ``.jar`` suffix."""
     return os.path.basename(name).rsplit(".jar", 1)[0]
+
+
+def is_own(own, artifact, version):
+    """True when ``artifact``/``version`` is the jar's own pom.
+
+    A Maven jar is named ``<artifact>-<version>[-<classifier>].jar``, so the
+    jar's own pom is the one whose name and version form that prefix; another
+    artifact whose name is merely a substring of the jar name is shaded.
+    """
+    prefix = artifact + "-" + version
+    return own == prefix or own.startswith(prefix + "-")
 
 
 def rows(path):
@@ -33,13 +44,15 @@ def rows(path):
                 yield "native", entry
             elif entry.startswith("META-INF/maven/") and entry.endswith("pom.properties"):
                 parts = entry.split("/")
+                if len(parts) != 5:
+                    continue
                 coordinate = parts[2] + ":" + parts[3]
                 values = dict(
                     line.split("=", 1) for line in
                     jar.read(entry).decode("utf-8", "replace").splitlines()
                     if "=" in line)
                 version = values.get("version", "?").strip()
-                if parts[3] not in own:
+                if not is_own(own, parts[3], version):
                     yield "shaded", coordinate + ":" + version
 
 
