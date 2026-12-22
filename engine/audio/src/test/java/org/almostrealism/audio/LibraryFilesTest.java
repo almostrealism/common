@@ -189,4 +189,28 @@ public class LibraryFilesTest extends TestSuiteBase {
 		Assert.assertNull(files.getIndex().fileFor(identifier));
 		Assert.assertEquals(file, files.fileFor(identifier));
 	}
+
+	/**
+	 * An index entry naming a file that has since been deleted does not hide the content: the
+	 * lookup falls through to the tree and resolves to the remaining copy. Indexing null indexes
+	 * nothing.
+	 */
+	@Test(timeout = 60000)
+	public void staleIndexEntryFallsThroughToTree() throws Exception {
+		File dir = libraryDirectory();
+		File indexed = write(dir, "first.wav", "copied-content");
+		File copy = write(dir, "second.wav", "copied-content");
+		String identifier = md5("copied-content");
+
+		LibraryFiles files = new LibraryFiles(new FileWaveDataProviderNode(dir));
+		Assert.assertNull(files.indexFile(null));
+		Assert.assertFalse(files.getIndex().isPresent());
+
+		Assert.assertEquals(identifier, files.indexFile(indexed));
+		Assert.assertEquals(indexed, files.fileFor(identifier));
+
+		Assert.assertTrue(indexed.delete());
+		Assert.assertNull(files.getIndex().fileFor(identifier));
+		Assert.assertEquals(copy, files.fileFor(identifier));
+	}
 }
