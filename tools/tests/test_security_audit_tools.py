@@ -60,6 +60,37 @@ class SummaryTest(unittest.TestCase):
         record = {"modules": {"m"}, "groups": {"CVE-2": 5.0}, "vulns": {"GHSA-y": vuln}}
         self.assertEqual(summarize_osv.row("g:a", "1.0", record)[6], "none")
 
+    def test_in_line_fix_clears_every_in_line_advisory(self):
+        def advisory(ident, fixed):
+            return {"id": ident, "affected": [{"package": {"name": "g:a"}, "ranges": [
+                {"events": [{"introduced": "0"}, {"fixed": fixed}]}]}]}
+        vulns = {"A": advisory("A", "9.0.10"), "B": advisory("B", "9.0.121"),
+                 "C": advisory("C", "10.1.5")}
+        record = {"modules": {"m2", "m1"}, "groups": {"CVE-B": 9.1, "CVE-A": 4.0},
+                  "vulns": vulns}
+        columns = summarize_osv.row("g:a", "9.0.4", record)
+        self.assertEqual(columns[2], "m1,m2")
+        self.assertEqual(columns[4], "9.1")
+        self.assertEqual(columns[5], "9.0.121")
+        self.assertEqual(columns[6], "10.1.5")
+        self.assertEqual(columns[7], "CVE-A,CVE-B")
+
+    def test_no_in_line_fix_is_dash(self):
+        vuln = {"id": "A", "affected": [{"package": {"name": "g:a"}, "ranges": [
+            {"events": [{"introduced": "0"}, {"fixed": "2.0"}]}]}]}
+        record = {"modules": {"m"}, "groups": {"CVE-A": 5.0}, "vulns": {"A": vuln}}
+        columns = summarize_osv.row("g:a", "1.4", record)
+        self.assertEqual(columns[5], "-")
+        self.assertEqual(columns[6], "2.0")
+
+    def test_uncovered_version_is_question_mark(self):
+        vuln = {"id": "A", "affected": [{"package": {"name": "other"}, "ranges": [
+            {"events": [{"introduced": "0"}, {"fixed": "2.0"}]}]}]}
+        record = {"modules": {"m"}, "groups": {"CVE-A": 5.0}, "vulns": {"A": vuln}}
+        columns = summarize_osv.row("g:a", "1.4", record)
+        self.assertEqual(columns[5], "-")
+        self.assertEqual(columns[6], "?")
+
 
 class RangeCoversTest(unittest.TestCase):
     """Every interval of a multi-interval OSV range is tested, not just the last."""

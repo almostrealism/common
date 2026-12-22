@@ -10,10 +10,11 @@ Prints one tab-separated row per vulnerable component version::
     package  version  modules  advisories  max_cvss  fixed_in_line  newest_fixed  ids
 
 ``modules`` lists the SBOMs (modules) that ship the component, ``advisories`` is
-the number of distinct advisory groups, ``fixed_in_line`` is the lowest fixed
-version above the current one that stays on the same major.minor line (or ``-``),
-``newest_fixed`` is the lowest version that fixes every advisory (or ``none``
-when some advisory has no fixed release), and ``ids`` are CVE ids where known,
+the number of distinct advisory groups, ``fixed_in_line`` is the lowest version
+on the current major.minor line that clears every advisory whose fix is on that
+line (or ``-`` when none is), ``newest_fixed`` is the lowest version that fixes
+every advisory (``none`` when some advisory has no fixed release, ``?`` when no
+advisory's range covers the version), and ``ids`` are CVE ids where known,
 otherwise the advisory id. Files only; no network access.
 """
 import json
@@ -23,6 +24,7 @@ import sys
 
 def version_key(version):
     """Return a sortable key for ``version``, ignoring Final/GA/jre/v-date markers."""
+    # TODO(review): pre-release qualifiers sort above the release ("2.0.0-rc1" > "2.0.0"); order them below it.
     cleaned = re.sub(r"(?i)[.\-](final|ga|jre|android)$", "", version)
     cleaned = re.sub(r"\.v\d{8}$", "", cleaned)
     return tuple(int(part) for part in re.findall(r"\d+", cleaned))
