@@ -156,6 +156,75 @@ public class DefaultGradientPropagationTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A frozen weight is skipped by the backward pass: on {@code y = x * w + b} with {@code w}
+	 * frozen and given no {@link ParameterUpdate} at all, the step leaves {@code w} bit-identical
+	 * and still moves the trainable bias by {@code lr * g}.
+	 */
+	@Test(timeout = 60000)
+	public void frozenWeightIsNeitherUpdatedNorRequiresAnUpdate() {
+		PackedCollection w = pack(0.5, -2.0, 1.0, 3.0);
+		PackedCollection b = pack(0.1, 0.2, -0.3, 0.4);
+		w.setFrozen(true);
+		double[] weight = w.doubleStream().toArray();
+		double[] bias = b.doubleStream().toArray();
+		double[] g = upstream().doubleStream().toArray();
+		Producer<PackedCollection> wp = p(w);
+		Producer<PackedCollection> bp = p(b);
+
+		DefaultGradientPropagation propagation =
+				DefaultGradientPropagation.create("frozen", in -> c(in).multiply(wp).add(bp), wp, bp);
+		Assert.assertTrue(propagation.isFrozen(0));
+		Assert.assertFalse(propagation.isFrozen(1));
+		propagation.setParameterUpdate(1, ParameterUpdate.scaled(LEARNING_RATE));
+		propagation.propagate(p(upstream()), p(input()), null).get().run();
+
+		for (int i = 0; i < SIZE; i++) {
+			Assert.assertEquals(weight[i], w.toDouble(i), 0.0);
+			Assert.assertEquals(bias[i] - LEARNING_RATE * g[i], b.toDouble(i), 1e-6);
+		}
+	}
+
+	/**
+	 * A weight that is not frozen and has no {@link ParameterUpdate} is still rejected when the
+	 * backward pass is built.
+	 */
+	@Test(timeout = 60000)
+	public void trainableWeightWithoutAnUpdateIsRejected() {
+		Producer<PackedCollection> wp = p(pack(0.5, -2.0, 1.0, 3.0));
+		Producer<PackedCollection> bp = p(pack(0.1, 0.2, -0.3, 0.4));
+		DefaultGradientPropagation propagation =
+				DefaultGradientPropagation.create("missing", in -> c(in).multiply(wp).add(bp), wp, bp);
+
+		try {
+			propagation.propagate(p(upstream()), p(input()), null);
+			Assert.fail("a trainable weight without a ParameterUpdate must be rejected");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertEquals("No ParameterUpdate for weights", expected.getMessage());
+		}
+	}
+
+	/**
+	 * A frozen earlier weight is never updated, so a gradient that reads it need not be stored
+	 * first: for {@code y = x * w1 * w2} the gradient of {@code w2} reads {@code w1}, which counts
+	 * as a read only while {@code w1} is trainable.
+	 */
+	@Test(timeout = 60000)
+	public void readingAFrozenEarlierWeightIsHarmless() {
+		PackedCollection first = pack(1.0, 2.0, 3.0, 4.0);
+		Producer<PackedCollection> w1 = p(first);
+		Producer<PackedCollection> w2 = p(pack(-1.0, 0.5, 2.0, 1.5));
+		Producer<PackedCollection> x = p(input());
+		Producer<PackedCollection> g = p(upstream());
+
+		DefaultGradientPropagation factors =
+				DefaultGradientPropagation.create("product", in -> c(in).multiply(w1).multiply(w2), w1, w2);
+		Assert.assertTrue(factors.readsEarlierWeight(g, x, 1));
+
+		first.setFrozen(true);
+		Assert.assertFalse(factors.readsEarlierWeight(g, x, 1));
+	}
+
+	/**
 	 * Runs one backward pass of the operator over {@link #input()} with {@link #upstream()} as the
 	 * upstream gradient, applying plain gradient descent to both weights.
 	 *
