@@ -185,8 +185,8 @@ public class WaveDetails implements CodeFeatures, Node {
 	/** Tempo: computed and user slots, estimator version and correction revision. */
 	private final EstimatedValue<Tempo> tempo = new EstimatedValue<>();
 
-	/** Where this sample came from, as recorded by the importer; {@code null} when unknown. */
-	private SampleOrigin origin;
+	/** Every place this sample's content came from, as recorded by the importer; empty when unknown. */
+	private final SampleOrigins origins = new SampleOrigins();
 
 	/** Creates a WaveDetails with no identifier and unknown sample rate. */
 	public WaveDetails() {
@@ -1378,8 +1378,8 @@ public class WaveDetails implements CodeFeatures, Node {
 	 * and since changed by analysis can be written back without discarding a correction made in the
 	 * meantime. This is the one place the person-owned fields are declared: the {@link #getRank() rank},
 	 * the {@link #isPersistent() persistent} flag (a writer that itself asks for persistence sets it after
-	 * this merge) and the corrections (values and nones) of the instrument, key and tempo. Computed slots
-	 * stay as they are on this record.
+	 * this merge), the corrections (values and nones) of the instrument, key and tempo, and the origins
+	 * (the stored list, exactly). Computed slots stay as they are on this record.
 	 *
 	 * <p>Each estimator version travels with its correction, whose removal clears it so the next pass
 	 * re-estimates. Every change to a correction advances its {@linkplain #getKeyCorrectionRevision()
@@ -1404,6 +1404,7 @@ public class WaveDetails implements CodeFeatures, Node {
 		instrument.copyCorrectionFrom(stored.instrument, sameHistory, keepFreshEstimates);
 		key.copyCorrectionFrom(stored.key, sameHistory, keepFreshEstimates);
 		tempo.copyCorrectionFrom(stored.tempo, sameHistory, keepFreshEstimates);
+		origins.setAll(stored.origins);
 	}
 
 	/** Returns the persisted marker shared by the copies of one record history; {@code 0} until replaced. */
@@ -1473,25 +1474,15 @@ public class WaveDetails implements CodeFeatures, Node {
 	public void setTempoEstimatorVersion(String version) { tempo.setEstimatorVersion(version); }
 
 	/**
-	 * Returns whether an origin has been recorded for this sample.
+	 * Returns every place this sample's content was obtained from, as recorded by the importer.
+	 * The origins are held by this record and are read and changed through the returned
+	 * {@link SampleOrigins}, first recorded first.
 	 *
-	 * @return true if an origin is present
+	 * @return this record's origins, changed in place; empty when none was recorded
 	 */
-	public boolean hasOrigin() { return origin != null; }
-
-	/**
-	 * Returns where this sample came from, as recorded by the importer.
-	 *
-	 * @return the origin, or {@code null} when none was recorded
-	 */
-	public SampleOrigin getOrigin() { return origin; }
-
-	/**
-	 * Records where this sample came from, exactly as provided.
-	 *
-	 * @param origin the origin, or {@code null} to clear it
-	 */
-	public void setOrigin(SampleOrigin origin) { this.origin = origin; }
+	public SampleOrigins getOrigins() {
+		return origins;
+	}
 
 	/**
 	 * Returns the number of frames in the given PackedCollection (first dimension).

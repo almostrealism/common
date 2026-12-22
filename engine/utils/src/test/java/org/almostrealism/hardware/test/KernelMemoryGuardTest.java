@@ -466,7 +466,7 @@ public class KernelMemoryGuardTest extends TestSuiteBase {
 		public int getDelegateOffset() { return 0; }
 
 		@Override
-		public TraversalOrdering getDelegateOrdering() { return null; }
+		public TraversalOrdering getMemOrdering() { return null; }
 
 		@Override
 		public void destroy() { }
@@ -510,7 +510,7 @@ public class KernelMemoryGuardTest extends TestSuiteBase {
 		public int getDelegateOffset() { return 0; }
 
 		@Override
-		public TraversalOrdering getDelegateOrdering() { return null; }
+		public TraversalOrdering getMemOrdering() { return null; }
 
 		@Override
 		public void destroy() { }
@@ -544,7 +544,7 @@ public class KernelMemoryGuardTest extends TestSuiteBase {
 		public int getDelegateOffset() { return 0; }
 
 		@Override
-		public TraversalOrdering getDelegateOrdering() { return null; }
+		public TraversalOrdering getMemOrdering() { return null; }
 
 		@Override
 		public void destroy() { }

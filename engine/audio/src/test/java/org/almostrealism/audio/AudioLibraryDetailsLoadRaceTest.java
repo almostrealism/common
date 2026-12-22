@@ -74,9 +74,11 @@ public class AudioLibraryDetailsLoadRaceTest extends TestSuiteBase {
 		loadedCopies = new CopyOnWriteArrayList<>();
 		loads = Executors.newCachedThreadPool();
 
-		Field field = AudioLibrary.class.getDeclaredField("detailsCache");
+		Field records = AudioLibrary.class.getDeclaredField("records");
+		records.setAccessible(true);
+		Field field = LibraryRecords.class.getDeclaredField("detailsCache");
 		field.setAccessible(true);
-		cache = (DetailsCache) field.get(library);
+		cache = (DetailsCache) field.get(records.get(library));
 	}
 
 	/** Stops the library's analysis worker and the load threads. */
