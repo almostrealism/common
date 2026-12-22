@@ -35,6 +35,9 @@ import static org.junit.Assert.assertTrue;
  */
 public class EnforcementRunnerReviewSkipTest extends TestSuiteBase {
 
+    /** The dependent repository every spy job reports. */
+    private static final String DEPENDENT = "/tmp/review-skip-test-dependent";
+
     /**
      * A job whose change signals are fixed and whose correction sessions are
      * recorded instead of launched. Only the {@code review} rule is active:
@@ -42,30 +45,55 @@ public class EnforcementRunnerReviewSkipTest extends TestSuiteBase {
      * are off, and no target branch means no staging / commit-message rules.
      */
     private static final class SpyJob extends CodingAgentJob {
-        /** Whether the primary left uncommitted changes in the tree. */
+        /** Whether the pass left uncommitted changes in any repository. */
         private final boolean changed;
+        /** The files the branch adds relative to its base, whatever this pass did. */
+        private final List<String> branchFiles;
         /** Rule names whose correction session the runner invoked. */
         private final List<String> correctionRules = new ArrayList<>();
 
         /**
-         * Creates a spy whose primary either changed the tree or did not.
+         * Creates a spy whose primary either changed the primary checkout or did not,
+         * on a branch that adds nothing relative to its base.
          *
-         * @param changed whether the tree has uncommitted changes
+         * @param changed whether the primary checkout has changes from this pass
          */
         SpyJob(boolean changed) {
+            this(changed, false, Collections.emptyList());
+        }
+
+        /**
+         * Creates a spy whose pass changed the primary checkout, a dependent
+         * repository, both or neither, on a branch that already adds
+         * {@code branchFiles} relative to its base.
+         *
+         * @param primaryChanged   whether this pass changed the primary checkout
+         * @param dependentChanged whether this pass changed the dependent repository
+         * @param branchFiles      the files the branch already adds
+         */
+        SpyJob(boolean primaryChanged, boolean dependentChanged, List<String> branchFiles) {
             super("t1", "review the branch");
-            this.changed = changed;
+            this.changed = primaryChanged || dependentChanged;
+            this.branchFiles = branchFiles;
             setWorkingDirectory("/tmp/review-skip-test");
             setEnforceChanges(false);
             setEnforceOrganizationalPlacement(false);
             setObjectOrientedReviewEnabled(false);
+            setWorkOutcome(new JobWorkOutcome(this) {
+                @Override
+                boolean changedByWork(String repoPath) {
+                    return DEPENDENT.equals(repoPath) ? dependentChanged : primaryChanged;
+                }
+            });
         }
 
         @Override boolean hasUncommittedChanges() { return changed; }
 
-        @Override List<String> extractNewFilePaths() { return Collections.emptyList(); }
+        @Override List<String> extractNewFilePaths() { return branchFiles; }
 
-        @Override List<String> extractChangedFilePaths() { return Collections.emptyList(); }
+        @Override List<String> extractChangedFilePaths() { return branchFiles; }
+
+        @Override public List<String> getDependentRepoPaths() { return List.of(DEPENDENT); }
 
         @Override
         protected void runCorrectionSession(String prompt, String ruleName) {
@@ -103,10 +131,63 @@ public class EnforcementRunnerReviewSkipTest extends TestSuiteBase {
     }
 
     /**
-     * A job whose work was only in a dependent repository leaves the primary
-     * checkout unchanged. None of the phases that review the primary checkout's
-     * changes — and could commit to it — runs then, while a rule outside that set
-     * still does.
+     * A pass that changed nothing on a branch that already adds files relative
+     * to its base is skipped: the comparison is with the tree the primary phase
+     * started from, not with the base branch.
+     */
+    @Test(timeout = 30000)
+    public void unchangedPassOnBranchWithAddedFilesSkipsReview() {
+        SpyJob job = new SpyJob(false, false, List.of("src/Added.java", "docs/added.md"));
+        EnforcementRunner runner = new EnforcementRunner(job);
+        assertTrue(runner.primaryLeftTreeUnchanged());
+        assertTrue(runner.passLeftEveryTreeUnchanged());
+        job.runEnforcementRules();
+        assertFalse("an unchanged pass must not be reviewed because the branch adds files",
+                job.correctionRules().contains("review"));
+    }
+
+    /** A pass that changed the primary checkout of a branch with added files is reviewed. */
+    @Test(timeout = 30000)
+    public void primaryChangeOnBranchWithAddedFilesIsReviewed() {
+        SpyJob job = new SpyJob(true, false, List.of("src/Added.java"));
+        job.runEnforcementRules();
+        assertEquals(1, job.correctionRules().stream().filter("review"::equals).count());
+    }
+
+    /**
+     * A pass whose only change was in a dependent repository changed something
+     * and is reviewed, while the rules that work the primary checkout's own diff
+     * still do not run against the untouched primary checkout.
+     */
+    @Test(timeout = 30000)
+    public void dependentOnlyChangeIsReviewed() {
+        SpyJob job = new SpyJob(false, true, List.of("src/Added.java"));
+        EnforcementRunner runner = new EnforcementRunner(job);
+        assertTrue(runner.primaryLeftTreeUnchanged());
+        assertFalse(runner.passLeftEveryTreeUnchanged());
+        for (String name : EnforcementRunner.PRIMARY_CHANGE_RULES) {
+            job.addEnforcementRule(EnforcementRule.singleFire(name, "fix " + name));
+        }
+        job.runEnforcementRules();
+        assertEquals(List.of("review"), job.correctionRules());
+    }
+
+    /**
+     * Before the job's work started there is no baseline, and a repository reads
+     * as changed: a skip is never granted without evidence the tree is unchanged.
+     */
+    @Test(timeout = 30000)
+    public void noBaselineReadsAsChanged() {
+        CodingAgentJob job = new CodingAgentJob("t2", "no baseline");
+        job.setWorkingDirectory("/tmp/review-skip-test");
+        assertTrue(job.workOutcome().changedByWork("/tmp/review-skip-test"));
+        assertFalse(new EnforcementRunner(job).primaryLeftTreeUnchanged());
+    }
+
+    /**
+     * A pass that left the primary checkout unchanged runs none of the phases
+     * that work the primary checkout's own diff — and could commit to it —
+     * while a rule outside that set still does.
      */
     @Test(timeout = 30000)
     public void primaryChangeRulesAreSkippedWhenPrimaryMadeNoChanges() {
