@@ -20,6 +20,8 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -215,6 +217,27 @@ public class BannedJsonLibraryDetectorTest extends PolicyDetectorTestBase {
 				.sorted().collect(Collectors.toList());
 		Assert.assertEquals(List.of("newmodule/src/test/java/a/SampleTest.java", "other/target/a/Hidden.java"),
 				files);
+	}
+
+	/**
+	 * A source that cannot be read fails the scan instead of being skipped, since an unread
+	 * file could hold a banned reference. Bytes that are not valid UTF-8 make the read fail.
+	 *
+	 * @throws IOException if the fixture cannot be written
+	 */
+	@Test(timeout = 10000)
+	public void unreadableSourceFailsTheScan() throws IOException {
+		Path root = sourceDir();
+		Path file = root.resolve("Unreadable.java");
+		Files.write(file, new byte[] { 'c', 'l', 'a', 's', 's', ' ', (byte) 0xC3, (byte) 0x28 });
+
+		try {
+			new BannedJsonLibraryDetector(root).scan();
+			Assert.fail("an unreadable source was skipped");
+		} catch (UncheckedIOException expected) {
+			Assert.assertEquals("Could not read source file " + file, expected.getMessage());
+			Assert.assertNotNull(expected.getCause());
+		}
 	}
 
 	/** Unicode escapes are decoded only where the compiler decodes them. */

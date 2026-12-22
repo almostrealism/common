@@ -42,8 +42,9 @@ import java.util.regex.Pattern;
  * they use needs Gson at runtime ({@code flowtree/runtime}, {@code extern/ml-djl} and
  * {@code studio/experiments}; see the root pom). A jar can also carry a copy of Gson under
  * another package, and a class can be loaded by name without being imported, so this detector
- * checks the sources themselves, in every module, main and test alike. It has no list of files it ignores: its own source and its test
- * build every pattern they need without writing it out, so they pass the same check.</p>
+ * checks the sources themselves, in every module, main and test alike. It has no list of files
+ * it ignores: its own source and its test build every pattern they need without writing it out,
+ * so they pass the same check.</p>
  *
  * <h2>How a file is read</h2>
  * <p>Unicode escapes are decoded first, as the Java compiler decodes them, so an escaped letter
