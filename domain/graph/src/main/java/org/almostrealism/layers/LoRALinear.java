@@ -43,7 +43,8 @@ import java.util.function.Supplier;
  *
  * <p>Where:</p>
  * <ul>
- *   <li>base(x) is the output from the frozen base layer</li>
+ *   <li>base(x) is the output from the frozen base layer, whose weight and bias this layer
+ *       declares {@link org.almostrealism.hardware.MemoryData#isFrozen() frozen}</li>
  *   <li>A has shape [inputSize, rank] - initialized from Gaussian</li>
  *   <li>B has shape [rank, outputSize] - initialized to zeros</li>
  *   <li>alpha is a scaling factor (typically 2 * rank)</li>
@@ -167,6 +168,11 @@ public class LoRALinear implements CellularLayer, Learning, Named, LayerFeatures
 
 		this.baseWeights = baseWeights;
 		this.baseBias = baseBias;
+
+		// The base is frozen, so no layer sharing it computes a gradient for it or updates it
+		// TODO(review): freezing mutates caller-owned collections; a model sharing these weights for full fine-tuning silently stops training them
+		baseWeights.setFrozen(true);
+		if (baseBias != null) baseBias.setFrozen(true);
 
 		if (existingLoraWeights != null) {
 			this.loraA = existingLoraWeights[0];

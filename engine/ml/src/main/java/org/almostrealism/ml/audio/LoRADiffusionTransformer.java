@@ -16,10 +16,12 @@
 
 package org.almostrealism.ml.audio;
 
+import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.AdapterConfig;
 import org.almostrealism.layers.LoRALinear;
 import org.almostrealism.layers.LowRankAdapterSupport;
+import org.almostrealism.layers.ParameterUpdate;
 import org.almostrealism.layers.ProjectionFactory;
 import org.almostrealism.ml.AttentionFeatures;
 import org.almostrealism.ml.ModelBundle;
@@ -167,6 +169,23 @@ public class LoRADiffusionTransformer extends DiffusionTransformer implements At
 	@Override
 	public ProjectionFactory getProjectionFactory() {
 		return LowRankAdapterSupport.super.getProjectionFactory();
+	}
+
+	/**
+	 * Retrieves a weight of the base model, as {@link DiffusionTransformer} does, and declares it
+	 * {@link PackedCollection#setFrozen(boolean) frozen}. Every weight of the base model, whether
+	 * a projection an adapter wraps, an untargeted projection, a normalization or an embedding,
+	 * is created here, so training updates only the adapter matrices.
+	 *
+	 * @param key           Weight key in the state dictionary
+	 * @param expectedShape Expected tensor shape
+	 * @return The frozen weight tensor
+	 */
+	@Override
+	protected PackedCollection createWeight(String key, TraversalPolicy expectedShape) {
+		PackedCollection weight = super.createWeight(key, expectedShape);
+		weight.setFrozen(true);
+		return weight;
 	}
 
 	/**
@@ -342,6 +361,19 @@ public class LoRADiffusionTransformer extends DiffusionTransformer implements At
 	public CompiledModel compileForTraining() {
 		compiled = getModel().compile(true);
 		return compiled;
+	}
+
+	/**
+	 * Compiles the model for training as {@link #compileForTraining()} does, with the given
+	 * update strategy applied to the trainable weights. The base model weights are frozen, so
+	 * the update is applied to the adapter matrices alone.
+	 *
+	 * @param update the parameter update strategy, such as an optimizer step
+	 * @return CompiledModel ready for training
+	 */
+	public CompiledModel compileForTraining(ParameterUpdate<PackedCollection> update) {
+		getModel().setParameterUpdate(update);
+		return compileForTraining();
 	}
 
 	/**

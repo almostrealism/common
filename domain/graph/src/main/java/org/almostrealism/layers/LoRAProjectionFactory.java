@@ -36,7 +36,8 @@ import java.util.function.Consumer;
  * through a caller-supplied fallback (composition) rather than an inherited
  * {@code dense(...)} lets the caller decide what an untargeted projection is; in
  * particular it lets {@link LowRankAdapterSupport} keep routing them through the
- * implementor's own {@code dense(...)}.</p>
+ * implementor's own {@code dense(...)}. Untargeted projections of a configured
+ * adapter are frozen, so training the adapters leaves them unchanged.</p>
  *
  * @see ProjectionFactory#lora(AdapterConfig, java.util.List)
  * @see DenseProjectionFactory
@@ -79,7 +80,10 @@ public class LoRAProjectionFactory implements ProjectionFactory {
 	 * this builds a {@link LoRALinear} adapter and registers it through the
 	 * registration {@link Consumer} supplied at construction. Otherwise &mdash;
 	 * including when the config is {@code null} &mdash; it delegates to the
-	 * fallback {@link ProjectionFactory}. The shared parameter contract is
+	 * fallback {@link ProjectionFactory}. A projection the config leaves
+	 * untargeted is part of the frozen base being adapted, so its weights and bias
+	 * are declared {@link org.almostrealism.hardware.MemoryData#isFrozen() frozen}
+	 * first; with no config nothing is adapted, and nothing is frozen. The shared parameter contract is
 	 * documented on {@link ProjectionFactory#create(TraversalPolicy, PackedCollection, PackedCollection, AdapterConfig.TargetLayer)}.</p>
 	 *
 	 * @return A {@link LoRALinear} for a targeted projection, otherwise the fallback factory's layer
@@ -89,7 +93,11 @@ public class LoRAProjectionFactory implements ProjectionFactory {
 								PackedCollection weights,
 								PackedCollection bias,
 								AdapterConfig.TargetLayer targetLayer) {
-		if (config == null || !config.isTargeted(targetLayer)) {
+		if (config == null) {
+			return fallback.create(inputShape, weights, bias, targetLayer);
+		} else if (!config.isTargeted(targetLayer)) {
+			weights.setFrozen(true);
+			if (bias != null) bias.setFrozen(true);
 			return fallback.create(inputShape, weights, bias, targetLayer);
 		}
 

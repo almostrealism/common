@@ -16,6 +16,7 @@
 
 package org.almostrealism.optimize;
 
+import io.almostrealism.compute.Process;
 import io.almostrealism.concurrent.Submittable;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.profile.OperationProfile;
@@ -139,8 +140,11 @@ public class ModelOptimizer implements CodeFeatures {
 	 */
 	private PackedCollection gradient;
 
-	/** Container of the expected output of the sample being trained, which {@link #lossGradient} binds when it is issued. */
-	private final CollectionContainer expectedOutput;
+	/**
+	 * Container of the expected output of the sample being trained, in the target shape of the
+	 * loss function, which {@link #lossGradient} binds when it is issued.
+	 */
+	private CollectionContainer expectedOutput;
 
 	/**
 	 * Compiled operation that writes the gradient of the loss for {@link #expectedOutput} into
@@ -252,7 +256,6 @@ public class ModelOptimizer implements CodeFeatures {
 	public ModelOptimizer(CompiledModel model, Supplier<Dataset<?>> dataset) {
 		this.model = model;
 		this.averageLoss = -1;
-		this.expectedOutput = container(model.getOutputShape().traverseEach());
 
 		setDataset(dataset);
 		setLossFunction(new MeanSquaredError(model.getOutputShape().traverseEach()));
@@ -272,14 +275,16 @@ public class ModelOptimizer implements CodeFeatures {
 	 * <p>
 	 * The loss gradient and loss terms operations compiled for the previous loss function, if
 	 * any, are destroyed, together with the collection the terms were written to; the operations
-	 * for the new one are compiled when they are next needed. The loss function must not be
-	 * changed while a call to {@link #optimize(int)} is in progress.
+	 * for the new one are compiled when they are next needed. The expected output of each sample
+	 * is read in the {@link LossProvider#targetShape target shape} of the new loss function. The
+	 * loss function must not be changed while a call to {@link #optimize(int)} is in progress.
 	 * </p>
 	 *
 	 * @param lossFunction the loss function to use
 	 */
 	public void setLossFunction(LossProvider lossFunction) {
 		this.lossFunction = lossFunction;
+		this.expectedOutput = container(lossFunction.targetShape(model.getOutputShape()).traverseEach());
 		Destroyable.destroy(lossGradient);
 		this.lossGradient = null;
 		Destroyable.destroy(lossTerms);
@@ -292,7 +297,9 @@ public class ModelOptimizer implements CodeFeatures {
 	 * Returns the operation that writes the gradient of the loss, for the model output and the
 	 * collection set on {@link #expectedOutput} when it is issued, into {@link #gradient},
 	 * compiling it for the current loss function on first use. The gradient is allocated once,
-	 * with the first operation, and every later operation writes the same collection.
+	 * with the first operation, and every later operation writes the same collection. The
+	 * operation is optimized before it is compiled, so a reduction that several elements of the
+	 * gradient read (the normalizer of a softmax, for instance) is computed once.
 	 *
 	 * @return the loss gradient operation
 	 */
@@ -300,8 +307,8 @@ public class ModelOptimizer implements CodeFeatures {
 		if (lossGradient == null) {
 			if (gradient == null) gradient = new PackedCollection(model.getOutputShape());
 
-			lossGradient = a("Loss Gradient", p(gradient.each()),
-					lossFunction.gradient(p(model.getOutput().each()), expectedOutput)).get();
+			lossGradient = Process.optimized(a("Loss Gradient", p(gradient.each()),
+					lossFunction.gradient(p(model.getOutput().each()), expectedOutput))).get();
 		}
 
 		return Submittable.of(lossGradient);
@@ -312,6 +319,7 @@ public class ModelOptimizer implements CodeFeatures {
 	 * for the model output and the collection set on {@link #expectedOutput} when it is issued,
 	 * into {@link #terms}, compiling it for the current loss function on first use. The terms are
 	 * allocated once, with the first operation, in the shape the loss function computes them in.
+	 * Like the gradient, the operation is optimized before it is compiled.
 	 *
 	 * @return the loss terms operation
 	 */
@@ -320,7 +328,7 @@ public class ModelOptimizer implements CodeFeatures {
 			CollectionProducer producer =
 					lossFunction.loss(p(model.getOutput().each()), expectedOutput);
 			terms = new PackedCollection(producer.getShape());
-			lossTerms = a("Loss Terms", p(terms.each()), producer).get();
+			lossTerms = Process.optimized(a("Loss Terms", p(terms.each()), producer)).get();
 		}
 
 		return Submittable.of(lossTerms);
@@ -662,8 +670,8 @@ public class ModelOptimizer implements CodeFeatures {
 					// Target
 					PackedCollection valid = target.getExpectedOutput();
 
-					// Forward pass, loss gradient and loss; the target is compared element-wise with
-					// the output, so it is read in the output's shape and must match its size
+					// Forward pass, loss gradient and loss; the target is read in the target shape
+					// of the loss function, and must match its size
 					expectedOutput.set(valid.reshape(expectedOutput.getShape()));
 					pending = lossTerms().submit(lossGradient().submit(model.submitForward(pending, input, arguments)));
 					if (pending != null) pending.waitFor();

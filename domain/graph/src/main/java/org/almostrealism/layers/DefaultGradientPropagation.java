@@ -29,6 +29,7 @@ import org.almostrealism.calculus.ReduceAxis;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Receptor;
+import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.hardware.mem.MemoryRegionList;
 import org.almostrealism.io.SystemUtils;
@@ -54,7 +55,7 @@ import java.util.stream.Stream;
  *
  * <p>Both gradients are the operator's {@link ReduceAxis#OUT output-reduced} delta weighted
  * by the upstream gradient, so an operator whose computations know their structure (a dense
- * layer's matrix multiply of at most 1000 nodes, for its weights and its input) never
+ * layer's matrix multiply, for its weights and its input, at any width) never
  * forms its full Jacobian. Computations without a reduced delta contract their full
  * Jacobian instead.</p>
  *
@@ -166,14 +167,21 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 	 * earlier weights, such as a dense layer's bias. A layer with a single weight, or with
 	 * independent weight gradients, stores nothing.</p>
 	 *
-	 * @throws IllegalArgumentException if any entry in the updates array is {@code null}
+	 * <p>A weight that is {@link #isFrozen(int) frozen} when the backward pass is built is
+	 * skipped entirely: no gradient is formed for it and its update is never applied, whatever
+	 * {@link ParameterUpdate} it was given.</p>
+	 *
+	 * @throws IllegalArgumentException if any entry in the updates array for a weight that is not
+	 *                                  frozen is {@code null}
 	 */
 	@Override
 	public Supplier<Runnable> propagate(Producer<PackedCollection> gradient,
 										Producer<PackedCollection> input,
 										Receptor<PackedCollection> next) {
+		boolean[] frozen = new boolean[weights.length];
 		for (int i = 0; i < weights.length; i++) {
-			if (updates[i] == null) {
+			frozen[i] = isFrozen(i);
+			if (!frozen[i] && updates[i] == null) {
 				throw new IllegalArgumentException("No ParameterUpdate for weights");
 			}
 		}
@@ -223,6 +231,8 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 		List<Supplier<Runnable>> weightUpdates = new ArrayList<>();
 
 		for (int i = 0; i < weights.length; i++) {
+			if (frozen[i]) continue;
+
 			int weightSize = shape(weights[i]).getTotalSize();
 			Producer<PackedCollection> weightFlat = reshape(shape(weightSize), weights[i]);
 
@@ -300,7 +310,9 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 	 * <p>The memory each side holds is found by walking its process tree with
 	 * {@link MemoryRegionList#providers(Process)}. When either walk is not
 	 * {@link MemoryRegionList#isComplete() complete}, or an earlier weight exposes no region, the
-	 * gradient may read memory the walk could not find, so it is taken to read the weight.</p>
+	 * gradient may read memory the walk could not find, so it is taken to read the weight. An
+	 * earlier weight that is {@link #isFrozen(int) frozen} is never updated, so reading it is
+	 * harmless.</p>
 	 *
 	 * @param weightGradient the gradient of the weight at {@code index}, from {@link #weightGradient}
 	 * @param index          the position of that weight in {@link #weights}
@@ -313,11 +325,29 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 		if (!reads.isComplete()) return true;
 
 		for (int j = 0; j < index; j++) {
+			if (isFrozen(j)) continue;
+
 			MemoryRegionList weight = MemoryRegionList.providers(Process.asProcess(weights[j]));
 			if (!weight.isComplete() || weight.isEmpty() || reads.overlaps(weight)) return true;
 		}
 
 		return false;
+	}
+
+	/**
+	 * Returns {@code true} if the weight at {@code index} is frozen: every region of memory its
+	 * producer provides is {@link MemoryData#isFrozen() frozen}, as weights declared frozen and
+	 * read-only weights mapped from a checkpoint are. A weight whose memory cannot be found by
+	 * walking its producer with {@link MemoryRegionList#providers(Process)} is trainable.
+	 *
+	 * @param index the position of the weight in {@link #weights}
+	 * @return whether no gradient is formed for the weight and it is never updated
+	 */
+	public boolean isFrozen(int index) {
+		// TODO(review): reconcile with ParameterUpdate.disabled(), which automatic-differentiation.md still documents as how a weight is frozen
+		MemoryRegionList regions = MemoryRegionList.providers(Process.asProcess(weights[index]));
+		return regions.isComplete() && !regions.isEmpty() &&
+				regions.getRegions().stream().allMatch(MemoryData::isFrozen);
 	}
 
 	/**
