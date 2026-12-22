@@ -71,6 +71,7 @@ def workstream_submit_task(
     max_deduplication_passes: int = 0,
     organizational_placement_enabled: bool = False,
     object_oriented_review_enabled: bool = True,
+    hpc_design_review_enabled: bool = True,
     retrospective_enabled: bool = False,
     falsification_enabled: bool = False,
     use_tmux: Optional[bool] = None,
@@ -271,6 +272,26 @@ def workstream_submit_task(
             class is not reviewed twice. Enabled by default (the gate keeps it
             cheap); only takes effect while ``review_enabled`` is also ``True``.
             Pass ``False`` to switch it off for a job.
+        hpc_design_review_enabled: Activates the adversarial HPC design
+            review after the object-oriented review. A deterministic risk gate
+            (no model call) reads each changed class's diff for the call shapes
+            behind the project's HPC design rules: a device, context or memory
+            provider taken from ``Hardware`` or data moved with
+            ``moveTo*Memory``/``reallocate``; ``evaluate()`` or
+            ``get().run()`` below the top of the call stack; element-wise
+            ``toDouble``/``setMem``/``toArray`` loops and Java arithmetic on
+            collection values; ``Process.isolated``/``isolate()`` by hand;
+            ``Features.getInstance()``; a new type, or a method beside one of
+            the same or a similar name; and ``Assume``/``@Disabled`` or other
+            skips added to tests. When nothing is flagged it costs no session.
+            When something is, one session brainstorms branch-specific ways the
+            diff could break those rules while looking compliant, and a fresh
+            session, given only the resulting hypotheses, hunts for them:
+            clearing one needs a ``file:line`` citation, and confirmed
+            violations are fixed in the code, never exempted. Verdicts persist
+            per branch keyed by content hash. Enabled by default; only takes
+            effect while ``review_enabled`` is also ``True``. Pass ``False`` to
+            switch it off for a job.
         retrospective_enabled: When ``True``, activates the retrospective phase
             after all other phases. A separate agent session analyzes the
             primary phase transcript for tool-use and context-efficiency
@@ -986,6 +1007,7 @@ def workstream_submit_task(
     # Defaults to True on the controller; always send the value so an explicit
     # False switches the review off per job instead of decoding to the default.
     payload["objectOrientedReviewEnabled"] = object_oriented_review_enabled
+    payload["hpcDesignReviewEnabled"] = hpc_design_review_enabled
     if retrospective_enabled:
         payload["retrospectiveEnabled"] = True
     if falsification_enabled:
