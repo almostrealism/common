@@ -32,6 +32,7 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -73,6 +74,76 @@ public class RequestSpoolTest extends TestSuiteBase {
 		assertFalse(Files.exists(path));
 		assertFalse(Files.exists(directory));
 		assertNull(spool.getDirectory());
+		Files.delete(parent);
+	}
+
+	/**
+	 * Files of one request share a directory, and after {@link RequestSpool#clear()}
+	 * the next request on the same connection gets a fresh directory, as NanoHTTPD
+	 * reuses one spool for every keep-alive request of a connection.
+	 */
+	@Test(timeout = 30000)
+	public void filesShareDirectoryUntilClearedThenNextRequestGetsFreshOne() throws Exception {
+		Path parent = Files.createTempDirectory("request-spool");
+		RequestSpool spool = new RequestSpool(parent);
+
+		Path first = Path.of(spool.createTempFile(null).getName());
+		Path second = Path.of(spool.createTempFile("upload.bin").getName());
+		Path firstDirectory = spool.getDirectory();
+		assertNotNull(firstDirectory);
+		assertEquals(firstDirectory, first.getParent());
+		assertEquals(firstDirectory, second.getParent());
+		assertFalse(first.equals(second));
+		assertTrue(firstDirectory.getFileName().toString().startsWith(RequestSpool.PREFIX));
+
+		spool.clear();
+		assertFalse(Files.exists(first));
+		assertFalse(Files.exists(second));
+		assertFalse(Files.exists(firstDirectory));
+
+		Path third = Path.of(spool.createTempFile(null).getName());
+		Path secondDirectory = spool.getDirectory();
+		assertNotNull(secondDirectory);
+		assertFalse(firstDirectory.equals(secondDirectory));
+		assertEquals(secondDirectory, third.getParent());
+		assertTrue(Files.exists(third));
+
+		spool.clear();
+		assertFalse(Files.exists(secondDirectory));
+		Files.delete(parent);
+	}
+
+	/** Clearing a spool that never spooled a file creates and deletes nothing. */
+	@Test(timeout = 30000)
+	public void clearWithoutSpooledFilesLeavesParentUntouched() throws Exception {
+		Path parent = Files.createTempDirectory("request-spool");
+		RequestSpool spool = new RequestSpool(parent);
+
+		spool.clear();
+		spool.clear();
+		assertNull(spool.getDirectory());
+		assertTrue(Files.exists(parent));
+		try (Stream<Path> entries = Files.list(parent)) {
+			assertEquals(0, entries.count());
+		}
+		Files.delete(parent);
+	}
+
+	/** Deleting a file whose stream is still open closes the stream and removes the file. */
+	@Test(timeout = 30000)
+	public void clearClosesOpenStreamAndDeletesFile() throws Exception {
+		Path parent = Files.createTempDirectory("request-spool");
+		RequestSpool spool = new RequestSpool(parent);
+
+		NanoHTTPD.TempFile file = spool.createTempFile(null);
+		OutputStream out = file.open();
+		out.write(1);
+		Path path = Path.of(file.getName());
+		Path directory = spool.getDirectory();
+
+		spool.clear();
+		assertFalse(Files.exists(path));
+		assertFalse(Files.exists(directory));
 		Files.delete(parent);
 	}
 
