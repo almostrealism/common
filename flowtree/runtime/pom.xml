@@ -215,6 +215,25 @@
 					<reuseForks>false</reuseForks>
 				</configuration>
 			</plugin>
+			<plugin>
+				<groupId>org.apache.maven.plugins</groupId>
+				<artifactId>maven-enforcer-plugin</artifactId>
+				<executions>
+					<!--
+					slack-api-client and bolt-socket-mode serialize Slack API payloads
+					with Gson at runtime, so Gson stays on this module's classpath through
+					them. Only the transitive ban is skipped here: declaring Gson directly
+					is still refused, and BannedJsonLibraryDetector still refuses any use of it in
+					this module's own sources.
+					-->
+					<execution>
+						<id>ban-gson-transitive</id>
+						<configuration>
+							<skip>true</skip>
+						</configuration>
+					</execution>
+				</executions>
+			</plugin>
 		</plugins>
 	</build>
 </project>

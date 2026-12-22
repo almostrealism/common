@@ -16,7 +16,7 @@
 
 package org.almostrealism.bioscience.connectome.test;
 
-import com.google.gson.JsonObject;
+import com.fasterxml.jackson.databind.JsonNode;
 import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.bioscience.connectome.ConnectomeNetwork;
 import org.almostrealism.bioscience.connectome.NeuronConnectome;
@@ -126,14 +126,14 @@ public class NeuronLevelConnectomeSimulationExamplesTest extends NeuronConnectom
 			connectome = NeuronConnectome.load(synthetic());
 			n = connectome.getNeuronCount();
 
-			JsonObject manifest = json(resourceDirectory(BRIAN2_RESOURCE + "manifest.json"),
-					"manifest.json").getAsJsonObject();
-			steps = manifest.get("steps").getAsInt();
-			double synapseWeight = manifest.get("synapse_mv").getAsDouble();
-			driven = StreamSupport.stream(manifest.getAsJsonArray("driven").spliterator(), false)
-					.mapToInt(e -> e.getAsInt()).toArray();
-			counts = StreamSupport.stream(manifest.getAsJsonArray("spikes_per_neuron").spliterator(), false)
-					.mapToInt(e -> e.getAsInt()).toArray();
+			JsonNode manifest = json(resourceDirectory(BRIAN2_RESOURCE + "manifest.json"),
+					"manifest.json");
+			steps = manifest.get("steps").asInt();
+			double synapseWeight = manifest.get("synapse_mv").asDouble();
+			driven = StreamSupport.stream(manifest.get("driven").spliterator(), false)
+					.mapToInt(e -> e.asInt()).toArray();
+			counts = StreamSupport.stream(manifest.get("spikes_per_neuron").spliterator(), false)
+					.mapToInt(e -> e.asInt()).toArray();
 
 			reference = new StateDictionary(
 					resourceDirectory(BRIAN2_RESOURCE + "manifest.json").getPath());
