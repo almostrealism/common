@@ -955,6 +955,12 @@ When a job ends in failure (it threw, every change was dropped, or work was left
 
 The rescue is for a person to retrieve, so a test-lock finding is listed in its commit message rather than blocking it. Content whose publication is itself the harm is withheld and left at the version a clean merge would give it: CI configuration under the CI-file lock (a pushed branch runs the workflows its own tree defines), files matching the excluded patterns (credentials and keys among them), harness artifacts, and oversized or binary files. Nothing is created for a job that fails before its work changes the tree, or for one whose work the harness reverted as git tampering.
 
+A patch-only rescue of at most 4 MiB also travels on the completion event (`rescuePatch`, Base64). The controller keeps it in its job store and serves it at `GET /api/jobs/<jobId>/rescue.patch`, and the job record's `rescueRef` then names that path, so the work can be downloaded without access to the agent host. The controller persists `rescueRef` in the job record (`job_timing.rescue_ref`), returns it from `GET /api/jobs/<jobId>` (`workstream_get_job`), and lists a workstream's rescued jobs at `GET /api/workstreams/<id>/rescues`, which `workstream_get_status` reports as `pending_rescues`. Each entry says whether a job succeeded on the branch afterwards (`laterSuccess`), when the rescued work may have been redone or dropped.
+
+#### Validation refusals
+
+When change validation refuses a job's work (today the test-hiding audit, `TestHidingAudit`), the refusal is recorded as a `ValidationRefusal`: the rule, the paths it refused, and the rule's own message. The job's failure message names the rule and the paths, the completion event and job record carry it as `validationRefusal` (`job_timing.validation_refusal`), and the rescue commit's message repeats it. The refusal stands on the branch until a job succeeds there: `GET /api/workstreams/<id>/refusal` answers with it, and each later job on the branch reads it (`BranchRefusal`) into a "Change Refused on This Branch" prompt section that tells the agent not to repeat the refused change and to report itself blocked if it cannot do without it. This only makes the refusal visible; it never relaxes the validation or offers a way to apply the refused work.
+
 ---
 
 ## Concurrency Model

@@ -432,6 +432,40 @@ class TestWorkstreamGetStatus(unittest.TestCase):
         self.assertIn("active_jobs_warning", result)
         self.assertIn("j-old", result["active_jobs_warning"])
 
+    @patch.object(server, "_controller_get")
+    def test_pending_rescues_are_surfaced(self, mock_get):
+        _grant_all_scopes()
+        rescue = {"jobId": "j-refused", "rescueRef": "rescue/j-refused",
+                  "laterSuccess": False,
+                  "validationRefusal": {"rule": "test-hiding audit",
+                                        "paths": ["src/test/FooTest.java"],
+                                        "message": "tolerance weakened"}}
+
+        def side_effect(path, *args, **kwargs):
+            if path.endswith("/rescues"):
+                return [rescue]
+            if "/jobs/active" in path or "/jobs/pending" in path:
+                return []
+            return {"thisWeek": {}, "lastWeek": {}}
+
+        mock_get.side_effect = side_effect
+        result = server.workstream_get_status(workstream_id="ws-test")
+        self.assertEqual([rescue], result["pending_rescues"])
+        self.assertIn("rescue/j-refused", result["pending_rescues_warning"])
+
+    @patch.object(server, "_controller_get")
+    def test_no_rescues_omits_the_key(self, mock_get):
+        _grant_all_scopes()
+
+        def side_effect(path, *args, **kwargs):
+            if path.endswith("/rescues") or "/jobs/" in path:
+                return []
+            return {"thisWeek": {}, "lastWeek": {}}
+
+        mock_get.side_effect = side_effect
+        result = server.workstream_get_status(workstream_id="ws-test")
+        self.assertNotIn("pending_rescues", result)
+
 
 class TestWorkstreamRegister(unittest.TestCase):
 

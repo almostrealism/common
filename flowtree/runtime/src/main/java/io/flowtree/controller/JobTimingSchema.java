@@ -19,7 +19,7 @@ package io.flowtree.controller;
 /**
  * The DDL for the {@link JobStatsStore} database: the {@code job_timing} table
  * and its index, the per-job {@code job_runner_cost}, {@code job_model_cost} and
- * {@code job_token} side tables, the additive column migrations applied to
+ * {@code job_token} side tables, the {@code job_rescue_patch} table, the additive column migrations applied to
  * existing databases, and the orphan-cleanup statement.
  *
  * <p>Collected here so the schema a reader needs to understand the store lives
@@ -64,7 +64,9 @@ final class JobTimingSchema {
         + "    submitted_at   TIMESTAMP,"
         + "    submitted_by   VARCHAR(255),"
         + "    required_labels VARCHAR(2000),"
-        + "    node           VARCHAR(255)"
+        + "    node           VARCHAR(255),"
+        + "    rescue_ref     VARCHAR(1000),"
+        + "    validation_refusal VARCHAR(8000)"
         + ")";
 
     /** DDL statement that creates an index on {@code (workstream_id, started_at)} for efficient queries. */
@@ -116,6 +118,18 @@ final class JobTimingSchema {
         + ")";
 
     /**
+     * Table holding the rescue patch of a failed job whose work could not be
+     * pushed, as its completion event delivered it (Base64-encoded), so the
+     * controller can serve it without access to the agent host. Written and
+     * read by {@link JobOutcomeRecords}.
+     */
+    static final String CREATE_RESCUE_PATCH_TABLE = ""
+        + "CREATE TABLE IF NOT EXISTS job_rescue_patch ("
+        + "    job_id VARCHAR(255) PRIMARY KEY,"
+        + "    patch  CLOB"
+        + ")";
+
+    /**
      * ALTER TABLE statements to add new columns to existing databases, applied
      * by {@link ControllerDatabase#addColumns}, which ignores the ones whose
      * column already exists.
@@ -138,7 +152,9 @@ final class JobTimingSchema {
         "ALTER TABLE job_timing ADD COLUMN submitted_at TIMESTAMP",
         "ALTER TABLE job_timing ADD COLUMN submitted_by VARCHAR(255)",
         "ALTER TABLE job_timing ADD COLUMN required_labels VARCHAR(2000)",
-        "ALTER TABLE job_timing ADD COLUMN node VARCHAR(255)"
+        "ALTER TABLE job_timing ADD COLUMN node VARCHAR(255)",
+        "ALTER TABLE job_timing ADD COLUMN rescue_ref VARCHAR(1000)",
+        "ALTER TABLE job_timing ADD COLUMN validation_refusal VARCHAR(8000)"
     };
 
     /** DML statement that removes stale {@code STARTED} rows older than a given cutoff timestamp. */

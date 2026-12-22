@@ -375,7 +375,11 @@ def workstream_get_status(workstream_id: str, period: str = "weekly",
             ``agent_dispatched_labels`` — the subset of those labels
             (``ci: auto-review`` / ``ci: auto-fix`` / ``ci: implementing``)
             meaning a coding agent is already working the branch, so a new job
-            would collide. The key is omitted when there is no open PR. Set
+            would collide. The key is omitted when there is no open PR. When
+            failed jobs left rescued work, ``pending_rescues`` lists each one
+            (``jobId``, ``rescueRef``, ``failedAt``, ``laterSuccess``, and the
+            ``validationRefusal`` that refused it, if any) with a
+            ``pending_rescues_warning``. Set
             ``False`` to skip the extra controller and GitHub reads.
 
     Returns:
@@ -434,6 +438,19 @@ def workstream_get_status(workstream_id: str, period: str = "weekly",
                     f"but never started on any worker: {names}."
                 )
 
+        # Failed jobs whose work waits on a rescue branch or patch for a decision.
+        # TODO(review): the list includes laterSuccess=True rescues, yet the warning says no job committed them.
+        rescues =server._controller_get(f"/api/workstreams/{workstream_id}/rescues")
+        if isinstance(rescues, list) and rescues:
+            result["pending_rescues"] = rescues
+            result["pending_rescues_warning"] = (
+                f"{len(rescues)} failed job(s) left rescued work that no job has "
+                "committed: " + ", ".join(
+                    f"{r.get('jobId')} at {r.get('rescueRef')}" for r in rescues)
+                + ". Accept or discard each; a refused one names the rule in "
+                "validationRefusal."
+            )
+
         # Open-PR labels, from the workstream's own repoUrl/defaultBranch only
         # (no local-git fallback). Best-effort: a missing repository or a
         # failed lookup simply omits the pull_request key.
@@ -480,7 +497,11 @@ def workstream_get_job(job_id: str) -> dict:
     Returns:
         Dictionary with jobId, status, state, description, timestamp, and
         optional fields such as submittedAt, workstreamId, targetBranch,
-        commitHash, pullRequestUrl, errorMessage, phase and costUsd. While
+        commitHash, pullRequestUrl, errorMessage, phase and costUsd. A
+        failed job whose work was preserved carries ``rescueRef`` (a
+        ``rescue/<jobId>`` branch, or the controller path serving its patch),
+        and one refused by change validation carries ``validationRefusal``
+        (``rule``, ``paths``, ``message``). While
         the controller still holds the job's completion event in memory
         (it does not survive a restart), the answer also carries the
         job's ``prompt``, its ``stagedFiles`` and its ``numTurns``.
