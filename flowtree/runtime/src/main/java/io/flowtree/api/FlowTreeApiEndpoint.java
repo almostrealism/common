@@ -757,7 +757,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         }
 
         if (Method.GET.equals(method) && uri.startsWith("/api/stats")) {
-            return handleStatsQuery(session);
+            return statsQueryHandler.route(session, this::errorResponse);
         }
 
         if (Method.GET.equals(method) && "/api/throughput/window".equals(uri)) {
@@ -797,7 +797,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         if ("/api/github/proxy".equals(uri)
                 && (Method.GET.equals(method) || Method.POST.equals(method)
                     || Method.PUT.equals(method) || Method.PATCH.equals(method))) {
-            return handleGitHubProxy(session, method);
+            return githubProxyHandler.handle(session, method, this::readBody, this::errorResponse);
         }
 
         if (Method.GET.equals(method) && uri.startsWith("/api/runners")) {
@@ -1498,8 +1498,6 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         return "\"" + JsonFieldExtractor.escapeJson(s) + "\"";
     }
 
-
-
     /**
      * Builds the archive/unarchive/delete handler bound to this endpoint's
      * notifiers and listener. See {@link WorkstreamLifecycleHandler}.
@@ -1583,19 +1581,5 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         return new WorkstreamRegistrationHandler(notifiers, orgToWorkspaceId,
                 listener, this::readBody, this::errorResponse, this::log, githubProxyHandler::listPullRequestsForBranch,
                 memory.getChannels());
-    }
-
-    // TODO(review): javadoc here was compressed to dodge the file-length limit; see memory.
-    /** Handles {@code GET /api/stats}. Delegates to {@link StatsQueryHandler}. */
-    private Response handleStatsQuery(IHTTPSession session) {
-        if ("/api/stats/daily".equals(session.getUri())) {
-            return statsQueryHandler.handleDaily(session, this::errorResponse);
-        }
-        return statsQueryHandler.handle(session, this::errorResponse);
-    }
-
-    /** Handles requests to {@code /api/github/proxy} by forwarding them to {@link GitHubProxyHandler}. */
-    private Response handleGitHubProxy(IHTTPSession session, Method method) {
-        return githubProxyHandler.handle(session, method, this::readBody, this::errorResponse);
     }
 }
