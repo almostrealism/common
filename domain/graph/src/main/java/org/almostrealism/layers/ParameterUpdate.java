@@ -34,8 +34,13 @@ import java.util.function.Supplier;
  *   <li>{@link #scaled(double)} — plain gradient descent with a fixed learning rate</li>
  *   <li>{@link #scaled(Producer)} — gradient descent with a dynamic learning rate</li>
  *   <li>{@link #of(Factor)} — gradient descent using a custom gradient transform</li>
- *   <li>{@link #disabled()} — no-op update for frozen weights</li>
+ *   <li>{@link #disabled()} — no-op update</li>
  * </ul>
+ *
+ * <p>A weight that must stay unchanged while the rest of a model trains is not given a
+ * particular update: its data is declared {@link org.almostrealism.hardware.MemoryData#isFrozen()
+ * frozen}, and {@link DefaultGradientPropagation} then forms no gradient for it and applies no
+ * update to it, whatever update it carries.</p>
  *
  * @param <T> the concrete {@link PackedCollection} subtype used for weights and gradients
  * @see Learning
@@ -90,8 +95,11 @@ public interface ParameterUpdate<T extends PackedCollection> {
 	/**
 	 * Creates a no-op update that leaves weights unchanged.
 	 *
-	 * <p>Use this for frozen or shared weight tensors that should not be modified during
-	 * training.</p>
+	 * <p>The gradient of a weight given this update is still formed, then discarded. Use it for
+	 * a model that is built but never trained, or to observe gradients without applying them;
+	 * to keep a weight unchanged while the rest of a model trains, declare its data
+	 * {@link org.almostrealism.hardware.MemoryData#isFrozen() frozen} instead, which also
+	 * skips forming its gradient and survives the model replacing every layer's update.</p>
 	 *
 	 * @return a parameter update that performs no operation
 	 */

@@ -344,7 +344,6 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 	 * @return whether no gradient is formed for the weight and it is never updated
 	 */
 	public boolean isFrozen(int index) {
-		// TODO(review): reconcile with ParameterUpdate.disabled(), which automatic-differentiation.md still documents as how a weight is frozen
 		MemoryRegionList regions = MemoryRegionList.providers(Process.asProcess(weights[index]));
 		return regions.isComplete() && !regions.isEmpty() &&
 				regions.getRegions().stream().allMatch(MemoryData::isFrozen);

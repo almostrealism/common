@@ -19,13 +19,17 @@ package org.almostrealism.ml.test;
 import io.almostrealism.code.Precision;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
+import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.mem.MemoryRegionList;
 import org.almostrealism.layers.AdapterConfig;
+import org.almostrealism.layers.DefaultGradientPropagation;
 import org.almostrealism.layers.LayerFeatures;
 import org.almostrealism.layers.LoRALinear;
+import org.almostrealism.layers.LoRAProjectionFactory;
 import org.almostrealism.layers.ParameterUpdate;
+import org.almostrealism.layers.ProjectionFactory;
 import org.almostrealism.ml.audio.LoRADiffusionTransformer;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
@@ -47,6 +51,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.stream.Stream;
 
 /**
  * Verifies the frozen-parameter contract: a weight whose memory is
@@ -107,9 +112,9 @@ public class FrozenParameterTest extends TestSuiteBase implements LayerFeatures 
 
 	/**
 	 * After training steps on a model holding a declared-frozen projection, a projection whose
-	 * weight is read-only checkpoint memory and a low-rank adapter over a frozen base, every
-	 * frozen tensor is bit-identical, only the two adapter matrices changed, and the parameter
-	 * update was applied to nothing else.
+	 * weight is read-only checkpoint memory and a low-rank adapter over a base it does not
+	 * freeze, every frozen tensor and the adapter base are bit-identical, only the two adapter
+	 * matrices changed, and the parameter update was applied to nothing else.
 	 */
 	@Test(timeout = 5 * 60000)
 	public void onlyAdapterTensorsChange() {
@@ -128,7 +133,7 @@ public class FrozenParameterTest extends TestSuiteBase implements LayerFeatures 
 		PackedCollection loraB = gaussian(shape(RANK, OUT));
 		LoRALinear adapter = new LoRALinear(shape(ROWS, HIDDEN), baseWeights, baseBias, RANK, 2.0 * RANK,
 				new PackedCollection[] { loraA, loraB });
-		Assert.assertTrue("the adapter base must be frozen", baseWeights.isFrozen() && baseBias.isFrozen());
+		Assert.assertFalse("the adapter must not freeze the caller's base", baseWeights.isFrozen() || baseBias.isFrozen());
 
 		Map<String, PackedCollection> frozen = new LinkedHashMap<>();
 		frozen.put("frozenWeights", frozenWeights);
@@ -167,6 +172,45 @@ public class FrozenParameterTest extends TestSuiteBase implements LayerFeatures 
 				Arrays.equals(adapterBefore.get("loraB"), loraB.toArray(0, RANK * OUT)));
 
 		compiled.destroy();
+	}
+
+	/**
+	 * Building adapters leaves the weights handed to them trainable: neither {@link LoRALinear}
+	 * nor a {@link LoRAProjectionFactory}, for a targeted or an untargeted projection, freezes
+	 * a caller's weights, so a model sharing them for full fine-tuning still trains them.
+	 */
+	@Test(timeout = 60000)
+	public void adaptersLeaveCallerWeightsTrainable() {
+		PackedCollection targetedWeights = gaussian(shape(OUT, HIDDEN));
+		PackedCollection targetedBias = gaussian(shape(OUT));
+		PackedCollection untargetedWeights = gaussian(shape(OUT, HIDDEN));
+		PackedCollection untargetedBias = gaussian(shape(OUT));
+
+		List<LoRALinear> created = new ArrayList<>();
+		ProjectionFactory fallback = (shape, weights, bias, target) -> dense(shape, weights, bias, false);
+		AdapterConfig config = new AdapterConfig().rank(RANK).alpha(2.0 * RANK)
+				.targets(AdapterConfig.TargetLayer.SELF_ATTENTION_QKV);
+		LoRAProjectionFactory factory = new LoRAProjectionFactory(config, created::add, fallback);
+
+		factory.create(shape(ROWS, HIDDEN), targetedWeights, targetedBias,
+				AdapterConfig.TargetLayer.SELF_ATTENTION_QKV);
+		factory.create(shape(ROWS, HIDDEN), untargetedWeights, untargetedBias,
+				AdapterConfig.TargetLayer.SELF_ATTENTION_OUT);
+
+		Assert.assertEquals("only the targeted projection is adapted", 1, created.size());
+		Assert.assertSame(targetedWeights, created.get(0).getBaseWeights());
+		for (PackedCollection weight : List.of(targetedWeights, targetedBias, untargetedWeights, untargetedBias)) {
+			Assert.assertFalse("a caller's weight must stay trainable", weight.isFrozen());
+		}
+
+		DefaultGradientPropagation shared = DefaultGradientPropagation.create("shared", in -> in,
+				Stream.<Producer<PackedCollection>>of(p(targetedWeights), p(untargetedWeights)));
+		Assert.assertFalse(shared.isFrozen(0));
+		Assert.assertFalse(shared.isFrozen(1));
+
+		targetedWeights.setFrozen(true);
+		Assert.assertTrue("a weight its owner froze is frozen", shared.isFrozen(0));
+		Assert.assertFalse(shared.isFrozen(1));
 	}
 
 	/**
