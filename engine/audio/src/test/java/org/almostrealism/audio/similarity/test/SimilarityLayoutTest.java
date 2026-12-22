@@ -366,14 +366,15 @@ public class SimilarityLayoutTest extends TestSuiteBase {
 	 *
 	 * @param id     the record identifier
 	 * @param model  the model that produced the features
-	 * @param values the feature values
+	 * @param values the feature values, which the record takes ownership of
 	 * @return the record
 	 */
-	private static WaveDetails record(String id, String model, double... values) {
-		PackedCollection data = PackedCollection.of(values).reshape(1, values.length);
+	private static WaveDetails record(String id, String model, PackedCollection values) {
+		int width = values.getShape().getTotalSize();
+		PackedCollection data = values.reshape(1, width);
 		WaveDetails d = new WaveDetails(id, 44100);
 		d.setFrameCount(44100);
-		d.putFeatures(new WaveFeatures(model, 10.0, 1, values.length, 1, data));
+		d.putFeatures(new WaveFeatures(model, 10.0, 1, width, 1, data));
 		return d;
 	}
 
@@ -385,10 +386,10 @@ public class SimilarityLayoutTest extends TestSuiteBase {
 	@Test(timeout = 120000)
 	public void pooledPlacesRecordsWithTheModelsFeatures() {
 		List<WaveDetails> records = List.of(
-				record("kick", "m", 1.0, 0.0, 0.0),
-				record("kick-2", "m", 0.9, 0.1, 0.0),
-				record("hat", "m", 0.0, 0.0, 1.0),
-				record("other", "n", 1.0, 0.0, 0.0));
+				record("kick", "m", PackedCollection.of(1.0, 0.0, 0.0)),
+				record("kick-2", "m", PackedCollection.of(0.9, 0.1, 0.0)),
+				record("hat", "m", PackedCollection.of(0.0, 0.0, 1.0)),
+				record("other", "n", PackedCollection.of(1.0, 0.0, 0.0)));
 		List<String> released = new ArrayList<>();
 
 		SimilarityLayout layout = null;
@@ -419,7 +420,8 @@ public class SimilarityLayoutTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 120000)
 	public void pooledReleasesEveryRecordWhenTheLayoutIsRejected() {
-		List<WaveDetails> records = List.of(record("a", "m", 1.0, 0.0), record("b", "m", 0.0, 1.0));
+		List<WaveDetails> records = List.of(record("a", "m", PackedCollection.of(1.0, 0.0)),
+				record("b", "m", PackedCollection.of(0.0, 1.0)));
 		List<String> released = new ArrayList<>();
 
 		try {
