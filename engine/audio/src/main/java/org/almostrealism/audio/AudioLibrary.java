@@ -215,6 +215,9 @@ public class AudioLibrary implements ConsoleFeatures {
 	/** Prototype index when there is no backing store; the store holds it otherwise. */
 	private volatile PrototypeIndexData prototypeIndex;
 
+	/** The library's {@link LibraryOrigins}, kept consistent with the records its analysis jobs write. */
+	private final LibraryRecordChanges changes;
+
 	/**
 	 * Creates an AudioLibrary rooted at the given directory.
 	 *
@@ -258,8 +261,12 @@ public class AudioLibrary implements ConsoleFeatures {
 		this.ownership = new RecordOwnership(store, detailsCache::get);
 		this.factory = new WaveDetailsFactory(sampleRate);
 		this.jobs = new WaveDetailsJobQueue(HIGH_PRIORITY);
+		this.changes = new LibraryRecordChanges(store, writes, this::updateIf, ownership::releaseRead);
 
-		if (store != null) completeIdentifiers.restore(store);
+		if (store != null) {
+			completeIdentifiers.restore(store);
+			changes.restorePendingOrigins();
+		}
 
 		start();
 	}
@@ -388,10 +395,16 @@ public class AudioLibrary implements ConsoleFeatures {
 		return writes.update(identifier, this::resolveDetails, change, this::store, ownership::releaseRead);
 	}
 
-	/** Writes a job's record ({@link RecordWrites#writeAnalysed}), {@link RecordOwnership#abandon abandoning} it unless written. */
+	/**
+	 * Writes a job's record ({@link RecordWrites#writeAnalysed}) with any origin pending for
+	 * its content, {@link RecordOwnership#abandon abandoning} it unless written.
+	 */
 	private boolean persistAnalysed(WaveDetails details, long ticket, boolean persistent, boolean created) {
-		return writes.writeAnalysed(details, ticket, ownership::readStored,
-				ownership::releaseRead, d -> { if (persistent) d.setPersistent(true); store(d); },
+		return writes.writeAnalysed(details, ticket, ownership::readStored, ownership::releaseRead,
+				d -> {
+					if (persistent) d.setPersistent(true);
+					changes.writeWithPendingOrigins(d, this::store);
+				},
 				d -> ownership.abandon(d, created));
 	}
 
@@ -1095,6 +1108,18 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
+	 * Returns where this library records the places its content came from. Origins are
+	 * recorded under each record's lock, so an analysis job writing the same record never
+	 * loses one, and an origin recorded before its content has a record is held pending
+	 * until analysis creates the record.
+	 *
+	 * @return this library's origins
+	 */
+	public LibraryOrigins getOrigins() {
+		return changes;
+	}
+
+	/**
 	 * Computes a mean-pooled embedding vector from the current model's feature
 	 * data of the given {@link WaveDetails}. Returns {@code null} if the details
 	 * are {@code null} or have no feature data.
@@ -1347,7 +1372,9 @@ public class AudioLibrary implements ConsoleFeatures {
 		try {
 			return jobs.stop(timeout);
 		} finally {
-			if (store != null) store.flush();
+			changes.releaseAppliedPendingOrigins(() -> {
+				if (store != null) store.flush();
+			});
 		}
 	}
 

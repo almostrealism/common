@@ -156,7 +156,7 @@ public class ProducerEvalCachesKernelTest extends TestSuiteBase implements CellF
 	@Test(timeout = 30_000)
 	public void preEvalFreezesAssignmentInsideLoop() throws IOException {
 		runLoopAssignmentScenario("preEvalFreezesAssignmentInsideLoop",
-				/* doPreEval */ true);
+				/* doPreEval */ true, /* evictAfterPreEval */ false);
 	}
 
 	/**
@@ -171,7 +171,7 @@ public class ProducerEvalCachesKernelTest extends TestSuiteBase implements CellF
 	@Test(timeout = 30_000)
 	public void assignmentReadsLiveBufferInsideLoopWithoutPreEval() throws IOException {
 		runLoopAssignmentScenario("assignmentReadsLiveBufferInsideLoopWithoutPreEval",
-				/* doPreEval */ false);
+				/* doPreEval */ false, /* evictAfterPreEval */ false);
 	}
 
 	/**
@@ -180,8 +180,14 @@ public class ProducerEvalCachesKernelTest extends TestSuiteBase implements CellF
 	 * {@link #assignmentReadsLiveBufferInsideLoopWithoutPreEval}; saves a
 	 * profile XML for the run so the two compiled kernels can be compared
 	 * via the {@code ar-profile-analyzer} MCP tool.
+	 *
+	 * @param name              the scenario name, used for logs and the profile file
+	 * @param doPreEval         whether to evaluate the producer once before the Loop
+	 * @param evictAfterPreEval whether to evict every cached instruction set
+	 *                          between the pre-eval and the Loop
 	 */
-	private void runLoopAssignmentScenario(String name, boolean doPreEval)
+	private void runLoopAssignmentScenario(String name, boolean doPreEval,
+										   boolean evictAfterPreEval)
 			throws IOException {
 		PackedCollection buffer = new PackedCollection(1);
 		PackedCollection sink = new PackedCollection(1);
@@ -200,6 +206,10 @@ public class ProducerEvalCachesKernelTest extends TestSuiteBase implements CellF
 			log(name + ": pre-eval = " + preEval + " (expected 0.0)");
 			log(name + ": [phase=after-pre-eval] " + describe("buffer", buffer)
 					+ ", " + describe("sink", sink));
+		}
+
+		if (evictAfterPreEval) {
+			Hardware.getLocalHardware().getComputer().evictAllInstructions();
 		}
 
 		int iterations = 64;
@@ -261,30 +271,26 @@ public class ProducerEvalCachesKernelTest extends TestSuiteBase implements CellF
 		ProcessDetailsFactory.enableConstantCache = false;
 		try {
 			runLoopAssignmentScenario("preEvalWithConstantCacheDisabled",
-					/* doPreEval */ true);
+					/* doPreEval */ true, /* evictAfterPreEval */ false);
 		} finally {
 			ProcessDetailsFactory.enableConstantCache = previous;
 		}
 	}
 
 	/**
-	 * Tests whether {@link ScopeSettings#enableInstructionSetReuse} is the
-	 * mechanism that lets the pre-eval's compiled-kernel state leak into the
-	 * Loop body's compilation. With reuse on, the pre-eval registers an
-	 * instruction set under the producer's signature; the Loop body's
-	 * compilation finds the same signature and reuses the cached instruction
-	 * set (which was built with a destination collection from the pre-eval).
+	 * Tests whether the shared instruction cache is the mechanism that lets the
+	 * pre-eval's compiled-kernel state leak into the Loop body's compilation.
+	 * With {@link ScopeSettings#enableInstructionSetReuse} on, the pre-eval
+	 * registers an instruction set under the producer's signature, and the Loop
+	 * body's compilation would find that signature and reuse the cached
+	 * instruction set (built with a destination collection from the pre-eval).
+	 * Every cached instruction set is evicted between the pre-eval and the
+	 * Loop, so the Loop body compiles its own.
 	 */
 	@Test(timeout = 30_000)
-	public void preEvalWithInstructionSetReuseDisabled() throws IOException {
-		boolean previous = ScopeSettings.enableInstructionSetReuse;
-		ScopeSettings.enableInstructionSetReuse = false;
-		try {
-			runLoopAssignmentScenario("preEvalWithInstructionSetReuseDisabled",
-					/* doPreEval */ true);
-		} finally {
-			ScopeSettings.enableInstructionSetReuse = previous;
-		}
+	public void preEvalWithInstructionsEvictedBeforeLoop() throws IOException {
+		runLoopAssignmentScenario("preEvalWithInstructionsEvictedBeforeLoop",
+				/* doPreEval */ true, /* evictAfterPreEval */ true);
 	}
 
 	/**

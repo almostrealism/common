@@ -1035,6 +1035,18 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
     }
 
     /**
+     * Returns the in-memory event for a job, as this notifier received it,
+     * without consulting the persistent store. It carries what the store does
+     * not keep (such as the job's prompt and turn count) but is lost on restart.
+     *
+     * @param jobId the job identifier
+     * @return the most recent in-memory event for that job, or {@code null}
+     */
+    public JobCompletionEvent getRecentJob(String jobId) {
+        return jobId == null ? null : jobHistory.latest(jobId);
+    }
+
+    /**
      * Returns recent jobs for a workstream from the persistent store (newest first),
      * falling back to the in-memory cache when the store is unavailable.
      *

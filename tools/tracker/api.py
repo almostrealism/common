@@ -5,6 +5,7 @@ plus full-text search and bulk import.
 """
 
 import json
+import re
 import logging
 from typing import Optional
 
@@ -140,6 +141,14 @@ def _workspace_ids(params) -> Optional[list]:
 # projects created before workspaces existed have none until a person assigns
 # one; nothing written through the API may create or restore that state.
 _WORKSPACE_REQUIRED = "workspace_id is required: every project is owned by a workspace"
+
+# A task id prefix GET /v1/tasks/{id} resolves when no task has that exact id:
+# the leading hex digits of a UUID (at least 6, the dashes kept), as a listing
+# shows them. A unique match is returned; several are refused as ambiguous.
+_ID_PREFIX = re.compile(r"[0-9a-fA-F]{6,8}(?:-[0-9a-fA-F]{0,12}){0,4}")
+
+# The most ids an ambiguous prefix refusal lists.
+_PREFIX_MATCH_LIMIT = 10
 
 
 def _bad_request(message: str) -> JSONResponse:
@@ -531,12 +540,22 @@ def create_http_app(store, auth_token: Optional[str] = None) -> Starlette:
         auth_err = await _check_auth(request)
         if auth_err:
             return auth_err
-        task = store.get_task(request.path_params["id"])
-        if not task:
-            return JSONResponse(
-                {"ok": False, "error": "Task not found"}, status_code=404
-            )
-        return JSONResponse({"ok": True, "task": task})
+        task_id = request.path_params["id"]
+        task = store.get_task(task_id)
+        if task:
+            return JSONResponse({"ok": True, "task": task})
+        if _ID_PREFIX.fullmatch(task_id):
+            matches = store.find_task_ids_by_prefix(task_id, limit=_PREFIX_MATCH_LIMIT)
+            if len(matches) == 1:
+                return JSONResponse({"ok": True, "task": store.get_task(matches[0]),
+                                     "resolved_from_prefix": task_id})
+            if matches:
+                return JSONResponse({
+                    "ok": False, "refusal": "ambiguous-prefix", "matches": matches,
+                    "error": f"ambiguous prefix {task_id}: it matches {len(matches)} "
+                             "tasks; copy the full id from a tool result"},
+                    status_code=409)
+        return JSONResponse({"ok": False, "error": "Task not found"}, status_code=404)
 
     async def update_task(request: Request) -> JSONResponse:
         """PUT /v1/tasks/{id}"""

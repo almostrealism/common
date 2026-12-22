@@ -69,8 +69,8 @@ belongs:
   enforcement-tampering check and the exfiltration guard. Instructions to
   agents cite this rule, not a stricter one.
 - **The CI file lock runs in `changes`.** `check-ci-file-lock.sh` fails the
-  first job when a branch not named `ci/...` changes `.github/workflows/` or
-  `tools/ci/` (a controller-signed `Sensitive-File-Bypass` trailer lifts it).
+  first job when a branch not named `ci/...` changes `.github/workflows/`,
+  `.github/actions/`, `tools/ci/` or `.claude/hooks/` (a controller-signed `Sensitive-File-Bypass` trailer lifts it).
   It needs only git, so a violating branch never gets as far as `build`.
   Nothing is dispatched for it: every other job needs `changes`. The harness
   applies the same lock before a commit exists (`protectCiFiles` in

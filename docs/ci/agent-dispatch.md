@@ -12,7 +12,7 @@ once an hour (`schedule`), so a round that is due, or a tracker task marked
 ready, does not wait for the next merge. The jobs are `plan-next-task` (Project Manager),
 `plan-release-task` (Task Planning), `doc-qa`
 (Quality Assurance), `defect-hunt`, `flaky-qa`, `coverage-qa`, `consolidation-qa`,
-`concept-qa`, `generalization-qa`, `performance-qa`, `pdsl-qa`, `qa-retrospective`, `backlog-triage` and `security-qa`. The `plan-next-task`, `doc-qa` and `defect-hunt`
+`concept-qa`, `generalization-qa`, `performance-qa`, `pdsl-qa`, `qa-retrospective`, `backlog-triage`, `security-qa` and `autonomy-qa`. The `plan-next-task`, `doc-qa` and `defect-hunt`
 jobs were separate workflows with byte-identical triggers; merging them keeps the
 Actions sidebar navigable without changing what any of them does, and each job
 added since — `plan-release-task` among them — lands here for the same reason.
@@ -34,11 +34,11 @@ the window needs a controller-side reservation that the round takes before it
 creates its branch; until one exists, this check removes the common case (a
 round that starts while intake is already closed).
 
-The twelve QA-style jobs (`doc-qa`, `defect-hunt`, `flaky-qa`, `coverage-qa`,
-`consolidation-qa`, `concept-qa`, `generalization-qa`, `performance-qa`, `pdsl-qa`, `qa-retrospective`, `backlog-triage`, `security-qa`) share a shape:
+The thirteen QA-style jobs (`doc-qa`, `defect-hunt`, `flaky-qa`, `coverage-qa`,
+`consolidation-qa`, `concept-qa`, `generalization-qa`, `performance-qa`, `pdsl-qa`, `qa-retrospective`, `backlog-triage`, `security-qa`, `autonomy-qa`) share a shape:
 `tools/ci/qa-cadence.sh` decides whether to run from the job's own
 `BRANCH_PREFIX` (`qa/docs-`, `qa/defect-`, `qa/flaky-`, `qa/coverage-`, `qa/consolidate-`,
-`qa/concept-`, `qa/generalize-`, `qa/performance-`, `qa/pdsl-`, `qa/retro-`, `qa/backlog-triage-`, `qa/security-`), `tools/ci/archive-stale-workstreams.sh` retires
+`qa/concept-`, `qa/generalize-`, `qa/performance-`, `qa/pdsl-`, `qa/retro-`, `qa/backlog-triage-`, `qa/security-`, `qa/autonomy-`), `tools/ci/archive-stale-workstreams.sh` retires
 the previous rounds, then a branch is created, a prompt built from
 `tools/ci/prompts/`, a workstream registered, and a coding-agent job submitted with
 `AUTO_CREATE_PR`. A new QA job follows that sequence; it does not need new
@@ -116,10 +116,10 @@ input.
 
 Each QA job's `MIN_INTERVAL_DAYS` is 1 (`backlog-triage`), 2 (`defect-hunt`,
 `coverage-qa`, `consolidation-qa`, `performance-qa`), 5 (`doc-qa`, `concept-qa`,
-`generalization-qa`, `pdsl-qa`) or 7 (`flaky-qa`, `qa-retrospective`, `security-qa`). Every one of
+`generalization-qa`, `pdsl-qa`), 7 (`flaky-qa`, `qa-retrospective`, `security-qa`) or 8 (`autonomy-qa`). Every one of
 them also has its own boolean `workflow_dispatch` input,
 `ignore_interval_<job>` (`docs`, `defect_hunt`, `flaky`, `coverage`, `consolidation`,
-`concept`, `generalization`, `performance`, `pdsl`, `retrospective`, `backlog_triage`, `security`), passed to `qa-cadence.sh` as `IGNORE_INTERVAL`. It lifts
+`concept`, `generalization`, `performance`, `pdsl`, `retrospective`, `backlog_triage`, `security`, `autonomy`), passed to `qa-cadence.sh` as `IGNORE_INTERVAL`. It lifts
 only the interval: a round still in progress holds it off either way — a PR from
 the job's previous round is still open, or (via `PR_GRACE_HOURS`, set to 24 on
 every QA gate) its branch is younger than that window and has not opened one yet.
@@ -171,14 +171,17 @@ checks that, and that neither planning job runs `open-pr-backlog.sh`.
 
 `MAX_OPEN_PRS` is the reviewer's capacity, set by the owner. It is **not** a
 count of QA rounds, so adding a round does not raise it. `flaky-qa`,
-`concept-qa`, `generalization-qa`, `backlog-triage` and `security-qa` are
+`concept-qa`, `generalization-qa`, `backlog-triage`, `security-qa` and `autonomy-qa` are
 **pilots**: each is gated by the shared value like every QA round.
 `test_the_flaky_pilot_does_not_raise_the_open_pr_limit`,
 `test_the_concept_pilot_does_not_raise_the_open_pr_limit`,
 `test_the_generalization_pilot_does_not_raise_the_open_pr_limit`,
-`test_the_backlog_triage_pilot_does_not_raise_the_open_pr_limit` and
+`test_the_backlog_triage_pilot_does_not_raise_the_open_pr_limit`,
 `test_the_security_pilot_does_not_raise_the_open_pr_limit` (which read the
-pilots from the test file's `_PILOTS` list) pin the value, so it changes on purpose.
+pilots from the test file's `_PILOTS` list) and
+`test_the_autonomy_pilot_does_not_raise_the_open_pr_limit` (in
+`tools/tests/test_autonomy_qa_dispatch.py`, with the autonomy round's other
+checks) pin the value, so it changes on purpose.
 
 `plan-next-task` keeps **exactly one** planning round open, because every round
 rewrites the single `docs/plans/MANAGER_LOG.md` and two open at once cannot both
@@ -419,8 +422,8 @@ The generalizations already done are its model: `goal-decomposition.yaml`,
 and the retrospective round parameterised by template variables and `@include`
 fragments. One decisive constraint shapes the round: its branch is a
 `qa/generalize-…` branch, not a `ci/…` one, so the CI-file lock and the harness
-file stager drop any edit it makes under `.github/workflows/`, `.github/actions/`
-or `tools/ci/` (the latter including `tools/ci/prompts/` and
+file stager drop any edit it makes under `.github/workflows/`, `.github/actions/`,
+`.claude/hooks/` or `tools/ci/` (the latter including `tools/ci/prompts/` and
 `tools/ci/agent-protection/`). A capability living under a locked path is
 therefore captured as a `docs/plans/` plan plus a `tracker_create_task` follow-up
 for a person to land on a `ci/…` branch, never edited in place; a capability
@@ -543,17 +546,49 @@ no `ENFORCE_CHANGES` (an honestly empty-handed round is valid) and no
 repository's own, passed by path and read as data, not offered as a built-in
 selector.
 
+`autonomy-qa` is the pilot agent-autonomy round
+(`tools/ci/prompts/agent-autonomy.txt`). FlowTree exists so that agents can
+allocate compute for themselves — choosing the kind of Node their work needs,
+waking after review or CI, handing off to another workstream when a task
+closes — yet a person still makes most of those decisions by hand. Each round
+reads the vision document, `docs/internals/flowtree-agent-autonomy.md` (the
+owner's sketch of the best case and a ladder of examples from simple to
+ambitious), and the earlier rounds' reports; demonstrates the previous round's
+improvement against the live controller once it has merged and been deployed;
+reviews the recent activity for allocation work people still do; checks the open
+plans and pull requests so it does not duplicate them; and picks exactly **one**
+improvement, implements and tests it, writes down how to demonstrate it, files
+follow-ups for the runners-up and extends the vision document. Its dated report
+(`AUTONOMY-<YYYYMMDD-HHMMSS>.md`, named by its branch's timestamp so two
+rounds started on one day do not collide) and ledger row go under
+`docs/qa/retrospectives/autonomy/`, inside a plan directory, so a report may cite
+the job ids it rests on while the vision document stays free of them. Its
+`MIN_INTERVAL_DAYS` is 8, the longest of any round: an improvement is
+demonstrated only after it merges and deploys, so the rounds must not out-run
+review and deployment. GitHub cron cannot say "every 8 days", and no round uses
+cron for its interval: the workflow is evaluated hourly and on every merge, and
+`qa-cadence.sh` starts a round only when the newest `qa/autonomy-` branch is at
+least 8 days old. A late round therefore moves the next one later, rather than
+firing on a fixed calendar. It never changes which Nodes a Server hosts, never
+moves a permission (a tool grant, a token scope, a tracker role, a ceiling), and
+never weakens a guard. It pins `claude/opus` at `effort: max`, keeps the test
+lock on, and sets `ENFORCE_CHANGES` with a cap of 0 retries, like the
+retrospective: every round must at least leave its report and ledger row, so an
+empty result is reported DEGRADED without paying for a re-run. It files
+follow-ups with `tracker_create_task`, which needs no tracker role, and carries no
+`REQUIRED_LABELS`.
+
 Each job carries its **own** `concurrency` group — except the two planning
 jobs, which share `project-branches` because they share one limit (see above) —
 (`project-branches`, `quality-assurance`, `defect-hunt`, `flaky-qa`, `coverage-qa`, `consolidation-qa`,
-`concept-qa`, `generalization-qa`, `performance-qa`, `pdsl-qa`, `qa-retrospective`, `backlog-triage`, `security-qa`, none cancelling in progress), so they serialize
+`concept-qa`, `generalization-qa`, `performance-qa`, `pdsl-qa`, `qa-retrospective`, `backlog-triage`, `security-qa`, `autonomy-qa`, none cancelling in progress), so they serialize
 independently rather than queueing behind one another. Workflow-level
 concurrency would couple them — do not add one.
 
 A `workflow_dispatch` selects a single job via the `agent` input
 (`all` | `project-manager` | `quality-assurance` | `defect-hunt` | `flaky` | `coverage` |
 `consolidation` | `concept` | `generalization` | `performance` | `pdsl` | `retrospective` |
-`backlog-triage` | `security`); `force` is passed through to
+`backlog-triage` | `security` | `autonomy`); `force` is passed through to
 whichever job runs, and each `ignore_interval_*` input reaches only its own job. Each job's
 `if` is written as `github.event_name != 'workflow_dispatch' || ...` so a push
 to master runs all of them. Adding a job means adding its selector to that

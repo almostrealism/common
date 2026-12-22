@@ -198,7 +198,6 @@ public class CollectionConcatenateComputation extends TransitiveDeltaExpressionC
 	@SafeVarargs
 	public static CollectionProducer create(TraversalPolicy shape, int axis, Producer<PackedCollection>... inputs) {
 		CollectionConcatenateComputation concat = new CollectionConcatenateComputation(shape, axis, inputs);
-		// TODO(review): grouping is fixed at graph-build time from the local default context, not the context the graph compiles for; confirm with owner.
 		OptionalInt argumentLimit = Hardware.getLocalHardware().getComputer().getContext(concat).getArgumentLimit();
 		if (argumentLimit.isEmpty()) return concat;
 
@@ -240,8 +239,6 @@ public class CollectionConcatenateComputation extends TransitiveDeltaExpressionC
 	private Producer<PackedCollection> group(int start, int end) {
 		Producer<PackedCollection> first = (Producer<PackedCollection>) getInputs().get(start + 1);
 		if (end - start == 1) return first;
-
-		// TODO(review): an isolated group copies all its members every run, so a gather over the concat no longer reads only the chosen row.
 
 		long[] dims = new long[getShape().getDimensions()];
 		for (int d = 0; d < dims.length; d++) {
