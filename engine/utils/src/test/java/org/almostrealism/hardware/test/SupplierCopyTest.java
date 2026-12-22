@@ -180,6 +180,22 @@ public class SupplierCopyTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * A {@link DynamicProducerForMemoryData} given an element count still reports a parallelism of
+	 * one, because its function runs once per evaluation; the {@link Assignment} reading it is what
+	 * runs one thread per element.
+	 */
+	@Test(timeout = 120000)
+	public void countedDynamicProducerParallelismIsOne() {
+		try (PackedCollection src = new PackedCollection(7);
+			 PackedCollection dst = new PackedCollection(7)) {
+			Assert.assertEquals(1, new DynamicProducerForMemoryData<MemoryData>(() -> src, 7).getParallelism());
+
+			Assignment<MemoryData> copy = assignmentCopy("parallelism copy", () -> src, () -> dst, 7);
+			Assert.assertEquals(7, copy.getParallelism());
+		}
+	}
+
 	/** A count below one is rejected rather than producing an empty or negative traversal. */
 	@Test(timeout = 120000)
 	public void countedDynamicProducerRejectsCountBelowOne() {

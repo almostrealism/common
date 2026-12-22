@@ -296,6 +296,17 @@ public class DynamicProducerForMemoryData<T extends MemoryData> extends DynamicP
 	public long getCountLong() { return count; }
 
 	/**
+	 * Returns 1 whatever the {@link #getCountLong() count}: the wrapped function is called once per
+	 * evaluation and returns the whole memory, so this producer offers no independent work items of
+	 * its own. The count describes how many elements of that memory a computation reading it
+	 * traverses; that computation, not this producer, is what runs them in parallel.
+	 *
+	 * @return 1
+	 */
+	@Override
+	public long getParallelism() { return 1; }
+
+	/**
 	 * Returns the destination factory for creating output {@link MemoryBank}s.
 	 *
 	 * @return The factory, or null if not specified

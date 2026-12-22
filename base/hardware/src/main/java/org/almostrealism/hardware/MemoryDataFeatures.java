@@ -221,7 +221,7 @@ public interface MemoryDataFeatures {
 	 */
 	default Assignment<MemoryData> assignmentCopy(String name, Supplier<MemoryData> source,
 												  Supplier<MemoryData> target, int length) {
-		Assignment<MemoryData> assignment = new Assignment<>(1,
+		Assignment<MemoryData> assignment = a(1,
 				new DynamicProducerForMemoryData<>(target, length),
 				new DynamicProducerForMemoryData<>(source, length));
 		if (name != null) assignment.getMetadata().setShortDescription(name);
