@@ -305,6 +305,43 @@ public class RemediationOwnerActionHoldTest extends TestSuiteBase {
         }
     }
 
+    /**
+     * A pass whose description is longer than the store keeps is still
+     * registered, its verdict is held, and a later pass with the same long
+     * description is held by it, while one differing only past the stored
+     * length is the same kind.
+     */
+    @Test(timeout = 30000)
+    public void aLongDescriptionIsRegisteredAndHeld() throws Exception {
+        RemediationBudgetGuard guard = newGuard();
+        String label = "Resolve " + "x".repeat(3 * RemediationPass.LABEL_LIMIT);
+        try {
+            RemediationSubmission first = new RemediationSubmission(true, "c1", label, "ci", List.of(GATE), false);
+            RemediationBudgetGuard.Admission admission = guard.admit("ws", first);
+            assertNull(admission.skip());
+            guard.dispatched("job-1", "ws", admission);
+            RemediationPass pass = store.registeredPass("job-1");
+            assertNotNull("a long description does not lose the registration", pass);
+            Assert.assertEquals(RemediationPass.LABEL_LIMIT, pass.passLabel().length());
+
+            JobCompletionEvent block = CodingAgentJobEvent.blocked("job-1", label, new BlockReport(
+                    BlockReport.GUARDRAIL, "needs an owner override", false, true, GATE, List.of(TEST_FILE)));
+            assertFalse(guard.recordVerdict(block));
+            Assert.assertEquals(1, store.holds("ws").size());
+            Assert.assertEquals(1, pings.size());
+
+            changes.put("c1..c2", List.of("docs/README.md"));
+            assertNotNull("the same long kind is held",
+                    guard.admit("ws", new RemediationSubmission(true, "c2", label, "ci", List.of(GATE), false))
+                            .skip());
+            assertNotNull("text past the stored length does not change the kind",
+                    guard.admit("ws", new RemediationSubmission(true, "c2", label + " more", "ci",
+                            List.of(GATE), false)).skip());
+        } finally {
+            store.close();
+        }
+    }
+
     /** Path matching: a file, a directory prefix and a glob, and nothing broader. */
     @Test(timeout = 30000)
     public void pathsMatchFilesDirectoriesAndGlobs() {

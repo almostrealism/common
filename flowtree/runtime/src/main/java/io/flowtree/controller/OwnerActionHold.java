@@ -75,15 +75,17 @@ public record OwnerActionHold(String workstreamId, String passKind, String gate,
      * Returns the kind of a remediation pass from its description, the key a
      * hold is scoped by: lower-cased, trimmed, with each run of digits replaced
      * by {@code #}, so "Resolve 3 regression test failure(s)" and "Resolve 5
-     * regression test failure(s)" are the same kind. Normalising a kind again
-     * leaves it unchanged.
+     * regression test failure(s)" are the same kind. Only the first
+     * {@link RemediationPass#LABEL_LIMIT} characters count, the part of a label a
+     * registered pass keeps. Normalising a kind again leaves it unchanged.
      *
      * @param description the submitter's description of the pass, or {@code null}
      * @return the pass kind; empty when the description is {@code null} or blank
      */
     private static String kindOf(String description) {
         if (description == null) return "";
-        return description.strip().toLowerCase(Locale.ROOT).replaceAll("[0-9]+", "#");
+        return RemediationPass.limitLabel(description).strip().toLowerCase(Locale.ROOT)
+                .replaceAll("[0-9]+", "#");
     }
 
     /**

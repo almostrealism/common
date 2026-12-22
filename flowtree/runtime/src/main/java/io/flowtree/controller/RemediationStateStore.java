@@ -81,7 +81,7 @@ public class RemediationStateStore extends ControllerDatabase {
         "ALTER TABLE pr_remediation ADD COLUMN last_pass_settled BOOLEAN DEFAULT FALSE NOT NULL",
         "ALTER TABLE pr_remediation ADD COLUMN last_dispatch_id VARCHAR(64)",
         "ALTER TABLE pr_remediation_job ADD COLUMN dispatch_id VARCHAR(64)",
-        "ALTER TABLE pr_remediation_job ADD COLUMN pass_label VARCHAR(1000)"
+        "ALTER TABLE pr_remediation_job ADD COLUMN pass_label VARCHAR(" + RemediationPass.LABEL_LIMIT + ")"
     };
 
     /**
@@ -95,7 +95,7 @@ public class RemediationStateStore extends ControllerDatabase {
         + "workstream_id VARCHAR(255) NOT NULL, "
         + "trigger_commit VARCHAR(64), "
         + "dispatch_id VARCHAR(64), "
-        + "pass_label VARCHAR(1000))";
+        + "pass_label VARCHAR(" + RemediationPass.LABEL_LIMIT + "))";
 
     /**
      * DDL creating the table of owner-action holds: one row per pull request,
@@ -105,7 +105,7 @@ public class RemediationStateStore extends ControllerDatabase {
     private static final String CREATE_HOLDS_TABLE =
         "CREATE TABLE IF NOT EXISTS pr_owner_action_hold ("
         + "workstream_id VARCHAR(255) NOT NULL, "
-        + "pass_kind VARCHAR(1000) NOT NULL, "
+        + "pass_kind VARCHAR(" + RemediationPass.LABEL_LIMIT + ") NOT NULL, "
         + "gate VARCHAR(255) NOT NULL, "
         + "paths VARCHAR(16000) NOT NULL, "
         + "verdict_commit VARCHAR(64), "

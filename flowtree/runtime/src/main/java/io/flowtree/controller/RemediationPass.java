@@ -42,13 +42,34 @@ public record RemediationPass(String jobId, String workstreamId, String triggerC
                               String passLabel) {
 
     /**
+     * The longest pass label kept, in characters: the width of the store's
+     * label and pass-kind columns. A longer submitter description is cut to
+     * this length, both when the pass is registered and when a submission's
+     * kind is read ({@link OwnerActionHold#isFor}), so a long description
+     * neither loses the registration nor changes which hold applies.
+     */
+    public static final int LABEL_LIMIT = 1000;
+
+    /**
      * Creates a pass, taking an empty trigger commit, dispatch identity or
-     * label to mean that none was named, so a pass carries {@code null} for it.
+     * label to mean that none was named, so a pass carries {@code null} for it,
+     * and cutting the label to {@link #LABEL_LIMIT} characters.
      */
     public RemediationPass {
         if (triggerCommit != null && triggerCommit.isEmpty()) triggerCommit = null;
         if (dispatchId != null && dispatchId.isEmpty()) dispatchId = null;
+        passLabel = limitLabel(passLabel);
         if (passLabel != null && passLabel.isEmpty()) passLabel = null;
+    }
+
+    /**
+     * Returns {@code label} cut to {@link #LABEL_LIMIT} characters.
+     *
+     * @param label a submitter's description of a pass, or {@code null}
+     * @return the label, at most {@link #LABEL_LIMIT} long, or {@code null}
+     */
+    static String limitLabel(String label) {
+        return label == null || label.length() <= LABEL_LIMIT ? label : label.substring(0, LABEL_LIMIT);
     }
 
     /**
