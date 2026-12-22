@@ -157,6 +157,155 @@ public class HardwareEvaluableChainingTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A {@link HardwareEvaluable} whose kernel is {@link Submittable} hands {@code dependsOn} to
+	 * that kernel unchanged and returns exactly the completion the kernel returns, without waiting
+	 * for the dependency or evaluating anything on the host.
+	 */
+	@Test(timeout = 60000)
+	public void submittableKernelReceivesDependencyAndReturnsItsCompletion() {
+		Semaphore kernelCompletion = () -> { };
+		RecordingKernel kernel = new RecordingKernel(kernelCompletion);
+		HardwareEvaluable<PackedCollection> evaluable = new HardwareEvaluable<>(() -> kernel, null, null, false);
+
+		AtomicInteger waits = new AtomicInteger();
+		Semaphore dependsOn = waits::incrementAndGet;
+
+		Assert.assertSame(kernelCompletion, evaluable.submit(dependsOn));
+		Assert.assertSame(dependsOn, kernel.received);
+		assertEquals(1, kernel.submissions);
+		assertEquals(0, kernel.evaluations);
+		assertEquals(0, waits.get());
+
+		Assert.assertSame(kernelCompletion, evaluable.submit(null));
+		Assert.assertNull("Beginning a chain must pass no dependency to the kernel", kernel.received);
+		assertEquals(2, kernel.submissions);
+		assertEquals(0, kernel.evaluations);
+	}
+
+	/**
+	 * A short-circuit takes precedence over a {@link Submittable} kernel: the kernel is neither
+	 * submitted nor evaluated, and the short-circuit is evaluated on the host.
+	 */
+	@Test(timeout = 60000)
+	public void shortCircuitTakesPrecedenceOverSubmittableKernel() {
+		RecordingKernel kernel = new RecordingKernel(() -> { });
+		AtomicInteger hostEvaluations = new AtomicInteger();
+		Evaluable<PackedCollection> shortCircuit = args -> {
+			hostEvaluations.incrementAndGet();
+			return null;
+		};
+
+		HardwareEvaluable<PackedCollection> evaluable =
+				new HardwareEvaluable<>(() -> kernel, null, shortCircuit, false);
+
+		Assert.assertNull(evaluable.submit(null));
+		assertEquals(1, hostEvaluations.get());
+		assertEquals(0, kernel.submissions);
+		assertEquals(0, kernel.evaluations);
+	}
+
+	/**
+	 * A kernel that is not {@link Submittable} has no dispatch to chain into, so the evaluation
+	 * waits for its dependency, evaluates the kernel on the host once, and returns no completion.
+	 * The dependency supplies the value the kernel reads, so evaluating before the wait would
+	 * observe zero.
+	 */
+	@Test(timeout = 60000)
+	public void nonSubmittableKernelWaitsForDependencyAndEvaluatesOnHost() {
+		PackedCollection value = new PackedCollection(1);
+		double[] observed = new double[1];
+		AtomicInteger evaluations = new AtomicInteger();
+		Evaluable<PackedCollection> kernel = args -> {
+			evaluations.incrementAndGet();
+			observed[0] = value.toDouble(0);
+			return value;
+		};
+
+		HardwareEvaluable<PackedCollection> evaluable = new HardwareEvaluable<>(() -> kernel, null, null, false);
+
+		AtomicInteger waits = new AtomicInteger();
+		Semaphore dependsOn = () -> {
+			waits.incrementAndGet();
+			value.setMem(0, 5.0);
+		};
+
+		Assert.assertNull(evaluable.submit(dependsOn));
+		assertEquals(1, waits.get());
+		assertEquals(1, evaluations.get());
+		assertEquals(5.0, observed[0]);
+	}
+
+	/**
+	 * An interrupt pending on the calling thread does not cut the host wait short: the
+	 * dependency is still waited for before the evaluation, and the interrupt status is
+	 * restored once {@link HardwareEvaluable#submit} returns.
+	 */
+	@Test(timeout = 60000)
+	public void hostEvaluationWaitsThroughInterruptAndRestoresIt() {
+		AtomicInteger waits = new AtomicInteger();
+		boolean[] interruptedDuringWait = new boolean[1];
+		Semaphore dependsOn = () -> {
+			waits.incrementAndGet();
+			interruptedDuringWait[0] = Thread.currentThread().isInterrupted();
+		};
+
+		AtomicInteger evaluations = new AtomicInteger();
+		Evaluable<PackedCollection> kernel = args -> {
+			evaluations.incrementAndGet();
+			return null;
+		};
+		HardwareEvaluable<PackedCollection> evaluable = new HardwareEvaluable<>(() -> kernel, null, null, false);
+
+		Thread.currentThread().interrupt();
+		try {
+			Assert.assertNull(evaluable.submit(dependsOn));
+			assertTrue("The interrupt status must be restored", Thread.currentThread().isInterrupted());
+		} finally {
+			Thread.interrupted();
+		}
+
+		assertEquals(1, waits.get());
+		assertTrue("The wait must not observe the pending interrupt", !interruptedDuringWait[0]);
+		assertEquals(1, evaluations.get());
+	}
+
+	/**
+	 * A kernel that is both {@link Evaluable} and {@link Submittable}, recording how it is used.
+	 */
+	private static class RecordingKernel implements Evaluable<PackedCollection>, Submittable {
+		/** The completion every submission returns. */
+		private final Semaphore completion;
+		/** The dependency passed to the most recent submission. */
+		private Semaphore received;
+		/** The number of submissions. */
+		private int submissions;
+		/** The number of host evaluations. */
+		private int evaluations;
+
+		/**
+		 * Creates a kernel whose submissions return {@code completion}.
+		 *
+		 * @param completion the completion to return from {@link #submit(Semaphore)}
+		 */
+		RecordingKernel(Semaphore completion) {
+			this.completion = completion;
+		}
+
+		@Override
+		public PackedCollection evaluate(Object... args) {
+			evaluations++;
+			return null;
+		}
+
+		@Override
+		public Semaphore submit(Semaphore dependsOn) {
+			submissions++;
+			received = dependsOn;
+			return completion;
+		}
+	}
+
+	/**
 	 * Builds the runner for {@code mid = 2 * src; dst = mid + 1}, whose second member is the
 	 * destination-bound form of a {@link HardwareEvaluable} that re-views its kernel's result,
 	 * as {@link org.almostrealism.hardware.computations.Assignment#get()} returns it for a value
