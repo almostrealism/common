@@ -572,6 +572,49 @@ public class JsonFieldExtractorTest extends TestSuiteBase {
 				JsonFieldExtractor.getNumber("{\"meta\":{\"maxTurns\":5000}}", "maxTurns"));
 	}
 
+	/**
+	 * A field whose value is not a number must read as the documented "not found"
+	 * default, never as a number taken from a later part of the document. The
+	 * numeric extractors start scanning at the field's value; a {@code null},
+	 * boolean, or non-numeric string there has no digits, and the scan must stop
+	 * rather than run on into the next field.
+	 *
+	 * <p>This is the shape of a submit body that sets an optional limit to an
+	 * explicit {@code null}: {@code FlowTreeApiEndpoint} treats the field as present
+	 * and applies {@code extractInt}, so reading on would install the value of
+	 * {@code delaySeconds} as the job's wall-clock hours. The same scan would give a
+	 * mailbox line with {@code "seq":null} the sequence number of whatever digits
+	 * its {@code text} carries.</p>
+	 */
+	@Test(timeout = 10000)
+	public void numericExtractorsDoNotReadPastANonNumericValue() {
+		String submit = "{\"prompt\":\"p\",\"maxWallClockHours\":null,\"delaySeconds\":3600}";
+		Assert.assertEquals(0, JsonFieldExtractor.extractInt(submit, "maxWallClockHours"));
+		Assert.assertEquals(3600, JsonFieldExtractor.extractInt(submit, "delaySeconds"));
+
+		Assert.assertEquals(0, JsonFieldExtractor.extractInt(
+				"{\"maxReviewPasses\":true,\"maxDeduplicationPasses\":4}", "maxReviewPasses"));
+		Assert.assertEquals(0L, JsonFieldExtractor.extractLong(
+				"{\"seq\":null,\"text\":\"retry 12 times\"}", "seq"));
+		Assert.assertEquals(0.0, JsonFieldExtractor.extractDouble(
+				"{\"costUsd\":\"NaN\",\"numTurns\":12}", "costUsd"), 0.0);
+		Assert.assertEquals(0, JsonFieldExtractor.extractInt(
+				"{\"limit\":\"unlimited\",\"other\":[7]}", "limit"));
+	}
+
+	/**
+	 * A number written as a JSON string is still read, as it was before the scan
+	 * was bounded to the field's own value, and both the plain and quoted forms
+	 * stop at the end of that value.
+	 */
+	@Test(timeout = 10000)
+	public void numericExtractorsReadQuotedAndPlainNumbers() {
+		Assert.assertEquals(4, JsonFieldExtractor.extractInt("{\"hours\":\"4\",\"x\":9}", "hours"));
+		Assert.assertEquals(-7L, JsonFieldExtractor.extractLong("{\"n\": -7 ,\"x\":9}", "n"));
+		Assert.assertEquals(2.5e-3, JsonFieldExtractor.extractDouble("{\"c\":\"2.5e-3\"}", "c"), 1e-12);
+		Assert.assertEquals(12, JsonFieldExtractor.extractInt("{\"n\":12}", "n"));
+	}
+
 	/** Asserts that the strict extractor refuses {@code json}'s {@code roles} field. */
 	private static void assertRejected(String json) {
 		try {
