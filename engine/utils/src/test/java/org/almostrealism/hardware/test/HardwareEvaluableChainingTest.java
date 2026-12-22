@@ -26,8 +26,10 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.AcceleratedComputationEvaluable;
 import org.almostrealism.hardware.DefaultComputer;
 import org.almostrealism.hardware.Hardware;
+import org.almostrealism.hardware.MemoryBank;
 import org.almostrealism.hardware.OperationListRunner;
 import org.almostrealism.hardware.computations.HardwareEvaluable;
+import org.almostrealism.hardware.mem.AcceleratedProcessDetails;
 import org.almostrealism.hardware.metal.MetalCommandRunner;
 import org.almostrealism.hardware.metal.MetalComputeContext;
 import org.almostrealism.util.TestSuiteBase;
@@ -38,6 +40,7 @@ import org.junit.Test;
 
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Verifies that a {@link HardwareEvaluable} issued as an operation, as the destination-bound form
@@ -308,6 +311,53 @@ public class HardwareEvaluableChainingTest extends TestSuiteBase {
 
 		PackedCollection result = kernel.evaluate();
 		assertEquals(2, loadChecks.get());
+		for (int i = 0; i < SIZE; i++) {
+			assertEquals(a.toDouble(i) + b.toDouble(i), result.toDouble(i));
+		}
+	}
+
+	/**
+	 * Submitting a compiled evaluation dispatches it under the evaluation's own compute
+	 * requirements, as {@link AcceleratedComputationEvaluable#run()} does, and restores the
+	 * requirements that were active before the submission once it returns. The dispatch records the
+	 * requirements active when it is applied, so a submission that skipped them would record the
+	 * empty list the test starts with.
+	 */
+	@Test(timeout = 60000)
+	public void submittedCompiledKernelDispatchesUnderItsRequirements() {
+		PackedCollection a = new PackedCollection(SIZE);
+		PackedCollection b = new PackedCollection(SIZE);
+		rand(a.getShape()).into(a.traverseEach()).evaluate();
+		rand(b.getShape()).into(b.traverseEach()).evaluate();
+
+		DefaultComputer computer = Hardware.getLocalHardware().getComputer();
+		List<ComputeRequirement> before = computer.getActiveRequirements();
+		List<ComputeRequirement> required = List.of(ComputeRequirement.CPU);
+		AtomicReference<List<ComputeRequirement>> active = new AtomicReference<>();
+
+		Computation<PackedCollection> sum = (Computation<PackedCollection>) cp(a).add(cp(b));
+		AcceleratedComputationEvaluable<PackedCollection> kernel =
+				new AcceleratedComputationEvaluable<>(computer.getContext(sum), sum) {
+					@Override
+					public List<ComputeRequirement> getComputeRequirements() {
+						return required;
+					}
+
+					@Override
+					protected synchronized AcceleratedProcessDetails apply(MemoryBank output, Object[] args,
+																		   Semaphore dependsOn) {
+						active.set(computer.getActiveRequirements());
+						return super.apply(output, args, dependsOn);
+					}
+				};
+
+		Semaphore completion = new HardwareEvaluable<>(() -> kernel, null, null, false).submit(null);
+		Assert.assertNotNull("A dispatched kernel must return its completion", completion);
+		completion.waitFor();
+
+		Assert.assertSame("The dispatch must run under the kernel's requirements", required, active.get());
+		assertEquals(before, computer.getActiveRequirements());
+		PackedCollection result = kernel.evaluate();
 		for (int i = 0; i < SIZE; i++) {
 			assertEquals(a.toDouble(i) + b.toDouble(i), result.toDouble(i));
 		}

@@ -489,13 +489,13 @@ public class AcceleratedComputationEvaluable<T extends MemoryData>
 	@Override
 	public Semaphore submit(Semaphore dependsOn) {
 		confirmLoad();
-		if (!outputMonitoring) return super.submit(dependsOn);
 
-		// TODO(review): unlike super.submit, the monitored path does not push getComputeRequirements()
-		AcceleratedProcessDetails process = apply(null, new Object[0], dependsOn);
-		process.awaitReady();
-		process.getSemaphore().onComplete(() ->
-				validate(postProcessOutput(process.getOutputArgument(), process.getOutputOffset())));
+		AcceleratedProcessDetails process = dispatch(dependsOn);
+		if (outputMonitoring) {
+			process.getSemaphore().onComplete(() ->
+					validate(postProcessOutput(process.getOutputArgument(), process.getOutputOffset())));
+		}
+
 		return process.getSemaphore();
 	}
 
