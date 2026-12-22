@@ -888,20 +888,16 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 	}
 
 	/**
-	 * Releases a construction rollback list in reverse order, attaching any cleanup failure
-	 * to the construction failure that triggered it.
+	 * Releases a construction rollback list in reverse order through
+	 * {@link Try#runAfterFailure(Throwable, Runnable...)}, which attaches any cleanup failure
+	 * to the construction failure that triggered it without ever replacing it.
 	 *
 	 * @param rollback the releases registered so far
 	 * @param cause    the construction failure being handled
 	 */
 	private static void releaseRollback(List<Runnable> rollback, Throwable cause) {
-		// TODO(review): use Try.runAfterFailure, which skips self-suppression that addSuppressed rejects
 		Collections.reverse(rollback);
-		try {
-			Try.runAll(rollback);
-		} catch (RuntimeException | Error cleanupFailure) {
-			cause.addSuppressed(cleanupFailure);
-		}
+		Try.runAfterFailure(cause, rollback.toArray(new Runnable[0]));
 	}
 
 	/**

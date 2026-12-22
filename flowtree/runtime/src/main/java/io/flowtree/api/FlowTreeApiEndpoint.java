@@ -1498,8 +1498,6 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         return "\"" + JsonFieldExtractor.escapeJson(s) + "\"";
     }
 
-
-
     /**
      * Builds the archive/unarchive/delete handler bound to this endpoint's
      * notifiers and listener. See {@link WorkstreamLifecycleHandler}.
