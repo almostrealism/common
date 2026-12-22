@@ -121,7 +121,7 @@ final class WorkstreamLifecycleHandler {
         // archived flag is durably written. A failed write must surface as an
         // error, not a green ok that vanishes on the next restart.
         if (listener != null && !listener.persistConfig()) {
-            return FlowTreeApiEndpoint.persistFailureResponse("Archive");
+            return JsonResponses.persistFailureResponse("Archive");
         }
 
         String archivedAt = Instant.now().toString();
@@ -148,7 +148,7 @@ final class WorkstreamLifecycleHandler {
                 .append("\",\"slackChannelArchived\":").append(slackChannelArchived);
         if (slackError != null) {
             json.append(",\"slackChannelArchiveError\":")
-                    .append(FlowTreeApiEndpoint.escapeJsonValue(slackError));
+                    .append(JsonResponses.escapeJsonValue(slackError));
         }
         json.append("}");
         return NanoHTTPD.newFixedLengthResponse(Response.Status.OK,
@@ -182,7 +182,7 @@ final class WorkstreamLifecycleHandler {
         }
         workstream.setArchived(false);
         if (listener != null && !listener.persistConfig()) {
-            return FlowTreeApiEndpoint.persistFailureResponse("Unarchive");
+            return JsonResponses.persistFailureResponse("Unarchive");
         }
         log.accept("Unarchived workstream " + workstreamId);
         return NanoHTTPD.newFixedLengthResponse(Response.Status.OK,
@@ -226,7 +226,7 @@ final class WorkstreamLifecycleHandler {
 
         if (listener != null) {
             if (!listener.unregisterAndPersistWorkstream(workstream)) {
-                return FlowTreeApiEndpoint.persistFailureResponse("Delete");
+                return JsonResponses.persistFailureResponse("Delete");
             }
         } else {
             ownerNotifier.removeWorkstream(workstreamId);

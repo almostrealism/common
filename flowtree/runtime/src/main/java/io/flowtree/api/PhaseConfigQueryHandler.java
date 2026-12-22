@@ -120,7 +120,7 @@ class PhaseConfigQueryHandler {
         PhaseConfigResolver phaseConfig = resolver.phaseConfigResolver();
         StringBuilder json = new StringBuilder();
         json.append("{\"ok\":true,\"workstreamId\":")
-                .append(FlowTreeApiEndpoint.escapeJsonValue(workstreamId));
+                .append(JsonResponses.escapeJsonValue(workstreamId));
         PhaseConfigResolver.appendBundleJson(json, phaseConfig.resolvedBundle());
         phaseConfig.appendPhaseConfigResolutionJson(json);
         phaseConfig.appendFallbackResolutionJson(json);
@@ -138,7 +138,7 @@ class PhaseConfigQueryHandler {
         for (String warning : warnings) {
             if (!first) json.append(",");
             first = false;
-            json.append(FlowTreeApiEndpoint.escapeJsonValue(warning));
+            json.append(JsonResponses.escapeJsonValue(warning));
         }
         json.append("]");
     }
@@ -146,8 +146,8 @@ class PhaseConfigQueryHandler {
     /** Builds an {@code {"ok":false,"workstreamId":...,"error":...}} response with {@code status}. */
     private static Response error(Response.Status status, String workstreamId, String message) {
         String json = "{\"ok\":false,\"workstreamId\":"
-                + FlowTreeApiEndpoint.escapeJsonValue(workstreamId)
-                + ",\"error\":" + FlowTreeApiEndpoint.escapeJsonValue(message) + "}";
+                + JsonResponses.escapeJsonValue(workstreamId)
+                + ",\"error\":" + JsonResponses.escapeJsonValue(message) + "}";
         return NanoHTTPD.newFixedLengthResponse(status, "application/json", json);
     }
 }

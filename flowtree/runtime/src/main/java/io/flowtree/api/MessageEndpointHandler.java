@@ -256,24 +256,24 @@ public final class MessageEndpointHandler {
             return "workstream missing repoUrl or defaultBranch";
         }
         String tagsJson = (activity != null && !activity.isEmpty())
-            ? "[\"message\"," + FlowTreeApiEndpoint.escapeJsonValue("activity:" + activity) + "]"
+            ? "[\"message\"," + JsonResponses.escapeJsonValue("activity:" + activity) + "]"
             : "[\"message\"]";
         StringBuilder payload = new StringBuilder("{\"content\":")
-            .append(FlowTreeApiEndpoint.escapeJsonValue(text))
-            .append(",\"repo_url\":").append(FlowTreeApiEndpoint.escapeJsonValue(repoUrl))
-            .append(",\"branch\":").append(FlowTreeApiEndpoint.escapeJsonValue(branch))
+            .append(JsonResponses.escapeJsonValue(text))
+            .append(",\"repo_url\":").append(JsonResponses.escapeJsonValue(repoUrl))
+            .append(",\"branch\":").append(JsonResponses.escapeJsonValue(branch))
             .append(",\"namespace\":\"messages\"")
             .append(",\"tags\":").append(tagsJson)
             .append(",\"source\":\"ar-manager\"")
             .append(",\"origin_kind\":\"message\"")
             .append(",\"origin_workstream_id\":")
-            .append(FlowTreeApiEndpoint.escapeJsonValue(workstream.getWorkstreamId()));
+            .append(JsonResponses.escapeJsonValue(workstream.getWorkstreamId()));
         if (jobId != null && !jobId.isEmpty()) {
-            payload.append(",\"origin_job_id\":").append(FlowTreeApiEndpoint.escapeJsonValue(jobId));
+            payload.append(",\"origin_job_id\":").append(JsonResponses.escapeJsonValue(jobId));
         }
         String workspaceId = workstream.getWorkspaceId();
         if (workspaceId != null && !workspaceId.isEmpty()) {
-            payload.append(",\"workspace_id\":").append(FlowTreeApiEndpoint.escapeJsonValue(workspaceId));
+            payload.append(",\"workspace_id\":").append(JsonResponses.escapeJsonValue(workspaceId));
         }
         payload.append("}");
         return memory.store(payload.toString());

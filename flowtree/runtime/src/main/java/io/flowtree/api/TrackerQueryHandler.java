@@ -175,6 +175,6 @@ class TrackerQueryHandler {
      */
     private static Response failure(Response.IStatus status, String message) {
         return NanoHTTPD.newFixedLengthResponse(status, "application/json",
-                "{\"ok\":false,\"error\":" + FlowTreeApiEndpoint.escapeJsonValue(message) + "}");
+                "{\"ok\":false,\"error\":" + JsonResponses.escapeJsonValue(message) + "}");
     }
 }

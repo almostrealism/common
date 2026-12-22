@@ -34,7 +34,7 @@ import static org.junit.Assert.assertTrue;
  * Pins the JSON string escaping performed by the hand-built JSON renderers in
  * {@code flowtree/runtime}: {@link Workstream#toSummaryJson()},
  * {@link ActiveJob#toJson(Instant)} and
- * {@link FlowTreeApiEndpoint#escapeJsonValue(String)}.
+ * {@link JsonResponses#escapeJsonValue(String)}.
  *
  * <p>Every renderer must produce output a strict JSON parser accepts and that
  * decodes back to the original text. That includes the C0 control characters,
@@ -131,20 +131,20 @@ public class JsonStringEscapingTest extends TestSuiteBase {
 	}
 
 	/**
-	 * {@link FlowTreeApiEndpoint#escapeJsonValue(String)} produces a quoted
+	 * {@link JsonResponses#escapeJsonValue(String)} produces a quoted
 	 * JSON string, escapes control characters as {@code \\u00xx}, and decodes
 	 * back to the original text, including backspace and form feed.
 	 */
 	@Test(timeout = 10000)
 	public void escapeJsonValueQuotesAndEscapes() throws IOException {
 		assertEquals("\"say \\\"hi\\\" C:\\\\tmp\\nnext\\rline\"",
-				FlowTreeApiEndpoint.escapeJsonValue(BASIC));
+				JsonResponses.escapeJsonValue(BASIC));
 		assertEquals("\"col\\tumn \\u001b[31mred\\u001b[0m\"",
-				FlowTreeApiEndpoint.escapeJsonValue(CONTROL));
-		assertEquals("\"\"", FlowTreeApiEndpoint.escapeJsonValue(""));
+				JsonResponses.escapeJsonValue(CONTROL));
+		assertEquals("\"\"", JsonResponses.escapeJsonValue(""));
 
 		String edges = "a\bb\fc\u0001d\u001fe";
-		JsonNode decoded = MAPPER.readTree(FlowTreeApiEndpoint.escapeJsonValue(edges));
+		JsonNode decoded = MAPPER.readTree(JsonResponses.escapeJsonValue(edges));
 		assertEquals(edges, decoded.asText());
 	}
 }
