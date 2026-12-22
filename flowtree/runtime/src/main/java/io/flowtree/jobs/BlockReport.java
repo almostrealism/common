@@ -18,11 +18,6 @@ package io.flowtree.jobs;
 
 import io.flowtree.JsonFieldExtractor;
 
-import java.io.IOException;
-import java.io.InputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
-import java.nio.charset.StandardCharsets;
 import java.util.Set;
 
 /**
@@ -173,7 +168,7 @@ public final class BlockReport {
         if (url == null) {
             return null;
         }
-        String body = get(url);
+        String body = WorkspaceResolver.readFromController(url);
         if (body == null || !JsonFieldExtractor.extractBoolean(body, "blocked")) {
             return null;
         }
@@ -213,34 +208,5 @@ public final class BlockReport {
             return null;
         }
         return base + "/api/workstreams/" + workstreamId + "/jobs/" + jobId + "/blocked";
-    }
-
-    /**
-     * Issues a short GET and returns the response body, or {@code null} on any
-     * non-200 status or transport failure.
-     *
-     * @param url the absolute URL to read
-     * @return the response body, or {@code null}
-     */
-    private static String get(String url) {
-        HttpURLConnection conn = null;
-        try {
-            conn = (HttpURLConnection) new URL(url).openConnection();
-            conn.setRequestMethod("GET");
-            conn.setConnectTimeout(5000);
-            conn.setReadTimeout(5000);
-            if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
-                return null;
-            }
-            try (InputStream in = conn.getInputStream()) {
-                return new String(in.readAllBytes(), StandardCharsets.UTF_8);
-            }
-        } catch (IOException e) {
-            return null;
-        } finally {
-            if (conn != null) {
-                conn.disconnect();
-            }
-        }
     }
 }
