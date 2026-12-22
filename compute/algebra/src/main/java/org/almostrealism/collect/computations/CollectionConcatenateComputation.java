@@ -188,7 +188,8 @@ public class CollectionConcatenateComputation extends TransitiveDeltaExpressionC
 	 * consecutive {@link #isGroup() groups} that one kernel can read each; every group is a
 	 * concatenation computed by a kernel of its own, and the result is the concatenation of the
 	 * groups, which reads each of them as one argument. When there are still too many groups for
-	 * one kernel, the groups are grouped in the same way.</p>
+	 * one kernel, the groups are grouped in the same way (see
+	 * {@link #create(TraversalPolicy, int, int, Producer[])}).</p>
 	 *
 	 * @param shape  the output shape
 	 * @param axis   the axis along which to concatenate
@@ -201,7 +202,28 @@ public class CollectionConcatenateComputation extends TransitiveDeltaExpressionC
 		OptionalInt argumentLimit = Hardware.getLocalHardware().getComputer().getContext(concat).getArgumentLimit();
 		if (argumentLimit.isEmpty()) return concat;
 
-		int limit = argumentLimit.getAsInt();
+		return create(shape, axis, argumentLimit.getAsInt(), inputs);
+	}
+
+	/**
+	 * Creates the concatenation of the given inputs along the given axis, which exactly cover
+	 * the output along that axis, for a context whose kernels declare at most {@code limit}
+	 * arguments. Inputs that one kernel could not read together are divided, in order, into
+	 * consecutive {@link #isGroup() groups}, each computed by a kernel of its own, and groups
+	 * that are still too many are grouped again in the same way. An input whose own arguments
+	 * exceed the limit is left as it is, since no grouping makes it readable by one kernel.
+	 *
+	 * @param shape  the output shape
+	 * @param axis   the axis along which to concatenate
+	 * @param limit  the most arguments a kernel of the context the concatenation compiles for
+	 *               may declare
+	 * @param inputs the inputs, in order
+	 * @return the concatenation
+	 */
+	@SafeVarargs
+	public static CollectionProducer create(TraversalPolicy shape, int axis, int limit,
+											Producer<PackedCollection>... inputs) {
+		CollectionConcatenateComputation concat = new CollectionConcatenateComputation(shape, axis, inputs);
 		List<Integer> arguments = new ArrayList<>();
 		for (Producer<PackedCollection> input : inputs) {
 			arguments.add(MemoryDataArgumentMap.isAggregationTarget(input) ? 0 : Computation.getArgumentBound(input, limit));

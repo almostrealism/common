@@ -67,14 +67,9 @@ public class CollectionConcatenateTests extends TestSuiteBase {
 		List<PackedCollection> inputs = inputs();
 		try {
 			Producer[] producers = inputs.stream().map(this::cp).toArray(Producer[]::new);
-			try (PackedCollection result = concat(0, producers).evaluate()) {
-				Assert.assertEquals(INPUTS, result.getShape().length(0));
-				double[] values = result.toArray();
-				Assert.assertEquals(INPUTS * SIZE, values.length);
-				for (int i = 0; i < values.length; i++) {
-					Assert.assertEquals(10000.0 * (i / SIZE) + i % SIZE, values[i], 0.0);
-				}
-			}
+			CollectionProducer concat = concat(0, producers);
+			Assert.assertEquals(INPUTS, concat.getShape().length(0));
+			assertRows(concat);
 		} finally {
 			inputs.forEach(PackedCollection::destroy);
 		}
@@ -143,6 +138,147 @@ public class CollectionConcatenateTests extends TestSuiteBase {
 			}
 		} finally {
 			inputs.forEach(PackedCollection::destroy);
+		}
+	}
+
+	/**
+	 * For a limit of 8 arguments, the {@link #INPUTS} large inputs are divided in order into
+	 * groups of 7 (one argument is the output), each a {@link CollectionConcatenateComputation#isGroup()
+	 * group}, and the result still holds every input as a row, in order. Unlike
+	 * {@link #largeInputsAreConcatenatedInGroups()}, this exercises the grouping on every backend.
+	 */
+	@Test(timeout = 120000)
+	public void explicitLimitGroupsInputsInOrder() {
+		List<PackedCollection> inputs = inputs();
+		try {
+			Producer[] producers = inputs.stream().map(this::cp).toArray(Producer[]::new);
+			CollectionConcatenateComputation concat = (CollectionConcatenateComputation)
+					CollectionConcatenateComputation.create(shape(INPUTS, 2, 600), 0, 8, producers);
+			Assert.assertFalse(concat.isGroup());
+			Assert.assertEquals(6, concat.getInputShapes().length);
+			for (int g = 0; g < 6; g++) {
+				CollectionConcatenateComputation group = (CollectionConcatenateComputation) concat.getInputs().get(g + 1);
+				Assert.assertTrue(group.isGroup());
+				Assert.assertEquals(g < 5 ? 7 : 5, group.getInputShapes().length);
+				Assert.assertEquals(g < 5 ? 7 : 5, group.getShape().length(0));
+			}
+
+			assertRows(concat);
+		} finally {
+			inputs.forEach(PackedCollection::destroy);
+		}
+	}
+
+	/**
+	 * For a limit of 4 arguments, the {@link #INPUTS} inputs form 14 groups of at most 3 (the
+	 * last a lone input, which is left as it is rather than wrapped), which are still too many
+	 * for one kernel, so they are grouped again into 5, and those into 2, which one kernel reads.
+	 * Every concatenation reads at most 3 inputs, the original inputs are reached in order at the
+	 * leaves, and the result holds every input as a row, in order.
+	 */
+	@Test(timeout = 120000)
+	public void tooManyGroupsAreGroupedAgain() {
+		List<PackedCollection> inputs = inputs();
+		try {
+			Producer[] producers = inputs.stream().map(this::cp).toArray(Producer[]::new);
+			CollectionConcatenateComputation concat = (CollectionConcatenateComputation)
+					CollectionConcatenateComputation.create(shape(INPUTS, 2, 600), 0, 4, producers);
+			Assert.assertFalse(concat.isGroup());
+			Assert.assertEquals(2, concat.getInputShapes().length);
+
+			List<Object> leaves = new ArrayList<>();
+			Assert.assertEquals(3, appendLeaves(concat, 3, leaves));
+			Assert.assertEquals(INPUTS, leaves.size());
+			for (int i = 0; i < INPUTS; i++) {
+				Assert.assertSame(producers[i], leaves.get(i));
+			}
+
+			assertRows(concat);
+		} finally {
+			inputs.forEach(PackedCollection::destroy);
+		}
+	}
+
+	/**
+	 * For a limit no kernel reading even one input fits, grouping cannot help, so the
+	 * concatenation is left reading every input itself rather than wrapping each in a group.
+	 */
+	@Test(timeout = 60000)
+	public void limitNoInputFitsLeavesInputsUngrouped() {
+		List<PackedCollection> inputs = inputs();
+		try {
+			Producer[] producers = inputs.stream().map(this::cp).toArray(Producer[]::new);
+			CollectionConcatenateComputation concat = (CollectionConcatenateComputation)
+					CollectionConcatenateComputation.create(shape(INPUTS, 2, 600), 0, 1, producers);
+			Assert.assertEquals(INPUTS, concat.getInputShapes().length);
+			for (int i = 0; i < INPUTS; i++) {
+				Assert.assertSame(producers[i], concat.getInputs().get(i + 1));
+			}
+		} finally {
+			inputs.forEach(PackedCollection::destroy);
+		}
+	}
+
+	/**
+	 * A limit that one kernel reading every input fits keeps the concatenation as one kernel.
+	 */
+	@Test(timeout = 60000)
+	public void limitThatFitsKeepsOneKernel() {
+		List<PackedCollection> inputs = inputs();
+		try {
+			Producer[] producers = inputs.stream().map(this::cp).toArray(Producer[]::new);
+			CollectionConcatenateComputation concat = (CollectionConcatenateComputation)
+					CollectionConcatenateComputation.create(shape(INPUTS, 2, 600), 0, INPUTS + 1, producers);
+			Assert.assertEquals(INPUTS, concat.getInputShapes().length);
+			Assert.assertFalse(concat.isGroup());
+			Assert.assertSame(producers[0], concat.getInputs().get(1));
+		} finally {
+			inputs.forEach(PackedCollection::destroy);
+		}
+	}
+
+	/**
+	 * Appends, in order, the inputs that the given concatenation reaches through its
+	 * {@link CollectionConcatenateComputation#isGroup() groups}, asserting that every
+	 * concatenation on the way reads at most {@code maxInputs} inputs and that every nested
+	 * concatenation is a group.
+	 *
+	 * @param concat    the concatenation
+	 * @param maxInputs the most inputs any concatenation may read
+	 * @param leaves    the list the inputs are appended to
+	 * @return the number of group levels below {@code concat}
+	 */
+	private static int appendLeaves(CollectionConcatenateComputation concat, int maxInputs, List<Object> leaves) {
+		int count = concat.getInputShapes().length;
+		Assert.assertTrue(count <= maxInputs);
+
+		int depth = 0;
+		for (int i = 0; i < count; i++) {
+			Object input = concat.getInputs().get(i + 1);
+			if (input instanceof CollectionConcatenateComputation group) {
+				Assert.assertTrue(group.isGroup());
+				depth = Math.max(depth, 1 + appendLeaves(group, maxInputs, leaves));
+			} else {
+				leaves.add(input);
+			}
+		}
+
+		return depth;
+	}
+
+	/**
+	 * Evaluates a concatenation of the {@link #inputs()} and asserts it holds every input as a
+	 * row, in order.
+	 *
+	 * @param concat the concatenation
+	 */
+	private void assertRows(CollectionProducer concat) {
+		try (PackedCollection result = concat.evaluate()) {
+			double[] values = result.toArray();
+			Assert.assertEquals(INPUTS * SIZE, values.length);
+			for (int i = 0; i < values.length; i++) {
+				Assert.assertEquals(10000.0 * (i / SIZE) + i % SIZE, values[i], 0.0);
+			}
 		}
 	}
 
