@@ -37,9 +37,11 @@ import org.almostrealism.studio.AudioScene;
 import org.almostrealism.studio.optimize.FixedFilterChromosome;
 import org.almostrealism.studio.optimize.OptimizeFactorFeatures;
 
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.BiFunction;
 import java.util.function.IntFunction;
 import java.util.function.Supplier;
@@ -362,7 +364,40 @@ public class MixdownManagerPdslAdapter
 		public int channel(int position) {
 			return channelIndices[position];
 		}
+
+		/**
+		 * Two configurations are equal when every field is, so a configuration can key a
+		 * cache of outcomes that depend on how a layer is built from it.
+		 *
+		 * @param o the other object
+		 * @return whether it is an equal configuration
+		 */
+		@Override
+		public boolean equals(Object o) {
+			if (this == o) return true;
+			if (!(o instanceof Config)) return false;
+			Config other = (Config) o;
+			return Arrays.equals(channelIndices, other.channelIndices)
+					&& signalSize == other.signalSize
+					&& sampleRate == other.sampleRate
+					&& filterOrder == other.filterOrder
+					&& Double.compare(wetLevel, other.wetLevel) == 0
+					&& delaySamples == other.delaySamples
+					&& Double.compare(masterBusGain, other.masterBusGain) == 0;
+		}
+
+		/**
+		 * Returns a hash consistent with {@link #equals(Object)}.
+		 *
+		 * @return the hash
+		 */
+		@Override
+		public int hashCode() {
+			return 31 * Arrays.hashCode(channelIndices) + Objects.hash(signalSize, sampleRate,
+					filterOrder, wetLevel, delaySamples, masterBusGain);
+		}
 	}
+
 
 	/**
 	 * Builds the argument map for the PDSL layer this adapter was constructed for:
