@@ -419,6 +419,7 @@ def job_report_blocked(
     detail: str = "",
     job_id: str = "",
     workstream_id: str = "",
+    rerun_required_labels: str = "",
 ) -> dict:
     """Report that this job cannot proceed, ending it with a structured BLOCKED status.
 
@@ -431,6 +432,21 @@ def job_report_blocked(
     permission denials actually recorded in the session; a claim it cannot
     corroborate is kept but marked unverified. Report a block only when it is
     real — it is not an escape hatch from difficult but doable work.
+
+    When the missing resource exists on another kind of Node (a GPU, a macOS
+    toolchain, a library only some hosts carry), name that Node's labels in
+    ``rerun_required_labels``. Once this job ends ``BLOCKED`` the controller
+    submits the job's original request again as a new job that runs only on
+    Nodes with exactly those labels, keeping its prompt and per-job settings,
+    and posts the new job's id to the workstream. Push anything worth keeping
+    before you exit: the new job starts from the branch. The re-run passes
+    every submit-time check again, never inherits an operator grant, and
+    happens at most once: a job that is itself a re-run cannot ask for another.
+    Only the job your token is bound to can be re-run this way, and never an
+    automated review or fix pass on a pull request, whose next dispatch the
+    per-PR remediation guard decides. Name labels a
+    Node is known to carry, such as ``platform:macos``: a re-run whose labels
+    no connected Node carries waits until one connects.
 
     Args:
         category: Why the job is blocked. One of: ``guardrail`` (a guardrail or
@@ -446,10 +462,17 @@ def job_report_blocked(
             job bound to the in-flight request's token.
         workstream_id: The owning workstream. Defaults to empty, resolving from
             the token like ``job_id``.
+        rerun_required_labels: Node labels the work should continue on, as
+            comma-separated ``key:value`` pairs (``platform:macos``) or a JSON
+            object. Only accepted with ``category="missing_resource"``.
+            Defaults to empty: the job ends ``BLOCKED`` and nothing is re-run.
 
     Returns:
-        dict with ok=True on success, or ok=False with error details (including
-        an unknown category or a context with no resolvable job).
+        dict with ok=True on success (with ``rerunRequested`` and the labels
+        when a re-run was requested), or ok=False with error details (an
+        unknown category, a context with no resolvable job, or a re-run the
+        controller cannot promise, in which case nothing was recorded and the
+        block can be reported again without ``rerun_required_labels``).
     """
     server._require_scope("write")
 
@@ -460,17 +483,35 @@ def job_report_blocked(
             "next_steps": [f"Use one of: {', '.join(BLOCK_CATEGORIES)}"],
         }
 
+    rerun_labels = {}
+    if rerun_required_labels.strip():
+        if category != "missing_resource":
+            return {
+                "ok": False,
+                "error": ("rerun_required_labels is only accepted with category"
+                          f" 'missing_resource', not {category!r}"),
+                "next_steps": ["Report the block without rerun_required_labels"],
+            }
+        rerun_labels = server._parse_required_labels(rerun_required_labels)
+        if not rerun_labels:
+            return {
+                "ok": False,
+                "error": ("rerun_required_labels names no labels: use key:value"
+                          f" pairs such as platform:macos, got {rerun_required_labels!r}"),
+            }
+
     per_req_ws, per_req_job, _label, _reason = (
         server._decode_current_request_token_full())
     effective_ws = (workstream_id or per_req_ws
                     or server._request_workstream_id.get(None)
                     or getattr(server._thread_local, "workstream_id", None) or "")
-    effective_job = (job_id or per_req_job
-                     or server._request_job_id.get(None)
-                     or getattr(server._thread_local, "job_id", None) or "")
+    token_job = (per_req_job or server._request_job_id.get(None)
+                 or getattr(server._thread_local, "job_id", None) or "")
+    effective_job = job_id or token_job
 
     server._audit("job_report_blocked", workstream_id=effective_ws,
-                  job_id=effective_job, category=category, detail=detail[:200])
+                  job_id=effective_job, category=category, detail=detail[:200],
+                  rerun_required_labels=rerun_labels)
 
     if not effective_ws or not effective_job:
         return {
@@ -481,6 +522,13 @@ def job_report_blocked(
                 " whose token resolves to a job",
             ],
         }
+    if rerun_labels and token_job and effective_job != token_job:
+        return {
+            "ok": False,
+            "error": ("rerun_required_labels can only be named for the job your"
+                      f" token is bound to ({token_job}), not {effective_job}"),
+            "next_steps": ["Report the block without rerun_required_labels"],
+        }
 
     err = server._check_length(detail, "detail", server.MAX_CONTENT_LEN)
     if err:
@@ -489,7 +537,10 @@ def job_report_blocked(
 
     path = (f"/api/workstreams/{quote(effective_ws, safe='')}"
             f"/jobs/{quote(effective_job, safe='')}/blocked")
-    return server._controller_post(path, {"category": category, "detail": detail})
+    body = {"category": category, "detail": detail}
+    if rerun_labels:
+        body["rerunRequiredLabels"] = rerun_labels
+    return server._controller_post(path, body)
 
 
 def _derived_message_id(sender: str, activity: str, text: str) -> str:

@@ -173,6 +173,38 @@ public class JobLookupEndpointTest extends TestSuiteBase {
     }
 
     /**
+     * A workstream's job listings answer from the store: the active listing
+     * holds its started jobs, the pending listing its accepted but unstarted
+     * ones, and neither holds another workstream's.
+     */
+    @Test(timeout = 30000)
+    public void workstreamListingsHoldOnlyItsOwnJobs() throws Exception {
+        Instant now = Instant.now();
+        store.recordJobSubmitted("queued", "ws-1", "queued work", "someone", null, now.minus(Duration.ofMinutes(1)));
+        store.recordJobStarted("running", "ws-1", "work", now.minus(Duration.ofMinutes(1)));
+        store.recordJobStarted("elsewhere", "ws-2", "work", now.minus(Duration.ofMinutes(1)));
+
+        JsonNode active = get("/api/workstreams/ws-1/jobs/active");
+        assertEquals(1, active.size());
+        assertEquals("running", active.get(0).get("jobId").asText());
+
+        JsonNode pending = get("/api/workstreams/ws-1/jobs/pending");
+        assertEquals(1, pending.size());
+        assertEquals("queued", pending.get(0).get("jobId").asText());
+        assertEquals("SUBMITTED", pending.get(0).get("state").asText());
+    }
+
+    /**
+     * A workstream's recent-job listing is an array even when it has no
+     * history, and a non-numeric limit is ignored rather than refused.
+     */
+    @Test(timeout = 30000)
+    public void workstreamJobListingIsAnArray() throws Exception {
+        assertTrue(get("/api/workstreams/ws-1/jobs").isArray());
+        assertTrue(get("/api/workstreams/ws-1/jobs?limit=many").isArray());
+    }
+
+    /**
      * Reads a JSON response body.
      *
      * @param path the request path

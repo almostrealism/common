@@ -16,10 +16,8 @@
 
 package org.almostrealism.bioscience.connectome.test;
 
-import com.google.gson.JsonArray;
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.almostrealism.compute.ComputeRequirement;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.bioscience.connectome.CellTypeConnectome;
@@ -98,18 +96,17 @@ public class CellTypeConnectomeTest extends TestSuiteBase {
 			 Reader reader = Files.newBufferedReader(new File(directory, SPOT_CHECKS_FILE).toPath(), StandardCharsets.UTF_8)) {
 			int t = connectome.getTypeCount();
 			PackedCollection weights = connectome.getWeights();
-			JsonArray checks = JsonParser.parseReader(reader).getAsJsonArray();
+			JsonNode checks = new ObjectMapper().readTree(reader);
 			Assert.assertTrue(checks.size() >= minimum);
 
 			int zeros = 0;
-			for (JsonElement element : checks) {
-				JsonObject check = element.getAsJsonObject();
-				int post = connectome.indexOf(check.get("post").getAsString());
-				int pre = connectome.indexOf(check.get("pre").getAsString());
-				Assert.assertEquals(post, check.get("post_index").getAsInt());
-				Assert.assertEquals(pre, check.get("pre_index").getAsInt());
+			for (JsonNode check : checks) {
+				int post = connectome.indexOf(check.get("post").asText());
+				int pre = connectome.indexOf(check.get("pre").asText());
+				Assert.assertEquals(post, check.get("post_index").asInt());
+				Assert.assertEquals(pre, check.get("pre_index").asInt());
 
-				double expected = check.get("value").getAsDouble();
+				double expected = check.get("value").asDouble();
 				Assert.assertEquals(check.toString(), expected, weights.toDouble(post * t + pre), 0.0);
 				if (expected == 0.0) zeros++;
 			}
