@@ -38,6 +38,7 @@ import org.junit.Test;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.util.HashMap;
 import java.util.List;
@@ -113,7 +114,7 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 		details.setTempoOverride(USER_TEMPO);
 		details.setComputedInstrument(COMPUTED_INSTRUMENT);
 		details.setInstrumentOverride(USER_INSTRUMENT);
-		details.setOrigin(ORIGIN);
+		details.getOrigins().set(ORIGIN);
 		return details;
 	}
 
@@ -136,7 +137,7 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 		Assert.assertEquals(USER_INSTRUMENT, details.getInstrumentOverride());
 		Assert.assertEquals(USER_INSTRUMENT, details.getInstrument());
 		Assert.assertTrue(details.isInstrumentUserSet());
-		Assert.assertEquals(ORIGIN, details.getOrigin());
+		Assert.assertEquals(ORIGIN, details.getOrigins().first());
 	}
 
 	/**
@@ -151,7 +152,7 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 		Assert.assertTrue(details.getKeyValue().isEmpty());
 		Assert.assertTrue(details.getTempoValue().isEmpty());
 		Assert.assertTrue(details.getInstrumentValue().isEmpty());
-		Assert.assertFalse(details.hasOrigin());
+		Assert.assertTrue(details.getOrigins().isEmpty());
 	}
 
 	/** Every new field, in both slots, survives an encode/decode round-trip. */
@@ -172,7 +173,7 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 		Assert.assertEquals("major", user.getScale().getName());
 		Assert.assertFalse("a user key carries no confidence", user.hasConfidence());
 		Assert.assertFalse(encoded.getInstrument().getUser().hasClassifierIdentifier());
-		Assert.assertTrue(encoded.hasOrigin());
+		Assert.assertEquals(1, encoded.getOriginsCount());
 
 		assertPopulated(AudioLibraryPersistence.decode(encoded));
 	}
@@ -236,7 +237,7 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 		Assert.assertFalse(encoded.hasInstrument());
 		Assert.assertFalse(encoded.hasKey());
 		Assert.assertFalse(encoded.hasTempo());
-		Assert.assertFalse(encoded.hasOrigin());
+		Assert.assertEquals(0, encoded.getOriginsCount());
 
 		assertAbsent(AudioLibraryPersistence.decode(encoded));
 	}
@@ -368,7 +369,7 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 		Assert.assertEquals(source.getInstrument(), copy.getInstrument());
 		Assert.assertEquals(source.getKey(), copy.getKey());
 		Assert.assertEquals(source.getTempo(), copy.getTempo());
-		Assert.assertEquals(source.getOrigin(), copy.getOrigin());
+		Assert.assertEquals(source.getOriginsList(), copy.getOriginsList());
 		assertPopulated(AudioLibraryPersistence.decode(copy));
 	}
 
@@ -379,20 +380,20 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 	@Test(timeout = 10000)
 	public void originRecordedVerbatim() {
 		WaveDetails details = completeDetails("id");
-		details.setOrigin(new SampleOrigin("", null, ORIGIN.sourceUrl()));
+		details.getOrigins().set(new SampleOrigin("", null, ORIGIN.sourceUrl()));
 
 		Audio.WaveDetailData encoded = AudioLibraryPersistence.encode(details, null);
-		Assert.assertTrue(encoded.getOrigin().hasSourceName());
-		Assert.assertFalse(encoded.getOrigin().hasPackName());
+		Assert.assertTrue(encoded.getOrigins(0).hasSourceName());
+		Assert.assertFalse(encoded.getOrigins(0).hasPackName());
 
-		SampleOrigin decoded = AudioLibraryPersistence.decode(encoded).getOrigin();
+		SampleOrigin decoded = AudioLibraryPersistence.decode(encoded).getOrigins().first();
 		Assert.assertEquals("", decoded.sourceName());
 		Assert.assertNull(decoded.packName());
 		Assert.assertEquals(ORIGIN.sourceUrl(), decoded.sourceUrl());
 
-		details.setOrigin(ORIGIN);
+		details.getOrigins().set(ORIGIN);
 		Assert.assertEquals(ORIGIN,
-				AudioLibraryPersistence.decode(AudioLibraryPersistence.encode(details, null)).getOrigin());
+				AudioLibraryPersistence.decode(AudioLibraryPersistence.encode(details, null)).getOrigins().first());
 	}
 
 	/**
@@ -553,5 +554,194 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 		Assert.assertFalse(empty.hasKey());
 		Assert.assertFalse(empty.hasTempo());
 		Assert.assertEquals(0, AudioLibraryPersistence.decode(empty).getKeyCorrectionRevision());
+	}
+
+	/**
+	 * One, two and three origins round-trip in order, each written to the repeated
+	 * {@code origins} field in the order it was recorded.
+	 */
+	@Test(timeout = 10000)
+	public void severalOriginsRoundTrip() {
+		List<SampleOrigin> all = List.of(ORIGIN,
+				new SampleOrigin("other.example", "Pack 2", null),
+				new SampleOrigin(null, "Loose pack", "https://other.example/loose"));
+
+		for (int count = 1; count <= all.size(); count++) {
+			WaveDetails details = completeDetails("id" + count);
+			all.subList(0, count).forEach(details.getOrigins()::add);
+
+			Audio.WaveDetailData encoded = AudioLibraryPersistence.encode(details, null);
+			Assert.assertEquals(ORIGIN.packName(), encoded.getOrigins(0).getPackName());
+			Assert.assertEquals(count, encoded.getOriginsCount());
+
+			WaveDetails decoded = AudioLibraryPersistence.decode(encoded);
+			Assert.assertEquals(all.subList(0, count), decoded.getOrigins().all());
+		}
+	}
+
+	/** A record carrying a single origin reads back as exactly that one origin. */
+	@Test(timeout = 10000)
+	public void singleOriginRecordReadsAsOneOrigin() {
+		Audio.WaveDetailData single = AudioLibraryPersistence.encode(completeDetails("single"), null)
+				.toBuilder()
+				.addOrigins(Audio.SampleOrigin.newBuilder().setSourceName("s").setPackName("p"))
+				.build();
+		Assert.assertEquals(List.of(new SampleOrigin("s", "p", null)),
+				AudioLibraryPersistence.decode(single).getOrigins().all());
+	}
+
+	/**
+	 * An origin recorded for content with no record yet is pending in the store, survives
+	 * closing and reopening it, and is forgotten when removed.
+	 */
+	@Test(timeout = 60000)
+	public void pendingOriginsSurviveReopen() throws IOException {
+		File dir = Files.createTempDirectory("pending-origins-store").toFile();
+		SampleOrigin other = new SampleOrigin("other.example", null, null);
+
+		ProtobufWaveDetailsStore store = new ProtobufWaveDetailsStore(dir);
+		try {
+			Assert.assertTrue(store.persistsPendingOrigins());
+			store.putPendingOrigin("a", ORIGIN);
+			store.putPendingOrigin("a", ORIGIN);
+			store.putPendingOrigin("a", other);
+			store.putPendingOrigin("b", other);
+		} finally {
+			store.close();
+		}
+
+		ProtobufWaveDetailsStore reopened = new ProtobufWaveDetailsStore(dir);
+		try {
+			Assert.assertEquals(List.of(ORIGIN, other), reopened.pendingOrigins().get("a"));
+			Assert.assertEquals(List.of(other), reopened.pendingOrigins().get("b"));
+			reopened.removePendingOrigins("a");
+		} finally {
+			reopened.close();
+		}
+
+		ProtobufWaveDetailsStore again = new ProtobufWaveDetailsStore(dir);
+		try {
+			Assert.assertNull(again.pendingOrigins().get("a"));
+			Assert.assertEquals(List.of(other), again.pendingOrigins().get("b"));
+		} finally {
+			again.close();
+		}
+	}
+
+	/**
+	 * The per-identifier lookup returns the same origins as the whole map, read from the
+	 * sidecar after a reopen, an empty list for an identifier with none, and a copy the
+	 * caller cannot use to change what the store holds.
+	 */
+	@Test(timeout = 60000)
+	public void pendingOriginsOfOneIdentifier() throws IOException {
+		File dir = Files.createTempDirectory("pending-origins-one").toFile();
+		SampleOrigin other = new SampleOrigin("other.example", null, null);
+
+		ProtobufWaveDetailsStore store = new ProtobufWaveDetailsStore(dir);
+		try {
+			Assert.assertEquals(List.of(), store.pendingOrigins("a"));
+			store.putPendingOrigin("a", ORIGIN);
+			store.putPendingOrigin("a", other);
+		} finally {
+			store.close();
+		}
+
+		ProtobufWaveDetailsStore reopened = new ProtobufWaveDetailsStore(dir);
+		try {
+			List<SampleOrigin> origins = reopened.pendingOrigins("a");
+			Assert.assertEquals(List.of(ORIGIN, other), origins);
+			Assert.assertEquals(reopened.pendingOrigins().get("a"), origins);
+			Assert.assertEquals(List.of(), reopened.pendingOrigins("missing"));
+			try {
+				origins.add(ORIGIN);
+				Assert.fail("the returned origins must not be modifiable");
+			} catch (UnsupportedOperationException expected) {
+				// The store's origins cannot be changed through the returned list
+			}
+
+			reopened.removePendingOrigins("a");
+			Assert.assertEquals(List.of(), reopened.pendingOrigins("a"));
+			Assert.assertEquals(List.of(ORIGIN, other), origins);
+		} finally {
+			reopened.close();
+		}
+	}
+
+	/**
+	 * A pending origin whose sidecar write fails is not kept in memory, so retrying once
+	 * the write can succeed writes it to the file instead of being skipped as present.
+	 */
+	@Test(timeout = 60000)
+	public void failedPendingOriginWriteIsRetried() throws IOException {
+		File dir = Files.createTempDirectory("pending-origins-failure").toFile();
+		File blocker = new File(dir, "pending.origins.tmp");
+
+		ProtobufWaveDetailsStore store = new ProtobufWaveDetailsStore(dir);
+		try {
+			Assert.assertTrue(blocker.mkdirs());
+			try {
+				store.putPendingOrigin("a", ORIGIN);
+				Assert.fail("the sidecar write should have failed");
+			} catch (UncheckedIOException expected) {
+				// the write is blocked by the directory at the temporary path
+			}
+			Assert.assertNull("a failed write leaves nothing pending in memory",
+					store.pendingOrigins().get("a"));
+
+			Assert.assertTrue(blocker.delete());
+			store.putPendingOrigin("a", ORIGIN);
+		} finally {
+			store.close();
+		}
+
+		ProtobufWaveDetailsStore reopened = new ProtobufWaveDetailsStore(dir);
+		try {
+			Assert.assertEquals(List.of(ORIGIN), reopened.pendingOrigins().get("a"));
+		} finally {
+			reopened.close();
+		}
+	}
+
+	/**
+	 * A removal whose sidecar rewrite fails keeps the origins in memory, matching the
+	 * file, so a retry once the write can succeed rewrites the file instead of being
+	 * skipped as already removed.
+	 */
+	@Test(timeout = 60000)
+	public void failedPendingOriginRemovalIsRetried() throws IOException {
+		File dir = Files.createTempDirectory("pending-origins-removal-failure").toFile();
+		File blocker = new File(dir, "pending.origins.tmp");
+
+		ProtobufWaveDetailsStore store = new ProtobufWaveDetailsStore(dir);
+		try {
+			store.putPendingOrigin("a", ORIGIN);
+			store.putPendingOrigin("b", ORIGIN);
+
+			Assert.assertTrue(blocker.mkdirs());
+			try {
+				store.removePendingOrigins("a");
+				Assert.fail("the sidecar rewrite should have failed");
+			} catch (UncheckedIOException expected) {
+				// the rewrite is blocked by the directory at the temporary path
+			}
+			Assert.assertEquals("a failed removal keeps the origin pending in memory",
+					List.of(ORIGIN), store.pendingOrigins().get("a"));
+
+			Assert.assertTrue(blocker.delete());
+			store.removePendingOrigins("a");
+			Assert.assertNull(store.pendingOrigins().get("a"));
+		} finally {
+			store.close();
+		}
+
+		ProtobufWaveDetailsStore reopened = new ProtobufWaveDetailsStore(dir);
+		try {
+			Assert.assertNull("the retried removal reached the file",
+					reopened.pendingOrigins().get("a"));
+			Assert.assertEquals(List.of(ORIGIN), reopened.pendingOrigins().get("b"));
+		} finally {
+			reopened.close();
+		}
 	}
 }

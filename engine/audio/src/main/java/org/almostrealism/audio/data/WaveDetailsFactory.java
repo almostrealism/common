@@ -19,7 +19,6 @@ package org.almostrealism.audio.data;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
 import io.almostrealism.relation.Evaluable;
-import io.almostrealism.relation.Producer;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.Ops;
 import org.almostrealism.audio.AnalysisKind;
@@ -35,7 +34,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.DoubleStream;
-import java.util.stream.IntStream;
 
 /**
  * Factory for creating WaveDetails with FFT analysis and feature extraction.
@@ -78,23 +76,13 @@ public class WaveDetailsFactory implements CodeFeatures {
 
 	/**
 	 * Number of library items a similarity search reads and passes to
-	 * {@link #batchSimilarity(WaveDetails, List)} at a time.
+	 * {@link #batchSimilarity(WaveDetails, List)} at a time, which is also the number of
+	 * targets that method compares with the query in one kernel.
 	 */
 	public static final int SIMILARITY_BATCH_SIZE = 100;
 
-	/**
-	 * Number of targets {@link #batchSimilarity(WaveDetails, List)} compares with the query in
-	 * one kernel. Each target is its own kernel argument, and feature tensors are too large to
-	 * be folded into an aggregate argument, so the query, the targets and the result must fit
-	 * the smallest kernel argument limit of a backend (29 on Metal).
-	 */
-	private static final int SIMILARITY_KERNEL_TARGETS = 20;
-
 	/** Per-(frames, bins) cache of compiled cosine similarity evaluables. */
 	private static final Map<Long, Evaluable<PackedCollection>> cosineCalc = new ConcurrentHashMap<>();
-
-	/** Per-(frames, bins) cache of compiled batched cosine similarity evaluables. */
-	private static final Map<Long, Evaluable<PackedCollection>> batchCosineCalc = new ConcurrentHashMap<>();
 
 	/** Audio sample rate in Hz used when loading and analyzing audio data. */
 	private final int sampleRate;
@@ -766,14 +754,18 @@ public class WaveDetailsFactory implements CodeFeatures {
 	/**
 	 * Computes similarity between a query and multiple targets using batched
 	 * kernel evaluation. Targets are processed in batches of
-	 * {@link #SIMILARITY_KERNEL_TARGETS}, computing multiple cosine similarities
+	 * {@link #SIMILARITY_BATCH_SIZE}, computing multiple cosine similarities
 	 * in a single kernel call to reduce per-comparison launch overhead.
 	 *
-	 * <p>Each batch is one evaluation of a kernel that takes the query and the
-	 * targets as its arguments, so neither is copied into a stacked buffer; the
-	 * features of all items in a batch are compared over the number of frames of
-	 * the shortest of them. For targets without feature data or with incompatible
-	 * bin counts, the result is {@code -Double.MAX_VALUE}.</p>
+	 * <p>Each batch stacks the query and the targets into two buffers that are
+	 * released once the batch is evaluated, and compares them with the same
+	 * two-argument per-frame cosine kernel as {@link #similarity}. A kernel that
+	 * instead takes every target as its own argument and concatenates them
+	 * costs tens of seconds on its first use on Metal (for 20 targets), which
+	 * an interactive similarity search cannot afford. The features of all
+	 * items in a batch are compared over the number of frames of the shortest of
+	 * them. For targets without feature data or with incompatible bin counts,
+	 * the result is {@code -Double.MAX_VALUE}.</p>
 	 *
 	 * @param query   the query WaveDetails
 	 * @param targets list of target WaveDetails to compare against
@@ -793,7 +785,7 @@ public class WaveDetailsFactory implements CodeFeatures {
 		int bins = queryData.getShape().length(1);
 		double[] results = new double[targets.size()];
 
-		int batchSize = SIMILARITY_KERNEL_TARGETS;
+		int batchSize = SIMILARITY_BATCH_SIZE;
 		int batchStart = 0;
 
 		while (batchStart < targets.size()) {
@@ -808,25 +800,40 @@ public class WaveDetailsFactory implements CodeFeatures {
 				}
 			}
 
+			int totalFrames = batchSize * frames;
+			int elementsPerItem = frames * bins;
 			TraversalPolicy rangeShape = new TraversalPolicy(frames, bins, 1);
 			PackedCollection queryRange = frames < queryFrames
 					? queryData.range(rangeShape) : queryData;
 
-			// Every slot of the batched kernel takes an argument; a slot with no comparable
-			// target (or past the end of the targets) is given the query, and its value ignored
-			Object[] arguments = new Object[batchSize + 1];
-			Arrays.fill(arguments, queryRange);
+			// The stacked inputs are native memory owned by this batch alone; they are
+			// released once evaluated so repeated searches do not accumulate them
+			PackedCollection stackedQuery = new PackedCollection(shape(totalFrames, bins, 1));
+			PackedCollection stackedTargets = new PackedCollection(shape(totalFrames, bins, 1));
+			double[] allValues;
 
-			for (int b = 0; b < actualBatch; b++) {
-				PackedCollection targetData = comparableFeatures(targets.get(batchStart + b), bins);
-				if (targetData == null) continue;
+			try {
+				for (int b = 0; b < batchSize; b++) {
+					stackedQuery.setFrom(b * elementsPerItem, queryRange, 0, elementsPerItem);
+				}
 
-				int targetFrames = targetData.getShape().length(0);
-				arguments[b + 1] = frames < targetFrames ? targetData.range(rangeShape) : targetData;
+				for (int b = 0; b < actualBatch; b++) {
+					PackedCollection targetData = comparableFeatures(targets.get(batchStart + b), bins);
+					if (targetData == null) continue;
+
+					int targetFrames = targetData.getShape().length(0);
+					PackedCollection targetRange = frames < targetFrames
+							? targetData.range(rangeShape) : targetData;
+					stackedTargets.setFrom(b * elementsPerItem, targetRange, 0, elementsPerItem);
+				}
+
+				allValues = cosineSimilarityEvaluable(totalFrames, bins)
+						.evaluate(stackedQuery, stackedTargets)
+						.doubleStream().toArray();
+			} finally {
+				stackedQuery.destroy();
+				stackedTargets.destroy();
 			}
-
-			double[] allValues = batchCosineSimilarityEvaluable(frames, bins)
-					.evaluate(arguments).doubleStream().toArray();
 
 			for (int b = 0; b < actualBatch; b++) {
 				WaveDetails target = targets.get(batchStart + b);
@@ -932,28 +939,6 @@ public class WaveDetailsFactory implements CodeFeatures {
 		return cosineCalc.computeIfAbsent(shapeKey(frames, bins), k ->
 				(Evaluable<PackedCollection>) Process.optimized(
 						Ops.op(o -> frameCosines(o.cv(shape, 0), o.cv(shape, 1)))).get());
-	}
-
-	/**
-	 * Returns a cached evaluable that computes the per-frame cosine similarity of one query
-	 * with each of {@link #SIMILARITY_KERNEL_TARGETS} targets in a single kernel. Its first
-	 * argument is the query and the remaining {@link #SIMILARITY_KERNEL_TARGETS} arguments are
-	 * the targets, each of shape (frames, bins, 1); the targets are
-	 * {@link org.almostrealism.collect.CollectionFeatures#concat(TraversalPolicy, io.almostrealism.relation.Producer[]) concatenated}
-	 * and the query repeated once per target inside the kernel, so no stacked copy of either
-	 * is made. The result holds {@code frames} values per target, in target order.
-	 */
-	private static Evaluable<PackedCollection> batchCosineSimilarityEvaluable(int frames, int bins) {
-		TraversalPolicy item = new TraversalPolicy(frames, bins, 1);
-		TraversalPolicy stacked = new TraversalPolicy(SIMILARITY_KERNEL_TARGETS * frames, bins, 1);
-		return batchCosineCalc.computeIfAbsent(shapeKey(frames, bins), k ->
-				(Evaluable<PackedCollection>) Process.optimized(Ops.op(o -> {
-					Producer<PackedCollection>[] targets = IntStream.rangeClosed(1, SIMILARITY_KERNEL_TARGETS)
-							.mapToObj(i -> o.cv(item, i))
-							.toArray(Producer[]::new);
-					return frameCosines(o.repeat(SIMILARITY_KERNEL_TARGETS, o.cv(item, 0)).reshape(stacked),
-							o.concat(stacked, targets));
-				})).get());
 	}
 
 	/**

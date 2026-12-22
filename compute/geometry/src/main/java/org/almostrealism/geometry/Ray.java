@@ -205,7 +205,7 @@ public class Ray extends PackedCollection implements GeometryFeatures, Cloneable
 	}
 
 	@Override
-	public double[] toArray() { return getMem().toArray(getOffset(), 6); }
+	public double[] toArray() { return toArray(0, 6); }
 
 	/**
 	 * @return  A String representation of this Ray object.

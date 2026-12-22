@@ -268,14 +268,171 @@ public class Qwen3TokenizerTest extends TestSuiteBase {
 					tokenizer.encode("<|im_start|>a<|note|>b", false, false));
 			Assert.assertEquals("a<|note|>b", tokenizer.decode(new int[] { 2, 0, 3, 1 }));
 		} finally {
-			try (Stream<Path> files = Files.list(directory)) {
-				for (Path file : files.toList()) {
-					Files.delete(file);
-				}
-			}
-
-			Files.delete(directory);
+			deleteCheckpoint(directory);
 		}
+	}
+
+	/**
+	 * Reads every part of a checkpoint's JSON as the Hugging Face files write it: vocabulary
+	 * entries given as JSON escapes (the byte-level {@code Ġ} for a space, an escaped quote and
+	 * backslash), an added token with {@code normalized} and {@code special} set, one with
+	 * neither property, a property the tokenizer does not read, and a merge between two
+	 * vocabulary entries. Each parses to the id and text the files give it.
+	 *
+	 * @throws IOException if the checkpoint files cannot be written or read
+	 */
+	@Test(timeout = 5000)
+	public void checkpointJsonParsesToTheGivenIdsAndText() throws IOException {
+		Path directory = Files.createTempDirectory("qwen3-tokenizer");
+		try {
+			Files.writeString(directory.resolve("vocab.json"),
+					"{\"a\": 0, \"b\": 1, \"ab\": 2, \"\\u0120a\": 3, \"\\\"q\\\\\": 4}");
+			Files.writeString(directory.resolve("merges.txt"), "#version: 0.2\na b\n");
+			Files.writeString(directory.resolve("tokenizer_config.json"),
+					"{\"added_tokens_decoder\": {"
+							+ "\"5\": {\"content\": \"<|audio|>\", \"normalized\": true, \"special\": true},"
+							+ "\"6\": {\"content\": \"<|plain|>\"}},"
+							+ " \"model_max_length\": 32768}");
+
+			Qwen3Tokenizer tokenizer = Qwen3Tokenizer.fromCheckpoint(directory.toString());
+			Assert.assertEquals(7, tokenizer.getVocabSize());
+			Assert.assertEquals("\u0120a", tokenizer.getVocab()[3]);
+			Assert.assertEquals("\"q\\", tokenizer.getVocab()[4]);
+			Assert.assertEquals("<|audio|>", tokenizer.getVocab()[5]);
+			Assert.assertEquals("<|plain|>", tokenizer.getVocab()[6]);
+			Assert.assertEquals(5, tokenizer.singleToken("<|audio|>"));
+			Assert.assertEquals(6, tokenizer.singleToken("<|plain|>"));
+			Assert.assertArrayEquals(new int[] { 2 }, tokenizer.encode("ab", false, false));
+			Assert.assertEquals("ab a<|plain|>", tokenizer.decode(new int[] { 2, 3, 5, 6 }));
+		} finally {
+			deleteCheckpoint(directory);
+		}
+	}
+
+	/**
+	 * A checkpoint whose tokenizer files have the wrong shape is rejected rather than read as a
+	 * tokenizer with entries missing: a {@code vocab.json} that is an array or has a non-integer
+	 * id, an {@code added_tokens_decoder} that is an array or holds a non-object entry, a token
+	 * whose content is not a string, and a {@code special} flag written as a string.
+	 *
+	 * @throws IOException if the checkpoint files cannot be written
+	 */
+	@Test(timeout = 5000)
+	public void malformedCheckpointJsonIsRejected() throws IOException {
+		String vocab = "{\"a\": 0}";
+		String added = "{\"added_tokens_decoder\": {\"1\": {\"content\": \"<|x|>\"}}}";
+		String[][] cases = {
+				{ "[\"a\"]", added, "vocab.json" },
+				{ "{\"a\": \"0\"}", added, "'a'" },
+				{ "{\"a\": 0.5}", added, "'a'" },
+				{ vocab, "{\"added_tokens_decoder\": []}", "'added_tokens_decoder'" },
+				{ vocab, "{\"added_tokens_decoder\": {\"1\": \"<|x|>\"}}", "'1'" },
+				{ vocab, "{\"added_tokens_decoder\": {\"1\": {\"content\": 5}}}", "'content'" },
+				{ vocab, "{\"added_tokens_decoder\": {\"1\": {\"content\": \"<|x|>\", \"special\": \"yes\"}}}",
+						"'special'" }
+		};
+
+		for (String[] c : cases) {
+			Path directory = Files.createTempDirectory("qwen3-tokenizer");
+			try {
+				Files.writeString(directory.resolve("vocab.json"), c[0]);
+				Files.writeString(directory.resolve("merges.txt"), "#version: 0.2\n");
+				Files.writeString(directory.resolve("tokenizer_config.json"), c[1]);
+				try {
+					Qwen3Tokenizer.fromCheckpoint(directory.toString());
+					Assert.fail("vocab " + c[0] + " with " + c[1] + " was accepted");
+				} catch (IllegalArgumentException expected) {
+					Assert.assertTrue(expected.getMessage(), expected.getMessage().contains(c[2]));
+				}
+			} finally {
+				deleteCheckpoint(directory);
+			}
+		}
+	}
+
+	/**
+	 * An {@code added_tokens_decoder} entry keyed by something other than an integer id is
+	 * rejected with an {@link IllegalArgumentException} that names the key, rather than the
+	 * {@link NumberFormatException} a bare parse would surface.
+	 *
+	 * @throws IOException if the checkpoint files cannot be written
+	 */
+	@Test(timeout = 5000)
+	public void nonIntegerAddedTokenIdIsRejected() throws IOException {
+		for (String key : new String[] { "x1", "1.5", "", "99999999999" }) {
+			Path directory = checkpointWithAddedToken(key);
+			try {
+				try {
+					Qwen3Tokenizer.fromCheckpoint(directory.toString());
+					Assert.fail("added token key '" + key + "' was accepted");
+				} catch (IllegalArgumentException expected) {
+					Assert.assertFalse(expected instanceof NumberFormatException);
+					Assert.assertEquals("Expected an integer token id in added_tokens_decoder but found " + key,
+							expected.getMessage());
+					Assert.assertTrue(expected.getCause() instanceof NumberFormatException);
+				}
+			} finally {
+				deleteCheckpoint(directory);
+			}
+		}
+	}
+
+	/**
+	 * An {@code added_tokens_decoder} entry keyed by a negative integer is rejected with an
+	 * {@link IllegalArgumentException} that names the key, rather than the
+	 * {@link ArrayIndexOutOfBoundsException} building the vocabulary would otherwise raise.
+	 *
+	 * @throws IOException if the checkpoint files cannot be written
+	 */
+	@Test(timeout = 5000)
+	public void negativeAddedTokenIdIsRejected() throws IOException {
+		for (String key : new String[] { "-1", "-2147483648" }) {
+			Path directory = checkpointWithAddedToken(key);
+			try {
+				try {
+					Qwen3Tokenizer.fromCheckpoint(directory.toString());
+					Assert.fail("added token key '" + key + "' was accepted");
+				} catch (IllegalArgumentException expected) {
+					Assert.assertEquals("Expected a non-negative token id in added_tokens_decoder but found " + key,
+							expected.getMessage());
+				}
+			} finally {
+				deleteCheckpoint(directory);
+			}
+		}
+	}
+
+	/**
+	 * Writes a checkpoint whose vocabulary has the single token {@code a} and whose
+	 * {@code added_tokens_decoder} has one entry, keyed as given.
+	 *
+	 * @param key the key of the added token's entry
+	 * @return the checkpoint directory, which the caller deletes
+	 * @throws IOException if the checkpoint files cannot be written
+	 */
+	private static Path checkpointWithAddedToken(String key) throws IOException {
+		Path directory = Files.createTempDirectory("qwen3-tokenizer");
+		Files.writeString(directory.resolve("vocab.json"), "{\"a\": 0}");
+		Files.writeString(directory.resolve("merges.txt"), "#version: 0.2\n");
+		Files.writeString(directory.resolve("tokenizer_config.json"),
+				"{\"added_tokens_decoder\": {\"" + key + "\": {\"content\": \"<|x|>\"}}}");
+		return directory;
+	}
+
+	/**
+	 * Deletes a checkpoint directory a test wrote, with the files in it.
+	 *
+	 * @param directory the directory
+	 * @throws IOException if a file cannot be deleted
+	 */
+	private static void deleteCheckpoint(Path directory) throws IOException {
+		try (Stream<Path> files = Files.list(directory)) {
+			for (Path file : files.toList()) {
+				Files.delete(file);
+			}
+		}
+
+		Files.delete(directory);
 	}
 
 	/**

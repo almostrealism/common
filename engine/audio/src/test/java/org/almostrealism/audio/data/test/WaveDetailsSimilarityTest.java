@@ -89,15 +89,14 @@ public class WaveDetailsSimilarityTest extends TestSuiteBase implements Allocati
 	}
 
 	/**
-	 * {@link WaveDetailsFactory#batchSimilarity} compares the query with each batch of targets in
-	 * one kernel that takes the query and the targets as its arguments, so a search allocates
-	 * nothing beyond its per-frame results. Repeating a search must leave the memory the backends
-	 * hold where the first search left it, without waiting for the garbage collector; a search
-	 * that stacked {@link WaveDetailsFactory#SIMILARITY_BATCH_SIZE} copies of the query or of the
-	 * targets into a buffer it kept would grow by at least that buffer per run.
+	 * Each batch of {@link WaveDetailsFactory#batchSimilarity} stacks the query and the targets
+	 * into two native buffers of {@link WaveDetailsFactory#SIMILARITY_BATCH_SIZE} items each. They
+	 * belong to that batch alone, so repeating a search must leave the memory the backends hold
+	 * where the first search left it, without waiting for the garbage collector; a search that
+	 * kept them would grow by two stacked buffers per run.
 	 */
 	@Test(timeout = 120000)
-	public void batchSimilarityDoesNotAccumulateMemory() {
+	public void batchSimilarityReleasesItsStackedBuffers() {
 		int frames = 64;
 		int bins = 64;
 		int runs = 10;
@@ -136,13 +135,13 @@ public class WaveDetailsSimilarityTest extends TestSuiteBase implements Allocati
 	public void batchSimilarityMatchesPairwiseAcrossBatches() {
 		int frames = 16;
 		int bins = 8;
-		int count = 47;
+		int count = 2 * WaveDetailsFactory.SIMILARITY_BATCH_SIZE + 47;
 		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
 		WaveDetails query = item("query", frames, bins, 100, 1.0);
 
 		List<WaveDetails> targets = new ArrayList<>();
 		for (int i = 0; i < count; i++) {
-			if (i == 3 || i == 30) {
+			if (i == 3 || i == 130) {
 				targets.add(item("other-bins-" + i, frames, bins * 2, 200 + i, 1.0));
 			} else if (i == 21) {
 				targets.add(new WaveDetails("no-features", SAMPLE_RATE));
@@ -157,7 +156,7 @@ public class WaveDetailsSimilarityTest extends TestSuiteBase implements Allocati
 		Assert.assertEquals(count, batch.length);
 
 		for (int i = 0; i < count; i++) {
-			if (i == 3 || i == 21 || i == 30) {
+			if (i == 3 || i == 21 || i == 130) {
 				Assert.assertEquals("target " + i + " cannot be compared", -Double.MAX_VALUE, batch[i], 0.0);
 			} else {
 				double pairwise = factory.similarity(query, targets.get(i));

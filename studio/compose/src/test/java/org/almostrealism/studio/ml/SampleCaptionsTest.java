@@ -143,6 +143,46 @@ public class SampleCaptionsTest extends TestSuiteBase {
 				"checkpoint", "samples", "captions.json", "--count", "-1");
 	}
 
+	/**
+	 * Captions are saved with their paths in sorted order, keep markup characters and quotes
+	 * intact through a save and a read, and the same captions always save to the same text.
+	 */
+	@Test(timeout = 60000)
+	public void saveIsSortedAndPreservesMarkup() throws IOException {
+		Path dir = Files.createTempDirectory("sample-captions");
+		File file = dir.resolve("captions.json").toFile();
+		Files.writeString(file.toPath(), "{\"z/snare.wav\":\"<b>tight</b> & \\\"bright\\\"\",\"a/kick.wav\":\"low\"}",
+				StandardCharsets.UTF_8);
+
+		new SampleCaptions(file, null, 1).save();
+		String saved = Files.readString(file.toPath(), StandardCharsets.UTF_8);
+		Assert.assertTrue(saved, saved.indexOf("a/kick.wav") < saved.indexOf("z/snare.wav"));
+		Assert.assertEquals(Map.of("a/kick.wav", "low", "z/snare.wav", "<b>tight</b> & \"bright\""),
+				new SampleCaptions(file, null, 1).getCaptions());
+
+		new SampleCaptions(file, null, 1).save();
+		Assert.assertEquals(saved, Files.readString(file.toPath(), StandardCharsets.UTF_8));
+	}
+
+	/**
+	 * A caption file that is not valid JSON, or is JSON but not an object, is refused when it is
+	 * opened, so that its contents are never overwritten by a later save.
+	 */
+	@Test(timeout = 60000)
+	public void malformedFileIsRefused() throws IOException {
+		Path dir = Files.createTempDirectory("sample-captions");
+		File file = dir.resolve("captions.json").toFile();
+		for (String contents : new String[] { "[\"a/kick.wav\"]", "\"a/kick.wav\"", "{\"a/kick.wav\":}" }) {
+			Files.writeString(file.toPath(), contents, StandardCharsets.UTF_8);
+			try {
+				new SampleCaptions(file, null, 1);
+				Assert.fail("A caption file holding " + contents + " was opened");
+			} catch (IOException expected) {
+				Assert.assertNotNull(expected.getMessage());
+			}
+		}
+	}
+
 	/** A malformed numeric option value is rejected before any checkpoint is loaded. */
 	@Test(timeout = 60000)
 	public void mainRejectsMalformedCount() throws IOException {

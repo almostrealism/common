@@ -16,9 +16,8 @@
 
 package org.almostrealism.ml.clap;
 
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.Console;
 import org.almostrealism.io.OutputFeatures;
@@ -131,10 +130,10 @@ public class Clap2NativeTaggingTest extends TestSuiteBase {
 	 * @return the manifest
 	 * @throws IOException if it cannot be read
 	 */
-	private JsonObject manifest() throws IOException {
+	private JsonNode manifest() throws IOException {
 		String text = new String(Files.readAllBytes(new File(REFERENCES, "manifest.json").toPath()),
 				StandardCharsets.UTF_8);
-		return JsonParser.parseString(text).getAsJsonObject();
+		return new ObjectMapper().readTree(text);
 	}
 
 	/**
@@ -151,8 +150,8 @@ public class Clap2NativeTaggingTest extends TestSuiteBase {
 
 		try (StateDictionary references = new StateDictionary(REFERENCES)) {
 			int index = 0;
-			for (JsonElement element : manifest().getAsJsonArray("tags")) {
-				String caption = element.getAsJsonObject().get("caption").getAsString();
+			for (JsonNode element : manifest().required("tags")) {
+				String caption = element.required("caption").asText();
 				PackedCollection expected = references.require("tokens." + index);
 				int[] actual = tokenizer.encode(caption, true);
 				int[] reference = new int[expected.getShape().getTotalSize()];
@@ -178,7 +177,7 @@ public class Clap2NativeTaggingTest extends TestSuiteBase {
 	public void expectedTagsRankAboveIrrelevantOnes() throws IOException {
 		prepare("native_tagging");
 		requireLocalResource("CLAP2 weights", "AR_CLAP2_WEIGHTS", WEIGHTS != null && new File(WEIGHTS).isDirectory());
-		JsonObject manifest = manifest();
+		JsonNode manifest = manifest();
 		TagVocabulary vocabulary = vocabulary(manifest);
 
 		try (StateDictionary references = new StateDictionary(REFERENCES);
@@ -186,11 +185,10 @@ public class Clap2NativeTaggingTest extends TestSuiteBase {
 			int hits = 0;
 			int clips = 0;
 			double worstParity = 1.0;
-			for (JsonElement element : manifest.getAsJsonArray("clips")) {
-				JsonObject clip = element.getAsJsonObject();
-				String name = clip.get("name").getAsString();
+			for (JsonNode clip : manifest.required("clips")) {
+				String name = clip.required("name").asText();
 				Set<String> describing = new HashSet<>();
-				clip.getAsJsonArray("tags").forEach(t -> describing.add(t.getAsString()));
+				clip.required("tags").forEach(t -> describing.add(t.asText()));
 
 				PackedCollection waveform = references.require("clip." + name);
 				double[] scores = model.score(waveform, vocabulary).evaluate().toArray(0, vocabulary.size());
@@ -236,7 +234,7 @@ public class Clap2NativeTaggingTest extends TestSuiteBase {
 	public void phrasesFindTheSoundsTheyDescribe() throws IOException {
 		prepare("phrase_search");
 		requireLocalResource("CLAP2 weights", "AR_CLAP2_WEIGHTS", WEIGHTS != null && new File(WEIGHTS).isDirectory());
-		JsonObject manifest = manifest();
+		JsonNode manifest = manifest();
 		TagVocabulary vocabulary = vocabulary(manifest);
 		int tagCount = vocabulary.size();
 
@@ -246,11 +244,10 @@ public class Clap2NativeTaggingTest extends TestSuiteBase {
 
 		try (StateDictionary references = new StateDictionary(REFERENCES);
 			 Clap2 model = new Clap2(WEIGHTS, TOKENIZER, TEXT_LENGTH)) {
-			for (JsonElement element : manifest.getAsJsonArray("clips")) {
-				JsonObject clip = element.getAsJsonObject();
-				String name = clip.get("name").getAsString();
+			for (JsonNode clip : manifest.required("clips")) {
+				String name = clip.required("name").asText();
 				Set<String> tags = new HashSet<>();
-				clip.getAsJsonArray("tags").forEach(t -> tags.add(t.getAsString()));
+				clip.required("tags").forEach(t -> tags.add(t.asText()));
 
 				names.add(name);
 				describing.add(tags);
@@ -297,13 +294,12 @@ public class Clap2NativeTaggingTest extends TestSuiteBase {
 	 * @param manifest the manifest of the reference dump
 	 * @return the vocabulary
 	 */
-	private static TagVocabulary vocabulary(JsonObject manifest) {
+	private static TagVocabulary vocabulary(JsonNode manifest) {
 		List<TagVocabulary.Tag> tags = new ArrayList<>();
-		for (JsonElement element : manifest.getAsJsonArray("tags")) {
-			JsonObject tag = element.getAsJsonObject();
-			tags.add(new TagVocabulary.Tag(tag.get("label").getAsString(), tag.get("caption").getAsString()));
+		for (JsonNode tag : manifest.required("tags")) {
+			tags.add(new TagVocabulary.Tag(tag.required("label").asText(), tag.required("caption").asText()));
 		}
-		return new TagVocabulary(manifest.get("repo").getAsString(), tags);
+		return new TagVocabulary(manifest.required("repo").asText(), tags);
 	}
 
 	/**
