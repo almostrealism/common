@@ -23,6 +23,7 @@ import org.almostrealism.audio.AudioLibrary;
 import org.almostrealism.audio.data.FileWaveDataProvider;
 import org.almostrealism.audio.data.FileWaveDataProviderNode;
 import org.almostrealism.audio.data.WaveData;
+import org.almostrealism.audio.data.WaveDataProvider;
 import org.almostrealism.audio.data.WaveDataFeatureProvider;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.WaveDetailsFactory;
@@ -50,6 +51,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Stream;
 
 /**
@@ -374,10 +376,7 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 120000)
 	public void externalClipFindsTheClosestLibrarySound() throws IOException {
-		Path samples = tempDir.resolve("samples");
-		Files.createDirectories(samples);
-		library = new AudioLibrary(new FileWaveDataProviderNode(samples.toFile()), SAMPLE_RATE);
-		library.getWaveDetailsFactory().setFeatureProvider(new SpectralFeatureProvider());
+		Path samples = startLibrary(folder -> new AudioLibrary(new FileWaveDataProviderNode(folder), SAMPLE_RATE));
 
 		String low = addSample(samples.resolve("Low.wav"), tone(220.0));
 		addSample(samples.resolve("Mid.wav"), tone(880.0));
@@ -412,6 +411,67 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 			Assert.assertFalse("no score against the clip is stored on " + id,
 					library.get(id).getSimilarities().containsKey(null));
 		}
+	}
+
+	/**
+	 * {@link WaveDetailsNode#forClip} describes a clip outside the library and returns a root
+	 * whose first level is already computed, closest pitch first, with the clip's file as its
+	 * resource path. When ranking the library fails, the failure reaches the caller and the
+	 * described clip's features are released, since no root is returned to release them.
+	 */
+	@Test(timeout = 120000)
+	public void clipRootListsTheClosestSoundAndReleasesOnFailure() throws IOException {
+		List<PackedCollection> describedFeatures = new ArrayList<>();
+		boolean[] failRanking = { false };
+		Path samples = startLibrary(folder -> new AudioLibrary(new FileWaveDataProviderNode(folder), SAMPLE_RATE) {
+			@Override
+			public WaveDetails describeClip(WaveDataProvider provider) {
+				WaveDetails details = super.describeClip(provider);
+				describedFeatures.add(details.getFeatureData());
+				return details;
+			}
+
+			@Override
+			public Map<String, Double> getNearestSimilarities(WaveDetails details, int candidates,
+															  Set<String> excluded) {
+				if (failRanking[0]) throw new IllegalStateException("ranking failed");
+				return super.getNearestSimilarities(details, candidates, excluded);
+			}
+		});
+
+		String low = addSample(samples.resolve("Low.wav"), tone(220.0));
+		addSample(samples.resolve("High.wav"), tone(3520.0));
+		File query = write(tempDir.resolve("outside/Query.wav"), tone(233.0));
+
+		WaveDetailsNode root = WaveDetailsNode.forClip(library,
+				new FileWaveDataProvider(query.getPath()), query.getPath(), 20);
+		described(root.getDetails());
+		Assert.assertEquals(query.getPath(), root.getResourcePath());
+		List<String> children = root.getChildren().stream().map(WaveDetailsNode::getResourcePath).toList();
+		Assert.assertEquals("the closest pitch is the first child: " + children, low, children.get(0));
+		Assert.assertFalse("a returned root's features are the caller's to release",
+				describedFeatures.get(0).isDestroyed());
+
+		failRanking[0] = true;
+		assertRejects(IllegalStateException.class, () -> WaveDetailsNode.forClip(library,
+				new FileWaveDataProvider(query.getPath()), query.getPath(), 20));
+		Assert.assertEquals("the clip was described again", 2, describedFeatures.size());
+		Assert.assertTrue("the failed root's features are released", describedFeatures.get(1).isDestroyed());
+	}
+
+	/**
+	 * Creates the library folder, makes the library created over it the test's library and
+	 * gives it a {@link SpectralFeatureProvider}.
+	 *
+	 * @param create creates the library over the folder
+	 * @return the library's folder
+	 * @throws IOException if the folder cannot be created
+	 */
+	private Path startLibrary(Function<File, AudioLibrary> create) throws IOException {
+		Path samples = Files.createDirectories(tempDir.resolve("samples"));
+		library = create.apply(samples.toFile());
+		library.getWaveDetailsFactory().setFeatureProvider(new SpectralFeatureProvider());
+		return samples;
 	}
 
 	/**

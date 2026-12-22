@@ -223,6 +223,42 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 	}
 
 	/**
+	 * Describes a clip that need not belong to the library
+	 * ({@link AudioLibrary#describeClip(WaveDataProvider)}) and returns a root for it
+	 * whose first level, the library's items that sound most like the clip, is already
+	 * computed. Nothing is added to the library.
+	 * <p>
+	 * The described details hold native feature memory that only the returned root
+	 * refers to, so the caller owns it and releases it with
+	 * {@link WaveDetails#releaseFeatureData()} once the root is no longer needed (its
+	 * children are the library's own items and are not released). If computing the
+	 * first level fails, the described details are released here before the failure
+	 * is rethrown, since no root is returned to release them later.
+	 *
+	 * @param library      the library whose items become the root's children
+	 * @param provider     the audio of the clip
+	 * @param resourcePath the clip's file, if it has one, as the root's resource path
+	 * @param childLimit   maximum number of similar items to list under each node
+	 * @return the root, or {@code null} if the provider supplies no audio
+	 * @throws IllegalStateException if the library has no feature provider configured
+	 */
+	public static WaveDetailsNode forClip(AudioLibrary library, WaveDataProvider provider,
+										  String resourcePath, int childLimit) {
+		WaveDetails query = library.describeClip(provider);
+		if (query == null) return null;
+
+		try {
+			WaveDetailsNode root = new WaveDetailsNode(library, query, resourcePath,
+					childLimit, Collections.emptySet());
+			root.prepareChildren();
+			return root;
+		} catch (RuntimeException e) {
+			query.releaseFeatureData();
+			throw e;
+		}
+	}
+
+	/**
 	 * Creates a WaveDetailsNode derived from an existing node with a different set of excluded identifiers.
 	 *
 	 * @param existing            the node to copy configuration from
