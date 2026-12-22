@@ -223,11 +223,21 @@ final class CompleteIdentifierSet extends AbstractSet<String> {
 	synchronized List<String> revalidate(String modelId, Predicate<String> complete) {
 		if (modelId == null || modelId.equals(this.modelId)) return List.of();
 
-		List<String> stale = new ArrayList<>(identifiers).stream()
-				.filter(complete.negate())
-				.toList();
+		List<String> stale = unkept(complete);
 		identifiers.removeAll(stale);
 		this.modelId = modelId;
 		return stale;
+	}
+
+	/**
+	 * Returns a snapshot of the identifiers in this set that {@code kept} rejects.
+	 * The set itself is not changed, so a caller can remove each one afterwards
+	 * under whatever lock its record needs.
+	 *
+	 * @param kept whether the item with a given identifier stays
+	 * @return the identifiers {@code kept} rejects
+	 */
+	List<String> unkept(Predicate<String> kept) {
+		return new ArrayList<>(identifiers).stream().filter(kept.negate()).toList();
 	}
 }

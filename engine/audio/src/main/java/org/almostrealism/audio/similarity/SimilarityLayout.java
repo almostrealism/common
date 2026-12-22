@@ -19,6 +19,7 @@ package org.almostrealism.audio.similarity;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Owned;
 import org.almostrealism.algebra.VectorFeatures;
+import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.stats.PrincipalComponents;
@@ -28,8 +29,11 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.TreeMap;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Places a set of audio samples in a low-dimensional space (three dimensions by
@@ -39,7 +43,7 @@ import java.util.stream.Collectors;
  * <h2>Method</h2>
  * <ol>
  *   <li>Each sample's embedding (typically its mean-pooled feature vector, see
- *       {@link org.almostrealism.audio.data.WaveDetails#meanPooledEmbedding(String)})
+ *       {@link WaveDetails#meanPooledEmbedding(String)})
  *       is scaled to unit length, so the distance between two samples depends
  *       only on the angle between their embeddings, which is what cosine
  *       similarity measures: {@code |a - b|^2 = 2 - 2 cos(a, b)}.</li>
@@ -150,6 +154,39 @@ public class SimilarityLayout implements VectorFeatures, Destroyable {
 		for (int i = 0; i < identifiers.size(); i++) rows.put(identifiers.get(i), i);
 
 		this.coordinates = layout(identifiers.stream().map(ordered::get).toList(), width);
+	}
+
+	/**
+	 * Lays out the given records from the mean-pooled embedding of one model's
+	 * features (see {@link WaveDetails#meanPooledEmbedding(String)}). Records with
+	 * no features for that model are left unplaced. Each record is handed to
+	 * {@code release} as soon as its embedding has been pooled, and every pooled
+	 * embedding is released before this returns or throws.
+	 *
+	 * @param records    the records to lay out
+	 * @param modelId    the model whose features are pooled
+	 * @param release    releases a record once its embedding has been pooled
+	 * @param dimensions the number of dimensions of the layout, at least one
+	 * @return the layout
+	 * @throws IllegalArgumentException if {@code dimensions} is less than one
+	 */
+	public static SimilarityLayout pooled(Stream<WaveDetails> records, String modelId,
+										  Consumer<WaveDetails> release, int dimensions) {
+		Map<String, PackedCollection> embeddings = new HashMap<>();
+
+		try {
+			records.forEach(d -> {
+				try {
+					embeddings.put(d.getIdentifier(), d.meanPooledEmbedding(modelId));
+				} finally {
+					release.accept(d);
+				}
+			});
+
+			return new SimilarityLayout(embeddings, dimensions);
+		} finally {
+			embeddings.values().stream().filter(Objects::nonNull).forEach(PackedCollection::destroy);
+		}
 	}
 
 	/**

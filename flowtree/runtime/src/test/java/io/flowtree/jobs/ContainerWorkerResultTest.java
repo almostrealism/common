@@ -21,6 +21,9 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
+
 /**
  * Exercises the worker-to-host framing on {@link ContainerWorkerResult}: whatever
  * {@link JobOutput} a job emits — a plain one or a {@link CodingAgentJobOutput} —
@@ -85,6 +88,54 @@ public class ContainerWorkerResultTest extends TestSuiteBase {
 		Assert.assertEquals(-1, output.getExitCode());
 		Assert.assertEquals("", output.getOutput());
 		Assert.assertEquals("task-2", output.getTaskId());
+	}
+
+	/**
+	 * The result line an earlier worker image writes (the same marked prefix, then the exit
+	 * code and Base64 session id, prompt and output) is still restored as a coding-agent output.
+	 */
+	@Test(timeout = 10000)
+	public void previousFrameFormatIsDecoded() {
+		Base64.Encoder encoder = Base64.getEncoder();
+		String line = "\u0001flowtree-worker-result 3 "
+				+ encoder.encodeToString("session-9".getBytes(StandardCharsets.UTF_8)) + " "
+				+ encoder.encodeToString("fix\nit".getBytes(StandardCharsets.UTF_8)) + " "
+				+ encoder.encodeToString("out\nput".getBytes(StandardCharsets.UTF_8));
+
+		ContainerWorkerResult restored = ContainerWorkerResult.parseLine(line);
+
+		Assert.assertNotNull("the earlier result line must still parse", restored);
+		CodingAgentJobOutput output = (CodingAgentJobOutput) restored.jobOutput();
+		Assert.assertEquals(3, output.getExitCode());
+		Assert.assertEquals("session-9", output.getSessionId());
+		Assert.assertEquals("fix\nit", output.getPrompt());
+		Assert.assertEquals("out\nput", output.getOutput());
+	}
+
+	/**
+	 * An earlier worker image wrote an absent session id, prompt or output as an empty
+	 * Base64 value, leaving adjacent separators; those fields are restored as empty strings.
+	 */
+	@Test(timeout = 10000)
+	public void previousFrameWithEmptyFieldsIsDecoded() {
+		ContainerWorkerResult restored = ContainerWorkerResult.parseLine("\u0001flowtree-worker-result -1   ");
+
+		Assert.assertNotNull("an earlier result line with empty fields must still parse", restored);
+		CodingAgentJobOutput output = (CodingAgentJobOutput) restored.jobOutput();
+		Assert.assertEquals(-1, output.getExitCode());
+		Assert.assertEquals("", output.getSessionId());
+		Assert.assertEquals("", output.getPrompt());
+		Assert.assertEquals("", output.getOutput());
+	}
+
+	/** A malformed line in the earlier result format, or one without the marker, is not a result. */
+	@Test(timeout = 10000)
+	public void malformedPreviousFrameIsNotAResult() {
+		Assert.assertNull(ContainerWorkerResult.parseLine("\u0001flowtree-worker-result 3 only two"));
+		Assert.assertNull(ContainerWorkerResult.parseLine("\u0001flowtree-worker-result x a b c"));
+		Assert.assertNull(ContainerWorkerResult.parseLine("\u0001flowtree-worker-result 0 !! a b"));
+		Assert.assertNull(ContainerWorkerResult.parseLine("flowtree-worker-result 0 YQ== YQ== YQ=="));
+		Assert.assertNull(ContainerWorkerResult.parseLine("log: flowtree-worker-result 0 YQ== YQ== YQ=="));
 	}
 
 	/** The framed result line is a single line, so a multi-line transcript cannot split it. */
