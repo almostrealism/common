@@ -135,6 +135,7 @@ public class ContainerWorkerResultTest extends TestSuiteBase {
 		Assert.assertNull(ContainerWorkerResult.parseLine("\u0001flowtree-worker-result x a b c"));
 		Assert.assertNull(ContainerWorkerResult.parseLine("\u0001flowtree-worker-result 0 !! a b"));
 		Assert.assertNull(ContainerWorkerResult.parseLine("flowtree-worker-result 0 YQ== YQ== YQ=="));
+		Assert.assertNull(ContainerWorkerResult.parseLine("log: flowtree-worker-result 0 YQ== YQ== YQ=="));
 	}
 
 	/** The framed result line is a single line, so a multi-line transcript cannot split it. */
