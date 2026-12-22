@@ -21,6 +21,7 @@ import org.almostrealism.io.Console;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.util.Collection;
+import java.util.List;
 import java.util.function.Function;
 import java.util.stream.Stream;
 
@@ -53,11 +54,17 @@ import java.util.stream.Stream;
  * is invoked with {@code isolateChildren=true}. Otherwise the strategy returns
  * {@code null} so the next strategy in the cascade may run.</p>
  *
- * <h2>Threshold tuning</h2>
- * <p>{@link #EXPANSION_THRESHOLD}, {@link #PARALLELISM_THRESHOLD} and the depth
- * limit are all open empirical questions. Initial values are chosen to match
- * {@link AggregationDepthTargetOptimization} so the behaviour is at least no
- * worse than the prior (unused) strategy.</p>
+ * <h2>Measured status: not in the cascade</h2>
+ * <p>This strategy is not part of the default cascade configured by {@code Hardware}. Its
+ * thresholds were measured against the RoPE reproducers of {@code RopeCompilationRegressionTest},
+ * scaled-dot-product attention and the audio filter suites (see
+ * {@code docs/internals/compilation-setting-measurements.md}). With the default depth limit of
+ * 12 it never fires on any of them, because no context in those graphs is deeper than 6. With
+ * the depth limit removed it fires, but it splits the RoPE graphs into more kernels and makes
+ * their compilation slower at every width threshold measured (4, 32 and 256), without making
+ * any kernel smaller. The measured recommendation is to remove it; the decision is deferred
+ * until selection-aware isolation, which proposes to use the same width signal, is
+ * designed.</p>
  *
  * @see Process#getExpansionWidth()
  * @see ParallelProcessContext#getExpansionWidth()
@@ -189,5 +196,41 @@ public class ExpansionWidthTargetOptimization implements ProcessOptimizationStra
 		}
 
 		return null;
+	}
+
+	/**
+	 * Summarizes the diagnostic lines this strategy wrote to {@link #diagnosticsFile}: how often
+	 * it was consulted and fired, and the largest accumulated expansion width and depth it saw,
+	 * as stable {@code name=value} fields.
+	 *
+	 * @param lines the diagnostic lines, one per consultation
+	 * @return the summary
+	 */
+	public String diagnosticsSummary(List<String> lines) {
+		long fired = lines.stream().filter(l -> l.contains(" fire=true")).count();
+		long maxWidth = lines.stream().mapToLong(l -> diagnosticValue(l, "ew")).max().orElse(0);
+		long maxDepth = lines.stream().mapToLong(l -> diagnosticValue(l, "depth")).max().orElse(0);
+		long maxWidthPastDepth = lines.stream()
+				.filter(l -> diagnosticValue(l, "depth") > limit)
+				.mapToLong(l -> diagnosticValue(l, "ew")).max().orElse(0);
+		return "threshold=" + EXPANSION_THRESHOLD + " depthLimit=" + limit
+				+ " consulted=" + lines.size()
+				+ " fired=" + fired + " maxWidth=" + maxWidth + " maxDepth=" + maxDepth
+				+ " maxWidthPastDepthLimit=" + maxWidthPastDepth;
+	}
+
+	/**
+	 * Reads one {@code name=value} field of a diagnostic line this strategy wrote.
+	 *
+	 * @param line the diagnostic line
+	 * @param name the field name
+	 * @return the value, or zero if the line does not carry the field
+	 */
+	private static long diagnosticValue(String line, String name) {
+		int start = line.indexOf(" " + name + "=");
+		if (start < 0) return 0;
+		start += name.length() + 2;
+		int end = line.indexOf(' ', start);
+		return Long.parseLong(line.substring(start, end < 0 ? line.length() : end));
 	}
 }

@@ -526,11 +526,8 @@ public final class Hardware implements ConsoleFeatures {
 
 		HardwareSettings settings = HardwareSettings.resolve(SystemUtils.isMacOS(), aarch);
 
-		// ExpansionWidthTargetOptimization intentionally left out of the cascade
-		// for now. The switch from MemoryDataCopy to Assignment in
-		// MemoryDataFeatures.copy(...) is being evaluated in isolation first;
-		// once its behaviour is validated in CI, the expansion-width strategy
-		// can be reinstated here without touching its implementation.
+		// ExpansionWidthTargetOptimization stays out: measured, it never fires as shipped and only
+		// slows compilation when allowed to (docs/internals/compilation-setting-measurements.md).
 		ProcessContextBase.setDefaultOptimizationStrategy(new CascadingOptimizationStrategy(
 				new RowMonomialOptimization(),
 				new ParallelismDiversityOptimization(),

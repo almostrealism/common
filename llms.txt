@@ -140,6 +140,7 @@
 - [Test Skip-Gating Prevention](docs/internals/test-skip-gating-prevention.md): Failure-to-skip concealment (Assume/@Disabled gating) — the shape of the attack, the inventory of every route that stops a test executing in CI, and the threat model
 - [Profiling](docs/internals/profiling.md): Operation profiling infrastructure
 - [Profiling Examples](docs/internals/profiling-examples.md): Timing analysis patterns
+- [Compilation Setting Measurements](docs/internals/compilation-setting-measurements.md): Measuring a compilation setting against the default (CompilationMeasurementFeatures: cold compiles, kernel counts and sizes, signature stability, cache reuse, output agreement), and the measured decisions on leaf interning (removed) and ExpansionWidthTargetOptimization (removal recommended)
 - [Optimization Feasibility Gate](docs/internals/optimization-feasibility-gate.md): Before optimizing toward a quantitative target, show the current structure can reach it — decompose the cost, compute the ceiling, and treat small local gains against a large gap as a stop signal
 - [Static Analysis](docs/internals/static-analysis.md): Active and deliberately deferred Error Prone checks, with rationale and fix patterns
 - [Agent Host Setup](docs/internals/agent-host-setup.md): What an account needs on a machine before an agent session can finish work unattended (SSH key, Git and date versions, commit-tool configuration, per-branch Maven artifacts), what a single host cannot prove, and how to read generated kernel source
