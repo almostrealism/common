@@ -351,6 +351,37 @@ public class Qwen3TokenizerTest extends TestSuiteBase {
 	}
 
 	/**
+	 * An {@code added_tokens_decoder} entry keyed by something other than an integer id is
+	 * rejected with an {@link IllegalArgumentException} that names the key, rather than the
+	 * {@link NumberFormatException} a bare parse would surface.
+	 *
+	 * @throws IOException if the checkpoint files cannot be written
+	 */
+	@Test(timeout = 5000)
+	public void nonIntegerAddedTokenIdIsRejected() throws IOException {
+		for (String key : new String[] { "x1", "1.5", "", "99999999999" }) {
+			Path directory = Files.createTempDirectory("qwen3-tokenizer");
+			try {
+				Files.writeString(directory.resolve("vocab.json"), "{\"a\": 0}");
+				Files.writeString(directory.resolve("merges.txt"), "#version: 0.2\n");
+				Files.writeString(directory.resolve("tokenizer_config.json"),
+						"{\"added_tokens_decoder\": {\"" + key + "\": {\"content\": \"<|x|>\"}}}");
+				try {
+					Qwen3Tokenizer.fromCheckpoint(directory.toString());
+					Assert.fail("added token key '" + key + "' was accepted");
+				} catch (IllegalArgumentException expected) {
+					Assert.assertFalse(expected instanceof NumberFormatException);
+					Assert.assertEquals("Expected an integer token id in added_tokens_decoder but found " + key,
+							expected.getMessage());
+					Assert.assertTrue(expected.getCause() instanceof NumberFormatException);
+				}
+			} finally {
+				deleteCheckpoint(directory);
+			}
+		}
+	}
+
+	/**
 	 * Deletes a checkpoint directory a test wrote, with the files in it.
 	 *
 	 * @param directory the directory

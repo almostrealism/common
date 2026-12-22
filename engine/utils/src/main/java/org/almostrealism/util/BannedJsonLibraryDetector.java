@@ -38,10 +38,11 @@ import java.util.regex.Pattern;
  * writes JSON with Jackson ({@code com.fasterxml.jackson}) only.
  *
  * <p>The root pom's enforcer rules keep Gson from being declared by a module and from arriving
- * through another library, except in {@code flowtree/runtime}, where the Slack SDK needs it at
- * runtime. A jar can also carry a copy of Gson under another package, and a class can be loaded
- * by name without being imported, so this detector checks the sources themselves, in every
- * module, main and test alike. It has no list of files it ignores: its own source and its test
+ * through another library, except in the modules that skip the transitive ban because a library
+ * they use needs Gson at runtime ({@code flowtree/runtime}, {@code extern/ml-djl} and
+ * {@code studio/experiments}; see the root pom). A jar can also carry a copy of Gson under
+ * another package, and a class can be loaded by name without being imported, so this detector
+ * checks the sources themselves, in every module, main and test alike. It has no list of files it ignores: its own source and its test
  * build every pattern they need without writing it out, so they pass the same check.</p>
  *
  * <h2>How a file is read</h2>

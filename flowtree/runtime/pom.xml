@@ -223,7 +223,7 @@
 					slack-api-client and bolt-socket-mode serialize Slack API payloads
 					with Gson at runtime, so Gson stays on this module's classpath through
 					them. Only the transitive ban is skipped here: declaring Gson directly
-					is still refused, and GsonUsageDetector still refuses any use of it in
+					is still refused, and BannedJsonLibraryDetector still refuses any use of it in
 					this module's own sources.
 					-->
 					<execution>
