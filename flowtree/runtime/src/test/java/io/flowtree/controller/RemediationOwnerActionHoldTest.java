@@ -27,6 +27,7 @@ import org.junit.Test;
 
 import java.io.File;
 import java.nio.file.Files;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -225,6 +226,46 @@ public class RemediationOwnerActionHoldTest extends TestSuiteBase {
         } finally {
             store.close();
         }
+    }
+
+    /**
+     * A hold that cannot be written is not mistaken for a repeated verdict: the
+     * verdict is still reported on the pull request, though nothing is held and
+     * no ping is sent.
+     */
+    @Test(timeout = 30000)
+    public void aHoldThatCannotBeWrittenIsStillReported() throws Exception {
+        RemediationBudgetGuard guard = newGuard();
+        try {
+            store.registerJob(new RemediationPass("job-1", "ws", "c1", null, QUALITY));
+            try (Statement stmt = store.connection().createStatement()) {
+                stmt.execute("DROP TABLE pr_owner_action_hold");
+            }
+            assertFalse("a failed write is reported, not treated as a repeat",
+                    guard.recordVerdict(ownerActionBlock("job-1")));
+            assertTrue("no ping for a verdict that is not held", pings.isEmpty());
+            assertTrue(store.holds("ws").isEmpty());
+        } finally {
+            store.close();
+        }
+    }
+
+    /** The store tells a new verdict, a repeated one and a failed write apart. */
+    @Test(timeout = 30000)
+    public void recordHoldDistinguishesNewRepeatedAndFailed() throws Exception {
+        newGuard();
+        OwnerActionHold hold = new OwnerActionHold("ws", QUALITY, GATE, List.of(TEST_FILE), "c1");
+        try {
+            Assert.assertEquals(RemediationStateStore.HoldRecord.NEW, store.recordHold(hold));
+            Assert.assertEquals(RemediationStateStore.HoldRecord.REPEATED, store.recordHold(hold));
+            Assert.assertEquals("another gate is a new verdict", RemediationStateStore.HoldRecord.NEW,
+                    store.recordHold(new OwnerActionHold("ws", QUALITY, "checkstyle", List.of(TEST_FILE), "c1")));
+            Assert.assertEquals(RemediationStateStore.HoldRecord.FAILED, store.recordHold(null));
+        } finally {
+            store.close();
+        }
+        Assert.assertEquals("a closed store holds nothing", RemediationStateStore.HoldRecord.FAILED,
+                store.recordHold(hold));
     }
 
     /** A block without an owner-action verdict establishes no hold. */

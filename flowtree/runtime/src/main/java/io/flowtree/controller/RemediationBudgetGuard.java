@@ -462,11 +462,13 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
      * reaches the same verdict (one dispatched for another gate that also saw
      * this one) refreshes the hold without a second ping. The pass is the one
      * the store registered for the event's job; an event of an unregistered
-     * job holds nothing.
+     * job holds nothing. When the hold cannot be written, nothing is held and
+     * no ping is sent, but the verdict is still reported on the pull request,
+     * so a storage failure never silences it.
      *
      * @param event the terminal event
-     * @return {@code true} when the event repeats a verdict already held, so it
-     *         needs no further report on the pull request
+     * @return {@code true} only when the event repeats a verdict already held,
+     *         so it needs no further report on the pull request
      */
     public boolean recordVerdict(JobCompletionEvent event) {
         if (store == null || event == null) return false;
@@ -474,8 +476,13 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
         if (pass == null) return false;
         OwnerActionHold hold = pass.holdFor(event);
         if (hold == null) return false;
-        // TODO(review): recordHold returns false on a write failure too, which suppresses the outcome report.
-        if (!store.recordHold(hold)) return true;
+        RemediationStateStore.HoldRecord recorded = store.recordHold(hold);
+        if (recorded == RemediationStateStore.HoldRecord.REPEATED) return true;
+        if (recorded == RemediationStateStore.HoldRecord.FAILED) {
+            warn("Owner-action hold for workstream " + hold.workstreamId()
+                    + " could not be recorded; the verdict is reported without a hold");
+            return false;
+        }
         if (notifier == null || !notifier.test(hold.workstreamId(), ownerActionMessage(hold))) {
             warn("Owner-action alert for workstream " + hold.workstreamId() + " was not delivered");
         }

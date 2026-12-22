@@ -316,7 +316,10 @@ choke point `RemediationBudgetGuard.recordVerdict` records an
 `OwnerActionHold` for the pull request's workstream, pass kind and gate
 (`pr_owner_action_hold` in `RemediationStateStore`) and pings the workstream
 channel the first time that verdict is given; the outcome comment says what the
-owner has to do. While the hold stands, `RemediationBudgetGuard.admit` skips a
+owner has to do. Only a verdict that repeats a standing hold skips the outcome
+comment: when the hold cannot be written (`RemediationStateStore.recordHold`
+returns `HoldRecord.FAILED`), nothing is held and no ping is sent, but the
+verdict is still reported on the pull request. While the hold stands, `RemediationBudgetGuard.admit` skips a
 new head's pass of the same kind (the submit response carries `ownerAction`
 and `gate`, and `submit-agent-job.sh` marks the head with the `owner-action`
 status) unless:

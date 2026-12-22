@@ -364,12 +364,14 @@ public class RemediationStateStore extends ControllerDatabase {
      * request, kind of pass and gate with the new verdict.
      *
      * @param hold the hold to record
-     * @return {@code true} when no hold for that pull request, pass kind and gate
-     *         stood before, so the verdict is new and the owner is to be alerted;
-     *         {@code false} when it repeats a standing hold, or could not be written
+     * @return {@link HoldRecord#NEW} when no hold for that pull request, pass kind
+     *         and gate stood before, so the verdict is new and the owner is to be
+     *         alerted; {@link HoldRecord#REPEATED} when it repeats a standing hold;
+     *         {@link HoldRecord#FAILED} when the store is closed, the hold is
+     *         {@code null}, or the write failed, so nothing is held
      */
-    public synchronized boolean recordHold(OwnerActionHold hold) {
-        if (!isOpen() || hold == null) return false;
+    public synchronized HoldRecord recordHold(OwnerActionHold hold) {
+        if (!isOpen() || hold == null) return HoldRecord.FAILED;
         boolean existed = holds(hold.workstreamId()).stream()
                 .anyMatch(h -> h.passKind().equals(hold.passKind()) && h.gate().equals(hold.gate()));
         String sql = "MERGE INTO pr_owner_action_hold USING (VALUES(?, ?, ?, ?, ?, ?)) "
@@ -387,11 +389,24 @@ public class RemediationStateStore extends ControllerDatabase {
             ps.setString(5, hold.verdictCommit());
             ps.setTimestamp(6, Timestamp.from(Instant.now()));
             ps.executeUpdate();
-            return !existed;
+            return existed ? HoldRecord.REPEATED : HoldRecord.NEW;
         } catch (SQLException e) {
             warn("Failed to record the owner-action hold on " + hold.workstreamId() + ": " + e.getMessage());
-            return false;
+            return HoldRecord.FAILED;
         }
+    }
+
+    /**
+     * The outcome of {@link #recordHold}: whether the owner-action verdict is
+     * new, repeats a standing hold, or could not be recorded at all.
+     */
+    public enum HoldRecord {
+        /** No hold for that pull request, pass kind and gate stood before; it is held now. */
+        NEW,
+        /** A hold for that pull request, pass kind and gate already stood; it was refreshed. */
+        REPEATED,
+        /** Nothing was written, so no hold stands for this verdict. */
+        FAILED
     }
 
     /**

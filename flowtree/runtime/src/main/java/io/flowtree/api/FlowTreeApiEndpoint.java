@@ -55,7 +55,6 @@ import java.util.regex.Pattern;
 import io.flowtree.controller.FlowTreeController;
 import io.flowtree.controller.JobLifecycleRecorder;
 import io.flowtree.github.GitHubProxyHandler;
-import io.flowtree.github.PullRequest;
 import io.flowtree.github.RunnerMonitor;
 import io.flowtree.tracker.TaskCloseOutReconciler;
 import io.flowtree.tracker.TrackerService;
@@ -1354,7 +1353,8 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
 
     /**
      * Returns the head commit of the open pull request on a branch, looked up
-     * through the controller's GitHub proxy.
+     * through the controller's GitHub proxy
+     * ({@link GitHubProxyHandler#openPullRequestHead}).
      *
      * @param repoUrl the repository URL
      * @param branch  the branch (the pull request head)
@@ -1363,11 +1363,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      */
     @Override
     public String pullRequestHead(String repoUrl, String branch) {
-        if (repoUrl == null || branch == null || branch.isEmpty()) return null;
-        String ownerRepo = GitHubProxyHandler.extractOwnerRepo(repoUrl);
-        if (ownerRepo == null) return null;
-        PullRequest pr = githubProxyHandler.findOpenPullRequest(ownerRepo, branch);
-        return pr == null ? null : pr.headSha();
+        return githubProxyHandler.openPullRequestHead(repoUrl, branch);
     }
 
     /**
@@ -1498,8 +1494,6 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
     static String escapeJsonValue(String s) {
         return "\"" + JsonFieldExtractor.escapeJson(s) + "\"";
     }
-
-
 
     /**
      * Builds the archive/unarchive/delete handler bound to this endpoint's

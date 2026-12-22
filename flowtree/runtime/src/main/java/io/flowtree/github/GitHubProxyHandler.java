@@ -883,6 +883,23 @@ public class GitHubProxyHandler implements ConsoleFeatures {
     }
 
     /**
+     * Returns the head commit of the open pull request on a branch of a
+     * repository ({@link #findOpenPullRequest}).
+     *
+     * @param repoUrl the repository URL
+     * @param branch  the branch (the pull request head)
+     * @return the commit, or {@code null} when there is no open pull request,
+     *         the repository URL is not a GitHub one, or it cannot be looked up
+     */
+    public String openPullRequestHead(String repoUrl, String branch) {
+        if (repoUrl == null || branch == null || branch.isEmpty()) return null;
+        String ownerRepo = extractOwnerRepo(repoUrl);
+        if (ownerRepo == null) return null;
+        PullRequest pr = findOpenPullRequest(ownerRepo, branch);
+        return pr == null ? null : pr.headSha();
+    }
+
+    /**
      * Posts a comment on a pull request's conversation.
      *
      * @param ownerRepo the {@code owner/repo} path component
