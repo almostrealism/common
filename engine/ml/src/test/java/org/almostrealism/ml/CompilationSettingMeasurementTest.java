@@ -38,7 +38,8 @@ import org.junit.Test;
 public class CompilationSettingMeasurementTest extends TestSuiteBase
 		implements AttentionFeatures, CompilationMeasurementFeatures {
 
-	// TODO(review): each method does ~30 cold builds at TestDepth(3), so CI (depth 9) pays for a measurement harness on every run
+	// About 30 cold builds per method run in CI; whether they should is the tracker task
+	// "Decide whether compilation-setting measurement harnesses run in routine CI".
 	/** Number of measured rounds per setting. */
 	private static final int ROUNDS = 3;
 

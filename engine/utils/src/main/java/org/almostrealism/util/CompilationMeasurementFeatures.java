@@ -184,11 +184,12 @@ public interface CompilationMeasurementFeatures extends TestFeatures {
 
 	/**
 	 * Measures one workload under each of several compilation settings and logs, per setting, the
-	 * median wall and native compile time, the kernel count and size, whether the generated
-	 * source was identical in every round, how far the output departs from the first setting's
-	 * output, and how many kernels a second build of the workload had to compile despite the
-	 * instruction cache holding the kernels of a first build under the same setting. Fails if any setting changes the output: a compilation setting must
-	 * not change what a workload computes.
+	 * median wall and native compile time, the kernel count and size, how many distinct kernel
+	 * signature fingerprints the rounds produced, how far the output departs from the first
+	 * setting's output, and how many kernels a second build of the workload had to compile
+	 * despite the instruction cache holding the kernels of a first build under the same setting.
+	 * Fails if any setting changes the output: a compilation setting must not change what a
+	 * workload computes.
 	 *
 	 * <p>Every setting is first run once and discarded, to load classes and warm the JIT; the
 	 * measured rounds then visit the settings in turn, so a slow drift in JVM state affects all
