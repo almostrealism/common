@@ -20,6 +20,7 @@ import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.IntegerConstant;
 
 import java.util.Optional;
+import java.util.OptionalInt;
 
 /**
  * Represents a subset of the infinite set of integers, which may or may not
@@ -117,4 +118,21 @@ public interface IndexSet {
 	 *         a member of this set, {@code false} otherwise
 	 */
 	Expression<Boolean> containsIndex(Expression<Integer> index);
+
+	/**
+	 * Returns how many indices this set is defined over: the leading indices {@code [0, count)},
+	 * each of which may be tested for membership, or empty if every non-negative index may be.
+	 * An index at or beyond the count is outside this set and must not be tested at all; for a
+	 * set that decides membership by reading a table with one entry per index, testing it would
+	 * read past the end of the table. Data whose elements are tested against this set must
+	 * therefore have no more elements than this count.
+	 *
+	 * <p>The default returns empty, which is correct for a set whose membership is a closed-form
+	 * function of the index.</p>
+	 *
+	 * @return the number of leading indices this set is defined over, or empty if there is no limit
+	 */
+	default OptionalInt getIndexCount() {
+		return OptionalInt.empty();
+	}
 }
