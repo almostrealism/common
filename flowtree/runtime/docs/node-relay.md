@@ -232,14 +232,15 @@ automatic labels are broadcast to every child Node. With a typed
 `nodes.<i>.kind` configuration (`NodeConfig`), each Node's labels are
 applied to that Node alone, and `nodes.<i>.labels.*` overrides a
 group-level value for the same key. The group-level and automatic labels
-reach only Nodes whose kind describes the host (`native`); a container
+reach only Nodes whose kind describes the host (`native`, `account`); a container
 Node (`docker`, `colima`) takes neither, because its platform is a
 property of its image and the host's `hostname` would misroute jobs meant
 for the host onto the container. Set such a Node's `platform` with
 `nodes.<i>.labels.platform`.
 
 With a typed node list, the group-wide labels and the automatic labels
-apply only to Nodes that run on the host itself (`native`). A container
+apply only to Nodes that run on the host itself (`native`, and `account`,
+which runs each job as another account of the same host). A container
 Node describes its image, not the host, so it takes `platform` from its
 own `nodes.<i>.labels.platform` and never inherits the host's `platform`
 or `hostname`. There is no default platform label: a container Node with

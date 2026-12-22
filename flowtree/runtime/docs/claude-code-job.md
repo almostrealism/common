@@ -962,6 +962,7 @@ The first token is the fully qualified class name (used by the deserialization f
 | `protectTests` | `protectTestFiles` | Plain boolean | Always |
 | `enforceChanges` | `enforceChanges.enabled` (`EnforceChangesConfig`) | Plain boolean | Always |
 | `maxEnforceRetries` | `enforceChanges.maxRetries` (`EnforceChangesConfig`) | Plain int (0 is meaningful) | Non-default |
+| `deliverable` | `enforceChanges.deliverable` (`EnforceChangesConfig`, a `JobDeliverable`) | Plain string (`JobDeliverable.toWire()`) | Non-null |
 | `dedupMode` | `deduplicationMode` | Plain string | Non-null |
 | `bypassAgentPermissionPrompts` | `bypassAgentPermissionPrompts` | Plain boolean (`true`) | Only when true |
 

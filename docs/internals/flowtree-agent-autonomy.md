@@ -290,22 +290,22 @@ date, pull request, class or tool.
   without pushing, master was merged into that branch by hand, outside FlowTree.
 - **Reported by the owner, not visible in the records.** Re-targeting jobs to `platform:macos`
   by hand to keep them off broken Linux Nodes, and launching follow-up jobs by hand after a job
-  ended. Neither leaves a trace that can be studied: `workstream_submit_task` sends no
-  `submittedBy`, so a person's submission cannot be told from an agent's, and workstream
-  configuration changes are not journaled. That gap is itself worth closing (rung 3).
+  ended. Neither left a trace that could be studied: `workstream_submit_task` sent no
+  `submittedBy`, so a person's submission could not be told from an agent's, and workstream
+  configuration changes are not journaled (rung 3). The tool now records the submitter on the
+  job's `submittedBy` (`submit_preflight.submitter_identity`).
 
-The incidents dated 2026-12-18 to 2026-12-20 are verified, with their evidence, in the
-orchestrator-guardrails plan (pull request #1404).
+## Related work
 
-## Related plans
-
-- **Orchestrator guardrails** (pull request #1404): a declared deliverable contract, job
-  dependencies, completion events delivered to the orchestrator, validated ids, submission
-  preflight, submitter identity and an action log, a fleet-status tool with a reason for every
-  waiting job, and per-session budgets. It covers rungs 6 and 12 and part of 2 and 5.
-- **Memory channels** (pull request #1403): workspace-scoped channels for memories and messages,
-  with subscription and syndication. A channel is a natural place for fleet and allocation
-  events that several workstreams must see.
+- **Orchestrator guardrails**: a declared deliverable contract, job dependencies, completion
+  events delivered to the orchestrator, validated ids, submission preflight, submitter identity
+  and an action log, a fleet-status tool with a reason for every waiting job, and per-session
+  budgets, covering rungs 6 and 12 and part of 2 and 5. Built so far: the deliverable contract
+  (`JobDeliverable`, the `deliverable` submission field), and in ar-manager id validation,
+  submission preflight, submitter identity and the action log.
+- **Memory channels**: workspace-scoped channels for memories and messages, with subscription
+  and syndication, described in `flowtree/runtime/docs/memory-channels.md`. A channel is a
+  natural place for fleet and allocation events that several workstreams must see.
 - **PR dependency hold** (in `docs/plans/`): a pull request that waits for another to merge, and
   on-demand settled CI. Its settled-CI part exists as `SettledCiHandler`.
 

@@ -469,6 +469,7 @@ Content-Type: application/json
 | `inactivityTimeoutSeconds` | `integer` | No | This job's silence budget: how long an agent session may produce no output before the inactivity watchdog destroys it. Must be a positive whole number. It can only shorten the runner's own budget; a longer value is held to the runner's when the job launches (`RestartGovernor.inactivityTimeoutMillis`). Echoed in the response when set |
 | `maxWallClockHours` | `integer` | No | Wall-clock ceiling in hours for this job. Overrides the workstream default when present (`0` disables the ceiling); omitted lets the workstream default or `RestartGovernor.DEFAULT_MAX_WALL_CLOCK` apply |
 | `allowedTools` | `string` | No | Comma-separated allowed tools override |
+| `deliverable` | `string` | No | What the job must publish (`JobDeliverable`): `commit` (a commit pushed to the target branch), `commit:<path-glob>` (a pushed commit touching a matching file) or `report` (nothing is checked). A job that ends without its declared deliverable is `FAILED` with an error beginning `deliverableMissing=`; any other value is refused with a 400 |
 
 **Response:**
 
