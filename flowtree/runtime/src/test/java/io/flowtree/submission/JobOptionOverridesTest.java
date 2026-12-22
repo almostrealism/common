@@ -17,6 +17,7 @@
 package io.flowtree.submission;
 
 import io.flowtree.jobs.CodingAgentJob;
+import io.flowtree.jobs.JobDeliverable;
 import io.flowtree.workstream.Workstream;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
@@ -62,6 +63,48 @@ public class JobOptionOverridesTest extends TestSuiteBase {
         assertTrue(factory.isUseTmux());
         assertTrue(factory.isReviewEnabled());
         assertEquals(4, factory.getMaxReviewPasses());
+    }
+
+    /**
+     * Toggles whose {@code false} or zero value is meaningful are applied whenever
+     * present, so an explicit {@code false} switches off a phase that is on by default.
+     */
+    @Test(timeout = 30000)
+    public void presentTogglesOverrideEvenWhenFalseOrZero() {
+        CodingAgentJob.Factory factory = apply("{\"enforceOrganizationalPlacement\":true,"
+                + "\"objectOrientedReviewEnabled\":false,\"hpcDesignReviewEnabled\":false,"
+                + "\"retrospectiveEnabled\":true,\"falsificationEnabled\":true,\"collaborative\":true,"
+                + "\"maxWallClockHours\":0,\"sensitiveFileProtectionEnabled\":false,\"reviewEnabled\":false}");
+
+        assertTrue(factory.isEnforceOrganizationalPlacement());
+        assertFalse(factory.isObjectOrientedReviewEnabled());
+        assertFalse(factory.isHpcDesignReviewEnabled());
+        assertTrue(factory.isRetrospectiveEnabled());
+        assertTrue(factory.isFalsificationEnabled());
+        assertTrue(factory.isCollaborative());
+        assertEquals(Integer.valueOf(0), factory.getMaxWallClockHours());
+        assertFalse(factory.isSensitiveFileProtectionEnabled());
+        assertFalse(factory.isReviewEnabled());
+    }
+
+    /** Pass counts only raise a default: a zero or negative count leaves it in place. */
+    @Test(timeout = 30000)
+    public void nonPositivePassCountsKeepTheDefaults() {
+        CodingAgentJob.Factory defaults = new Workstream("C1", "w-options").newJobFactory("prompt", "feature/options");
+        CodingAgentJob.Factory factory = apply("{\"maxDeduplicationPasses\":0,\"maxReviewPasses\":-2}");
+
+        assertEquals(defaults.getMaxDeduplicationPasses(), factory.getMaxDeduplicationPasses());
+        assertEquals(defaults.getMaxReviewPasses(), factory.getMaxReviewPasses());
+    }
+
+    /** A valid deliverable and a deduplication mode reach the factory as parsed values. */
+    @Test(timeout = 30000)
+    public void deliverableAndDeduplicationModeAreApplied() {
+        CodingAgentJob.Factory factory = apply("{\"deliverable\":\"commit:docs/**\","
+                + "\"deduplicationMode\":\"" + CodingAgentJob.DEDUP_LOCAL + "\"}");
+
+        assertEquals(new JobDeliverable(JobDeliverable.Kind.COMMIT, "docs/**"), factory.getDeliverable());
+        assertEquals(CodingAgentJob.DEDUP_LOCAL, factory.getDeduplicationMode());
     }
 
     /** A body that names no switch leaves the workstream's defaults in place. */
