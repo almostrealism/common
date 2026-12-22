@@ -175,6 +175,9 @@ public class DynamicProducerForMemoryData<T extends MemoryData> extends DynamicP
 	/** Factory for creating output memory banks for batch operations. */
 	private final IntFunction<MemoryBank<T>> destination;
 
+	/** The number of elements of the produced memory that a computation reading it traverses. */
+	private final long count;
+
 	/**
 	 * Creates a producer from a simple supplier (no argument dependency).
 	 *
@@ -184,6 +187,22 @@ public class DynamicProducerForMemoryData<T extends MemoryData> extends DynamicP
 	 */
 	public DynamicProducerForMemoryData(Supplier<T> supplier) {
 		this((Object args[]) -> supplier.get());
+	}
+
+	/**
+	 * Creates a producer from a simple supplier whose memory holds {@code count} elements that a
+	 * computation reading it traverses one at a time, such as an {@link
+	 * org.almostrealism.hardware.computations.Assignment} that copies them with one kernel thread
+	 * per element. The supplier is called each time {@code evaluate()} is invoked, so the memory
+	 * it supplies may change from one evaluation to the next; every memory it supplies must hold
+	 * at least {@code count} elements.
+	 *
+	 * @param supplier Function that produces the {@link MemoryData} result
+	 * @param count    the number of elements, at least 1
+	 * @throws IllegalArgumentException if {@code count} is less than 1
+	 */
+	public DynamicProducerForMemoryData(Supplier<T> supplier, long count) {
+		this(args -> supplier.get(), null, count);
 	}
 
 	/**
@@ -226,8 +245,28 @@ public class DynamicProducerForMemoryData<T extends MemoryData> extends DynamicP
 	 * @param destination Factory for creating output {@link MemoryBank}s (may be null)
 	 */
 	public DynamicProducerForMemoryData(Function<Object[], T> function, IntFunction<MemoryBank<T>> destination) {
+		this(function, destination, 1);
+	}
+
+	/**
+	 * Creates a producer from an argument-dependent function with destination factory support,
+	 * whose memory holds {@code count} elements that a computation reading it traverses.
+	 *
+	 * @param function    Function mapping evaluation arguments to {@link MemoryData}
+	 * @param destination Factory for creating output {@link MemoryBank}s (may be null)
+	 * @param count       the number of elements, at least 1
+	 * @throws IllegalArgumentException if {@code count} is less than 1
+	 */
+	private DynamicProducerForMemoryData(Function<Object[], T> function,
+										 IntFunction<MemoryBank<T>> destination, long count) {
 		super(function);
 		this.destination = destination;
+
+		if (count < 1) {
+			throw new IllegalArgumentException("count must be at least 1, got " + count);
+		}
+
+		this.count = count;
 
 		if (getFunction() == null) {
 			this.metadata = OperationInfo.metadataForProcess(this, new OperationMetadata("dynamic", "dynamic"));
@@ -248,12 +287,13 @@ public class DynamicProducerForMemoryData<T extends MemoryData> extends DynamicP
 	}
 
 	/**
-	 * Returns the operation count (always 1 for single-result producers).
+	 * Returns the operation count: 1 for a single-result producer, or the number of elements
+	 * given at construction.
 	 *
-	 * @return 1
+	 * @return the number of elements a computation reading this producer traverses
 	 */
 	@Override
-	public long getCountLong() { return 1; }
+	public long getCountLong() { return count; }
 
 	/**
 	 * Returns the destination factory for creating output {@link MemoryBank}s.

@@ -16,7 +16,6 @@
 
 package org.almostrealism.hardware;
 
-import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.hardware.computations.Assignment;
 import org.almostrealism.hardware.mem.MemoryDataCopy;
@@ -54,14 +53,14 @@ import java.util.function.Supplier;
  *   <li><b>{@link Assignment} (when enableAssignmentCopy=true):</b> Copy via kernel-based assignment</li>
  * </ul>
  *
- * <h3>Direct Copy (Default)</h3>
+ * <h3>Copy</h3>
  * <pre>{@code
  * public class Example implements MemoryDataFeatures {
  *     public void copyData() {
  *         Supplier<MemoryData> source = () -> sourceMemory;
  *         Supplier<MemoryData> target = () -> targetMemory;
  *
- *         // Create copy operation (uses MemoryDataCopy)
+ *         // Create copy operation (a MemoryDataCopy, or an Assignment kernel)
  *         Supplier<Runnable> copyOp = copy(source, target, 1000);
  *         copyOp.get().run();  // Execute copy
  *     }
@@ -69,14 +68,8 @@ import java.util.function.Supplier;
  * }</pre>
  *
  * <h3>Assignment-Based Copy</h3>
- * <pre>{@code
- * // Enable assignment-based copying
- * MemoryDataFeatures.enableAssignmentCopy = true;
- *
- * // Now copy() creates Assignment instead of MemoryDataCopy
- * Supplier<Runnable> copyOp = copy(source, target, 1000);
- * // Uses Assignment (kernel-based) instead of direct memory copy
- * }</pre>
+ * <p>Setting the {@code AR_HARDWARE_ASSIGNMENT_COPY} property to {@code enabled} makes
+ * {@code copy()} create an {@link Assignment} instead of a {@link MemoryDataCopy}.</p>
  *
  * <h2>Producer vs Supplier Overloads</h2>
  *
@@ -148,19 +141,19 @@ public interface MemoryDataFeatures {
 	 * <p>Default: {@code false}. {@link Assignment} is a {@link ParallelProcess}
 	 * and therefore participates in the optimization cascade, whereas
 	 * {@link MemoryDataCopy} is a plain {@link Process} whose internal
-	 * producer tree is invisible to strategies. Routing {@link #copy} through
-	 * {@code Assignment} is a prerequisite for any isolation strategy that
-	 * needs to see the producer tree being copied into a destination, and is
-	 * the intended end state; the default remains {@code false} because
-	 * assignment-based layer input recording currently diverges some trainings
-	 * (gradient-descent regressions observed when it was enabled), which must
-	 * be resolved before the flip can hold.</p>
+	 * producer tree is invisible to strategies. A copy through {@code Assignment}
+	 * is a kernel that batches with the surrounding work in the backend's command
+	 * stream, and is the intended end state. The default stays {@code false} until
+	 * the real-time pattern rendering counters have been measured with it on: a copy
+	 * between {@link Supplier}s has no signature, so each one compiles a kernel of
+	 * its own rather than reusing one from the instruction cache.</p>
 	 *
 	 * <p>Runtime-configurable via the {@code AR_HARDWARE_ASSIGNMENT_COPY} system property
 	 * (enabled/disabled), defaulting to disabled. As an interface field it is
 	 * {@code public static final}, so the value is resolved once at class initialization;
 	 * consumers compiled against a prior constant value must be rebuilt to observe a change.</p>
 	 */
+	// TODO(review): step 3 asked to enable this; still off pending PdslHotPathBreakdownTest on Metal
 	boolean enableAssignmentCopy = SystemUtils.isEnabled("AR_HARDWARE_ASSIGNMENT_COPY").orElse(false);
 
 	/**
@@ -181,7 +174,7 @@ public interface MemoryDataFeatures {
 	/**
 	 * Creates a memory copy operation from source to target.
 	 *
-	 * <p>Uses {@link MemoryDataCopy} by default, or {@link Assignment} if {@link #enableAssignmentCopy} is true.</p>
+	 * <p>Uses {@link Assignment} if {@link #enableAssignmentCopy} is true, or {@link MemoryDataCopy} otherwise (the default).</p>
 	 *
 	 * @param source Supplier providing the source memory
 	 * @param target Supplier providing the target memory
@@ -195,8 +188,8 @@ public interface MemoryDataFeatures {
 	/**
 	 * Creates a named memory copy operation from source to target.
 	 *
-	 * <p>Uses {@link MemoryDataCopy} by default, or {@link Assignment} if {@link #enableAssignmentCopy} is true.
-	 * The name is used for debugging and profiling.</p>
+	 * <p>Uses {@link #assignmentCopy(String, Supplier, Supplier, int)} if {@link #enableAssignmentCopy}
+	 * is true, or {@link MemoryDataCopy} otherwise. The name is used for debugging and profiling.</p>
 	 *
 	 * @param name Optional name for the copy operation (for debugging/profiling)
 	 * @param source Supplier providing the source memory
@@ -206,18 +199,40 @@ public interface MemoryDataFeatures {
 	 */
 	default Supplier<Runnable> copy(String name, Supplier<MemoryData> source, Supplier<MemoryData> target, int length) {
 		if (enableAssignmentCopy) {
-			return new Assignment(length,
-					() -> (Evaluable<MemoryData>) args -> target.get(),
-					() -> (Evaluable<MemoryData>) args -> source.get());
+			return assignmentCopy(name, source, target, length);
 		} else {
 			return new MemoryDataCopy(name, source, target, length);
 		}
 	}
 
 	/**
+	 * Creates an {@link Assignment} that copies {@code length} elements from the memory one supplier
+	 * returns to the memory another returns, with one kernel over the elements, one element per
+	 * thread. The suppliers are called each time the copy runs. Each thread writing one element
+	 * keeps the kernel the same size whatever the length, where one thread writing all of them
+	 * would need a statement per element and could not exceed {@link
+	 * io.almostrealism.scope.ScopeSettings#maxStatements}. Each supplier must return memory holding
+	 * at least {@code length} elements.
+	 *
+	 * @param name Optional name for the copy operation (for debugging/profiling)
+	 * @param source Supplier providing the source memory
+	 * @param target Supplier providing the target memory
+	 * @param length Number of elements to copy
+	 * @return the copy
+	 */
+	default Assignment<MemoryData> assignmentCopy(String name, Supplier<MemoryData> source,
+												  Supplier<MemoryData> target, int length) {
+		Assignment<MemoryData> assignment = new Assignment<>(1,
+				new DynamicProducerForMemoryData<>(target, length),
+				new DynamicProducerForMemoryData<>(source, length));
+		if (name != null) assignment.getMetadata().setShortDescription(name);
+		return assignment;
+	}
+
+	/**
 	 * Creates a memory copy operation from source producer to target producer.
 	 *
-	 * <p>Uses {@link MemoryDataCopy} by default, or {@link Assignment} if {@link #enableAssignmentCopy} is true.</p>
+	 * <p>Uses {@link Assignment} if {@link #enableAssignmentCopy} is true, or {@link MemoryDataCopy} otherwise (the default).</p>
 	 *
 	 * @param source Producer that outputs the source memory
 	 * @param target Producer that outputs the target memory
@@ -232,8 +247,8 @@ public interface MemoryDataFeatures {
 	/**
 	 * Creates a named memory copy operation from source producer to target producer.
 	 *
-	 * <p>Uses {@link MemoryDataCopy} by default, or {@link Assignment} if {@link #enableAssignmentCopy} is true.
-	 * The name is used for debugging and profiling.</p>
+	 * <p>Uses {@link Assignment} if {@link #enableAssignmentCopy} is true, or {@link MemoryDataCopy}
+	 * otherwise (the default). The name is used for debugging and profiling.</p>
 	 *
 	 * @param name Optional name for the copy operation (for debugging/profiling)
 	 * @param source Producer that outputs the source memory
