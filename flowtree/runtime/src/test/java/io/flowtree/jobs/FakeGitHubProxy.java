@@ -18,6 +18,7 @@ package io.flowtree.jobs;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.flowtree.github.ReviewThread;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -152,7 +153,8 @@ class FakeGitHubProxy extends ControllerGitHubProxy {
 	}
 
 	/**
-	 * Builds one review-thread node.
+	 * Builds one review-thread node. A thread with more than one comment ends
+	 * in an agent's reply, which carries {@link ReviewThread#AGENT_REPLY_MARKER}.
 	 *
 	 * @param resolved whether the thread is resolved
 	 * @param comments how many comments the thread has
@@ -161,9 +163,28 @@ class FakeGitHubProxy extends ControllerGitHubProxy {
 	 * @return the node, as JSON
 	 */
 	static String thread(boolean resolved, int comments, String author, String url) {
+		return thread(resolved, comments, author, url, "Fixed. " + ReviewThread.AGENT_REPLY_MARKER);
+	}
+
+	/**
+	 * Builds one review-thread node whose latest comment, when it has more than
+	 * one, has the given body.
+	 *
+	 * @param resolved   whether the thread is resolved
+	 * @param comments   how many comments the thread has
+	 * @param author     the first comment's author
+	 * @param url        the first comment's URL
+	 * @param latestBody the latest comment's body
+	 * @return the node, as JSON
+	 */
+	static String thread(boolean resolved, int comments, String author, String url, String latestBody) {
+		String root = "{\"url\":\"" + url + "\",\"path\":\"src/Thing.java\",\"body\":\"Please fix.\","
+				+ "\"author\":{\"login\":\"" + author + "\"}}";
+		String latest = comments > 1
+				? "{\"url\":\"" + url + "-latest\",\"body\":\"" + latestBody.replace("\"", "\\\"") + "\"}"
+				: root;
 		return "{\"isResolved\":" + resolved + ",\"comments\":{\"totalCount\":" + comments
-				+ ",\"nodes\":[{\"url\":\"" + url + "\",\"path\":\"src/Thing.java\","
-				+ "\"author\":{\"login\":\"" + author + "\"}}]}}";
+				+ ",\"nodes\":[" + root + "]},\"latest\":{\"nodes\":[" + latest + "]}}";
 	}
 
 	@Override

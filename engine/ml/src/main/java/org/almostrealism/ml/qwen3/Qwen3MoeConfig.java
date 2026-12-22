@@ -16,7 +16,9 @@
 
 package org.almostrealism.ml.qwen3;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import io.almostrealism.collect.TraversalPolicy;
+import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.WeightGroup;
 
 import java.util.Map;
@@ -124,6 +126,42 @@ public class Qwen3MoeConfig extends Qwen3Config {
 		return new Qwen3MoeConfig(embeddings.length(1), hiddenDim, layers.members().size(),
 				heads, kvHeads, headSize, embeddings.length(0), seqLen, ropeTheta,
 				experts.members().size(), expertsPerToken, renormalize, epsilon);
+	}
+
+	/**
+	 * Reads a configuration from a checkpoint's weights, as
+	 * {@link #fromCheckpoint(WeightGroup, int, boolean, double, double, int)} does, taking what
+	 * the weights do not show from the decoder's section of the checkpoint's {@code config.json}
+	 * (the {@code text_config} of a Qwen3-Omni {@code thinker_config}): {@code num_experts_per_tok},
+	 * {@code norm_topk_prob}, {@code rope_theta} and {@code rms_norm_eps}.
+	 *
+	 * @param weights the checkpoint
+	 * @param text    the decoder's section of {@code config.json}
+	 * @param seqLen  number of positions the key and value caches hold
+	 * @return the configuration
+	 * @throws IllegalArgumentException if a field is absent or does not have its published JSON type
+	 */
+	public static Qwen3MoeConfig fromCheckpoint(WeightGroup weights, JsonNode text, int seqLen) {
+		return fromCheckpoint(weights, CheckpointJson.integer(text, "num_experts_per_tok"),
+				CheckpointJson.bool(text, "norm_topk_prob"), CheckpointJson.number(text, "rope_theta"),
+				CheckpointJson.number(text, "rms_norm_eps"), seqLen);
+	}
+
+	/**
+	 * {@link StateDictionary#stackMembers Lays out} the experts of every decoder layer of a
+	 * checkpoint contiguously, so each layer's mixture reads every expert's weight of a name as
+	 * one tensor. Without it, a layer's kernels take every expert's tensors as separate arguments,
+	 * which a backend with a small limit on kernel arguments (such as Metal) rejects. Groups of the
+	 * checkpoint that read the decoder are taken after this.
+	 *
+	 * @param checkpoint the dictionary that owns the checkpoint's weights
+	 * @param prefix     the dotted path of the decoder within the checkpoint, empty or ending in a
+	 *                   dot, such as {@code thinker.}
+	 */
+	public void stackExperts(StateDictionary checkpoint, String prefix) {
+		for (int layer = 0; layer < layerCount; layer++) {
+			checkpoint.stackMembers(prefix + "model.layers." + layer + ".mlp.experts");
+		}
 	}
 
 	/**

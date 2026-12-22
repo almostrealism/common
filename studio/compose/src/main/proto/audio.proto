@@ -79,8 +79,9 @@ message WaveDetailData {
   // Estimated and/or user-corrected tempo. Additive.
   optional TempoEstimate tempo = 26;
 
-  // Where this sample came from, recorded as provided. Additive.
-  optional SampleOrigin origin = 27;
+  // Every place this sample's content was obtained from, in the order they were
+  // recorded, each as provided. Empty when nothing is known.
+  repeated SampleOrigin origins = 27;
 
   // The key estimator version the computed key was produced under (empty when
   // never estimated); lets an improved estimator tell which computed keys are
@@ -91,6 +92,12 @@ message WaveDetailData {
   // The tempo estimator version the computed tempo was produced under. Additive.
   string tempo_estimator_version = 29;
 
+  // Marks the record's history: a record that replaced the stored one wholesale gets a
+  // new value, so an analysis job holding a copy of the replaced record does not compare
+  // the correction revisions it read (KeyEstimate and TempoEstimate correction_revision)
+  // with the replacement's. 0 when never replaced. Additive.
+  int64 history = 30;
+
   reserved 1;
 }
 
@@ -98,7 +105,20 @@ message WaveDetailData {
 // any user correction; re-analysis writes only `computed` and never `user`.
 message InstrumentEstimate {
   optional InstrumentClassification computed = 1;
-  optional InstrumentClassification user = 2;
+  // The person's correction, assigned directly: a label, or none (the person
+  // stated the sample has no instrument/type). Unset when there is no
+  // correction. `user` keeps the name and field number of the earlier optional
+  // field, so records written before the oneof read unchanged and the generated
+  // hasUser()/getUser()/setUser() accessors are kept.
+  oneof correction {
+    InstrumentClassification user = 2;
+    NoValue none = 3;
+  }
+}
+
+// The "none" choice of a value: a person stated an attribute has no value.
+// Carries nothing; its presence in a oneof is the statement.
+message NoValue {
 }
 
 // One instrument/type label. For the computed slot, `confidence` and
@@ -116,7 +136,22 @@ message InstrumentClassification {
 // Musical key: the machine estimate and, independently, any user correction.
 message KeyEstimate {
   optional MusicalKey computed = 1;
-  optional MusicalKey user = 2;
+  // The person's correction, assigned directly: a key, or none (the person
+  // stated the sample has no key). Unset when there is no correction. A
+  // MusicalKey is an identity (system, tonic, scale) that "no key" does not
+  // have, so none is a choice of the slot rather than a kind of key. `user`
+  // keeps the name and field number of the earlier optional field, so records
+  // written before the oneof read unchanged and the generated
+  // hasUser()/getUser()/setUser() accessors are kept.
+  oneof correction {
+    MusicalKey user = 2;
+    NoValue none = 3;
+  }
+  // How many times the correction has changed: set, none or removed. An analysis job
+  // compares this between the copy it read and the record stored when it writes, so a
+  // correction set and removed while the job ran still keeps the cleared estimator
+  // version. Comparable only within one WaveDetailData history. Additive.
+  int32 correction_revision = 4;
 }
 
 // A musical key: a tonic pitch class within a pitch system, and a scale/mode.
@@ -156,12 +191,26 @@ message ScaleReference {
 // Tempo: the machine estimate and, independently, any user correction.
 message TempoEstimate {
   optional TempoValue computed = 1;
+  // The person's correction: a tempo, or a TempoValue holding `none` when the
+  // person stated the sample has no tempo. Unset when there is no correction.
   optional TempoValue user = 2;
+  // How many times the correction has changed: set, none or removed. An analysis job
+  // compares this between the copy it read and the record stored when it writes, so a
+  // correction set and removed while the job ran still keeps the cleared estimator
+  // version. Comparable only within one WaveDetailData history. Additive.
+  int32 correction_revision = 3;
 }
 
-// Tempo in beats per minute. BPM is a double because estimates are fractional.
+// Tempo in beats per minute, or none: some sounds have no tempo. BPM is a
+// double because estimates are fractional.
 message TempoValue {
-  double bpm = 1;
+  oneof measure {
+    // Moved into the oneof with its field number unchanged, so earlier records
+    // read unchanged (a record with no measure set reads as bpm 0, as before).
+    double bpm = 1;
+    // The sound has no tempo.
+    NoValue none = 3;
+  }
   // Estimator confidence in [0, 1]. Unset for a user correction.
   optional double confidence = 2;
 }
@@ -193,6 +242,18 @@ message FeatureSet {
   int32 feature_frame_count = 5;
   CollectionData feature_data = 6;
   map<string, double> similarities = 7;
+}
+
+// Origins recorded for content that had no record yet, kept beside the records
+// so they can be applied when the record is first created, even after a relaunch.
+message PendingOrigins {
+  repeated PendingOrigin entries = 1;
+}
+
+// One pending origin and the content identifier it belongs to.
+message PendingOrigin {
+  string identifier = 1;
+  SampleOrigin origin = 2;
 }
 
 message PrototypeIndex {

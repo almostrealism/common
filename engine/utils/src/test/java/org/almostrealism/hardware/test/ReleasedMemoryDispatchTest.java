@@ -152,7 +152,7 @@ public class ReleasedMemoryDispatchTest extends TestSuiteBase {
 		public void setDelegate(MemoryData m, int offset, TraversalOrdering order) { }
 
 		@Override
-		public TraversalOrdering getDelegateOrdering() { return null; }
+		public TraversalOrdering getMemOrdering() { return null; }
 
 		@Override
 		public void destroy() { this.mem = null; }

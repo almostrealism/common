@@ -21,6 +21,7 @@ import org.almostrealism.collect.PackedCollection;
 
 import java.io.Closeable;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
 
@@ -77,11 +78,41 @@ public interface WaveDetailsStore extends Closeable {
 	 * Store a {@link WaveDetails} record with an embedding vector for
 	 * nearest neighbor indexing.
 	 *
+	 * <p>The caller keeps ownership of {@code embeddingVector}: an implementation
+	 * that indexes it must copy its values before returning, so the caller may
+	 * release the vector as soon as this method returns.</p>
+	 *
 	 * @param identifier      the content identifier
 	 * @param details         the details to store
 	 * @param embeddingVector the embedding vector for similarity search
 	 */
 	void put(String identifier, WaveDetails details, PackedCollection embeddingVector);
+
+	/**
+	 * Stores a record with the mean-pooled embedding of {@code modelId}'s features when it has
+	 * them, so it joins the nearest-neighbour index under that model, and without one otherwise.
+	 * The pooled embedding is a temporary this method owns; it is released once the store has
+	 * taken its copy (see {@link #put(String, WaveDetails, PackedCollection)}).
+	 *
+	 * @param identifier the content identifier
+	 * @param details    the record to store
+	 * @param modelId    the model whose features are pooled, or {@code null} for the record's default
+	 */
+	default void putWithEmbedding(String identifier, WaveDetails details, String modelId) {
+		PackedCollection embedding = details.meanPooledEmbedding(modelId);
+		if (embedding == null) {
+			put(identifier, details);
+			return;
+		}
+
+		// The store indexes the vector under the active model; make it the model the vector was pooled from
+		if (modelId != null) details.setActiveModelIdentifier(modelId);
+		try {
+			put(identifier, details, embedding);
+		} finally {
+			embedding.destroy();
+		}
+	}
 
 	/**
 	 * Remove the record (and any indexed embedding) for the given identifier.
@@ -386,6 +417,63 @@ public interface WaveDetailsStore extends Closeable {
 	 * @param index the prototype index to persist, or {@code null} to clear it
 	 */
 	default void setPrototypeIndex(PrototypeIndexData index) {
+	}
+
+	/**
+	 * Returns whether this store keeps pending origins (see
+	 * {@link #putPendingOrigin(String, SampleOrigin)}) across closing and reopening it. When
+	 * a store does not, a library backed by it still applies a pending origin if the record
+	 * is created in the same session, but loses the origin if the session ends first. The
+	 * default is {@code false}.
+	 *
+	 * @return {@code true} if pending origins survive closing and reopening the store
+	 */
+	default boolean persistsPendingOrigins() {
+		return false;
+	}
+
+	/**
+	 * Durably records an origin for content that has no record yet, so it can be applied
+	 * when the record is first created, even after a relaunch. An implementation that
+	 * reports {@link #persistsPendingOrigins()} must have the origin on disk when this
+	 * returns. Recording an origin equal to one already pending for the identifier adds
+	 * nothing. The default does nothing.
+	 *
+	 * @param identifier the content identifier the origin belongs to
+	 * @param origin     the origin to keep until the record exists
+	 */
+	default void putPendingOrigin(String identifier, SampleOrigin origin) {
+	}
+
+	/**
+	 * Forgets every pending origin of the given content identifier, typically once they
+	 * have been written into its record. The default does nothing.
+	 *
+	 * @param identifier the content identifier
+	 */
+	default void removePendingOrigins(String identifier) {
+	}
+
+	/**
+	 * Returns every pending origin this store holds, by content identifier, in the order
+	 * each was recorded. The default holds none.
+	 *
+	 * @return the pending origins, by content identifier; never {@code null}
+	 */
+	default Map<String, List<SampleOrigin>> pendingOrigins() {
+		return Map.of();
+	}
+
+	/**
+	 * Returns the pending origins this store holds for one content identifier, in the order
+	 * each was recorded. The default looks the identifier up in {@link #pendingOrigins()};
+	 * a store that keeps many pending origins should override it to avoid copying them all.
+	 *
+	 * @param identifier the content identifier
+	 * @return its pending origins; empty, never {@code null}, when it has none
+	 */
+	default List<SampleOrigin> pendingOrigins(String identifier) {
+		return pendingOrigins().getOrDefault(identifier, List.of());
 	}
 
 	/**

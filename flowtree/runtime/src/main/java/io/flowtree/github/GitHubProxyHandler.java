@@ -348,7 +348,8 @@ public class GitHubProxyHandler implements ConsoleFeatures {
                 is.close();
             }
 
-            return wrapResponse(status, linkHeader, responseBody, contentType);
+            return wrapResponse(status, linkHeader, responseBody, contentType,
+                    GitHubRateLimit.from(conn::getHeaderField));
         } catch (Exception e) {
             log("GitHub proxy error: " + e.getMessage());
             return error.respond("GitHub proxy error: " + e.getMessage());
@@ -394,7 +395,8 @@ public class GitHubProxyHandler implements ConsoleFeatures {
             return wrapResponse(response.statusCode(),
                     response.headers().firstValue("Link").orElse(null),
                     response.body() == null ? new byte[0] : response.body().getBytes(StandardCharsets.UTF_8),
-                    response.headers().firstValue("Content-Type").orElse(null));
+                    response.headers().firstValue("Content-Type").orElse(null),
+                    GitHubRateLimit.from(name -> response.headers().firstValue(name).orElse(null)));
         } catch (IOException e) {
             log("GitHub proxy error: " + e.getMessage());
             return error.respond("GitHub proxy error: " + e.getMessage());
@@ -414,12 +416,14 @@ public class GitHubProxyHandler implements ConsoleFeatures {
      * @param linkHeader   the pagination {@code Link} header, or {@code null}
      * @param responseBody the raw response body
      * @param contentType  the response content type, or {@code null}
+     * @param rateLimit    the response's rate-limit headers
      * @return a 200 response carrying the envelope
      */
-    private Response wrapResponse(int status, String linkHeader,
-                                  byte[] responseBody, String contentType) {
+    private Response wrapResponse(int status, String linkHeader, byte[] responseBody,
+                                  String contentType, GitHubRateLimit rateLimit) {
         return NanoHTTPD.newFixedLengthResponse(Response.Status.OK, "application/json",
-                new GitHubProxyEnvelope(status, linkHeader, responseBody, contentType).toJson());
+                new GitHubProxyEnvelope(status, linkHeader, responseBody, contentType,
+                        rateLimit).toJson());
     }
 
     /**
@@ -1037,152 +1041,31 @@ public class GitHubProxyHandler implements ConsoleFeatures {
     }
 
     /**
-     * Assembles the pull-request facts a cap-reached remediation ping lists for
-     * the open pull request on {@code branch}: its page, its unresolved review
-     * threads, and the TODO lines the branch added. Best-effort — a lookup that
-     * cannot be made (no token, no open PR, a transport failure) contributes
-     * nothing rather than failing the ping, so a person is still told the cap was
-     * reached.
+     * Reads the pull-request facts of {@code branch} that the remediation loop
+     * needs: the owning pull request's page, review threads and added TODOs, and
+     * each companion pull request of the branch in {@code dependentRepos}. See
+     * {@link PullRequestEscalation#read}.
      *
-     * @param repoUrl the repository URL the workstream names
-     * @param branch  the workstream's branch (the pull request head)
-     * @return the escalation facts, or {@link PullRequestEscalation#NONE} when no
-     *         open pull request could be resolved
+     * @param repoUrl        the repository URL the workstream names
+     * @param branch         the workstream's branch (the pull request head)
+     * @param dependentRepos the workstream's dependent repository URLs; may be empty
+     * @return the facts, or {@link PullRequestEscalation#NONE} when no open pull
+     *         request could be resolved
      */
-    public PullRequestEscalation escalationFor(String repoUrl, String branch) {
-        String ownerRepo = extractOwnerRepo(repoUrl);
-        if (ownerRepo == null || branch == null || branch.isEmpty()) {
-            return PullRequestEscalation.NONE;
-        }
-        String token = resolveGithubToken(extractOrgFromRepoUrl(repoUrl));
-        if (token == null) return PullRequestEscalation.NONE;
-        PullRequest pr = findOpenPullRequest(ownerRepo, branch);
-        if (pr == null) return PullRequestEscalation.NONE;
-        int number = pr.number();
-        String headSha = pr.json().path("head").path("sha").asText(null);
-        ReviewThreadListing threads = unresolvedReviewThreads(ownerRepo, number, token);
-        return new PullRequestEscalation(pr.htmlUrl(), threads.findings(),
-                branchAddedTodos(ownerRepo, number, headSha, token), threads.complete());
+    public PullRequestEscalation escalationFor(String repoUrl, String branch, List<String> dependentRepos) {
+        return PullRequestEscalation.read(this, repoUrl, branch, dependentRepos);
     }
 
     /**
-     * The unresolved review threads of a pull request, and whether the listing
-     * was obtained completely and reliably. It is {@code complete} only when the
-     * GraphQL query succeeded and returned every unresolved thread, each
-     * identifiable by its first comment; a transport failure, a result truncated
-     * at the page limit, or a thread whose first comment is absent leaves it
-     * {@code false}, so the repeat check can tell "no open threads" from "could
-     * not list them".
+     * Issues a {@code GET} of an API path below the configured API root, for the
+     * readers in this package that build on this handler's connection handling.
      *
-     * @param findings the unresolved threads that were listed
-     * @param complete whether that listing is the whole, reliably-read set
+     * @param path  the path, beginning with {@code /}
+     * @param token the GitHub API bearer token
+     * @return the parsed response body, or {@code null}
      */
-    record ReviewThreadListing(List<PullRequestEscalation.Finding> findings,
-                               boolean complete) {
-
-        /**
-         * Parses the {@code reviewThreads} GraphQL response into a listing.
-         *
-         * <p>Each unresolved thread is anchored to its first comment's file, line
-         * and URL. The listing is complete only when the response could be read,
-         * carried no GraphQL {@code errors}, reported its pagination state, was not
-         * truncated at the page limit, and every unresolved thread carried a first
-         * comment: a {@code null} root (a failed query), a response carrying a
-         * GraphQL {@code errors} array (a partial result served with HTTP 200), a
-         * non-array {@code nodes}, an absent or non-boolean {@code hasNextPage}
-         * (unknown pagination), a {@code hasNextPage} truncation, or an unresolved
-         * thread whose first comment is missing each marks it incomplete, so an
-         * unknown or partial listing cannot be mistaken for "no open threads" by
-         * the repeat check. A thread dropped for a missing first comment is omitted
-         * from {@code findings} but still forces {@code complete} to {@code false}.</p>
-         *
-         * @param root the GraphQL response root, or {@code null} on a failed query
-         * @return the listing, {@code complete} only when reliably whole
-         */
-        static ReviewThreadListing from(JsonNode root) {
-            List<PullRequestEscalation.Finding> findings = new ArrayList<>();
-            if (root == null) return new ReviewThreadListing(findings, false);
-            JsonNode errors = root.path("errors");
-            if (errors.isArray() && !errors.isEmpty()) {
-                return new ReviewThreadListing(findings, false);
-            }
-            JsonNode reviewThreads = root.path("data").path("repository").path("pullRequest")
-                    .path("reviewThreads");
-            JsonNode nodes = reviewThreads.path("nodes");
-            if (!nodes.isArray()) return new ReviewThreadListing(findings, false);
-            JsonNode hasNextPage = reviewThreads.path("pageInfo").path("hasNextPage");
-            if (!hasNextPage.isBoolean()) return new ReviewThreadListing(findings, false);
-            boolean complete = !hasNextPage.booleanValue();
-            for (JsonNode thread : nodes) {
-                if (thread.path("isResolved").asBoolean(false)) continue;
-                JsonNode comment = thread.path("comments").path("nodes").path(0);
-                if (comment.isMissingNode()) {
-                    // An unresolved thread we cannot anchor to a first comment is a
-                    // thread we cannot identify, so the listing is no longer the
-                    // reliably-read whole set and the repeat check must fail open.
-                    complete = false;
-                    continue;
-                }
-                findings.add(PullRequestEscalation.Finding.reviewComment(
-                        comment.path("path").asText(""),
-                        comment.path("line").asInt(0),
-                        comment.path("url").asText(null),
-                        comment.path("body").asText("")));
-            }
-            return new ReviewThreadListing(findings, complete);
-        }
-    }
-
-    /**
-     * Lists the pull request's unresolved review threads, each anchored to the
-     * file and line of its first comment and carrying that comment's URL. Uses
-     * the GraphQL API, the only one that reports a thread's resolved state.
-     *
-     * @param ownerRepo the {@code owner/repo} path component
-     * @param number    the pull request number
-     * @param token     the GitHub API bearer token
-     * @return the unresolved threads, newest-anchored first, with whether the
-     *         listing was complete; an empty, incomplete listing on any failure
-     */
-    private ReviewThreadListing unresolvedReviewThreads(
-            String ownerRepo, int number, String token) {
-        int slash = ownerRepo.indexOf('/');
-        if (slash < 0) return new ReviewThreadListing(new ArrayList<>(), false);
-        String owner = ownerRepo.substring(0, slash);
-        String name = ownerRepo.substring(slash + 1);
-        String query = "{\"query\":\"query{repository(owner:\\\"" + owner + "\\\",name:\\\"" + name
-            + "\\\"){pullRequest(number:" + number + "){reviewThreads(first:100){pageInfo{hasNextPage} "
-            + "nodes{isResolved comments(first:1){nodes{path line url body}}}}}}}\"}";
-        return ReviewThreadListing.from(apiGraphQl(query, token));
-    }
-
-    /**
-     * Lists the TODO lines the branch added, from the unified-diff patches in the
-     * pull request's files listing. A renamed file reports its patch under its new
-     * name, so a TODO moved into a renamed file is attributed to the new path.
-     *
-     * @param ownerRepo the {@code owner/repo} path component
-     * @param number    the pull request number
-     * @param headSha   the pull request head SHA, for stable blob links; may be {@code null}
-     * @param token     the GitHub API bearer token
-     * @return the added TODO lines; empty on any failure
-     */
-    private List<PullRequestEscalation.Finding> branchAddedTodos(
-            String ownerRepo, int number, String headSha, String token) {
-        List<PullRequestEscalation.Finding> todos = new ArrayList<>();
-        JsonNode files = apiGet(apiRoot + "/repos/" + ownerRepo + "/pulls/" + number
-                + "/files?per_page=100", token);
-        if (files == null || !files.isArray()) return todos;
-        for (JsonNode file : files) {
-            String path = file.path("filename").asText("");
-            String patch = file.path("patch").asText("");
-            if (path.isEmpty() || patch.isEmpty()) continue;
-            String blobUrl = headSha != null
-                    ? "https://github.com/" + ownerRepo + "/blob/" + headSha + "/" + path
-                    : null;
-            todos.addAll(PullRequestEscalation.Finding.addedTodos(path, patch, blobUrl));
-        }
-        return todos;
+    JsonNode getApiPath(String path, String token) {
+        return apiGet(apiRoot + path, token);
     }
 
     /**
@@ -1194,7 +1077,7 @@ public class GitHubProxyHandler implements ConsoleFeatures {
      * @param token the GitHub API bearer token
      * @return the parsed response body, or {@code null}
      */
-    private JsonNode apiGraphQl(String body, String token) {
+    JsonNode apiGraphQl(String body, String token) {
         try {
             HttpURLConnection conn =
                     (HttpURLConnection) URI.create(apiRoot + "/graphql").toURL().openConnection();

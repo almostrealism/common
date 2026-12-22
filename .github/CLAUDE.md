@@ -29,6 +29,32 @@ Read the one covering the job or workflow you are changing before you edit it.
 `.github/CI_ARCHITECTURE.md` describes the pipeline's design and history, and
 `tools/ci/README.md` describes each script under `tools/ci/`.
 
+### PR Status Labels: the `REVIEW_THREADS_ACCEPT_ANY_REPLY` variable
+
+`PR Status Labels` (`pr-status-labels.yaml` → `pr-status-labels-run.yaml` →
+`tools/ci/pr-status-labels.py`) holds a pull request out of
+`ci: ready for review` while a review thread is unanswered, and a thread is
+answered only when its latest comment ends with the agent reply marker
+(`tools/ci/review_thread_state.py`). The GitHub Actions configuration variable
+`REVIEW_THREADS_ACCEPT_ANY_REPLY` is a **temporary** switch for the window
+before the controller deploy that makes agent replies carry the marker:
+
+- exactly `true`: any reply after a thread's root comment answers it
+  (resolved and CodeRabbit-root threads are unchanged; a thread with only its
+  root comment is still waiting). Every pull request's printed reason and the
+  step summary then say "(review-thread marker check disabled by
+  REVIEW_THREADS_ACCEPT_ANY_REPLY)", so it is never on silently;
+- unset, empty or anything else: the marker rule.
+
+The reusable workflows (`pr-status-labels-run.yaml`, `companion-sync-run.yaml`)
+read it as `${{ vars.REVIEW_THREADS_ACCEPT_ANY_REPLY }}` and pass it to the
+script as an environment variable of the same name. In a called workflow `vars`
+is the caller repository's, so no caller workflow needs editing. A repository
+variable covers one repository; an organization-level variable covers every
+repository in the organization. The owner deletes the variable after the
+controller deploy that ships the marker. See "Pull request pairs" in
+`tools/ci/README.md`.
+
 ---
 
 

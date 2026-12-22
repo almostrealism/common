@@ -74,13 +74,32 @@ escape partitions, wasted bits, the four channel assignments, and bit depths up 
 truncation and malformed frames are still detected. A stream whose `STREAMINFO`
 total is zero (streamed encodes) is counted by decoding it.
 
-**MP3.** `MpegFrameScanner` skips a leading ID3v2 tag, finds the first frame (a
-valid header followed by a consistent header or the end of the data), follows
-frame headers until the first inconsistent position (a trailing ID3v1/APE tag or
-junk), and drops a final frame cut short by truncation. The header is the scan:
-`frames × samples-per-frame`, which is exact and needs no decoding — one pass over
-the file's bytes, the same order of work as hashing them for content identity.
-Only the scanned frames are handed to `javamp3`, through its direct API.
+**MP3.** `MpegFrameScanner` skips a leading ID3v2 tag, takes a valid header right
+after it (past any zero padding) as the first frame, and otherwise searches for
+the first frame (a valid header followed by a consistent header, or by zero
+padding, possibly none, that runs to the end of the data or to a tag), then
+follows frame headers. A run of frames after an embedded tag must start the same
+way, so a run of one frame followed by padding is read like a longer one. When
+that search passes over a consistent frame that ends at most one frame before the
+run it finds, that frame is the first one, so a damaged header after it is
+reported rather than dropping the frames before the damage. The stream ends only
+at the end of the file, at zero padding that runs to the end, or at a trailing tag
+— ID3v1 (optionally preceded by an extended `TAG+` or a Lyrics3 block), an APE tag
+that ends the file (or ends where ID3v1 starts), found either from its header's
+declared size (which covers at least the 32-byte footer) or, for a tag written
+without a header, from its footer's, or a complete ID3v2 tag appended after the
+last frame — and a final frame cut short by truncation is dropped. A tag whose
+declared size runs past the end of the file is damage. An ID3v2 tag in the middle
+of the stream (concatenated files) is skipped by its declared size, along with
+zero padding after it, and the walk resumes at the next frame consistent with the
+first, so the audio after it is kept. Any other inconsistent position, such as a
+damaged sync word or junk after an embedded tag, fails with `IOException("damaged
+MPEG stream at offset ...")` rather than silently ending the audio there.
+`validate` also decodes the payload and rejects a file whose frames stop decoding
+early. The header is the scan: `frames × samples-per-frame`, which is exact and
+needs no decoding — one pass over the file's bytes, the same order of work as
+hashing them for content identity. Only the scanned frames are handed to
+`javamp3`, through its direct API.
 
 - Only MPEG-1 streams (32, 44.1 and 48 kHz; layers I–III) are read. MPEG-2/2.5
   (lower sample rates) and free-format bitrates are reported as unreadable.

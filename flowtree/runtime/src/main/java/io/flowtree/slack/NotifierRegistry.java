@@ -20,6 +20,7 @@ import io.flowtree.jobs.JobAlertNotifier;
 import io.flowtree.jobs.JobCompletionEvent;
 import io.flowtree.jobs.JobCompletionListener;
 
+import java.util.function.Function;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -242,6 +243,40 @@ public final class NotifierRegistry {
     }
 
     /**
+     * Returns the workspace a workstream belongs to: its own
+     * {@link Workstream#getWorkspaceId() workspace id} when it carries one,
+     * else the workspace whose notifier holds it.
+     *
+     * @param workstream the workstream
+     * @return the workspace id, or {@code null} in a single-workspace setup
+     *         where the workstream names none
+     */
+    public String workspaceOf(Workstream workstream) {
+        String id = workstream.getWorkspaceId();
+        return id != null ? id : workspaceIdFor(workstream.getWorkstreamId());
+    }
+
+    /**
+     * Returns the live (non-archived) workstreams of a workspace that subscribe
+     * to a FlowTree memory channel. A workstream whose workspace is unknown
+     * ({@link #workspaceOf} is {@code null}) belongs to every workspace, so the
+     * same workstreams are counted as subscribers and receive the channel's messages.
+     *
+     * @param workspaceId the channel's workspace
+     * @param channel     the channel name
+     * @return the subscribing workstreams; empty when there are none
+     */
+    public List<Workstream> subscribersOf(String workspaceId, String channel) {
+        List<Workstream> subscribers = new ArrayList<>();
+        for (Workstream ws : allWorkstreams().values()) {
+            if (ws.isArchived() || !ws.getChannelSubscriptions().subscribesTo(channel)) continue;
+            String wsWorkspace = workspaceOf(ws);
+            if (wsWorkspace == null || wsWorkspace.equals(workspaceId)) subscribers.add(ws);
+        }
+        return subscribers;
+    }
+
+    /**
      * Returns the notifier for the given workspace ID, or {@link #primary}
      * when the ID is {@code null} or unknown.
      */
@@ -309,18 +344,40 @@ public final class NotifierRegistry {
     }
 
     /**
+     * Searches every workspace's in-memory job history for the given job ID,
+     * skipping the persistent store; see {@link SlackNotifier#getRecentJob}.
+     *
+     * @param jobId the job identifier
+     * @return the first in-memory match, or {@code null}
+     */
+    public JobCompletionEvent findRecentJob(String jobId) {
+        return firstJob(n -> n.getRecentJob(jobId));
+    }
+
+    /**
      * Searches every workspace for the given job ID; returns the first match
      * or {@code null}.
      */
     public JobCompletionEvent findJob(String jobId) {
+        return firstJob(n -> n.getJob(jobId));
+    }
+
+    /**
+     * Asks every workspace's notifier (or the primary in single-workspace
+     * mode) for a job event and returns the first answer.
+     *
+     * @param lookup the question put to each notifier
+     * @return the first non-{@code null} answer, or {@code null}
+     */
+    private JobCompletionEvent firstJob(Function<SlackNotifier, JobCompletionEvent> lookup) {
         if (!byWorkspace.isEmpty()) {
             for (SlackNotifier n : byWorkspace.values()) {
-                JobCompletionEvent ev = n.getJob(jobId);
+                JobCompletionEvent ev = lookup.apply(n);
                 if (ev != null) return ev;
             }
             return null;
         }
-        return primary != null ? primary.getJob(jobId) : null;
+        return primary != null ? lookup.apply(primary) : null;
     }
 
     /**

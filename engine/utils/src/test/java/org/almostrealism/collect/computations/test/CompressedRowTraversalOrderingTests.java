@@ -474,7 +474,7 @@ public class CompressedRowTraversalOrderingTests extends TestSuiteBase implement
 			Assert.assertArrayEquals(new double[] { 1.0, 2.0, 3.0, 4.0, 5.0, 6.0 },
 					gathered.getMem().toArray(0, 6), 0.0);
 
-			matrix.setMem(2, 30.0);
+			matrix.setMem(7, 30.0);
 			matrix.reallocate(original);
 			gathered.reallocate(original);
 			assertMatches(new double[] { 1.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 30.0, 0.0 }, matrix);
@@ -514,8 +514,9 @@ public class CompressedRowTraversalOrderingTests extends TestSuiteBase implement
 	 * The backing memory of an ordered collection is measured once, when the collection is
 	 * created: writes are bounded by the ordering's physical length, but they never ask the
 	 * ordering for it again (an ordering may read its index collections back to the host to
-	 * answer). A write past the physical length is rejected even though it is within the
-	 * logical length.
+	 * answer). A write addresses a logical element, so a write past the physical length but
+	 * within the logical length writes the stored entry that element repeats, and a write past
+	 * the logical length is rejected.
 	 */
 	@Test(timeout = 30000)
 	public void physicalLengthMeasuredOnce() {
@@ -539,14 +540,18 @@ public class CompressedRowTraversalOrderingTests extends TestSuiteBase implement
 			Assert.assertEquals(queries, lengthQueries.get());
 			assertMatches(new double[] { 5, 6, 7, 1, 5, 6, 7, 1, 5, 6, 7, 1 }, repeated);
 
+			repeated.setMem(4, 9.0);
+			Assert.assertEquals(queries, lengthQueries.get());
+			assertMatches(new double[] { 9, 6, 7, 1, 9, 6, 7, 1, 9, 6, 7, 1 }, repeated);
+
 			boolean rejected = false;
 			try {
-				repeated.setMem(4, 9.0);
+				repeated.setMem(12, 9.0);
 			} catch (IllegalArgumentException expected) {
 				rejected = true;
 			}
 
-			Assert.assertTrue("a write past the physical length should be rejected", rejected);
+			Assert.assertTrue("a write past the logical length should be rejected", rejected);
 		}
 	}
 

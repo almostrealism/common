@@ -16,6 +16,7 @@
 
 package org.almostrealism.audio.data.test;
 
+import io.almostrealism.uml.Signature;
 import org.almostrealism.audio.WavFile;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.audio.line.OutputLine;
@@ -588,5 +589,62 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 		WaveData data = waveData(1, 4, 0.1, -0.2, 0.3, -0.4);
 		double[] mono = data.mono().evaluate().toArray(0, 4);
 		Assert.assertArrayEquals(new double[] { 0.1, -0.2, 0.3, -0.4 }, mono, 1e-6);
+	}
+
+	/**
+	 * Tests that {@link WaveData#signature()} depends only on the audio: two
+	 * separately built instances holding the same samples have the same signature,
+	 * which {@link Signature#of(Object)} reports too, and it is a 64-character
+	 * lower-case SHA-256 hexadecimal digest.
+	 */
+	@Test(timeout = 30000)
+	public void signatureIsTheSameForTheSameAudio() {
+		String first = waveData(2, 3, 0.1, -0.2, 0.3, 0.4, -0.5, 0.6).signature();
+		String second = waveData(2, 3, 0.1, -0.2, 0.3, 0.4, -0.5, 0.6).signature();
+
+		Assert.assertEquals(first, second);
+		Assert.assertEquals(first, Signature.of(waveData(2, 3, 0.1, -0.2, 0.3, 0.4, -0.5, 0.6)));
+		Assert.assertTrue(first, first.matches("[0-9a-f]{64}"));
+	}
+
+	/**
+	 * Tests that {@link WaveData#signature()} tells apart audio that differs in a
+	 * single sample, in its channel layout with the same sample values, or only in
+	 * its sample rate.
+	 */
+	@Test(timeout = 30000)
+	public void signatureDiffersForDifferentAudio() {
+		String base = waveData(2, 2, 0.1, 0.2, 0.3, 0.4).signature();
+
+		Assert.assertNotEquals(base, waveData(2, 2, 0.1, 0.2, 0.3, 0.41).signature());
+		Assert.assertNotEquals(base, waveData(1, 4, 0.1, 0.2, 0.3, 0.4).signature());
+
+		PackedCollection samples = new PackedCollection(2, 2);
+		samples.set(0, 0.1, 0.2, 0.3, 0.4);
+		Assert.assertNotEquals(base, new WaveData(samples, TEST_SAMPLE_RATE / 2).signature());
+	}
+
+	/**
+	 * Tests that {@link WaveData#signature()} covers every sample of audio longer
+	 * than the block it reads from the host at a time: changing only the last
+	 * sample, which lies beyond the first block, changes the signature.
+	 */
+	@Test(timeout = 30000)
+	public void signatureCoversSamplesBeyondTheFirstBlock() {
+		int frames = 100000;
+		PackedCollection first = sineWave(440.0, (double) frames / TEST_SAMPLE_RATE);
+		PackedCollection second = sineWave(440.0, (double) frames / TEST_SAMPLE_RATE);
+		int last = first.getMemLength() - 1;
+		Assert.assertTrue(last > 1 << 16);
+
+		Assert.assertEquals(new WaveData(first, TEST_SAMPLE_RATE).signature(),
+				new WaveData(second, TEST_SAMPLE_RATE).signature());
+
+		// The sine wave's amplitude is DEFAULT_AMPLITUDE (0.5), so no sample of it is
+		// ever 1.0: writing that literal changes the last sample and nothing else.
+		Assert.assertTrue(Math.abs(second.toDouble(last)) < 1.0);
+		second.setMem(last, 1.0);
+		Assert.assertNotEquals(new WaveData(first, TEST_SAMPLE_RATE).signature(),
+				new WaveData(second, TEST_SAMPLE_RATE).signature());
 	}
 }

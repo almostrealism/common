@@ -16,6 +16,10 @@
 
 package org.almostrealism.ml.qwen3;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.almostrealism.Ops;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.dsl.PdslLoader;
@@ -211,6 +215,34 @@ public class Qwen3OmniAudioEncoderTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * The sizes the weights do not show are read from the encoder's section of
+	 * {@code config.json}, and a section missing one of them is rejected.
+	 *
+	 * @throws JsonProcessingException if a test section cannot be parsed
+	 */
+	@Test(timeout = 60000)
+	public void configSectionSuppliesWhatWeightsDoNotShow() throws JsonProcessingException {
+		Map<String, PackedCollection> weights = new HashMap<>();
+		weights.put("conv2d1.weight", new PackedCollection(shape(8, 1, 3, 3)));
+		weights.put("conv_out.weight", new PackedCollection(shape(12, 8 * 16)));
+		weights.put("proj2.weight", new PackedCollection(shape(24, 12)));
+
+		try (StateDictionary tower = new StateDictionary(weights)) {
+			Qwen3OmniAudioConfig config = Qwen3OmniAudioConfig.fromCheckpoint(tower, new ObjectMapper().readTree(
+					"{\"num_mel_bins\":128,\"encoder_attention_heads\":4,\"n_window\":50,\"n_window_infer\":800}"));
+			Assert.assertEquals(128, config.bands);
+			Assert.assertEquals(100, config.chunkFrames);
+			Assert.assertEquals(4, config.heads);
+			Assert.assertEquals(8, config.windowChunks);
+
+			JsonNode withoutWindow = new ObjectMapper().readTree(
+					"{\"num_mel_bins\":128,\"encoder_attention_heads\":4,\"n_window_infer\":800}");
+			assertRejected("a section without n_window",
+					() -> Qwen3OmniAudioConfig.fromCheckpoint(tower, withoutWindow));
+		}
+	}
+
 	/** The encoder's output rows agree with the reference encoder. */
 	@Test(timeout = 2400000)
 	@TestDepth(3)
@@ -312,19 +344,31 @@ public class Qwen3OmniAudioEncoderTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Builds the reference script's {@code synthetic_wave} of {@link #WAVE_SAMPLES} samples:
-	 * {@code 0.3 sin(0.0503 (i mod 1249)) + 0.2 sin(0.9 (i mod 331)) + 0.1 sin(2.1 (i mod 97))},
-	 * scaled by 0.05 from sample 120000 on.
+	 * Builds the reference script's {@code synthetic_wave} of {@link #WAVE_SAMPLES} samples.
 	 *
 	 * @return the waveform
 	 */
 	private PackedCollection syntheticWave() {
-		CollectionProducer i = integers(0, WAVE_SAMPLES);
-		CollectionProducer wave = sin(i.mod(1249.0).multiply(c(0.0503))).multiply(c(0.3))
-				.add(sin(i.mod(331.0).multiply(c(0.9))).multiply(c(0.2)))
-				.add(sin(i.mod(97.0).multiply(c(2.1))).multiply(c(0.1)));
-		return greaterThan(c(120000.0), i, wave, wave.multiply(c(0.05))).evaluate();
+		return syntheticWave(WAVE_SAMPLES);
 	}
+
+	/**
+	 * Builds the reference scripts' {@code synthetic_wave}:
+	 * {@code 0.3 sin(0.0503 (i mod 1249)) + 0.2 sin(0.9 (i mod 331)) + 0.1 sin(2.1 (i mod 97))},
+	 * scaled by 0.05 from sample 120000 on.
+	 *
+	 * @param samples the number of samples
+	 * @return the waveform
+	 */
+	static PackedCollection syntheticWave(int samples) {
+		Ops o = Ops.o();
+		CollectionProducer i = o.integers(0, samples);
+		CollectionProducer wave = o.sin(i.mod(1249.0).multiply(o.c(0.0503))).multiply(o.c(0.3))
+				.add(o.sin(i.mod(331.0).multiply(o.c(0.9))).multiply(o.c(0.2)))
+				.add(o.sin(i.mod(97.0).multiply(o.c(2.1))).multiply(o.c(0.1)));
+		return o.greaterThan(o.c(120000.0), i, wave, wave.multiply(o.c(0.05))).evaluate();
+	}
+
 
 	/**
 	 * Builds the reference script's {@code synthetic_mel} features for {@link #FRAMES} frames,

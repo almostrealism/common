@@ -33,8 +33,11 @@ import java.util.regex.Pattern;
 /**
  * Records on a pull request that the automated remediation pass sent to it —
  * an auto-review, auto-resolve or conflict-resolution job — ended
- * {@link JobCompletionEvent.Status#BLOCKED BLOCKED} or
- * {@link JobCompletionEvent.Status#FAILED FAILED} without a commit.
+ * {@link JobCompletionEvent.Status#BLOCKED BLOCKED},
+ * {@link JobCompletionEvent.Status#FAILED FAILED} or
+ * {@link JobCompletionEvent.Status#DEGRADED DEGRADED} without a commit, or that
+ * settled the review loop while the test run that was to follow it could not be
+ * started ({@link JobCompletionEvent#isSettledCiRefused()}).
  *
  * <p>Such a job pushes nothing, so no new CI run starts and nothing on the pull
  * request changes: its label kept saying an agent was at work. This reporter
@@ -118,7 +121,9 @@ public final class RemediationOutcomeReporter implements ConsoleFeatures {
 
     /**
      * Reports the terminal outcome of a remediation pass when the job stopped
-     * without changing its branch ({@link JobCompletionEvent#isStoppedWithoutChange});
+     * without changing its branch ({@link JobCompletionEvent#isStoppedWithoutChange}),
+     * or settled the loop but its test run could not be started
+     * ({@link JobCompletionEvent#isSettledCiRefused()});
      * the GitHub calls run on the executor. A pass that pushed starts a new
      * pipeline run, which re-derives the pull request's state on its own.
      *
@@ -126,7 +131,8 @@ public final class RemediationOutcomeReporter implements ConsoleFeatures {
      * @param event the terminal event
      */
     public void report(RemediationPass pass, JobCompletionEvent event) {
-        if (pass == null || event == null || !event.isStoppedWithoutChange()) return;
+        if (pass == null || event == null) return;
+        if (!event.isStoppedWithoutChange() && !event.isSettledCiRefused()) return;
         executor.execute(() -> {
             try {
                 publish(pass, event);
@@ -197,7 +203,7 @@ public final class RemediationOutcomeReporter implements ConsoleFeatures {
      */
     String comment(JobCompletionEvent event, String reason) {
         StringBuilder body = new StringBuilder();
-        body.append("**The automated remediation pass on this pull request stopped without a commit.**\n\n");
+        body.append("**The automated remediation pass on this pull request ended without a commit.**\n\n");
         body.append("The job ended ").append(event.outcomeLabel()).append(".");
         if (reason != null) {
             String quoted = reason.length() > MAX_QUOTED

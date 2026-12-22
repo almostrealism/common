@@ -16,6 +16,7 @@
 
 package org.almostrealism.audio;
 
+import org.almostrealism.audio.data.DynamicWaveDataProvider;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
@@ -28,6 +29,8 @@ import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.DoubleConsumer;
 
@@ -209,6 +212,119 @@ public class AudioLibraryCatalogTest extends TestSuiteBase {
 					Set.of("persistent"), library.getAllIdentifiers());
 		} finally {
 			library.stop(5);
+		}
+	}
+
+	/**
+	 * A record made persistent after cleanup chose it for removal, but before the removal took the
+	 * record's lock, is kept: it stays complete and held. The {@code preserve} predicate runs during the
+	 * scan, after the persistence filter has passed the record, so making the record persistent from it
+	 * forces exactly that interleaving.
+	 */
+	@Test(timeout = 60000)
+	public void cleanupKeepsARecordMadePersistentAfterTheScan() throws IOException {
+		AudioLibrary library = library();
+
+		try {
+			WaveDetails late = complete("late");
+			library.include(late);
+			library.include(complete("orphan"));
+
+			library.cleanup(id -> {
+				if (id.equals("late")) {
+					Assert.assertNotNull(library.update("late", d -> d.setPersistent(true)));
+				}
+
+				return false;
+			});
+
+			Assert.assertEquals(Set.of("late"), library.getPersistentIdentifiers());
+			Assert.assertEquals("a record made persistent after the scan was evicted from the completeness index",
+					Set.of("late"), library.getAllIdentifiers());
+			Assert.assertSame("a record made persistent after the scan was evicted from the cache",
+					late, library.get("late"));
+			Assert.assertNull("the orphan is evicted", library.get("orphan"));
+		} finally {
+			library.stop(5);
+		}
+	}
+
+	/**
+	 * A cached record that {@code getDetails(provider, true, priority)} marks persistent is not removed by a
+	 * cleanup that scans it while the mark is in flight. The mark is held (by
+	 * {@link AudioLibrary#persistenceMarkHook}) after the record's flag is set and before it is added to the
+	 * persistent identifiers; cleanup then runs on another thread, its scan passes the record (the latch in its
+	 * {@code preserve} predicate is reached for it), and the mark is released only once cleanup has either
+	 * finished or is blocked waiting for the record's lock. An outstanding analysis ticket keeps any tombstone
+	 * the removal would leave, so the test can assert none was left.
+	 */
+	@Test(timeout = 60000)
+	public void cleanupWaitsForAPersistenceMarkOnACachedRecord() throws Exception {
+		AudioLibrary library = library();
+		RecordWrites writes = library.recordWrites();
+		long ticket = writes.begin();
+		AtomicReference<Thread> cleaner = new AtomicReference<>();
+		AtomicReference<Throwable> cleanupFailure = new AtomicReference<>();
+		CountDownLatch scanned = new CountDownLatch(1);
+
+		try {
+			WaveDetails late = complete("late");
+			library.include(late);
+
+			library.persistenceMarkHook = id -> {
+				Thread cleanup = new Thread(() -> library.cleanup(other -> {
+					if (other.equals("late")) scanned.countDown();
+					return false;
+				}), "cleanup");
+				cleanup.setUncaughtExceptionHandler((t, e) -> cleanupFailure.set(e));
+				cleaner.set(cleanup);
+				cleanup.start();
+
+				try {
+					scanned.await();
+				} catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+					throw new IllegalStateException(e);
+				}
+
+				awaitBlockedOrDone(cleanup);
+			};
+
+			WaveDetails marked = library.getDetails(
+					new DynamicWaveDataProvider("late", SAMPLE_RATE), true, AudioLibrary.HIGH_PRIORITY).get();
+			library.persistenceMarkHook = null;
+
+			Assert.assertNotNull("the persistence mark never ran", cleaner.get());
+			cleaner.get().join();
+			Assert.assertNull("cleanup failed", cleanupFailure.get());
+
+			Assert.assertSame(late, marked);
+			Assert.assertTrue(late.isPersistent());
+			Assert.assertEquals(Set.of("late"), library.getPersistentIdentifiers());
+			Assert.assertEquals("a record marked persistent during cleanup was evicted from the completeness index",
+					Set.of("late"), library.getAllIdentifiers());
+			Assert.assertSame("a record marked persistent during cleanup was evicted from the cache",
+					late, library.get("late"));
+			Assert.assertEquals("a record marked persistent during cleanup was tombstoned",
+					0, writes.tombstoneCount());
+		} finally {
+			library.persistenceMarkHook = null;
+			writes.end(ticket);
+			library.stop(5);
+		}
+	}
+
+	/**
+	 * Waits until the given thread has finished or is blocked on a monitor; the only monitor contended while
+	 * the persistence mark is held is the record's lock, which the waiting thread holds.
+	 *
+	 * @param thread the thread to wait for
+	 */
+	private static void awaitBlockedOrDone(Thread thread) {
+		Thread.State state = thread.getState();
+		while (state != Thread.State.BLOCKED && state != Thread.State.TERMINATED) {
+			Thread.onSpinWait();
+			state = thread.getState();
 		}
 	}
 

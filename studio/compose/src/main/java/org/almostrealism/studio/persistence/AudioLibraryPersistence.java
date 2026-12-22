@@ -24,6 +24,7 @@ import org.almostrealism.audio.data.InstrumentClassification;
 import org.almostrealism.audio.data.OverridableValue;
 import org.almostrealism.audio.data.SampleOrigin;
 import org.almostrealism.audio.data.Tempo;
+import org.almostrealism.audio.data.ValueOption;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.TagModelVersion;
@@ -139,6 +140,9 @@ public class AudioLibraryPersistence {
 
 	/** Rate window in milliseconds for loadSingleDetail call tracking. */
 	static final long SINGLE_DETAIL_RATE_WINDOW_MS = 60_000;
+
+	/** The none choice of a user slot; carries nothing. */
+	private static final Audio.NoValue NO_VALUE = Audio.NoValue.getDefaultInstance();
 
 	/**
 	 * Timestamps of recent {@link #loadSingleDetail} calls, used to detect
@@ -817,11 +821,18 @@ public class AudioLibraryPersistence {
 		if (details.getIdentifier() != null) data.setIdentifier(details.getIdentifier());
 		if (details.getRank() != null) data.setRank(details.getRank());
 		if (!details.getInstrumentValue().isEmpty()) data.setInstrument(encodeInstrument(details.getInstrumentValue()));
-		if (!details.getKeyValue().isEmpty()) data.setKey(encodeKey(details.getKeyValue()));
-		if (!details.getTempoValue().isEmpty()) data.setTempo(encodeTempo(details.getTempoValue()));
+		if (hasEstimate(details.getKeyValue(), details.getKeyCorrectionRevision())) {
+			data.setKey(encodeKey(details.getKeyValue(), details.getKeyCorrectionRevision()));
+		}
+		if (hasEstimate(details.getTempoValue(), details.getTempoCorrectionRevision())) {
+			data.setTempo(encodeTempo(details.getTempoValue(), details.getTempoCorrectionRevision()));
+		}
 		data.setKeyEstimatorVersion(details.getKeyEstimatorVersion());
 		data.setTempoEstimatorVersion(details.getTempoEstimatorVersion());
-		if (details.hasOrigin()) data.setOrigin(encodeOrigin(details.getOrigin()));
+		data.setHistory(details.getHistory());
+		for (SampleOrigin origin : details.getOrigins().all()) {
+			data.addOrigins(encodeOrigin(origin));
+		}
 		if (audioPrecision != null) {
 			data.setData(CollectionEncoder.encode(details.getData(), audioPrecision));
 		}
@@ -920,21 +931,33 @@ public class AudioLibraryPersistence {
 		if (data.hasInstrument()) {
 			Audio.InstrumentEstimate instrument = data.getInstrument();
 			if (instrument.hasComputed()) details.setComputedInstrument(decodeInstrument(instrument.getComputed()));
-			if (instrument.hasUser()) details.setInstrumentOverride(decodeInstrument(instrument.getUser()));
+			details.setInstrumentCorrection(correction(
+					instrument.hasUser() ? decodeInstrument(instrument.getUser()) : null, instrument.hasNone()));
 		}
 		if (data.hasKey()) {
 			Audio.KeyEstimate key = data.getKey();
 			if (key.hasComputed()) details.setComputedKey(decodeKey(key.getComputed()));
-			if (key.hasUser()) details.setKeyOverride(decodeKey(key.getUser()));
+			details.setKeyCorrection(correction(key.hasUser() ? decodeKey(key.getUser()) : null, key.hasNone()));
+			// After the correction, whose setter advances the revision
+			details.setKeyCorrectionRevision(key.getCorrectionRevision());
 		}
 		if (data.hasTempo()) {
 			Audio.TempoEstimate tempo = data.getTempo();
-			if (tempo.hasComputed()) details.setComputedTempo(decodeTempo(tempo.getComputed()));
-			if (tempo.hasUser()) details.setTempoOverride(decodeTempo(tempo.getUser()));
+			if (tempo.hasComputed() && !tempo.getComputed().hasNone()) {
+				details.setComputedTempo(decodeTempo(tempo.getComputed()));
+			}
+			boolean userTempo = tempo.hasUser() && !tempo.getUser().hasNone();
+			details.setTempoCorrection(correction(userTempo ? decodeTempo(tempo.getUser()) : null,
+					tempo.hasUser() && tempo.getUser().hasNone()));
+			// After the correction, whose setter advances the revision
+			details.setTempoCorrectionRevision(tempo.getCorrectionRevision());
 		}
 		details.setKeyEstimatorVersion(data.getKeyEstimatorVersion());
 		details.setTempoEstimatorVersion(data.getTempoEstimatorVersion());
-		if (data.hasOrigin()) details.setOrigin(decodeOrigin(data.getOrigin()));
+		details.setHistory(data.getHistory());
+		for (Audio.SampleOrigin origin : data.getOriginsList()) {
+			details.getOrigins().add(decodeOrigin(origin));
+		}
 		if (data.hasData()) details.setData(CollectionEncoder.decode(data.getData()));
 		return details;
 	}
@@ -942,13 +965,15 @@ public class AudioLibraryPersistence {
 	/**
 	 * Encodes the populated slots of an instrument/type classification.
 	 *
-	 * @param value the computed and override slots; at least one is populated
-	 * @return the encoded estimate, carrying only the populated slots
+	 * @param value the computed and user slots; at least one is populated
+	 * @return the encoded estimate, carrying only the populated slots; a none
+	 *         correction is the {@code none} choice of the {@code correction} oneof
 	 */
 	private static Audio.InstrumentEstimate encodeInstrument(OverridableValue<InstrumentClassification> value) {
 		Audio.InstrumentEstimate.Builder out = Audio.InstrumentEstimate.newBuilder();
 		if (value.computed() != null) out.setComputed(encodeInstrument(value.computed()));
 		if (value.override() != null) out.setUser(encodeInstrument(value.override()));
+		if (value.isOverrideNone()) out.setNone(NO_VALUE);
 		return out.build();
 	}
 
@@ -981,15 +1006,18 @@ public class AudioLibraryPersistence {
 	}
 
 	/**
-	 * Encodes the populated slots of a musical key.
+	 * Encodes the populated slots of a musical key and its correction revision.
 	 *
-	 * @param value the computed and override slots; at least one is populated
-	 * @return the encoded estimate, carrying only the populated slots
+	 * @param value    the computed and user slots
+	 * @param revision the {@link WaveDetails#getKeyCorrectionRevision() correction revision}
+	 * @return the encoded estimate, carrying only the populated slots; a none
+	 *         correction is the {@code none} choice of the {@code correction} oneof
 	 */
-	private static Audio.KeyEstimate encodeKey(OverridableValue<MusicalKey> value) {
-		Audio.KeyEstimate.Builder out = Audio.KeyEstimate.newBuilder();
+	private static Audio.KeyEstimate encodeKey(OverridableValue<MusicalKey> value, int revision) {
+		Audio.KeyEstimate.Builder out = Audio.KeyEstimate.newBuilder().setCorrectionRevision(revision);
 		if (value.computed() != null) out.setComputed(encodeKey(value.computed()));
 		if (value.override() != null) out.setUser(encodeKey(value.override()));
+		if (value.isOverrideNone()) out.setNone(NO_VALUE);
 		return out.build();
 	}
 
@@ -1050,15 +1078,18 @@ public class AudioLibraryPersistence {
 	}
 
 	/**
-	 * Encodes the populated slots of a tempo.
+	 * Encodes the populated slots of a tempo and its correction revision.
 	 *
-	 * @param value the computed and override slots; at least one is populated
-	 * @return the encoded estimate, carrying only the populated slots
+	 * @param value    the computed and user slots
+	 * @param revision the {@link WaveDetails#getTempoCorrectionRevision() correction revision}
+	 * @return the encoded estimate, carrying only the populated slots; a none
+	 *         correction is a user {@code TempoValue} whose measure is {@code none}
 	 */
-	private static Audio.TempoEstimate encodeTempo(OverridableValue<Tempo> value) {
-		Audio.TempoEstimate.Builder out = Audio.TempoEstimate.newBuilder();
+	private static Audio.TempoEstimate encodeTempo(OverridableValue<Tempo> value, int revision) {
+		Audio.TempoEstimate.Builder out = Audio.TempoEstimate.newBuilder().setCorrectionRevision(revision);
 		if (value.computed() != null) out.setComputed(encodeTempo(value.computed()));
 		if (value.override() != null) out.setUser(encodeTempo(value.override()));
+		if (value.isOverrideNone()) out.setUser(Audio.TempoValue.newBuilder().setNone(NO_VALUE));
 		return out.build();
 	}
 
@@ -1085,12 +1116,40 @@ public class AudioLibraryPersistence {
 	}
 
 	/**
+	 * Returns whether an attribute's estimate message is written: when it holds a computed value
+	 * or a correction, or when its correction has changed at least once, so a removed correction
+	 * keeps its revision even with nothing else to write.
+	 *
+	 * @param value    the computed and user slots
+	 * @param revision the attribute's correction revision
+	 * @return whether the estimate is written
+	 */
+	private static boolean hasEstimate(OverridableValue<?> value, int revision) {
+		return !value.isEmpty() || revision != 0;
+	}
+
+	/**
+	 * Decodes the user slot of an instrument, key or tempo estimate: the decoded value, or none
+	 * when the slot says the person stated there is no value, or no correction at all.
+	 *
+	 * @param value the decoded user value, or {@code null} when there is none (or it could not
+	 *              be read, which is no correction rather than a guess)
+	 * @param none  whether the user slot holds none
+	 * @param <T>   the type of the attribute's value
+	 * @return the correction, or {@code null} when there is none
+	 */
+	private static <T> ValueOption<T> correction(T value, boolean none) {
+		if (value != null) return ValueOption.of(value);
+		return none ? ValueOption.none() : null;
+	}
+
+	/**
 	 * Encodes an origin verbatim, omitting only the components that are {@code null}.
 	 *
 	 * @param origin the origin to encode
 	 * @return the encoded origin
 	 */
-	private static Audio.SampleOrigin encodeOrigin(SampleOrigin origin) {
+	static Audio.SampleOrigin encodeOrigin(SampleOrigin origin) {
 		Audio.SampleOrigin.Builder out = Audio.SampleOrigin.newBuilder();
 		if (origin.sourceName() != null) out.setSourceName(origin.sourceName());
 		if (origin.packName() != null) out.setPackName(origin.packName());
@@ -1104,7 +1163,7 @@ public class AudioLibraryPersistence {
 	 * @param data the protobuf origin
 	 * @return the decoded origin
 	 */
-	private static SampleOrigin decodeOrigin(Audio.SampleOrigin data) {
+	static SampleOrigin decodeOrigin(Audio.SampleOrigin data) {
 		return new SampleOrigin(
 				data.hasSourceName() ? data.getSourceName() : null,
 				data.hasPackName() ? data.getPackName() : null,

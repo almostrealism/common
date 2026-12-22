@@ -183,6 +183,18 @@ def _normalized_source(source: object) -> object:
     return source.strip() if isinstance(source, str) else source
 
 
+def _normalized_workstream_id(workstream_id: object) -> object:
+    """Return *workstream_id* as it is stored: an empty string, the natural
+    way for a caller to unlink a task, becomes ``None``.
+
+    Storing ``''`` would link the task to a workstream named ``''``, which then
+    holds a ready slot, appears among the workstreams awaiting close-out and,
+    with two such rows, breaks the ready-slot unique index. Create, update and
+    bulk import all store the value this returns.
+    """
+    return None if workstream_id == "" else workstream_id
+
+
 # A release name is a prefix followed by a two- or three-part version, such as
 # "Common 0.78" or "Common 0.78.1". The prefix is empty or ends in a character
 # that is neither a digit nor a dot, so the version is the whole numeric tail.
@@ -505,7 +517,8 @@ class TrackerStore:
         task_id = task_id or str(uuid.uuid4())
         now = created_at or _now()
         with self._write():
-            if _holds_ready_slot(status, stage, workstream_id or None):
+            workstream_id = _normalized_workstream_id(workstream_id)
+            if _holds_ready_slot(status, stage, workstream_id):
                 self._require_ready_slot_free(workstream_id, task_id)
             if not release_id and project_id:
                 release_id = self._follow_up_release_locked(project_id, source)
@@ -517,7 +530,7 @@ class TrackerStore:
                 (task_id, title, description, status, int(priority), stage,
                  _normalized_source(source),
                  project_id or None, release_id or None,
-                 workstream_id or None, now, now),
+                 workstream_id, now, now),
             )
             self._record_first_closures([task_id])
             if blocked_by:
@@ -532,6 +545,29 @@ class TrackerStore:
                 (task_id,),
             ).fetchone()
             return self._with_blockers([dict(row)])[0] if row else None
+
+    def find_task_ids_by_prefix(self, prefix: str, limit: int = 10) -> list:
+        """Return the ids of tasks whose id starts with *prefix*.
+
+        Lets a caller holding only the short id a listing displays reach the
+        task without inventing the rest of the id. ``%`` and ``_`` are not
+        accepted in a prefix, so it cannot act as a wildcard.
+
+        Args:
+            prefix: The leading characters of a task id.
+            limit: The most ids to return.
+
+        Returns:
+            The matching ids in id order; empty for an unusable prefix.
+        """
+        if not prefix or "%" in prefix or "_" in prefix:
+            return []
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id FROM tasks WHERE id LIKE ? ORDER BY id LIMIT ?",
+                (prefix.lower() + "%", limit),
+            ).fetchall()
+            return [row["id"] for row in rows]
 
     def _require_ready_slot_free(self, workstream_id: str, task_id: str) -> None:
         """Raise :class:`ReadySlotTaken` when a task other than *task_id* holds
@@ -688,6 +724,8 @@ class TrackerStore:
                 linked to a workstream whose ready slot another task holds —
                 whether by linking it, moving it to ``ready`` or reopening it.
         """
+        if not isinstance(workstream_id, _Unset):
+            workstream_id = _normalized_workstream_id(workstream_id)
         updates = ["updated_at = ?"]
         params: list = [_now()]
 
@@ -1409,6 +1447,8 @@ class TrackerStore:
             now = _now()
             existing = self.get_task(t["id"])
             base = existing or {"status": "open", "stage": "backlog", "workstream_id": None}
+            if "workstream_id" in t:
+                t = {**t, "workstream_id": _normalized_workstream_id(t["workstream_id"])}
             after = {key: t.get(key, base[key]) for key in ("status", "stage", "workstream_id")}
             if _holds_ready_slot(after["status"], after["stage"], after["workstream_id"]):
                 try:

@@ -277,7 +277,14 @@ not a reviewer.
 
 1. **First: read the review feedback.** Find the pull request for this branch
    and read both comment feeds before deciding anything else. What a reviewer
-   has already flagged shapes what the rest of this review is for.
+   has already flagged shapes what the rest of this review is for. The branch
+   may also have a companion pull request in a dependent repository, checked
+   out beside this one; `github_pr_review_comments` lists its threads too. An
+   unresolved review thread no agent has answered, on either pull request, is
+   something left to change even though no quality gate flagged it: make the
+   fix in the checkout the thread belongs to and reply in the thread. A review
+   that changes nothing while such a thread waits is not a clean review — the
+   job is held at completion and the pull request goes to `ci: needs attention`.
 2. **Then: audit test coverage.** Diff all production code changes against
    existing tests. For every changed or added production method that lacks test
    coverage, write tests BEFORE moving to other review categories. This is your

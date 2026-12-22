@@ -1126,6 +1126,7 @@ jobs:
             ".claude/hooks/lib/test_exfiltration_guard_interpreter.py"
             ".claude/hooks/lib/test_exfiltration_guard_worktree.py"
             ".claude/hooks/lib/test_exfiltration_guard_pinning.py"
+            ".claude/hooks/lib/test_exfiltration_guard_owner_acts.py"
             ".claude/hooks/exfil-allowlist.txt"
           )
 
@@ -2438,9 +2439,9 @@ jobs:
       - name: Run interface bypass hook tests
         run: python3 -m unittest discover -v -s .claude/hooks/lib -p "test_block_interface_bypass.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
 
-      # Worktrees are allowed in interactive sessions and refused in FlowTree
-      # jobs, whose harness captures only the job's own working tree. These
-      # cover both git policy adapters and the job-only worktree hook, which
+      # Worktrees are refused in every session: hooks guard only the session's
+      # own working tree, and a FlowTree job's harness captures nothing else.
+      # These cover both git policy adapters and the worktree hook, which
       # builds scratch repositories with a real linked worktree.
       - name: Run worktree policy hook tests
         run: |

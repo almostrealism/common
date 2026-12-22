@@ -119,6 +119,21 @@ never reads ``ci: ready for review``. While it is a draft an approver could laun
 returns only once the branch carries a change beyond the docs directory — an
 implementation — and both runs have passed on that commit.
 
+A draft is never ``ci: ready for review`` either, whatever it changes. The
+planning jobs open their pull requests as drafts, so a draft is a plan awaiting
+the owner's approval, and its implementation is launched only when the owner
+marks it ready for review; green runs on it say nothing about work that does not
+exist yet, and a reader must not take them for "ready to merge". On the settled
+stage a draft shows ``ci: ready to launch`` when approving it would launch an
+implementation here (above), and ``ci: awaiting approval`` otherwise: a draft
+whose approval happens elsewhere (a companion of an owning plan pull request), a
+repository with no plan-approval workflow, or a draft that is not plan-only.
+Both name the next human action, and both clear when the draft is marked ready
+for review, after which the normal ``ci: ready for review`` path applies. A
+pull request whose detail does not report its draft flag as a boolean cannot be
+confirmed off draft, so its settled stage reads ``ci: needs attention``. The
+rule lives in ``wanted_labels`` beside the plan-only one.
+
 ``ci: implementing`` is the state of an approved plan whose implementation has
 been launched and has not yet pushed a commit. Approval dispatches the
 implementation workflow (``verify-completion.yaml``) on the branch, and a run
@@ -189,6 +204,21 @@ hide a review the later run dispatched. A test run that then fails while
 automated jobs are off has its fix refused like any other submission, so it
 reads ``ci: needs attention``, never ``ci: auto-fix``.
 
+Unanswered review threads. A pull request is never ``ci: ready for review``
+while one of its unresolved review threads is waiting for an answer — no
+thread is answered until an agent reply ending with the reply marker follows it,
+whoever wrote the thread, since agents post under the owner's own login
+(``review_thread_state.py``). ``hold_for_review_threads`` reads them only for a
+pull request about to be reported ready and reports it ``ci: needs attention``
+with the threads as the reason instead (and when they cannot be read, says
+so). Before this, an owner's comment could sit unaddressed for days beside
+``ci: ready for review``. ``Config.review_threads`` turns the check off.
+The temporary ``REVIEW_THREADS_ACCEPT_ANY_REPLY`` switch
+(``Config.review_threads_accept_any_reply``, on only when exactly ``true``)
+lets any reply answer a thread until agent replies carry the marker; while it
+is on, every pull request's reason and the step summary say so
+(:data:`ACCEPT_ANY_REPLY_NOTE`), so it is never on silently.
+
 An unknown mergeability (``mergeability_unknown``) is never reported as
 ``ci: ready for review``: ``gather`` re-reads the pull request a few times while
 GitHub computes it, and if it is still unknown, ``derive`` keeps an earlier
@@ -237,6 +267,10 @@ _spec = importlib.util.spec_from_file_location(
     "collect_observed_flakes", os.path.join(_HERE, "collect-observed-flakes.py"))
 flakes = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(flakes)
+_threads_spec = importlib.util.spec_from_file_location(
+    "review_thread_state", os.path.join(_HERE, "review_thread_state.py"))
+review_threads = importlib.util.module_from_spec(_threads_spec)
+_threads_spec.loader.exec_module(review_threads)
 
 WORKFLOW_FILE = "analysis.yaml"
 VALIDATE_EVENT = "pull_request"
@@ -270,6 +304,7 @@ STALLED = "ci: stalled"
 READY_TO_LAUNCH = "ci: ready to launch"
 IMPLEMENTING = "ci: implementing"
 COMPANION = "ci: companion"
+AWAITING_APPROVAL = "ci: awaiting approval"
 
 # The commit status submit-agent-job.sh sets on the head commit when the
 # controller refuses a remediation pass because the per-PR cap is reached.
@@ -318,29 +353,35 @@ MERGEABILITY_POLL_SECONDS = 2
 COMPANION_STALL_HOURS = 24
 
 # label -> (colour, description, hours in the state before it is stalled;
-# None never stalls).
+# None never stalls). Each description says what is true and what to do next,
+# within GitHub's 100-character limit on a label description.
 LABELS = {
-    VALIDATING: ("c5def5", "Validate run (build and static checks) in progress", 1),
-    AUTO_REVIEW: ("d4c5f9", "An agent is reviewing the branch; the full test "
-                            "run starts when it has nothing left to change", 4),
-    FULL_TESTS: ("fbca04", "The full test run, with its flaky-test retries, "
-                           "is in progress", 10),
-    AUTO_FIX: ("f9a03f", "The full test run failed; an agent is fixing it", 4),
-    READY: ("0e8a16", "Validate and full test runs passed on the head commit",
-            None),
-    NEEDS_ATTENTION: ("d93f0b", "CI stopped with no agent working on it", None),
-    REVIEW_LIMIT: ("5319e7", "The auto-review/auto-fix pass limit was reached; "
-                             "a person needs to look", None),
-    STALLED: ("b60205", "In the same CI state for longer than it should take",
-              None),
-    READY_TO_LAUNCH: ("0e8a16", "Approving this draft plan launches an "
-                                "implementation agent; replaces ready for review",
+    VALIDATING: ("c5def5", "Validate run (build, static checks) in progress. "
+                           "Next: wait for it", 1),
+    AUTO_REVIEW: ("d4c5f9", "An agent is reviewing the branch; full tests start "
+                            "after. Next: wait, nothing to do", 4),
+    FULL_TESTS: ("fbca04", "The full test run (with flaky-test retries) is in "
+                           "progress. Next: wait for it", 10),
+    AUTO_FIX: ("f9a03f", "Full tests failed and an agent is fixing them. Next: "
+                         "wait for its commit", 4),
+    READY: ("0e8a16", "Not a draft; validate and full tests passed on head. "
+                      "Next: resolve review threads, then merge", None),
+    NEEDS_ATTENTION: ("d93f0b", "CI stopped with no agent working on it. Next: "
+                                "a person reads the runs and acts", None),
+    REVIEW_LIMIT: ("5319e7", "The auto-review/auto-fix pass limit was reached. "
+                             "Next: a person reviews the branch", None),
+    STALLED: ("b60205", "In this CI state longer than it should take. Next: "
+                        "check why the stage is stuck", None),
+    READY_TO_LAUNCH: ("0e8a16", "Draft plan, CI passed; not ready to merge. "
+                                "Next: approve it (mark ready) to launch it",
                       None),
-    IMPLEMENTING: ("d4c5f9", "An agent is implementing the approved plan; it "
-                             "clears when the first commit lands", None),
-    COMPANION: ("c2e0c6", "Waiting on the owning repository's pull request, "
-                          "whose review and test runs cover this one",
-                COMPANION_STALL_HOURS),
+    AWAITING_APPROVAL: ("bfd4f2", "Draft, CI passed; not ready to merge. Next: "
+                                  "the owner approves the plan or marks it ready",
+                        None),
+    IMPLEMENTING: ("d4c5f9", "An agent is implementing the approved plan. Next: "
+                             "wait for its first commit", None),
+    COMPANION: ("c2e0c6", "Covered by the owning repository's pull request. "
+                          "Next: follow that pull request", COMPANION_STALL_HOURS),
 }
 
 # The jobs whose success means a remediation agent was submitted.
@@ -383,7 +424,8 @@ PLAN_EXCLUDE_PATTERN = "MANAGER_LOG.md"
 # (``ci: ready for review``, ``ci: needs attention``, ``ci: review limit``)
 # never stall and are where the marker is allowed: on ``ci: needs attention``
 # and ``ci: review limit`` it sits beside the stage; on ``ci: ready for review``
-# it takes that label's place (see ``wanted_labels``).
+# it takes that label's place (see ``wanted_labels``). ``ci: awaiting approval``
+# is the settled stage a draft shows in place of ``ci: ready for review``.
 IN_PROGRESS = frozenset({VALIDATING, AUTO_REVIEW, FULL_TESTS, AUTO_FIX,
                          IMPLEMENTING, COMPANION})
 
@@ -453,6 +495,14 @@ class Config:
     # because no review was coming. Read with cap_status, like the three above.
     settled_status: str = SETTLED_STATUS
     submit_grace_minutes: int = SUBMIT_GRACE_MINUTES
+    # Whether a pull request that would read ci: ready for review is first
+    # checked for unanswered review threads (see "Unanswered review threads"
+    # in the module docstring). It needs only pull-requests read.
+    review_threads: bool = True
+    # The temporary REVIEW_THREADS_ACCEPT_ANY_REPLY switch: any reply after a
+    # thread's root answers it (review_thread_state.accepts_any_reply). Off
+    # unless the variable is exactly "true"; deleted after the marker deploy.
+    review_threads_accept_any_reply: bool = False
 
     def remediation_statuses(self):
         """The commit-status contexts that record what became of a remediation
@@ -488,7 +538,9 @@ class Config:
         ``RETRY_DECISION_MINUTES`` are integers; ``EXPECT_TEST_RUN`` is a
         boolean (``true``/``false``, case-insensitive; anything else but empty
         is an error). An empty ``PLANS_DIR`` disables the ready-to-launch
-        marker entirely, for a repository with no plan-approval workflow."""
+        marker entirely, for a repository with no plan-approval workflow.
+        ``REVIEW_THREADS_ACCEPT_ANY_REPLY`` is on only when it is exactly
+        ``true`` and off for any other value, never an error."""
         env = os.environ if env is None else env
         fields = dataclasses.fields(cls)
         kwargs = {}
@@ -497,7 +549,9 @@ class Config:
             if name not in env:
                 continue
             value = env[name]
-            if field.type is tuple:
+            if name == review_threads.ACCEPT_ANY_REPLY_VARIABLE:
+                kwargs[field.name] = review_threads.accepts_any_reply(value)
+            elif field.type is tuple:
                 kwargs[field.name] = tuple(
                     item for item in (v.strip() for v in value.split(",")) if item)
             elif field.type is int:
@@ -812,8 +866,13 @@ def draft_plan_pr(pr, repo):
     This is ``pr-target-ready-plan.yaml``'s trigger (``pull_request_target`` of a draft
     marked ready, base the default branch) together with ``plan-ready.yaml``'s
     fork guard (the head is a branch in this repository); ``ready_to_launch``
-    rechecks it."""
-    return bool(pr.get("draft")) and plan_candidate_pr(pr, repo)
+    rechecks it.
+
+    Only ``draft is True`` confirms a draft. A missing flag or a value of the
+    wrong type (``"false"``, ``1``) confirms nothing, so it is not a draft plan
+    and ``ready_to_launch`` stays false: the marker never claims an approval
+    could launch a pull request whose draft status GitHub did not report."""
+    return pr.get("draft") is True and plan_candidate_pr(pr, repo)
 
 
 def plan_only(files, config=DEFAULTS):
@@ -926,7 +985,7 @@ def implementation_launched(facts, repo, config=DEFAULTS):
     return submitted(facts.get("implement_jobs", []), config.implement_submitters)
 
 
-def wanted_labels(label, stalled, ready, plan=False):
+def wanted_labels(label, stalled, ready, plan=False, draft=False):
     """The exact set of ``ci: `` labels a pull request in stage ``label`` should
     carry. ``label_changes`` and the step-summary reporting both read it, so the
     rule that composes the wanted set lives in one place and the freshly derived
@@ -946,13 +1005,38 @@ def wanted_labels(label, stalled, ready, plan=False):
     replacing them.
 
     ``plan`` marks a plan-only branch (``plan_only``): it carries no
-    implementation, so it is never ready for review. On the settled
-    ``ci: ready for review`` stage it shows ``ci: ready to launch`` when it is a
-    draft an approver could launch (``ready``), and ``ci: needs attention``
-    otherwise — never ``ci: ready for review``."""
+    implementation, so it is never ready for review. A plan-only draft follows
+    the draft rule below; a plan-only pull request that is no longer a draft
+    shows ``ci: needs attention`` on the settled ``ci: ready for review`` stage
+    (``ci: ready to launch`` if ``ready`` is somehow requested) — never
+    ``ci: ready for review``.
+
+    ``draft`` marks a draft pull request, which is never ready for review
+    whatever it changes: a draft is a plan awaiting the owner's approval (the
+    planning jobs open their pull requests as drafts), so its passing runs say
+    nothing about work that has not been launched. On the settled
+    ``ci: ready for review`` stage a draft shows ``ci: ready to launch`` when an
+    approver could launch it (``ready``) and ``ci: awaiting approval`` otherwise
+    — a draft whose approval happens elsewhere (a companion of an owning plan
+    pull request, a repository with no plan-approval workflow) or that is not
+    plan-only. Once the draft is marked ready for review the flag clears and
+    the normal ``ci: ready for review`` path applies.
+
+    Only ``draft=False`` confirms a pull request is off draft. Any other value
+    that is not ``True`` (``None`` when GitHub's answer omitted the flag, or a
+    value of the wrong type) cannot confirm it, so the settled
+    ``ci: ready for review`` stage reads ``ci: needs attention`` instead: the
+    labeller fails closed rather than calling an unconfirmed draft ready."""
     wanted = {label}
     if stalled:
         wanted.add(STALLED)
+    if draft is not False and label == READY:
+        wanted.discard(READY)
+        if draft is True:
+            wanted.add(READY_TO_LAUNCH if ready else AWAITING_APPROVAL)
+        else:
+            wanted.add(NEEDS_ATTENTION)
+        return wanted
     if plan and label == READY:
         wanted.discard(READY)
         wanted.add(READY_TO_LAUNCH if ready else NEEDS_ATTENTION)
@@ -964,17 +1048,18 @@ def wanted_labels(label, stalled, ready, plan=False):
     return wanted
 
 
-def label_changes(current, label, stalled, ready=False, plan=False):
+def label_changes(current, label, stalled, ready=False, plan=False,
+                  draft=False):
     """The ``ci: `` labels to add and to remove, as two sorted lists.
 
-    The wanted set is ``wanted_labels(label, stalled, ready, plan)``, the single
-    place that composes it, so every caller inherits the rules: the
+    The wanted set is ``wanted_labels(label, stalled, ready, plan, draft)``, the
+    single place that composes it, so every caller inherits the rules: the
     ready-to-launch marker is suppressed beside an in-progress stage and
     replaces ``ci: ready for review`` on a settled draft plan rather than joining
-    it, and a plan-only branch never carries ``ci: ready for review``. Every
-    ``ci: `` label this script manages other than the wanted ones is removed;
-    labels outside that set are left alone."""
-    wanted = wanted_labels(label, stalled, ready, plan)
+    it, and neither a plan-only branch nor a draft ever carries
+    ``ci: ready for review``. Every ``ci: `` label this script manages other
+    than the wanted ones is removed; labels outside that set are left alone."""
+    wanted = wanted_labels(label, stalled, ready, plan, draft)
     present = set(current) & set(LABELS)
     return sorted(wanted - present), sorted(present - wanted)
 
@@ -1005,6 +1090,15 @@ class StatusClient(flakes.GitHubClient):
             if len(batch) < 100:
                 return items
             page += 1
+
+    def graphql(self, query, variables):
+        """Post one GraphQL query and return its parsed answer."""
+        request = urllib.request.Request(
+            "%s/graphql" % self.api, method="POST",
+            data=json.dumps({"query": query, "variables": variables}).encode("utf-8"))
+        request.add_header("Authorization", "Bearer %s" % self.token)
+        request.add_header("Content-Type", "application/json")
+        return json.loads(flakes.read_with_retry(request).decode("utf-8"))
 
     def send(self, method, path, body=None):
         """A write request to a repository-relative path."""
@@ -1245,13 +1339,60 @@ def gather(client, pr, config=DEFAULTS, sleep=time.sleep):
     return facts
 
 
+def hold_for_review_threads(client, pr, state, config=DEFAULTS):
+    """``state`` (``(label, since, reason)`` from ``derive``), unless it is
+    ``ci: ready for review`` and the pull request has a review thread still
+    waiting for an answer, which reads ``ci: needs attention`` naming the
+    threads. Threads that cannot be read are not taken for "none waiting":
+    that reads ``ci: needs attention`` too, until a later call reads them."""
+    label, since, _ = state
+    if label != READY or not config.review_threads:
+        return state
+    waiting = review_threads.read_unanswered(
+        client.graphql, client.repo, pr["number"],
+        config.review_threads_accept_any_reply)
+    if waiting is None:
+        return NEEDS_ATTENTION, since, \
+            "both runs passed, but the review threads could not be read"
+    if waiting:
+        newest_at = max((t.get("latest_at") or "" for t in waiting), default="")
+        return NEEDS_ATTENTION, newest_at or since, \
+            "both runs passed, but " + review_threads.describe(waiting)
+    return state
+
+
+ACCEPT_ANY_REPLY_NOTE = ("(review-thread marker check disabled by %s)"
+                         % review_threads.ACCEPT_ANY_REPLY_VARIABLE)
+
+
+def note_accept_any_reply(reason, config=DEFAULTS):
+    """``reason`` followed by :data:`ACCEPT_ANY_REPLY_NOTE` while the temporary
+    any-reply switch is on, so no pull request's state is reported without
+    saying that the review-thread marker check is off; ``reason`` unchanged
+    otherwise."""
+    if not config.review_threads_accept_any_reply:
+        return reason
+    return ("%s %s" % (reason, ACCEPT_ANY_REPLY_NOTE)).strip()
+
+
 def ensure_labels(client):
-    """Create any ``ci: `` label the repository does not have yet."""
-    existing = {label["name"] for label in client.get_all("labels")}
+    """Create any ``ci: `` label the repository does not have yet, and bring
+    the colour and description of an existing one back to ``LABELS``.
+
+    The descriptions are what a reader of the pull request sees for each state,
+    so a change to one in ``LABELS`` must reach every repository's existing
+    label, not only a newly created one. A field the listing does not carry is
+    left as it is."""
+    existing = {label["name"]: label for label in client.get_all("labels")}
     for name, (colour, description, _) in LABELS.items():
-        if name not in existing:
+        current = existing.get(name)
+        if current is None:
             client.send("POST", "labels", {
                 "name": name, "color": colour, "description": description})
+        elif any(key in current and current[key] != value for key, value in
+                 (("color", colour), ("description", description))):
+            client.send("PATCH", "labels/%s" % urllib.parse.quote(name), {
+                "color": colour, "description": description})
 
 
 def apply(client, pr, add, remove):
@@ -1285,12 +1426,18 @@ def main(argv=None):
         ensure_labels(client)
     rows = []
     failures = 0
+    if config.review_threads_accept_any_reply:
+        print("::warning::" + ACCEPT_ANY_REPLY_NOTE)
     for pr in open_pulls(client, args.branch):
         try:
             facts = gather(client, pr, config)
-            label, since, reason = derive(facts, now, config)
+            label, since, reason = hold_for_review_threads(
+                client, pr, derive(facts, now, config), config)
             ready = ready_to_launch(facts, client.repo, config)
             plan = plan_only(facts.get("files"), config)
+            draft = facts.get("pr", pr).get("draft")
+            if not isinstance(draft, bool) and label == READY:
+                reason = "GitHub did not report whether the PR is a draft"
             # An implementation launched on an approved plan replaces the plan
             # commit's own pipeline state: the branch is being implemented, so
             # it shows ci: implementing until the first commit lands (derive
@@ -1300,11 +1447,12 @@ def main(argv=None):
                 label, ready, plan = IMPLEMENTING, False, False
                 since = run.get("run_started_at") or run.get("created_at")
                 reason = "an agent is implementing the approved plan"
+            reason = note_accept_any_reply(reason, config)
             stalled = is_stalled(label, since, now)
-            wanted = wanted_labels(label, stalled, ready, plan)
+            wanted = wanted_labels(label, stalled, ready, plan, draft)
             add, remove = label_changes(
                 [item["name"] for item in pr.get("labels", [])], label, stalled,
-                ready, plan)
+                ready, plan, draft)
             if not args.dry_run:
                 apply(client, pr, add, remove)
             # Report the labels actually applied: the stage shown is the one
@@ -1324,11 +1472,15 @@ def main(argv=None):
             print("::warning::#%d: could not update its status label: %s"
                   % (pr["number"], error))
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
-    if summary and rows:
+    if summary and (rows or config.review_threads_accept_any_reply):
         with open(summary, "a") as handle:
-            handle.write("| PR | Title | State | Since | Why |\n"
-                         "|----|-------|-------|-------|-----|\n")
-            handle.write("\n".join(rows) + "\n")
+            if config.review_threads_accept_any_reply:
+                handle.write("**Any reply answers a review thread** %s\n\n"
+                             % ACCEPT_ANY_REPLY_NOTE)
+            if rows:
+                handle.write("| PR | Title | State | Since | Why |\n"
+                             "|----|-------|-------|-------|-----|\n")
+                handle.write("\n".join(rows) + "\n")
     return 1 if failures else 0
 
 

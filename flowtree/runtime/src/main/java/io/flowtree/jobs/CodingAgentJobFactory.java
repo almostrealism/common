@@ -29,6 +29,7 @@ import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.util.KeyUtils;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
@@ -738,6 +739,17 @@ public class CodingAgentJobFactory extends AbstractJobFactory implements Console
         enforceChanges.setMaxRetries(maxEnforceChangesRetries);
     }
 
+    /** Returns what jobs created by this factory must deliver, or {@code null} when undeclared. */
+    public JobDeliverable getDeliverable() { return enforceChanges.getDeliverable(); }
+
+    /**
+     * Sets what jobs created by this factory must deliver; a job that ends
+     * without it is reported FAILED.
+     *
+     * @param deliverable the deliverable, or {@code null} to declare none
+     */
+    public void setDeliverable(JobDeliverable deliverable) { enforceChanges.setDeliverable(deliverable); }
+
     /**
      * Returns the deduplication mode applied to jobs created by this factory.
      * Defaults to {@link CodingAgentJob#DEDUP_NONE} (disabled).
@@ -1339,13 +1351,8 @@ public class CodingAgentJobFactory extends AbstractJobFactory implements Console
         if (decoded == null || decoded.isEmpty()) {
             return null;
         }
-        List<String> repos = new ArrayList<>();
-        for (String repo : decoded.split(",")) {
-            String normalized = repo.trim();
-            if (!normalized.isEmpty()) {
-                repos.add(normalized);
-            }
-        }
+        List<String> repos = Arrays.stream(decoded.split(","))
+                .map(String::trim).filter(repo -> !repo.isEmpty()).toList();
         return repos.isEmpty() ? null : repos;
     }
 

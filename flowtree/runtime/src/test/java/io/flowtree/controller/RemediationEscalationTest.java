@@ -40,9 +40,9 @@ public class RemediationEscalationTest extends TestSuiteBase {
                         "https://github.com/o/r/pull/42#discussion_r1", "data race on lane sum")),
                 List.of(new PullRequestEscalation.Finding("src/Bar.java", 7,
                         "https://github.com/o/r/blob/abc/src/Bar.java#L7", null)), true);
-        RemediationEscalation escalation = new RemediationEscalation((repoUrl, branch) -> facts);
+        RemediationEscalation escalation = new RemediationEscalation((repoUrl, branch, dependents) -> facts);
 
-        String message = escalation.compose("git@github.com:o/r.git", "feature", 10);
+        String message = escalation.compose("git@github.com:o/r.git", "feature", List.of(), 10);
 
         assertTrue("states the cap", message.contains("cap"));
         assertTrue("links the PR", message.contains("https://github.com/o/r/pull/42"));
@@ -58,9 +58,9 @@ public class RemediationEscalationTest extends TestSuiteBase {
     @Test(timeout = 30000)
     public void saysNoneForEmptySections() {
         RemediationEscalation escalation =
-                new RemediationEscalation((repoUrl, branch) -> PullRequestEscalation.NONE);
+                new RemediationEscalation((repoUrl, branch, dependents) -> PullRequestEscalation.NONE);
 
-        String message = escalation.compose("git@github.com:o/r.git", "feature", 10);
+        String message = escalation.compose("git@github.com:o/r.git", "feature", List.of(), 10);
 
         assertTrue("states the cap", message.contains("cap"));
         assertTrue("names the review-thread section", message.contains("Unresolved review threads"));
@@ -71,9 +71,9 @@ public class RemediationEscalationTest extends TestSuiteBase {
     /** A null lookup result degrades to the plain cap message, never a crash. */
     @Test(timeout = 30000)
     public void degradesToThePlainMessageWhenLookupReturnsNull() {
-        RemediationEscalation escalation = new RemediationEscalation((repoUrl, branch) -> null);
+        RemediationEscalation escalation = new RemediationEscalation((repoUrl, branch, dependents) -> null);
 
-        String message = escalation.compose(null, null, 10);
+        String message = escalation.compose(null, null, null, 10);
 
         assertTrue(message.contains(RemediationBudgetGuard.capReachedMessage(10)));
     }

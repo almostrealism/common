@@ -16,6 +16,7 @@
 
 package org.almostrealism.ml.qwen3;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
@@ -139,6 +140,24 @@ public class Qwen3OmniAudioConfig implements SpectrogramFeatures {
 		this.heads = heads;
 		this.windowChunks = windowChunks;
 		this.output = output;
+	}
+
+	/**
+	 * Reads a configuration from the audio tower's weights, as
+	 * {@link #fromCheckpoint(WeightGroup, int, int, int, int)} does, taking what the weights do not
+	 * show from the encoder's section of the checkpoint's {@code config.json} (the
+	 * {@code audio_config} of a Qwen3-Omni {@code thinker_config}): {@code num_mel_bins},
+	 * {@code encoder_attention_heads}, {@code n_window} and {@code n_window_infer}.
+	 *
+	 * @param weights the audio tower's weights
+	 * @param encoder the encoder's section of {@code config.json}
+	 * @return the configuration
+	 * @throws IllegalArgumentException if a field is absent or is not an integer
+	 */
+	public static Qwen3OmniAudioConfig fromCheckpoint(WeightGroup weights, JsonNode encoder) {
+		return fromCheckpoint(weights, CheckpointJson.integer(encoder, "num_mel_bins"),
+				CheckpointJson.integer(encoder, "encoder_attention_heads"),
+				CheckpointJson.integer(encoder, "n_window"), CheckpointJson.integer(encoder, "n_window_infer"));
 	}
 
 	/**
