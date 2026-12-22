@@ -28,6 +28,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
@@ -283,7 +284,47 @@ public class WorkingTreeRescueTest extends TestSuiteBase {
             assertTrue("the patch must add the lost commit's file: " + diff, diff.contains("rescued.txt"));
             assertTrue("the patch must carry the lost commit's content: " + diff,
                     diff.contains("committed but never pushed"));
+            assertTrue("the completion event must carry the patch for the controller to keep",
+                    diff.equals(new String(Base64.getDecoder().decode(event.get("rescuePatch").asText()),
+                            StandardCharsets.UTF_8)));
+            assertTrue(message, message.contains(JobCompletionEvent.rescuePatchPath("job-push-failed")));
         }
+    }
+
+    /**
+     * A job whose work change validation refuses fails with the rule and the
+     * refused paths in its failure message and on its completion event, and its
+     * rescue commit's message names them too, so neither the job record nor the
+     * rescue branch depends on the session output to say why.
+     */
+    @Test(timeout = 120000)
+    public void refusedJobRecordsTheRefusalOnItsEventAndRescueCommit() throws Exception {
+        ValidationRefusal refusal = new ValidationRefusal(TestHidingAudit.RULE,
+                List.of("src/test/java/FooTest.java"), "- **src/test/java/FooTest.java**: tolerance weakened");
+        ScriptedJob job = new ScriptedJob("job-refused", work, repo -> {
+            repo.write(CI_FILE, "name: branch\n");
+            repo.git("add", CI_FILE);
+            repo.write("src/test/java/FooTest.java", "class FooTest { }\n");
+        }) {
+            @Override
+            protected boolean validateChanges() {
+                return !workOutcome().refuse(refusal);
+            }
+        };
+        configure(job).run();
+
+        JsonNode event = job.completion();
+        assertEquals("FAILED", event.get("status").asText());
+        String message = event.get("errorMessage").asText();
+        assertTrue(message, message.contains(TestHidingAudit.RULE));
+        assertTrue(message, message.contains("src/test/java/FooTest.java"));
+        assertEquals(refusal, ValidationRefusal.fromJson(event.toString()));
+
+        String rescue = WorkingTreeRescue.BRANCH_PREFIX + "job-refused";
+        String body = origin.git("log", "-1", "--format=%B", rescue);
+        assertTrue(body, body.contains("Change validation refused this work"));
+        assertTrue(body, body.contains(TestHidingAudit.RULE));
+        assertTrue(body, body.contains("src/test/java/FooTest.java"));
     }
 
     /**
