@@ -16,12 +16,15 @@
 
 package org.almostrealism.hardware.test;
 
+import io.almostrealism.code.Computation;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.concurrent.Submittable;
 import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.streams.Semaphore;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.AcceleratedComputationEvaluable;
+import org.almostrealism.hardware.DefaultComputer;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.OperationListRunner;
 import org.almostrealism.hardware.computations.HardwareEvaluable;
@@ -267,6 +270,47 @@ public class HardwareEvaluableChainingTest extends TestSuiteBase {
 		assertEquals(1, waits.get());
 		assertTrue("The wait must not observe the pending interrupt", !interruptedDuringWait[0]);
 		assertEquals(1, evaluations.get());
+	}
+
+	/**
+	 * A {@link HardwareEvaluable} whose kernel is a compiled evaluation that has never been
+	 * evaluated submits that kernel, and the kernel's submission performs the load check
+	 * {@link AcceleratedComputationEvaluable#evaluate(Object...)} would perform: the kernel is
+	 * compiled before its dispatch, rather than dispatched with no instructions bound.
+	 */
+	@Test(timeout = 60000)
+	public void submittedCompiledKernelConfirmsLoad() {
+		PackedCollection a = new PackedCollection(SIZE);
+		PackedCollection b = new PackedCollection(SIZE);
+		rand(a.getShape()).into(a.traverseEach()).evaluate();
+		rand(b.getShape()).into(b.traverseEach()).evaluate();
+
+		DefaultComputer computer = Hardware.getLocalHardware().getComputer();
+		Computation<PackedCollection> sum = (Computation<PackedCollection>) cp(a).add(cp(b));
+		AtomicInteger loadChecks = new AtomicInteger();
+		AcceleratedComputationEvaluable<PackedCollection> kernel =
+				new AcceleratedComputationEvaluable<>(computer.getContext(sum), sum) {
+					@Override
+					protected void confirmLoad() {
+						loadChecks.incrementAndGet();
+						super.confirmLoad();
+					}
+				};
+		Assert.assertNull("The kernel must not be compiled before it is submitted", kernel.getArguments());
+
+		HardwareEvaluable<PackedCollection> evaluable = new HardwareEvaluable<>(() -> kernel, null, null, false);
+		Semaphore completion = evaluable.submit(null);
+
+		assertEquals(1, loadChecks.get());
+		Assert.assertNotNull("The kernel must be compiled by its submission", kernel.getArguments());
+		Assert.assertNotNull("A dispatched kernel must return its completion", completion);
+		completion.waitFor();
+
+		PackedCollection result = kernel.evaluate();
+		assertEquals(2, loadChecks.get());
+		for (int i = 0; i < SIZE; i++) {
+			assertEquals(a.toDouble(i) + b.toDouble(i), result.toDouble(i));
+		}
 	}
 
 	/**

@@ -482,7 +482,6 @@ public class HardwareEvaluable<T> implements
 	@Override
 	public Semaphore submit(Semaphore dependsOn) {
 		Evaluable<T> operation = shortCircuit == null ? getKernel().getValue() : null;
-		// TODO(review): a bare compiled kernel submitted here skips evaluate()'s confirmLoad()/validate() output monitoring
 		if (operation instanceof Submittable) {
 			return ((Submittable) operation).submit(dependsOn);
 		}
