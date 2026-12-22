@@ -19,12 +19,16 @@ package io.flowtree.api;
 import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.JsonFieldExtractor;
+import io.flowtree.controller.RescuedJob;
 import io.flowtree.controller.JobRecord;
 import io.flowtree.controller.JobStatsStore;
+import io.flowtree.jobs.BranchRefusal;
 import io.flowtree.jobs.JobCompletionEvent;
+import io.flowtree.jobs.ValidationRefusal;
 import io.flowtree.slack.NotifierRegistry;
 import io.flowtree.slack.SlackNotifier;
 
+import java.io.ByteArrayInputStream;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -41,6 +45,15 @@ import java.util.function.Supplier;
  *   <li>{@code GET /api/workstreams/{id}/jobs/active}, {@code .../jobs/pending} and
  *       {@code GET /api/jobs/in-flight} — the running, waiting and in-flight jobs,
  *       answered by the {@link StatsQueryHandler} from the job store</li>
+ *   <li>{@code GET /api/workstreams/{id}/rescues} — the workstream's rescued jobs,
+ *       newest first, each with its {@code rescueRef}, its {@code validationRefusal}
+ *       when change validation refused it, and {@code laterSuccess} when a job
+ *       succeeded on the branch after it</li>
+ *   <li>{@code GET /api/workstreams/{id}/refusal} — the change-validation refusal
+ *       standing on the branch ({@code {"refused":false}} when none), read by the
+ *       next job on the branch; see {@link BranchRefusal}</li>
+ *   <li>{@code GET /api/jobs/{jobId}/rescue.patch} — the rescue patch the controller
+ *       kept for a job whose rescue could not be pushed</li>
  * </ul>
  *
  * <p>The first two answer with the same JSON shape, produced here, so a job
@@ -57,6 +70,12 @@ public final class JobQueryHandler {
 
     /** The path prefix of the single-job routes. */
     private static final String JOBS_PATH = "/api/jobs/";
+
+    /** The route suffix, under a workstream, listing its rescued jobs. */
+    private static final String RESCUES_SUFFIX = "/rescues";
+
+    /** The route suffix, under a job, serving its rescue patch; see {@link JobCompletionEvent#rescuePatchPath}. */
+    private static final String RESCUE_PATCH_SUFFIX = "/rescue.patch";
 
     /** Resolves the notifier and workstream that own a given job. */
     private final NotifierRegistry notifiers;
@@ -98,6 +117,12 @@ public final class JobQueryHandler {
         if (uri.startsWith(WORKSTREAMS_PATH) && uri.endsWith("/jobs/pending")) {
             return statsHandler().handlePendingJobs(workstreamId(uri, "/jobs/pending"));
         }
+        if (uri.startsWith(WORKSTREAMS_PATH) && uri.endsWith(RESCUES_SUFFIX)) {
+            return listRescues(workstreamId(uri, RESCUES_SUFFIX));
+        }
+        if (uri.startsWith(WORKSTREAMS_PATH) && uri.endsWith(BranchRefusal.ROUTE_SUFFIX)) {
+            return standingRefusal(workstreamId(uri, BranchRefusal.ROUTE_SUFFIX));
+        }
         if (uri.startsWith(WORKSTREAMS_PATH) && uri.endsWith("/jobs")) {
             String limitParam = session.getParameters().getOrDefault("limit", List.of("10")).get(0);
             int limit = 10;
@@ -105,6 +130,9 @@ public final class JobQueryHandler {
             return listJobs(workstreamId(uri, "/jobs"), limit);
         }
         if ("/api/jobs/in-flight".equals(uri)) return statsHandler().handleInFlight();
+        if (uri.startsWith(JOBS_PATH) && uri.endsWith(RESCUE_PATCH_SUFFIX)) {
+            return rescuePatch(uri.substring(JOBS_PATH.length(), uri.length() - RESCUE_PATCH_SUFFIX.length()));
+        }
         if (uri.startsWith(JOBS_PATH)) return getJob(uri.substring(JOBS_PATH.length()));
         return null;
     }
@@ -129,6 +157,67 @@ public final class JobQueryHandler {
     private StatsQueryHandler statsHandler() {
         StatsQueryHandler handler = stats != null ? stats.get() : null;
         return handler != null ? handler : new StatsQueryHandler(null);
+    }
+
+    /**
+     * Returns the job store, or {@code null} when none is configured.
+     *
+     * @return the store, or {@code null}
+     */
+    private JobStatsStore store() {
+        StatsQueryHandler handler = stats != null ? stats.get() : null;
+        return handler != null ? handler.store() : null;
+    }
+
+    /**
+     * Handles {@code GET /api/workstreams/{id}/rescues}: the workstream's
+     * rescued jobs, newest first, as a JSON array. Empty when there are none
+     * or no job store is configured.
+     *
+     * @param workstreamId the workstream identifier
+     * @return JSON array of rescues
+     */
+    Response listRescues(String workstreamId) {
+        JobStatsStore store = store();
+        List<RescuedJob> rescues = store == null ? List.of() : store.getRescues(workstreamId);
+        StringBuilder json = new StringBuilder("[");
+        for (int i = 0; i < rescues.size(); i++) {
+            if (i > 0) json.append(",");
+            json.append(rescues.get(i).toJson());
+        }
+        return NanoHTTPD.newFixedLengthResponse(Response.Status.OK, "application/json", json.append("]").toString());
+    }
+
+    /**
+     * Handles {@code GET /api/workstreams/{id}/refusal}: the change-validation
+     * refusal standing on the workstream's branch, or {@code {"refused":false}}.
+     *
+     * @param workstreamId the workstream identifier
+     * @return the refusal as JSON
+     */
+    Response standingRefusal(String workstreamId) {
+        JobStatsStore store = store();
+        BranchRefusal refusal = store == null ? null : store.getStandingRefusal(workstreamId);
+        return NanoHTTPD.newFixedLengthResponse(Response.Status.OK, "application/json",
+                refusal == null ? "{\"refused\":false}" : refusal.toJson());
+    }
+
+    /**
+     * Handles {@code GET /api/jobs/{jobId}/rescue.patch}: the rescue patch kept
+     * for the job, exactly as git wrote it.
+     *
+     * @param jobId the job identifier
+     * @return the patch, or 404 when none is kept
+     */
+    Response rescuePatch(String jobId) {
+        JobStatsStore store = store();
+        byte[] patch = store == null ? null : store.getRescuePatch(jobId);
+        if (patch == null) {
+            return NanoHTTPD.newFixedLengthResponse(Response.Status.NOT_FOUND,
+                    "application/json", "{\"ok\":false,\"error\":\"No rescue patch for this job\"}");
+        }
+        return NanoHTTPD.newFixedLengthResponse(Response.Status.OK, "text/x-diff",
+                new ByteArrayInputStream(patch), patch.length);
     }
 
     /**
@@ -318,6 +407,13 @@ public final class JobQueryHandler {
         }
         if (event.getErrorMessage() != null) {
             j.append(",\"errorMessage\":\"").append(JsonFieldExtractor.escapeJson(event.getErrorMessage())).append("\"");
+        }
+        if (event.getRescueRef() != null) {
+            j.append(",\"rescueRef\":\"").append(JsonFieldExtractor.escapeJson(event.getRescueRef())).append("\"");
+        }
+        if (event.getValidationRefusal() != null) {
+            j.append(",\"").append(ValidationRefusal.JSON_FIELD).append("\":")
+                    .append(event.getValidationRefusal().toJson());
         }
         if (event.getBlockedCategory() != null) {
             j.append(",\"blockedCategory\":\"")
