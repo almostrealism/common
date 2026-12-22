@@ -133,6 +133,34 @@ public class GlobalTimeManagerResetTest extends TestSuiteBase implements CellFea
 	}
 
 	/**
+	 * Clearing every break (as happens before a project's breaks are applied) must
+	 * disable every reset slot, so the clock counts straight through the frames the
+	 * cleared breaks used to occupy.
+	 */
+	@Test(timeout = 120000)
+	public void clearedResetsDisableEverySlot() {
+		GlobalTimeManager time = prepare(4);
+		time.addReset(8);
+		time.setup().get().run();
+
+		time.getResets().clear();
+		time.setup().get().run();
+
+		for (int i = 0; i < GlobalTimeManager.MAX_RESETS; i++) {
+			Assert.assertEquals("reset slot " + i + " must be disabled",
+					-1, time.getClock().getReset(i));
+		}
+
+		Runnable tick = time.tick().get();
+		for (int i = 0; i < 900; i++) tick.run();
+
+		Assert.assertEquals("the pure position has no resets left",
+				900, time.positionForFrame(900));
+		Assert.assertEquals("the clock must not reset at any cleared break",
+				900.0, time.getClock().getFrame(), 0.0);
+	}
+
+	/**
 	 * The same reset must fire when the tick is compiled inside a {@code loop}
 	 * advancing a whole buffer per run — the realtime PDSL runner's clock shape.
 	 */
