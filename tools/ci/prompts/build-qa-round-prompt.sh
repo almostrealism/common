@@ -21,8 +21,9 @@
 #   BRANCH          - branch name for the round's work
 #   BASE_BRANCH     - base branch (the caller's default branch)
 #   PROMPT          - a built-in selector (defect-hunt | doc-qa |
-#                     consolidation | flaky-hunt | retrospective), or the path,
-#                     relative to <caller-root>, of a template the caller supplies
+#                     consolidation | flaky-hunt | post-merge-defect-sweep |
+#                     stalled-pr | retrospective), or the path, relative to
+#                     <caller-root>, of a template the caller supplies
 #
 # Optional environment variables:
 #   REPO_URL             - the round's repository, substituted as ${REPO_URL}
@@ -53,6 +54,11 @@
 #   FRAMEWORK_TRACKER_PROJECT - the tracker project a consuming repository files
 #                             its harness findings into; named only by the
 #                             consumer findings fragment.
+#
+# The post-merge-defect-sweep and stalled-pr built-ins read TRACKER_PROJECT, the
+# name of the caller's own tracker project, from TEMPLATE_VARS. It has no
+# default: a caller that omits it fails the build on the surviving placeholder
+# rather than having the round guess which project is its own.
 #   MIN_INTERVAL_DAYS    - the round's configured interval in days (qa-round.yaml
 #                          passes its min-interval-days input). When set, the
 #                          builder derives the round's look-back window from it
@@ -125,7 +131,7 @@ export LEADS
 # relative to the caller's checkout, read as data. Reject an absolute path or
 # one that climbs out of the checkout.
 case "$PROMPT" in
-    defect-hunt|doc-qa|consolidation|flaky-hunt)
+    defect-hunt|doc-qa|consolidation|flaky-hunt|post-merge-defect-sweep|stalled-pr)
         TEMPLATE="${SCRIPT_DIR}/${PROMPT}.txt"
         ;;
     retrospective)
