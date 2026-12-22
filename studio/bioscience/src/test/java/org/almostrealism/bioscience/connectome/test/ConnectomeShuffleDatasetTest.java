@@ -16,7 +16,7 @@
 
 package org.almostrealism.bioscience.connectome.test;
 
-import com.google.gson.JsonObject;
+import com.fasterxml.jackson.databind.JsonNode;
 import io.almostrealism.compute.ComputeRequirement;
 import org.almostrealism.bioscience.connectome.ConnectomeNetwork;
 import org.almostrealism.bioscience.connectome.NeuronConnectome;
@@ -222,7 +222,7 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 		private final double referenceRate;
 
 		/** The {@code connectome.json} of the real FlyWire 630 connectome every shuffle must match. */
-		private final JsonObject provenance;
+		private final JsonNode provenance;
 
 		/**
 		 * Reads the Brian2 reference, failing the test when it is absent.
@@ -234,16 +234,16 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 			File reference = new File(requireResourceIn(ConnectomeNetworkDatasetTest.REFERENCE_PROPERTY,
 					DERIVED + "/flywire/brian2-reference", name + "/rates.safetensors",
 					ComputeRequirement.GPU, ComputeRequirement.CPU), name);
-			JsonObject manifest = json(reference, "manifest.json").getAsJsonObject();
-			Assert.assertEquals(RATE, manifest.get("rate_hz").getAsDouble(), 0.0);
+			JsonNode manifest = json(reference, "manifest.json");
+			Assert.assertEquals(RATE, manifest.get("rate_hz").asDouble(), 0.0);
 			stimulated = indices(manifest, "stimulated_indices");
 			stimulatedIds = bodyIds(manifest, "stimulated");
 			Assert.assertTrue("stimulated neurons recorded", stimulated.length > 0);
-			trials = manifest.get("trials").getAsInt();
-			steps = (int) Math.round(manifest.get("duration_s").getAsDouble() * 1000 / ConnectomeNetwork.DT);
+			trials = manifest.get("trials").asInt();
+			steps = (int) Math.round(manifest.get("duration_s").asDouble() * 1000 / ConnectomeNetwork.DT);
 			synapseWeight = synapseWeight(manifest);
-			provenance = json(flywire630(), METADATA_FILE).getAsJsonObject();
-			Assert.assertEquals("flywire-630", provenance.get("dataset").getAsString());
+			provenance = json(flywire630(), METADATA_FILE);
+			Assert.assertEquals("flywire-630", provenance.get("dataset").asText());
 
 			try (NeuronConnectome connectome = NeuronConnectome.load(flywire630());
 				 StateDictionary brian = new StateDictionary(reference.getPath())) {
@@ -332,15 +332,15 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 			String name = mode + "-" + seed;
 			File directory = new File(requireResourceIn(SHUFFLES_PROPERTY, SHUFFLES_DIRECTORY,
 					name + "/" + NeuronConnectome.TENSORS_FILE, ComputeRequirement.GPU, ComputeRequirement.CPU), name);
-			JsonObject metadata = json(directory, METADATA_FILE).getAsJsonObject();
+			JsonNode metadata = json(directory, METADATA_FILE);
 			for (String key : PROVENANCE_KEYS) {
 				Assert.assertEquals(name + " " + key, provenance.get(key), metadata.get(key));
 			}
 			assertTotals(directory);
 			Assert.assertTrue(name + " records no shuffle", metadata.has("shuffle"));
-			JsonObject record = metadata.getAsJsonObject("shuffle");
-			Assert.assertEquals(name, mode, record.get("mode").getAsString());
-			Assert.assertEquals(name, seed, record.get("seed").getAsInt());
+			JsonNode record = metadata.get("shuffle");
+			Assert.assertEquals(name, mode, record.get("mode").asText());
+			Assert.assertEquals(name, seed, record.get("seed").asInt());
 			return directory;
 		}
 

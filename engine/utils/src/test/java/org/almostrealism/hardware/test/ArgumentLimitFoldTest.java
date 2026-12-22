@@ -17,6 +17,7 @@
 package org.almostrealism.hardware.test;
 
 import io.almostrealism.code.AdaptProducer;
+import io.almostrealism.code.ArgumentProvider;
 import io.almostrealism.code.ComputeContext;
 import io.almostrealism.code.DataContext;
 import io.almostrealism.code.ExpressionFeatures;
@@ -25,12 +26,14 @@ import io.almostrealism.code.Computation;
 import io.almostrealism.code.ScopeLifecycle;
 import io.almostrealism.collect.CollectionExpression;
 import io.almostrealism.collect.DefaultCollectionExpression;
+import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.Mask;
 import io.almostrealism.expression.Sum;
 import io.almostrealism.kernel.KernelIndex;
+import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.lang.LanguageOperations;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.scope.Scope;
@@ -50,6 +53,9 @@ import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.HardwareException;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.OperationList;
+import org.almostrealism.hardware.computations.Assignment;
+import org.almostrealism.hardware.instructions.ScopeInstructionsManager;
+import org.almostrealism.hardware.mem.AggregateLayout;
 import org.almostrealism.hardware.mem.MemoryDataArgumentMap;
 import org.almostrealism.hardware.metal.MetalOperator;
 import org.almostrealism.util.TestSuiteBase;
@@ -94,6 +100,21 @@ public class ArgumentLimitFoldTest extends TestSuiteBase implements ExpressionFe
 
 	/** The default depth past which an operation list places the abort scope in its kernel. */
 	private static final int ABORTABLE_DEPTH = 1000;
+
+	/** The sum of the default probe {@link #inputs(int) inputs}, {@code 1 + 2 + ... + INPUTS}. */
+	private static final double INPUT_SUM = INPUTS * (INPUTS + 1) / 2.0;
+
+	/**
+	 * The factor applied to the inputs of a computation that reuses a kernel, so that its output
+	 * differs from that of the computation the kernel was compiled for.
+	 */
+	private static final double REUSE_SCALE = 10.0;
+
+	/**
+	 * Number of elements in the input of a {@link PreparationSensitiveComputation}; past the
+	 * aggregation size limit, so the input is never placed in an aggregate.
+	 */
+	private static final int PREPARATION_PROBE_SIZE = 4 * MemoryDataArgumentMap.maxAggregateLength;
 
 	/**
 	 * The decision itself: with no known limit every kernel folds, and with a known limit only a
@@ -862,6 +883,182 @@ public class ArgumentLimitFoldTest extends TestSuiteBase implements ExpressionFe
 	}
 
 	/**
+	 * A computation reusing a kernel that folds nothing is bound through its substitutions alone
+	 * and is never prepared: its argument map folds nothing, so replaying the fold could only
+	 * confirm the empty layout the compiled kernel was verified to have. A computation reusing a
+	 * kernel that folds is prepared, because replaying the fold is what lays out its own aggregate.
+	 * Either way the kernel is reused rather than compiled again, and it reads the reusing
+	 * computation's own inputs.
+	 */
+	@Test(timeout = 60000)
+	public void reuseReplaysTheFoldOnlyWhenTheKernelFolds() {
+		int bound = run(new LimitedComputeContext(OptionalInt.empty())).getBound(Integer.MAX_VALUE - 1);
+
+		for (int limit : new int[] { bound, bound - 1 }) {
+			LimitedComputeContext context = new LimitedComputeContext(OptionalInt.of(limit));
+			FoldProbe compiled = run(context);
+
+			PackedCollection out = new PackedCollection(SIZE).fill(-1.0);
+			Assignment<PackedCollection> assignment = a(cp(out).each(), sumOfInputs(inputs(INPUTS)).each());
+			FoldProbe reused = run(context, out, assignment);
+
+			boolean folds = limit < bound;
+			Assert.assertFalse("limit=" + limit, reused.getCompiler().isCompiled());
+			Assert.assertEquals("limit=" + limit, compiled.getFolded(), reused.getFolded());
+			Assert.assertEquals("limit=" + limit, folds, reused.getFolded() > 0);
+			Assert.assertEquals("limit=" + limit, folds, assignment.getArguments() != null);
+		}
+	}
+
+	/**
+	 * A computation that reuses a kernel without aggregation is never prepared, and the kernel still
+	 * reads only that computation's inputs and writes only its output. The reusing inputs differ
+	 * from those the kernel was compiled with, so a binding left to the compiled computation would
+	 * produce the compiled sum rather than the reusing one. When the reusing inputs then change in
+	 * place, running the operation again produces the new sum with the computation still
+	 * unprepared, and the compiled computation's output is never written by the reuse.
+	 */
+	@Test(timeout = 60000)
+	public void unpreparedReuseReadsOnlyTheReusingComputation() {
+		int bound = run(new LimitedComputeContext(OptionalInt.empty())).getBound(Integer.MAX_VALUE - 1);
+		LimitedComputeContext context = new LimitedComputeContext(OptionalInt.of(bound));
+
+		PackedCollection compiledOut = new PackedCollection(SIZE).fill(-1.0);
+		FoldProbe compiled = run(context, compiledOut, a(cp(compiledOut).each(), sumOfInputs(inputs(INPUTS)).each()));
+		Assert.assertTrue(compiled.getCompiler().isCompiled());
+		Assert.assertEquals(0, compiled.getFolded());
+
+		PackedCollection[] inputs = inputs(INPUTS, REUSE_SCALE);
+		PackedCollection out = new PackedCollection(SIZE).fill(-1.0);
+		Assignment<PackedCollection> assignment = a(cp(out).each(), sumOfInputs(inputs).each());
+		FoldProbe reused = run(context, out, assignment, REUSE_SCALE * INPUT_SUM);
+
+		Assert.assertFalse(reused.getCompiler().isCompiled());
+		Assert.assertEquals(0, reused.getFolded());
+		Assert.assertNull("the reusing computation was prepared", assignment.getArguments());
+		assertFilledWith(INPUT_SUM, compiledOut);
+
+		for (int i = 0; i < INPUTS; i++) {
+			inputs[i].fill(-(i + 1.0));
+		}
+
+		out.clear();
+		reused.run();
+		assertFilledWith(-INPUT_SUM, out);
+		Assert.assertNull("the reusing computation was prepared", assignment.getArguments());
+		assertFilledWith(INPUT_SUM, compiledOut);
+	}
+
+	/**
+	 * The scope preparation a reuse skips is the replay of the fold against the reusing operation's
+	 * own argument map. Performing that replay explicitly shows what skipping it loses: against a
+	 * map without aggregation it lays out no aggregate, so it describes exactly the empty layout the
+	 * compiled kernel was verified to have, while against a map with aggregation (which a reuse
+	 * still replays) it reproduces the compiled kernel's positions. In both cases the preparation it
+	 * leaves on the computation changes nothing the reused kernel reads: running the reuse again
+	 * afterwards produces the same values.
+	 */
+	@Test(timeout = 60000)
+	public void skippedReplayWouldDescribeNoAggregate() {
+		int bound = run(new LimitedComputeContext(OptionalInt.empty())).getBound(Integer.MAX_VALUE - 1);
+
+		for (int limit : new int[] { bound, bound - 1 }) {
+			LimitedComputeContext context = new LimitedComputeContext(OptionalInt.of(limit));
+			FoldProbe compiled = run(context);
+			AggregateLayout layout = compiled.getCompiledLayout();
+			Assert.assertNotNull("limit=" + limit, layout);
+
+			PackedCollection out = new PackedCollection(SIZE).fill(-1.0);
+			Assignment<PackedCollection> assignment = a(cp(out).each(),
+					sumOfInputs(inputs(INPUTS, REUSE_SCALE)).each());
+			FoldProbe reused = run(context, out, assignment, REUSE_SCALE * INPUT_SUM);
+			Assert.assertFalse("limit=" + limit, reused.getCompiler().isCompiled());
+
+			boolean aggregates = limit < bound;
+			MemoryDataArgumentMap replay = reused.replayPreparation();
+			try {
+				Assert.assertEquals("limit=" + limit, aggregates, replay.isAggregationEnabled());
+				Assert.assertEquals("limit=" + limit, aggregates, replay.hasReplacements());
+				Assert.assertEquals("limit=" + limit, compiled.getFolded(), replay.getFoldedArgumentCount());
+				Assert.assertEquals("limit=" + limit, layout.getPositions(), replay.describeAggregatePositions());
+				Assert.assertTrue("limit=" + limit, replay.reproduces(layout));
+				if (!aggregates) {
+					Assert.assertEquals("[]", layout.getPositions());
+					Assert.assertEquals(0, replay.getAggregateLength());
+				}
+
+				Assert.assertNotNull("limit=" + limit, assignment.getArguments());
+
+				out.fill(-1.0);
+				reused.run();
+				assertFilledWith(REUSE_SCALE * INPUT_SUM, out);
+			} finally {
+				replay.destroy();
+			}
+		}
+	}
+
+	/**
+	 * A {@link PreparationSensitiveComputation} adds {@code 1} to its input when its scope is
+	 * generated after it was prepared and {@code -1} when it was not, so an all-ones input
+	 * produces all twos only from a correctly prepared scope. Its input is too large to aggregate.
+	 * Under a limit the kernel provably fits, the reusing computation is never prepared, because
+	 * its argument map performs no aggregation; with no known limit its map aggregates, so it is
+	 * prepared to replay the fold. In both cases the kernel is reused rather than compiled again,
+	 * and both computations produce all twos.
+	 */
+	@Test(timeout = 60000)
+	public void reusedKernelIsTheCorrectlyPreparedScope() {
+		for (boolean limited : new boolean[] { true, false }) {
+			String name = "argumentLimitPreparationProbe_" + (limited ? "limited" : "unlimited");
+			int bound = new MaskedSumProbe(new LimitedComputeContext(OptionalInt.empty()),
+					preparationProbe(name)).getBound(Integer.MAX_VALUE - 1);
+			LimitedComputeContext context = new LimitedComputeContext(limited
+					? OptionalInt.of(bound) : OptionalInt.empty());
+
+			PreparationSensitiveComputation compiledComputation = preparationProbe(name);
+			MaskedSumProbe compiled = new MaskedSumProbe(context, compiledComputation);
+			assertPreparationProbeOutput(compiled.evaluate());
+			Assert.assertTrue("limited=" + limited, compiled.getCompiler().isCompiled());
+			Assert.assertTrue("limited=" + limited, compiledComputation.isPrepared());
+
+			PreparationSensitiveComputation reusingComputation = preparationProbe(name);
+			MaskedSumProbe reused = new MaskedSumProbe(context, reusingComputation);
+			assertPreparationProbeOutput(reused.evaluate());
+			Assert.assertFalse("limited=" + limited, reused.getCompiler().isCompiled());
+			Assert.assertEquals("limited=" + limited, 0, reused.getFolded());
+			Assert.assertEquals("limited=" + limited, !limited, reusingComputation.isPrepared());
+
+			assertPreparationProbeOutput(reused.evaluate());
+		}
+	}
+
+	/**
+	 * Creates a {@link PreparationSensitiveComputation} over a fresh input filled with ones.
+	 *
+	 * @param name the name of the computation, shared by computations meant to share a kernel
+	 * @return the computation
+	 */
+	private PreparationSensitiveComputation preparationProbe(String name) {
+		PackedCollection input = new PackedCollection(PREPARATION_PROBE_SIZE).fill(1.0);
+		return new PreparationSensitiveComputation(name, shape(PREPARATION_PROBE_SIZE), cp(input));
+	}
+
+	/**
+	 * Asserts that every element of a {@link PreparationSensitiveComputation}'s output over an
+	 * all-ones input is {@code 2}, the value only a correctly prepared scope produces.
+	 *
+	 * @param output the output to check
+	 */
+	private void assertPreparationProbeOutput(PackedCollection output) {
+		double[] values = output.toArray();
+		Assert.assertEquals(PREPARATION_PROBE_SIZE, values.length);
+		for (double value : values) {
+			assertEquals(2.0, value);
+		}
+	}
+
+	/**
 	 * Builds the probe assignment over fresh inputs, runs it under the given context, and checks
 	 * that every output element is the sum of the inputs.
 	 *
@@ -869,19 +1066,54 @@ public class ArgumentLimitFoldTest extends TestSuiteBase implements ExpressionFe
 	 * @return the operation that ran
 	 */
 	private FoldProbe run(LimitedComputeContext context) {
-		PackedCollection[] inputs = inputs(INPUTS);
 		PackedCollection out = new PackedCollection(SIZE).fill(-1.0);
+		return run(context, out, a(cp(out).each(), sumOfInputs(inputs(INPUTS)).each()));
+	}
 
-		FoldProbe op = new FoldProbe(context, a(cp(out).each(), sumOfInputs(inputs).each()));
+	/**
+	 * Runs the given probe assignment, which assigns the sum of fresh {@link #inputs(int) inputs}
+	 * to {@code out}, under the given context, and checks that every output element is the sum of
+	 * the inputs.
+	 *
+	 * @param context    the context to compile and run under
+	 * @param out        the output the assignment writes
+	 * @param assignment the probe assignment
+	 * @return the operation that ran
+	 */
+	private FoldProbe run(LimitedComputeContext context, PackedCollection out, Computation<Void> assignment) {
+		return run(context, out, assignment, INPUT_SUM);
+	}
+
+	/**
+	 * Runs the given assignment to {@code out} under the given context, and checks that every
+	 * output element is the expected value.
+	 *
+	 * @param context    the context to compile and run under
+	 * @param out        the output the assignment writes
+	 * @param assignment the assignment
+	 * @param expected   the value every output element must have
+	 * @return the operation that ran
+	 */
+	private FoldProbe run(LimitedComputeContext context, PackedCollection out,
+						  Computation<Void> assignment, double expected) {
+		FoldProbe op = new FoldProbe(context, assignment);
 		op.run();
-
-		double expected = INPUTS * (INPUTS + 1) / 2.0;
-		double[] values = out.toArray();
-		for (int i = 0; i < SIZE; i++) {
-			assertEquals(expected, values[i]);
-		}
-
+		assertFilledWith(expected, out);
 		return op;
+	}
+
+	/**
+	 * Asserts that every element of the given collection is the expected value.
+	 *
+	 * @param expected the expected value
+	 * @param values   the collection to check
+	 */
+	private void assertFilledWith(double expected, PackedCollection values) {
+		double[] actual = values.toArray();
+		Assert.assertEquals(SIZE, actual.length);
+		for (int i = 0; i < SIZE; i++) {
+			assertEquals(expected, actual[i]);
+		}
 	}
 
 	/**
@@ -891,9 +1123,21 @@ public class ArgumentLimitFoldTest extends TestSuiteBase implements ExpressionFe
 	 * @return the inputs
 	 */
 	private static PackedCollection[] inputs(int count) {
+		return inputs(count, 1.0);
+	}
+
+	/**
+	 * Creates probe inputs, the {@code i}-th filled with {@code scale * (i + 1)}, so that they sum
+	 * to {@code scale} times the sum of the default {@link #inputs(int) inputs}.
+	 *
+	 * @param count the number of inputs
+	 * @param scale the factor applied to every input value
+	 * @return the inputs
+	 */
+	private static PackedCollection[] inputs(int count, double scale) {
 		PackedCollection[] inputs = new PackedCollection[count];
 		for (int i = 0; i < count; i++) {
-			inputs[i] = new PackedCollection(SIZE).fill(i + 1.0);
+			inputs[i] = new PackedCollection(SIZE).fill(scale * (i + 1.0));
 		}
 
 		return inputs;
@@ -978,6 +1222,25 @@ public class ArgumentLimitFoldTest extends TestSuiteBase implements ExpressionFe
 		boolean isFoldingEnabled() {
 			return isArgumentFoldingEnabled();
 		}
+
+		/** Returns the aggregate layout recorded when this operation's shared kernel was compiled. */
+		AggregateLayout getCompiledLayout() {
+			return ((ScopeInstructionsManager<?>) getInstructionSetManager()).getAggregateLayout();
+		}
+
+		/**
+		 * Prepares this operation's computation against a fresh argument map, as reuse verification
+		 * does when the reusing operation's map performs aggregation, and returns that map. The
+		 * caller owns the map and must destroy it.
+		 *
+		 * @return the argument map the computation was prepared against
+		 */
+		MemoryDataArgumentMap replayPreparation() {
+			ScopeInstructionsManager<?> manager = (ScopeInstructionsManager<?>) getInstructionSetManager();
+			MemoryDataArgumentMap map = createArgumentMap();
+			getCompiler().prepareScope(map, manager.getKernelStructureContext(getComputation()));
+			return map;
+		}
 	}
 
 	/**
@@ -1018,6 +1281,48 @@ public class ArgumentLimitFoldTest extends TestSuiteBase implements ExpressionFe
 		/** Returns the arguments compilation may add to this operation's kernel. */
 		int getAllowance() {
 			return getArgumentAllowance();
+		}
+	}
+
+	/**
+	 * A computation whose scope depends on whether it was prepared: each element is its input
+	 * element plus {@code 1} when its expression is built after
+	 * {@link #prepareScope(ArgumentProvider, KernelStructureContext) scope preparation}, and plus
+	 * {@code -1} when it is built without it. It generates a signature, so computations of the same
+	 * name and shape share one compiled kernel.
+	 */
+	private static class PreparationSensitiveComputation extends DefaultTraversableExpressionComputation
+			implements ExpressionFeatures {
+		/** Whether this computation's scope has been prepared. */
+		private boolean prepared;
+
+		/**
+		 * Creates the computation over the given input.
+		 *
+		 * @param name  the name of the computation
+		 * @param shape the shape of the input and of the output
+		 * @param input the input
+		 */
+		PreparationSensitiveComputation(String name, TraversalPolicy shape, Producer<PackedCollection> input) {
+			super(name, shape, true, args -> null, input);
+		}
+
+		/** Returns whether this computation's scope has been prepared. */
+		boolean isPrepared() {
+			return prepared;
+		}
+
+		@Override
+		public void prepareScope(ArgumentProvider manager, KernelStructureContext context) {
+			super.prepareScope(manager, context);
+			prepared = true;
+		}
+
+		@Override
+		protected CollectionExpression getExpression(TraversableExpression... args) {
+			double offset = prepared ? 1.0 : -1.0;
+			return DefaultCollectionExpression.create(getShape(),
+					idx -> Sum.of(args[1].getValueAt(idx), e(offset)));
 		}
 	}
 

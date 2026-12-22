@@ -16,8 +16,7 @@
 
 package org.almostrealism.ml.qwen3;
 
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
+import com.fasterxml.jackson.databind.JsonNode;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.collect.PackedCollection;
@@ -29,8 +28,6 @@ import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.HashMap;
 import java.util.List;
@@ -144,12 +141,11 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 					+ seconds + " seconds and " + tokens + " tokens");
 		}
 
-		JsonObject thinker = JsonParser.parseString(Files.readString(
-						Paths.get(directory, "config.json"), StandardCharsets.UTF_8))
-				.getAsJsonObject().getAsJsonObject("thinker_config");
+		JsonNode thinker = CheckpointJson.object(
+				CheckpointJson.read(Paths.get(directory, "config.json")), "thinker_config");
 		Qwen3Tokenizer tokenizer = Qwen3Tokenizer.fromCheckpoint(directory);
 		int audioToken = tokenizer.singleToken(AUDIO_PLACEHOLDER);
-		int configuredAudioToken = thinker.get("audio_token_id").getAsInt();
+		int configuredAudioToken = CheckpointJson.integer(thinker, "audio_token_id");
 		if (audioToken != configuredAudioToken) {
 			throw new IllegalArgumentException("The tokenizer encodes " + AUDIO_PLACEHOLDER + " as " + audioToken
 					+ " but the configuration's audio_token_id is " + configuredAudioToken);
@@ -160,7 +156,7 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 		StateDictionary checkpoint = new StateDictionary(directory);
 		try {
 			Qwen3OmniAudioConfig audio = Qwen3OmniAudioConfig.fromCheckpoint(
-					checkpoint.group("thinker.audio_tower"), thinker.getAsJsonObject("audio_config"));
+					checkpoint.group("thinker.audio_tower"), CheckpointJson.object(thinker, "audio_config"));
 			double samples = Math.ceil(seconds * audio.sampleRate);
 			if (samples > Integer.MAX_VALUE) {
 				throw new IllegalArgumentException("A clip of " + seconds + " seconds has more than "
@@ -178,7 +174,7 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 
 			int seqLen = promptLength + tokens;
 			Qwen3MoeConfig decoder = Qwen3MoeConfig.fromCheckpoint(checkpoint.group("thinker"),
-					thinker.getAsJsonObject("text_config"), seqLen);
+					CheckpointJson.object(thinker, "text_config"), seqLen);
 			decoder.stackExperts(checkpoint, "thinker.");
 			return new Qwen3OmniCaptioner(checkpoint, audio, decoder, tokenizer, encoderProgram,
 					maxSamples, audioToken, endToken);

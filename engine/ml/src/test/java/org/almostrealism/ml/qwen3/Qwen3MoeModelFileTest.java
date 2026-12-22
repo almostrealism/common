@@ -16,6 +16,9 @@
 
 package org.almostrealism.ml.qwen3;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.util.TestSuiteBase;
@@ -148,6 +151,67 @@ public class Qwen3MoeModelFileTest extends TestSuiteBase {
 			Assert.assertEquals(1e-5, (Double) settings.get("epsilon"), 0.0);
 			Assert.assertEquals(5e5, (Double) settings.get("rope_theta"), 0.0);
 			Assert.assertEquals("qwen3_moe", config.pdslModel(checkpoint));
+		}
+	}
+
+	/**
+	 * The settings the weights do not show are read from the decoder's section of
+	 * {@code config.json}, and a section missing one of them, or giving one with another JSON
+	 * type (a string, a fraction where an integer is published, or {@code null}), is rejected naming
+	 * the field rather than coerced to a default.
+	 *
+	 * @throws JsonProcessingException if a test section cannot be parsed
+	 */
+	@Test(timeout = 60000)
+	public void configSectionSuppliesWhatWeightsDoNotShow() throws JsonProcessingException {
+		Random random = new Random(10);
+		Map<String, PackedCollection> weights = new HashMap<>();
+		weights.put("model.embed_tokens.weight", random(random, 50, 16));
+		String prefix = "model.layers.0.";
+		weights.put(prefix + "self_attn.q_norm.weight", random(random, 8));
+		weights.put(prefix + "self_attn.q_proj.weight", random(random, 4 * 8, 16));
+		weights.put(prefix + "self_attn.k_proj.weight", random(random, 2 * 8, 16));
+		for (int e = 0; e < 4; e++) {
+			weights.put(prefix + "mlp.experts." + e + ".gate_proj.weight", random(random, 6, 16));
+		}
+
+		try (StateDictionary checkpoint = new StateDictionary(weights)) {
+			Qwen3MoeConfig config = Qwen3MoeConfig.fromCheckpoint(checkpoint, new ObjectMapper().readTree(
+					"{\"num_experts_per_tok\":2,\"norm_topk_prob\":true,\"rope_theta\":1000000,"
+							+ "\"rms_norm_eps\":1e-6}"), 32);
+			Assert.assertEquals(2, config.expertsPerToken);
+			Assert.assertTrue(config.renormalize);
+			Map<String, Object> settings = config.toPdslSettings();
+			Assert.assertEquals(1e-6, (Double) settings.get("epsilon"), 0.0);
+			Assert.assertEquals(1e6, (Double) settings.get("rope_theta"), 0.0);
+
+			try {
+				Qwen3MoeConfig.fromCheckpoint(checkpoint, new ObjectMapper().readTree(
+						"{\"num_experts_per_tok\":2,\"rope_theta\":1000000,\"rms_norm_eps\":1e-6}"), 32);
+				Assert.fail("a section without norm_topk_prob was accepted");
+			} catch (IllegalArgumentException expected) {
+				Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("norm_topk_prob"));
+			}
+
+			String[][] malformed = {
+					{ "\"num_experts_per_tok\":\"2\"", "num_experts_per_tok" },
+					{ "\"num_experts_per_tok\":2.5", "num_experts_per_tok" },
+					{ "\"norm_topk_prob\":\"bad\"", "norm_topk_prob" },
+					{ "\"rope_theta\":\"bad\"", "rope_theta" },
+					{ "\"rms_norm_eps\":null", "rms_norm_eps" }
+			};
+			for (String[] m : malformed) {
+				ObjectNode section = (ObjectNode) new ObjectMapper().readTree(
+						"{\"num_experts_per_tok\":2,\"norm_topk_prob\":true,\"rope_theta\":1000000,"
+								+ "\"rms_norm_eps\":1e-6}");
+				section.setAll((ObjectNode) new ObjectMapper().readTree("{" + m[0] + "}"));
+				try {
+					Qwen3MoeConfig.fromCheckpoint(checkpoint, section, 32);
+					Assert.fail("a section with " + m[0] + " was accepted");
+				} catch (IllegalArgumentException expected) {
+					Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("'" + m[1] + "'"));
+				}
+			}
 		}
 	}
 

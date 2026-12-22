@@ -79,8 +79,9 @@ message WaveDetailData {
   // Estimated and/or user-corrected tempo. Additive.
   optional TempoEstimate tempo = 26;
 
-  // Where this sample came from, recorded as provided. Additive.
-  optional SampleOrigin origin = 27;
+  // Every place this sample's content was obtained from, in the order they were
+  // recorded, each as provided. Empty when nothing is known.
+  repeated SampleOrigin origins = 27;
 
   // The key estimator version the computed key was produced under (empty when
   // never estimated); lets an improved estimator tell which computed keys are
@@ -241,6 +242,18 @@ message FeatureSet {
   int32 feature_frame_count = 5;
   CollectionData feature_data = 6;
   map<string, double> similarities = 7;
+}
+
+// Origins recorded for content that had no record yet, kept beside the records
+// so they can be applied when the record is first created, even after a relaunch.
+message PendingOrigins {
+  repeated PendingOrigin entries = 1;
+}
+
+// One pending origin and the content identifier it belongs to.
+message PendingOrigin {
+  string identifier = 1;
+  SampleOrigin origin = 2;
 }
 
 message PrototypeIndex {

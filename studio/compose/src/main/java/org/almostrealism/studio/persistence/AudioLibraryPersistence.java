@@ -830,7 +830,9 @@ public class AudioLibraryPersistence {
 		data.setKeyEstimatorVersion(details.getKeyEstimatorVersion());
 		data.setTempoEstimatorVersion(details.getTempoEstimatorVersion());
 		data.setHistory(details.getHistory());
-		if (details.hasOrigin()) data.setOrigin(encodeOrigin(details.getOrigin()));
+		for (SampleOrigin origin : details.getOrigins().all()) {
+			data.addOrigins(encodeOrigin(origin));
+		}
 		if (audioPrecision != null) {
 			data.setData(CollectionEncoder.encode(details.getData(), audioPrecision));
 		}
@@ -953,7 +955,9 @@ public class AudioLibraryPersistence {
 		details.setKeyEstimatorVersion(data.getKeyEstimatorVersion());
 		details.setTempoEstimatorVersion(data.getTempoEstimatorVersion());
 		details.setHistory(data.getHistory());
-		if (data.hasOrigin()) details.setOrigin(decodeOrigin(data.getOrigin()));
+		for (Audio.SampleOrigin origin : data.getOriginsList()) {
+			details.getOrigins().add(decodeOrigin(origin));
+		}
 		if (data.hasData()) details.setData(CollectionEncoder.decode(data.getData()));
 		return details;
 	}
@@ -1145,7 +1149,7 @@ public class AudioLibraryPersistence {
 	 * @param origin the origin to encode
 	 * @return the encoded origin
 	 */
-	private static Audio.SampleOrigin encodeOrigin(SampleOrigin origin) {
+	static Audio.SampleOrigin encodeOrigin(SampleOrigin origin) {
 		Audio.SampleOrigin.Builder out = Audio.SampleOrigin.newBuilder();
 		if (origin.sourceName() != null) out.setSourceName(origin.sourceName());
 		if (origin.packName() != null) out.setPackName(origin.packName());
@@ -1159,7 +1163,7 @@ public class AudioLibraryPersistence {
 	 * @param data the protobuf origin
 	 * @return the decoded origin
 	 */
-	private static SampleOrigin decodeOrigin(Audio.SampleOrigin data) {
+	static SampleOrigin decodeOrigin(Audio.SampleOrigin data) {
 		return new SampleOrigin(
 				data.hasSourceName() ? data.getSourceName() : null,
 				data.hasPackName() ? data.getPackName() : null,

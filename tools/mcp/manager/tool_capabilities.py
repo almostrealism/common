@@ -112,6 +112,7 @@ EXCLUDED_TOOLS = (
     "workspace_secret_list_names",
     "workspace_secret_render_file",
     "workstream_introspect",
+    "action_log_query",
     "channel_update",
     "job_syndicate",
 )
