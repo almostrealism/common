@@ -135,7 +135,8 @@ public final class BlockedEndpointHandler {
             return errorResponse.apply("Unknown block category: " + category
                     + "; expected one of " + BlockReport.CATEGORIES);
         }
-        // TODO(review): non-string label values are dropped silently, so {"gpu":true} is accepted with that label missing.
+        // Non-string label values are dropped; rejecting them is the tracker follow-up
+        // "Reject non-string rerunLabels values in the job blocked endpoint".
         Map<String, String> rerunLabels = JsonFieldExtractor.extractStringObject(body, RERUN_LABELS_FIELD);
         if (JsonFieldExtractor.hasField(body, RERUN_LABELS_FIELD)) {
             String refusal = requestRerun(jobId, category, rerunLabels);

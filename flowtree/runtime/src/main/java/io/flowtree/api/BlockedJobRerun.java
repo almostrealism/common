@@ -152,7 +152,8 @@ final class BlockedJobRerun implements JobCompletionListener, ConsoleFeatures {
             labels.forEach(required::put);
             body.put("workstreamId", workstreamId);
             body.put("automated", true);
-            // TODO(review): rerunOf reaches only the stored submit body; thread it onto CodingAgentJobFactory and the job record.
+            // rerunOf reaches only the submit body; the tracker follow-up "Thread rerunOf through
+            // CodingAgentJobFactory, the job, the codec and the job record" carries it further.
             body.put(RERUN_OF, jobId);
             return body.toString();
         }
