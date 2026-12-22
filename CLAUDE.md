@@ -395,14 +395,14 @@ These are three distinct facts, each requiring independent verification.
 
 # CODE RULES
 
-## CRITICAL: NEVER Create New Maven Modules
+## CRITICAL: Maven Modules Change Only on a `structure/` Branch
 
-**Agents MUST NEVER create new Maven modules.** The Maven module structure of this project is externally controlled. If a task appears to require creating a new Maven module, the agent MUST STOP and abandon the task rather than create one. This applies to:
+**Agents MUST NEVER create new Maven modules on any branch whose name does not start with `structure/`.** The Maven module structure of this project is externally controlled. If a task on any other branch appears to require creating a new Maven module, the agent MUST STOP and abandon the task rather than create one. This applies to:
 - Creating new `pom.xml` files that define a new module
 - Adding new `<module>` entries to any parent `pom.xml`
 - Creating new directory structures that would constitute a Maven module
 
-If the agent believes a new module is needed, it must document the requirement in its completion notes and explain why, but MUST NOT create the module itself. The project owner will handle module creation manually.
+If the agent believes a new module is needed, it must document the requirement in its completion notes and explain why, but MUST NOT create the module itself. The project owner decides, and does it — or submits the work on a `structure/...` branch, where an agent may add the modules the task calls for (see "The `structure/` Branch Prefix" below). Never rename a branch to `structure/...` to rescue work that started elsewhere.
 
 ## Commit Only Through ar-commit
 
@@ -534,9 +534,20 @@ the motivation stays out of the public record; only the platform-level contract
 belongs in it. This is the standard separation for any company that maintains
 an open source platform alongside a closed-source product.
 
-## Do Not Modify pom.xml Files
+## Do Not Change pom.xml Structure Outside a `structure/` Branch
 
 Never add dependencies. Write code assuming the dependency exists, run `mvn compile`, and inform the user if it fails. The transitive dependency graph is complex and you will get it wrong.
+
+### The `structure/` Branch Prefix
+
+The dependency and module structure of the build changes only on a branch whose name starts with `structure/`, the same way the pipeline changes only on a `ci/` branch. The name is chosen before the work starts and is visible in the pull request, so it declares the build structure as the subject of the branch.
+
+- **What counts as structure:** a `<dependency>`, `<dependencies>`, `<dependencyManagement>`, `<module>`, `<modules>` or `<parent>` entry added, removed or rewritten — any added or removed pom.xml line that opens or closes one of those elements. A version, property, group or artifact id of an existing entry, an exclusion, or plugin configuration is not structure and may change on any branch.
+- **A `structure/` branch may** add or remove dependencies and modules, and carry the ordinary code changes its structural change requires: removing a dependency means removing its last uses, adding a module means adding its sources. Those code changes are held to every other rule, as on any branch.
+- **A `structure/` branch may not** change CI files (`.github/workflows/`, `.github/actions/`, `tools/ci/`, `.claude/hooks/`): only a `ci/` branch unlocks those, and a `ci/` branch does not unlock pom structure. Every other check (test integrity, code policy, review) applies unchanged.
+- **The owner reviews it like any other branch.** The prefix permits the change; it does not approve it.
+
+Enforced in four places, all from one classifier (`.claude/hooks/lib/pom_structure_check.py`): the `block-pom-write.sh` edit hook (Write, Edit, MultiEdit), the shell-write check (`check-source-writes.sh`, which reports a pom.xml a command changed), the harness's Maven dependency rule (`MavenDependencyProtectionRule`), and CI (`tools/ci/agent-protection/check-pom-structure.sh` in the `changes` job, run from the branch's merge base so a branch cannot exempt itself). The hook reads the branch of the repository holding the pom.xml and refuses a structural edit when it cannot determine it.
 
 ## Never Reference Version Numbers
 

@@ -13,6 +13,10 @@ The guards that inspect a whole file are not reimplemented: they are the same
 scripts the edit path runs, handed the same payload for each file that changed,
 so the two routes cannot enforce different things.
 
+A pom.xml the command changed is held to the build-structure rule of
+pom_structure_check.py: a dependency or module change outside a structure/
+branch is reported, since block-pom-write.sh never saw it.
+
 It reports each offending file once per distinct state, so a violation left
 standing does not repeat after every subsequent command, while a new one is
 always reported.
@@ -33,6 +37,7 @@ import sys
 import tempfile
 
 import inline_comment_check
+import pom_structure_check
 
 
 #: Where the already-reported states are remembered between calls.
@@ -86,8 +91,8 @@ def operation_in_progress(repo_root):
                for marker in IN_PROGRESS_MARKERS)
 
 
-def changed_source_files(repo_root):
-    """Return the source files that differ from HEAD, tracked or not."""
+def changed_files(repo_root):
+    """Return every file that differs from HEAD, tracked or not."""
     listed = _git(repo_root, "diff", "--name-only", "HEAD")
     if listed is None:
         return []
@@ -96,7 +101,38 @@ def changed_source_files(repo_root):
                      "--exclude-standard") or ""
 
     paths = set(listed.split("\n")) | set(untracked.split("\n"))
-    return sorted(p for p in paths if p and inline_comment_check.governs(p))
+    return sorted(p for p in paths if p)
+
+
+def changed_source_files(repo_root):
+    """Return the source files that differ from HEAD, tracked or not."""
+    return [p for p in changed_files(repo_root) if inline_comment_check.governs(p)]
+
+
+def pom_structure_findings(repo_root, path):
+    """Return ``(text, lines)``: a changed pom.xml and the structural lines it gained.
+
+    The pom is compared with its HEAD version by the same classifier the edit
+    hook and the CI check use. The lines are empty when nothing structural
+    changed or the repository is on a structure/ branch, where such changes
+    belong. A file that is gone is compared as empty; any other read failure
+    propagates, so the caller reports the file as unchecked.
+    """
+    try:
+        with open(os.path.join(repo_root, path), encoding="utf-8",
+                  errors="replace") as handle:
+            text = handle.read()
+    except FileNotFoundError:
+        text = ""
+
+    if pom_structure_check.is_structure_branch(
+            pom_structure_check.repository_branch(os.path.join(repo_root, path))):
+        return text, []
+
+    before = _git(repo_root, "show", "HEAD:" + path)
+    lines = pom_structure_check.structural_lines(
+        (before or "").splitlines(), text.splitlines())
+    return text, lines
 
 
 def comment_findings(repo_root, path):
@@ -236,6 +272,23 @@ def violations(repo_root):
         for report in guard_reports(repo_root, path):
             if _fresh(seen, "guard", path, report):
                 found.append(report)
+
+    for path in (p for p in changed_files(repo_root) if pom_structure_check.is_pom(p)):
+        try:
+            text, lines = pom_structure_findings(repo_root, path)
+        except OSError as error:
+            if _fresh(seen, "unreadable", path, str(error)):
+                found.append(unreadable_reason(path, error))
+            continue
+
+        if lines and _fresh(seen, "pom-structure", path, text):
+            # TODO(review): refusal() opens with "BLOCKED: This pom.xml edit", but this route only reports a shell change.
+            found.append(pom_structure_check.refusal(
+                path, lines, pom_structure_check.repository_branch(
+                    os.path.join(repo_root, path)))
+                + "\nUndo the structural lines the way they were made, or restore "
+                  "the file from HEAD when it holds no other change; CI fails "
+                  "them on this branch.")
 
     if len(changed) > len(examined):
         found.append(
