@@ -48,9 +48,10 @@ import java.util.Base64;
  * <p>A worker image built before this framing (an install run with {@code --no-build}
  * keeps the image it already has) writes the earlier result line instead: the same
  * marked prefix, then the agent exit code and the Base64 session id, prompt and output
- * separated by single spaces, where the current line carries a single Base64 value. {@link #parseLine(String)} still accepts that
- * line and restores it as the {@link CodingAgentJobOutput} it was copied from, with an
- * absent session id or prompt as the empty string the earlier format wrote for it.
+ * separated by single spaces, where the current line carries a single Base64 value.
+ * {@link #parseLine(String)} still accepts that line and restores it as the
+ * {@link CodingAgentJobOutput} it was copied from, with an absent session id or prompt
+ * as the empty string the earlier format wrote for it.
  * The reverse is not readable: a host running code from before this framing ignores the
  * new result line, so the worker image must never be newer than the host Server, which
  * the host install ensures by building the images and swapping the Server together.</p>

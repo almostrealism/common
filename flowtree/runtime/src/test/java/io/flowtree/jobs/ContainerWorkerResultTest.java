@@ -112,6 +112,22 @@ public class ContainerWorkerResultTest extends TestSuiteBase {
 		Assert.assertEquals("out\nput", output.getOutput());
 	}
 
+	/**
+	 * An earlier worker image wrote an absent session id, prompt or output as an empty
+	 * Base64 value, leaving adjacent separators; those fields are restored as empty strings.
+	 */
+	@Test(timeout = 10000)
+	public void previousFrameWithEmptyFieldsIsDecoded() {
+		ContainerWorkerResult restored = ContainerWorkerResult.parseLine("\u0001flowtree-worker-result -1   ");
+
+		Assert.assertNotNull("an earlier result line with empty fields must still parse", restored);
+		CodingAgentJobOutput output = (CodingAgentJobOutput) restored.jobOutput();
+		Assert.assertEquals(-1, output.getExitCode());
+		Assert.assertEquals("", output.getSessionId());
+		Assert.assertEquals("", output.getPrompt());
+		Assert.assertEquals("", output.getOutput());
+	}
+
 	/** A malformed line in the earlier result format, or one without the marker, is not a result. */
 	@Test(timeout = 10000)
 	public void malformedPreviousFrameIsNotAResult() {
