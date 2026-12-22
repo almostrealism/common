@@ -24,4 +24,28 @@
 			<artifactId>sentencepiece</artifactId>
 		</dependency>
 	</dependencies>
+
+	<build>
+		<plugins>
+			<plugin>
+				<groupId>org.apache.maven.plugins</groupId>
+				<artifactId>maven-enforcer-plugin</artifactId>
+				<executions>
+					<!--
+					DJL's api, which sentencepiece depends on, declares Gson as a compile
+					dependency and reads its JSON with it, so Gson stays on this module's
+					classpath through DJL. Only the transitive ban is skipped here:
+					declaring Gson directly is still refused, and BannedJsonLibraryDetector
+					still refuses any use of it in this module's own sources.
+					-->
+					<execution>
+						<id>ban-gson-transitive</id>
+						<configuration>
+							<skip>true</skip>
+						</configuration>
+					</execution>
+				</executions>
+			</plugin>
+		</plugins>
+	</build>
 </project>
