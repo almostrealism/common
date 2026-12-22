@@ -30,6 +30,7 @@ import io.flowtree.workstream.Workstream;
 import io.flowtree.slack.SlackListener;
 import io.flowtree.slack.SlackNotifier;
 import io.flowtree.slack.NotifierRegistry;
+import org.almostrealism.io.JsonString;
 
 /**
  * Handles the workstream archive / unarchive / delete endpoints
@@ -148,7 +149,7 @@ final class WorkstreamLifecycleHandler {
                 .append("\",\"slackChannelArchived\":").append(slackChannelArchived);
         if (slackError != null) {
             json.append(",\"slackChannelArchiveError\":")
-                    .append(FlowTreeApiEndpoint.escapeJsonValue(slackError));
+                    .append(new JsonString(slackError));
         }
         json.append("}");
         return NanoHTTPD.newFixedLengthResponse(Response.Status.OK,
