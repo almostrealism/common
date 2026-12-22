@@ -346,6 +346,39 @@ def _stalled_job_counts(entries: list) -> dict:
     return counts
 
 
+def _pending_rescues_warning(rescues: list) -> str:
+    """Describe a workstream's rescued jobs, separating those still undecided.
+
+    A rescue whose ``laterSuccess`` is false is work no job on the branch has
+    committed since, so it waits on a person to accept or discard it. One
+    whose ``laterSuccess`` is true was followed by a successful job, which may
+    already have redone or dropped that work, so the warning says only that it
+    should be checked before it is discarded, not that it is uncommitted.
+
+    Args:
+        rescues: The rescue entries returned by the controller.
+
+    Returns:
+        The warning text naming every rescue and its ``rescueRef``.
+    """
+    def describe(entries):
+        return ", ".join(f"{r.get('jobId')} at {r.get('rescueRef')}" for r in entries)
+
+    undecided = [r for r in rescues if not r.get("laterSuccess")]
+    superseded = [r for r in rescues if r.get("laterSuccess")]
+    parts = []
+    if undecided:
+        parts.append(f"{len(undecided)} failed job(s) left rescued work that no "
+                     f"later job has committed: {describe(undecided)}.")
+    if superseded:
+        parts.append(f"{len(superseded)} failed job(s) left rescued work that a "
+                     "later successful job may already have redone or dropped: "
+                     f"{describe(superseded)}.")
+    parts.append("Accept or discard each; a refused one names the rule in "
+                 "validationRefusal.")
+    return " ".join(parts)
+
+
 @mcp.tool()
 def workstream_get_status(workstream_id: str, period: str = "weekly",
                           include_active_jobs: bool = True) -> dict:
@@ -439,17 +472,10 @@ def workstream_get_status(workstream_id: str, period: str = "weekly",
                 )
 
         # Failed jobs whose work waits on a rescue branch or patch for a decision.
-        # TODO(review): the list includes laterSuccess=True rescues, yet the warning says no job committed them.
-        rescues =server._controller_get(f"/api/workstreams/{workstream_id}/rescues")
+        rescues = server._controller_get(f"/api/workstreams/{workstream_id}/rescues")
         if isinstance(rescues, list) and rescues:
             result["pending_rescues"] = rescues
-            result["pending_rescues_warning"] = (
-                f"{len(rescues)} failed job(s) left rescued work that no job has "
-                "committed: " + ", ".join(
-                    f"{r.get('jobId')} at {r.get('rescueRef')}" for r in rescues)
-                + ". Accept or discard each; a refused one names the rule in "
-                "validationRefusal."
-            )
+            result["pending_rescues_warning"] = _pending_rescues_warning(rescues)
 
         # Open-PR labels, from the workstream's own repoUrl/defaultBranch only
         # (no local-git fallback). Best-effort: a missing repository or a

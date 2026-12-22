@@ -452,6 +452,51 @@ class TestWorkstreamGetStatus(unittest.TestCase):
         result = server.workstream_get_status(workstream_id="ws-test")
         self.assertEqual([rescue], result["pending_rescues"])
         self.assertIn("rescue/j-refused", result["pending_rescues_warning"])
+        self.assertIn("1 failed job(s) left rescued work that no later job has "
+                      "committed", result["pending_rescues_warning"])
+        self.assertNotIn("may already have", result["pending_rescues_warning"])
+
+    @patch.object(server, "_controller_get")
+    def test_superseded_rescue_is_not_called_uncommitted(self, mock_get):
+        _grant_all_scopes()
+        rescues = [
+            {"jobId": "j-open", "rescueRef": "rescue/j-open", "laterSuccess": False},
+            {"jobId": "j-old", "rescueRef": "rescue/j-old", "laterSuccess": True},
+        ]
+
+        def side_effect(path, *args, **kwargs):
+            if path.endswith("/rescues"):
+                return rescues
+            if "/jobs/" in path:
+                return []
+            return {"thisWeek": {}, "lastWeek": {}}
+
+        mock_get.side_effect = side_effect
+        warning = server.workstream_get_status(
+            workstream_id="ws-test")["pending_rescues_warning"]
+        self.assertIn("1 failed job(s) left rescued work that no later job has "
+                      "committed: j-open at rescue/j-open.", warning)
+        self.assertIn("1 failed job(s) left rescued work that a later successful "
+                      "job may already have redone or dropped: j-old at "
+                      "rescue/j-old.", warning)
+
+    @patch.object(server, "_controller_get")
+    def test_only_superseded_rescues_omit_the_uncommitted_claim(self, mock_get):
+        _grant_all_scopes()
+        rescue = {"jobId": "j-old", "rescueRef": "rescue/j-old", "laterSuccess": True}
+
+        def side_effect(path, *args, **kwargs):
+            if path.endswith("/rescues"):
+                return [rescue]
+            if "/jobs/" in path:
+                return []
+            return {"thisWeek": {}, "lastWeek": {}}
+
+        mock_get.side_effect = side_effect
+        result = server.workstream_get_status(workstream_id="ws-test")
+        self.assertEqual([rescue], result["pending_rescues"])
+        self.assertNotIn("no later job has committed", result["pending_rescues_warning"])
+        self.assertIn("j-old at rescue/j-old", result["pending_rescues_warning"])
 
     @patch.object(server, "_controller_get")
     def test_no_rescues_omits_the_key(self, mock_get):
