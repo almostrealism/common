@@ -61,6 +61,7 @@ _SCRIPTS = [
     "entrypoint.sh",
     "../rebuild.sh",
     "host/account-worker.sh",
+    "host/check-mcp.sh",
 ]
 
 _FAKE_SYSTEMCTL = r"""#!/bin/bash
@@ -126,9 +127,23 @@ exit 0
 """
 
 _FAKE_SUDO = r"""#!/bin/bash
-# Records its arguments to ${FAKE_SUDO_LOG} and exits ${FAKE_SUDO_EXIT:-0}.
+# Records its arguments to ${FAKE_SUDO_LOG} and exits ${FAKE_SUDO_EXIT:-0},
+# or ${FAKE_SUDO_MCP_EXIT:-0} for an account worker's `mcp` mode.
 echo "$*" >> "${FAKE_SUDO_LOG:?}"
+case " $* " in
+    *" mcp "*) exit "${FAKE_SUDO_MCP_EXIT:-0}" ;;
+esac
 exit "${FAKE_SUDO_EXIT:-0}"
+"""
+
+
+_FAKE_HOST_ENVIRONMENT = r"""#!/usr/bin/env python3
+# Stands in for tools/mcp/host_environment.py: records its mode and exits
+# ${FAKE_MCP_<MODE>_EXIT:-0}.
+import os, sys
+with open(os.environ["FAKE_MCP_LOG"], "a") as log:
+    log.write(" ".join(sys.argv[1:]) + "\n")
+sys.exit(int(os.environ.get("FAKE_MCP_%s_EXIT" % sys.argv[1].upper(), "0")))
 """
 
 
@@ -185,15 +200,23 @@ class _InstallFixture(unittest.TestCase):
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             shutil.copy2(os.path.join(_LINUX_DIR, name), dest)
         os.makedirs(os.path.join(agent, "host"), exist_ok=True)
-        for name in ("install-lib.sh", "account-worker.sh"):
+        for name in ("install-lib.sh", "account-worker.sh", "check-mcp.sh"):
             shutil.copy2(os.path.join(_AGENT_DIR, "host", name),
                          os.path.join(agent, "host", name))
+        self.check_mcp_sh = os.path.join(agent, "host", "check-mcp.sh")
         module = os.path.join(repo, "flowtree", "runtime")
         _write(os.path.join(module, "conf", "agent.properties"), "server.port=-1\n")
         _write(os.path.join(module, "target", "ar-flowtree-runtime-1.0.jar"), "jar")
         _write(os.path.join(module, "target", "ar-flowtree-runtime-1.0-sources.jar"), "src")
         _write(os.path.join(module, "target", "dependency", "dep-1.0.jar"), "dep")
         self.install_sh = os.path.join(agent, "linux", "install.sh")
+        # The MCP sources install.sh stages, with a stand-in host_environment.py.
+        _write(os.path.join(repo, ".mcp.json"), '{"mcpServers": {}}\n')
+        _write(os.path.join(repo, ".claude", "settings.json"), "{}\n")
+        _write(os.path.join(repo, "docs", "mcp", "server.py"), "")
+        _write(os.path.join(repo, "tools", "mcp", "requirements.txt"), "mcp\n")
+        _write(os.path.join(repo, "tools", "mcp", "host_environment.py"), _FAKE_HOST_ENVIRONMENT, True)
+        self.mcp_log = os.path.join(self.tmp, "mcp.log")
 
         self.home = os.path.join(self.tmp, "home")
         self.agent_home = os.path.join(self.home, "flowtree-agent")
@@ -247,6 +270,7 @@ class _InstallFixture(unittest.TestCase):
             "HOME": self.home,
             "FAKE_SYSTEMD_STATE": self.state,
             "FAKE_SUDO_LOG": self.sudo_log,
+            "FAKE_MCP_LOG": self.mcp_log,
             "FLOWTREE_AGENT_HOME": self.agent_home,
             "CONNECT_TIMEOUT_SECONDS": timeout_seconds,
         }
@@ -358,6 +382,95 @@ class RenderedUnitTests(_InstallFixture):
         result = self.run_install(timeout_seconds="1")
         self.assertEqual(1, result.returncode)
         self.assertIn("did not connect to controller:7766", result.stderr)
+
+
+class McpProvisioningTests(_InstallFixture):
+    """install.sh provisions the MCP servers' venv for every account and stops,
+    before the swap, when a server does not start; check-mcp.sh only checks."""
+
+    def mcp_calls(self):
+        return _read(self.mcp_log).splitlines() if os.path.exists(self.mcp_log) else []
+
+    def sudo_calls(self):
+        return _read(self.sudo_log).splitlines() if os.path.exists(self.sudo_log) else []
+
+    def run_check(self, summary=None, **env_overrides):
+        env = {"PATH": self.bin + os.pathsep + "/usr/bin:/bin", "HOME": self.home,
+               "FAKE_SUDO_LOG": self.sudo_log, "FAKE_MCP_LOG": self.mcp_log,
+               "FLOWTREE_AGENT_HOME": self.agent_home}
+        if summary:
+            env["GITHUB_STEP_SUMMARY"] = summary
+        env.update(env_overrides)
+        return subprocess.run(["bash", self.check_mcp_sh], capture_output=True, text=True,
+                              env=env, timeout=60)
+
+    def test_install_stages_the_sources_then_installs_and_checks(self):
+        self.render()
+        source = os.path.join(self.agent_home, "mcp")
+        self.assertEqual(["install --source %s" % source, "check --source %s" % source], self.mcp_calls())
+        for staged in (".mcp.json", ".claude/settings.json", "tools/mcp/requirements.txt", "docs/mcp/server.py"):
+            self.assertTrue(os.path.isfile(os.path.join(source, staged)), staged)
+        self.assertFalse(os.path.exists(os.path.join(self.agent_home, "mcp.staging")))
+
+    def test_a_server_that_does_not_start_stops_the_install_before_the_swap(self):
+        result = self.run_install(FAKE_MCP_CHECK_EXIT="1")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("the MCP servers do not start for", result.stderr)
+        self.assertNotIn("is not registered", result.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.agent_home, "lib")))
+
+    def test_a_failed_requirements_install_is_not_followed_by_a_check(self):
+        result = self.run_install(FAKE_MCP_INSTALL_EXIT="1")
+        self.assertEqual(1, result.returncode)
+        self.assertEqual(1, len(self.mcp_calls()))
+        self.assertTrue(self.mcp_calls()[0].startswith("install "))
+
+    def test_each_account_node_is_provisioned_through_the_account_worker(self):
+        _write(os.path.join(self.agent_home, "nodes.properties"),
+               "nodes.0.kind=native\nnodes.1.kind=account\nnodes.1.account=agent1\n")
+        self.render()
+        script = os.path.join(self.agent_home, "bin", "account-worker.sh")
+        self.assertIn("-n -H -u agent1 -- %s mcp install-and-check" % script, self.sudo_calls())
+
+    def test_an_account_whose_servers_do_not_start_stops_the_install(self):
+        _write(os.path.join(self.agent_home, "nodes.properties"),
+               "nodes.0.kind=account\nnodes.0.account=agent1\n")
+        result = self.run_install(FAKE_SUDO_MCP_EXIT="1")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("for account(s) agent1", result.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.agent_home, "lib")))
+
+    def test_check_only_checks_every_account(self):
+        _write(os.path.join(self.agent_home, "nodes.properties"),
+               "nodes.0.kind=account\nnodes.0.account=agent1\n")
+        summary = os.path.join(self.tmp, "summary.md")
+        result = self.run_check(summary)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(["check --source %s --summary %s" % (os.path.join(self.agent_home, "mcp"), summary)],
+                         self.mcp_calls())
+        script = os.path.join(self.agent_home, "bin", "account-worker.sh")
+        self.assertEqual(["-n -H -u agent1 -- %s mcp check" % script], self.sudo_calls())
+        self.assertIn("MCP servers for account agent1", _read(summary))
+
+    def test_check_fails_naming_the_host_when_a_server_does_not_start(self):
+        result = self.run_check(FAKE_MCP_CHECK_EXIT="1")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("on host ", result.stderr)
+        self.assertIn("not every MCP server starts", result.stderr)
+
+    def test_check_of_a_host_with_no_install_directory_fails(self):
+        result = self.run_check(FLOWTREE_AGENT_HOME=os.path.join(self.tmp, "missing"))
+        self.assertEqual(1, result.returncode)
+        self.assertIn("no host Server is installed", result.stderr)
+
+    def test_each_installer_provisions_after_the_account_check_and_before_the_swap(self):
+        for installer in ("macos/install.sh", "linux/install.sh"):
+            text = _read(os.path.join(_AGENT_DIR, installer))
+            accounts = text.find('\nrequire_account_access "${AGENT_HOME}/lib.staging"\n')
+            provision = text.find("\nprovision_mcp_environments\n")
+            swap = text.find("\nstage_runtime\n")
+            self.assertGreater(provision, accounts, installer)
+            self.assertGreater(swap, provision, installer)
 
 
 class PreconditionTests(_InstallFixture):
@@ -667,7 +780,8 @@ class PreconditionTests(_InstallFixture):
         self.assertIn("is not registered", result.stderr)
         script = os.path.join(self.agent_home, "bin", "account-worker.sh")
         self.assertEqual(["-n -H -u agent0 -- %s check %s"
-                          % (script, os.path.join(self.agent_home, "lib.staging"))],
+                          % (script, os.path.join(self.agent_home, "lib.staging")),
+                          "-n -H -u agent0 -- %s mcp install-and-check" % script],
                          _read(self.sudo_log).splitlines())
         self.assertEqual(_read(os.path.join(_AGENT_DIR, "host", "account-worker.sh")), _read(script))
         self.assertTrue(os.access(script, os.X_OK))
@@ -1015,6 +1129,53 @@ class AccountWorkerScriptTests(unittest.TestCase):
         result = self.script("start")
         self.assertEqual(2, result.returncode)
         self.assertIn("check [<lib>]", result.stderr)
+
+    def installed_worker(self):
+        """Copies the worker to an install-like tree with a stand-in host_environment.py beside it."""
+        home = os.path.join(self.tmp, "agent-home")
+        worker = os.path.join(home, "bin", "account-worker.sh")
+        os.makedirs(os.path.dirname(worker))
+        shutil.copy2(os.path.join(_AGENT_DIR, "host", "account-worker.sh"), worker)
+        _write(os.path.join(home, "mcp", "tools", "mcp", "host_environment.py"), _FAKE_HOST_ENVIRONMENT, True)
+        return home, worker
+
+    def run_mcp(self, worker, mode, **env):
+        log = os.path.join(self.tmp, "mcp.log")
+        result = subprocess.run(["bash", worker, "mcp", mode], capture_output=True, text=True, timeout=60,
+                                env=dict({"HOME": self.home, "PATH": "/usr/bin:/bin", "FAKE_MCP_LOG": log}, **env))
+        result.calls = _read(log).splitlines() if os.path.exists(log) else []
+        return result
+
+    def test_mcp_install_and_check_provisions_then_checks_from_the_staged_sources(self):
+        home, worker = self.installed_worker()
+        result = self.run_mcp(worker, "install-and-check")
+        self.assertEqual(0, result.returncode, result.stderr)
+        source = os.path.join(home, "mcp")
+        self.assertEqual(["install --source %s" % source, "check --source %s" % source], result.calls)
+
+    def test_mcp_check_installs_nothing(self):
+        _, worker = self.installed_worker()
+        result = self.run_mcp(worker, "check")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(1, len(result.calls))
+        self.assertTrue(result.calls[0].startswith("check "))
+
+    def test_mcp_failed_install_is_not_followed_by_a_check(self):
+        _, worker = self.installed_worker()
+        result = self.run_mcp(worker, "install-and-check", FAKE_MCP_INSTALL_EXIT="1")
+        self.assertNotEqual(0, result.returncode)
+        self.assertEqual(1, len(result.calls))
+
+    def test_mcp_of_an_unknown_mode_prints_usage(self):
+        _, worker = self.installed_worker()
+        result = self.run_mcp(worker, "upgrade")
+        self.assertEqual(2, result.returncode)
+        self.assertIn("mcp <install-and-check|check>", result.stderr)
+
+    def test_mcp_without_staged_sources_fails(self):
+        result = self.script("mcp", "check")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("the installer stages it", result.stderr)
 
 
 class AgentToolPathTests(unittest.TestCase):

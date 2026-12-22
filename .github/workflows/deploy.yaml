@@ -109,7 +109,8 @@ jobs:
       # fleet scripts' --instance grammar and matching the variable's name,
       # the account in their --user grammar and never root. While the old shared
       # FLOWTREE_AGENT_HOSTS variable still exists its migration is unfinished,
-      # so the hosts it lists may be missing here: that refuses too.
+      # so the hosts it lists may be missing here: that refuses too. The rules
+      # live in tools/ci/agent_hosts.py, shared with agent-host-mcp-check.yaml.
       - name: Collect the agent hosts to deploy to
         id: hosts
         if: env.DEPLOY_AGENTS == 'true'
@@ -117,29 +118,7 @@ jobs:
           REPOSITORY_VARIABLES: ${{ toJSON(vars) }}
         run: |
           status=0
-          python3 - 2>/dev/null <<'PY' || status=$?
-          import json, os, re, sys
-          prefix = "FLOWTREE_AGENT_HOST_"
-          variables = json.loads(os.environ["REPOSITORY_VARIABLES"])
-          if any(k.upper() == "FLOWTREE_AGENT_HOSTS" for k in variables):
-              sys.exit(2)
-          found = {k: v for k, v in variables.items() if k.upper().startswith(prefix)}
-          def valid(name, h):
-              return (isinstance(h, dict) and sorted(h) == ["account", "os", "server"]
-                      and isinstance(h["server"], str)
-                      and re.fullmatch(r"[a-z0-9][a-z0-9-]*", h["server"]) is not None
-                      and name.upper() == prefix + h["server"].upper().replace("-", "_")
-                      and isinstance(h["account"], str)
-                      and re.fullmatch(r"[a-z_][a-z0-9._-]*", h["account"]) is not None
-                      and h["account"] != "root"
-                      and h["os"] in ("macos", "linux"))
-          hosts = [json.loads(v) for v in found.values()]
-          if not hosts or not all(valid(n, h) for n, h in zip(found, hosts)):
-              sys.exit(1)
-          hosts.sort(key=lambda h: h["server"])
-          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-              out.write("hosts=" + json.dumps(hosts, separators=(",", ":")) + "\n")
-          PY
+          python3 tools/ci/agent_hosts.py 2>/dev/null || status=$?
           if [ "${status}" -eq 2 ]; then
             echo "::error::The old FLOWTREE_AGENT_HOSTS variable still exists, so its migration to FLOWTREE_AGENT_HOST_<SERVER> variables is unfinished and a deploy could leave unmigrated hosts on the old build. Run the migration in docs/ci/deployment.md until it deletes FLOWTREE_AGENT_HOSTS, or dispatch with redeploy_agents=false to deploy the controller stack alone." >&2
             exit 1
@@ -497,6 +476,16 @@ jobs:
         run: |
           [ -n "${FLOWTREE_AGENT_HOME}" ] || unset FLOWTREE_AGENT_HOME
           EXPECTED_SHA="$(git rev-parse HEAD)" ./tools/ci/agent-e2e/verify-deployed-build.sh verify
+
+      # install.sh already refuses to swap in a runtime when an MCP server does
+      # not start; this re-checks the installed host as its jobs will see it, for
+      # the host Server's account and every account Node, and writes the
+      # per-server result to the job summary. A failure names the host, account
+      # and server (flowtree/runtime/agent/host/check-mcp.sh).
+      - name: Verify every MCP server starts on this host
+        run: |
+          [ -n "${FLOWTREE_AGENT_HOME}" ] || unset FLOWTREE_AGENT_HOME
+          ./flowtree/runtime/agent/host/check-mcp.sh
 
       - name: Resume accepting agent jobs
         if: always() && steps.quiesce.outputs.reopen == 'true'
