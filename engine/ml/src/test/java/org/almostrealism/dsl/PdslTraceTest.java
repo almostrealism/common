@@ -17,6 +17,8 @@
 package org.almostrealism.dsl;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.relation.Graph;
+import io.almostrealism.relation.Tree;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.SequentialBlock;
@@ -29,6 +31,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 /**
  * Tests the {@link PdslTrace} hook: that a traced load records every stage and links each built
@@ -199,6 +202,54 @@ public class PdslTraceTest extends TestSuiteBase {
 		Assert.assertEquals("for loop records one child per iteration", 2, loop.getChildren().size());
 		for (PdslTrace.BlockRecord child : loop.getChildren()) {
 			assertSpanWithin(loop.getNode(), child.getNode());
+		}
+	}
+
+	/**
+	 * Each top-level built record of {@code swiglu_ffn}, held as a {@code Tree<BlockRecord>}, is a
+	 * tree in the {@code base/relation} sense: {@link Tree#children()} streams the record and every
+	 * record built within it in build pre-order, {@link Tree#countNodes()} counts the same records,
+	 * {@link Graph#neighbors} of each record is its child list, and the {@code product}, whose
+	 * inline branches nest beneath it, is deeper than a single level.
+	 */
+	@Test(timeout = 120000)
+	public void builtRecordsAreTrees() {
+		PdslTrace trace = traceSwiglu();
+		List<Tree<PdslTrace.BlockRecord>> roots = new ArrayList<>(trace.getBuilt());
+
+		int total = 0;
+		for (PdslTrace.BlockRecord root : trace.getBuilt()) {
+			Tree<PdslTrace.BlockRecord> tree = root;
+			Graph<PdslTrace.BlockRecord> graph = root;
+			List<PdslTrace.BlockRecord> preOrder = new ArrayList<>();
+			appendPreOrder(root, preOrder);
+
+			List<PdslTrace.BlockRecord> streamed = tree.children().collect(Collectors.toList());
+			Assert.assertSame("the subtree stream starts at the root", tree, streamed.get(0));
+			Assert.assertEquals("the subtree stream is the build pre-order", preOrder, streamed);
+			Assert.assertEquals("countNodes counts every record of the build", preOrder.size(), tree.countNodes());
+			for (PdslTrace.BlockRecord record : streamed) {
+				Assert.assertEquals("the neighbors of " + record.getLabel() + " are its children",
+						record.getChildren(), new ArrayList<>(graph.neighbors(record)));
+			}
+			total += tree.countNodes();
+		}
+
+		Tree<PdslTrace.BlockRecord> product = roots.get(1);
+		Assert.assertTrue("the product nests its inline branches beneath it", product.treeDepth() >= 2);
+		Assert.assertTrue("the nested records are counted beyond the three roots", total > roots.size());
+	}
+
+	/**
+	 * Appends {@code record} and then, recursively, each of its children in order.
+	 *
+	 * @param record the subtree root
+	 * @param target the list to append to
+	 */
+	private static void appendPreOrder(PdslTrace.BlockRecord record, List<PdslTrace.BlockRecord> target) {
+		target.add(record);
+		for (PdslTrace.BlockRecord child : record.getChildren()) {
+			appendPreOrder(child, target);
 		}
 	}
 

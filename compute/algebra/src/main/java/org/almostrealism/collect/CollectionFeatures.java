@@ -418,6 +418,10 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * (the output is longer than the inputs' total, leaving a zero tail), inputs are
 	 * zero-padded to the output shape and summed.</p>
 	 *
+	 * <p>Inputs too many for one kernel of the context the concatenation compiles for to
+	 * take as arguments are concatenated in groups, each computed by a kernel of its own (see
+	 * {@link CollectionConcatenateComputation#create(TraversalPolicy, int, Producer[])}).</p>
+	 *
 	 * <p>An input with fewer dimensions than {@code shape} is a single item, repeated over
 	 * the leading dimensions of {@code shape} it lacks (see
 	 * {@link #repeatItems(TraversalPolicy, Producer)}), so a shared value can be concatenated
@@ -481,7 +485,7 @@ public interface CollectionFeatures extends GradientFeatures {
 			// index-select computation applies. (A shorter total leaves an implicit
 			// zero tail that the select form does not represent; only the padded
 			// sum below preserves that.)
-			return new CollectionConcatenateComputation(shape, axis, producers);
+			return CollectionConcatenateComputation.create(shape, axis, producers);
 		}
 
 		return add(IntStream.range(0, shapes.size())
