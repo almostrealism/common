@@ -93,8 +93,8 @@ ready to launch is not waiting for a reviewer to merge it, it is waiting for the
 owner to approve it off draft, so it shows ``ci: ready to launch`` alone and
 never ``ci: ready for review`` beside it. The two are never both on a pull
 request. Beside the other settled stages (``ci: needs attention``,
-``ci: review limit``) the marker is added the way ``ci: stalled`` sits beside a
-stage, without replacing them.
+``ci: owner action``, ``ci: review limit``) the marker is added the way
+``ci: stalled`` sits beside a stage, without replacing them.
 
 The marker is only valid beside a settled stage. A plan an agent is still
 validating, reviewing, testing or fixing is not ready to launch, so the marker
@@ -456,9 +456,10 @@ PLAN_EXCLUDE_PATTERN = "MANAGER_LOG.md"
 # ``ci: implementing`` also carry a non-None ``LABELS`` time budget and so can
 # stall; ``ci: implementing`` is in progress but never stalls, like the
 # ready-to-launch marker it supersedes. The settled stages
-# (``ci: ready for review``, ``ci: needs attention``, ``ci: review limit``)
-# never stall and are where the marker is allowed: on ``ci: needs attention``
-# and ``ci: review limit`` it sits beside the stage; on ``ci: ready for review``
+# (``ci: ready for review``, ``ci: needs attention``, ``ci: owner action``,
+# ``ci: review limit``) never stall and are where the marker is allowed: on
+# ``ci: needs attention``, ``ci: owner action`` and ``ci: review limit`` it
+# sits beside the stage; on ``ci: ready for review``
 # it takes that label's place (see ``wanted_labels``). ``ci: awaiting approval``
 # is the settled stage a draft shows in place of ``ci: ready for review``.
 IN_PROGRESS = frozenset({VALIDATING, AUTO_REVIEW, FULL_TESTS, AUTO_FIX,
@@ -1050,8 +1051,8 @@ def wanted_labels(label, stalled, ready, plan=False, draft=False):
     rather than joining it — a settled draft plan that is ready to launch is
     waiting for the owner to approve it off draft, not for a reviewer to merge
     it — so the two are never both wanted. Beside the other settled stages
-    (``ci: needs attention``, ``ci: review limit``) the marker is added without
-    replacing them.
+    (``ci: needs attention``, ``ci: owner action``, ``ci: review limit``) the
+    marker is added without replacing them.
 
     ``plan`` marks a plan-only branch (``plan_only``): it carries no
     implementation, so it is never ready for review. A plan-only draft follows

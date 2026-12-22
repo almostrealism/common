@@ -106,6 +106,13 @@ class OwnerActionStatusTest(unittest.TestCase):
         self.assertEqual({labels.OWNER_ACTION},
                          labels.wanted_labels(labels.OWNER_ACTION, False, False))
 
+    def test_the_ready_to_launch_marker_sits_beside_owner_action(self):
+        self.assertEqual({labels.OWNER_ACTION, labels.READY_TO_LAUNCH},
+                         labels.wanted_labels(labels.OWNER_ACTION, False, True))
+        self.assertEqual({labels.OWNER_ACTION, labels.READY_TO_LAUNCH},
+                         labels.wanted_labels(labels.OWNER_ACTION, False, True,
+                                              plan=True))
+
     def test_the_label_description_says_what_the_owner_does(self):
         _, description, _ = labels.LABELS[labels.OWNER_ACTION]
         self.assertLessEqual(len(description), 100)
