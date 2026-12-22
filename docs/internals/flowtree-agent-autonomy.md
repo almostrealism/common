@@ -38,7 +38,8 @@ The owner's illustrative best case, nearly as written. It is a sketch, not a spe
    other workstream that originally needed the model, which now has what it needs to continue.
 
 Every step of the sketch appears on the ladder below. Steps 1 and 2 are rungs 2 and 3, step 3 is
-rung 9, step 4 is rungs 4 and 5, and step 5 is rung 11.
+rung 10, step 4 is rungs 4 and 5, and step 5 is rung 12. When the job itself finds out it needs
+other hardware, rung 1 is the shortest form of step 2.
 
 ## What the platform offers today
 
@@ -64,8 +65,9 @@ Paths under `…/` are in `flowtree/runtime/src/main/java/io/flowtree/`. MCP too
   `_require_dispatch_capable`). `controller_update_config` is never granted.
 - **No self-submission.** `workstream_submit_task` refuses a job token's submission to the
   caller's own workstream, because two agent sessions would commit to the same branch at once.
-  The collision guard also refuses a target that has a job in flight unless
-  `queue_behind_inflight` is set.
+  The collision guard also refuses a target that has a job in flight. The `queue_behind_inflight`
+  flag, which lifted that guard without ordering anything, has been removed and is refused
+  (`submit_preflight.removed_queue_flag_refusal`).
 - **Shell jobs.** `workstream_submit_task(job_type="shell", command=...)` runs a command on a
   Node that satisfies the required labels (`ShellCommandJob`, `ShellCommandSubmissionHandler`),
   posts its output as a workstream message and never commits. With `self_notify`, the shell
@@ -91,7 +93,10 @@ Paths under `…/` are in `flowtree/runtime/src/main/java/io/flowtree/`. MCP too
   `JobCostTracker` and `JobStatsStore` record model spend, and `throughput_window` breaks it down.
   Nothing accounts for GPU hours.
 - **Ending a job.** `job_report_blocked` ends a job BLOCKED with a category, when the session
-  ends. No tool cancels a job or hands its Node back early.
+  ends. With category `missing_resource` it may also name, in `rerun_required_labels`, the labels
+  of a Node the work should continue on. The controller then submits the job's original request
+  again on those labels once the job has ended (`BlockedJobRerun`, rung 1). No tool cancels a job
+  or hands its Node back early.
 
 ## The ladder
 
@@ -99,19 +104,33 @@ From simple to ambitious. Each rung says what it needs from the platform, what e
 what is missing. **Today** means it can be done now, though perhaps with effort or a person's
 help. **Partly** means some of it can. **Not yet** means the platform cannot do it at all.
 
-### 1. A job that ends by asking to be re-run on a different kind of Node — Partly
+### 1. A job that ends by asking to be re-run on a different kind of Node — Today
 
 *Example.* A coding job on a Linux container finds that the test it must fix only fails under
 Metal, and ends asking for the same work to continue on a Mac.
 
 - **Needs:** a way to end a job with "run this again, with these labels", and a controller that
   acts on it.
-- **Today:** the agent can explain the need in `job_report_blocked` (category
-  `missing_resource`) or a `send_message`; a person then resubmits with
-  `required_labels="platform:macos"`.
-- **Missing:** a structured "re-run on labels" outcome that the controller turns into a new job
-  on the same workstream. The agent cannot submit it itself, because a job token may not submit
-  to its own workstream.
+- **Today:** the agent calls `job_report_blocked(category="missing_resource",
+  rerun_required_labels="platform:macos")`.
+  - The tool accepts labels only for the job its token is bound to.
+  - `BlockedEndpointHandler` records the request with `BlockedJobRerun`.
+  - When the job ends BLOCKED, `FlowTreeApiEndpoint.completeJob` has the controller submit the
+    job's original request again (kept by `PendingJobRecovery`) as a new job on the same
+    workstream. That job requires exactly the named labels.
+  - The re-run passes every submit-time check again. It drops the original's scheduling fields
+    and operator grants, is marked automated with trigger reason `blocked_rerun`, and is never
+    re-run itself.
+  - Each outcome is posted to the workstream.
+  - The controller submits only after the job has ended, so two sessions never share a branch.
+- **Missing:**
+  - The request is held in memory, so a controller restart before the job ends drops it.
+  - A completion-listener wake-up has no stored submission and cannot ask.
+  - A remediation pass is refused, because the per-PR remediation guard alone decides whether
+    such a pass runs again.
+  - The agent cannot read which labels connected Nodes carry (rung 6), and cannot say "not this
+    host" (rung 7).
+  - The new session sees only the original prompt, not why it moved.
 
 ### 2. A job that ends asking to be woken after auto-review — Partly (sketch step 1)
 
@@ -126,10 +145,17 @@ Metal, and ends asking for the same work to continue on a Mac.
 - **Needs:** an agent changing its own workstream's `requiredLabels`, bounded to labels some
   connected Node actually carries.
 - **Today:** `workstream_update_config(required_labels=...)` does exactly this, but only on a
-  `dispatchCapable` workstream. Ordinary workstreams cannot.
-- **Missing:** a narrower permission, "retarget my own workstream", that does not also grant
-  registering workstreams; validation of the new labels against `agent_options`; and a record of
-  who changed a workstream's configuration and when.
+  `dispatchCapable` workstream. Ordinary workstreams cannot. The ar-manager action log
+  (`action_log.py`) records every tool call with its caller and arguments, so a change made
+  through ar-manager can be traced. For a single job that finds out it needs other hardware,
+  rung 1 is enough.
+- **Missing:**
+  - A narrower permission, "retarget my own workstream", that does not also grant registering
+    workstreams.
+  - Validation of the new labels against the labels connected Nodes carry. Today they are
+    checked only for wire format.
+  - A record, on the workstream itself, of configuration changes made outside ar-manager (over
+    HTTP or Slack).
 
 ### 4. A job that schedules its own follow-up after a delay — Partly
 
@@ -150,7 +176,14 @@ Metal, and ends asking for the same work to continue on a Mac.
 
 - **Needs:** which Nodes exist, their labels, whether they are busy, and why a job is waiting.
 - **Today:** `agent_options` returns the connected Nodes, but in December 2026 it was seen
-  returning `busy` and `labels` as null for every Node (pull request #1404).
+  returning `busy` and `labels` as null for every Node, on 2026-12-20 (pull request #1404) and
+  again on 2026-12-22.
+  - The likely cause is in the code. A Node's status starts as `NodeStatusReport.unknown()`.
+    Only the message `Server.getStatusMessage()` builds replaces it, and that message is sent
+    only from the periodic ping thread in `NodeProxy`. The thread gives up when no current
+    `Client` is set, which workers do not appear to set.
+  - In the same month, jobs bound for macOS waited up to about four hours to start, with no
+    reason recorded. `PendingJob` has no field for one.
 - **Missing:** a reliable fleet status and a reason recorded for every waiting job. The
   orchestrator-guardrails plan (pull request #1404) proposes both.
 
@@ -164,7 +197,33 @@ Metal, and ends asking for the same work to continue on a Mac.
 - **Missing:** excluded labels ("not `hostname:X`"), and a controller that stops routing to a
   Node whose recent jobs all failed before doing any work.
 
-### 8. Reproducing a hardware-specific flaky test on the right Node — Partly
+### 8. Holding a branch until a person has acted — Not yet
+
+*Example.* A pull request can land only after the owner does something no agent may do: sign a
+bypass, change a hook, or answer a design question. Automated review and fix dispatches keep
+sending jobs to the branch anyway, and each one ends BLOCKED with the same report as the last.
+
+- **Needs:** a job that ends BLOCKED on an owner-only action holds automated work on its branch
+  until the owner has acted or the branch's head has moved. The hold is visible to every agent
+  and workflow that would otherwise dispatch there.
+- **Today:** `job_report_blocked` records the category on the job, but nothing reads it at
+  submission time.
+  - `RemediationBudgetGuard` caps remediation passes per pull request and skips a repeat on an
+    unchanged commit, but it never looks at how the last job ended. A BLOCKED pass is simply
+    "not settled", so a new commit, review thread or kind of pass dispatches again.
+  - `RemediationOutcomeReporter` labels a blocked pass `ci: needs attention`, and nothing stops
+    dispatching on that label.
+  - Submissions by people and orchestrators are not checked at all.
+  - In December 2026, five pull requests (#1296, #1334, #1368, #1386 and #1415) drew 25 such
+    dispatches in eleven days.
+- **Missing:**
+  - A submit-time hold keyed to the branch's last blocked job, lifted when the head moves or the
+    owner acknowledges the report. The orchestrator-guardrails plan (pull request #1404) proposes
+    one.
+  - An exemption from that hold for the controller's own re-run of a `missing_resource` block
+    (rung 1). That re-run names the job it continues, in `rerunOf`.
+
+### 9. Reproducing a hardware-specific flaky test on the right Node — Partly
 
 *Example.* A flaky-test round notices that a failure happens only on CUDA, and asks for a CUDA
 Node to reproduce it.
@@ -177,7 +236,7 @@ Node to reproduce it.
 - **Missing:** a shell job an agent may run for itself on a Node of a given kind, its output
   returned to the asking job.
 
-### 9. A CUDA training run as a shell job with artifacts on a tracker task — Partly (sketch step 3)
+### 10. A CUDA training run as a shell job with artifacts on a tracker task — Partly (sketch step 3)
 
 - **Needs:** a long shell job on a CUDA Node, its outputs stored durably and linked to a task.
 - **Today:** shell jobs exist and honour `required_labels`. Their output is posted as a
@@ -185,7 +244,7 @@ Node to reproduce it.
 - **Missing:** durable storage for large or binary artifacts (checkpoints, metrics files) and a
   way for a shell job to attach them to a task when it finishes.
 
-### 10. Releasing an expensive Node early — Not yet
+### 11. Releasing an expensive Node early — Not yet
 
 *Example.* A job on a CUDA Node finishes its GPU work in ten minutes but still has an hour of
 writing and review to do, or is waiting on a long-running shell job.
@@ -196,7 +255,7 @@ writing and review to do, or is waiting on a long-running shell job.
 - **Missing:** "continue this on a cheaper Node" and "release my Node and wake me on this
   event", as explicit operations.
 
-### 11. A cross-workstream hand-off when a task closes — Not yet (sketch step 5)
+### 12. A cross-workstream hand-off when a task closes — Not yet (sketch step 5)
 
 - **Needs:** closing a tracker task starts a job on the workstream that was waiting for it.
 - **Today:** `blocked_by` only gates which task CI may claim next. `completion_listeners` react
@@ -204,15 +263,16 @@ writing and review to do, or is waiting on a long-running shell job.
 - **Missing:** a task-closed trigger that submits a job on each workstream registered as waiting
   for that task.
 
-### 12. Running B after A — Not yet
+### 13. Running B after A — Not yet
 
 - **Needs:** a job that starts only when another has finished, and is cancelled if it fails.
-- **Today:** nothing; `queue_behind_inflight` lifts the collision guard but does not order jobs.
-  In December 2026 four steps submitted with it ran concurrently (pull request #1404).
+- **Today:** nothing. In December 2026 four steps submitted with `queue_behind_inflight` ran
+  concurrently (pull request #1404), because the flag lifted the collision guard without ordering
+  anything. It has since been removed and is refused, which ends the illusion but orders nothing.
 - **Missing:** job dependencies as a submit parameter. The orchestrator-guardrails plan
   (pull request #1404) proposes them.
 
-### 13. Fanning out a parameter sweep and gathering the results — Not yet
+### 14. Fanning out a parameter sweep and gathering the results — Not yet
 
 - **Needs:** one request that starts N shell jobs across Nodes of a kind, and one wake-up when
   all of them are done, with their outputs gathered.
@@ -220,7 +280,7 @@ writing and review to do, or is waiting on a long-running shell job.
   submit to each, then poll. Nothing gathers results.
 - **Missing:** a job group with a single completion event and an aggregated result.
 
-### 14. Recovering from a Node that disappears mid-job — Not yet
+### 15. Recovering from a Node that disappears mid-job — Not yet
 
 - **Needs:** noticing a lost Node quickly and continuing the work on another Node that satisfies
   the same labels, from the last pushed state.
@@ -229,14 +289,14 @@ writing and review to do, or is waiting on a long-running shell job.
 - **Missing:** heartbeat-loss detection that re-dispatches, with a bound on retries, and
   work-in-progress pushed often enough to resume from.
 
-### 15. An agent budgeting its own GPU hours — Not yet
+### 16. An agent budgeting its own GPU hours — Not yet
 
 - **Needs:** a GPU-hour allowance per workstream or task, consumption recorded per Node kind,
   and the agent able to read what is left before it asks for more.
 - **Today:** `max_budget_usd` bounds model spend; `throughput_window` reports per-Node busy time.
 - **Missing:** accounting by Node kind and an allowance that routing honours.
 
-### 16. Booking a Node for a window — Not yet
+### 17. Booking a Node for a window — Not yet
 
 *Example.* An agent planning an overnight training run reserves a CUDA Node from 22:00 to 06:00
 so that other work routes elsewhere.
@@ -244,13 +304,13 @@ so that other work routes elsewhere.
 - **Needs:** reservations the router honours, visible to every agent.
 - **Missing:** everything; there is no reservation concept.
 
-### 17. Negotiating for a scarce Node — Not yet
+### 18. Negotiating for a scarce Node — Not yet
 
 - **Needs:** priorities on waiting work, and agents able to see the queue and yield to more
   urgent work from another workstream.
 - **Missing:** a visible queue with priorities and a yield operation.
 
-### 18. Choosing a Node by measured fit — Not yet
+### 19. Choosing a Node by measured fit — Not yet
 
 - **Needs:** per-Node performance records for kinds of work (compile time, kernel time from
   operation profiles, test duration), and routing that prefers the Node that did the same work
@@ -266,9 +326,24 @@ date, pull request, class or tool.
   accepted, but three never started and two went silent. An operator note asked the next job on
   an unrelated branch to investigate. Lost submissions are now labelled (`LostJobRecovery`) but
   still re-dispatched by a person.
+- **2026-12-10 to 2026-12-21.** At least 26 follow-up jobs were launched by hand once a review
+  or an earlier job had settled. Most were worded "please resolve issues in PR comments" or
+  similar, on pull requests #1268, #1297, #1298, #1323, #1324, #1328, #1346, #1348, #1363 and
+  #1400. Some were reviews a person requested with a pull request comment (rung 2).
+- **2026-12-11 to 2026-12-21.** Automated review and fix dispatches sent 25 jobs to five pull
+  requests that could not land until the owner acted: #1296 (4), #1334 (5), #1368 (5), #1415 (6)
+  and, on 2026-12-21 alone, #1386 (5). Most ended BLOCKED with the same report as the job before.
+  One said "This is the sixth dispatch for this failure. Please stop re-dispatching" (rung 8).
+- **2026-12-12 to 2026-12-20.** Jobs ended BLOCKED waiting for master to be fixed or for another
+  pull request to merge. Two were followed up by hand once that had happened, one of them the
+  review of pull request #1369 (rungs 2 and 5).
+- **2026-12-16 to 2026-12-20.** Seventeen shell jobs were submitted by hand to probe Nodes
+  (`whoami`, `hostname`, `java -version`, `nvidia-smi -L`, `ssh -T git@github.com`). Three of
+  them found hosts that could not clone the repository. The fleet view answers none of these
+  questions (rungs 6 and 7).
 - **2026-12-18.** Three jobs in a row were dispatched to the branch of pull request #1386 while
   it was blocked on a guardrail no agent could lift; the third asked for the re-dispatching to
-  stop.
+  stop (rung 8).
 - **2026-12-18 to 2026-12-20.** The orchestrating session scheduled its own checks on pull
   requests #1382 and #1401 every 40 to 60 minutes and launched a fix job on almost every pass,
   because there is no completion event to wait for (rungs 2 and 5).
@@ -276,36 +351,59 @@ date, pull request, class or tool.
   requests #1378 and #1379; one turned into the test-only pull request #1393.
 - **2026-12-19.** Routing an auto-resolve for a CUDA-lane failure to a CUDA Node was added to CI
   by hand ("Pin an auto-resolve for a CUDA-lane failure to a gpu=cuda Node"), after such
-  failures had been sent to Nodes that could not reproduce them (rung 8).
+  failures had been sent to Nodes that could not reproduce them (rung 9). A remediation pass
+  still cannot move itself: rung 1's re-run leaves remediation passes to the per-PR guard.
 - **2026-12-20.** Four steps of one investigation, meant to run in sequence, were submitted with
   `queue_behind_inflight` and ran at once; the last ended BLOCKED for missing inputs, and a
-  delayed re-submission by hand was refused (rung 12).
+  delayed re-submission by hand was refused (rung 13).
 - **2026-12-20.** The orchestrator told the owner jobs were "waiting for a free Mac" while a job
   submitted later started on another Mac within seconds; the fleet view had no labels or busy
   state to go on (rung 6).
 - **2026-12-20.** A probe job and two review jobs were routed to a newly added host that could
   not clone the repository; the host was fixed by hand (pull request #1401) while the work
-  waited (rung 7).
+  waited (rung 7). Another job that failed there was re-dispatched by hand with the same prompt
+  and succeeded elsewhere.
 - **2026-12-20.** After a job meant to merge master into pull request #1399 reported success
   without pushing, master was merged into that branch by hand, outside FlowTree.
+- **2026-12-21.** A job ended BLOCKED asking to be re-run with sensitive-file protection off. A
+  person re-submitted it through another workstream eight minutes later, and that produced pull
+  request #1416. Granting such an exception stays the owner's decision, which is why rung 1's
+  re-run never carries an operator grant.
+- **2026-12-21.** The workstream of pull request #1418, whose work was FlowTree Java and
+  documentation, ran seven jobs on Macs because it requires `platform:macos`. Nothing in its
+  record says it needed one (inferred; rung 3).
 - **Reported by the owner, not visible in the records.** Re-targeting jobs to `platform:macos`
   by hand to keep them off broken Linux Nodes, and launching follow-up jobs by hand after a job
-  ended. Neither left a trace that could be studied: `workstream_submit_task` sent no
-  `submittedBy`, so a person's submission could not be told from an agent's, and workstream
-  configuration changes are not journaled (rung 3). The tool now records the submitter on the
-  job's `submittedBy` (`submit_preflight.submitter_identity`).
+  ended. Neither has left a trace that can be studied.
+  - A survey of 143 workstreams active from 2026-12-10 to 2026-12-21 found no job that ended
+    BLOCKED asking for a Mac, GPU or CUDA host, and no record of a workstream moved from Linux to
+    macOS.
+  - Since 2026-12-20 (pull request #1404), `workstream_submit_task` sends `submittedBy`
+    (`submit_preflight.submitter_identity`), and the ar-manager action log records every tool
+    call. Configuration changes made outside ar-manager are still not journaled (rung 3).
+
+The incidents dated 2026-12-18 to 2026-12-20 are verified, with their evidence, in the
+orchestrator-guardrails plan (pull request #1404). The entries spanning 2026-12-10 to 2026-12-21,
+and those dated 2026-12-21, are verified in the first agent-autonomy round's report.
 
 ## Related work
 
-- **Orchestrator guardrails**: a declared deliverable contract, job dependencies, completion
-  events delivered to the orchestrator, validated ids, submission preflight, submitter identity
-  and an action log, a fleet-status tool with a reason for every waiting job, and per-session
-  budgets, covering rungs 6 and 12 and part of 2 and 5. Built so far: the deliverable contract
-  (`JobDeliverable`, the `deliverable` submission field), and in ar-manager id validation,
-  submission preflight, submitter identity and the action log.
-- **Memory channels**: workspace-scoped channels for memories and messages, with subscription
-  and syndication, described in `flowtree/runtime/docs/memory-channels.md`. A channel is a
-  natural place for fleet and allocation events that several workstreams must see.
+- **Orchestrator guardrails** (pull request #1404): a declared deliverable contract, job
+  dependencies, completion events delivered to the orchestrator, validated ids, submission
+  preflight, submitter identity and an action log, a fleet-status tool with a reason for every
+  waiting job, and per-session budgets. It covers rungs 6 and 13 and part of 2, 5 and 8. Built so
+  far: the deliverable contract (`JobDeliverable`, the `deliverable` submission field), and in
+  ar-manager id validation, submission preflight, submitter identity and the action log.
+  - It also proposes refusing a submission to a branch whose last job ended BLOCKED until the
+    head moves or the owner acknowledges the report. That refusal must let through the
+    controller's own re-run of a `missing_resource` block (rung 1), which names the job it
+    continues in `rerunOf`.
+- **Fleet security hardening** (pull request #1412): per-credential label scopes, among other
+  things. Once they exist, a controller re-run (rung 1) must stay within the scope of whoever
+  submitted the job it continues.
+- **Memory channels** (pull request #1403): workspace-scoped channels for memories and messages,
+  with subscription and syndication, described in `flowtree/runtime/docs/memory-channels.md`. A
+  channel is a natural place for fleet and allocation events that several workstreams must see.
 - **PR dependency hold** (in `docs/plans/`): a pull request that waits for another to merge, and
   on-demand settled CI. Its settled-CI part exists as `SettledCiHandler`.
 

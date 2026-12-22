@@ -26,6 +26,10 @@ import org.junit.Test;
 
 import java.io.File;
 import java.nio.file.Files;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.Statement;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -214,6 +218,76 @@ public class PendingJobRecoveryTest extends TestSuiteBase {
             }
         } finally {
             stats.close();
+        }
+    }
+
+    /**
+     * The submission a job was accepted with is kept beside its factory, read
+     * back across a reopen, and removed with it when the job ends; a job
+     * persisted without one has none.
+     */
+    @Test(timeout = 30000)
+    public void keepsTheSubmissionUntilTheJobEnds() throws Exception {
+        File dir = Files.createTempDirectory("recovery-submission").toFile();
+        dir.deleteOnExit();
+        String body = "{\"prompt\":\"submitted work\",\"requiredLabels\":{\"platform\":\"linux\"}}";
+        CodingAgentJob.Factory submitted = new CodingAgentJob.Factory("submitted work");
+        CodingAgentJob.Factory bare = new CodingAgentJob.Factory("bare work");
+
+        PendingJobRecovery first = newRecovery(dir);
+        first.persist(submitted.getTaskId(), submitted.encode(), body);
+        first.persist(bare.getTaskId(), bare.encode());
+        first.close();
+
+        PendingJobRecovery second = newRecovery(dir);
+        try {
+            Assert.assertEquals("the submission survives a reopen", body, second.submission(submitted.getTaskId()));
+            Assert.assertNull("a job persisted without a submission has none", second.submission(bare.getTaskId()));
+            Assert.assertNull("an unknown job has none", second.submission("job-unknown"));
+
+            second.clear(submitted.getTaskId());
+            Assert.assertNull("an ended job's submission is removed", second.submission(submitted.getTaskId()));
+        } finally {
+            second.close();
+        }
+    }
+
+    /**
+     * A recovery database created before submissions were kept gains the
+     * column when it is opened: its existing factories are still recovered and
+     * new jobs keep their submissions.
+     */
+    @Test(timeout = 30000)
+    public void addsTheSubmissionColumnToAnEarlierDatabase() throws Exception {
+        File dir = Files.createTempDirectory("recovery-migrate").toFile();
+        dir.deleteOnExit();
+        String path = new File(dir, "job-recovery").getAbsolutePath();
+        CodingAgentJob.Factory earlier = new CodingAgentJob.Factory("earlier work");
+        try (Connection connection = DriverManager.getConnection(
+                "jdbc:hsqldb:file:" + path + ";shutdown=true", "SA", "");
+             Statement statement = connection.createStatement()) {
+            statement.execute("CREATE TABLE recoverable_job (job_id VARCHAR(255) PRIMARY KEY,"
+                    + " factory_blob LONGVARCHAR NOT NULL)");
+            try (PreparedStatement insert = connection.prepareStatement(
+                    "INSERT INTO recoverable_job (job_id, factory_blob) VALUES (?, ?)")) {
+                insert.setString(1, earlier.getTaskId());
+                insert.setString(2, earlier.encode());
+                insert.executeUpdate();
+            }
+        }
+
+        PendingJobRecovery recovery = newRecovery(dir);
+        try {
+            CodingAgentJob.Factory later = new CodingAgentJob.Factory("later work");
+            recovery.persist(later.getTaskId(), later.encode(), "{\"prompt\":\"later work\"}");
+
+            Assert.assertEquals("{\"prompt\":\"later work\"}", recovery.submission(later.getTaskId()));
+            Assert.assertNull(recovery.submission(earlier.getTaskId()));
+            List<JobFactory> dispatched = new ArrayList<>();
+            Assert.assertEquals("the earlier factory is still recovered", 1,
+                    recovery.recover(Set.of(earlier.getTaskId()), dispatched::add));
+        } finally {
+            recovery.close();
         }
     }
 }

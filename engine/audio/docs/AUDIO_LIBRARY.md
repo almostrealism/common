@@ -59,7 +59,7 @@ File file = library.fileFor(identifier);
 
 **Internal data structures:**
 - `identifiers` map: key (file path) → identifier (MD5 hash)
-- `detailsCache`: a `FrequencyCache<String, WaveDetails>` keyed by identifier (bounded, LFU/LRU eviction)
+- `records` (`LibraryRecords`): the stored `WaveDetails` (the backing store, or a bounded `DetailsCache` keyed by identifier), the persistence index, and every write to them, each made under its record's lock
 - `completeIdentifiers`: a `CompleteIdentifierSet` (an `AbstractSet<String>`) that is the authoritative record of which identifiers have complete data (freqData + featureData) for the current embedding model; it is thread-safe so the analysis worker can add entries while callers scan it. Multi-channel frequency data stored in an older layout (`WaveDetails.isFrequencyLayoutCurrent()` is false, see `WaveDetails.FREQUENCY_LAYOUT_VERSION`) is treated as incomplete and recomputed from the file.
 - `fileIndex`: a `ContentIndex` mapping each identifier to every recorded path for that content (see [Resolving Identifiers to Files](#resolving-identifiers-to-files))
 - `jobs`: a `WaveDetailsJobQueue`, the single background worker that runs analysis jobs highest priority first and backs `getProgress()` and `stop(timeout)`
