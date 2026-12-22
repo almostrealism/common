@@ -17,6 +17,11 @@
 package io.flowtree.jobs;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
 
 /**
  * Utility class for resolving workspace paths and URLs used by
@@ -30,6 +35,7 @@ import java.io.File;
  *   <li>Extraction of a filesystem-safe repository name from a git URL</li>
  *   <li>Replacement of the {@code 0.0.0.0} placeholder in workstream URLs
  *       with the value of the {@code FLOWTREE_ROOT_HOST} environment variable</li>
+ *   <li>Best-effort reads of the controller behind a workstream URL</li>
  * </ul>
  *
  * @author Michael Murray
@@ -203,5 +209,36 @@ public class WorkspaceResolver {
         int end = workstreamUrl.indexOf('/', start);
         String id = end < 0 ? workstreamUrl.substring(start) : workstreamUrl.substring(start, end);
         return id.isEmpty() ? null : id;
+    }
+
+    /**
+     * Issues a short GET to a controller URL and returns the response body,
+     * or {@code null} on any non-200 status or transport failure. For the
+     * best-effort reads a job makes of its controller, where an unreachable
+     * controller means "nothing recorded" rather than an error.
+     *
+     * @param url the absolute URL to read
+     * @return the response body, or {@code null}
+     */
+    public static String readFromController(String url) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) URI.create(url).toURL().openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(5000);
+            if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
+                return null;
+            }
+            try (InputStream in = conn.getInputStream()) {
+                return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            }
+        } catch (IOException | IllegalArgumentException e) {
+            return null;
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
     }
 }

@@ -949,6 +949,7 @@ public class CodingAgentJob extends GitManagedJob {
                 .setFalsificationFindings(falsificationFindings)
                 .setCollaborative(collaborative)
                 .setConversationCatchUp(conversationCatchUp())
+                .setBranchRefusal(BranchRefusal.renderStanding(resolveWorkstreamUrl()))
                 .build();
     }
 
@@ -1438,7 +1439,8 @@ public class CodingAgentJob extends GitManagedJob {
         // Test-hiding audit gated on BOTH protectTestFiles AND the new
         // sensitiveFileProtectionEnabled flag.
         if (isProtectTestFiles() && isSensitiveFileProtectionEnabled()
-                && !new TestHidingAudit(getWorkingDirectory(), getDependentRepoPaths(), getBaseBranch()).passes(this)) {
+                && workOutcome().refuse(new TestHidingAudit(getWorkingDirectory(),
+                        getDependentRepoPaths(), getBaseBranch()).audit(this))) {
             return false;
         }
 
