@@ -349,7 +349,8 @@ public class ModelOptimizer implements CodeFeatures {
 	 * {@code expected}, as one chain with a single wait, and returns the loss.
 	 *
 	 * @param input     the primary input
-	 * @param expected  the expected output, of the same size as the model output
+	 * @param expected  the expected output, of the size of the loss function's
+	 *                  {@link LossProvider#targetShape target shape}
 	 * @param arguments additional inputs for multi-input models
 	 * @return the loss of the model output
 	 */

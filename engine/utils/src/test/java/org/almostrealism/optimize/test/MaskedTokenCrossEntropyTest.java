@@ -150,6 +150,27 @@ public class MaskedTokenCrossEntropyTest extends TestSuiteBase implements LayerF
 	}
 
 	/**
+	 * A target that does not hold a token id and a mask for every row of the logits is rejected
+	 * when the loss and the gradient are built, whether it has too few or too many values, and a
+	 * logits shape with leading dimensions is flattened into rows for the target shape.
+	 */
+	@Test(timeout = 60000)
+	public void rejectsTargetOfWrongSize() {
+		MaskedTokenCrossEntropy loss = new MaskedTokenCrossEntropy();
+		PackedCollection logits = new PackedCollection(shape(ROWS, VOCAB));
+		PackedCollection tooFew = new PackedCollection(shape(ROWS));
+		PackedCollection tooMany = new PackedCollection(shape(ROWS, MaskedTokenCrossEntropy.TARGET_WIDTH + 1));
+
+		for (PackedCollection target : List.of(tooFew, tooMany)) {
+			assertRejected(() -> loss.loss(cp(logits), cp(target)));
+			assertRejected(() -> loss.gradient(cp(logits), cp(target)));
+		}
+
+		Assert.assertEquals(shape(ROWS * 3, MaskedTokenCrossEntropy.TARGET_WIDTH),
+				loss.targetShape(shape(3, ROWS, VOCAB)));
+	}
+
+	/**
 	 * {@link ModelOptimizer} trains a projection to logits with this loss, reading each sample's
 	 * target in the loss's compact {@code (rows, 2)} target shape, and the loss falls.
 	 */
@@ -181,6 +202,21 @@ public class MaskedTokenCrossEntropyTest extends TestSuiteBase implements LayerF
 		log("firstLoss=" + first + " lastLoss=" + last);
 		Assert.assertTrue("the loss must fall", Double.isFinite(last) && last < first);
 		compiled.destroy();
+	}
+
+	/**
+	 * Asserts that building a computation fails with an {@link IllegalArgumentException}.
+	 *
+	 * @param build the construction expected to be rejected
+	 */
+	private static void assertRejected(Runnable build) {
+		try {
+			build.run();
+		} catch (IllegalArgumentException e) {
+			return;
+		}
+
+		Assert.fail("a target of the wrong size was accepted");
 	}
 
 	/**
