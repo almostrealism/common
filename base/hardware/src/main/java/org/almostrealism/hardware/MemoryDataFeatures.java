@@ -153,7 +153,6 @@ public interface MemoryDataFeatures {
 	 * {@code public static final}, so the value is resolved once at class initialization;
 	 * consumers compiled against a prior constant value must be rebuilt to observe a change.</p>
 	 */
-	// TODO(review): step 3 asked to enable this; still off pending PdslHotPathBreakdownTest on Metal
 	boolean enableAssignmentCopy = SystemUtils.isEnabled("AR_HARDWARE_ASSIGNMENT_COPY").orElse(false);
 
 	/**

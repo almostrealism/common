@@ -19,6 +19,7 @@ package org.almostrealism.hardware.test;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.scope.ScopeSettings;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.DynamicProducerForMemoryData;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.MemoryDataFeatures;
 import org.almostrealism.hardware.OperationList;
@@ -162,6 +163,59 @@ public class SupplierCopyTest extends TestSuiteBase {
 							2.0 * (i + pass), result[i], 0.0);
 				}
 			}
+		}
+	}
+
+	/**
+	 * A {@link DynamicProducerForMemoryData} given an element count reports that count, so that
+	 * a computation reading it runs one thread per element, while one created without a count
+	 * keeps a count of one.
+	 */
+	@Test(timeout = 120000)
+	public void countedDynamicProducerReportsCount() {
+		try (PackedCollection memory = new PackedCollection(7)) {
+			Assert.assertEquals(7, new DynamicProducerForMemoryData<MemoryData>(() -> memory, 7).getCountLong());
+			Assert.assertEquals(1, new DynamicProducerForMemoryData<MemoryData>(() -> memory, 1).getCountLong());
+			Assert.assertEquals(1, new DynamicProducerForMemoryData<MemoryData>(() -> memory).getCountLong());
+		}
+	}
+
+	/** A count below one is rejected rather than producing an empty or negative traversal. */
+	@Test(timeout = 120000)
+	public void countedDynamicProducerRejectsCountBelowOne() {
+		assertCountRejected(0);
+		assertCountRejected(-4);
+		assertCountRejected(Long.MIN_VALUE);
+	}
+
+	/**
+	 * Asserts that a {@link DynamicProducerForMemoryData} cannot be created with the given count.
+	 *
+	 * @param count the count that must be rejected
+	 */
+	private static void assertCountRejected(long count) {
+		try {
+			new DynamicProducerForMemoryData<MemoryData>(() -> null, count);
+			Assert.fail("count " + count + " was accepted");
+		} catch (IllegalArgumentException e) {
+			Assert.assertTrue(e.getMessage(), e.getMessage().contains(String.valueOf(count)));
+		}
+	}
+
+	/**
+	 * The name given to a copy becomes the short description of the {@link Assignment}, and a
+	 * copy without a name keeps the assignment's own description.
+	 */
+	@Test(timeout = 120000)
+	public void copyNameIsShortDescription() {
+		try (PackedCollection src = new PackedCollection(4);
+			 PackedCollection dst = new PackedCollection(4)) {
+			Assignment<MemoryData> named = assignmentCopy("named copy", () -> src, () -> dst, 4);
+			Assert.assertEquals("named copy", named.getMetadata().getShortDescription());
+			Assert.assertEquals(4, named.getCountLong());
+
+			Assignment<MemoryData> unnamed = assignmentCopy(null, () -> src, () -> dst, 4);
+			Assert.assertNotEquals("named copy", unnamed.getMetadata().getShortDescription());
 		}
 	}
 }
