@@ -42,6 +42,13 @@ name: "Goal Decomposition"
 #       secrets:
 #         FLOWTREE_CF_ACCESS_CLIENT_SECRET: ${{ secrets.FLOWTREE_CF_ACCESS_CLIENT_SECRET }}
 #
+# Never two at once: runs are serialised per tracker project and wait for the
+# previous round's agent job before submitting (see the job's concurrency
+# comment). A caller must not wrap this call in a concurrency group with
+# cancel-in-progress: true, which would cancel a run part-way through its
+# submission; tools/tests/test_goal_decomposition.py documents the rule, and a
+# consumer application should pin it in its own workflow tests.
+#
 # Trust: a plain checkout inside a called workflow fetches the *caller's*
 # repository. Every script here therefore runs from an explicit checkout of
 # the framework repository at framework-ref, never from the caller's tree,
@@ -131,12 +138,26 @@ jobs:
     permissions:
       contents: write
 
-    # One decomposition run at a time per repository, so two merges landing
-    # together reconcile one after the other instead of both creating the same
-    # task. Not cancelled: a run part-way through its submission should finish.
+    # One decomposition run at a time per tracker project (concurrency groups
+    # are scoped to the repository that runs them, and each tracker project is
+    # decomposed from one repository), so two merges landing together reconcile
+    # one after the other instead of both filing the same tasks. Never
+    # cancelled: a run part-way through its submission must finish. GitHub keeps
+    # at most one run pending behind the running one, and a newer trigger
+    # replaces the pending run rather than adding a second, which is safe
+    # because the pending run reconciles the newest default branch when it
+    # starts (below), covering every trigger it replaced.
+    #
+    # The group covers only this run, which submits the agent job and ends in
+    # seconds; the agent job then works for many minutes. So the run also waits
+    # inside the group until the workstream has no job pending or running, and
+    # submits with REFUSE_IF_IN_FLIGHT, which the controller enforces atomically
+    # (refuseIfInFlight). No layer is relied on alone.
     concurrency:
-      group: goal-decomposition-${{ github.repository }}
+      group: goal-decomposition-${{ inputs.project }}
       cancel-in-progress: false
+    # Long enough to wait out one decomposition job (the wait gives up first).
+    timeout-minutes: 120
 
     env:
       FRAMEWORK: ${{ github.workspace }}/.goal-decomposition/framework
@@ -151,7 +172,7 @@ jobs:
       - name: Checkout the repository being reconciled
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ github.event.repository.default_branch }}
           token: ${{ secrets.GITHUB_TOKEN }}
 
       # The trusted copy of every script this job runs.
@@ -162,6 +183,29 @@ jobs:
           ref: ${{ inputs.framework-ref }}
           path: .goal-decomposition/framework
           persist-credentials: false
+
+      # Hold this run's concurrency slot until the previous round's agent job
+      # has finished: the slot itself is released as soon as a run submits.
+      # An unreadable answer counts as busy; a wait that times out fails the
+      # run, so a round that did not happen is visible.
+      - name: Wait for the previous decomposition job to finish
+        id: idle
+        env:
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.FLOWTREE_CF_ACCESS_CLIENT_SECRET }}
+          REPO_URL: git@github.com:${{ github.repository }}.git
+          BRANCH: ${{ inputs.workstream-branch }}
+          WAIT_TIMEOUT_SECONDS: "5400"
+          WAIT_INTERVAL_SECONDS: "60"
+        run: bash "$FRAMEWORK/tools/ci/wait-for-idle-workstream.sh"
+
+      # A run that waited, in the queue or above, reconciles the newest
+      # default branch, not the commit that triggered it, so nothing merged
+      # while it waited is missed.
+      - name: Reconcile the newest default branch
+        run: |
+          git fetch --no-tags --depth=1 origin "refs/heads/${DEFAULT_BRANCH}"
+          git checkout --detach FETCH_HEAD
+          echo "Reconciling ${DEFAULT_BRANCH} at $(git rev-parse HEAD)"
 
       - name: Resolve the release and its plan
         id: scope
@@ -190,6 +234,7 @@ jobs:
         run: git push --force origin "HEAD:refs/heads/${WORKSTREAM_BRANCH}"
 
       - name: Register the goal-decomposition workstream
+        id: register
         if: steps.intake.outputs.open == 'true'
         env:
           SETTLED_CI_TRIGGER: ${{ vars.SETTLED_CI_TRIGGER || 'deployment:test' }}
@@ -224,8 +269,11 @@ jobs:
 
       # No model, runner or effort settings: the job takes the workspace
       # defaults. It changes no files, so it neither enforces changes nor
-      # opens a pull request.
+      # opens a pull request. REFUSE_IF_IN_FLIGHT asks the controller again
+      # just before submitting and has it refuse the job atomically if one is
+      # pending or running on the workstream; nothing here may bypass that.
       - name: Submit the goal-decomposition job
+        id: submit
         if: steps.intake.outputs.open == 'true'
         env:
           SETTLED_CI_TRIGGER: ${{ vars.SETTLED_CI_TRIGGER || 'deployment:test' }}
@@ -237,6 +285,8 @@ jobs:
           AUTO_CREATE_PR: "false"
           ENFORCE_CHANGES: "false"
           PROTECT_TEST_FILES: "false"
+          REFUSE_IF_IN_FLIGHT: "true"
+          WORKSTREAM_ID: ${{ steps.register.outputs.workstream_id }}
         run: bash "$FRAMEWORK/tools/ci/submit-agent-job.sh" "${{ runner.temp }}/agent-prompt.txt"
 
       - name: Summary
@@ -247,6 +297,8 @@ jobs:
           RELEASE_PLAN: ${{ steps.scope.outputs.release_plan }}
           IN_SCOPE: ${{ steps.scope.outputs.in_scope }}
           INTAKE: ${{ steps.intake.outputs.open }}
+          IDLE: ${{ steps.idle.outputs.idle }}
+          SUBMITTED: ${{ steps.submit.outputs.submitted }}
         run: |
           {
             echo "## Goal Decomposition"
@@ -256,10 +308,14 @@ jobs:
             echo "**Release plan:** ${RELEASE_PLAN:-unknown} (present: ${IN_SCOPE:-not checked})"
             echo "**Automated intake open:** ${INTAKE:-not checked}"
             echo ""
-            if [ "$IN_SCOPE" != "true" ]; then
+            if [ "$IDLE" != "true" ]; then
+              echo "Nothing submitted: the previous goal-decomposition job was still in flight when the wait ended. Dispatch this workflow again once it has finished."
+            elif [ "$IN_SCOPE" != "true" ]; then
               echo "Nothing to reconcile: the release has no plan yet."
             elif [ "$INTAKE" != "true" ]; then
               echo "No goal-decomposition job submitted: the controller is not accepting automated jobs, or could not be asked."
+            elif [ "$SUBMITTED" != "true" ]; then
+              echo "No goal-decomposition job submitted: a job was already in flight on \`${WORKSTREAM_BRANCH}\`, or the submission failed (see the submit step)."
             else
               echo "Submitted a goal-decomposition job on \`${WORKSTREAM_BRANCH}\` to reconcile the release's tasks with its plan."
             fi

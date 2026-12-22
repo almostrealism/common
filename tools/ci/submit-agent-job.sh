@@ -127,6 +127,18 @@
 #   PR_DRAFT          - open the auto-created PR as a draft, the convention for
 #                       a PR carrying only a plan awaiting approval (default:
 #                       false). No effect unless AUTO_CREATE_PR is true.
+#   REFUSE_IF_IN_FLIGHT - "true" for a job that must never run beside another on
+#                       its workstream, the goal-decomposition round for one
+#                       (default: false). Needs WORKSTREAM_ID. Before submitting,
+#                       this asks the controller (tools/ci/workstream-idle.sh with
+#                       FAIL_CLOSED=true) and, when a job is pending or running on
+#                       the workstream or the answer cannot be read, submits
+#                       nothing, says so, and exits 0 with submitted=false. It
+#                       also sends refuseIfInFlight, so the controller repeats the
+#                       check atomically with recording the job and skips it if
+#                       another submission got there first. There is no option to
+#                       bypass either check.
+#   WORKSTREAM_ID     - the workstream REFUSE_IF_IN_FLIGHT checks
 #   STARTED_AFTER     - epoch millis; skip if a newer job exists (default: unset)
 #   DELAY_SECONDS     - delay execution by this many seconds (default: unset → run immediately)
 #   TRIGGER_COMMIT    - commit that triggered this run; the controller uses it
@@ -358,6 +370,31 @@ case "$CREATE_WORKSTREAM" in
         ;;
 esac
 
+REFUSE_IF_IN_FLIGHT="${REFUSE_IF_IN_FLIGHT:-false}"
+case "$REFUSE_IF_IN_FLIGHT" in
+    true|false) ;;
+    *)
+        echo "ERROR: REFUSE_IF_IN_FLIGHT must be true or false (got: $REFUSE_IF_IN_FLIGHT)" >&2
+        exit 1
+        ;;
+esac
+if [ "$REFUSE_IF_IN_FLIGHT" = "true" ]; then
+    if [ -z "${WORKSTREAM_ID:-}" ]; then
+        echo "ERROR: REFUSE_IF_IN_FLIGHT=true needs WORKSTREAM_ID." >&2
+        exit 1
+    fi
+    IN_FLIGHT=$(FAIL_CLOSED=true GITHUB_OUTPUT="" bash "$SUBMIT_SCRIPT_DIR/workstream-idle.sh" \
+        | sed -n 's/^inflight=//p')
+    if [ "$IN_FLIGHT" != "false" ]; then
+        echo "::notice::Not submitted: a job is already pending or running on workstream ${WORKSTREAM_ID} (or its jobs could not be read), and this job must not run beside it."
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            echo "Agent job for \`$BRANCH\` was not submitted — a job is already in flight on workstream ${WORKSTREAM_ID}." >> "$GITHUB_STEP_SUMMARY"
+        fi
+        emit_submitted false
+        exit 0
+    fi
+fi
+
 ENDPOINT="${CONTROLLER_BASE}/api/submit"
 
 # Build the JSON payload; maxTurns and maxBudgetUsd are omitted by default
@@ -530,6 +567,10 @@ if [ -n "${BYPASS_AGENT_PERMISSION_PROMPTS:-}" ]; then
     fi
 fi
 
+if [ "$REFUSE_IF_IN_FLIGHT" = "true" ]; then
+    PAYLOAD=$(echo "$PAYLOAD" | jq '. + {refuseIfInFlight: true}')
+fi
+
 if [ -n "${STARTED_AFTER:-}" ]; then
     PAYLOAD=$(echo "$PAYLOAD" | jq --arg t "$STARTED_AFTER" '. + {startedAfter: $t}')
 fi
@@ -579,12 +620,12 @@ if [ "$SKIPPED" = "true" ]; then
     fi
     DEPENDENT=$(echo "$BODY" | jq -r '.matchedAsDependentRepo // empty')
     # RemediationBudgetGuard's cap reason; see CAP_STATUS_SHA above. A newer
-    # job in flight means an agent is working; every other skip (the pass
+    # job, or any job in flight (REFUSE_IF_IN_FLIGHT), means an agent is working; every other skip (the pass
     # already ran on this commit, remediation state unreadable) sent nobody.
     case "$REASON" in
         *"remediation cap"*)
             mark_head_commit remediation-cap "$REASON" -f state=failure -f context=remediation-cap ;;
-        *[Nn]"ewer job exists"*) ;;
+        *[Nn]"ewer job exists"*|*"already in flight"*) ;;
         *)
             [ "$DEPENDENT" = "true" ] \
                 || mark_settled_ci "$BODY" "the pass already ran on this commit" \

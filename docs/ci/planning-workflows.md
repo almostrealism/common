@@ -17,10 +17,11 @@ at once.
 
 It resolves the caller's next release, the framework release it pins, and its
 release plan (`<plans dir>/<version>/PLAN.md`) with
-`tools/ci/resolve-release-scope.sh`; with no release plan it stops before asking
-the controller anything. Otherwise it follows the dispatch jobs' order — intake
+`tools/ci/resolve-release-scope.sh`; with no release plan it stops before
+creating anything (before that it has only read the controller's job views, to
+wait out a previous round; see below). Otherwise it follows the dispatch jobs' order — intake
 first, then nothing is created until intake is open — moves the standing branch
-`orchestration/goal-decomposition` to the commit being reconciled, registers that
+`orchestration/goal-decomposition` to the newest commit of the default branch, registers that
 workstream with the tracker `planner` role and this repository as a dependent
 repository, and submits the agent job. The agent changes no files; it creates
 and updates tracker tasks with the general tracker tools and reports them on
@@ -28,6 +29,41 @@ the workstream. The planner role lets it create `ready` tasks and releases and
 edit any task in the workspace; the prompt is what confines its updates to
 tasks whose `source` carries its own `goals:<owner>/<repo>/` prefix and keeps
 it off the stage and status of existing tasks.
+
+**Never two decomposition jobs at once.** Two agents reconciling the same plan
+at the same time file the same tasks twice, so no tracker project may ever have
+two decomposition jobs pending or running together. A workflow run only submits
+the job and ends within seconds, while the job works for many minutes, so a
+concurrency group alone does not prevent this: when two merges land a few
+seconds apart, the group serialises their two runs correctly, yet the second
+run still submits a second job beside the first, which is running by then. The
+guarantee therefore rests on three independent layers:
+
+1. **Workflow.** The job's concurrency group is keyed on the tracker project
+   (`goal-decomposition-${{ inputs.project }}`) with `cancel-in-progress: false`.
+   GitHub keeps one pending run behind the running one, and a newer trigger
+   replaces the pending run instead of adding another, which is safe because a
+   run that waited reconciles the newest default branch (it fetches the branch
+   head after waiting, never the triggering commit), so nothing merged in between
+   is missed. Inside its slot the run waits (`wait-for-idle-workstream.sh`, up to
+   90 minutes) until the workstream has no job pending or running, counting an
+   unreadable answer as busy; a wait that times out fails the run so the missed
+   round is visible. A caller must not wrap the call in its own concurrency group
+   with `cancel-in-progress: true`, which would cancel a run part-way through.
+2. **Submission.** `submit-agent-job.sh` runs with `REFUSE_IF_IN_FLIGHT=true`: just
+   before submitting it asks the controller again (`workstream-idle.sh` with
+   `FAIL_CLOSED=true`) and, if a job is pending or running or the answer cannot be
+   read, submits nothing, says so, and exits 0 with `submitted=false`. It has no
+   option that bypasses the check.
+3. **Controller.** The submission carries `refuseIfInFlight: true`. The controller
+   checks the workstream's pending and running jobs and records the new job under
+   one lock (`InFlightSubmissionGuard`), so of two submissions arriving together
+   exactly one becomes a job and the other is skipped naming it. Without a job
+   stats store it rejects the submission rather than accepting it unchecked.
+
+`tools/tests/test_decomposition_exclusivity.py` pins the workflow wiring and the
+two scripts; `InFlightRefusalSubmitTest` (flowtree runtime) reproduces the
+controller race and a retried submission.
 
 **Trust.** A plain `actions/checkout` inside a called workflow fetches the
 *caller's* repository. Every script therefore runs from an explicit checkout of

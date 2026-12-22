@@ -270,9 +270,12 @@ class GoalDecompositionWorkflowTests(unittest.TestCase):
         # A tag sharing the default branch's name must not satisfy the guard.
         self.assertIn("github.ref_type == 'branch'", condition)
 
-    def test_runs_in_one_repository_are_serialized_and_not_cancelled(self):
+    def test_runs_for_one_tracker_project_are_serialized_and_not_cancelled(self):
+        """Groups are scoped to the running repository; keying on the project
+        serialises every run that reconciles that project. The wait for the
+        previous agent job is pinned in test_decomposition_exclusivity.py."""
         concurrency = _job()["concurrency"]
-        self.assertIn("github.repository", concurrency["group"])
+        self.assertEqual("goal-decomposition-${{ inputs.project }}", concurrency["group"])
         self.assertIs(False, concurrency["cancel-in-progress"])
 
     def test_every_script_comes_from_the_framework_checkout(self):

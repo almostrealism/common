@@ -422,8 +422,18 @@ jobs:
           # edit (e.g. narrowing a COPY glob) must re-run these tests — a prior
           # packaging drift broke ar-manager startup with "No module named
           # 'config'" and slipped through because no .py file changed with it.
+          #
+          # The goal-decomposition workflow and the scripts behind its
+          # never-two-at-once guarantee are pinned by
+          # tools/tests/test_goal_decomposition.py and
+          # test_decomposition_exclusivity.py. None of them is a .py file, so a
+          # change that only removes the concurrency group, the wait or the
+          # in-flight refusal would otherwise skip the suites that catch it.
           PY_FILES=$(git diff --name-only "$BASE" HEAD -- \
             '*.py' 'tools/mcp/requirements.txt' 'tools/mcp/*/Dockerfile' \
+            '.github/workflows/goal-decomposition.yaml' \
+            'tools/ci/submit-agent-job.sh' 'tools/ci/workstream-idle.sh' \
+            'tools/ci/wait-for-idle-workstream.sh' \
             | filter_ignored)
           if [ -n "$PY_FILES" ]; then
             echo "python_changed=true" >> "$GITHUB_OUTPUT"

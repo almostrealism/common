@@ -257,6 +257,9 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
     /** Submit-time per-PR remediation gate; a no-op until {@link #setRemediationStore}. */
     private RemediationBudgetGuard remediationGuard = new RemediationBudgetGuard(null, 0, null);
 
+    /** Stale-submission and in-flight refusal; holds refusing submissions' lock. */
+    private final InFlightSubmissionGuard inFlightGuard = new InFlightSubmissionGuard();
+
     /** Handles {@code GET /api/agents} metadata requests. */
     private final AgentsQueryHandler agentsQueryHandler = new AgentsQueryHandler();
 
@@ -829,7 +832,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         if (channelResp != null) return channelResp;
         if (Method.POST.equals(method)) {
             if ("/api/submit".equals(uri)) {
-                return handleSubmit(readBody(session), null);
+                return inFlightGuard.submit(readBody(session), b -> handleSubmit(b, null));
             }
 
             if (GitHubWebhookHandler.PATH.equals(uri)) {
@@ -866,7 +869,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
                 } else if ("/blocked".equals(suffix)) {
                     return blockedEndpointHandler().handlePost(session, jobId);
                 } else if ("/submit".equals(suffix)) {
-                    return handleSubmit(readBody(session), workstreamId);
+                    return inFlightGuard.submit(readBody(session), b -> handleSubmit(b, workstreamId));
                 } else if ("/update".equals(suffix)) {
                     return workstreamRegistrationHandler().handleUpdate(session, workstreamId);
                 } else if ("/settled-ci".equals(suffix)) {
@@ -935,6 +938,9 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      * or skipped as a repeat has the branch's test run started instead, reported as
      * {@code settledCi} — see {@link SettledCiHandler}. The branch's work is coordinated on that
      * workstream and the companion-PR mechanism.</p>
+     *
+     * <p>{@code refuseIfInFlight=true} skips the job while its workstream has one pending or
+     * running, atomically with recording this one; see {@link InFlightSubmissionGuard}.</p>
      *
      * @param body             the request body, or {@code null} when it could not be read
      * @param pathWorkstreamId the workstream identifier from the URL path (fallback)
@@ -1047,26 +1053,11 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
 
         workstreamRegistrationHandler().backfillChannel(workstream);
 
-        // Timestamp guard: skip submission if a newer job already exists
-        // on this workstream. This prevents stale auto-resolve jobs from
-        // CI pipelines that ran hours ago from colliding with explicitly
-        // submitted work.
-        String startedAfterStr = JsonFieldExtractor.extractString(body, "startedAfter");
-        if (startedAfterStr != null && !startedAfterStr.isEmpty()) {
-            try {
-                long startedAfter = Long.parseLong(startedAfterStr);
-                if (notifiers.notifierFor(workstreamId).hasJobStartedAfter(workstreamId, startedAfter)) {
-                    log("Skipping job submission — newer job exists on workstream "
-                        + workstreamId + " (startedAfter=" + startedAfter + ")");
-                    String json = "{\"ok\":true,\"skipped\":true,"
-                        + "\"reason\":\"Newer job exists on this workstream\"}";
-                    return newFixedLengthResponse(Response.Status.OK,
-                            "application/json", json);
-                }
-            } catch (NumberFormatException e) {
-                log("Invalid startedAfter value: " + startedAfterStr);
-            }
-        }
+        // Skip a stale submission (a newer job exists: startedAfter) or, when the body sets
+        // refuseIfInFlight, one whose workstream already has a job pending or running.
+        Response inFlightSkip = inFlightGuard.check(body, workstreamId, statsQueryHandler.store(), notifiers,
+                this::log, this::errorResponse);
+        if (inFlightSkip != null) return inFlightSkip;
         if (server == null) {
             return errorResponse("No FlowTree server configured");
         }
@@ -1339,7 +1330,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      * {@code POST /api/submit} takes, so an in-process submitter (a Slack
      * command, for one) is held to every submit-time guard: the test-execution
      * limits, the per-PR remediation cap, the git-identity and no-agents
-     * checks, and the stale-submission guard. A guard that skips the job
+     * checks, the stale-submission guard and the in-flight refusal. A guard that skips the job
      * answers {@code skipped: true} with its {@code reason}.
      *
      * @param body the request body, with the same fields {@code POST /api/submit} accepts
@@ -1347,7 +1338,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      */
     @Override
     public String submit(String body) {
-        try (InputStream data = handleSubmit(body, null).getData()) {
+        try (InputStream data = inFlightGuard.submit(body, b -> handleSubmit(b, null)).getData()) {
             return new String(data.readAllBytes(), StandardCharsets.UTF_8);
         } catch (IOException e) {
             return "{\"ok\":false,\"error\":\"" + JsonFieldExtractor.escapeJson(e.getMessage()) + "\"}";
