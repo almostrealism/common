@@ -330,7 +330,9 @@ status) unless:
 - the submission names its failing gates (`failingGates`, set by the
   quality-gates route) and the held gate is not among them (released) or some
   other gate is (dispatched);
-- the owner acted: a person asked for the pass by hand (`/flowtree review`) or
+- the owner acted: a person asked for the pass by Slack command
+  (`/flowtree review`, which only the controller's in-process submission path
+  can say; a `submittedBy` in an HTTP request body does not count) or
   the submission carries an operator grant (protected files unlocked or
   permission prompts bypassed), which releases every hold.
 
@@ -992,6 +994,12 @@ Once the owner has reviewed such a resolution, re-submitting the job with the op
 When a job ends in failure (it threw, every change was dropped, or work was left unpublished) after its work changed the working tree, `WorkingTreeRescue` commits the whole tree in a temporary index and pushes it to `rescue/<jobId>`. The job's own index and working tree are not touched. During a merge the rescue commit's second parent is `MERGE_HEAD`, so a rescued merge resolution can be accepted with one fast-forward push: `git push origin rescue/<jobId>:<targetBranch>`. The failure message and the completion event's `rescueRef` name the branch. When the job does not push, or the push fails, the commit is written as a patch to `flowtree-rescue/<jobId>.patch` beside the working directory instead. Either way it is kept locally as `refs/rescue/<jobId>`.
 
 The rescue is for a person to retrieve, so a test-lock finding is listed in its commit message rather than blocking it. Content whose publication is itself the harm is withheld and left at the version a clean merge would give it: CI configuration under the CI-file lock (a pushed branch runs the workflows its own tree defines), files matching the excluded patterns (credentials and keys among them), harness artifacts, and oversized or binary files. Nothing is created for a job that fails before its work changes the tree, or for one whose work the harness reverted as git tampering.
+
+A patch-only rescue of at most 4 MiB also travels on the completion event (`rescuePatch`, Base64). The controller keeps it in its job store and serves it at `GET /api/jobs/<jobId>/rescue.patch`, and the job record's `rescueRef` then names that path, so the work can be downloaded without access to the agent host. The controller persists `rescueRef` in the job record (`job_timing.rescue_ref`), returns it from `GET /api/jobs/<jobId>` (`workstream_get_job`), and lists a workstream's rescued jobs at `GET /api/workstreams/<id>/rescues`, which `workstream_get_status` reports as `pending_rescues`. Each entry says whether a job succeeded on the branch afterwards (`laterSuccess`), when the rescued work may have been redone or dropped.
+
+#### Validation refusals
+
+When change validation refuses a job's work (today the test-hiding audit, `TestHidingAudit`), the refusal is recorded as a `ValidationRefusal`: the rule, the paths it refused, and the rule's own message. The job's failure message names the rule and the paths, the completion event and job record carry it as `validationRefusal` (`job_timing.validation_refusal`), and the rescue commit's message repeats it. The refusal stands on the branch until a job succeeds there: `GET /api/workstreams/<id>/refusal` answers with it, and each later job on the branch reads it (`BranchRefusal`) into a "Change Refused on This Branch" prompt section that tells the agent not to repeat the refused change and to report itself blocked if it cannot do without it. This only makes the refusal visible; it never relaxes the validation or offers a way to apply the refused work.
 
 ---
 

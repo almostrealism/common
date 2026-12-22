@@ -38,10 +38,12 @@ import java.util.Map;
  * when CI did not.
  *
  * <p>A standard job is submitted through the controller's ordinary submission
- * path ({@link SubmissionPath}, which is {@code POST /api/submit}), so every
- * submit-time guard applies to it exactly as to a CI submission: the
- * test-execution limits, the per-PR remediation cap when the template is a
- * remediation pass, and the git-identity and no-agents checks. Before
+ * path ({@link SubmissionPath}, the in-process form of {@code POST /api/submit}),
+ * so the test-execution limits and the git-identity and no-agents checks apply
+ * to it exactly as to a CI submission. The per-PR remediation cap does not:
+ * the command is a person's act, so the controller never refuses it at the cap
+ * and instead resets the count, as a person's commit does, so auto-dispatch
+ * resumes after it. Before
  * submitting, it also refuses while the workstream already has a job in flight
  * (running or still waiting for a worker), since two jobs on one branch
  * produce overlapping commits. Every refusal is answered in the channel with
@@ -53,12 +55,14 @@ import java.util.Map;
 public final class StandardJob implements ConsoleFeatures {
 
     /**
-     * The controller's job submission path, {@code POST /api/submit}, and the
-     * pull-request lookup a standard job needs to describe its submission.
+     * The controller's in-process job submission path for a person's command,
+     * which runs {@code POST /api/submit}'s guards and treats the submission as
+     * a person's act, and the pull-request lookup a standard job needs to
+     * describe its submission.
      */
     public interface SubmissionPath {
         /**
-         * Submits a job.
+         * Submits a job a person requested.
          *
          * @param requestJson a {@code POST /api/submit} request body
          * @return the endpoint's JSON response
@@ -76,14 +80,6 @@ public final class StandardJob implements ConsoleFeatures {
         String pullRequestHead(String repoUrl, String branch);
     }
 
-    /**
-     * The start of the {@code submittedBy} identity of every standard-job
-     * submission, followed by the subcommand. It marks a pass a person asked
-     * for by hand, which the remediation gate always lets run
-     * ({@code RemediationSubmission#isHandRequest}).
-     */
-    public static final String SUBMITTED_BY_PREFIX = "slack:/flowtree ";
-
     /** The subcommand that submits this job. */
     private final String name;
 
@@ -96,7 +92,7 @@ public final class StandardJob implements ConsoleFeatures {
     /** The CI builder that renders the job's prompt. */
     private final CiPromptScript prompt;
 
-    /** Whether a submission counts as a remediation pass against the per-PR cap. */
+    /** Whether a submission is recorded as a remediation pass on its pull request. */
     private final boolean remediationPass;
 
     /** Text placed before the rendered prompt, or {@code null}. */
@@ -112,7 +108,7 @@ public final class StandardJob implements ConsoleFeatures {
      * @param summary         one-line description for the help text
      * @param description     the job description recorded with each submission
      * @param prompt          the CI builder that renders the prompt
-     * @param remediationPass whether a submission counts against the per-PR remediation cap
+     * @param remediationPass whether a submission is recorded as a remediation pass on its pull request
      * @param preface         text placed before the rendered prompt, or {@code null}
      * @param appendix        text placed after the rendered prompt, or {@code null}
      */
@@ -137,8 +133,9 @@ public final class StandardJob implements ConsoleFeatures {
     }
 
     /**
-     * Returns whether a submission counts as a remediation pass against the
-     * per-PR remediation cap.
+     * Returns whether a submission is recorded as a remediation pass on its
+     * pull request. Being a person's request, it resets the per-PR remediation
+     * count rather than being refused by the cap.
      *
      * @return {@code true} for a remediation pass
      */
@@ -162,7 +159,7 @@ public final class StandardJob implements ConsoleFeatures {
      *
      * <p>The builder's {@code COMMIT_SHA} is the commit under review, as CI
      * supplies it: the pull request's head for a remediation pass, so the
-     * prompt names the same commit the per-PR cap counts. Only when no
+     * prompt names the commit the pass is recorded against. Only when no
      * commit is known (a job that is not a remediation pass) does it name
      * the branch's {@code HEAD}.</p>
      *
@@ -195,11 +192,13 @@ public final class StandardJob implements ConsoleFeatures {
      * for a workstream.
      *
      * <p>A remediation pass names the commit it reviews, the head of the
-     * branch's open pull request, as its {@code triggerCommit}: that is what
-     * the per-PR remediation cap counts against, exactly as for CI's passes.
-     * Without one the cap would read every submission as following a person's
-     * commit and never refuse it, which is why {@link #submit} refuses a
-     * remediation pass whose pull-request head cannot be resolved.</p>
+     * branch's open pull request, as its {@code triggerCommit}, so the pass is
+     * recorded against that commit, the repeat check compares it with the last
+     * pass, and the commit it produces is known as the loop's. That is why
+     * {@link #submit} refuses a remediation pass whose pull-request head cannot
+     * be resolved. The {@code submittedBy} names the command for the job record;
+     * it does not exempt the job from the cap, which only the in-process
+     * {@link SubmissionPath} does.</p>
      *
      * @param workstream    the workstream whose branch the job works on
      * @param prompt        the rendered prompt
@@ -214,7 +213,7 @@ public final class StandardJob implements ConsoleFeatures {
                 + ",\"prompt\":\"" + JsonFieldExtractor.escapeJson(prompt) + "\""
                 + ",\"description\":\"" + JsonFieldExtractor.escapeJson(description) + "\""
                 + ",\"remediationPass\":" + remediationPass + trigger
-                + ",\"submittedBy\":\"" + SUBMITTED_BY_PREFIX + JsonFieldExtractor.escapeJson(name) + "\"}";
+                + ",\"submittedBy\":\"slack:/flowtree " + JsonFieldExtractor.escapeJson(name) + "\"}";
     }
 
     /**
@@ -230,7 +229,7 @@ public final class StandardJob implements ConsoleFeatures {
      * flight, so a submission from another source (CI, ar-manager) that lands
      * between the check and the submit is not excluded by this check. A
      * remediation pass is refused when its branch has no resolvable open pull
-     * request, since the per-PR cap could not count it;
+     * request, since it could not be recorded against its head commit;
      * a workstream with no repository URL (one set up from a local working
      * directory) is refused with that reason, since no lookup is possible.</p>
      *

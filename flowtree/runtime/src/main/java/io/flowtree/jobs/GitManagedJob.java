@@ -530,11 +530,7 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
                     log("This job does not commit; skipping git operations");
                 } else {
                     if (!validateChanges()) {
-                        throw new IllegalStateException(
-                            "Job failed: change validation rejected this job's work, so nothing"
-                                + " was committed or pushed. The changes are still in the working"
-                                + " tree on the agent host. See the validation diagnostics above"
-                                + " for what rejected them.");
+                        throw new IllegalStateException(workOutcome.describeValidationFailure());
                     }
 
                     commitHandler = new GitCommitHandler(this);
@@ -597,7 +593,7 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
         } else {
             event.withGitInfo(targetBranch, null, new ArrayList<>(), new ArrayList<>(), false);
         }
-        workOutcome.rescue().describe(event);
+        workOutcome.describe(event);
         populateEventDetails(event);
         postStatusEvent(event);
     }

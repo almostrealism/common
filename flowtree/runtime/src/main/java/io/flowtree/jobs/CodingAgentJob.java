@@ -949,6 +949,7 @@ public class CodingAgentJob extends GitManagedJob {
                 .setFalsificationFindings(falsificationFindings)
                 .setCollaborative(collaborative)
                 .setConversationCatchUp(conversationCatchUp())
+                .setBranchRefusal(BranchRefusal.renderStanding(resolveWorkstreamUrl()))
                 .build();
     }
 
@@ -1026,9 +1027,7 @@ public class CodingAgentJob extends GitManagedJob {
         // Learn whether the agent reported itself blocked (job_report_blocked);
         // a reported block skips enforcement and ends the job BLOCKED.
         accumulator.setBlockReport(BlockReport.fetch(resolveWorkstreamUrl(), getTaskId(),
-                accumulator.getPermissionDenials() > 0
-                        || (accumulator.getDeniedToolNames() != null
-                                && !accumulator.getDeniedToolNames().isEmpty())));
+                accumulator.hasPermissionDenials()));
 
         // Falsification runs after primary and before enforcement so review/dedup
         // see the redone tree; skipped when primary hard-failed (nothing sound to falsify).
@@ -1142,7 +1141,7 @@ public class CodingAgentJob extends GitManagedJob {
 
     /** Publishes the harness's base-branch merge when the agent reported the work already done. */
     @Override
-    protected boolean publishesBaseSync() { return accumulator.blockReport() != null && accumulator.blockReport().isAlreadyDone(); }
+    protected boolean publishesBaseSync() { return accumulator.isBlockedAlreadyDone(); }
 
     @Override
     protected boolean onGitTampering() {
@@ -1442,7 +1441,8 @@ public class CodingAgentJob extends GitManagedJob {
         // Test-hiding audit gated on BOTH protectTestFiles AND the new
         // sensitiveFileProtectionEnabled flag.
         if (isProtectTestFiles() && isSensitiveFileProtectionEnabled()
-                && !new TestHidingAudit(getWorkingDirectory(), getDependentRepoPaths(), getBaseBranch()).passes(this)) {
+                && workOutcome().refuse(new TestHidingAudit(getWorkingDirectory(),
+                        getDependentRepoPaths(), getBaseBranch()).audit(this))) {
             return false;
         }
 

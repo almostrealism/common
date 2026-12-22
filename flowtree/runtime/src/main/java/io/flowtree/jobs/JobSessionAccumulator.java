@@ -209,8 +209,26 @@ class JobSessionAccumulator {
     /** Returns the list of denied tool names, or {@code null} if no denials occurred. */
     List<String> getDeniedToolNames() { return deniedToolNames; }
 
+    /**
+     * Returns whether any tool use was denied during the job, counted or named,
+     * which is what lets a reported {@link BlockReport#GUARDRAIL} block stand.
+     *
+     * @return {@code true} when at least one denial was recorded
+     */
+    boolean hasPermissionDenials() {
+        return permissionDenials > 0 || (deniedToolNames != null && !deniedToolNames.isEmpty());
+    }
+
     /** Returns the block the agent reported, or {@code null} when none was reported. */
     BlockReport blockReport() { return blockReport; }
+
+    /**
+     * Returns whether the agent reported the job blocked because the work is
+     * already done ({@link BlockReport#ALREADY_DONE}).
+     *
+     * @return {@code true} for an {@code already_done} block report
+     */
+    boolean isBlockedAlreadyDone() { return blockReport != null && blockReport.isAlreadyDone(); }
 
     /**
      * Records the block the agent reported for this job, or clears it when

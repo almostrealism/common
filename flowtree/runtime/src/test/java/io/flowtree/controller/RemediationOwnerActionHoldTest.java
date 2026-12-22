@@ -20,7 +20,6 @@ import io.flowtree.github.PullRequestEscalation;
 import io.flowtree.jobs.BlockReport;
 import io.flowtree.jobs.CodingAgentJobEvent;
 import io.flowtree.jobs.JobCompletionEvent;
-import io.flowtree.slack.StandardJob;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -81,7 +80,7 @@ public class RemediationOwnerActionHoldTest extends TestSuiteBase {
 
     /** An automated CI quality-gate pass on {@code head} for {@code gates}. */
     private static RemediationSubmission ci(String head, List<String> gates) {
-        return new RemediationSubmission(true, head, QUALITY, "ci", gates, false);
+        return new RemediationSubmission(true, head, QUALITY, false, gates, false);
     }
 
     /** The BLOCKED owner-action event a quality-gate pass ends with. */
@@ -152,16 +151,43 @@ public class RemediationOwnerActionHoldTest extends TestSuiteBase {
         }
     }
 
-    /** A person's request by hand always runs, and is the owner acting, so it releases the hold. */
+    /** A person's request by Slack command always runs, and is the owner acting, so it releases the hold. */
     @Test(timeout = 30000)
     public void aHandRequestDispatches() throws Exception {
         RemediationBudgetGuard guard = newGuard();
         try {
             holdOnC1(guard);
             changes.put("c1..c2", List.of());
-            RemediationSubmission hand = new RemediationSubmission(true, "c2", QUALITY,
-                    StandardJob.SUBMITTED_BY_PREFIX + "review", null, false);
+            RemediationSubmission hand = new RemediationSubmission(true, "c2", QUALITY, true, null, false);
             assertNull(guard.admit("ws", hand).skip());
+            assertTrue(store.holds("ws").isEmpty());
+        } finally {
+            store.close();
+        }
+    }
+
+    /**
+     * A request body that merely claims a Slack {@code submittedBy} is not a
+     * person's request: only the in-process submission path says that, so the
+     * pass stays held and the hold stands.
+     */
+    @Test(timeout = 30000)
+    public void aClaimedSlackSubmitterInTheBodyDoesNotRelease() throws Exception {
+        RemediationBudgetGuard guard = newGuard();
+        try {
+            holdOnC1(guard);
+            changes.put("c1..c2", List.of());
+            String body = "{\"remediationPass\":true,\"triggerCommit\":\"c2\",\"description\":\""
+                    + QUALITY + "\",\"submittedBy\":\"slack:/flowtree review\"}";
+            RemediationSubmission claimed = RemediationSubmission.from(body, false);
+            assertFalse(claimed.requestedByPerson());
+            assertFalse(claimed.isOwnerActing());
+            assertNotNull("still held", guard.admit("ws", claimed).skip());
+            Assert.assertEquals(1, store.holds("ws").size());
+
+            RemediationSubmission person = RemediationSubmission.from(body, true);
+            assertTrue(person.isOwnerActing());
+            assertNull("the person's request dispatches", guard.admit("ws", person).skip());
             assertTrue(store.holds("ws").isEmpty());
         } finally {
             store.close();
@@ -175,7 +201,7 @@ public class RemediationOwnerActionHoldTest extends TestSuiteBase {
         try {
             holdOnC1(guard);
             changes.put("c1..c2", List.of());
-            assertNull(guard.admit("ws", new RemediationSubmission(true, "c2", QUALITY, "ci",
+            assertNull(guard.admit("ws", new RemediationSubmission(true, "c2", QUALITY, false,
                     List.of(GATE), true)).skip());
             assertTrue(store.holds("ws").isEmpty());
         } finally {
@@ -316,7 +342,7 @@ public class RemediationOwnerActionHoldTest extends TestSuiteBase {
         RemediationBudgetGuard guard = newGuard();
         String label = "Resolve " + "x".repeat(3 * RemediationPass.LABEL_LIMIT);
         try {
-            RemediationSubmission first = new RemediationSubmission(true, "c1", label, "ci", List.of(GATE), false);
+            RemediationSubmission first = new RemediationSubmission(true, "c1", label, false, List.of(GATE), false);
             RemediationBudgetGuard.Admission admission = guard.admit("ws", first);
             assertNull(admission.skip());
             guard.dispatched("job-1", "ws", admission);
@@ -332,10 +358,10 @@ public class RemediationOwnerActionHoldTest extends TestSuiteBase {
 
             changes.put("c1..c2", List.of("docs/README.md"));
             assertNotNull("the same long kind is held",
-                    guard.admit("ws", new RemediationSubmission(true, "c2", label, "ci", List.of(GATE), false))
+                    guard.admit("ws", new RemediationSubmission(true, "c2", label, false, List.of(GATE), false))
                             .skip());
             assertNotNull("text past the stored length does not change the kind",
-                    guard.admit("ws", new RemediationSubmission(true, "c2", label + " more", "ci",
+                    guard.admit("ws", new RemediationSubmission(true, "c2", label + " more", false,
                             List.of(GATE), false)).skip());
         } finally {
             store.close();

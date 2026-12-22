@@ -17,7 +17,6 @@
 package io.flowtree.controller;
 
 import io.flowtree.JsonFieldExtractor;
-import io.flowtree.slack.StandardJob;
 
 import java.util.List;
 
@@ -30,7 +29,9 @@ import java.util.List;
  * @param remediationPass whether the submission is a remediation pass
  * @param triggerCommit   the commit that triggered it, or {@code null}
  * @param passLabel       the submitter's description of the pass, or {@code null}
- * @param submittedBy     the submitter identity, or {@code null}
+ * @param requestedByPerson whether a person asked for the pass by Slack command,
+ *                        which only the controller's in-process submission path
+ *                        can say and never a request body
  * @param failingGates    the gates (CI job names) the pass is for, or {@code null}
  *                        when the submitter named none, in which case the pass
  *                        kind alone says what it is for
@@ -41,7 +42,8 @@ import java.util.List;
  * @author Michael Murray
  */
 public record RemediationSubmission(boolean remediationPass, String triggerCommit, String passLabel,
-                                    String submittedBy, List<String> failingGates, boolean ownerGrant) {
+                                    boolean requestedByPerson, List<String> failingGates,
+                                    boolean ownerGrant) {
 
     /**
      * Creates a submission, taking an empty trigger commit to mean none and
@@ -55,23 +57,27 @@ public record RemediationSubmission(boolean remediationPass, String triggerCommi
     }
 
     /**
-     * Creates a submission with no submitter, gate list or owner grant.
+     * Creates a submission CI sent, with no gate list or owner grant.
      *
      * @param remediationPass whether the submission is a remediation pass
      * @param triggerCommit   the commit that triggered it, or {@code null}
      * @param passLabel       the submitter's description of the pass, or {@code null}
      */
     public RemediationSubmission(boolean remediationPass, String triggerCommit, String passLabel) {
-        this(remediationPass, triggerCommit, passLabel, null, null, false);
+        this(remediationPass, triggerCommit, passLabel, false, null, false);
     }
 
     /**
-     * Reads a submission from the body of a {@code /api/submit} request.
+     * Reads a submission from the body of a {@code /api/submit} request. Whether
+     * a person asked for it is not read from the body, whose {@code submittedBy}
+     * any HTTP caller can write; the caller states it.
      *
-     * @param body the request body
+     * @param body              the request body
+     * @param requestedByPerson whether a person's Slack command submitted the job
+     *                          in-process ({@code FlowTreeApiEndpoint.submit})
      * @return the submission
      */
-    public static RemediationSubmission from(String body) {
+    public static RemediationSubmission from(String body, boolean requestedByPerson) {
         boolean grant = !JsonFieldExtractor.getBoolean(body, "sensitiveFileProtectionEnabled", true)
                 || JsonFieldExtractor.getBoolean(body, "bypassAgentPermissionPrompts", false);
         List<String> gates = JsonFieldExtractor.hasField(body, "failingGates")
@@ -80,28 +86,17 @@ public record RemediationSubmission(boolean remediationPass, String triggerCommi
                 JsonFieldExtractor.getBoolean(body, "remediationPass", false),
                 JsonFieldExtractor.extractString(body, "triggerCommit"),
                 JsonFieldExtractor.extractString(body, "description"),
-                JsonFieldExtractor.extractString(body, "submittedBy"),
-                gates, grant);
-    }
-
-    /**
-     * Returns whether a person asked for this pass by hand (a standard job such
-     * as {@code /flowtree review}) rather than CI dispatching it. A hand request
-     * always runs: it is how the owner asks for another look.
-     *
-     * @return {@code true} for a request made by a person
-     */
-    public boolean isHandRequest() {
-        return submittedBy != null && submittedBy.startsWith(StandardJob.SUBMITTED_BY_PREFIX);
+                requestedByPerson, gates, grant);
     }
 
     /**
      * Returns whether the owner has acted on the pull request through this
-     * submission: asked for it by hand, or sent it with an owner grant.
+     * submission: asked for it by Slack command (a standard job such as
+     * {@code /flowtree review}), or sent it with an owner grant.
      *
      * @return {@code true} when the submission is the owner acting
      */
     public boolean isOwnerActing() {
-        return isHandRequest() || ownerGrant;
+        return requestedByPerson || ownerGrant;
     }
 }
