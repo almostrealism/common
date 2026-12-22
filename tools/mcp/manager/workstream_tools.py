@@ -34,6 +34,12 @@ from workstream_submit_tools import _agent_dispatched_labels
 # the ``state`` field is absent from the controller's response.
 _STALLED_WARNING_SECONDS = 6 * 3600
 
+# How long a listing enriched with pull-request state or lifecycle may take.
+# The controller waits for GitHub for at most _ENRICHMENT_DEADLINE_MS and then
+# answers with what it knows, so the deadline sits well inside this timeout.
+_ENRICHED_LISTING_TIMEOUT_S = 45
+_ENRICHMENT_DEADLINE_MS = 30_000
+
 # Why archiving, restoring and deleting a workstream are left to people. The
 # harnesses grant none of them to an agent, not even a dispatch-capable one.
 _WORKSTREAM_LIFECYCLE_REASON = (
@@ -212,11 +218,15 @@ def workstream_list(
             repository has more PRs than that page holds, it also asks
             GitHub by head branch for each listed branch, since the page
             may omit a branch's older PRs, up to 100 such lookups per
-            listing (each cached for up to an hour). An entry whose pull requests are not known —
-            GitHub unreachable, or the branch past that per-listing
-            budget — has no ``prCount``; repeat the listing to fill it
-            in. Off by default because the GitHub calls are the first
-            thing a slow listing can pay for.
+            listing (each cached for up to an hour). The controller waits
+            for GitHub for at most 30 s and then answers with what it
+            knows, continuing the lookups in the background. An entry
+            whose pull requests are not known — GitHub unreachable, the
+            branch past that per-listing budget, or not yet looked up at
+            the deadline — has no ``prCount``; that means unknown, never
+            "no pull requests" (only ``prCount: 0`` means none). Repeat the
+            listing to fill it in. Off by default because the GitHub calls
+            are the first thing a slow listing can pay for.
         include_lifecycle: When ``True``, each entry carries ``lifecycle``
             and ``lifecycleReason``. ``lifecycle`` is one of
             ``"standing"`` / ``"orchestrator"`` / ``"active"`` /
@@ -234,7 +244,9 @@ def workstream_list(
             returns only workstreams whose branch has a merged PR and
             no job in the last ``idle_days``; ``"active"`` returns
             workstreams with an open PR; ``"idle"`` returns workstreams
-            with no PR and no recent job; ``"standing"`` and
+            known to have no PR and no recent job (a row whose PRs are not
+            known is ``"unknown"`` and never matches it; treat such a row
+            as undecided, not as idle); ``"standing"`` and
             ``"orchestrator"`` return workstreams with that explicit
             ``kind``. Applied server-side after enrichment. Setting this
             implies ``include_lifecycle=True`` — the classification the
@@ -289,10 +301,16 @@ def workstream_list(
     if lifecycle:
         params["lifecycle"] = lifecycle
 
+    enriched = "includePullRequestState" in params or "includeLifecycle" in params
+    if enriched:
+        params["enrichmentDeadlineMs"] = str(_ENRICHMENT_DEADLINE_MS)
     path = "/api/workstreams"
     if params:
         path += "?" + urlencode(params)
-    result = server._controller_get(path)
+    if enriched:
+        result = server._controller_get(path, timeout=_ENRICHED_LISTING_TIMEOUT_S)
+    else:
+        result = server._controller_get(path)
 
     if isinstance(result, list):
         entries = server._filter_workstreams_by_scope(result)
