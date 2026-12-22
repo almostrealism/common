@@ -16,8 +16,6 @@
 
 package org.almostrealism.music.pattern;
 
-import io.almostrealism.error.Try;
-
 import org.almostrealism.audio.AudioTestFeatures;
 import org.almostrealism.audio.line.OutputLine;
 import org.almostrealism.audio.tone.DefaultKeyboardTuning;
