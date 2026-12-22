@@ -1,0 +1,280 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package io.flowtree.controller;
+
+import io.flowtree.github.PullRequestEscalation;
+import io.flowtree.jobs.BlockReport;
+import io.flowtree.jobs.CodingAgentJobEvent;
+import io.flowtree.jobs.JobCompletionEvent;
+import io.flowtree.slack.StandardJob;
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
+import org.junit.Test;
+
+import java.io.File;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * Covers the owner-action hold of the remediation submit gate: once a pass ends
+ * BLOCKED with a verdict only the owner can clear, a new head whose changes do
+ * not touch the paths the verdict named dispatches nothing for that gate, while
+ * changed paths, a hand request, an owner grant and an unrelated failure each
+ * still dispatch, and the owner is pinged once per verdict rather than once per
+ * head.
+ */
+public class RemediationOwnerActionHoldTest extends TestSuiteBase {
+
+    /** The label CI gives a quality-gate pass. */
+    private static final String QUALITY = "Resolve quality gate failures";
+
+    /** The gate the verdict concerns. */
+    private static final String GATE = "test-integrity";
+
+    /** The path the verdict names. */
+    private static final String TEST_FILE = "engine/ml/src/test/java/org/almostrealism/ml/FooTest.java";
+
+    /** The temporary store each test works on. */
+    private RemediationStateStore store;
+
+    /** The pings the guard sent, as (workstream, message) pairs. */
+    private final List<String> pings = new ArrayList<>();
+
+    /** The files the stub comparison reports changed between two commits, keyed "from..to". */
+    private final Map<String, List<String>> changes = new HashMap<>();
+
+    /**
+     * Creates a guard over a fresh store whose comparison answers from
+     * {@link #changes}, returning {@code null} for an unknown pair.
+     */
+    private RemediationBudgetGuard newGuard() throws Exception {
+        File dir = Files.createTempDirectory("owner-action-hold").toFile();
+        store = new RemediationStateStore(new File(dir, "remediation").getAbsolutePath());
+        store.initialize();
+        return new RemediationBudgetGuard(store, 10, (ws, msg) -> pings.add(ws + ": " + msg),
+                ws -> RemediationBudgetGuard.capReachedMessage(10), ws -> PullRequestEscalation.NONE,
+                (ws, from, to) -> changes.get(from + ".." + to));
+    }
+
+    /** An automated CI quality-gate pass on {@code head} for {@code gates}. */
+    private static RemediationSubmission ci(String head, List<String> gates) {
+        return new RemediationSubmission(true, head, QUALITY, "ci", gates, false);
+    }
+
+    /** The BLOCKED owner-action event a quality-gate pass ends with. */
+    private static JobCompletionEvent ownerActionBlock(String jobId) {
+        return CodingAgentJobEvent.blocked(jobId, QUALITY, new BlockReport(BlockReport.GUARDRAIL,
+                "the test-integrity gate needs an owner override", false, true, GATE, List.of(TEST_FILE)));
+    }
+
+    /** Dispatches a quality pass on {@code c1} and ends it with the owner-action verdict. */
+    private void holdOnC1(RemediationBudgetGuard guard) {
+        RemediationBudgetGuard.Admission first = guard.admit("ws", ci("c1", List.of(GATE)));
+        assertNull("the first pass dispatches", first.skip());
+        guard.dispatched("job-1", "ws", first);
+        assertNotNull("the pass is registered", store.registeredPass("job-1"));
+        assertFalse("a new verdict is reported", guard.recordVerdict(ownerActionBlock("job-1")));
+    }
+
+    /** A new head that touches none of the named paths dispatches nothing, and the owner is pinged once. */
+    @Test(timeout = 30000)
+    public void unchangedPathsOnANewHeadDispatchNothing() throws Exception {
+        RemediationBudgetGuard guard = newGuard();
+        try {
+            holdOnC1(guard);
+            Assert.assertEquals("one ping for the verdict", 1, pings.size());
+            assertTrue(pings.get(0), pings.get(0).contains(GATE) && pings.get(0).contains(TEST_FILE));
+
+            changes.put("c1..c2", List.of("docs/README.md"));
+            RemediationBudgetGuard.Skip skip = guard.admit("ws", ci("c2", List.of(GATE))).skip();
+            assertNotNull("the held gate is not dispatched again", skip);
+            assertNotNull(skip.hold());
+            assertTrue(skip.responseFields(), skip.responseFields().contains("\"ownerAction\":true"));
+            assertTrue(skip.responseFields().contains("\"gate\":\"" + GATE + "\""));
+            Assert.assertEquals("a held head is not counted", 1, store.get("ws").getPassCount());
+
+            changes.put("c1..c3", List.of("docs/README.md", "engine/ml/src/main/java/Other.java"));
+            assertNotNull("still held on the next head", guard.admit("ws", ci("c3", List.of(GATE))).skip());
+            Assert.assertEquals("no ping per head", 1, pings.size());
+        } finally {
+            store.close();
+        }
+    }
+
+    /** A new head that changed a named path dispatches, and releases the hold. */
+    @Test(timeout = 30000)
+    public void changedPathsDispatch() throws Exception {
+        RemediationBudgetGuard guard = newGuard();
+        try {
+            holdOnC1(guard);
+            changes.put("c1..c2", List.of(TEST_FILE));
+            assertNull(guard.admit("ws", ci("c2", List.of(GATE))).skip());
+            assertTrue("the hold is released", store.holds("ws").isEmpty());
+        } finally {
+            store.close();
+        }
+    }
+
+    /** When the comparison cannot tell what changed, the pass dispatches. */
+    @Test(timeout = 30000)
+    public void unknownChangesDispatch() throws Exception {
+        RemediationBudgetGuard guard = newGuard();
+        try {
+            holdOnC1(guard);
+            assertNull("no comparison answer", guard.admit("ws", ci("c2", List.of(GATE))).skip());
+            assertNull("no head", guard.admit("ws", ci(null, List.of(GATE))).skip());
+            Assert.assertEquals("doubt does not release the hold", 1, store.holds("ws").size());
+        } finally {
+            store.close();
+        }
+    }
+
+    /** A person's request by hand always runs, and is the owner acting, so it releases the hold. */
+    @Test(timeout = 30000)
+    public void aHandRequestDispatches() throws Exception {
+        RemediationBudgetGuard guard = newGuard();
+        try {
+            holdOnC1(guard);
+            changes.put("c1..c2", List.of());
+            RemediationSubmission hand = new RemediationSubmission(true, "c2", QUALITY,
+                    StandardJob.SUBMITTED_BY_PREFIX + "review", null, false);
+            assertNull(guard.admit("ws", hand).skip());
+            assertTrue(store.holds("ws").isEmpty());
+        } finally {
+            store.close();
+        }
+    }
+
+    /** An owner grant on the submission is the owner acting on the gate. */
+    @Test(timeout = 30000)
+    public void anOwnerGrantDispatches() throws Exception {
+        RemediationBudgetGuard guard = newGuard();
+        try {
+            holdOnC1(guard);
+            changes.put("c1..c2", List.of());
+            assertNull(guard.admit("ws", new RemediationSubmission(true, "c2", QUALITY, "ci",
+                    List.of(GATE), true)).skip());
+            assertTrue(store.holds("ws").isEmpty());
+        } finally {
+            store.close();
+        }
+    }
+
+    /** Another failing gate, or another kind of pass, on the same pull request still dispatches. */
+    @Test(timeout = 30000)
+    public void anUnrelatedFailureDispatches() throws Exception {
+        RemediationBudgetGuard guard = newGuard();
+        try {
+            holdOnC1(guard);
+            changes.put("c1..c2", List.of("docs/README.md"));
+            assertNull("an additional failing gate", guard.admit("ws",
+                    ci("c2", List.of(GATE, "checkstyle"))).skip());
+            assertNull("another kind of pass", guard.admit("ws",
+                    new RemediationSubmission(true, "c2", "Resolve 3 regression test failures")).skip());
+            Assert.assertEquals("neither releases the hold", 1, store.holds("ws").size());
+        } finally {
+            store.close();
+        }
+    }
+
+    /** A held gate that no longer fails releases its hold. */
+    @Test(timeout = 30000)
+    public void aGateThatNoLongerFailsReleasesTheHold() throws Exception {
+        RemediationBudgetGuard guard = newGuard();
+        try {
+            holdOnC1(guard);
+            changes.put("c1..c2", List.of());
+            assertNull(guard.admit("ws", ci("c2", List.of("checkstyle"))).skip());
+            assertTrue(store.holds("ws").isEmpty());
+        } finally {
+            store.close();
+        }
+    }
+
+    /** The same verdict reached again is not reported or pinged a second time. */
+    @Test(timeout = 30000)
+    public void aRepeatedVerdictIsNotReportedAgain() throws Exception {
+        RemediationBudgetGuard guard = newGuard();
+        try {
+            holdOnC1(guard);
+            store.registerJob(new RemediationPass("job-2", "ws", "c1", null, QUALITY));
+            assertTrue(guard.recordVerdict(ownerActionBlock("job-2")));
+            Assert.assertEquals(1, pings.size());
+        } finally {
+            store.close();
+        }
+    }
+
+    /** A block without an owner-action verdict establishes no hold. */
+    @Test(timeout = 30000)
+    public void anOrdinaryBlockHoldsNothing() throws Exception {
+        RemediationBudgetGuard guard = newGuard();
+        try {
+            store.registerJob(new RemediationPass("job-1", "ws", "c1", null, QUALITY));
+            JobCompletionEvent plain = CodingAgentJobEvent.blocked("job-1", QUALITY,
+                    new BlockReport(BlockReport.OUT_OF_SCOPE, "not this branch's work", false));
+            assertFalse(guard.recordVerdict(plain));
+            assertTrue(store.holds("ws").isEmpty());
+            assertTrue(pings.isEmpty());
+        } finally {
+            store.close();
+        }
+    }
+
+    /**
+     * Through the terminal-event recorder: the verdict is held, and the hold
+     * survives a reopened store, so a controller restart does not forget it.
+     */
+    @Test(timeout = 30000)
+    public void theRecorderHoldsTheVerdictDurably() throws Exception {
+        RemediationBudgetGuard guard = newGuard();
+        try {
+            store.registerJob(new RemediationPass("job-1", "ws", "c1", null, QUALITY));
+            new JobLifecycleRecorder(null, store, null, guard).recordTerminal("ws", ownerActionBlock("job-1"));
+            List<OwnerActionHold> holds = store.holds("ws");
+            Assert.assertEquals(1, holds.size());
+            Assert.assertEquals(GATE, holds.get(0).gate());
+            Assert.assertEquals(List.of(TEST_FILE), holds.get(0).paths());
+            Assert.assertEquals("c1", holds.get(0).verdictCommit());
+            assertTrue(holds.get(0).isFor(new RemediationSubmission(true, "c2", QUALITY)));
+        } finally {
+            store.close();
+        }
+    }
+
+    /** Path matching: a file, a directory prefix and a glob, and nothing broader. */
+    @Test(timeout = 30000)
+    public void pathsMatchFilesDirectoriesAndGlobs() {
+        OwnerActionHold hold = new OwnerActionHold("ws", "k", GATE,
+                List.of("pom.xml", "tools/ci", "engine/**/FooTest.java"), "c1");
+        assertTrue(hold.isTouchedBy(List.of("pom.xml")));
+        assertTrue(hold.isTouchedBy(List.of("tools/ci/submit-agent-job.sh")));
+        assertTrue(hold.isTouchedBy(List.of("engine/ml/src/test/java/FooTest.java")));
+        assertFalse(hold.isTouchedBy(List.of("tools/cixyz.sh", "base/pom.xml.bak", "docs/a.md")));
+        assertTrue("a pass's count does not change its kind",
+                new OwnerActionHold("ws", "Resolve 3 regression test failures", GATE, List.of("pom.xml"), "c1")
+                        .isFor(new RemediationSubmission(true, "c2", "Resolve 12 regression test failures")));
+    }
+}

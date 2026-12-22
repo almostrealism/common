@@ -24,6 +24,9 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 
 /**
  * HSQLDB-backed storage for the one per-PR {@link RemediationState} record,
@@ -77,7 +80,8 @@ public class RemediationStateStore extends ControllerDatabase {
         "ALTER TABLE pr_remediation_job ADD COLUMN trigger_commit VARCHAR(64)",
         "ALTER TABLE pr_remediation ADD COLUMN last_pass_settled BOOLEAN DEFAULT FALSE NOT NULL",
         "ALTER TABLE pr_remediation ADD COLUMN last_dispatch_id VARCHAR(64)",
-        "ALTER TABLE pr_remediation_job ADD COLUMN dispatch_id VARCHAR(64)"
+        "ALTER TABLE pr_remediation_job ADD COLUMN dispatch_id VARCHAR(64)",
+        "ALTER TABLE pr_remediation_job ADD COLUMN pass_label VARCHAR(1000)"
     };
 
     /**
@@ -90,7 +94,23 @@ public class RemediationStateStore extends ControllerDatabase {
         + "job_id VARCHAR(255) PRIMARY KEY, "
         + "workstream_id VARCHAR(255) NOT NULL, "
         + "trigger_commit VARCHAR(64), "
-        + "dispatch_id VARCHAR(64))";
+        + "dispatch_id VARCHAR(64), "
+        + "pass_label VARCHAR(1000))";
+
+    /**
+     * DDL creating the table of owner-action holds: one row per pull request,
+     * kind of pass and gate whose last pass ended with a verdict only the
+     * repository owner can clear; see {@link OwnerActionHold}.
+     */
+    private static final String CREATE_HOLDS_TABLE =
+        "CREATE TABLE IF NOT EXISTS pr_owner_action_hold ("
+        + "workstream_id VARCHAR(255) NOT NULL, "
+        + "pass_kind VARCHAR(1000) NOT NULL, "
+        + "gate VARCHAR(255) NOT NULL, "
+        + "paths VARCHAR(16000) NOT NULL, "
+        + "verdict_commit VARCHAR(64), "
+        + "created_at TIMESTAMP, "
+        + "PRIMARY KEY (workstream_id, pass_kind, gate))";
 
     /**
      * Creates a remediation store backed by an HSQLDB file database.
@@ -107,6 +127,7 @@ public class RemediationStateStore extends ControllerDatabase {
         try (Statement stmt = connection().createStatement()) {
             stmt.execute(CREATE_TABLE);
             stmt.execute(CREATE_JOBS_TABLE);
+            stmt.execute(CREATE_HOLDS_TABLE);
         }
         addColumns(ADDED_COLUMNS);
     }
@@ -144,17 +165,18 @@ public class RemediationStateStore extends ControllerDatabase {
                 || workstreamId == null || workstreamId.isEmpty()) {
             return;
         }
-        String sql = "MERGE INTO pr_remediation_job USING (VALUES(?, ?, ?, ?)) AS vals(jid, wid, tc, di) "
+        String sql = "MERGE INTO pr_remediation_job USING (VALUES(?, ?, ?, ?, ?)) AS vals(jid, wid, tc, di, pl) "
             + "ON pr_remediation_job.job_id = vals.jid "
             + "WHEN MATCHED THEN UPDATE SET workstream_id = vals.wid, trigger_commit = vals.tc, "
-            + "dispatch_id = vals.di "
-            + "WHEN NOT MATCHED THEN INSERT (job_id, workstream_id, trigger_commit, dispatch_id) "
-            + "VALUES (vals.jid, vals.wid, vals.tc, vals.di)";
+            + "dispatch_id = vals.di, pass_label = vals.pl "
+            + "WHEN NOT MATCHED THEN INSERT (job_id, workstream_id, trigger_commit, dispatch_id, pass_label) "
+            + "VALUES (vals.jid, vals.wid, vals.tc, vals.di, vals.pl)";
         try (PreparedStatement ps = connection().prepareStatement(sql)) {
             ps.setString(1, jobId);
             ps.setString(2, workstreamId);
             ps.setString(3, pass.triggerCommit());
             ps.setString(4, pass.dispatchId());
+            ps.setString(5, pass.passLabel());
             ps.executeUpdate();
         } catch (SQLException e) {
             warn("Failed to register remediation job " + jobId + ": " + e.getMessage());
@@ -258,11 +280,13 @@ public class RemediationStateStore extends ControllerDatabase {
     public synchronized RemediationPass registeredPass(String jobId) {
         if (!isOpen() || jobId == null || jobId.isEmpty()) return null;
         try (PreparedStatement ps = connection().prepareStatement(
-                "SELECT workstream_id, trigger_commit, dispatch_id FROM pr_remediation_job WHERE job_id = ?")) {
+                "SELECT workstream_id, trigger_commit, dispatch_id, pass_label FROM pr_remediation_job "
+                    + "WHERE job_id = ?")) {
             ps.setString(1, jobId);
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
-                    return new RemediationPass(jobId, rs.getString(1), rs.getString(2), rs.getString(3));
+                    return new RemediationPass(jobId, rs.getString(1), rs.getString(2), rs.getString(3),
+                            rs.getString(4));
                 }
             }
         } catch (SQLException e) {
@@ -333,6 +357,85 @@ public class RemediationStateStore extends ControllerDatabase {
             }
         }
         return null;
+    }
+
+    /**
+     * Records an owner-action hold, replacing an earlier hold for the same pull
+     * request, kind of pass and gate with the new verdict.
+     *
+     * @param hold the hold to record
+     * @return {@code true} when no hold for that pull request, pass kind and gate
+     *         stood before, so the verdict is new and the owner is to be alerted;
+     *         {@code false} when it repeats a standing hold, or could not be written
+     */
+    public synchronized boolean recordHold(OwnerActionHold hold) {
+        if (!isOpen() || hold == null) return false;
+        boolean existed = holds(hold.workstreamId()).stream()
+                .anyMatch(h -> h.passKind().equals(hold.passKind()) && h.gate().equals(hold.gate()));
+        String sql = "MERGE INTO pr_owner_action_hold USING (VALUES(?, ?, ?, ?, ?, ?)) "
+            + "AS vals(wid, pk, gt, ps, vc, ca) "
+            + "ON pr_owner_action_hold.workstream_id = vals.wid AND pr_owner_action_hold.pass_kind = vals.pk "
+            + "AND pr_owner_action_hold.gate = vals.gt "
+            + "WHEN MATCHED THEN UPDATE SET paths = vals.ps, verdict_commit = vals.vc "
+            + "WHEN NOT MATCHED THEN INSERT (workstream_id, pass_kind, gate, paths, verdict_commit, created_at) "
+            + "VALUES (vals.wid, vals.pk, vals.gt, vals.ps, vals.vc, vals.ca)";
+        try (PreparedStatement ps = connection().prepareStatement(sql)) {
+            ps.setString(1, hold.workstreamId());
+            ps.setString(2, hold.passKind());
+            ps.setString(3, hold.gate());
+            ps.setString(4, String.join("\n", hold.paths()));
+            ps.setString(5, hold.verdictCommit());
+            ps.setTimestamp(6, Timestamp.from(Instant.now()));
+            ps.executeUpdate();
+            return !existed;
+        } catch (SQLException e) {
+            warn("Failed to record the owner-action hold on " + hold.workstreamId() + ": " + e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Returns the owner-action holds standing on a workstream's pull request.
+     * A store that cannot be read reports none, so remediation is dispatched.
+     *
+     * @param workstreamId the workstream (branch / PR) key
+     * @return the standing holds; empty when there are none
+     */
+    public synchronized List<OwnerActionHold> holds(String workstreamId) {
+        List<OwnerActionHold> holds = new ArrayList<>();
+        if (!isOpen() || workstreamId == null || workstreamId.isEmpty()) return holds;
+        try (PreparedStatement ps = connection().prepareStatement(
+                "SELECT pass_kind, gate, paths, verdict_commit FROM pr_owner_action_hold "
+                    + "WHERE workstream_id = ? ORDER BY created_at")) {
+            ps.setString(1, workstreamId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    holds.add(new OwnerActionHold(workstreamId, rs.getString(1), rs.getString(2),
+                            Arrays.asList(rs.getString(3).split("\n")), rs.getString(4)));
+                }
+            }
+        } catch (SQLException e) {
+            warn("Failed to read the owner-action holds of " + workstreamId + ": " + e.getMessage());
+        }
+        return holds;
+    }
+
+    /**
+     * Releases one owner-action hold.
+     *
+     * @param hold the hold to release
+     */
+    public synchronized void releaseHold(OwnerActionHold hold) {
+        if (!isOpen() || hold == null) return;
+        try (PreparedStatement ps = connection().prepareStatement(
+                "DELETE FROM pr_owner_action_hold WHERE workstream_id = ? AND pass_kind = ? AND gate = ?")) {
+            ps.setString(1, hold.workstreamId());
+            ps.setString(2, hold.passKind());
+            ps.setString(3, hold.gate());
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            warn("Failed to release the owner-action hold on " + hold.workstreamId() + ": " + e.getMessage());
+        }
     }
 
     /**

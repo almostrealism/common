@@ -108,6 +108,40 @@ public class BlockedEndpointHandlerTest extends TestSuiteBase {
 		Assert.assertTrue("a rejected claim is not stored", registry.consume("job-2").isEmpty());
 	}
 
+	/**
+	 * A POST with a structured owner-action verdict records the gate and paths
+	 * beside the detail, and the GET that hands the report to the worker echoes
+	 * them.
+	 *
+	 * @throws Exception if a response body cannot be read
+	 */
+	@Test(timeout = 30000)
+	public void postRecordsTheOwnerActionVerdict() throws Exception {
+		BlockReportRegistry registry = new BlockReportRegistry();
+		BlockedEndpointHandler handler = handler(registry, "{\"category\":\"guardrail\",\"detail\":\"override needed\","
+				+ "\"ownerAction\":true,\"gate\":\"test-integrity\",\"paths\":[\"a/FooTest.java\"]}");
+		Assert.assertEquals(Response.Status.OK, handler.handlePost(null, "job-11").getStatus());
+		String json = body(handler.handleGet("job-11"));
+		Assert.assertTrue(json, json.contains("\"ownerAction\":true"));
+		Assert.assertTrue(json, json.contains("\"gate\":\"test-integrity\""));
+		Assert.assertTrue(json, json.contains("\"paths\":[\"a/FooTest.java\"]"));
+		Assert.assertTrue(json, json.contains("override needed"));
+	}
+
+	/** A verdict missing its gate or paths, or given without the flag, is rejected and records nothing. */
+	@Test(timeout = 30000)
+	public void anIncompleteOwnerActionVerdictIsRejected() {
+		for (String verdict : List.of("\"ownerAction\":true,\"paths\":[\"a.java\"]",
+				"\"ownerAction\":true,\"gate\":\"g\"",
+				"\"gate\":\"g\",\"paths\":[\"a.java\"]")) {
+			BlockReportRegistry registry = new BlockReportRegistry();
+			Response response = handler(registry, "{\"category\":\"guardrail\",\"detail\":\"x\"," + verdict + "}")
+					.handlePost(null, "job-12");
+			Assert.assertEquals(verdict, Response.Status.BAD_REQUEST, response.getStatus());
+			Assert.assertTrue(verdict, registry.consume("job-12").isEmpty());
+		}
+	}
+
 	/** A GET with no recorded block answers {@code blocked:false}. */
 	@Test(timeout = 30000)
 	public void getWithoutAReportAnswersNotBlocked() throws Exception {

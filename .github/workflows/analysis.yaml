@@ -5538,7 +5538,12 @@ jobs:
           # the per-PR cap when the branch gains a commit no pass produced.
           TRIGGER_COMMIT: ${{ needs.changes.outputs.head_sha }}
           DESCRIPTION: "Resolve quality gate failures"
+        # FAILING_GATES names each gate the failure list reports ("- <gate>: ..."),
+        # so the controller can hold one gate awaiting the owner and still send a
+        # pass for another.
         run: |
+          FAILING_GATES=$( { sed -n 's/^- \([A-Za-z0-9_-]*\):.*/\1/p' "${{ runner.temp }}/quality-gate-failures.txt" 2>/dev/null || true; } | sort -u | paste -sd, -)
+          export FAILING_GATES
           ./tools/ci/stage-submit-request.sh "${{ runner.temp }}/agent-prompt.txt" auto-review-request
 
       # ── Docs-only review path ───────────────────────────────────

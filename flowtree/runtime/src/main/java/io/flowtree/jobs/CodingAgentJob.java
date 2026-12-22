@@ -1142,6 +1142,10 @@ public class CodingAgentJob extends GitManagedJob {
         return true;
     }
 
+    /** Publishes the harness's base-branch merge when the agent reported the work already done. */
+    @Override
+    protected boolean publishesBaseSync() { return accumulator.blockReport() != null && accumulator.blockReport().isAlreadyDone(); }
+
     @Override
     protected boolean onGitTampering() {
         String violation = getTamperingDescription();

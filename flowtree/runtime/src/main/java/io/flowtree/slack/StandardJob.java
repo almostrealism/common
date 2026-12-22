@@ -76,6 +76,14 @@ public final class StandardJob implements ConsoleFeatures {
         String pullRequestHead(String repoUrl, String branch);
     }
 
+    /**
+     * The start of the {@code submittedBy} identity of every standard-job
+     * submission, followed by the subcommand. It marks a pass a person asked
+     * for by hand, which the remediation gate always lets run
+     * ({@code RemediationSubmission#isHandRequest}).
+     */
+    public static final String SUBMITTED_BY_PREFIX = "slack:/flowtree ";
+
     /** The subcommand that submits this job. */
     private final String name;
 
@@ -206,7 +214,7 @@ public final class StandardJob implements ConsoleFeatures {
                 + ",\"prompt\":\"" + JsonFieldExtractor.escapeJson(prompt) + "\""
                 + ",\"description\":\"" + JsonFieldExtractor.escapeJson(description) + "\""
                 + ",\"remediationPass\":" + remediationPass + trigger
-                + ",\"submittedBy\":\"slack:/flowtree " + JsonFieldExtractor.escapeJson(name) + "\"}";
+                + ",\"submittedBy\":\"" + SUBMITTED_BY_PREFIX + JsonFieldExtractor.escapeJson(name) + "\"}";
     }
 
     /**

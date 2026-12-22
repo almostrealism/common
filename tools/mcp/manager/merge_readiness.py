@@ -33,7 +33,8 @@ The values of ``merge_readiness``:
   unresolved review thread, a merge conflict, GitHub's ``blocked`` mergeable
   state (an unmet branch-protection requirement) or ``mergeable: false``
   in any other computed state, the labeller's ``ci: needs
-  attention`` / ``ci: review limit`` / ``ci: stalled``, or a companion PR that
+  attention`` / ``ci: review limit`` / ``ci: stalled`` / ``ci: owner action``,
+  or a companion PR that
   is a draft, failing, has open threads, or is itself blocked in any of
   those ways, or a dependent repository whose companion PR could not be
   looked up or read at all, or a workstream whose dependent repositories
@@ -76,7 +77,8 @@ READY_TO_MERGE = "ready_to_merge"
 # ``ci: stalled`` is a stage that overran its time: a person must look.
 IMPLEMENTING_LABEL = "ci: implementing"
 ATTENTION_LABELS = frozenset({
-    "ci: needs attention", "ci: review limit", "ci: stalled"})
+    "ci: needs attention", "ci: review limit", "ci: stalled",
+    "ci: owner action"})
 IN_PROGRESS_LABELS = frozenset({
     "ci: validating", "ci: auto-review", "ci: full tests", "ci: auto-fix",
     "ci: companion"})

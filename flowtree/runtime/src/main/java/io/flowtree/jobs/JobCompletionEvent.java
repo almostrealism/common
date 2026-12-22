@@ -872,6 +872,30 @@ public class JobCompletionEvent {
      */
     public boolean isBlockedVerified() { return false; }
     /**
+     * Returns whether a {@link Status#BLOCKED} event carries an owner-action
+     * verdict: the agent stated that only the repository owner can clear the
+     * block ({@link BlockReport#isOwnerAction()}). {@code false} by default.
+     */
+    public boolean isBlockedOwnerAction() { return false; }
+    /**
+     * Returns whether this is a {@link Status#BLOCKED} event whose agent
+     * reported the work already done ({@link BlockReport#isAlreadyDone()}),
+     * the verdict whose cure is to run CI again.
+     */
+    public boolean isBlockedAlreadyDone() {
+        return status == Status.BLOCKED && BlockReport.ALREADY_DONE.equals(getBlockedCategory());
+    }
+    /**
+     * Returns the CI gate an owner-action verdict names, or {@code null} when
+     * the event carries no such verdict.
+     */
+    public String getBlockedGate() { return null; }
+    /**
+     * Returns the repository paths an owner-action verdict concerns; empty when
+     * the event carries no such verdict.
+     */
+    public List<String> getBlockedPaths() { return List.of(); }
+    /**
      * Returns the per-runner USD cost breakdown for this job, or an empty map
      * for non-coding-agent jobs and events that predate per-runner tracking.
      */
@@ -1125,6 +1149,12 @@ public class JobCompletionEvent {
         root.put("blockedCategory", getBlockedCategory());
         root.put("blockedDetail", getBlockedDetail());
         root.put("blockedVerified", isBlockedVerified());
+        if (isBlockedOwnerAction()) {
+            root.put("blockedOwnerAction", true);
+            root.put("blockedGate", getBlockedGate());
+            ArrayNode blockedPaths = root.putArray("blockedPaths");
+            for (String path : getBlockedPaths()) blockedPaths.add(path);
+        }
 
         putDoubleMap(root, "costByRunner", getCostByRunner());
         putDoubleMap(root, "costByModel", getCostByModel());

@@ -134,6 +134,14 @@
 #                       did not, resetting the per-PR cap when the branch gains a
 #                       commit no pass produced (default: unset → no reset)
 #   DESCRIPTION       - short label for notifications (e.g., "Resolve test failures")
+#   FAILING_GATES     - comma-separated gate (CI job) names a remediation pass
+#                       is sent for, when its route covers several gates (the
+#                       quality-gates route). Sent as the failingGates array.
+#                       The controller holds a gate whose last pass ended with
+#                       an owner-action verdict (see "Owner action" below) and
+#                       still dispatches when another listed gate failed.
+#                       Omitted → nothing is sent and the pass's description
+#                       identifies what it is for.
 #   DEFAULT_PHASE_CONFIG - JSON object applied to every phase that has no
 #                       dedicated entry, e.g. '{"model":"opus"}'. Omitted →
 #                       the workstream/workspace default applies.
@@ -198,6 +206,15 @@
 #                       `remediation-submitted` status with the reason — unless
 #                       the controller started the test run instead (see
 #                       SETTLE_WITHOUT_REVIEW), which records `settled-ci`.
+#                       Owner action: when the controller skips a pass because
+#                       the last pass for the same gate ended with a verdict
+#                       only the repository owner can clear (an owner-action
+#                       hold; the response carries ownerAction=true and the
+#                       gate), CAP_STATUS_SHA is marked with a failing
+#                       `owner-action` status naming the gate, which the
+#                       labeller shows as `ci: owner action`. It is set on each
+#                       new head the hold covers, so the label follows the pull
+#                       request until the hold is released.
 #   SENSITIVE_FILE_PROTECTION_ENABLED - operator grant, "true"/"false". Sent as
 #                       sensitiveFileProtectionEnabled only when "false", which
 #                       asks the controller to turn off the harness's
@@ -542,6 +559,11 @@ if [ -n "${TRIGGER_COMMIT:-}" ]; then
     PAYLOAD=$(echo "$PAYLOAD" | jq --arg c "$TRIGGER_COMMIT" '. + {triggerCommit: $c}')
 fi
 
+if [ -n "${FAILING_GATES:-}" ]; then
+    PAYLOAD=$(echo "$PAYLOAD" | jq --arg g "$FAILING_GATES" \
+        '. + {failingGates: ($g | split(",") | map(select(length > 0)))}')
+fi
+
 # Send Cloudflare Access service-token headers when provided so the request
 # is authorized through the tunnel in front of the controller.
 CURL_ARGS=(-s -w "\n%{http_code}" -X POST -H "Content-Type: application/json")
@@ -579,17 +601,24 @@ if [ "$SKIPPED" = "true" ]; then
     fi
     DEPENDENT=$(echo "$BODY" | jq -r '.matchedAsDependentRepo // empty')
     # RemediationBudgetGuard's cap reason; see CAP_STATUS_SHA above. A newer
-    # job in flight means an agent is working; every other skip (the pass
-    # already ran on this commit, remediation state unreadable) sent nobody.
-    case "$REASON" in
-        *"remediation cap"*)
-            mark_head_commit remediation-cap "$REASON" -f state=failure -f context=remediation-cap ;;
-        *[Nn]"ewer job exists"*) ;;
-        *)
-            [ "$DEPENDENT" = "true" ] \
-                || mark_settled_ci "$BODY" "the pass already ran on this commit" \
-                || mark_submission failure "The controller skipped the submission: $REASON" ;;
-    esac
+    # job in flight means an agent is working; an owner-action hold sent nobody
+    # and waits on the owner; every other skip (the pass already ran on this
+    # commit, remediation state unreadable) sent nobody.
+    if [ "$(echo "$BODY" | jq -r '.ownerAction // empty')" = "true" ]; then
+        OWNER_GATE=$(echo "$BODY" | jq -r '.gate // empty')
+        mark_head_commit owner-action "Owner action required for ${OWNER_GATE:-a gate}: $REASON" \
+            -f state=failure -f context=owner-action
+    else
+        case "$REASON" in
+            *"remediation cap"*)
+                mark_head_commit remediation-cap "$REASON" -f state=failure -f context=remediation-cap ;;
+            *[Nn]"ewer job exists"*) ;;
+            *)
+                [ "$DEPENDENT" = "true" ] \
+                    || mark_settled_ci "$BODY" "the pass already ran on this commit" \
+                    || mark_submission failure "The controller skipped the submission: $REASON" ;;
+        esac
+    fi
     # The branch belongs to a workstream another repository owns: that
     # repository's pull request runs the review and tests for both, so this one
     # is its companion, not a pull request a review agent was sent for.

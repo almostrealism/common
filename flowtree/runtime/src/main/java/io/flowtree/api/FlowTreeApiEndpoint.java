@@ -61,6 +61,7 @@ import io.flowtree.tracker.TaskCloseOutReconciler;
 import io.flowtree.tracker.TrackerService;
 import io.flowtree.controller.JobStatsStore;
 import io.flowtree.controller.RemediationBudgetGuard;
+import io.flowtree.controller.RemediationSubmission;
 import io.flowtree.controller.RemediationEscalation;
 import io.flowtree.controller.RemediationOutcomeReporter;
 import io.flowtree.controller.RemediationStateStore;
@@ -643,9 +644,10 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
     public void setRemediationStore(RemediationStateStore store) {
         RemediationEscalation escalation =
                 new RemediationEscalation(githubProxyHandler::escalationFor);
-        this.remediationGuard = RemediationBudgetGuard.forChannel(store, notifiers, escalation);
+        this.remediationGuard = RemediationBudgetGuard.forChannel(store, notifiers, escalation,
+                githubProxyHandler::changedFiles);
         this.jobLifecycleRecorder = new JobLifecycleRecorder(statsQueryHandler.store(), store,
-                new RemediationOutcomeReporter(githubProxyHandler, notifiers::workstreamFor));
+                new RemediationOutcomeReporter(githubProxyHandler, notifiers::workstreamFor), remediationGuard);
     }
 
     /**
@@ -1062,15 +1064,14 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         // Remediation passes are gated per PR, after the no-server/no-agents
         // rejections above: the gate counts the pass and records it as dispatched,
         // so a pass recorded but never queued would make a retry look like a repeat.
-        boolean remediationPass = JsonFieldExtractor.getBoolean(body, "remediationPass", false);
-        String triggerCommit = JsonFieldExtractor.extractString(body, "triggerCommit");
-        RemediationBudgetGuard.Admission admission = remediationGuard.admit(workstreamId, remediationPass,
-                triggerCommit, JsonFieldExtractor.extractString(body, "description"));
+        RemediationBudgetGuard.Admission admission =
+                remediationGuard.admit(workstreamId, RemediationSubmission.from(body));
         RemediationBudgetGuard.Skip remediationSkip = admission.skip();
         if (remediationSkip != null) {
             return newFixedLengthResponse(Response.Status.OK, "application/json", "{\"ok\":true,"
                 + "\"skipped\":true,\"reason\":\"" + JsonFieldExtractor.escapeJson(remediationSkip.reason()) + "\""
-                + settledCiHandler.onReviewWithheld(body, workstream, remediationSkip) + "}");
+                + settledCiHandler.onReviewWithheld(body, workstream, remediationSkip)
+                + remediationSkip.responseFields() + "}");
         }
 
         String repoUrl = bodyRepoUrl;

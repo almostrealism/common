@@ -307,6 +307,41 @@ that settled the loop while the settled CI could not be started
 `SettledCiHandler` outcome). Every pass therefore ends in a commit, in the test
 runs starting, or in `ci: needs attention`.
 
+**Owner-action verdicts are held across heads.** An agent that stops on a gate
+only the repository owner can clear reports it with `job_report_blocked`'s
+structured fields (`owner_action`, `gate`, `paths`), which travel on the
+`BlockReport` and the terminal event (`isBlockedOwnerAction`,
+`getBlockedGate`, `getBlockedPaths`) beside the free text. At the terminal
+choke point `RemediationBudgetGuard.recordVerdict` records an
+`OwnerActionHold` for the pull request's workstream, pass kind and gate
+(`pr_owner_action_hold` in `RemediationStateStore`) and pings the workstream
+channel the first time that verdict is given; the outcome comment says what the
+owner has to do. While the hold stands, `RemediationBudgetGuard.admit` skips a
+new head's pass of the same kind (the submit response carries `ownerAction`
+and `gate`, and `submit-agent-job.sh` marks the head with the `owner-action`
+status) unless:
+
+- the files changed between the verdict's head and the new head touch a path
+  the verdict named (the hold is released), or the comparison cannot be made
+  (the pass dispatches and the hold stays);
+- the submission names its failing gates (`failingGates`, set by the
+  quality-gates route) and the held gate is not among them (released) or some
+  other gate is (dispatched);
+- the owner acted: a person asked for the pass by hand (`/flowtree review`) or
+  the submission carries an operator grant (protected files unlocked or
+  permission prompts bypassed), which releases every hold.
+
+A pass of another kind is never held. No job can release or bypass the gate
+itself: the hold only stops agents being sent to rediscover the verdict.
+
+**Already done.** When an agent blocks with `already_done` and committed
+nothing, the harness pushes its own clean merge of the base branch if `HEAD` is
+still exactly that merge (`GitRepositorySetup.wasBaseSynced`,
+`GitManagedJob.publishesBaseSync`), so CI runs on a head that carries the fix.
+When there was no such merge, the controller re-runs the failed jobs of the
+head's newest failed workflow run (`GitHubProxyHandler.rerunFailedJobs`) and
+comments that it did, instead of marking the pull request as needing attention.
+
 A commit whose changed paths all fall under a directory marked `.ftignore` ends
 the loop the same way, even though it is a pushed commit. The job that made it
 reports `JobCompletionEvent.isSettledWithoutReview()` — which is

@@ -538,7 +538,7 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
                     }
 
                     commitHandler = new GitCommitHandler(this);
-                    commitHandler.handle(repoSetup.hasMergeConflicts());
+                    commitHandler.handle(repoSetup);
                     commitHandler.handleDependentRepos(repoSetup);
                 }
             }
@@ -639,6 +639,9 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
         // Default implementation does nothing
         // Subclasses like CodingAgentJob override to add prompt, sessionId, etc.
     }
+
+    /** Whether the harness's clean base-branch merge is published when nothing else is committed. */
+    protected boolean publishesBaseSync() { return false; }
 
     /**
      * Returns {@code true} if the agent created git commits since {@code doWork()} started.

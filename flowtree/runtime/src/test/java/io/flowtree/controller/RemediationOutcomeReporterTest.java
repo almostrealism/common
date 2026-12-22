@@ -68,6 +68,9 @@ public class RemediationOutcomeReporterTest extends TestSuiteBase {
     /** Status writes whose body contains this text are refused with HTTP 422; {@code null} refuses none. */
     private volatile String refuseStatusesContaining;
 
+    /** The id of the failed workflow run the stub reports on the head, or {@code null} for none. */
+    private volatile String failedRun;
+
     /** Every status write the stub refused. */
     private final List<String> refused = new ArrayList<>();
 
@@ -109,6 +112,10 @@ public class RemediationOutcomeReporterTest extends TestSuiteBase {
             code = 200;
             response = "[{\"number\":5,\"state\":\"open\",\"head\":{\"ref\":\"feature/x\",\"sha\":\""
                     + HEAD + "\"}}]";
+        } else if ("GET".equals(exchange.getRequestMethod()) && path.endsWith("/actions/runs")) {
+            code = 200;
+            response = failedRun == null ? "{\"workflow_runs\":[]}"
+                    : "{\"workflow_runs\":[{\"id\":" + failedRun + "}]}";
         } else if (path.contains("/statuses/") && refuseStatusesContaining != null
                 && body.contains(refuseStatusesContaining)) {
             synchronized (refused) {
@@ -164,6 +171,64 @@ public class RemediationOutcomeReporterTest extends TestSuiteBase {
         Assert.assertEquals(1, comments.size());
         Assert.assertTrue(comments.get(0), comments.get(0).contains("superseded by master"));
         Assert.assertTrue(comments.get(0), comments.get(0).contains("ci: needs attention"));
+    }
+
+    /**
+     * An owner-action verdict comments with the gate, the paths and what the
+     * owner has to do, and ends the comment with the marker the labeller reads.
+     */
+    @Test(timeout = 30000)
+    public void ownerActionVerdictCommentsWithTheGateAndMarker() {
+        reporter.report(new RemediationPass("job-1", "ws-1", HEAD),
+                CodingAgentJobEvent.blocked("job-1", "Resolve quality gate failures",
+                        new BlockReport(BlockReport.GUARDRAIL, "the gate needs an owner override", false,
+                                true, "test-integrity", List.of("engine/ml/src/test/java/FooTest.java"))));
+        List<String> comments = writesTo("issues/5/comments");
+        Assert.assertEquals(1, comments.size());
+        String comment = comments.get(0);
+        Assert.assertTrue(comment, comment.contains("test-integrity"));
+        Assert.assertTrue(comment, comment.contains("engine/ml/src/test/java/FooTest.java"));
+        Assert.assertTrue(comment, comment.contains("ci: owner action"));
+        Assert.assertTrue(comment, comment.contains(
+                "<!-- remediation-outcome head=" + HEAD + " outcome=owner-action gate=test-integrity -->"));
+        Assert.assertEquals("the status is still attempted", 1, writesTo("statuses/" + HEAD).size());
+    }
+
+    /** An ordinary stop carries the stopped marker for its head. */
+    @Test(timeout = 30000)
+    public void anOrdinaryStopCarriesTheStoppedMarker() {
+        reporter.report(new RemediationPass("job-1", "ws-1", HEAD),
+                CodingAgentJobEvent.blocked("job-1", "Review the branch",
+                        new BlockReport(BlockReport.OUT_OF_SCOPE, "not this branch's work", false)));
+        String comment = writesTo("issues/5/comments").get(0);
+        Assert.assertTrue(comment, comment.contains(
+                "<!-- remediation-outcome head=" + HEAD + " outcome=stopped -->"));
+    }
+
+    /**
+     * When the base branch already carries the fix and the head has a failed
+     * run, the failed jobs are re-run instead of the pull request being marked
+     * as stopped: no failing status, and a comment saying CI was re-run.
+     */
+    @Test(timeout = 30000)
+    public void alreadyDoneReRunsTheFailedJobs() {
+        failedRun = "77";
+        reporter.report(new RemediationPass("job-1", "ws-1", HEAD),
+                blocked("master already carries the fix"));
+        Assert.assertEquals(1, writesTo("actions/runs/77/rerun-failed-jobs").size());
+        Assert.assertTrue("no failing status", writesTo("statuses/" + HEAD).isEmpty());
+        String comment = writesTo("issues/5/comments").get(0);
+        Assert.assertTrue(comment, comment.contains("outcome=rerun"));
+        Assert.assertFalse(comment, comment.contains("ci: needs attention"));
+    }
+
+    /** With no failed run to re-run, an already-done verdict is reported as a stop. */
+    @Test(timeout = 30000)
+    public void alreadyDoneWithNoFailedRunIsReported() {
+        reporter.report(new RemediationPass("job-1", "ws-1", HEAD),
+                blocked("master already carries the fix"));
+        Assert.assertEquals(1, writesTo("statuses/" + HEAD).size());
+        Assert.assertTrue(writesTo("issues/5/comments").get(0).contains("outcome=stopped"));
     }
 
     /** A failed fix is reported with its error message. */

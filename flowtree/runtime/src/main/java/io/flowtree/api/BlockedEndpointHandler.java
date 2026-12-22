@@ -53,6 +53,15 @@ import java.util.function.Function;
  * block again without it. A later report that names no labels withdraws an
  * earlier request.</p>
  *
+ * <p>A report may also carry an owner-action verdict ({@code ownerAction},
+ * {@code gate}, {@code paths}; see {@link BlockReport#isOwnerAction()}). An
+ * inconsistent verdict — a gate or paths without {@code ownerAction}, an
+ * {@code ownerAction} without a gate and at least one path, or one on an
+ * {@link BlockReport#ALREADY_DONE} report, which {@link BlockReport} itself
+ * refuses — is answered with a 400 before
+ * anything is recorded, so a stored verdict always names what the controller
+ * needs to hold a gate. A report without the fields is recorded as before.</p>
+ *
  * @author Michael Murray
  * @see FlowTreeApiEndpoint
  * @see BlockReportRegistry
@@ -119,8 +128,8 @@ public final class BlockedEndpointHandler {
      * @param jobId   the job identifier from the URL path, or {@code null}
      * @return a JSON response: {@code {"ok":true}} on success, with
      *         {@code rerunRequested} and the labels when a re-run was requested;
-     *         400 on a missing job id, an unknown category, or a re-run request
-     *         that cannot be honoured
+     *         400 on a missing job id, an unknown category, an inconsistent
+     *         owner-action verdict, or a re-run request that cannot be honoured
      */
     public Response handlePost(IHTTPSession session, String jobId) {
         if (jobId == null || jobId.isEmpty()) {
@@ -135,6 +144,15 @@ public final class BlockedEndpointHandler {
             return errorResponse.apply("Unknown block category: " + category
                     + "; expected one of " + BlockReport.CATEGORIES);
         }
+        BlockReport report;
+        try {
+            report = new BlockReport(category, JsonFieldExtractor.extractString(body, "detail"), false,
+                    JsonFieldExtractor.getBoolean(body, "ownerAction", false),
+                    JsonFieldExtractor.extractString(body, "gate"),
+                    JsonFieldExtractor.extractStrictStringArray(body, "paths"));
+        } catch (IllegalArgumentException e) {
+            return errorResponse.apply(e.getMessage());
+        }
         // Non-string label values are dropped; rejecting them is the tracker follow-up
         // "Reject non-string rerunLabels values in the job blocked endpoint".
         Map<String, String> rerunLabels = JsonFieldExtractor.extractStringObject(body, RERUN_LABELS_FIELD);
@@ -144,8 +162,7 @@ public final class BlockedEndpointHandler {
         } else if (rerun != null) {
             rerun.withdraw(jobId);
         }
-        String detail = JsonFieldExtractor.extractString(body, "detail");
-        registry.record(jobId, new BlockReport(category, detail, false));
+        registry.record(jobId, report);
         log.accept("Job " + jobId + " reported blocked (" + category + ")");
         String rerunJson = rerunLabels.isEmpty() ? ""
                 : ",\"rerunRequested\":true,\"" + RERUN_LABELS_FIELD + "\":"
@@ -192,9 +209,12 @@ public final class BlockedEndpointHandler {
             return NanoHTTPD.newFixedLengthResponse(Response.Status.OK, "application/json",
                     "{\"blocked\":false}");
         }
+        String verdict = !report.isOwnerAction() ? ""
+                : ",\"ownerAction\":true,\"gate\":\"" + JsonFieldExtractor.escapeJson(report.getGate())
+                        + "\",\"paths\":" + JsonFieldExtractor.toJsonArray(report.getPaths());
         String json = "{\"blocked\":true,\"category\":\""
                 + JsonFieldExtractor.escapeJson(report.getCategory())
-                + "\",\"detail\":\"" + JsonFieldExtractor.escapeJson(report.getDetail()) + "\"}";
+                + "\",\"detail\":\"" + JsonFieldExtractor.escapeJson(report.getDetail()) + "\"" + verdict + "}";
         return NanoHTTPD.newFixedLengthResponse(Response.Status.OK, "application/json", json);
     }
 }

@@ -97,6 +97,13 @@ class GitRepositorySetup implements ConsoleFeatures {
     private String mergeParent;
 
     /**
+     * The full hash of the clean base-synchronization merge commit
+     * {@link #synchronize()} made in the primary repository (the no-conflict
+     * path), or {@code null} when it made none; see {@link #wasBaseSynced()}.
+     */
+    private String baseSyncCommit;
+
+    /**
      * Dependent repositories whose base-branch synchronization conflicted and
      * was left in progress for the agent to resolve; see
      * {@link #synchronizeDependent} and {@link DependentMergeConflict}.
@@ -462,6 +469,25 @@ class GitRepositorySetup implements ConsoleFeatures {
 
     /**
      * Returns {@code true} when this setup created a clean base-synchronization
+     * merge in the primary repository (the no-conflict path of
+     * {@link #synchronize()}) and {@code HEAD} is still exactly that merge
+     * commit, with no merge in progress. Such a merge is a commit the harness
+     * made and {@code origin/<target>} does not yet carry; exact equality keeps
+     * a commit the agent made on top of it, which never passed the staging
+     * guardrails, from being published with it. The primary counterpart of
+     * {@link #wasDependentBaseSynced(String)}.
+     *
+     * @return {@code true} when {@code HEAD} is the clean sync merge this setup created
+     * @throws IOException if a git command fails
+     * @throws InterruptedException if a command is interrupted
+     */
+    boolean wasBaseSynced() throws IOException, InterruptedException {
+        if (baseSyncCommit == null || GitOperations.isMergeInProgress(job.getWorkingDirectory())) return false;
+        return baseSyncCommit.equals(job.executeGitWithOutput("rev-parse", "HEAD").trim());
+    }
+
+    /**
+     * Returns {@code true} when this setup created a clean base-synchronization
      * merge in {@code depPath} (the no-conflict path of
      * {@link #synchronizeDependent}) and {@code HEAD} is still exactly that merge
      * commit. Such a merge is a commit {@code origin/<target>} does not yet carry,
@@ -601,8 +627,9 @@ class GitRepositorySetup implements ConsoleFeatures {
                 "Merge " + remoteBase + " into " + targetBranch);
 
         if (mergeResult == 0) {
-            String headHash = job.executeGitWithOutput("rev-parse", "--short", "HEAD").trim();
-            log("Successfully merged " + remoteBase + " (now at " + headHash + ")");
+            baseSyncCommit = job.executeGitWithOutput("rev-parse", "HEAD").trim();
+            log("Successfully merged " + remoteBase + " (now at "
+                    + baseSyncCommit.substring(0, Math.min(7, baseSyncCommit.length())) + ")");
         } else {
             log("Merge conflict detected while synchronizing with " + remoteBase);
             mergeConflictsDetected = true;
