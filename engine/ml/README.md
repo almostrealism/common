@@ -353,6 +353,16 @@ public interface AttentionFeatures extends SequenceAttentionFeatures {  // -> Ro
 }
 ```
 
+`linearAttention(batchSize, dim, heads, dimHead, inputChannels, rows, cols)`, the attention a U-Net
+applies to a `[batch, dim, rows, cols]` feature map, is the `linear_attention` layer of
+`/pdsl/linear_attention.pdsl`. A 1x1 convolution projects the map to queries, keys and values;
+each query is a softmax over its head's features, scaled by `1 / sqrt(dimHead)`, and each key
+feature a softmax over the positions; the keys and values meet in a `[dimHead, dimHead]` context
+per head, which every position reads through its query; a 1x1 convolution with bias projects the
+heads back to `dim` channels, and each sample's whole map is normalized on its own. The method
+creates the convolutions' random weights and the normalization's ones and zeros, and rejects an
+`inputChannels` other than `dim`. The shorter overloads default to four heads of 32 features.
+
 ### TransformerBlockFeatures
 
 `TransformerBlockFeatures` (extends `AttentionFeatures`) assembles complete pre-norm

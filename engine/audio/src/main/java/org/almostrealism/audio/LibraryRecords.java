@@ -20,7 +20,6 @@ import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.WaveDetailsFactory;
 import org.almostrealism.audio.data.WaveDetailsStore;
 
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
@@ -375,11 +374,8 @@ final class LibraryRecords {
 	 */
 	void removeUnreferenced(Set<String> activeIds, Predicate<String> preserve) {
 		// Uses the persistentIdentifiers set to avoid loading evicted entries from disk just to check persistence.
-		List<String> toRemove = new ArrayList<>(completeIdentifiers).stream()
-				.filter(id -> !persistentIdentifiers.contains(id))
-				.filter(id -> !activeIds.contains(id))
-				.filter(id -> preserve == null || !preserve.test(id))
-				.toList();
+		List<String> toRemove = completeIdentifiers.unkept(id -> persistentIdentifiers.contains(id)
+				|| activeIds.contains(id) || (preserve != null && preserve.test(id)));
 
 		// Every add to persistentIdentifiers (store, include, publish) holds this same lock
 		toRemove.forEach(id -> writes.removeIf(id, removed -> {

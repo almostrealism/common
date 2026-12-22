@@ -297,7 +297,8 @@ public class JobStatsStore extends ControllerDatabase {
      *
      * @param jobId          the job identifier (the factory task ID)
      * @param triggerReason  one of {@code "manual"}, {@code "auto_resolve"},
-     *                        or {@code "completion_listener"}; {@code null} or
+     *                        {@code "completion_listener"}, or
+     *                        {@code "blocked_rerun"}; {@code null} or
      *                        empty clears any pending reason
      */
     public synchronized void setTriggerReason(String jobId, String triggerReason) {

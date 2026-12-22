@@ -1331,4 +1331,23 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 			McpToolDiscovery.discoverToolParameters(
 				managerSources, "send_message").contains("message_id"));
 	}
+
+	/**
+	 * Verifies that {@code job_report_blocked} declares the
+	 * {@code rerun_required_labels} parameter in its signature. Without it an
+	 * agent whose Node lacks a resource cannot name the Node labels its work
+	 * should continue on, and a person has to re-submit the job by hand.
+	 */
+	@Test(timeout = 30000)
+	public void managerReportBlockedHasRerunRequiredLabelsParameter() {
+		List<Path> managerSources = McpToolDiscovery.locateManagerSources();
+		assertFalse("manager tool sources must be locatable from the test working"
+			+ " directory; a silent skip here would let MCP tool/schema drift go"
+			+ " undetected", managerSources.isEmpty());
+
+		assertTrue("job_report_blocked must declare rerun_required_labels in signature;"
+				+ " without it a blocked job cannot ask to continue on other Node labels",
+			McpToolDiscovery.discoverToolParameters(
+				managerSources, "job_report_blocked").contains("rerun_required_labels"));
+	}
 }
