@@ -256,6 +256,8 @@ public class SubmissionConfigResolverTest extends TestSuiteBase {
         assertEquals(f.isRetrospectiveEnabled(), node.get("retrospectiveEnabled").asBoolean());
         assertEquals(f.isObjectOrientedReviewEnabled(),
                 node.get("objectOrientedReviewEnabled").asBoolean());
+        assertEquals(f.isHpcDesignReviewEnabled(),
+                node.get("hpcDesignReviewEnabled").asBoolean());
         assertEquals(f.isEnforceOrganizationalPlacement(),
                 node.get("organizationalPlacementEnabled").asBoolean());
         assertEquals(f.isSensitiveFileProtectionEnabled(),
@@ -266,7 +268,7 @@ public class SubmissionConfigResolverTest extends TestSuiteBase {
         assertEquals(f.getMaxBudgetUsd(), node.get("maxBudgetUsd").asDouble(), 0.0);
         assertFalse("no silence budget is reported when none is set",
                 node.has("inactivityTimeoutSeconds"));
-        assertEquals("ok plus fourteen configuration members", 15, node.size());
+        assertEquals("ok plus fifteen configuration members", 16, node.size());
     }
 
     /**

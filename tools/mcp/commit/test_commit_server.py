@@ -556,5 +556,33 @@ class PlanDirectoryConfigTest(GitRepositoryTestCase):
         self.assertFalse(any(p.startswith("temporary id") for p in result["problems"]), result)
 
 
+class PlanHandleRefusalTest(GitRepositoryTestCase):
+    """A plan handle on a staged line is refused with the handle and what defines it.
+
+    The commit tool reads the handles on each added line through the
+    identifier checker's ``plan_identifiers``, the same function the checker's
+    ``--added-only`` mode uses; this pins the report a refusal gives. The plan
+    family is a made-up word, so the fixture names no real plan document.
+    """
+
+    def test_a_staged_plan_handle_and_item_are_refused_with_their_source(self):
+        plan = self.root / "docs" / "plans" / "SURVEY-20990202-widget-cache.md"
+        plan.parent.mkdir(parents=True)
+        plan.write_text("# Plan\n")
+        self.git("add", "docs/plans/SURVEY-20990202-widget-cache.md")
+        self.git("commit", "-q", "-m", "Add a plan")
+        self.stage("see SURVEY-20990202-widget-cache and SURVEY P3\n")
+        (self.root / "commit.txt").write_text("Change a\n")
+
+        result = server.check_commit(str(self.root))
+
+        self.assertFalse(result["ok"])
+        self.assertEqual(["temporary id: a.txt:1: 'SURVEY-20990202-widget-cache' defined by "
+                          "docs/plans/SURVEY-20990202-widget-cache.md",
+                          "temporary id: a.txt:1: 'SURVEY P3' defined by the SURVEY-<date> plan documents "
+                          "(e.g. docs/plans/SURVEY-20990202-widget-cache.md)"],
+                         [p for p in result["problems"] if p.startswith("temporary id")])
+
+
 if __name__ == "__main__":
     unittest.main()
