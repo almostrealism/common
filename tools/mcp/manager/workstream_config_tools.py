@@ -11,6 +11,7 @@ Split from ``workstream_tools`` for length; the conventions are the same.
 from typing import Optional
 from urllib.parse import quote
 
+import channel_tools
 import server
 from server import mcp
 
@@ -58,6 +59,8 @@ def workstream_register(
     required_labels: str = "",
     dependent_repos: str = "",
     completion_listeners: str = "",
+    subscribed_channels: str = "",
+    syndication_channels: str = "",
     workspace_id: str = "",
     plan_content: str = "",
     plan_instructions: str = "",
@@ -131,6 +134,20 @@ def workstream_register(
             (e.g., "https://github.com/org/lib.git,https://github.com/org/tools.git").
             Also accepts a JSON array string. Dependent repos follow the same
             branch lifecycle as the primary repo (create/checkout/pull/commit/push).
+        subscribed_channels: FlowTree memory channels (not Slack channels)
+            of the workstream's own workspace that it subscribes to, as a
+            comma-separated list or a JSON array. Their memories join the
+            workstream's own in ``memory_recall``, ``workstream_context``
+            and ``consult``, and their messages reach its mailbox. An entry
+            may end in ``+slack`` (e.g. ``ci-health+slack``) to also post
+            channel messages to the workstream's Slack channel. At most 20.
+            Empty leaves the list unchanged; ``"[]"`` clears it. A channel
+            that does not exist yet is created.
+        syndication_channels: FlowTree memory channels (not Slack channels)
+            of the workstream's own workspace that receive a summary of
+            each finished job, when the workspace has syndication enabled.
+            Same format and update rules as ``subscribed_channels``, without
+            the ``+slack`` suffix.
         completion_listeners: Comma-separated list of workstream IDs that
             should be woken up automatically when a job on this workstream
             reaches a terminal status. Also accepts a JSON array string.
@@ -401,6 +418,14 @@ def workstream_register(
         listeners_list = server._parse_completion_listeners(completion_listeners)
         if listeners_list:
             payload["completionListeners"] = listeners_list
+    channel_fields, channel_err = channel_tools.channel_config_payload(
+        subscribed_channels, syndication_channels)
+    if channel_err:
+        return channel_err
+    if "subscribedChannels" in channel_fields:
+        payload["subscribedChannels"] = channel_fields["subscribedChannels"]
+    if "syndicationChannels" in channel_fields:
+        payload["syndicationChannels"] = channel_fields["syndicationChannels"]
     if parsed_default_phase_config:
         payload["defaultPhaseConfig"] = parsed_default_phase_config
     if parsed_phase_configs:
@@ -494,6 +519,8 @@ def workstream_update_config(
     required_labels: str = "",
     dependent_repos: str = "",
     completion_listeners: str = "",
+    subscribed_channels: str = "",
+    syndication_channels: str = "",
     default_phase_config: str = "",
     phase_configs: str = "",
     dispatch_capable: Optional[bool] = None,
@@ -540,6 +567,14 @@ def workstream_update_config(
             (e.g., "https://github.com/org/lib.git,https://github.com/org/tools.git").
             Also accepts a JSON array string. Dependent repos follow the same
             branch lifecycle as the primary repo (create/checkout/pull/commit/push).
+        subscribed_channels: Replace the FlowTree memory channels (not Slack
+            channels) this workstream subscribes to: a comma-separated list
+            or JSON array of channel names in its own workspace, each
+            optionally ending in ``+slack``. At most 20. Empty leaves the
+            list unchanged; ``"[]"`` clears it.
+        syndication_channels: Replace the FlowTree memory channels (not
+            Slack channels) that receive a summary of each finished job.
+            Same format and rules, without ``+slack``.
         default_phase_config: New workstream-level default configuration as a
             JSON object with optional ``runner`` / ``model`` / ``effort`` /
             ``provider`` keys. Pass ``'{}'`` to clear the stored default
@@ -676,6 +711,14 @@ def workstream_update_config(
     if completion_listeners:
         listeners_list = server._parse_completion_listeners(completion_listeners)
         payload["completionListeners"] = listeners_list
+    channel_fields, channel_err = channel_tools.channel_config_payload(
+        subscribed_channels, syndication_channels)
+    if channel_err:
+        return channel_err
+    if "subscribedChannels" in channel_fields:
+        payload["subscribedChannels"] = channel_fields["subscribedChannels"]
+    if "syndicationChannels" in channel_fields:
+        payload["syndicationChannels"] = channel_fields["syndicationChannels"]
     # Use `is not None` so that an empty-dict clear signal ({}) is forwarded.
     if parsed_default_phase_config is not None:
         payload["defaultPhaseConfig"] = parsed_default_phase_config

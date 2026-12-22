@@ -34,13 +34,16 @@ import java.util.function.Supplier;
 /**
  * Serves the read-only job record endpoints for {@link FlowTreeApiEndpoint}.
  *
- * <p>Routes dispatched by this handler:</p>
+ * <p>Routes dispatched by this handler, all matched by {@link #handleIfMatches}:</p>
  * <ul>
  *   <li>{@code GET /api/workstreams/{id}/jobs?limit=N} — recent jobs for a workstream</li>
  *   <li>{@code GET /api/jobs/{jobId}} — a single job record</li>
+ *   <li>{@code GET /api/workstreams/{id}/jobs/active}, {@code .../jobs/pending} and
+ *       {@code GET /api/jobs/in-flight} — the running, waiting and in-flight jobs,
+ *       answered by the {@link StatsQueryHandler} from the job store</li>
  * </ul>
  *
- * <p>Both routes answer with the same JSON shape, produced here, so a job
+ * <p>The first two answer with the same JSON shape, produced here, so a job
  * looks identical whether it was reached through its workstream's listing or
  * by its own ID.</p>
  *
@@ -48,6 +51,12 @@ import java.util.function.Supplier;
  * @see FlowTreeApiEndpoint
  */
 public final class JobQueryHandler {
+
+    /** The path prefix of every per-workstream route. */
+    private static final String WORKSTREAMS_PATH = "/api/workstreams/";
+
+    /** The path prefix of the single-job routes. */
+    private static final String JOBS_PATH = "/api/jobs/";
 
     /** Resolves the notifier and workstream that own a given job. */
     private final NotifierRegistry notifiers;
@@ -69,6 +78,57 @@ public final class JobQueryHandler {
     JobQueryHandler(NotifierRegistry notifiers, Supplier<StatsQueryHandler> stats) {
         this.notifiers = notifiers;
         this.stats = stats;
+    }
+
+    /**
+     * Answers a request when it is one of the job routes this handler serves
+     * (see the class description). The in-flight listing is matched before the
+     * single-job lookup, which would otherwise read {@code in-flight} as a job ID.
+     *
+     * @param method  the request method; only {@code GET} is served
+     * @param uri     the request path
+     * @param session the request, whose {@code limit} parameter (default 10) bounds a workstream's listing
+     * @return the response, or {@code null} when the request is not one of these routes
+     */
+    Response handleIfMatches(NanoHTTPD.Method method, String uri, NanoHTTPD.IHTTPSession session) {
+        if (!NanoHTTPD.Method.GET.equals(method)) return null;
+        if (uri.startsWith(WORKSTREAMS_PATH) && uri.endsWith("/jobs/active")) {
+            return statsHandler().handleActiveJobs(workstreamId(uri, "/jobs/active"));
+        }
+        if (uri.startsWith(WORKSTREAMS_PATH) && uri.endsWith("/jobs/pending")) {
+            return statsHandler().handlePendingJobs(workstreamId(uri, "/jobs/pending"));
+        }
+        if (uri.startsWith(WORKSTREAMS_PATH) && uri.endsWith("/jobs")) {
+            String limitParam = session.getParameters().getOrDefault("limit", List.of("10")).get(0);
+            int limit = 10;
+            try { limit = Integer.parseInt(limitParam); } catch (NumberFormatException ignored) { }
+            return listJobs(workstreamId(uri, "/jobs"), limit);
+        }
+        if ("/api/jobs/in-flight".equals(uri)) return statsHandler().handleInFlight();
+        if (uri.startsWith(JOBS_PATH)) return getJob(uri.substring(JOBS_PATH.length()));
+        return null;
+    }
+
+    /**
+     * Returns the workstream ID in a {@code /api/workstreams/{id}...} path.
+     *
+     * @param uri    the request path
+     * @param suffix the route's fixed ending after the ID
+     * @return the ID between the workstreams prefix and the suffix
+     */
+    private static String workstreamId(String uri, String suffix) {
+        return uri.substring(WORKSTREAMS_PATH.length(), uri.length() - suffix.length());
+    }
+
+    /**
+     * Returns the stats handler, or a store-less one when none is supplied, which
+     * answers each stats route with its documented "not configured" result.
+     *
+     * @return the stats handler; never {@code null}
+     */
+    private StatsQueryHandler statsHandler() {
+        StatsQueryHandler handler = stats != null ? stats.get() : null;
+        return handler != null ? handler : new StatsQueryHandler(null);
     }
 
     /**
@@ -136,7 +196,8 @@ public final class JobQueryHandler {
         if (workstreamId == null && derived != null) {
             workstreamId = derived.workstreamId();
         }
-        String json = jobEventToJson(event, workstreamId);
+        String json = withRunDetails(jobEventToJson(event, workstreamId), event,
+                notifiers.findRecentJob(jobId));
 
         if (derived != null) {
             json = withField(json, "state", derived.state());
@@ -148,6 +209,33 @@ public final class JobQueryHandler {
         }
 
         return NanoHTTPD.newFixedLengthResponse(Response.Status.OK, "application/json", json);
+    }
+
+    /**
+     * Adds what the job was asked and what it produced: {@code prompt},
+     * {@code stagedFiles} and {@code numTurns}. Each is read from the recorded
+     * event and, where that lacks it, from the controller's in-memory event
+     * for the same job, which is the richer of the two while the controller
+     * that ran the job is up. A value neither carries is omitted.
+     *
+     * @param json  the job object, ending in its closing brace
+     * @param event the event the object was built from
+     * @param live  the in-memory event for the same job, or {@code null}
+     * @return the object with the available fields added
+     */
+    private static String withRunDetails(String json, JobCompletionEvent event, JobCompletionEvent live) {
+        String prompt = event.getPrompt();
+        if ((prompt == null || prompt.isEmpty()) && live != null) prompt = live.getPrompt();
+        List<String> staged = event.getStagedFiles();
+        if ((staged == null || staged.isEmpty()) && live != null) staged = live.getStagedFiles();
+        int turns = event.getNumTurns() > 0 || live == null ? event.getNumTurns() : live.getNumTurns();
+        StringBuilder extra = new StringBuilder();
+        if (staged != null && !staged.isEmpty()) {
+            extra.append(",\"stagedFiles\":").append(JsonFieldExtractor.toJsonArray(staged));
+        }
+        if (turns > 0) extra.append(",\"numTurns\":").append(turns);
+        String withExtra = json.substring(0, json.length() - 1) + extra + "}";
+        return withField(withExtra, "prompt", prompt);
     }
 
     /**

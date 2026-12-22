@@ -46,6 +46,7 @@ is calling:
 from typing import Optional
 from urllib.parse import urlencode
 
+import id_guard
 import server
 from server import mcp
 
@@ -221,14 +222,19 @@ def _merged_branch_refusal(workstream_id: str) -> Optional[dict]:
 
     A task newly placed in that workstream's ready slot would be closed as done
     by the next close-out pass (``TaskCloseOutReconciler``) without being
-    built. The checks mirror what that reconciler acts on: a workstream the
-    controller does not know, one that is not a ``feature`` workstream, one
-    whose branch is its base branch, and one not hosted on GitHub are never
-    closed out, so linking to them is not refused. A pull-request lookup that
-    fails is refused, since the merge cannot be ruled out.
+    built. The checks mirror what that reconciler acts on: a workstream that
+    is not a ``feature`` workstream, one whose branch is its base branch, and
+    one not hosted on GitHub are never closed out, so linking to them is not
+    refused. A workstream the controller does not know is refused: a link to
+    it is an id nobody can act on. A pull-request lookup that fails is
+    refused, since the merge cannot be ruled out.
     """
     ws = server._find_workstream(workstream_id)
-    if not ws or (ws.get("kind") or "feature") != "feature":
+    if not ws:
+        return id_guard.require_existing("workstream", workstream_id) or {
+            "ok": False, "refusal": "unknown-id",
+            "error": f"unknown workstream id {workstream_id}"}
+    if (ws.get("kind") or "feature") != "feature":
         return None
     branch = ws.get("defaultBranch") or ""
     if not branch or branch == (ws.get("baseBranch") or "master"):
@@ -604,7 +610,10 @@ def tracker_create_task(
             as-is. Omitted, a task your job files goes into the next release
             after your workstream's current one, as described above.
         workstream_id: Planner only. FlowTree workstream ID to link the task
-            to. A linked task is claimed: its branch's outcome closes it.
+            to. A linked task is claimed: its branch's outcome closes it. It
+            must be the complete id of an existing workstream, copied from a
+            tool result such as workstream_list; an unknown id or a prefix is
+            refused.
         status: Planner only. "open" (default) or "closed".
         priority: Planner only. Integer in [-2, 2]; 0 (medium) is the default.
         stage: "backlog" (the default), "ready" (may be claimed by a
@@ -665,6 +674,10 @@ def tracker_create_task(
 
     if caller_ws and source.strip() == _PERSON_SOURCE:
         return {"ok": False, "error": "An agent cannot record a task as written by a person."}
+    if workstream_id:
+        error = id_guard.require_existing("workstream", workstream_id)
+        if error:
+            return error
     if _fills_ready_slot(status, stage.strip(), workstream_id) and not allow_merged_branch:
         error = _merged_branch_refusal(workstream_id)
         if error:
@@ -692,7 +705,10 @@ def tracker_get_task(task_id: str) -> dict:
     workspace owns).
 
     Args:
-        task_id: UUID of the task to retrieve.
+        task_id: UUID of the task to retrieve, or a unique prefix of it of at
+            least six hex digits (as listings show). A prefix that matches
+            one task returns it with ``resolved_from_prefix``; one that
+            matches several is refused with the ``matches``.
 
     Returns:
         dict with ok=True and the task record.
@@ -813,7 +829,7 @@ def tracker_update_task(
         release_id: New release UUID. Omit to leave unchanged. Pass
             "null" to clear.
         workstream_id: New workstream ID. Omit to leave unchanged. Pass
-            "null" to clear.
+            "null" to clear. An unknown id or a prefix is refused.
         stage: New readiness stage: "backlog", "ready" (a planning round
             may claim it) or "declined". Omit to leave unchanged. A task
             is claimed only when it is also open, unlinked to a
@@ -862,6 +878,9 @@ def tracker_update_task(
             return error
     if workstream_id and workstream_id != "null":
         server._require_workstream_in_scope(workstream_id)
+        error = id_guard.require_existing("workstream", workstream_id)
+        if error:
+            return error
     before = (task.get("status"), task.get("stage"), task.get("workstream_id"))
     after = (status or before[0], stage or before[1],
              None if workstream_id == "null" else (workstream_id or before[2]))

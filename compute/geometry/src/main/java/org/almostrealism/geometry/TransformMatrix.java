@@ -438,9 +438,7 @@ public class TransformMatrix extends PackedCollection implements TransformMatrix
 	 */
 	@Override
 	public double[] toArray() {
-		double[] m = new double[16];
-		getMem(0, m, 0, 16);
-		return m;
+		return toArray(0, 16);
 	}
 
 	/**

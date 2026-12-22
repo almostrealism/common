@@ -130,6 +130,7 @@ public class McpConfigBuilder implements ConsoleFeatures {
             "send_alert",
             "memory_recall",
             "memory_namespaces",
+            "channel_list",
             "consult",
             "inference_health",
             "memory_store",
@@ -204,6 +205,12 @@ public class McpConfigBuilder implements ConsoleFeatures {
      * "what does the default look like?", the conditional append
      * answers "what does the dispatch-capable override look like?" —
      * so a tool appearing in both is not a disjointness violation.</p>
+     *
+     * <p>{@code channel_update} and {@code job_syndicate} are excluded because
+     * archiving or describing a FlowTree memory channel changes what every
+     * workstream of the workspace reads, and syndication publishes a job's
+     * summary into shared channels: both are orchestration decisions, not
+     * agent work.</p>
      */
     static final Set<String> EXCLUDED_AR_MANAGER_TOOLS = Collections.unmodifiableSet(
         new LinkedHashSet<>(Arrays.asList(
@@ -242,8 +249,11 @@ public class McpConfigBuilder implements ConsoleFeatures {
             // not agents; an agent that hits one should report it rather than
             // investigate the harness layer itself.
             "workstream_introspect",
+            "action_log_query",
             "workspace_secret_list_names",
-            "workspace_secret_render_file"
+            "workspace_secret_render_file",
+            "channel_update",
+            "job_syndicate"
         ))
     );
 

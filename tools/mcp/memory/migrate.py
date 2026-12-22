@@ -34,6 +34,12 @@ import sys
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+_COMMON_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "common")
+if _COMMON_DIR not in sys.path:
+    sys.path.insert(0, _COMMON_DIR)
+
+from memory_auth import client_token
+
 
 def find_memory_dbs(paths: list[str], scan: bool = False) -> list[str]:
     """Find memory.db files in the given paths.
@@ -131,6 +137,7 @@ def post_entry(base_url: str, entry: dict, auth_token: str = None) -> dict:
         "namespace": entry.get("namespace", "default"),
         "repo_url": entry.get("repo_url", ""),
         "branch": entry.get("branch", ""),
+        "origin_kind": "import",
     }
     if entry.get("tags"):
         payload["tags"] = entry["tags"]
@@ -317,8 +324,9 @@ def main():
     )
     parser.add_argument(
         "--token",
-        default=os.environ.get("AR_MEMORY_AUTH_TOKEN", ""),
-        help="Bearer auth token (default: $AR_MEMORY_AUTH_TOKEN)",
+        default=client_token(),
+        help="ar-memory bearer token from its token file "
+             "(default: $AR_MEMORY_TOKEN, then $AR_MEMORY_AUTH_TOKEN)",
     )
     parser.add_argument(
         "--dry-run",

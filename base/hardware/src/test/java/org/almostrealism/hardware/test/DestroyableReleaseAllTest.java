@@ -33,7 +33,6 @@ import java.util.List;
  * <p>Unlike most tests in this project, this one does not extend {@code TestSuiteBase}:
  * that class lives in the engine layer, which sits above this module.</p>
  */
-// TODO(review): runAll/runAfterFailure cases duplicate TryTest; rename this class and its release* methods or narrow it to runOnce.
 public class DestroyableReleaseAllTest {
 
 	/** Every action runs, in iteration order, when none of them fails. */
