@@ -1168,19 +1168,16 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         // Falsification phase — disabled by default; opt in explicitly
         JsonFieldExtractor.ifBooleanPresent(body, "falsificationEnabled", factory::setFalsificationEnabled);
         // Collaboration with a peer agent — disabled by default; opt in explicitly
-        if (JsonFieldExtractor.hasField(body, "collaborative"))
-            factory.setCollaborative(JsonFieldExtractor.extractBoolean(body, "collaborative"));
+        JsonFieldExtractor.ifBooleanPresent(body, "collaborative", factory::setCollaborative);
         // Per-job values override the workstream defaults already on the factory;
         // zero wall-clock hours is meaningful, so presence marks the override.
-        if (JsonFieldExtractor.hasField(body, "useTmux"))
-            factory.setUseTmux(JsonFieldExtractor.extractBoolean(body, "useTmux"));
+        JsonFieldExtractor.ifBooleanPresent(body, "useTmux", factory::setUseTmux);
         if (JsonFieldExtractor.hasField(body, "maxWallClockHours"))
             factory.setMaxWallClockHours(JsonFieldExtractor.extractInt(body, "maxWallClockHours"));
         // Operator grants: the controller reads them off the request body here
         // and signs each with a secret the agent never sees; see OperatorGrants.
-        if (JsonFieldExtractor.hasField(body, "sensitiveFileProtectionEnabled"))
-            factory.setSensitiveFileProtectionEnabled(
-                    JsonFieldExtractor.extractBoolean(body, "sensitiveFileProtectionEnabled"));
+        JsonFieldExtractor.ifBooleanPresent(body, "sensitiveFileProtectionEnabled",
+                factory::setSensitiveFileProtectionEnabled);
         List<String> acceptedResolutions = List.of();
         if (JsonFieldExtractor.hasField(body, "acceptedMergeResolutions")) {
             try {
@@ -1192,8 +1189,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
             }
         }
         factory.applyOperatorGrants(acceptedResolutions, System.getenv("AR_AGENT_BYPASS_SECRET"));
-        if (JsonFieldExtractor.hasField(body, "reviewEnabled"))
-            factory.setReviewEnabled(JsonFieldExtractor.extractBoolean(body, "reviewEnabled"));
+        JsonFieldExtractor.ifBooleanPresent(body, "reviewEnabled", factory::setReviewEnabled);
         int maxReviewPasses = JsonFieldExtractor.extractInt(body, "maxReviewPasses");
         if (maxReviewPasses > 0) factory.setMaxReviewPasses(maxReviewPasses);
         if (postCompletionCommand != null && !postCompletionCommand.isEmpty()) {
