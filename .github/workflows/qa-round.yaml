@@ -92,6 +92,39 @@ name: "QA Round"
 #       secrets:
 #         FLOWTREE_CF_ACCESS_CLIENT_SECRET: ${{ secrets.FLOWTREE_CF_ACCESS_CLIENT_SECRET }}
 #
+# Adopting the backlog triage. The backlog-triage round (prompt: backlog-triage)
+# triages one tracker project: it folds duplicates, closes a task only when it
+# can cite the fixing commit on the default branch and a passing run there,
+# raises tasks that block the default branch, and files review comments left
+# unresolved on merged pull requests after checking for an existing task. It
+# acts on the project named by the TRACKER_PROJECT template variable, which
+# defaults to the caller's repository name with its first letter capitalised;
+# a repository whose project is named differently passes it. It changes no
+# files and edits tasks it does not own, so its caller grants the planner role:
+#
+#     backlog-triage:
+#       uses: almostrealism/common/.github/workflows/qa-round.yaml@master
+#       permissions:
+#         contents: write
+#         pull-requests: write
+#       with:
+#         round-name: "backlog-triage"
+#         branch-prefix: "qa/backlog-triage-"
+#         min-interval-days: 1
+#         max-open-prs: 14
+#         prompt: backlog-triage
+#         template-vars: '{"TRACKER_PROJECT": "MyProject"}'
+#         tracker-capabilities: planner
+#         description: "Triage the tracker backlog"
+#         controller-url: ${{ vars.FLOWTREE_CONTROLLER_URL }}
+#         cf-access-client-id: ${{ vars.FLOWTREE_CF_ACCESS_CLIENT_ID }}
+#       secrets:
+#         FLOWTREE_CF_ACCESS_CLIENT_SECRET: ${{ secrets.FLOWTREE_CF_ACCESS_CLIENT_SECRET }}
+#
+# A caller whose CI workflow is not named "Build and Test" and that runs the
+# flaky round (leads-script: tools/ci/collect-observed-flakes.py) passes its
+# workflow's name as ci-workflow-name, so the observed flakes are read from it.
+#
 # The framework's own retrospective (master-agent-dispatch.yaml) leaves
 # VISIBILITY_FRAGMENT and FINDINGS_FRAGMENT unset: the built-in defaults already
 # describe a public, framework-owned repository that lands harness findings on
@@ -157,7 +190,7 @@ on:
         default: "false"
         type: string
       prompt:
-        description: "A built-in template selector (defect-hunt | doc-qa | consolidation | flaky-hunt | retrospective), or a path, relative to the caller's checkout, of the caller's own template"
+        description: "A built-in template selector (defect-hunt | doc-qa | consolidation | flaky-hunt | backlog-triage | retrospective), or a path, relative to the caller's checkout, of the caller's own template"
         required: true
         type: string
       template-vars:
@@ -174,6 +207,11 @@ on:
         description: "Path, relative to the framework checkout, of a script run before the prompt is built; its stdout becomes the ${LEADS} section of the prompt (e.g. tools/ci/collect-observed-flakes.py for the flaky round). Empty runs no such step and leaves ${LEADS} empty"
         required: false
         default: ""
+        type: string
+      ci-workflow-name:
+        description: "Display name of the caller's CI workflow (the one defined in analysis.yaml) whose runs a leads-script reads, passed to it as CI_WORKFLOW_NAME"
+        required: false
+        default: "Build and Test"
         type: string
       protect-test-files:
         description: "Keep every test method that exists on the base branch exactly as it is for this job"
@@ -365,6 +403,7 @@ jobs:
           LEADS_SCRIPT: ${{ inputs.leads-script }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          CI_WORKFLOW_NAME: ${{ inputs.ci-workflow-name }}
         run: |
           case "$LEADS_SCRIPT" in
             /*|../*|*/../*|*/..)

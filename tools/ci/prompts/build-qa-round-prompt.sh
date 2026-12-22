@@ -21,7 +21,8 @@
 #   BRANCH          - branch name for the round's work
 #   BASE_BRANCH     - base branch (the caller's default branch)
 #   PROMPT          - a built-in selector (defect-hunt | doc-qa |
-#                     consolidation | flaky-hunt | retrospective), or the path,
+#                     consolidation | flaky-hunt | backlog-triage |
+#                     retrospective), or the path,
 #                     relative to <caller-root>, of a template the caller supplies
 #
 # Optional environment variables:
@@ -53,6 +54,12 @@
 #   FRAMEWORK_TRACKER_PROJECT - the tracker project a consuming repository files
 #                             its harness findings into; named only by the
 #                             consumer findings fragment.
+#   TRACKER_PROJECT      - the name of the tracker project the round acts on
+#                          (the backlog-triage template names it). Defaults to
+#                          the repository name from REPO_URL with its first
+#                          letter capitalised, which is this framework's own
+#                          project; a consuming repository whose project is
+#                          named differently passes it through TEMPLATE_VARS.
 #   MIN_INTERVAL_DAYS    - the round's configured interval in days (qa-round.yaml
 #                          passes its min-interval-days input). When set, the
 #                          builder derives the round's look-back window from it
@@ -109,6 +116,13 @@ export REPO_URL="${REPO_URL:-}"
 export REPORT_DIR="${REPORT_DIR:-}"
 export TEST_RUNNER_FRAGMENT="${TEST_RUNNER_FRAGMENT:-test-runner-maven.txt}"
 
+# The tracker project a round acts on: the repository's name, capitalised, unless
+# the caller names its project through TEMPLATE_VARS (which is exported below and
+# so overrides this default). Empty when REPO_URL is.
+REPO_NAME="${REPO_URL##*/}"
+REPO_NAME="${REPO_NAME%.git}"
+export TRACKER_PROJECT="${TRACKER_PROJECT:-$(printf '%s' "${REPO_NAME:0:1}" | tr '[:lower:]' '[:upper:]')${REPO_NAME:1}}"
+
 # The round-computed leads section (the flaky round's observed-flake evidence).
 # It is a whole multi-line block, so it cannot travel as a TEMPLATE_VARS value
 # (those are single-line); the workflow writes it to LEADS_FILE and it is
@@ -125,7 +139,7 @@ export LEADS
 # relative to the caller's checkout, read as data. Reject an absolute path or
 # one that climbs out of the checkout.
 case "$PROMPT" in
-    defect-hunt|doc-qa|consolidation|flaky-hunt)
+    defect-hunt|doc-qa|consolidation|flaky-hunt|backlog-triage)
         TEMPLATE="${SCRIPT_DIR}/${PROMPT}.txt"
         ;;
     retrospective)
@@ -156,9 +170,9 @@ fi
 
 # The names substituted into the template: the three the workflow always
 # supplies, the report location (empty unless a round sets it), the
-# round-computed leads section, plus every key the caller listed in
-# TEMPLATE_VARS.
-NAMES=(BRANCH BASE_BRANCH REPO_URL REPORT_DIR LEADS)
+# round-computed leads section, the tracker project, plus every key the caller
+# listed in TEMPLATE_VARS.
+NAMES=(BRANCH BASE_BRANCH REPO_URL REPORT_DIR LEADS TRACKER_PROJECT)
 
 # The look-back window, derived from the round's interval at the moment the round
 # runs; see MIN_INTERVAL_DAYS in the header. Computed by python3, as TEMPLATE_VARS
