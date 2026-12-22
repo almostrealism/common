@@ -1,6 +1,7 @@
 """Tests for job control defaults and opt-in behavior.
 
-Covers deduplication, organizational placement and object-oriented review:
+Covers deduplication, organizational placement and the object-oriented and
+HPC design reviews:
 
 - Deduplication is disabled by default (no ``deduplicationMode`` in payload
   unless explicitly requested).
@@ -8,10 +9,11 @@ Covers deduplication, organizational placement and object-oriented review:
   ``enforceOrganizationalPlacement`` in payload unless explicitly requested).
 - Object-oriented design review is enabled by default; the value is always
   sent, so ``objectOrientedReviewEnabled`` is True by default and False when
-  the caller switches it off.
+  the caller switches it off. The HPC design review behaves the same way
+  through ``hpcDesignReviewEnabled``.
 - Explicit control via ``deduplication_mode``,
-  ``organizational_placement_enabled`` and ``object_oriented_review_enabled``
-  is forwarded correctly.
+  ``organizational_placement_enabled``, ``object_oriented_review_enabled`` and
+  ``hpc_design_review_enabled`` is forwarded correctly.
 """
 
 import os
@@ -188,6 +190,25 @@ class TestObjectOrientedReviewDefaults(unittest.TestCase):
         payload = mock_post.call_args[0][1]
         self.assertIs(payload.get("objectOrientedReviewEnabled"), True,
                       "object_oriented_review_enabled=True must forward True to controller")
+
+    @patch.object(server, "_controller_post")
+    def test_hpc_review_sent_true_by_default(self, mock_post):
+        _grant_all_scopes()
+        mock_post.return_value = {"ok": True, "jobId": "job-hpc1"}
+        server.workstream_submit_task(prompt="Task")
+        payload = mock_post.call_args[0][1]
+        self.assertIs(payload.get("hpcDesignReviewEnabled"), True,
+                      "hpcDesignReviewEnabled must be sent True by default")
+
+    @patch.object(server, "_controller_post")
+    def test_hpc_review_false_forwarded(self, mock_post):
+        _grant_all_scopes()
+        mock_post.return_value = {"ok": True, "jobId": "job-hpc2"}
+        server.workstream_submit_task(
+            prompt="Task", hpc_design_review_enabled=False)
+        payload = mock_post.call_args[0][1]
+        self.assertIs(payload.get("hpcDesignReviewEnabled"), False,
+                      "Explicit False must be sent so the on-by-default review is switched off")
 
     @patch.object(server, "_controller_post")
     def test_placement_does_not_imply_oop_review(self, mock_post):
