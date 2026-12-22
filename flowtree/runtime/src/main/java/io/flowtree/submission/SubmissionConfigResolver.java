@@ -16,6 +16,7 @@
 
 package io.flowtree.submission;
 
+import io.flowtree.JsonFieldExtractor;
 import io.flowtree.jobs.CodingAgentJob;
 import io.flowtree.jobs.CodingAgentJobFactory;
 import io.flowtree.jobs.agent.PhaseConfigBundle;
@@ -194,6 +195,10 @@ public final class SubmissionConfigResolver {
         json.append(",\"enforceChanges\":").append(factory.isEnforceChanges());
         json.append(",\"maxEnforceChangesRetries\":")
                 .append(factory.getMaxEnforceChangesRetries());
+        if (factory.getDeliverable() != null) {
+            json.append(",\"deliverable\":\"")
+                    .append(JsonFieldExtractor.escapeJson(factory.getDeliverable().toWire())).append('"');
+        }
         json.append(",\"collaborative\":").append(factory.isCollaborative());
         json.append(",\"sensitiveFileProtectionEnabled\":")
                 .append(factory.isSensitiveFileProtectionEnabled());

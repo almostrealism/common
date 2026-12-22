@@ -530,7 +530,10 @@ When the base branch has diverged, the merge conflict section provides explicit 
 Two agent sessions collaborate through their **workstream**: the workstream is the
 conversation. Every message posted to a workstream is appended to its mailbox
 (`io.flowtree.workstream.WorkstreamMailbox`), an append-only log totally ordered by a
-`seq` number the controller assigns under the mailbox's lock.
+`seq` number the controller assigns under the mailbox's lock. A workstream that
+subscribes to a memory channel also receives copies of that channel's messages, each
+marked with the channel and the sending workstream; see
+[Memory Channels](memory-channels.md).
 
 **Sending.** There is one way to send: `send_message`, i.e.
 `POST /api/workstreams/{ws}[/jobs/{job}]/messages` (`MessageEndpointHandler`). It archives

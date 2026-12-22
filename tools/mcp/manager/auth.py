@@ -33,6 +33,7 @@ Extracted from server.py to keep individual modules manageable.
 
 import base64
 import contextvars
+import hashlib
 import hmac
 import json
 import logging
@@ -42,6 +43,7 @@ import threading
 import time
 from typing import Optional
 
+import action_log
 from config import (
     SHARED_SECRET,
     TOKEN_FILE,
@@ -184,6 +186,27 @@ def _require_workspace(workspace_id: Optional[str]) -> None:
             "Token is not scoped to workspace "
             + (workspace_id if workspace_id else "<unknown>")
         )
+
+
+def _bearer_token(auth_header: str) -> Optional[str]:
+    """Return the credential of a ``Bearer`` Authorization header.
+
+    RFC 7235 declares the scheme name case-insensitive, so ``Bearer``,
+    ``bearer`` and ``BEARER`` are all accepted. Authentication, the rate
+    limiter and the per-request token decode all parse the header here, so
+    the identity a request is authenticated as is the identity it is
+    throttled as.
+
+    Args:
+        auth_header: The raw ``Authorization`` header value.
+
+    Returns:
+        The stripped credential, or None when the header is not a Bearer one.
+    """
+    scheme, _, credential = (auth_header or "").partition(" ")
+    if scheme.lower() != "bearer":
+        return None
+    return credential.strip()
 
 
 # ---------------------------------------------------------------------------
@@ -352,11 +375,9 @@ def _decode_current_request_token_full(
             return None, None, None, "no_auth_header"
         if not auth_header:
             return None, None, None, "no_auth_header"
-        # RFC 7235 declares the scheme name case-insensitive.
-        if not (auth_header.startswith("Bearer ")
-                or auth_header.startswith("bearer ")):
+        token_value = _bearer_token(auth_header)
+        if token_value is None:
             return None, None, None, "non_bearer_scheme"
-        token_value = auth_header[7:].strip()
         result = _validate_temp_token(token_value)
         if result is None:
             return None, None, None, "not_temp_token"
@@ -605,8 +626,8 @@ class BearerAuthMiddleware:
             headers = dict(scope.get("headers", []))
             auth = headers.get(b"authorization", b"").decode("utf-8", errors="replace")
 
-            if auth.startswith("Bearer "):
-                token_value = auth[7:].strip()
+            token_value = _bearer_token(auth)
+            if token_value is not None:
                 # Timing-safe comparison: iterate all entries to prevent
                 # timing side-channels that reveal token existence.
                 matched_scopes = None
@@ -696,63 +717,306 @@ class BearerAuthMiddleware:
         await self.app(scope, receive, send)
 
 
-class RateLimitMiddleware:
-    """ASGI middleware implementing a per-client sliding-window rate limiter.
+def _token_digest(token_value: str) -> str:
+    """Return the short SHA-256 digest a rate-limit key uses for a token, so
+    the key never carries the token itself."""
+    return hashlib.sha256(token_value.encode("utf-8")).hexdigest()[:16]
 
-    The client key is the raw Bearer token (before auth validation) or the
-    source IP for unauthenticated requests. Applied before auth so that
-    brute-force token guessing is also rate-limited.
+
+# How many sessions' worth of requests one static token may make in a window,
+# across all of its sessions together.
+SESSIONS_PER_STATIC_TOKEN = 4
+
+
+class RateLimitMiddleware:
+    """ASGI middleware implementing a per-caller sliding-window rate limiter.
+
+    The bucket is the authenticated caller, decided only from what the caller
+    cannot choose. A job token whose signature verifies is keyed by the job it
+    names, so all of that job's subagents share one budget. A token that
+    matches one of the configured static tokens is keyed by its digest
+    together with the MCP session id the client sends, so two sessions
+    holding one shared static token are throttled separately; only a holder
+    of a valid token can open a session bucket. The session id is chosen by
+    the client, so a session request also counts against a token-wide bucket
+    of :data:`SESSIONS_PER_STATIC_TOKEN` times the per-caller limit: rotating
+    the session id cannot lift a token above that ceiling. Anything else, including an
+    unknown token, a forged job token or no token at all, is keyed by source
+    IP, which is what keeps brute-force token guessing limited: a guess
+    cannot buy itself a fresh bucket by changing its payload or session id.
+
+    A refused request gets HTTP 429 with a ``retry-after`` header and a body a
+    client can act on: ``{"ok": false, "rate_limited": true, "retry_after":
+    <seconds>, "error": ...}``.
+
+    The refusal happens before the tool wrapper runs, so the limiter writes
+    its own action-log record (:func:`action_log.record_rate_limited`): at
+    most one per caller per window, counting the refusals in between. A
+    refusal by the token-wide bucket is counted under the token's key, so a
+    fresh session id does not make a fresh caller here either. Counted
+    refusals are written once the caller's window closes, on its next request
+    or on the limiter's once-a-window sweep, whichever comes first.
     """
 
-    def __init__(self, app, requests_per_minute: int = 60):
+    def __init__(self, app, requests_per_minute: int = 60,
+                 tokens: Optional[list] = None):
+        """Wrap *app*.
+
+        Args:
+            app: The downstream ASGI application.
+            requests_per_minute: Requests a caller may make in any 60 seconds.
+            tokens: The static token entries (``{"value": ...}`` dicts, as
+                :func:`_load_tokens` returns them) whose holders are keyed by
+                token and session rather than by source address.
+        """
         self.app = app
         self.rpm = requests_per_minute
         self.window = 60.0  # seconds
         self._buckets: dict = {}
         self._lock = threading.Lock()
+        self._static_digests = {
+            hashlib.sha256(t["value"].encode("utf-8")).digest(): t.get("label")
+            for t in (tokens or []) if t.get("value")}
+        # Per rate-limit key: [time of its last refusal record, refusals since,
+        # caller, retry_after], the last two from its latest refusal.
+        self._refusals: dict = {}
+        self._last_sweep: Optional[float] = None
 
     def _client_key(self, scope) -> str:
-        """Extract a rate-limit key from the ASGI scope."""
+        """Extract the caller's rate-limit key from the ASGI scope."""
+        return self._client_buckets(scope)[0][0]
+
+    def _client_buckets(self, scope) -> list:
+        """Return every ``(key, limit)`` bucket a request counts against.
+
+        The first entry is the caller's own bucket (see :meth:`_client_key`).
+        A request on a static token that names a session is also counted
+        against the token-wide bucket, whose limit is
+        :data:`SESSIONS_PER_STATIC_TOKEN` times the per-caller limit.
+        """
         headers = dict(scope.get("headers", []))
         auth = headers.get(b"authorization", b"").decode("utf-8", errors="replace")
-        if auth.startswith("Bearer "):
-            return f"token:{auth[7:].strip()[:16]}"
+        token = _bearer_token(auth)
+        if token is not None:
+            temp = _validate_temp_token(token)
+            if temp is not None:
+                return [(f"job:{temp[2]}/{temp[3]}", self.rpm)]
+            if hashlib.sha256(token.encode("utf-8")).digest() in self._static_digests:
+                session = headers.get(b"mcp-session-id", b"").decode(
+                    "utf-8", errors="replace")
+                key = f"token:{_token_digest(token)}"
+                if not session:
+                    return [(key, self.rpm)]
+                return [(f"{key}/session:{session[:64]}", self.rpm),
+                        (key, self.rpm * SESSIONS_PER_STATIC_TOKEN)]
         client = scope.get("client")
         if client:
-            return f"ip:{client[0]}"
-        return "unknown"
+            return [(f"ip:{client[0]}", self.rpm)]
+        return [("unknown", self.rpm)]
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
 
-        key = self._client_key(scope)
+        buckets = self._client_buckets(scope)
         now = time.monotonic()
-        with self._lock:
-            timestamps = self._buckets.get(key, [])
-            cutoff = now - self.window
-            timestamps = [t for t in timestamps if t > cutoff]
-            if len(timestamps) >= self.rpm:
-                self._buckets[key] = timestamps
-                retry_after = int(self.window - (now - timestamps[0])) + 1
-                await send({
-                    "type": "http.response.start",
-                    "status": 429,
-                    "headers": [
-                        [b"content-type", b"application/json"],
-                        [b"retry-after", str(retry_after).encode()],
-                    ],
-                })
-                await send({
-                    "type": "http.response.body",
-                    "body": b'{"error":"Rate limit exceeded. Try again later."}',
-                })
-                return
-            timestamps.append(now)
-            self._buckets[key] = timestamps
+        retry_after = self._admit(buckets, now)
+        records = []
+        key = self._refusal_key(buckets, now) if retry_after else buckets[0][0]
+        if retry_after:
+            caller = self._caller(scope, key)
+            refusals = self._refusals_to_record(key, now, caller, retry_after)
+            if refusals:
+                records.append((caller, retry_after, refusals))
+        records.extend(self._expired_refusals(key, now))
+        for caller, after, refusals in records:
+            action_log.record_rate_limited(caller, after, self.rpm, refusals)
+        if retry_after:
+            await send({
+                "type": "http.response.start",
+                "status": 429,
+                "headers": [
+                    [b"content-type", b"application/json"],
+                    [b"retry-after", str(retry_after).encode()],
+                ],
+            })
+            await send({
+                "type": "http.response.body",
+                "body": json.dumps({
+                    "ok": False, "rate_limited": True, "retry_after": retry_after,
+                    "limit_per_minute": self.rpm,
+                    "error": f"Rate limit exceeded ({self.rpm} requests a minute "
+                             f"for this caller). Retry after {retry_after}s.",
+                }).encode("utf-8"),
+            })
+            return
 
         await self.app(scope, receive, send)
+
+    def _refusal_key(self, buckets: list, now: float) -> str:
+        """Return the key a refused request's refusal is counted under.
+
+        That is the outermost of *buckets* that is full: a request refused by
+        the token-wide bucket is counted under the token's key, not under the
+        session id the client chose, so rotating session ids cannot add one
+        refusal entry per request. A request refused only by its own bucket,
+        which exists because it once admitted a request, is counted under it.
+
+        Args:
+            buckets: The ``(key, limit)`` pairs from :meth:`_client_buckets`.
+            now: The current :func:`time.monotonic` reading.
+
+        Returns:
+            The key of the outermost full bucket, or the caller's own key when
+            none is full any longer.
+        """
+        cutoff = now - self.window
+        with self._lock:
+            for key, limit in reversed(buckets):
+                live = [t for t in self._buckets.get(key, []) if t > cutoff]
+                if len(live) >= limit:
+                    return key
+        return buckets[0][0]
+
+    def _refusals_to_record(self, key: str, now: float, caller: Optional[dict] = None,
+                            retry_after: int = 0) -> int:
+        """Decide whether a refusal for the caller *key* gets its own record.
+
+        A caller is given at most one action-log record per window, so a
+        client that keeps calling while refused cannot grow the log without
+        bound. Refusals inside the window are counted, together with the
+        caller and wait of the latest one; a record made for this caller after
+        the window closes reports them in its ``refusals`` count, and
+        :meth:`_expired_refusals` writes them if this caller is not refused
+        again.
+
+        Args:
+            key: The rate-limit key the refusal is counted under (see
+                :meth:`_refusal_key`).
+            now: The current :func:`time.monotonic` reading.
+            caller: The refused caller, as :meth:`_caller` describes it.
+            retry_after: The seconds the refused caller was told to wait.
+
+        Returns:
+            The number of refusals the record should account for, including
+            this one, or ``0`` when this refusal is only counted.
+        """
+        with self._lock:
+            entry = self._refusals.get(key)
+            if entry is not None and now - entry[0] < self.window:
+                entry[1] += 1
+                entry[2] = caller
+                entry[3] = retry_after
+                return 0
+            refusals = (entry[1] if entry is not None else 0) + 1
+            self._refusals[key] = [now, 0, caller, retry_after]
+            return refusals
+
+    def _expired_refusals(self, key: str, now: float) -> list:
+        """Stop tracking callers whose refusal window has closed, and return
+        the refusals they still have to report.
+
+        The caller *key* of the current request is always checked; every
+        other caller is checked by a sweep that runs at most once a window,
+        so a caller that is refused and then goes quiet has its counted
+        refusals written within two windows of its last record, by the next
+        request any caller makes. The same sweep drops every admission bucket
+        whose newest request is older than the window, so a client that keeps
+        changing its session id or source address cannot grow the limiter's
+        state without bound.
+
+        Args:
+            key: The rate-limit key of the request being handled.
+            now: The current :func:`time.monotonic` reading.
+
+        Returns:
+            ``(caller, retry_after, refusals)`` for every caller removed with
+            refusals that no record has accounted for yet.
+        """
+        with self._lock:
+            keys = [key]
+            if self._last_sweep is None or now - self._last_sweep >= self.window:
+                self._last_sweep = now
+                keys = list(self._refusals)
+                cutoff = now - self.window
+                for k in [k for k, ts in self._buckets.items() if not ts or ts[-1] <= cutoff]:
+                    del self._buckets[k]
+            flushed = []
+            for k in keys:
+                entry = self._refusals.get(k)
+                if entry is None or now - entry[0] < self.window:
+                    continue
+                del self._refusals[k]
+                if entry[1]:
+                    flushed.append((entry[2], entry[3], entry[1]))
+            return flushed
+
+    def _caller(self, scope, key: str) -> dict:
+        """Describe a refused caller for the action log.
+
+        Args:
+            scope: The ASGI scope of the refused request.
+            key: The rate-limit key the refusal is counted under (see
+                :meth:`_refusal_key`), which never holds a token.
+
+        Returns:
+            ``rate_limit_key`` and, when known, the token ``label``
+            (``tmp:<workstream>/<job>`` for a job, the static token's
+            configured label otherwise), the MCP ``session_id`` and the
+            client ``address``.
+        """
+        caller = {"rate_limit_key": key}
+        headers = dict(scope.get("headers", []))
+        if key.startswith("job:"):
+            caller["label"] = "tmp:" + key[len("job:"):]
+        elif key.startswith("token:"):
+            token = _bearer_token(headers.get(b"authorization", b"").decode(
+                "utf-8", errors="replace"))
+            label = self._static_digests.get(
+                hashlib.sha256((token or "").encode("utf-8")).digest())
+            if label:
+                caller["label"] = label
+        session = headers.get(b"mcp-session-id", b"").decode("utf-8", errors="replace")
+        if session:
+            caller["session_id"] = session[:64]
+        client = scope.get("client")
+        if client:
+            caller["address"] = client[0]
+        return caller
+
+    def _admit(self, buckets: list, now: float) -> int:
+        """Decide whether a request counting against *buckets* may proceed.
+
+        Runs entirely under the limiter lock and never awaits, so no response
+        is ever written while the lock is held. An admitted request is recorded
+        in every bucket; a refused one is recorded in none.
+
+        Args:
+            buckets: The ``(key, limit)`` pairs from :meth:`_client_buckets`.
+            now: The current :func:`time.monotonic` reading.
+
+        Returns:
+            ``0`` when the request is admitted, otherwise the number of seconds
+            the caller should wait before retrying.
+        """
+        cutoff = now - self.window
+        with self._lock:
+            live = []
+            retry_after = 0
+            for key, limit in buckets:
+                timestamps = [t for t in self._buckets.pop(key, []) if t > cutoff]
+                if timestamps:
+                    self._buckets[key] = timestamps
+                live.append((key, timestamps))
+                if len(timestamps) >= limit:
+                    retry_after = max(retry_after, int(
+                        self.window - (now - timestamps[len(timestamps) - limit])) + 1)
+            if not retry_after:
+                for key, timestamps in live:
+                    timestamps.append(now)
+                    self._buckets[key] = timestamps
+            return retry_after
 
 
 class HealthMiddleware:

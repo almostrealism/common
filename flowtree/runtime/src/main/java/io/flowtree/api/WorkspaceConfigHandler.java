@@ -22,6 +22,7 @@ import fi.iki.elonen.NanoHTTPD.Method;
 import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.JsonFieldExtractor;
 
+import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -42,6 +43,8 @@ import io.flowtree.slack.SlackListener;
  * <ul>
  *   <li>{@code name} — human-readable label.</li>
  *   <li>{@code defaultChannel} — fallback Slack channel ID.</li>
+ *   <li>{@code syndicationDailyLimit} / {@code syndicationEnabled} — the
+ *       workspace's job-syndication budget and switch.</li>
  *   <li>{@code defaultPhaseConfig} / {@code phaseConfigs} — the per-phase
  *       configuration shape (runner / model / effort / provider), overlaid
  *       on the entry's existing bundle via
@@ -85,6 +88,11 @@ final class WorkspaceConfigHandler {
     private final Function<String, Response> errorResponse;
     /** Emits a log line via the parent endpoint's logger. */
     private final Consumer<String> log;
+    /**
+     * Told {@code (oldId, newId)} after every successful update, {@code newId}
+     * equal to {@code oldId} without a rename; never {@code null}.
+     */
+    private final BiConsumer<String, String> onUpdated;
 
     /**
      * Constructs a new handler without a rename hook. Used in tests and in
@@ -101,7 +109,7 @@ final class WorkspaceConfigHandler {
                            Function<IHTTPSession, String> readBody,
                            Function<String, Response> errorResponse,
                            Consumer<String> log) {
-        this(workspaceLookup, null, listener, readBody, errorResponse, log);
+        this(workspaceLookup, null, listener, readBody, errorResponse, log, (oldId, newId) -> { });
     }
 
     /**
@@ -116,19 +124,22 @@ final class WorkspaceConfigHandler {
      * @param readBody        body reader supplied by the parent endpoint
      * @param errorResponse   400-error response factory
      * @param log             log line consumer
+     * @param onUpdated       told {@code (oldId, newId)} after every successful update
      */
     WorkspaceConfigHandler(Function<String, WorkspaceEntry> workspaceLookup,
                            BiFunction<String, String, Boolean> renameWorkspace,
                            SlackListener listener,
                            Function<IHTTPSession, String> readBody,
                            Function<String, Response> errorResponse,
-                           Consumer<String> log) {
+                           Consumer<String> log,
+                           BiConsumer<String, String> onUpdated) {
         this.workspaceLookup = workspaceLookup;
         this.renameWorkspace = renameWorkspace;
         this.listener = listener;
         this.readBody = readBody;
         this.errorResponse = errorResponse;
         this.log = log;
+        this.onUpdated = onUpdated == null ? (oldId, newId) -> { } : onUpdated;
     }
 
     /** URL prefix portion of the workspace config endpoint. */
@@ -226,6 +237,13 @@ final class WorkspaceConfigHandler {
         boolean slackTeamIdPresent = body.contains("\"slackTeamId\"");
         String slackTeamId = JsonFieldExtractor.extractString(body, "slackTeamId");
 
+        Double dailyLimit = JsonFieldExtractor.hasField(body, "syndicationDailyLimit")
+                ? JsonFieldExtractor.getNumber(body, "syndicationDailyLimit") : null;
+        if (JsonFieldExtractor.hasField(body, "syndicationDailyLimit")
+                && (dailyLimit == null || dailyLimit < 0 || dailyLimit != Math.floor(dailyLimit))) {
+            return errorResponse.apply("syndicationDailyLimit must be a non-negative integer");
+        }
+
         String phaseConfigErr = PhaseConfigResolver.applyToWorkspace(entry, body);
         if (phaseConfigErr != null) return errorResponse.apply(phaseConfigErr);
 
@@ -234,6 +252,12 @@ final class WorkspaceConfigHandler {
         }
         if (defaultChannel != null && !defaultChannel.isEmpty()) {
             entry.setDefaultChannel(defaultChannel);
+        }
+        if (dailyLimit != null) {
+            entry.setSyndicationDailyLimit(dailyLimit.intValue());
+        }
+        if (JsonFieldExtractor.hasField(body, "syndicationEnabled")) {
+            entry.setSyndicationEnabled(JsonFieldExtractor.extractBoolean(body, "syndicationEnabled"));
         }
         if (slackTeamIdPresent) {
             // Empty string clears the connection; non-empty sets it.
@@ -264,6 +288,7 @@ final class WorkspaceConfigHandler {
             return FlowTreeApiEndpoint.persistFailureResponse("Workspace update");
         }
 
+        onUpdated.accept(workspaceId, resolvedId);
         log.accept("Updated workspace config via API: " + resolvedId
                 + (resolvedId.equals(workspaceId) ? ""
                         : " (renamed from " + workspaceId + ")"));

@@ -310,6 +310,47 @@ public class Qwen3TokenizerTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A checkpoint whose tokenizer files have the wrong shape is rejected rather than read as a
+	 * tokenizer with entries missing: a {@code vocab.json} that is an array or has a non-integer
+	 * id, an {@code added_tokens_decoder} that is an array or holds a non-object entry, a token
+	 * whose content is not a string, and a {@code special} flag written as a string.
+	 *
+	 * @throws IOException if the checkpoint files cannot be written
+	 */
+	@Test(timeout = 5000)
+	public void malformedCheckpointJsonIsRejected() throws IOException {
+		String vocab = "{\"a\": 0}";
+		String added = "{\"added_tokens_decoder\": {\"1\": {\"content\": \"<|x|>\"}}}";
+		String[][] cases = {
+				{ "[\"a\"]", added, "vocab.json" },
+				{ "{\"a\": \"0\"}", added, "'a'" },
+				{ "{\"a\": 0.5}", added, "'a'" },
+				{ vocab, "{\"added_tokens_decoder\": []}", "'added_tokens_decoder'" },
+				{ vocab, "{\"added_tokens_decoder\": {\"1\": \"<|x|>\"}}", "'1'" },
+				{ vocab, "{\"added_tokens_decoder\": {\"1\": {\"content\": 5}}}", "'content'" },
+				{ vocab, "{\"added_tokens_decoder\": {\"1\": {\"content\": \"<|x|>\", \"special\": \"yes\"}}}",
+						"'special'" }
+		};
+
+		for (String[] c : cases) {
+			Path directory = Files.createTempDirectory("qwen3-tokenizer");
+			try {
+				Files.writeString(directory.resolve("vocab.json"), c[0]);
+				Files.writeString(directory.resolve("merges.txt"), "#version: 0.2\n");
+				Files.writeString(directory.resolve("tokenizer_config.json"), c[1]);
+				try {
+					Qwen3Tokenizer.fromCheckpoint(directory.toString());
+					Assert.fail("vocab " + c[0] + " with " + c[1] + " was accepted");
+				} catch (IllegalArgumentException expected) {
+					Assert.assertTrue(expected.getMessage(), expected.getMessage().contains(c[2]));
+				}
+			} finally {
+				deleteCheckpoint(directory);
+			}
+		}
+	}
+
+	/**
 	 * Deletes a checkpoint directory a test wrote, with the files in it.
 	 *
 	 * @param directory the directory

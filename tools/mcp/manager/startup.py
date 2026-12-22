@@ -12,6 +12,7 @@ before that point is the failure this module's surface check now catches.
 import os
 import sys
 
+import action_log
 import tool_capabilities
 from auth import (
     _load_tokens,
@@ -24,8 +25,10 @@ from server import mcp
 
 
 def _verify_tool_surface():
-    """Exit unless every classified tool is registered.
+    """Exit unless every classified tool is registered and action-logged.
 
+    A tool registered without the action-log wrapper (see
+    :func:`action_log.install`) would run unrecorded, so it stops startup too.
     A startup path that runs before ``server.py``'s trailing tool-module
     imports would advertise a fraction of the tools and look healthy doing
     it: ``/_health`` answers 200 from a static handler that cannot see the
@@ -39,6 +42,16 @@ def _verify_tool_surface():
         print(
             f"ar-manager: FATAL: {len(missing)} tool(s) were never registered "
             f"({shown}). Refusing to serve a partial tool surface.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    unlogged = action_log.unlogged_tools(mcp._tool_manager._tools)
+    if unlogged:
+        print(
+            f"ar-manager: FATAL: {len(unlogged)} tool(s) bypass the action log "
+            f"({', '.join(unlogged[:10])}). Every tool must be registered "
+            "through mcp.tool() after action_log.install, so its calls are "
+            "recorded.",
             file=sys.stderr,
         )
         sys.exit(1)
@@ -84,6 +97,7 @@ def main():
           file=sys.stderr)
 
     _verify_tool_surface()
+    action_log.record_server_start()
 
     port = int(os.environ.get("MCP_PORT", "8010"))
 
@@ -136,7 +150,7 @@ def main():
     app = BearerAuthMiddleware(app, tokens, issuer_url=issuer_url)
     app = OAuthMiddleware(app, tokens, issuer_url=issuer_url,
                           state_file=oauth_state_file)
-    app = RateLimitMiddleware(app, requests_per_minute=RATE_LIMIT)
+    app = RateLimitMiddleware(app, requests_per_minute=RATE_LIMIT, tokens=tokens)
     app = HealthMiddleware(app)
 
     # Warn if binding publicly without TLS

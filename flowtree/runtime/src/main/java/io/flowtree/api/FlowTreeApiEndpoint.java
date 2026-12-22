@@ -18,12 +18,15 @@ package io.flowtree.api;
 
 import fi.iki.elonen.NanoHTTPD;
 import io.flowtree.JsonFieldExtractor;
+import io.flowtree.channel.MemoryIntegration;
+import io.flowtree.channel.MemoryService;
 import io.flowtree.Server;
 import io.flowtree.job.AbstractJobFactory;
 import io.flowtree.job.JobFactory;
 import io.flowtree.jobs.BlockReportRegistry;
 import io.flowtree.jobs.CodingAgentJob;
 import io.flowtree.jobs.CodingAgentJobFactory;
+import io.flowtree.jobs.JobDeliverable;
 import io.flowtree.jobs.CompletionListenerFanout;
 import io.flowtree.jobs.JobCompletionEvent;
 import io.flowtree.jobs.McpConfigBuilder;
@@ -91,6 +94,7 @@ import io.flowtree.submission.PhaseConfigResolver;
  *   <tr><td>POST</td><td>/api/workstreams/{id}/messages</td><td>{@code {"text":"..."}}</td><td>Post a message to the workstream's channel</td></tr>
  *   <tr><td>POST</td><td>/api/workstreams/{id}/jobs/{jobId}/messages</td><td>{@code {"text":"..."}}</td><td>Post a message to the job's thread</td></tr>
  *   <tr><td>GET</td><td>/api/workstreams/{id}/mailbox?since=&amp;wait=&amp;exclude=&amp;limit=&amp;tail=</td><td>--</td><td>Read the workstream's conversation, blocking until a peer posts — see {@link MailboxEndpointHandler}</td></tr>
+ *   <tr><td>GET/POST</td><td>/api/channels?workspaceId=, /api/channels/{ws}/{name}[/use]</td><td>{@code {"description","archived"}}</td><td>List, use and update FlowTree memory channels — see {@link ChannelEndpointHandler}</td></tr>
  *   <tr><td>POST</td><td>/api/workstreams/{id}/submit</td><td>{@code {"prompt":"..."}}</td><td>Submit a new job to connected agents</td></tr>
  *   <tr><td>POST</td><td>/api/workstreams/{id}/phase-config</td><td>{@code {"defaultPhaseConfig":{...}}} (optional)</td><td>Explain per-phase runner/model/effort/provider resolution and sources; dry-run validator — see {@link PhaseConfigQueryHandler}</td></tr>
  *   <tr><td>POST</td><td>/api/submit</td><td>{@code {"prompt":"...","targetBranch":"...","repoUrl":"...","createWorkstreamIfMissing":true}}</td><td>Submit a job, resolving the workstream from the request body and optionally creating it</td></tr>
@@ -293,8 +297,11 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
     private MailboxRegistry mailboxes = new MailboxRegistry();
     /** The controller's record of the blocks agents reported, keyed by job id. */
     private final BlockReportRegistry blockReports = new BlockReportRegistry();
-    /** Base URL of the ar-memory HTTP server (e.g., "http://localhost:8020"). */
-    private String memoryServerUrl;
+    /** The ar-memory server, the memory channel registry and the workspace push. */
+    private final MemoryIntegration memory;
+
+    /** Channel conversations; {@code null} until {@link #setDataDirectory} opens the registry. */
+    private ChannelMessageHandler channelMessages;
     /** Base URL of the ar-manager HTTP server (e.g., "http://ar-manager:8010"). */
     private String arManagerUrl;
 
@@ -347,6 +354,8 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
             Map<String, SlackNotifier> notifiersByWorkspace) {
         super(port);
         this.notifiers = new NotifierRegistry(primaryNotifier, notifiersByWorkspace);
+        this.memory = new MemoryIntegration(notifiers);
+        notifiers.addCompletionListener(memory);
         this.githubProxyHandler = new GitHubProxyHandler(githubOrgTokens);
         this.settledCiHandler = new SettledCiHandler(notifiers::workstreamFor, githubProxyHandler, bodyReader);
         this.runnerQueryHandler = new RunnerQueryHandler(new RunnerMonitor(githubProxyHandler));
@@ -447,14 +456,17 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
     public void setWorkspaceRenameHook(BiFunction<String, String, Boolean> hook) { this.workspaceRenameHook = hook; }
 
     /**
-     * Sets the base URL of the ar-memory HTTP server used for
-     * storing messages as memories.
+     * Sets the base URL of the ar-memory HTTP server used for storing messages
+     * as memories and receiving the workspace set; the token comes from the environment.
      *
      * @param url the memory server base URL (e.g., "http://localhost:8020")
      */
     public void setMemoryServerUrl(String url) {
-        this.memoryServerUrl = url;
+        memory.setService(MemoryService.fromEnvironment(url));
     }
+
+    /** Returns the ar-memory integration: server, channel registry and workspace push. */
+    public MemoryIntegration getMemoryIntegration() { return memory; }
 
     /**
      * Sets the base URL of the ar-manager HTTP server used for
@@ -548,8 +560,11 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      *                      {@value PendingJobRecovery#DATABASE_NAME} database
      */
     public synchronized void setDataDirectory(File dataDirectory) {
+        memory.openChannels(dataDirectory);
         this.mailboxes = new MailboxRegistry(
                 new File(dataDirectory, MailboxRegistry.DIRECTORY_NAME));
+        this.channelMessages = new ChannelMessageHandler(memory.getChannels(), notifiers, mailboxes,
+                memory, this::readBody, this::errorResponse);
         if (pendingJobRecovery != null) pendingJobRecovery.close();
         this.pendingJobRecovery = new PendingJobRecovery(
                 new File(dataDirectory, PendingJobRecovery.DATABASE_NAME).getAbsolutePath());
@@ -809,6 +824,9 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
 
         Response workspaceConfigResp = workspaceConfigHandler().handleIfMatches(uri, session);
         if (workspaceConfigResp != null) return workspaceConfigResp;
+        Response channelResp = new ChannelEndpointHandler(memory.getChannels(), notifiers, channelMessages,
+                this::readBody, this::errorResponse).handleIfMatches(uri, session);
+        if (channelResp != null) return channelResp;
         if (Method.POST.equals(method)) {
             if ("/api/submit".equals(uri)) {
                 return handleSubmit(readBody(session), null);
@@ -892,7 +910,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      * overrides for {@code model}, {@code effort}, {@code maxTurns}, {@code maxBudgetUsd},
      * {@code postCompletionCommand}, {@code postCompletionWorkingDir},
      * {@code postCompletionTimeoutSeconds}, {@code maxDeduplicationPasses}, {@code maxEnforceChangesRetries},
-     * and {@code maxPostCompletionPasses}.</p>
+     * {@code maxPostCompletionPasses}, and {@code deliverable} (see {@link JobDeliverable}).</p>
      *
      * <p>{@code bypassAgentPermissionPrompts=true} grants this job alone the agent runtime's
      * permission-prompt bypass (see {@link CodingAgentJobFactory#setBypassAgentPermissionPrompts}),
@@ -1125,14 +1143,10 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         }
 
         // Test file protection
-        if (protectTestFiles) {
-            factory.setProtectTestFiles(true);
-        }
+        if (protectTestFiles) factory.setProtectTestFiles(true);
 
         // Enforcement mode (require code changes or loop)
-        if (enforceChanges) {
-            factory.setEnforceChanges(true);
-        }
+        if (enforceChanges) factory.setEnforceChanges(true);
 
         // Cap on enforce-changes re-runs; 0 is meaningful (report an empty
         // result DEGRADED without re-running), so presence decides, not value.
@@ -1142,6 +1156,15 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
                 return errorResponse("maxEnforceChangesRetries must not be negative");
             }
             factory.setMaxEnforceChangesRetries(maxEnforceChangesRetries);
+        }
+
+        String deliverable = JsonFieldExtractor.extractString(body, "deliverable");
+        if (deliverable != null && !deliverable.isEmpty()) {
+            try {
+                factory.setDeliverable(JobDeliverable.parse(deliverable));
+            } catch (IllegalArgumentException e) {
+                return errorResponse(e.getMessage());
+            }
         }
 
         // Deduplication mode (local inline session or spawn follow-up job)
@@ -1497,7 +1520,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
     /** Builds the {@code /api/workspaces/{id}/config} handler bound to this endpoint. */
     private WorkspaceConfigHandler workspaceConfigHandler() {
         return new WorkspaceConfigHandler(workspaceLookup, workspaceRenameHook,
-                listener, this::readBody, this::errorResponse, this::log);
+                listener, this::readBody, this::errorResponse, this::log, memory::workspaceChanged);
     }
 
     /**
@@ -1508,7 +1531,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      *         notifier registry
      */
     private MessageEndpointHandler messageEndpointHandler() {
-        return new MessageEndpointHandler(notifiers, mailboxes, memoryServerUrl,
+        return new MessageEndpointHandler(notifiers, mailboxes, memory.getService(),
                 this::readBody, this::errorResponse, this::log, this::warn,
                 statsQueryHandler::recordPhase);
     }
@@ -1557,7 +1580,8 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      */
     private WorkstreamRegistrationHandler workstreamRegistrationHandler() {
         return new WorkstreamRegistrationHandler(notifiers, orgToWorkspaceId,
-                listener, this::readBody, this::errorResponse, this::log, githubProxyHandler::listPullRequestsForBranch);
+                listener, this::readBody, this::errorResponse, this::log, githubProxyHandler::listPullRequestsForBranch,
+                memory.getChannels());
     }
 
     // TODO(review): javadoc here was compressed to dodge the file-length limit; see memory.

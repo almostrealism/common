@@ -74,9 +74,11 @@ public class SafetensorsReference extends CollectionDataReference {
 
 	/**
 	 * Parses headers as strict JSON, rejecting anything after the header's single value (apart
-	 * from the whitespace the format pads a header with). A number written with a fraction or
-	 * exponent is kept as a {@link java.math.BigDecimal} rather than a {@code double}, so an
-	 * integral offset or extent beyond 2<sup>53</sup> keeps every digit.
+	 * from the whitespace the format pads a header with). Every number keeps the exact value it is
+	 * written with: integers are read exactly at any size, and a literal with a fraction or an
+	 * exponent is read as a {@link java.math.BigDecimal} rather than a {@code double}, so a
+	 * fractional shape or offset such as {@code 1.0000000000000001} or {@code 1e-324} is rejected
+	 * by {@link #longs} instead of being rounded to an integer.
 	 */
 	private static final ObjectMapper JSON = new ObjectMapper()
 			.enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
