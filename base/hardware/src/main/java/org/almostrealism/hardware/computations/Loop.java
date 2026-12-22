@@ -28,6 +28,7 @@ import io.almostrealism.relation.Countable;
 import io.almostrealism.scope.Repeated;
 import io.almostrealism.scope.Scope;
 import io.almostrealism.scope.Variable;
+import org.almostrealism.hardware.AcceleratedComputationOperation;
 import org.almostrealism.hardware.HardwareFeatures;
 import org.almostrealism.hardware.OperationComputationAdapter;
 import org.almostrealism.hardware.OperationList;
@@ -214,6 +215,32 @@ public class Loop extends OperationComputationAdapter<Void> implements Expressio
 			return () -> IntStream.range(0, iterations).forEach(i -> r.run());
 		});
 		return op;
+	}
+
+	/**
+	 * Compiles this loop into a single kernel, unless that kernel would compute any of its
+	 * arguments before it is dispatched, in which case the atom is compiled on its own and
+	 * repeated from Java.
+	 *
+	 * <p>An argument computed before dispatch is computed once for the whole kernel, and so
+	 * once for all of its iterations (see {@link
+	 * org.almostrealism.hardware.ProcessDetailsFactory#hasComputedArguments()}). When the atom
+	 * writes memory that such an argument reads, every iteration after the first would read a
+	 * stale value without any error. Dispatching the atom once per iteration computes its
+	 * arguments for each iteration instead, which is correct whatever the atom writes.</p>
+	 *
+	 * @return the runnable that performs every iteration of this loop
+	 */
+	@Override
+	public Runnable get() {
+		AcceleratedComputationOperation<Void> operation = compileRunnable(this);
+		operation.load();
+		if (!operation.getDetailsFactory().hasComputedArguments()) return operation;
+
+		// TODO(review): the discarded loop kernel is never destroyed; a nested Loop atom bypasses its own get() fallback
+		AcceleratedComputationOperation<Void> step = compileRunnable((Computation<Void>) atom);
+		step.load();
+		return () -> IntStream.range(0, iterations).forEach(i -> step.run());
 	}
 
 	@Override
