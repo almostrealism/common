@@ -763,7 +763,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         }
 
         if (Method.GET.equals(method) && uri.startsWith("/api/stats")) {
-            return handleStatsQuery(session);
+            return statsQueryHandler.route(session, badRequest);
         }
 
         if (Method.GET.equals(method) && "/api/throughput/window".equals(uri)) {
@@ -803,7 +803,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         if ("/api/github/proxy".equals(uri)
                 && (Method.GET.equals(method) || Method.POST.equals(method)
                     || Method.PUT.equals(method) || Method.PATCH.equals(method))) {
-            return handleGitHubProxy(session, method);
+            return githubProxyHandler.handle(session, method, bodyReader, badRequest);
         }
 
         if (Method.GET.equals(method) && uri.startsWith("/api/runners")) {
@@ -1501,19 +1501,5 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         return new WorkstreamRegistrationHandler(notifiers, orgToWorkspaceId,
                 listener, bodyReader::read, this::errorResponse, this::log, githubProxyHandler::listPullRequestsForBranch,
                 memory.getChannels());
-    }
-
-    // TODO(review): javadoc here was compressed to dodge the file-length limit; see memory.
-    /** Handles {@code GET /api/stats}. Delegates to {@link StatsQueryHandler}. */
-    private Response handleStatsQuery(IHTTPSession session) {
-        if ("/api/stats/daily".equals(session.getUri())) {
-            return statsQueryHandler.handleDaily(session, badRequest);
-        }
-        return statsQueryHandler.handle(session, badRequest);
-    }
-
-    /** Handles requests to {@code /api/github/proxy} by forwarding them to {@link GitHubProxyHandler}. */
-    private Response handleGitHubProxy(IHTTPSession session, Method method) {
-        return githubProxyHandler.handle(session, method, bodyReader, badRequest);
     }
 }
