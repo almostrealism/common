@@ -69,7 +69,8 @@ import java.util.stream.Stream;
  * Primary testing interface providing comprehensive utilities for unit testing, kernel testing,
  * and hardware performance validation in the Almost Realism framework.
  *
- * <p>This interface extends {@link CodeFeatures}, {@link TensorTestFeatures}, and {@link TestSettings}
+ * <p>This interface extends {@link CodeFeatures}, {@link TensorTestFeatures},
+ * {@link ProgramTestFeatures}, and {@link TestSettings}
  * to provide a unified API for:</p>
  * <ul>
  *   <li><b>Assertions</b> - Standard assertions ({@link #assertTrue}, {@link #assertEquals}, etc.)
@@ -122,7 +123,7 @@ import java.util.stream.Stream;
  * @see ModelTestFeatures for ML-specific testing utilities
  * @see TensorTestFeatures for tensor creation utilities
  */
-public interface TestFeatures extends CodeFeatures, TensorTestFeatures, TestSettings {
+public interface TestFeatures extends CodeFeatures, TensorTestFeatures, ProgramTestFeatures, TestSettings {
 	/** Child console used for test-scoped logging, isolated from the root console output. */
 	Console console = Console.root.child();
 

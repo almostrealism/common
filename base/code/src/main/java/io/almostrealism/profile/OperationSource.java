@@ -16,8 +16,12 @@
 
 package io.almostrealism.profile;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Represents the compiled source code for a single operation, along with
@@ -40,6 +44,11 @@ import java.util.Objects;
  * @author Michael Murray
  */
 public class OperationSource {
+	// TODO(review): also renames numbered builtins (exp2, log2, float4), so programs differing only in one compare equal
+	/** An identifier that carries a number, which the code generator assigns per compilation. */
+	private static final Pattern NUMBERED_IDENTIFIER =
+			Pattern.compile("\\b[A-Za-z_][A-Za-z_]*[0-9][A-Za-z0-9_]*\\b");
+
 	/** The source code string for the operation. */
 	private String source;
 
@@ -117,6 +126,33 @@ public class OperationSource {
 	 */
 	public void setArgumentNames(List<String> argumentNames) {
 		this.argumentNames = argumentNames;
+	}
+
+	/**
+	 * Returns this program in a form that two compilations of the same program share: a line
+	 * listing the {@link #getArgumentNames() argument names} in binding order, followed by the
+	 * {@link #getSource() source}, with every identifier that carries a number replaced by
+	 * {@code id<n>}, where {@code n} is the order of its first appearance. The code generator
+	 * numbers variables, functions and producers afresh for every compilation, so two
+	 * compilations of one program differ only in those numbers; any other difference is a
+	 * difference of program. The {@link #getArgumentKeys() argument keys} identify nodes of one
+	 * profile and are not part of the program.
+	 *
+	 * @return the canonical form of this program
+	 */
+	public String canonicalForm() {
+		String arguments = argumentNames == null ? "" : String.join(", ", argumentNames);
+		Matcher matcher = NUMBERED_IDENTIFIER.matcher("arguments: " + arguments + "\n" + source);
+		Map<String, String> names = new HashMap<>();
+		StringBuilder canonical = new StringBuilder();
+
+		while (matcher.find()) {
+			String name = names.computeIfAbsent(matcher.group(), n -> "id" + names.size());
+			matcher.appendReplacement(canonical, name);
+		}
+
+		matcher.appendTail(canonical);
+		return canonical.toString();
 	}
 
 	@Override
