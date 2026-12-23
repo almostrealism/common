@@ -237,8 +237,7 @@ dispatch, not the caller that performed the wait. Two consequences:
   kernel assignments) and for 20 forward passes of the same model compiled for inference,
   which records no layer input and runs no backward pass, and logs the full breakdown and
   top requesters of each. The difference between the two is the commit cost of input
-  recording and backpropagation. Use it
-  as the template for measuring any other workload.
+  recording and backpropagation. Use it as the template for measuring any other workload.
 
 ## Pitfalls
 
