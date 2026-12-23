@@ -23,6 +23,7 @@ import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.AcceleratedComputationEvaluable;
 import org.almostrealism.hardware.HardwareException;
+import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.ProcessDetailsFactory;
 import org.almostrealism.hardware.arguments.ProcessArgumentEvaluator;
 import org.almostrealism.hardware.computations.HardwareEvaluable;
@@ -175,6 +176,65 @@ public class ProcessDetailsFactoryRecoveryTest extends TestSuiteBase implements 
 
 			assertEquals(firstLookups, lookups.get());
 			assertEquals(firstEvaluations, evaluations.get());
+		} finally {
+			factory.setEvaluator(original);
+			outputs.forEach(PackedCollection::destroy);
+			a.destroy();
+			b.destroy();
+		}
+	}
+
+	/**
+	 * The values of constant arguments a factory evaluated without a destination belong to the
+	 * factory, so destroying it releases them, while the caller's collections those values were
+	 * computed from stay alive. The constant evaluator returns a fresh allocation of its
+	 * argument's length, so every value the factory receives can be observed.
+	 */
+	@Test(timeout = 120000)
+	public void destroyReleasesEvaluatedConstants() {
+		int size = 8;
+		PackedCollection a = new PackedCollection(shape(size));
+		PackedCollection b = new PackedCollection(shape(size));
+		a.fill(2.0);
+		b.fill(3.0);
+
+		Evaluable<PackedCollection> ev = add(traverseEach(p(a)), traverseEach(p(b))).get();
+		ev.evaluate().destroy();
+
+		ProcessDetailsFactory<?> factory = kernel(ev).getDetailsFactory();
+		ProcessArgumentEvaluator original = factory.getEvaluator();
+		List<PackedCollection> constants = new ArrayList<>();
+		List<PackedCollection> outputs = new ArrayList<>();
+
+		try {
+			factory.setEvaluator(new ProcessArgumentEvaluator() {
+				@Override
+				public <V> Evaluable<? extends Multiple<V>> getEvaluable(ArrayVariable<V> argument) {
+					Evaluable<? extends Multiple<V>> evaluable = original.getEvaluable(argument);
+					return new Evaluable<Multiple<V>>() {
+						@Override
+						public Multiple<V> evaluate(Object... args) {
+							MemoryData value = (MemoryData) evaluable.evaluate(args);
+							PackedCollection copy = new PackedCollection(value.getMemLength());
+							constants.add(copy);
+							return (Multiple<V>) copy;
+						}
+
+						@Override
+						public boolean isConstant() { return true; }
+					};
+				}
+			});
+
+			factory.init(output(outputs, size), new Object[0]);
+			assertFalse("no argument was evaluated as a constant", constants.isEmpty());
+			constants.forEach(c -> assertFalse(c.isDestroyed()));
+
+			factory.destroy();
+
+			constants.forEach(c -> assertTrue("an evaluated constant was not released", c.isDestroyed()));
+			assertFalse("the caller's input was released", a.isDestroyed());
+			assertFalse("the caller's input was released", b.isDestroyed());
 		} finally {
 			factory.setEvaluator(original);
 			outputs.forEach(PackedCollection::destroy);

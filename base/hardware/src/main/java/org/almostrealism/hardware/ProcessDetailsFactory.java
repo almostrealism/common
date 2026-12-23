@@ -328,6 +328,11 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * The values of constant arguments this factory evaluated for the {@link #enableConstantCache
 	 * constant cache}. Each was allocated by an evaluation this factory requested without a
 	 * destination, so this factory owns it and releases it in {@link #destroy()}.
+	 *
+	 * <p>A snapshot rebuilt after {@link #reset()} or {@link #setEvaluator} evaluates its
+	 * constants again, and the values it supersedes stay in this list until
+	 * {@link #destroy()}. Releasing them earlier requires ownership per prepared snapshot, which
+	 * is tracked as backlog work in the project tracker.</p>
 	 */
 	private final List<MemoryData> constants = new ArrayList<>();
 
@@ -502,7 +507,6 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 				kernelArgs[i] = carried ? existing.getConstant(i) : null;
 				if (kernelArgs[i] == null) {
 					kernelArgs[i] = (MemoryData) kernelArgEvaluables[i].evaluate(args);
-					// TODO(review): after reset() the constants are re-evaluated and the old ones stay pinned here until destroy(); release superseded ones
 					synchronized (constants) {
 						constants.add(kernelArgs[i]);
 					}

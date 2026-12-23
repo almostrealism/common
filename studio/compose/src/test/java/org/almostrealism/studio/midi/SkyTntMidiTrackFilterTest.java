@@ -66,7 +66,6 @@ public class SkyTntMidiTrackFilterTest extends TestSuiteBase {
 	 * @return the model
 	 */
 	private SkyTntMidi syntheticModel(SkyTntConfig config) {
-		// TODO(review): this now compiles two transformers inside 10s-timeout tests that used null models; watch for CI flakiness on slow hosts
 		weights = SkyTntMidiTest.createSyntheticWeights(config, new Random(0));
 		model = new SkyTntMidi(config, weights, new Random(0));
 		return model;
