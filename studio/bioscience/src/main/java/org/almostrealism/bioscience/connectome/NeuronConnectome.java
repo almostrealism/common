@@ -350,6 +350,33 @@ public class NeuronConnectome implements CollectionFeatures, Destroyable {
 		return add(selections);
 	}
 
+	/**
+	 * Returns the averaging matrix of groups of neurons, {@code [G, N]}: row {@code g} holds
+	 * {@code 1 / |group g|} at each neuron of group {@code g} and 0 elsewhere. Its product with a
+	 * per-neuron vector, {@code matmul(groupAverages(groups), rates)}, is the mean of that vector
+	 * over each group, computed on the device, as a readout of populations (motor-neuron pools, cell
+	 * types) from a simulation's per-neuron rates. Each row is the group's {@link #mask(int...)}
+	 * scaled by the reciprocal of its size. Groups may overlap.
+	 *
+	 * @param groups the groups, each of distinct neuron indices
+	 * @return a producer of the matrix
+	 * @throws IllegalArgumentException if no group is given, a group is empty, an index is outside
+	 *                                  the connectome, or a group lists an index twice
+	 */
+	public CollectionProducer groupAverages(int[]... groups) {
+		if (groups.length == 0) {
+			throw new IllegalArgumentException("Averages are taken over at least one group");
+		}
+
+		int n = bodyIds.length;
+		List<Producer<PackedCollection>> rows = new ArrayList<>();
+		for (int[] group : groups) {
+			rows.add(mask(group).multiply(c(1.0 / group.length)).reshape(shape(1, n)));
+		}
+
+		return concat(shape(groups.length, n), rows.toArray(new Producer[0]));
+	}
+
 	/** Releases the loaded tensors and the index collections of the ordering. */
 	@Override
 	public void destroy() {
