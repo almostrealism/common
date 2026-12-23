@@ -426,6 +426,28 @@ public class TimeStretchFeaturesTest extends TestSuiteBase implements TimeStretc
 	}
 
 	/**
+	 * A clip only a few samples long keeps the duration the requested hops give,
+	 * {@code round(frames * round(512 * ratio) / 512)} at the default settings. Halving the frame
+	 * down to a one-sample hop would round the synthesis hop to a different ratio (0.5 to 1, 1.3 to
+	 * 1), so a 3-sample clip compressed by 0.5 must give 2 samples rather than 3.
+	 */
+	@Test(timeout = 120000)
+	public void tinyInputKeepsRequestedDuration() {
+		int[] lengths = {1, 3, 10, 37};
+		double[] ratios = {0.5, 0.7, 1.3, 2.0};
+		for (int length : lengths) {
+			WaveData source = tone(440.0, length);
+			for (double ratio : ratios) {
+				int expected = (int) Math.max(1, Math.round(length * (double) Math.round(512 * ratio) / 512));
+				WaveData stretched = timeStretch(source, ratio);
+				Assert.assertEquals("length " + length + " ratio " + ratio,
+						expected, stretched.getFrameCount());
+				assertNoNaN(stretched.getData(), stretched.getFrameCount());
+			}
+		}
+	}
+
+	/**
 	 * A clip shorter than one analysis frame is re-timed, not merely trimmed or zero-extended. A
 	 * 500-frame tone stretched by 2 must carry the tone through the second half of its 1000-frame
 	 * result instead of ending in silence, at the tone's frequency; and a clip whose two halves are

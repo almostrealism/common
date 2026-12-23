@@ -63,10 +63,9 @@ public class FrequencyToAudioConverter implements ResynthesisFeatures, ConsoleFe
 
 	/**
 	 * Largest supported transform size. The per-frame phase advance is computed with
-	 * modular products whose intermediates stay below {@code N * ceil(sqrt(N))} (see
-	 * {@link #multiplyMod(CollectionProducer, CollectionProducer, int)}), which is within
-	 * the {@code 2^24} exact-integer range of single-precision kernels only up to
-	 * {@code N = 2^16}, i.e. 32768 frequency bins.
+	 * modular products (see {@link #multiplyMod(CollectionProducer, CollectionProducer, int)})
+	 * whose intermediates stay within the {@code 2^24} exact-integer range of
+	 * single-precision kernels only up to {@code N = 2^16}, i.e. 32768 frequency bins.
 	 */
 	public static final int MAX_FFT_SIZE = 1 << 16;
 
@@ -290,11 +289,12 @@ public class FrequencyToAudioConverter implements ResynthesisFeatures, ConsoleFe
 	 * continuous tone rather than an independently windowed grain per frame. The advance
 	 * is {@code m(t,k) = ((t mod N) * ((k * (hop mod N)) mod N)) mod N} with
 	 * {@code N = fftSize}, where each modular product is formed by
-	 * {@link #multiplyMod(CollectionProducer, CollectionProducer, int)} so that no
+	 * {@link #multiplyMod(CollectionProducer, CollectionProducer, int)}, which forms the
+	 * product directly only when it stays below {@code 2^24} and otherwise splits it so no
 	 * intermediate reaches {@code N * ceil(sqrt(N))}. That stays within the exact-integer
 	 * range of single-precision kernels for every supported size ({@link #MAX_FFT_SIZE}),
-	 * where the plain product {@code t*k*hop}, or even {@code (t mod N) * (k*hop mod N)},
-	 * would be rounded before the modulo. The bin number and the frame number mod
+	 * where the plain product {@code t*k*hop}, or for large {@code N} even
+	 * {@code (t mod N) * (k*hop mod N)}, would be rounded before the modulo. The bin number and the frame number mod
 	 * {@code N} come from two separate index sequences broadcast across the table, never
 	 * decoded from one flattened index, and the frame sequence is built by
 	 * {@link #frameResidues(int, int)} so that the absolute frame number is never held as a
