@@ -26,14 +26,18 @@ import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Cell;
 import org.almostrealism.graph.CellularPropagation;
+import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.layers.Learning;
 import org.almostrealism.layers.ParameterUpdate;
 import org.almostrealism.layers.Tracking;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -103,8 +107,14 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	/** Auxiliary input blocks whose outputs are injected at specific points in the forward path. */
 	private List<Block> inputs;
 
-	/** The parameter-update strategy applied during training; may be {@code null}. */
+	/**
+	 * The parameter-update strategy installed on every block, {@link ParameterUpdate#excluding
+	 * excluding} the {@link #frozen} weights; may be {@code null}.
+	 */
 	private ParameterUpdate<PackedCollection> parameterUpdate;
+
+	/** The weights training must leave unchanged, compared by identity; see {@link #freeze(Collection)}. */
+	private final Set<MemoryData> frozen = Collections.newSetFromMap(new IdentityHashMap<>());
 
 	/** The number of times this model has been compiled; used to warn on repeated compilation. */
 	private int compilations;
@@ -162,13 +172,29 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	 * @param update the parameter update strategy to use during training
 	 */
 	public void setParameterUpdate(ParameterUpdate<PackedCollection> update) {
-		this.parameterUpdate = update;
-		blocks.setParameterUpdate(update);
+		this.parameterUpdate = update == null ? null : update.excluding(frozen);
+		blocks.setParameterUpdate(parameterUpdate);
 		inputs.forEach(b -> {
 			if (b instanceof Learning) {
-				((Learning) b).setParameterUpdate(update);
+				((Learning) b).setParameterUpdate(parameterUpdate);
 			}
 		});
+	}
+
+	/**
+	 * Declares weights of this model that training must leave unchanged. The update this model
+	 * installs on its blocks is {@link ParameterUpdate#excluding(Collection) excluding} them,
+	 * whether it is installed before or after this call and however often it is replaced, so no
+	 * gradient is formed for them and they are never updated. Freezing a weight freezes every
+	 * view of it; freezing a view leaves the rest of the memory it views trainable. Freezing
+	 * takes effect for backward passes compiled after this call.
+	 *
+	 * @param weights the weights to freeze
+	 * @return this model for method chaining
+	 */
+	public Model freeze(Collection<? extends MemoryData> weights) {
+		frozen.addAll(weights);
+		return this;
 	}
 
 	/**

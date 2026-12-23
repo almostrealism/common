@@ -20,7 +20,9 @@ from store import (
     FOLLOW_UP_SOURCE_PREFIX,
     GOAL_SOURCE_PREFIX,
     UNSET,
+    PreconditionFailed,
     ReadySlotTaken,
+    is_timestamp,
 )
 
 log = logging.getLogger(__name__)
@@ -250,11 +252,29 @@ def _created(task: dict, similar: list) -> JSONResponse:
     return JSONResponse(body, status_code=201)
 
 
-def _ready_slot_conflict(refusal: ReadySlotTaken) -> JSONResponse:
-    """Return the 409 response refusing a write that would give a workstream
-    a second open, ready linked task. The body names the workstream and the
-    task holding its ready slot, and says what to do instead."""
+def _conflict(refusal) -> JSONResponse:
+    """Return the 409 response for a write the store refused because of the
+    task's current state: a :class:`ReadySlotTaken` (the body names the
+    workstream and the task holding its ready slot) or a
+    :class:`PreconditionFailed` (the body carries the task as it is now).
+    Either body says what to do instead."""
     return JSONResponse(refusal.to_response(), status_code=409)
+
+
+def _preconditions(body: dict):
+    """Return ``(preconditions, error)`` for the optional ``expected_status``
+    and ``expected_revision`` of an update body, as keyword arguments of
+    ``TrackerStore.update_task``. An absent one is UNSET; a malformed one is
+    a 400 response."""
+    status = body.get("expected_status", UNSET)
+    if status is not UNSET and not _one_of(status, _VALID_STATUSES):
+        return None, _bad_request(
+            f"expected_status must be one of: {sorted(_VALID_STATUSES)}")
+    revision = body.get("expected_revision", UNSET)
+    if revision is not UNSET and (isinstance(revision, bool)
+                                  or not isinstance(revision, int) or revision < 0):
+        return None, _bad_request("expected_revision must be a non-negative integer")
+    return {"expected_status": status, "expected_revision": revision}, None
 
 
 def create_http_app(store, auth_token: Optional[str] = None) -> Starlette:
@@ -593,7 +613,7 @@ def create_http_app(store, auth_token: Optional[str] = None) -> Starlette:
                 blocked_by=body.get("blocked_by") or None,
             )
         except ReadySlotTaken as refusal:
-            return _ready_slot_conflict(refusal)
+            return _conflict(refusal)
         return _created(task, similar)
 
     async def get_task(request: Request) -> JSONResponse:
@@ -619,7 +639,13 @@ def create_http_app(store, auth_token: Optional[str] = None) -> Starlette:
         return JSONResponse({"ok": False, "error": "Task not found"}, status_code=404)
 
     async def update_task(request: Request) -> JSONResponse:
-        """PUT /v1/tasks/{id}"""
+        """PUT /v1/tasks/{id}
+
+        The optional ``expected_status`` and ``expected_revision`` make the
+        update conditional on the task still having them (see
+        ``TrackerStore.update_task``); when it no longer does, nothing is
+        written and the answer is a 409 carrying the task as it is now.
+        """
         auth_err = await _check_auth(request)
         if auth_err:
             return auth_err
@@ -657,6 +683,10 @@ def create_http_app(store, auth_token: Optional[str] = None) -> Starlette:
                 return err_resp
             priority_field = priority_value
 
+        preconditions, err_resp = _preconditions(body)
+        if err_resp:
+            return err_resp
+
         def _field(key: str, coerce=None):
             """Return UNSET if key absent from body, else body value (possibly None)."""
             if key not in body:
@@ -679,9 +709,10 @@ def create_http_app(store, auth_token: Optional[str] = None) -> Starlette:
                 stage=_field("stage"),
                 source=_field("source", coerce=lambda v: v.strip()),
                 blocked_by=_field("blocked_by"),
+                **preconditions,
             )
-        except ReadySlotTaken as refusal:
-            return _ready_slot_conflict(refusal)
+        except (ReadySlotTaken, PreconditionFailed) as refusal:
+            return _conflict(refusal)
         if task is None:
             return JSONResponse(
                 {"ok": False, "error": "Task not found"}, status_code=404
@@ -1071,7 +1102,7 @@ def create_http_app(store, auth_token: Optional[str] = None) -> Starlette:
         try:
             task = store.claim_next(release["id"], workstream_id) if release else None
         except ReadySlotTaken as refusal:
-            return _ready_slot_conflict(refusal)
+            return _conflict(refusal)
         return JSONResponse({"ok": True, "task": task})
 
     async def close_out_pending(request: Request) -> JSONResponse:
@@ -1087,12 +1118,15 @@ def create_http_app(store, auth_token: Optional[str] = None) -> Starlette:
                              "workstream_ids": store.workstreams_awaiting_close_out()})
 
     async def close_out(request: Request) -> JSONResponse:
-        """POST /v1/close-out  {"workstream_id", "outcome"}
+        """POST /v1/close-out  {"workstream_id", "outcome", "merged_at"}
 
         Applies a branch's pull-request outcome to the claimed tasks linked to
         the workstream: ``merged`` closes them, ``closed`` declines and unlinks
         them. Tasks no longer open and ready are left alone, so a repeated
-        call changes nothing. Returns the ids of the tasks changed.
+        call changes nothing. The optional ``merged_at`` (ISO 8601) is when
+        the pull request merged: a task closed before and changed since then
+        was reopened after that merge, and is left open (see
+        ``TrackerStore.close_out``). Returns the ids of the tasks changed.
         """
         auth_err = await _check_auth(request)
         if auth_err:
@@ -1106,7 +1140,10 @@ def create_http_app(store, auth_token: Optional[str] = None) -> Starlette:
         outcome = body.get("outcome")
         if not _one_of(outcome, set(CLOSE_OUT_OUTCOMES)):
             return _bad_request(f"outcome must be one of: {sorted(CLOSE_OUT_OUTCOMES)}")
-        changed = store.close_out(workstream_id, outcome)
+        merged_at = body.get("merged_at")
+        if merged_at is not None and not is_timestamp(merged_at):
+            return _bad_request("merged_at must be an ISO 8601 timestamp when given")
+        changed = store.close_out(workstream_id, outcome, merged_at)
         return JSONResponse({"ok": True, "outcome": outcome, "task_ids": changed})
 
     async def file_follow_up_task(request: Request) -> JSONResponse:

@@ -7,6 +7,7 @@ the job log (stdout), that the excerpt stays bounded, and that the files are
 still collected into the crash-reports directory.
 """
 import os
+import platform
 import shutil
 import subprocess
 import tempfile
@@ -573,6 +574,43 @@ class ExtractCrashReportsTest(unittest.TestCase):
         self.assertIn("- `crash-summary.txt`", text)
         self.assertIn("- `dumpstreams/engine-" + _DUMPSTREAM + "`", text)
         self.assertIn("- `host/core-dumps.txt`", text)
+
+    def path_without_timeout(self, slow_commands):
+        """Return a PATH with every host command except timeout and gtimeout,
+        where each of ``slow_commands`` is replaced by one that hangs."""
+        bin_dir = os.path.join(self.root, "bin")
+        os.makedirs(bin_dir)
+        excluded = {"timeout", "gtimeout"} | set(slow_commands)
+        for directory in os.environ.get("PATH", "").split(os.pathsep):
+            if not os.path.isdir(directory):
+                continue
+            for name in os.listdir(directory):
+                target = os.path.join(bin_dir, name)
+                source = os.path.join(directory, name)
+                if name in excluded or os.path.lexists(target) or not os.access(source, os.X_OK):
+                    continue
+                os.symlink(source, target)
+        for name in slow_commands:
+            fake = os.path.join(bin_dir, name)
+            with open(fake, "w") as f:
+                f.write("#!/bin/bash\necho '%s started'\nexec sleep 300\n" % name)
+            os.chmod(fake, 0o755)
+        return bin_dir
+
+    def test_slow_host_command_is_cut_off_without_timeout_command(self):
+        """A hanging host log capture is cut off even where neither timeout
+        nor gtimeout exists, as on stock macOS, so the always() extract step
+        cannot stall after a crash. The script captures the kernel log with
+        ``log show`` on macOS and ``journalctl``/``dmesg`` elsewhere, so the
+        last capture command the section must reach depends on the host."""
+        last_capture = "$ log show" if platform.system() == "Darwin" else "$ dmesg"
+        self.place_dumpstream()
+        path = self.path_without_timeout(["dmesg", "journalctl", "log"])
+        start = time.monotonic()
+        self.run_script(PATH=path, CRASH_HOST_COMMAND_TIMEOUT="2")
+        self.assertLess(time.monotonic() - start, 30)
+        with open(os.path.join(self.out, "crash-reports", "host", "kernel-log.txt")) as f:
+            self.assertIn(last_capture, f.read())
 
     def test_no_crash_leaves_step_summary_alone(self):
         with open(self.log, "w") as f:
