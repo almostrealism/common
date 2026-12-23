@@ -62,7 +62,10 @@ import java.util.function.Function;
  * A commit the loop did not produce — a person's push, or a manually submitted
  * job's commit — resets the count, so the cap bounds the self-sustaining loop
  * (a pass commits, its commit triggers the next pass) without ever interrupting
- * a PR a person is actively pushing to. A review triggered by a review pass's
+ * a PR a person is actively pushing to. A pass a person requests by Slack command
+ * ({@code /flowtree review}) resets the count the same way and is never refused
+ * by the cap: the cap pauses auto-dispatch pending a person, and that is the
+ * person acting. A review triggered by a review pass's
  * own commit is <em>not</em> skipped: it is dispatched and counts toward the
  * cap, which is what ends the loop on its own (a pass that finds nothing commits
  * nothing, so nothing triggers another pass).</p>
@@ -295,11 +298,36 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
      */
     public Admission admit(String workstreamId, boolean remediationPass, String triggerCommit,
                            String passLabel) {
+        return admit(workstreamId, remediationPass, triggerCommit, passLabel, false);
+    }
+
+    /**
+     * Decides a submission as {@link #admit(String, boolean, String, String)}
+     * does, treating a pass a person requested as a person's act: it is never
+     * refused by the per-PR cap, and it resets the count the way a commit the
+     * loop did not produce does, so auto-dispatch resumes after it. Nor is it
+     * skipped as a repeat of the last pass: a person asking again has decided it
+     * should run.
+     *
+     * <p>{@code requestedByPerson} is never read from a request body. Only the
+     * controller's in-process submission path for a person's Slack command
+     * ({@code FlowTreeApiEndpoint.submit}) sets it, so neither CI nor an agent,
+     * which reach the controller over {@code POST /api/submit}, can claim it.</p>
+     *
+     * @param workstreamId      the workstream (branch / PR) key
+     * @param remediationPass   whether this is a remediation-pass submission
+     * @param triggerCommit     the commit that triggered the submission, or {@code null}
+     * @param passLabel         the submitter's label for the pass, or {@code null}
+     * @param requestedByPerson whether a person requested the pass through Slack
+     * @return the admission; never {@code null}
+     */
+    public Admission admit(String workstreamId, boolean remediationPass, String triggerCommit,
+                           String passLabel, boolean requestedByPerson) {
         if (store == null || !remediationPass || workstreamId == null || workstreamId.isEmpty()) {
             return new Admission(remediationPass, triggerCommit, null, null);
         }
         String dispatchId = UUID.randomUUID().toString();
-        Skip skip = evaluate(workstreamId, triggerCommit, passLabel, dispatchId);
+        Skip skip = evaluate(workstreamId, triggerCommit, passLabel, dispatchId, requestedByPerson);
         if (skip != null) {
             log("Skipping job submission for workstream " + workstreamId + ": " + skip.reason());
             return new Admission(true, triggerCommit, null, skip);
@@ -316,13 +344,15 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
      * @param triggerCommit the commit that triggered the submission, or {@code null}
      * @param passLabel     the submitter's label for the pass, or {@code null}
      * @param dispatchId    the identity to record for the dispatch, when it dispatches
+     * @param requestedByPerson whether a person requested the pass, which resets the count
      * @return the skip, or {@code null} to dispatch
      */
-    private Skip evaluate(String workstreamId, String triggerCommit, String passLabel, String dispatchId) {
+    private Skip evaluate(String workstreamId, String triggerCommit, String passLabel, String dispatchId,
+                          boolean requestedByPerson) {
         PullRequestEscalation pr = pullRequest.apply(workstreamId);
         ReviewActivity activity = pr == null ? null : pr.reviewActivity(passLabel);
-        RemediationStateStore.Decision decision =
-                store.evaluateSubmission(workstreamId, budget, triggerCommit, activity, dispatchId);
+        RemediationStateStore.Decision decision = store.evaluateSubmission(workstreamId, budget,
+                triggerCommit, activity, dispatchId, requestedByPerson);
         if (decision == RemediationStateStore.Decision.BUDGET_SPENT_NOTIFY
                 && !notifyCapReached(workstreamId)) {
             warn("Cap-reached ping for workstream " + workstreamId
@@ -409,14 +439,18 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
      * so its end can settle the loop only while it is still the last dispatch. A
      * non-remediation job records nothing.
      *
+     * <p>The pass is registered on the admission's {@link Admission#head() head}:
+     * its trigger commit, or, when the submission named none, the commit it
+     * reports on ({@link Admission#reportedOn}). A pass that names neither is
+     * registered on no commit and is reported on none ({@link RemediationPass#isAbout}).</p>
+     *
      * @param jobId        the dispatched job's id
      * @param workstreamId the workstream the job remediates
      * @param admission    what {@link #admit} decided for the submission
      */
     public void dispatched(String jobId, String workstreamId, Admission admission) {
         if (store == null || !admission.remediationPass()) return;
-        store.registerJob(new RemediationPass(jobId, workstreamId, admission.triggerCommit(),
-                admission.dispatchId()));
+        store.registerJob(new RemediationPass(jobId, workstreamId, admission.head(), admission.dispatchId()));
     }
 
     /**
@@ -444,6 +478,45 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
      * @param dispatchId      the identity of the recorded dispatch, or {@code null}
      *                        when nothing was recorded (a skip, or an ungated submission)
      * @param skip            why the submission is skipped, or {@code null} to dispatch it
+     * @param reportedCommit  the pull request head the pass reports its outcome on
+     *                        when it names no trigger commit, or {@code null}
      */
-    public record Admission(boolean remediationPass, String triggerCommit, String dispatchId, Skip skip) { }
+    public record Admission(boolean remediationPass, String triggerCommit, String dispatchId, Skip skip,
+                            String reportedCommit) {
+
+        /**
+         * Creates an admission that names no reported commit.
+         *
+         * @param remediationPass whether the submission is a remediation pass
+         * @param triggerCommit   the commit that triggered the submission, or {@code null}
+         * @param dispatchId      the identity of the recorded dispatch, or {@code null}
+         * @param skip            why the submission is skipped, or {@code null} to dispatch it
+         */
+        public Admission(boolean remediationPass, String triggerCommit, String dispatchId, Skip skip) {
+            this(remediationPass, triggerCommit, dispatchId, skip, null);
+        }
+
+        /**
+         * Returns this admission reporting on {@code commit}. A conflict-resolution
+         * pass names its head only this way: the head says which commit the pass's
+         * outcome may be reported on, but it is not a trigger commit, so it never
+         * fed the gate's evaluation.
+         *
+         * @param commit the pull request head the pass was sent for, or {@code null}
+         * @return a copy of this admission with {@code commit} as its reported commit
+         */
+        public Admission reportedOn(String commit) {
+            return new Admission(remediationPass, triggerCommit, dispatchId, skip, commit);
+        }
+
+        /**
+         * The commit the dispatched pass is registered on: its trigger commit,
+         * or its reported commit when it names no trigger commit.
+         *
+         * @return the commit, or {@code null} when the submission names neither
+         */
+        public String head() {
+            return triggerCommit == null || triggerCommit.isEmpty() ? reportedCommit : triggerCommit;
+        }
+    }
 }

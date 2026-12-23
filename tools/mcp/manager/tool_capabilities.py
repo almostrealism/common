@@ -41,6 +41,7 @@ GRANTED_TOOLS = (
     "send_alert",
     "memory_recall",
     "memory_namespaces",
+    "channel_list",
     "consult",
     "inference_health",
     "memory_store",
@@ -56,6 +57,7 @@ GRANTED_TOOLS = (
     "github_pr_reviews",
     "github_pr_conversation",
     "github_pr_reply",
+    "github_pr_comment",
     "github_list_open_prs",
     "github_create_pr",
     "github_update_pr",
@@ -114,6 +116,9 @@ EXCLUDED_TOOLS = (
     "workspace_secret_list_names",
     "workspace_secret_render_file",
     "workstream_introspect",
+    "action_log_query",
+    "channel_update",
+    "job_syndicate",
 )
 
 # Restored to a dispatch-capable workstream's allowlist. Mirrors

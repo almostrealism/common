@@ -26,7 +26,9 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -286,6 +288,42 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Verifies that the FlowTree memory channel parameters are declared in the
+	 * signatures of the ar-manager tools that take them, so each one is part of
+	 * the tool's MCP schema rather than read from the body.
+	 */
+	@Test(timeout = 30000)
+	public void managerChannelParametersAreDeclaredInSignatures() {
+		List<Path> managerSources = McpToolDiscovery.locateManagerSources();
+		assertFalse("manager tool sources must be locatable", managerSources.isEmpty());
+
+		Map<String, List<String>> required = new LinkedHashMap<>();
+		required.put("memory_store", Arrays.asList("channel"));
+		required.put("memory_recall", Arrays.asList("channel", "include_subscriptions"));
+		required.put("memory_namespaces", Arrays.asList("channel"));
+		required.put("consult", Arrays.asList("include_subscriptions"));
+		required.put("workstream_context", Arrays.asList("include_subscriptions"));
+		required.put("send_message", Arrays.asList("channel"));
+		required.put("await_message", Arrays.asList("channel"));
+		required.put("mailbox_peek", Arrays.asList("channel"));
+		required.put("channel_list", Arrays.asList("workspace_id"));
+		required.put("channel_update", Arrays.asList("name", "description", "archived", "workspace_id"));
+		required.put("job_syndicate", Arrays.asList("workstream_id", "job_id"));
+		required.put("workstream_register", Arrays.asList("subscribed_channels", "syndication_channels"));
+		required.put("workstream_update_config", Arrays.asList("subscribed_channels", "syndication_channels"));
+		required.put("workspace_update_config", Arrays.asList("syndication_daily_limit", "syndication_enabled"));
+
+		for (Map.Entry<String, List<String>> tool : required.entrySet()) {
+			List<String> params = McpToolDiscovery.discoverToolParameters(managerSources, tool.getKey());
+			for (String param : tool.getValue()) {
+				assertTrue(tool.getKey() + " must declare " + param + " in its signature so the"
+						+ " FlowTree memory channel parameter is part of the MCP schema",
+					params.contains(param));
+			}
+		}
+	}
+
+	/**
 	 * Verifies that every tool expected in the ar-manager MCP server is actually
 	 * registered with the {@code @mcp.tool()} decorator in {@code server.py}.
 	 *
@@ -320,6 +358,7 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 			"workstream_archive",
 			"workstream_archive_many",
 			"workstream_introspect",
+			"action_log_query",
 			"workstream_unarchive_many",
 			"workstream_unarchive",
 			"workstream_delete",
@@ -329,6 +368,9 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 			"project_read_plan",
 			"memory_recall",
 			"memory_namespaces",
+			"channel_list",
+			"channel_update",
+			"job_syndicate",
 			"consult",
 			"inference_health",
 			"workstream_context",
@@ -342,6 +384,7 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 			"github_pr_reviews",
 			"github_pr_conversation",
 			"github_pr_reply",
+			"github_pr_comment",
 			"github_list_open_prs",
 			"github_create_pr",
 			"github_update_pr",
@@ -443,6 +486,13 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 			updatePrParams.contains("workstream_id"));
 		assertTrue("github_update_pr must declare branch in signature",
 			updatePrParams.contains("branch"));
+
+		List<String> commentParams =
+			McpToolDiscovery.discoverToolParameters(managerSources, "github_pr_comment");
+		for (String param : List.of("pr_number", "body", "workstream_id", "branch", "org", "repo")) {
+			assertTrue("github_pr_comment must declare " + param + " in signature",
+				commentParams.contains(param));
+		}
 
 		List<String> setStateParams =
 			McpToolDiscovery.discoverToolParameters(managerSources, "github_set_pr_state");
@@ -880,7 +930,11 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 	 * <p>The tool side is the source of truth (what the client can send). The
 	 * controller side is scanned for genuine consumption: {@code (body, "key")}
 	 * extraction calls in {@code FlowTreeApiEndpoint} and {@code .get("key")} /
-	 * {@code .has("key")} reads in {@code PhaseConfigResolver}. The check is
+	 * {@code .has("key")} reads in {@code PhaseConfigResolver}, plus the body
+	 * reads of the collaborators {@code handleSubmit} delegates to
+	 * ({@code WorkstreamRegistrationHandler}, {@code ResourceLimitOverrides}
+	 * and {@code JobOptionOverrides}, which reads the per-job behaviour
+	 * switches such as {@code protectTestFiles} and {@code useTmux}). The check is
 	 * one-directional on purpose — the controller may read keys no MCP tool
 	 * sends (Slack, CI, and other clients post the same endpoint), but a tool
 	 * key the controller drops is always a bug.</p>
@@ -917,12 +971,17 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 			"src/main/java/io/flowtree/submission/ResourceLimitOverrides.java");
 		assertNotNull("ResourceLimitOverrides.java must be locatable for the"
 			+ " submit parity guard", limits);
+		Path options = locateModuleSource(
+			"src/main/java/io/flowtree/submission/JobOptionOverrides.java");
+		assertNotNull("JobOptionOverrides.java must be locatable for the"
+			+ " submit parity guard", options);
 
 		Set<String> consumed = new HashSet<>();
 		consumed.addAll(controllerConsumedKeys(endpoint));
 		consumed.addAll(controllerConsumedKeys(resolver));
 		consumed.addAll(controllerConsumedKeys(registration));
 		consumed.addAll(controllerConsumedKeys(limits));
+		consumed.addAll(controllerConsumedKeys(options));
 
 		List<String> missing = new ArrayList<>();
 		for (String key : toolKeys) {
@@ -1306,5 +1365,24 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 				+ " without it a timed-out send cannot be retried without duplicating",
 			McpToolDiscovery.discoverToolParameters(
 				managerSources, "send_message").contains("message_id"));
+	}
+
+	/**
+	 * Verifies that {@code job_report_blocked} declares the
+	 * {@code rerun_required_labels} parameter in its signature. Without it an
+	 * agent whose Node lacks a resource cannot name the Node labels its work
+	 * should continue on, and a person has to re-submit the job by hand.
+	 */
+	@Test(timeout = 30000)
+	public void managerReportBlockedHasRerunRequiredLabelsParameter() {
+		List<Path> managerSources = McpToolDiscovery.locateManagerSources();
+		assertFalse("manager tool sources must be locatable from the test working"
+			+ " directory; a silent skip here would let MCP tool/schema drift go"
+			+ " undetected", managerSources.isEmpty());
+
+		assertTrue("job_report_blocked must declare rerun_required_labels in signature;"
+				+ " without it a blocked job cannot ask to continue on other Node labels",
+			McpToolDiscovery.discoverToolParameters(
+				managerSources, "job_report_blocked").contains("rerun_required_labels"));
 	}
 }

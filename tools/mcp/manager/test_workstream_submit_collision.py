@@ -90,8 +90,29 @@ class TestSubmitCollisionGuard(unittest.TestCase):
         self.assertIn("job-pending", result["error"])
         self.assertIn("housekeeping", result["error"])
         self.assertIn("SUBMITTED", result["error"])
-        self.assertIn("queue_behind_inflight", result["error"])
+        self.assertIn("concurrent_on_branch", result["error"])
+        self.assertIn("wait until that job", result["error"])
+        self.assertNotIn("queue_behind_inflight", result["error"])
+        self.assertEqual("collision", result["refusal"])
         mock_post.assert_not_called()
+
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream")
+    @patch.object(server, "_controller_post")
+    def test_removed_queue_flag_is_refused_before_any_read(
+            self, mock_post, mock_find, mock_get, mock_pr):
+        """The old flag never queued anything; passing it is refused by name and
+        no job is submitted, whatever is in flight."""
+        result = server.workstream_submit_task(
+            prompt="Fix the bug", workstream_id="ws-x", queue_behind_inflight=True)
+        self.assertFalse(result["ok"])
+        self.assertEqual("removed-parameter", result["refusal"])
+        self.assertIn("concurrent_on_branch", result["error"])
+        mock_post.assert_not_called()
+        mock_get.assert_not_called()
+        mock_find.assert_not_called()
+        mock_pr.assert_not_called()
 
     @patch.object(server, "_find_open_pr_by_branch")
     @patch.object(server, "_controller_get")
@@ -189,7 +210,7 @@ class TestSubmitCollisionGuard(unittest.TestCase):
     @patch.object(server, "_controller_post")
     def test_lost_pending_job_override_submits(
             self, mock_post, mock_find, mock_get, mock_pr):
-        """A caller who decides to queue behind a lost job can still submit."""
+        """A caller who decides to run beside a lost job can still submit."""
         mock_find.return_value = dict(_WS)
         mock_get.side_effect = _jobs_getter(
             pending=[{"jobId": "job-lost", "state": "LOST",
@@ -198,7 +219,7 @@ class TestSubmitCollisionGuard(unittest.TestCase):
                                   "workstreamId": "ws-x"}
         result = server.workstream_submit_task(
             prompt="Fix the bug", workstream_id="ws-x",
-            queue_behind_inflight=True)
+            concurrent_on_branch=True)
         self.assertTrue(result["ok"])
         mock_post.assert_called_once()
         mock_get.assert_not_called()
@@ -233,7 +254,7 @@ class TestSubmitCollisionGuard(unittest.TestCase):
         mock_post.return_value = {"ok": True, "jobId": "job-new"}
         result = server.workstream_submit_task(
             prompt="Fix the bug", workstream_id="ws-x",
-            queue_behind_inflight=True)
+            concurrent_on_branch=True)
         self.assertTrue(result["ok"])
         mock_post.assert_called_once()
         mock_get.assert_not_called()
@@ -707,8 +728,12 @@ class TestSubmitCollisionBranchOwner(unittest.TestCase):
             target_branch="feature/x")
         self.assertFalse(result["ok"])
         self.assertIn("job-other-repo", result["error"])
-        mock_by_branch.assert_called_once_with(
-            "git@github.com:org/other.git", "feature/x")
+        self.assertEqual(
+            [mock.call("git@github.com:org/other.git", "feature/x",
+                       enforce_scope=False),
+             mock.call("git@github.com:org/other.git", "feature/x")],
+            mock_by_branch.call_args_list,
+            "the archived-branch guard, then the branch-owner lookup")
         mock_post.assert_not_called()
 
     @patch.object(server, "_find_open_pr_by_branch", return_value=_NO_PR)
@@ -755,8 +780,12 @@ class TestSubmitCollisionBranchOwner(unittest.TestCase):
             repo_url="git@github.com:org/other.git")
         self.assertFalse(result["ok"])
         self.assertIn("job-other-default", result["error"])
-        mock_by_branch.assert_called_once_with(
-            "git@github.com:org/other.git", "feature/x")
+        self.assertEqual(
+            [mock.call("git@github.com:org/other.git", "feature/x",
+                       enforce_scope=False),
+             mock.call("git@github.com:org/other.git", "feature/x")],
+            mock_by_branch.call_args_list,
+            "the archived-branch guard, then the branch-owner lookup")
         mock_get.assert_any_call("/api/workstreams/ws-other-repo/jobs/pending")
         mock_post.assert_not_called()
 

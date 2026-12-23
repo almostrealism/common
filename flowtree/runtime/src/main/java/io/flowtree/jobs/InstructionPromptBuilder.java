@@ -123,6 +123,13 @@ public class InstructionPromptBuilder {
      */
     private List<DependentMergeConflict> dependentMergeConflicts;
 
+    /**
+     * Dependent repositories whose branch still carries an earlier round's
+     * commits that the base does not have; rendered so the agent knows, before
+     * it starts, that those commits are published with its work.
+     */
+    private List<DependentLeftoverWork> dependentLeftovers;
+
     /** Maximum cost budget in USD (0 or negative to omit the budget instruction). */
     private double maxBudgetUsd;
 
@@ -169,6 +176,9 @@ public class InstructionPromptBuilder {
      * instruction rather than restarting the original one.
      */
     private String conversationCatchUp;
+
+    /** The refusal standing on the branch, rendered; see {@link #setBranchRefusal(String)}. */
+    private String branchRefusal;
 
     /**
      * Refutation findings from the falsification phase. When non-empty, a
@@ -365,13 +375,46 @@ public class InstructionPromptBuilder {
      */
     public InstructionPromptBuilder setMergeConflicts(MergeConflictSummary summary) {
         if (summary == null) {
+            dependentLeftovers = null;
             return setHasMergeConflicts(false)
                     .setMergeConflictFiles(null)
                     .setDependentMergeConflicts(null);
         }
+        dependentLeftovers = summary.dependentLeftovers();
         return setHasMergeConflicts(summary.primaryConflict())
                 .setMergeConflictFiles(summary.primaryConflictFiles())
                 .setDependentMergeConflicts(summary.dependentConflicts());
+    }
+
+    /**
+     * Appends the Earlier Work in Dependent Repositories section when a
+     * dependent branch carries commits from an earlier round that the base
+     * does not have: each repository, what became of the earlier pull request,
+     * and the commits, which the harness keeps and publishes with this job's
+     * work. Nothing is appended when there are none.
+     *
+     * @param sb the prompt being built
+     */
+    private void appendDependentLeftovers(StringBuilder sb) {
+        if (dependentLeftovers == null || dependentLeftovers.isEmpty()) return;
+        sb.append("## Earlier Work in Dependent Repositories\n");
+        sb.append("The branch `").append(targetBranch).append("` already existed in the ");
+        sb.append("following dependent repositories, from an earlier round of work, and carries ");
+        sb.append("commits that origin/").append(baseBranch).append(" does not have. The harness ");
+        sb.append("kept them and merged origin/").append(baseBranch).append(" in; they will be ");
+        sb.append("published together with your work:\n");
+        for (DependentLeftoverWork leftover : dependentLeftovers) {
+            sb.append("   - `").append(leftover.repoPath()).append("` (earlier pull request: ");
+            sb.append(leftover.pullRequestState().toLowerCase()).append(")\n");
+            for (String commit : leftover.commits()) {
+                sb.append("      - ").append(commit).append('\n');
+            }
+        }
+        sb.append("If origin/").append(baseBranch).append(" has since made the same change ");
+        sb.append("differently, or the earlier work no longer belongs, edit the affected files ");
+        sb.append("so they match origin/").append(baseBranch).append(" (for example with ");
+        sb.append("`git show origin/").append(baseBranch).append(":<path>`); do not reset, ");
+        sb.append("rebase or rewrite the branch.\n\n");
     }
 
     /**
@@ -515,6 +558,22 @@ public class InstructionPromptBuilder {
     }
 
     /**
+     * Sets the change-validation refusal that stands on this job's branch: a
+     * previous job's work was refused, and this job must not repeat it.
+     *
+     * <p>When non-empty, a section after the branch-continuity guidance quotes
+     * the refusal and tells the agent to avoid the refused change or report
+     * itself blocked. Rendered by {@link BranchRefusal#render()}.</p>
+     *
+     * @param refusal the rendered refusal, or {@code null}/empty when none stands
+     * @return this builder for chaining
+     */
+    public InstructionPromptBuilder setBranchRefusal(String refusal) {
+        this.branchRefusal = refusal;
+        return this;
+    }
+
+    /**
      * Sets the falsification refutation findings to prepend above all content
      * when the falsification phase bounces the job back to primary.
      *
@@ -604,6 +663,7 @@ public class InstructionPromptBuilder {
      *   <li>Branch Context (always)</li>
      *   <li>Working directory and branch info</li>
      *   <li>Branch Awareness and Continuity (when target branch is set)</li>
+     *   <li>Change Refused on This Branch (when {@link #setBranchRefusal} is non-empty)</li>
      *   <li>Working Efficiently (always) — short, general efficiency principles</li>
      *   <li>Test Verification Reminder (always)</li>
      *   <li>Budget and turn limits (when applicable)</li>
@@ -897,7 +957,8 @@ public class InstructionPromptBuilder {
         if (workstreamUrl != null && !workstreamUrl.isEmpty()) {
             sb.append("You can read and respond to GitHub PR review comments using ");
             sb.append("github_pr_find, github_pr_review_comments, github_pr_reviews, ");
-            sb.append("github_pr_conversation, and github_pr_reply. ");
+            sb.append("github_pr_conversation, and github_pr_reply; github_pr_comment posts a ");
+            sb.append("top-level comment on a PR's conversation when there is no thread to reply to. ");
             sb.append("Use these to check for code review feedback and address it. ");
             sb.append("Pass include_resolved=true to github_pr_review_comments to also see ");
             sb.append("comments on threads that have already been marked resolved -- the default ");
@@ -1018,6 +1079,8 @@ public class InstructionPromptBuilder {
             sb.append("all conflict markers and staging the files.\n\n");
         }
 
+        appendDependentLeftovers(sb);
+
         // Remote branch context -- user instructions always refer to remote branches
         sb.append("## Branch Context\n");
         sb.append("This work is being done in a sandboxed environment. ");
@@ -1119,10 +1182,20 @@ public class InstructionPromptBuilder {
             sb.append("real bug that needs fixing vs. an environment/configuration issue.\n\n");
         }
 
-        // Working efficiently -- general principles distilled from
-        // retrospective analyses of past sessions. Phrased as short, general
-        // rules applicable to any runner/model; deliberately brief so the
-        // guidance itself does not waste context.
+        // A change refused on this branch must not be repeated; see setBranchRefusal.
+        if (branchRefusal != null && !branchRefusal.isEmpty()) {
+            sb.append("## Change Refused on This Branch\n");
+            sb.append(branchRefusal).append("\n\n");
+            sb.append("Do NOT make the refused change again: it will be refused again and this ");
+            sb.append("job will fail with nothing committed. Reach the goal another way. If the ");
+            sb.append("task cannot be done without the refused change, stop and call ");
+            sb.append("`job_report_blocked` with `category=\"guardrail\"` and a `detail` naming ");
+            sb.append("the rule and the paths above. Never weaken, bypass or work around the ");
+            sb.append("validation, and do not copy the refused work back from a rescue branch.\n\n");
+        }
+
+        // Working efficiently -- short, general principles distilled from
+        // retrospectives of past sessions, brief so they do not waste context.
         sb.append("## Working Efficiently\n");
         sb.append("Apply these principles to keep the session focused. If a tool pattern ");
         sb.append("starts to feel repetitive, stop and re-read this list; the problem is ");

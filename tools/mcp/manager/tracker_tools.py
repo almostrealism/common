@@ -46,6 +46,7 @@ is calling:
 from typing import Optional
 from urllib.parse import urlencode
 
+import id_guard
 import server
 from server import mcp
 
@@ -221,14 +222,19 @@ def _merged_branch_refusal(workstream_id: str) -> Optional[dict]:
 
     A task newly placed in that workstream's ready slot would be closed as done
     by the next close-out pass (``TaskCloseOutReconciler``) without being
-    built. The checks mirror what that reconciler acts on: a workstream the
-    controller does not know, one that is not a ``feature`` workstream, one
-    whose branch is its base branch, and one not hosted on GitHub are never
-    closed out, so linking to them is not refused. A pull-request lookup that
-    fails is refused, since the merge cannot be ruled out.
+    built. The checks mirror what that reconciler acts on: a workstream that
+    is not a ``feature`` workstream, one whose branch is its base branch, and
+    one not hosted on GitHub are never closed out, so linking to them is not
+    refused. A workstream the controller does not know is refused: a link to
+    it is an id nobody can act on. A pull-request lookup that fails is
+    refused, since the merge cannot be ruled out.
     """
     ws = server._find_workstream(workstream_id)
-    if not ws or (ws.get("kind") or "feature") != "feature":
+    if not ws:
+        return id_guard.require_existing("workstream", workstream_id) or {
+            "ok": False, "refusal": "unknown-id",
+            "error": f"unknown workstream id {workstream_id}"}
+    if (ws.get("kind") or "feature") != "feature":
         return None
     branch = ws.get("defaultBranch") or ""
     if not branch or branch == (ws.get("baseBranch") or "master"):
@@ -604,7 +610,10 @@ def tracker_create_task(
             as-is. Omitted, a task your job files goes into the next release
             after your workstream's current one, as described above.
         workstream_id: Planner only. FlowTree workstream ID to link the task
-            to. A linked task is claimed: its branch's outcome closes it.
+            to. A linked task is claimed: its branch's outcome closes it. It
+            must be the complete id of an existing workstream, copied from a
+            tool result such as workstream_list; an unknown id or a prefix is
+            refused.
         status: Planner only. "open" (default) or "closed".
         priority: Planner only. Integer in [-2, 2]; 0 (medium) is the default.
         stage: "backlog" (the default), "ready" (may be claimed by a
@@ -665,6 +674,10 @@ def tracker_create_task(
 
     if caller_ws and source.strip() == _PERSON_SOURCE:
         return {"ok": False, "error": "An agent cannot record a task as written by a person."}
+    if workstream_id:
+        error = id_guard.require_existing("workstream", workstream_id)
+        if error:
+            return error
     if _fills_ready_slot(status, stage.strip(), workstream_id) and not allow_merged_branch:
         error = _merged_branch_refusal(workstream_id)
         if error:
@@ -692,7 +705,10 @@ def tracker_get_task(task_id: str) -> dict:
     workspace owns).
 
     Args:
-        task_id: UUID of the task to retrieve.
+        task_id: UUID of the task to retrieve, or a unique prefix of it of at
+            least six hex digits (as listings show). A prefix that matches
+            one task returns it with ``resolved_from_prefix``; one that
+            matches several is refused with the ``matches``.
 
     Returns:
         dict with ok=True and the task record.
@@ -777,6 +793,8 @@ def tracker_update_task(
     source: str = "",
     blocked_by: str = "",
     allow_merged_branch: bool = False,
+    expected_status: str = "",
+    expected_revision: int = -1,
 ) -> dict:
     """Update an existing tracker task.
 
@@ -800,6 +818,16 @@ def tracker_update_task(
     already has a merged pull request is refused too, unless
     ``allow_merged_branch`` is set.
 
+    The update can be made conditional on the task being as you read it:
+    pass the ``status`` and/or ``revision`` of the record ``tracker_get_task``
+    returned as ``expected_status`` / ``expected_revision``. The tracker
+    checks them and writes in one atomic step; when the task has changed since
+    (a person reopened or edited it), nothing is written and the answer is
+    ``ok=False`` with ``precondition_failed`` and the task as it is now. Read it
+    again and decide on its current state. An agent that closes a task always
+    writes conditionally: when it passes no precondition, the status and
+    ``revision`` of the record this call reads first are used.
+
     Args:
         task_id: UUID of the task to update.
         title: New title. Omit to leave unchanged.
@@ -813,7 +841,7 @@ def tracker_update_task(
         release_id: New release UUID. Omit to leave unchanged. Pass
             "null" to clear.
         workstream_id: New workstream ID. Omit to leave unchanged. Pass
-            "null" to clear.
+            "null" to clear. An unknown id or a prefix is refused.
         stage: New readiness stage: "backlog", "ready" (a planning round
             may claim it) or "declined". Omit to leave unchanged. A task
             is claimed only when it is also open, unlinked to a
@@ -827,10 +855,16 @@ def tracker_update_task(
             though that workstream's branch already has a merged pull request,
             accepting that the next close-out closes the task. Defaults to
             False, which refuses it.
+        expected_status: Write only if the task's status is still this
+            ("open" or "closed"). Omit for no status condition.
+        expected_revision: Write only if the task's ``revision`` is still this
+            number, as ``tracker_get_task`` returned it; every update of the
+            task increments it. Defaults to -1, meaning no revision condition.
 
     Returns:
         dict with ok=True and the updated task record, or ok=False with an
-        ``error`` saying what to do instead.
+        ``error`` saying what to do instead (with ``precondition_failed`` and
+        the current ``task`` when a condition no longer holds).
     """
     server._require_scope("write")
     task, error = _fetch(f"/v1/tasks/{task_id}", "task", "task")
@@ -862,6 +896,9 @@ def tracker_update_task(
             return error
     if workstream_id and workstream_id != "null":
         server._require_workstream_in_scope(workstream_id)
+        error = id_guard.require_existing("workstream", workstream_id)
+        if error:
+            return error
     before = (task.get("status"), task.get("stage"), task.get("workstream_id"))
     after = (status or before[0], stage or before[1],
              None if workstream_id == "null" else (workstream_id or before[2]))
@@ -890,7 +927,27 @@ def tracker_update_task(
         payload["blocked_by"] = []
     elif blocked_by:
         payload["blocked_by"] = _id_list(blocked_by)
+    payload.update(_close_preconditions(task, status, caller_ws,
+                                        expected_status, expected_revision))
     return server._tracker_put(f"/v1/tasks/{task_id}", payload)
+
+
+def _close_preconditions(task: dict, status: str, caller_ws: object,
+                         expected_status: str, expected_revision: int) -> dict:
+    """Return the precondition fields of a ``tracker_update_task`` payload.
+
+    Explicit preconditions are passed through. An agent (a caller with a
+    workstream) that closes a task without naming one is held to the record
+    the tool read just before writing, so its close is conditional too and can
+    never overwrite a reopen that lands after that read. A person's update, and
+    any update that does not close, stays unconditional unless it asks.
+    """
+    expected = {"expected_status": expected_status.strip() or None,
+                "expected_revision": expected_revision if expected_revision >= 0 else None}
+    if caller_ws and status == "closed" and all(v is None for v in expected.values()):
+        expected = {"expected_status": task.get("status"),
+                    "expected_revision": task.get("revision")}
+    return {field: value for field, value in expected.items() if value is not None}
 
 
 @mcp.tool()

@@ -211,6 +211,39 @@ enter the queue and stay there until the activity thread sends them
 to a peer. This uses exactly the same relay infrastructure that any
 Node uses when its queue exceeds `minJobs`.
 
+### Where an accepted job sits: `JobCustody`
+
+The relay node records every job it hands to a peer in the group's
+`RelayHandOffs` ledger. Each `NodeStatusReport` a worker sends now carries its
+free and total slots (`slots:f/t`) and the ids of every job it holds
+(`jobs:a,b`), and the controller keeps the time of each worker's last report
+(`NodeProxy.getStatusReportedAt`). From those, `JobCustody.of` places an
+accepted job that has not started:
+
+- `CONTROLLER_QUEUE`: a queue on the controller still holds it.
+- `PEER`: a connected worker reports holding it, or it was handed to a
+  connected worker that has not reported since (allowing `REPORT_SETTLE`).
+- `NOWHERE`: no queue holds it. This covers a job handed to a worker that has
+  since disconnected, a job handed to a worker whose later report omits it,
+  and a job that no queue on the controller or any connected worker lists.
+- `UNKNOWN`: a connected worker has not reported its held jobs.
+
+For a held job, the custody also records whether any connected worker able to
+run it (by labels) has a free slot. `LostJobRecovery` escalates using that
+classification, not the job's age alone:
+
+- A job found `NOWHERE` on two consecutive scans is escalated at once,
+  whatever its age.
+- A held job is escalated past the lost threshold only when it is not waiting
+  its turn behind busy eligible workers.
+
+Every escalation includes the custody and the controller's view of each
+connected worker: labels, busy state, slots, held jobs and report age.
+`GET /api/agents` shows the same per-worker fields (`connected`, `reportedAt`,
+`freeSlots`, `slots`, `heldJobs`). A worker sends its status report only
+every `NodeProxy.pingFreq` messages, so shortly after a reconnect a worker may
+not have reported yet; its capacity is then unknown.
+
 ## Label-Based Routing
 
 ### Node Labels
@@ -232,14 +265,15 @@ automatic labels are broadcast to every child Node. With a typed
 `nodes.<i>.kind` configuration (`NodeConfig`), each Node's labels are
 applied to that Node alone, and `nodes.<i>.labels.*` overrides a
 group-level value for the same key. The group-level and automatic labels
-reach only Nodes whose kind describes the host (`native`); a container
+reach only Nodes whose kind describes the host (`native`, `account`); a container
 Node (`docker`, `colima`) takes neither, because its platform is a
 property of its image and the host's `hostname` would misroute jobs meant
 for the host onto the container. Set such a Node's `platform` with
 `nodes.<i>.labels.platform`.
 
 With a typed node list, the group-wide labels and the automatic labels
-apply only to Nodes that run on the host itself (`native`). A container
+apply only to Nodes that run on the host itself (`native`, and `account`,
+which runs each job as another account of the same host). A container
 Node describes its image, not the host, so it takes `platform` from its
 own `nodes.<i>.labels.platform` and never inherits the host's `platform`
 or `hostname`. There is no default platform label: a container Node with

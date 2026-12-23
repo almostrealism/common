@@ -218,6 +218,7 @@ their javadoc explains why one does not extend the other.
 | `TreeRef<T extends Tree>` | `class implements Tree<T>` | `base/relation` (`io.almostrealism.relation`) | a reference-backed `Tree` |
 | `Mesh` | `extends SpacePartition<Triangle> implements Graph<Vector>, ConsoleFeatures` | `domain/space` (`org.almostrealism.space`) | a graph whose nodes are vertices |
 | `PdslNode` | `abstract class implements Tree<PdslNode>` | `domain/graph` (`org.almostrealism.dsl`) | the PDSL abstract syntax tree: `getChildren() : List<PdslNode>` (sub-statements and sub-expressions in source order), `neighbors(node)` = `node.getChildren()`; every node type is a nested subclass |
+| `PdslTrace.BlockRecord` | `static final class implements Tree<BlockRecord>` | `domain/graph` (`org.almostrealism.dsl`) | the record of one PDSL build: `getChildren() : List<BlockRecord>` (the records built within a statement, in build order), `neighbors(record)` = `record.getChildren()`; a trace's `getBuilt()` is a forest of these trees |
 
 How the other families root here:
 
@@ -246,6 +247,19 @@ direction: `ar-graph` reaches `ar-relation` through `ar-geometry → ar-algebra 
 ar-collect → ar-code → ar-relation`, and `ar-relation` depends only on `ar-meta`, so no new edge is
 involved.
 
+The record of what a PDSL build produced is a `Tree` for the same reason. `PdslTrace.BlockRecord`
+extended nothing although it already declared `getChildren() : List<BlockRecord>` under the
+`Parent` name — the records of the blocks built within a statement, such as the inline branches of
+a `product` or the body of a called layer. It now implements `Tree<BlockRecord>`, so a build can be
+walked, counted and measured (`children()`, `countNodes()`, `treeDepth()`) by anything written
+against `Tree`/`Graph` rather than by a hand-written recursion. Every member of `Tree` holds for a
+build record for the reasons given above for `PdslNode`: `getChildren` is the existing child list,
+the traversal and counting members are defaults over it, `neighbors` is overridden to return the
+record's children, and `generate(List)` keeps `Parent`'s optional default (records are made by the
+trace, never rebuilt from a child list). A trace's built stage is a list of root records, so the
+trace as a whole is a forest of these trees, not one tree. The module and dependency direction are
+those of `PdslNode`.
+
 ### Gaps
 
 - **`Mesh` implements `Graph<Vector>` (vertices as nodes), but leaves `neighbors` unsupported.**
@@ -273,13 +287,9 @@ involved.
   except `PdslNode` is a declared `Graph` whose adjacency operation fails at runtime. Defaulting
   `Tree.neighbors(node)` to `node.getChildren()` would honour the documented meaning for every tree
   (and let `PdslNode` drop its override), but it changes the behaviour of an established interface,
-  so it needs approval. Filed as a tracker task (Common project).
-- **`PdslTrace.BlockRecord` (`domain/graph`, `org.almostrealism.dsl`) is a tree of build records
-  that does not implement `Tree`.** It records the blocks built for each PDSL statement, nested as
-  built, and already declares `getChildren() : List<BlockRecord>` under the `Parent` name, so the
-  alignment would add only the supertype (and a `neighbors` override, as `PdslNode` has). It was
-  left for a later round because one round makes one alignment. Note that a trace's `built` stage
-  is a list of root records — a forest, not one tree. Filed as a tracker task (Common project).
+  so it needs approval. Filed as a tracker task (Common project). `PdslTrace.BlockRecord` repeats
+  the same `neighbors` override for the same reason; both overrides would go once the default
+  changes.
 
 ---
 
@@ -745,7 +755,7 @@ merely convertible to one.
 |---|---|---|---|
 | `Evaluable<T>` | `extends Computable` | `base/relation` (`io.almostrealism.relation`) | `evaluate(Object...) : T`, `into(Object) : Evaluable<T>`, `createDestination(int)`, default `async() : StreamingEvaluable<T>` |
 | `StreamingEvaluable<T>` | `extends Computable` | `base/relation` (`io.almostrealism.streams`) | `request(Object[], Semaphore)`, `setDownstream(Consumer<T>)`; defaulted `request()`, `request(Object[])`, `request(Object[], Semaphore, Consumer<T>)`, `isDispatchBacked() : boolean` |
-| `HardwareEvaluable<T>` | `implements Evaluable<T>, StreamingEvaluable<T>, Destroyable, Runnable, ArgumentList<T>` | `base/hardware` (`org.almostrealism.hardware.computations`) | wraps a kernel evaluable; routes results to a destination and streams them |
+| `HardwareEvaluable<T>` | `implements Evaluable<T>, StreamingEvaluable<T>, Submittable, Destroyable, Runnable, ArgumentList<T>` | `base/hardware` (`org.almostrealism.hardware.computations`) | wraps a kernel evaluable; routes results to a destination and streams them |
 | `DestinationEvaluable<T extends MemoryBank>` | `implements Evaluable<T>, StreamingEvaluable<T>, Runnable, Submittable, Destroyable, ConsoleFeatures` | `base/hardware` (`org.almostrealism.hardware`) | evaluates into a destination `MemoryBank` and streams the result |
 | `AcceleratedComputationEvaluable<T extends MemoryData>` | `extends AcceleratedComputationOperation<T> implements StreamingEvaluable<T>, Evaluable<T>` | `base/hardware` (`org.almostrealism.hardware`) | the compiled-computation evaluable |
 | `MemoryDataDestination<T extends MemoryData>` | `implements Evaluable<T>` | `base/hardware` (`org.almostrealism.hardware.mem`) | `evaluate(Object...)`, `into(Object)`, `createDestination(int)` — a synchronous factory whose `createDestination` hands back provider-supplied destination memory (the `IntFunction<Multiple<T>>` the constructor is given may allocate, reuse or redirect), while `into(...)` returns a `FixedEvaluable` that redirects every evaluation to an existing destination |
@@ -950,6 +960,19 @@ so that a later round does not examine them again without a reason.
 - **`AudioFileDecoder` (`engine/audio`, `org.almostrealism.audio.format`)** and its WAV, AIFF, FLAC
   and MP3 implementations are a self-contained new family; no existing contract names "decode a
   file into `WaveData`", so there is nothing to align them onto.
+- **`PrincipalComponents` (`compute/stats`, `org.almostrealism.stats`)** is a fitted linear
+  projection whose `project(Producer) : CollectionProducer` is the contract `Factor<T>`
+  (`base/relation`) names as `getResultant(Producer) : Producer<T>`, a unary producer transform.
+  No module edge blocks it. It is open because aligning means moving `project` onto
+  `getResultant`, and the existing test `PrincipalComponentsTest` calls `project`. It also needs a
+  decision on whether `Factor`'s promise to preserve "the semantic meaning" of a computation
+  covers a projection to fewer dimensions. Filed as a tracker task (Common project).
+- **`SimilarityLayout` (`engine/audio`), `HardwareOperatorMap` (`base/hardware`), `DelegateSpec`
+  (`compute/algebra`), `LibraryOrigins` (`engine/audio`) and `CheckpointJson` (`engine/ml`)**
+  are new types whose only supertypes are mixins or nothing. Each is a new concept with no
+  existing contract to align onto: respectively a fixed low-dimensional layout of embeddings, the
+  per-program operator cache that backends extend, a (memory, offset) value pair, a callback
+  for recording where samples came from, and a package-private file reader.
 
 ---
 

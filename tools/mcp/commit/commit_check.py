@@ -261,10 +261,9 @@ def change_problems(diff: str, root: Path, staged: Iterable[str], tracked: Itera
             if not line.added:
                 continue
             if not plan:
-                for identifier in identifiers:
-                    for match in identifier.pattern.finditer(line.text):
-                        problems.append(Problem("temporary id", f"{path}:{number}",
-                                                f"'{match.group(0)}' {identifier.source}"))
+                for violation in identifier_check.plan_identifiers(path, number, line.text, identifiers):
+                    problems.append(Problem("temporary id", f"{path}:{number}",
+                                            f"'{violation.text}' {violation.source}"))
             if products is not None:
                 for match in products.finditer(line.text):
                     problems.append(Problem("private product", f"{path}:{number}",

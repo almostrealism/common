@@ -326,6 +326,24 @@ these two; a repository adopting the pipeline whose plans live elsewhere names
 its own in `AR_PLAN_DIRECTORIES` (comma-separated) or with `--plan-dir`, so the
 check enforces and exempts its layout, and the commit tool does the same.
 
+A repository that adopts the check can make two more choices. A caller that
+makes neither, like the `checkstyle` step here, is judged exactly as described
+above. `--added-only` (it needs `--diff`) judges the plan-document identifiers
+only on the lines the change adds, with the exemptions of the diff-scoped rule
+below (the plan directories, generated and vendored files). A repository whose
+base branch already cites plan handles is then held to the rule from its next
+change on, instead of failing every change until the old citations are gone.
+`--plan-family <FAMILY>` (repeatable) names a document family, an upper-case
+word such as `PLAN`. That family's dated handles
+(`<FAMILY>-<YYYYMMDD>[-<slug>]`) and numbered items are flagged whether or not
+the document is in the checkout, which covers a plan kept in another
+repository or one not yet written. A repository that loads the script as a
+module instead of running it may rely on the names the script's docstring
+declares as supported. `ModuleContractTests` calls each of them the way such a
+caller does, so a rename or a reordered parameter fails here before it fails
+that repository's build. The commit tool judges the staged lines through the
+same `plan_identifiers` function that the `--added-only` path uses.
+
 The same step also passes `--diff` with the change's diff against its merge
 base with `origin/<base branch>` (`git diff --merge-base`), which adds a
 second, diff-scoped rule for the generic shapes of ephemeral handles that no

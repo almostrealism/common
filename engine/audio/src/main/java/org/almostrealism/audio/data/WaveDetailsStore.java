@@ -21,6 +21,7 @@ import org.almostrealism.collect.PackedCollection;
 
 import java.io.Closeable;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
 
@@ -416,6 +417,63 @@ public interface WaveDetailsStore extends Closeable {
 	 * @param index the prototype index to persist, or {@code null} to clear it
 	 */
 	default void setPrototypeIndex(PrototypeIndexData index) {
+	}
+
+	/**
+	 * Returns whether this store keeps pending origins (see
+	 * {@link #putPendingOrigin(String, SampleOrigin)}) across closing and reopening it. When
+	 * a store does not, a library backed by it still applies a pending origin if the record
+	 * is created in the same session, but loses the origin if the session ends first. The
+	 * default is {@code false}.
+	 *
+	 * @return {@code true} if pending origins survive closing and reopening the store
+	 */
+	default boolean persistsPendingOrigins() {
+		return false;
+	}
+
+	/**
+	 * Durably records an origin for content that has no record yet, so it can be applied
+	 * when the record is first created, even after a relaunch. An implementation that
+	 * reports {@link #persistsPendingOrigins()} must have the origin on disk when this
+	 * returns. Recording an origin equal to one already pending for the identifier adds
+	 * nothing. The default does nothing.
+	 *
+	 * @param identifier the content identifier the origin belongs to
+	 * @param origin     the origin to keep until the record exists
+	 */
+	default void putPendingOrigin(String identifier, SampleOrigin origin) {
+	}
+
+	/**
+	 * Forgets every pending origin of the given content identifier, typically once they
+	 * have been written into its record. The default does nothing.
+	 *
+	 * @param identifier the content identifier
+	 */
+	default void removePendingOrigins(String identifier) {
+	}
+
+	/**
+	 * Returns every pending origin this store holds, by content identifier, in the order
+	 * each was recorded. The default holds none.
+	 *
+	 * @return the pending origins, by content identifier; never {@code null}
+	 */
+	default Map<String, List<SampleOrigin>> pendingOrigins() {
+		return Map.of();
+	}
+
+	/**
+	 * Returns the pending origins this store holds for one content identifier, in the order
+	 * each was recorded. The default looks the identifier up in {@link #pendingOrigins()};
+	 * a store that keeps many pending origins should override it to avoid copying them all.
+	 *
+	 * @param identifier the content identifier
+	 * @return its pending origins; empty, never {@code null}, when it has none
+	 */
+	default List<SampleOrigin> pendingOrigins(String identifier) {
+		return pendingOrigins().getOrDefault(identifier, List.of());
 	}
 
 	/**

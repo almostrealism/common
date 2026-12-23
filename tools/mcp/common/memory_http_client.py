@@ -11,7 +11,7 @@ import logging
 import os
 import socket
 import time
-from typing import Optional
+from typing import Callable, Optional
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
@@ -23,9 +23,11 @@ except ImportError:
 
 try:
     from .health import HealthCache
+    from .memory_auth import auth_headers
 except ImportError:
     # Imported as a flat module (tools/mcp/common on sys.path), not as a package.
     from health import HealthCache
+    from memory_auth import auth_headers
 
 log = logging.getLogger(__name__)
 
@@ -117,11 +119,21 @@ class MemoryHTTPClient:
     Args:
         base_url: Explicit server URL. If not provided, auto-discovers
             the server using environment variables and well-known hosts.
+        scope_provider: For a delegating client, a callable returning the
+            workspace scope of the caller it currently acts for: ``None``
+            for every workspace, or a list of workspace ids. It is called
+            on every request and its answer sent as the scope header.
+            Without it no scope header is sent.
     """
 
-    def __init__(self, base_url: Optional[str] = None):
+    def __init__(
+        self,
+        base_url: Optional[str] = None,
+        scope_provider: Optional[Callable[[], Optional[list]]] = None,
+    ):
         self._base_url = base_url or _discover_memory_server()
         self._health = HealthCache(self._probe)
+        self._scope_provider = scope_provider
 
     @property
     def base_url(self) -> str:
@@ -149,35 +161,53 @@ class MemoryHTTPClient:
     def store(
         self,
         content: str,
-        repo_url: str,
-        branch: str,
+        repo_url: Optional[str] = None,
+        branch: Optional[str] = None,
         namespace: str = "default",
         tags: Optional[list[str]] = None,
         source: Optional[str] = None,
+        workspace_id: Optional[str] = None,
+        channel: Optional[str] = None,
+        origin_workstream_id: Optional[str] = None,
+        origin_job_id: Optional[str] = None,
+        origin_kind: Optional[str] = None,
     ) -> dict:
-        """Store a memory entry. repo_url and branch are required.
+        """Store a memory entry in a branch or in a channel.
+
+        A memory has one destination: a branch (``repo_url`` and
+        ``branch``) or a channel (``workspace_id`` and ``channel``). The
+        server refuses a request that names both or neither.
 
         Args:
             content: The text content to store.
-            repo_url: Repository URL (required).
-            branch: Branch name (required).
+            repo_url: Repository URL of a branch destination.
+            branch: Branch name of a branch destination.
             namespace: Logical grouping (e.g., "decisions", "bugs").
             tags: Optional tags for categorical filtering.
             source: Optional source identifier.
+            workspace_id: Workspace of the destination. Required with
+                ``channel``; recorded on a branch memory when known.
+            channel: Channel name of a channel destination.
+            origin_workstream_id: Workstream of the writer.
+            origin_job_id: Job of the writer.
+            origin_kind: ``agent``, ``message``, ``syndication`` or ``import``.
 
         Returns:
             The created entry with its ID and metadata.
         """
-        payload = {
-            "content": content,
+        payload = {"content": content, "namespace": namespace}
+        optional = {
             "repo_url": repo_url,
             "branch": branch,
-            "namespace": namespace,
+            "tags": tags,
+            "source": source,
+            "workspace_id": workspace_id,
+            "channel": channel,
+            "origin_workstream_id": origin_workstream_id,
+            "origin_job_id": origin_job_id,
+            "origin_kind": origin_kind,
         }
-        if tags:
-            payload["tags"] = tags
-        if source:
-            payload["source"] = source
+        payload.update({key: value for key, value in optional.items() if value})
 
         return self._post("/api/memory/store", payload)
 
@@ -185,11 +215,12 @@ class MemoryHTTPClient:
         self,
         original: str,
         reformulated: str,
-        repo_url: str,
-        branch: str,
+        repo_url: Optional[str] = None,
+        branch: Optional[str] = None,
         namespace: str = "default",
         tags: Optional[list[str]] = None,
         source: Optional[str] = None,
+        **destination,
     ) -> dict:
         """Store a memory that carries both the author's text and a rewrite.
 
@@ -208,6 +239,9 @@ class MemoryHTTPClient:
             tags: Optional tags for categorical filtering.
             source: The caller's own source identifier, preserved inside
                 the wrapper alongside the original text.
+            **destination: The channel destination and origin keywords of
+                :meth:`store` (``workspace_id``, ``channel``,
+                ``origin_workstream_id``, ``origin_job_id``, ``origin_kind``).
 
         Returns:
             The created entry, augmented with ``original`` and
@@ -220,6 +254,7 @@ class MemoryHTTPClient:
             namespace=namespace,
             tags=tags,
             source=encode_dual_source(original, source),
+            **destination,
         )
 
         if isinstance(entry, dict) and "error" not in entry:
@@ -236,6 +271,9 @@ class MemoryHTTPClient:
         tag: Optional[str] = None,
         repo_url: Optional[str] = None,
         branch: Optional[str] = None,
+        channels: Optional[list] = None,
+        channels_only: bool = False,
+        exclude_origin_workstream_id: Optional[str] = None,
     ) -> list[dict]:
         """Semantic search for memory entries.
 
@@ -246,9 +284,41 @@ class MemoryHTTPClient:
             tag: Optional tag filter.
             repo_url: Optional repository URL filter.
             branch: Optional branch name filter.
+            channels: ``(workspace_id, channel)`` pairs whose rows are
+                unioned into the result.
+            channels_only: Search only ``channels``, no branch rows.
+            exclude_origin_workstream_id: Drop channel rows this workstream
+                wrote.
 
         Returns:
             Ranked list of matching entries with similarity scores.
+        """
+        return self.search_detailed(
+            query, namespace=namespace, limit=limit, tag=tag, repo_url=repo_url,
+            branch=branch, channels=channels, channels_only=channels_only,
+            exclude_origin_workstream_id=exclude_origin_workstream_id,
+        )["results"]
+
+    def search_detailed(
+        self,
+        query: str,
+        namespace: str = "default",
+        limit: int = 5,
+        tag: Optional[str] = None,
+        repo_url: Optional[str] = None,
+        branch: Optional[str] = None,
+        channels: Optional[list] = None,
+        channels_only: bool = False,
+        exclude_origin_workstream_id: Optional[str] = None,
+    ) -> dict:
+        """Semantic search returning the results and the truncation flag.
+
+        Takes the arguments of :meth:`search`.
+
+        Returns:
+            ``{"results": [...], "recall_truncated": bool}``.
+            ``recall_truncated`` is true when the server's over-fetch ran out
+            before ``limit`` hits were found.
         """
         payload: dict = {
             "query": query,
@@ -261,8 +331,74 @@ class MemoryHTTPClient:
             payload["repo_url"] = repo_url
         if branch:
             payload["branch"] = branch
+        if channels:
+            payload["channels"] = self._channel_payload(channels)
+        if channels_only:
+            payload["channels_only"] = True
+        if exclude_origin_workstream_id:
+            payload["exclude_origin_workstream_id"] = exclude_origin_workstream_id
 
         result = self._post("/api/memory/search", payload, idempotent=True)
+        truncated = bool(result.get("recall_truncated")) if isinstance(result, dict) else False
+        return {"results": self._unwrap(result, "results"), "recall_truncated": truncated}
+
+    @staticmethod
+    def _channel_payload(channels: list) -> list:
+        """Render ``(workspace_id, channel)`` pairs for a request body."""
+        return [{"workspace_id": w, "channel": c} for w, c in channels]
+
+    def search_by_channels(
+        self,
+        channels: list,
+        namespace: Optional[str] = None,
+        limit: int = 20,
+        exclude_origin_workstream_id: Optional[str] = None,
+    ) -> list[dict]:
+        """Non-semantic lookup of the newest memories of some channels.
+
+        Args:
+            channels: ``(workspace_id, channel)`` pairs.
+            namespace: Namespace to read, or ``None``/empty for every one.
+            limit: Maximum results.
+            exclude_origin_workstream_id: Drop rows this workstream wrote.
+
+        Returns:
+            Entries ordered by creation time (newest first).
+        """
+        payload: dict = {
+            "channels": self._channel_payload(channels),
+            "namespace": namespace or "",
+            "limit": limit,
+        }
+        if exclude_origin_workstream_id:
+            payload["exclude_origin_workstream_id"] = exclude_origin_workstream_id
+        result = self._post("/api/memory/branch", payload, idempotent=True)
+        return self._unwrap(result, "results")
+
+    def search_by_origin_job(
+        self,
+        origin_job_id: str,
+        origin_kind: Optional[str] = None,
+        exclude_origin_kind: Optional[str] = None,
+        limit: int = 10,
+    ) -> list[dict]:
+        """The newest memories one job wrote, in any destination.
+
+        Args:
+            origin_job_id: The writing job.
+            origin_kind: Only rows of this origin kind.
+            exclude_origin_kind: Leave out rows of this origin kind.
+            limit: Maximum results.
+
+        Returns:
+            Entries ordered by creation time (newest first).
+        """
+        payload: dict = {"origin_job_id": origin_job_id, "namespace": "", "limit": limit}
+        if origin_kind:
+            payload["origin_kind"] = origin_kind
+        if exclude_origin_kind:
+            payload["exclude_origin_kind"] = exclude_origin_kind
+        result = self._post("/api/memory/branch", payload, idempotent=True)
         return self._unwrap(result, "results")
 
     def search_by_branch(
@@ -301,6 +437,12 @@ class MemoryHTTPClient:
             entry_id: The UUID of the entry to delete.
             namespace: The namespace the entry belongs to.
 
+        A DELETE is retried after a 5xx answer or a failure that leaves open
+        whether the server received it. When such an attempt did commit, the
+        retry finds the id gone and ar-memory answers 404; that answer, and
+        only on a retry that follows such a failure, reports the delete as
+        done, with ``repeated`` set.
+
         Returns:
             Status of the deletion.
 
@@ -308,11 +450,15 @@ class MemoryHTTPClient:
             MemoryServerError: If no such entry exists; ar-memory answers
                 an unknown id with a 404.
         """
-        return self._request(
+        result = self._request(
             "DELETE",
             f"/api/memory/{quote(entry_id, safe='')}?namespace={quote(namespace, safe='')}",
             idempotent=True,
+            settled_status=404,
         )
+        if result is None:
+            return {"deleted": True, "id": entry_id, "namespace": namespace, "repeated": True}
+        return result
 
     def list_entries(
         self,
@@ -342,22 +488,26 @@ class MemoryHTTPClient:
         self,
         repo_url: Optional[str] = None,
         branch: Optional[str] = None,
+        workspace_id: Optional[str] = None,
+        channel: Optional[str] = None,
     ) -> list[dict]:
         """List every namespace with its entry count and most-recent timestamp.
 
         Args:
             repo_url: Optional repository URL filter.
             branch: Optional branch name filter.
+            workspace_id: Workspace of ``channel``.
+            channel: Count this channel's rows instead of branch rows.
 
         Returns:
             List of dicts ``{namespace, count, latest_created_at, latest_id}``
             ordered newest-namespace-first.
         """
         params: dict = {}
-        if repo_url:
-            params["repo_url"] = repo_url
-        if branch:
-            params["branch"] = branch
+        for key, value in (("repo_url", repo_url), ("branch", branch),
+                           ("workspace_id", workspace_id), ("channel", channel)):
+            if value:
+                params[key] = value
         path = "/api/memory/namespaces"
         if params:
             path += f"?{urlencode(params)}"
@@ -475,7 +625,8 @@ class MemoryHTTPClient:
         payload: Optional[dict] = None,
         timeout: int = _REQUEST_TIMEOUT,
         idempotent: bool = False,
-    ) -> dict | list:
+        settled_status: Optional[int] = None,
+    ) -> dict | list | None:
         """Make an HTTP request with retry logic.
 
         Args:
@@ -489,9 +640,13 @@ class MemoryHTTPClient:
                 so retrying it could store it twice. A write is retried only
                 after a failure that proves the server never received it
                 (see :meth:`_never_reached_server`).
+            settled_status: A status that, answered to a retry after an
+                attempt that may have been committed, means that attempt
+                succeeded (a 404 to a repeated DELETE).
 
         Returns:
-            Parsed JSON response.
+            Parsed JSON response, or ``None`` when ``settled_status`` was
+            answered to such a retry.
 
         Raises:
             MemoryServerError: If the server answers with any status of 400
@@ -509,12 +664,14 @@ class MemoryHTTPClient:
         if data:
             headers["Content-Type"] = "application/json; charset=utf-8"
 
-        # Add auth token if configured
-        auth_token = os.environ.get("AR_MEMORY_AUTH_TOKEN", "").strip()
-        if auth_token:
-            headers["Authorization"] = f"Bearer {auth_token}"
+        # The bearer token, and for a delegating client the scope of the
+        # caller it acts for.
+        scope = self._scope_provider() if self._scope_provider is not None else False
+        headers.update(auth_headers(workspace_ids=scope))
 
         last_error = None
+        # Whether an earlier attempt may have been committed by the server.
+        maybe_committed = False
         for attempt in range(_MAX_RETRIES + 1):
             try:
                 req = Request(url, data=data, headers=headers, method=method)
@@ -524,15 +681,20 @@ class MemoryHTTPClient:
                         return {"ok": True}
                     return json.loads(body)
             except HTTPError as e:
+                if maybe_committed and settled_status is not None and e.code == settled_status:
+                    return None
                 last_error = MemoryServerError.from_http_error(e)
                 if e.code < 500 or not idempotent:
                     raise last_error from e
+                maybe_committed = True
             except (URLError, OSError, TimeoutError) as e:
                 last_error = ConnectionError(
                     f"ar-memory unreachable at {url}: {e}"
                 )
-                if not idempotent and not self._never_reached_server(e):
+                reached = not self._never_reached_server(e)
+                if not idempotent and reached:
                     raise last_error from e
+                maybe_committed = maybe_committed or reached
 
             if attempt < _MAX_RETRIES:
                 time.sleep(_RETRY_DELAY)

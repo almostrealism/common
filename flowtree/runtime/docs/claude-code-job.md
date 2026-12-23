@@ -432,7 +432,7 @@ All setters support chaining. The `build()` method assembles sections in this fi
 
 5. **Justifying No Code Changes** -- Present only when `workstreamUrl` is set. If the agent finishes without modifying any git-tracked files, it must send a Slack message explaining why. This does not apply if the agent already fully addressed the request through earlier messages.
 
-6. **GitHub PR Instructions** -- Present when `gitHubMcpEnabled` is true (in the builder) or always present (in `ClaudeCodeJob`'s inline version, since the ar-manager allowlist always grants the GitHub tools). Lists the available GitHub MCP tools: `github_pr_find`, `github_pr_review_comments`, `github_pr_conversation`, `github_pr_reply`, plus the ar-manager additions (`github_list_open_prs`, `github_create_pr`, `github_update_pr`, `github_request_copilot_review`, `github_read_file`, `github_pr_check_status`, `github_pr_labels`).
+6. **GitHub PR Instructions** -- Present when `gitHubMcpEnabled` is true (in the builder) or always present (in `ClaudeCodeJob`'s inline version, since the ar-manager allowlist always grants the GitHub tools). Lists the available GitHub MCP tools: `github_pr_find`, `github_pr_review_comments`, `github_pr_conversation`, `github_pr_reply`, `github_pr_comment`, plus the ar-manager additions (`github_list_open_prs`, `github_create_pr`, `github_update_pr`, `github_request_copilot_review`, `github_read_file`, `github_pr_check_status`, `github_pr_labels`).
 
 7. **Test Integrity Policy** -- Present only when `protectTestFiles` is true. Tells the agent not to modify a test method that exists on the base branch and to fix production code instead, and that the commit harness will reject such a change even when the diff only adds lines (an inserted early return, a new `@Ignore`/`@TestDepth`-style annotation). Notes that new test methods, tests introduced on the current branch, and fixtures/helpers/fields may be modified freely.
 
@@ -530,7 +530,10 @@ When the base branch has diverged, the merge conflict section provides explicit 
 Two agent sessions collaborate through their **workstream**: the workstream is the
 conversation. Every message posted to a workstream is appended to its mailbox
 (`io.flowtree.workstream.WorkstreamMailbox`), an append-only log totally ordered by a
-`seq` number the controller assigns under the mailbox's lock.
+`seq` number the controller assigns under the mailbox's lock. A workstream that
+subscribes to a memory channel also receives copies of that channel's messages, each
+marked with the channel and the sending workstream; see
+[Memory Channels](memory-channels.md).
 
 **Sending.** There is one way to send: `send_message`, i.e.
 `POST /api/workstreams/{ws}[/jobs/{job}]/messages` (`MessageEndpointHandler`). It archives
@@ -959,6 +962,7 @@ The first token is the fully qualified class name (used by the deserialization f
 | `protectTests` | `protectTestFiles` | Plain boolean | Always |
 | `enforceChanges` | `enforceChanges.enabled` (`EnforceChangesConfig`) | Plain boolean | Always |
 | `maxEnforceRetries` | `enforceChanges.maxRetries` (`EnforceChangesConfig`) | Plain int (0 is meaningful) | Non-default |
+| `deliverable` | `enforceChanges.deliverable` (`EnforceChangesConfig`, a `JobDeliverable`) | Plain string (`JobDeliverable.toWire()`) | Non-null |
 | `dedupMode` | `deduplicationMode` | Plain string | Non-null |
 | `bypassAgentPermissionPrompts` | `bypassAgentPermissionPrompts` | Plain boolean (`true`) | Only when true |
 

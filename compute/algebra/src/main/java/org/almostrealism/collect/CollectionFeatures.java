@@ -343,6 +343,47 @@ public interface CollectionFeatures extends GradientFeatures {
 	}
 
 	/**
+	 * Marks the {@code k} largest values of every row: one where a value is among the {@code k}
+	 * largest of its row and zero elsewhere, in the shape of the input. A row is a run of the input's
+	 * last axis, so a {@code [rows, size]} input makes {@code k} choices in each of its rows at once,
+	 * which is what routing every position of a sequence to its own top-{@code k} members needs.
+	 *
+	 * <p>The choice is made by rank, as {@link #indicesOfMax(Producer, int)} makes it for one vector:
+	 * the rank of position {@code i} of a row is the number of positions of the same row holding a
+	 * larger value, or an equal value at an earlier position, so ties go to the earlier position and
+	 * exactly {@code k} positions of every row are marked. The comparisons form a
+	 * {@code [rows, size, size]} grid.</p>
+	 *
+	 * @param input the values to choose from, whose last axis holds each row
+	 * @param k     how many values of each row to mark, at least one and at most the row's size
+	 * @return the producer of the mask, in the shape of {@code input}
+	 * @throws IllegalArgumentException if {@code k} is out of range
+	 */
+	default CollectionProducer largestMask(Producer<PackedCollection> input, int k) {
+		TraversalPolicy inputShape = shape(input);
+		int size = inputShape.length(inputShape.getDimensions() - 1);
+		int rows = inputShape.getTotalSize() / size;
+		if (k < 1 || k > size) {
+			throw new IllegalArgumentException("Cannot choose the " + k + " largest of " + size + " values");
+		}
+
+		TraversalPolicy grid = shape(rows, size, size);
+		CollectionProducer values = c(input).reshape(shape(rows, size));
+		CollectionProducer other = repeat(size, values.traverse(1)).reshape(grid);
+		CollectionProducer own = repeat(size, values.reshape(shape(rows, size, 1)).traverse(2)).reshape(grid);
+
+		CollectionProducer otherPosition = repeat(size, integers(0, size).traverse(0)).traverse(0);
+		CollectionProducer earlier = repeat(rows,
+				greaterThan(otherPosition.transpose(), otherPosition, c(1.0), c(0.0)).traverse(0))
+				.reshape(grid);
+		CollectionProducer beats = greaterThan(other, own, c(1.0), c(0.0))
+				.add(equals(other, own, earlier, c(0.0)));
+		CollectionProducer rank = beats.traverse(2).sum().reshape(shape(rows, size));
+		return greaterThan(rank, repeat(rows * size, c(k - 0.5)).reshape(shape(rows, size)),
+				c(0.0), c(1.0)).reshape(inputShape);
+	}
+
+	/**
 	 * Concatenates the given producers along axis 0.
 	 *
 	 * @param producers the producers to concatenate
@@ -418,6 +459,10 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * (the output is longer than the inputs' total, leaving a zero tail), inputs are
 	 * zero-padded to the output shape and summed.</p>
 	 *
+	 * <p>Inputs too many for one kernel of the context the concatenation compiles for to
+	 * take as arguments are concatenated in groups, each computed by a kernel of its own (see
+	 * {@link CollectionConcatenateComputation#create(TraversalPolicy, int, Producer[])}).</p>
+	 *
 	 * <p>An input with fewer dimensions than {@code shape} is a single item, repeated over
 	 * the leading dimensions of {@code shape} it lacks (see
 	 * {@link #repeatItems(TraversalPolicy, Producer)}), so a shared value can be concatenated
@@ -481,7 +526,7 @@ public interface CollectionFeatures extends GradientFeatures {
 			// index-select computation applies. (A shorter total leaves an implicit
 			// zero tail that the select form does not represent; only the padded
 			// sum below preserves that.)
-			return new CollectionConcatenateComputation(shape, axis, producers);
+			return CollectionConcatenateComputation.create(shape, axis, producers);
 		}
 
 		return add(IntStream.range(0, shapes.size())

@@ -104,6 +104,62 @@ def _github_request(method: str, path: str, payload: dict = None,
     }
 
 
+# How long to tell a caller to wait when GitHub refused for rate but sent no
+# retry-after or reset time.
+_DEFAULT_RATE_LIMIT_WAIT_SECONDS = 60
+
+
+def _rate_limited_result(gh_status: int, gh_body, wrapper: dict) -> Optional[dict]:
+    """Return a structured ``rate_limited`` result when GitHub refused for rate.
+
+    GitHub signals a limit with HTTP 429, or with 403 and either
+    ``x-ratelimit-remaining: 0`` or a message naming a rate limit (the
+    secondary limit). The proxy envelope carries the headers as
+    ``retryAfter``, ``rateLimitRemaining`` and ``rateLimitReset``. The wait is
+    ``retry-after`` when given, else the seconds until the reset, else
+    :data:`_DEFAULT_RATE_LIMIT_WAIT_SECONDS`.
+
+    Args:
+        gh_status: The HTTP status GitHub returned.
+        gh_body: GitHub's response body.
+        wrapper: The whole proxy envelope.
+
+    Returns:
+        ``{"ok": False, "rate_limited": True, "retry_after": N, "error": ...}``,
+        or None when the response is not a rate-limit refusal.
+    """
+    message = gh_body.get("message", "") if isinstance(gh_body, dict) else ""
+    exhausted = str(wrapper.get("rateLimitRemaining", "")) == "0"
+    if not (gh_status == 429 or (gh_status == 403 and (
+            exhausted or "rate limit" in message.lower()))):
+        return None
+    wait = None
+    try:
+        wait = int(wrapper["retryAfter"])
+    except (KeyError, TypeError, ValueError):
+        try:
+            wait = max(1, int(wrapper["rateLimitReset"]) - int(time.time()))
+        except (KeyError, TypeError, ValueError):
+            wait = _DEFAULT_RATE_LIMIT_WAIT_SECONDS
+    return {
+        "ok": False,
+        "rate_limited": True,
+        "retry_after": wait,
+        "status": gh_status,
+        "error": (f"GitHub rate limit (HTTP {gh_status}{': ' + message if message else ''}). "
+                  f"Wait {wait}s before retrying; retrying sooner extends the limit for "
+                  "every caller sharing this credential."),
+    }
+
+
+# What a 403 means for the org token, and the permissions advice may name,
+# live in ``github_permissions``; these names are re-exported for callers.
+from github_permissions import (  # noqa: E402,F401
+    ENDPOINT_PERMISSIONS, permission_error, required_permission,
+    unavailable_endpoint,
+)
+
+
 def _github_proxy_request(method: str, path: str, payload: dict = None,
                           org: str = None, timeout: int = 15) -> Optional[dict]:
     """Route a GitHub API request through the controller's proxy.
@@ -135,7 +191,10 @@ def _github_proxy_request(method: str, path: str, payload: dict = None,
         gh_status = wrapper.get("status", 0)
         gh_body = wrapper.get("body")
 
-        if gh_status == 204 or gh_body is None:
+        limited = _rate_limited_result(gh_status, gh_body, wrapper)
+        if limited:
+            return limited
+        if gh_status == 204 or (gh_body is None and gh_status < 400):
             return {"ok": True, "status": gh_status}
         if 200 <= gh_status < 300:
             # A body that is not UTF-8 (an artifact archive) arrives base64-encoded.
@@ -148,10 +207,12 @@ def _github_proxy_request(method: str, path: str, payload: dict = None,
             # be able to reach.
             if isinstance(gh_body, str):
                 return {"ok": True, "status": gh_status, "text": gh_body}
-        if isinstance(gh_body, dict):
-            msg = gh_body.get("message", "")
-            return {"ok": False, "error": f"GitHub returned HTTP {gh_status}: {msg}"}
-        return {"ok": False, "error": f"GitHub returned HTTP {gh_status}"}
+        msg = gh_body.get("message", "") if isinstance(gh_body, dict) else ""
+        error = {"ok": False,
+                 "error": f"GitHub returned HTTP {gh_status}" + (f": {msg}" if msg else "")}
+        if gh_status == 403:
+            return permission_error(method, path, error)
+        return error
     except HTTPError as e:
         try:
             err_body = e.read().decode("utf-8")

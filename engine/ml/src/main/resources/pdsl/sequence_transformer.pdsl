@@ -1,0 +1,67 @@
+/**
+ * Decoder layers that process a whole sequence in one pass: the full-sequence counterparts of the
+ * one-token layers of transformer.pdsl. A one-token layer reads its keys and values from caches that
+ * earlier passes filled; a layer here computes every position's keys and values in the same pass that
+ * attends over them, under a causal mask, so position i sees what the one-token layer sees at
+ * position i. Every stage is a computation of the graph, so a backward pass reaches every projection,
+ * which is what training adapters on a decoder needs.
+ *
+ * Data flow of one forward pass over a [batch, seq_len, dim] sequence (batch 1):
+ *
+ *   accum   rmsnorm(rms_att_weight)
+ *           grouped_query_attention_qk_rmsnorm_causal(...)      [batch, seq_len, dim]
+ *   accum   rmsnorm(rms_ffn_weight)
+ *           mixture experts by router                          [batch, seq_len, dim]
+ *
+ * The mixture. The input of the mixture holds one router-width row per position, so the mixture
+ * statement routes every position to its own k experts and applies the experts grouped by expert:
+ * each expert is computed once, with its own weights, for the whole sequence, and each position's
+ * output is weighed by that expert's gate for the position, zero for a position not routed to it.
+ * The gates are recorded by the routing stage and read as constants, so the router does not train
+ * and no gradient flows through the routing decision. See the mixture statement in
+ * docs/internals/pdsl-language.md.
+ */
+
+import "/pdsl/sequence_attention.pdsl"
+import "/pdsl/feed_forward.pdsl"
+
+/**
+ * Qwen3 mixture-of-experts decoder layer over a whole sequence: [batch, seq_len, dim] -> same. It is
+ * transformer_qk_norm_mixture of transformer.pdsl, run for every position at once.
+ *
+ *   accum   rmsnorm(rms_att_weight)
+ *           grouped_query_attention_qk_rmsnorm_causal   QK-norm, rotary, causal, no biases
+ *   accum   rmsnorm(rms_ffn_weight)
+ *           mixture experts as expert by top_k_router(router, k, renormalize) {
+ *               swiglu(gate_proj, down_proj, up_proj)
+ *           }
+ *
+ * q_projection, k_projection, v_projection and out_projection are the attention's projection layers,
+ * plain or adapter-wrapped; inv_freq the head_size / 2 rotary inverse frequencies; key_mask one
+ * validity value per position, [batch, seq_len], all ones for a sequence without padding.
+ */
+layer sequence_transformer_qk_norm_mixture(batch: int, seq_len: int, heads: int, kv_heads: int,
+                                           head_size: int, rms_att_weight: weight,
+                                           q_projection: projection, k_projection: projection,
+                                           v_projection: projection, out_projection: projection,
+                                           qk_norm_q: weight, qk_norm_k: weight,
+                                           inv_freq: weight, key_mask: weight,
+                                           rms_ffn_weight: weight, router: weight, experts: checkpoint,
+                                           k: int, renormalize: bool, epsilon: float) {
+    // Residual causal self-attention with QK-norm.
+    accum {
+        rmsnorm(rms_att_weight, epsilon)
+        grouped_query_attention_qk_rmsnorm_causal(batch, seq_len, heads, kv_heads, head_size,
+                                                  q_projection, k_projection, v_projection,
+                                                  out_projection, qk_norm_q, qk_norm_k, epsilon,
+                                                  inv_freq, key_mask)
+    }
+
+    // Residual mixture of experts over the normalized sequence, grouped by expert.
+    accum {
+        rmsnorm(rms_ffn_weight, epsilon)
+        mixture experts as expert by top_k_router(router, k, renormalize) {
+            swiglu(expert.gate_proj.weight, expert.down_proj.weight, expert.up_proj.weight)
+        }
+    }
+}

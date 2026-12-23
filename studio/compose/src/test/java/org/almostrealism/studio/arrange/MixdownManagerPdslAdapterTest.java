@@ -16,7 +16,7 @@
 
 package org.almostrealism.studio.arrange;
 
-import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.error.Try;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.scope.ScopeSettings;
 import org.almostrealism.audio.CellFeatures;
@@ -24,6 +24,7 @@ import org.almostrealism.audio.filter.AudioPassFilter;
 import org.almostrealism.audio.filter.BiquadResponseTable;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.HardwareOperator;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.heredity.Chromosome;
@@ -126,7 +127,7 @@ public class MixdownManagerPdslAdapterTest extends TestSuiteBase implements Cell
 	 */
 	@After
 	public void restoreFlags() {
-		Destroyable.releaseAll(List.of(this::releaseFixture, restoreFlags));
+		Try.runAll(List.of(this::releaseFixture, restoreFlags));
 	}
 
 	/**
@@ -153,7 +154,7 @@ public class MixdownManagerPdslAdapterTest extends TestSuiteBase implements Cell
 		efx = null;
 		adapter = null;
 		genomeParams = null;
-		Destroyable.releaseAll(releases);
+		Try.runAll(releases);
 	}
 
 	/**
@@ -314,29 +315,30 @@ public class MixdownManagerPdslAdapterTest extends TestSuiteBase implements Cell
 	 * Builds a fixture with the given channel count and returns how many kernels evaluating its
 	 * producer-valued coefficient banks compiled, on whichever backend is in use.
 	 *
-	 * <p>The evaluation runs with {@link ScopeSettings#enableInstructionSetReuse} off, so every
-	 * kernel the banks need is compiled for this evaluation and counted. With reuse on, the count
-	 * would instead depend on which structurally identical kernels earlier work in the same JVM
-	 * (another test, or the other channel count's measurement) had already compiled: a warm
-	 * cache hides kernels from one measurement but not the other, and identical per-channel
-	 * kernels would share one compilation and hide the very growth this measures.</p>
+	 * <p>Every cached instruction set is evicted before the evaluation, so the count does not
+	 * depend on which structurally identical kernels earlier work in the same JVM (another test,
+	 * or the other channel count's measurement) had already compiled: a warm cache would hide
+	 * kernels from one measurement but not the other. The count is taken under the JVM's
+	 * {@link ScopeSettings#enableInstructionSetReuse} setting, which cannot change while it runs,
+	 * so it is the number of compilations an evaluation under that setting actually pays for.</p>
+	 *
+	 * <p>With reuse on (the default), structurally identical per-channel kernels share one
+	 * compilation, so this count catches per-channel kernels that differ but not a graph that
+	 * repeats an identical subgraph per channel. Covering that case needs either a lane with reuse
+	 * off or an oracle that does not depend on the instruction cache, and is tracked as follow-up
+	 * work in the project tracker.</p>
 	 *
 	 * @param channels the fixture's channel count
 	 * @return the number of kernel compilations the evaluation caused
 	 */
 	private long coefficientBankCompilations(int channels) {
 		buildFixture(channels);
-		boolean reuse = ScopeSettings.enableInstructionSetReuse;
-		ScopeSettings.enableInstructionSetReuse = false;
-		try {
-			long before = HardwareOperator.cpuCompileCount + HardwareOperator.gpuCompileCount;
-			for (String key : new String[] { "efx_filter_coeffs", "wet_hp_coeffs", "wet_filter_coeffs" }) {
-				evaluateArg(key).destroy();
-			}
-			return HardwareOperator.cpuCompileCount + HardwareOperator.gpuCompileCount - before;
-		} finally {
-			ScopeSettings.enableInstructionSetReuse = reuse;
+		Hardware.getLocalHardware().getComputer().evictAllInstructions();
+		long before = HardwareOperator.cpuCompileCount + HardwareOperator.gpuCompileCount;
+		for (String key : new String[] { "efx_filter_coeffs", "wet_hp_coeffs", "wet_filter_coeffs" }) {
+			evaluateArg(key).destroy();
 		}
+		return HardwareOperator.cpuCompileCount + HardwareOperator.gpuCompileCount - before;
 	}
 
 	/**

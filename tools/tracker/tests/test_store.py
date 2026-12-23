@@ -289,6 +289,7 @@ class TestFirstClosedAt(unittest.TestCase):
         try:
             conn = sqlite3.connect(tmp.name)
             migrate.run_migrations(conn)
+            conn.execute("ALTER TABLE tasks DROP COLUMN revision")
             conn.execute("DROP TRIGGER tasks_first_closed_immutable")
             conn.execute("ALTER TABLE tasks DROP COLUMN first_closed_at")
             conn.execute("UPDATE schema_version SET version = 7")
@@ -302,7 +303,7 @@ class TestFirstClosedAt(unittest.TestCase):
 
             store = TrackerStore(tmp.name)
             try:
-                self.assertEqual(9, migrate._get_version(store._conn))
+                self.assertEqual(10, migrate._get_version(store._conn))
                 self.assertIsNone(store.get_task("t-open")["first_closed_at"])
                 self.assertEqual("2026-02-01T00:00:00Z",
                                  store.get_task("t-closed")["first_closed_at"])

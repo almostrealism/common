@@ -150,6 +150,18 @@ class StatsQueryHandler {
     }
 
     /**
+     * Records why the controller dispatched a job, for a dispatch the
+     * controller made on its own behalf. No-op when no store is configured.
+     *
+     * @param jobId         the dispatched job
+     * @param triggerReason the reason, as {@link JobStatsStore#setTriggerReason} takes it
+     */
+    void recordTriggerReason(String jobId, String triggerReason) {
+        if (statsStore == null) return;
+        statsStore.setTriggerReason(jobId, triggerReason);
+    }
+
+    /**
      * Returns the store-derived enrichment of a single-job lookup — a job's
      * derived lifecycle state and, for a job that has not finished, the
      * workstream that owns it — resolved from a single read of the job's
@@ -408,6 +420,22 @@ class StatsQueryHandler {
         }
         return NanoHTTPD.newFixedLengthResponse(Response.Status.OK,
             "application/json", "{\"ok\":true}");
+    }
+
+    /**
+     * Routes a {@code GET /api/stats...} request to the endpoint its path
+     * names: {@code /api/stats/daily} to {@link #handleDaily}, every other
+     * stats path to {@link #handle}.
+     *
+     * @param session the NanoHTTPD session supplying the URI and query parameters
+     * @param error   callback used to build HTTP 400 error responses
+     * @return the response of the endpoint the path names
+     */
+    Response route(IHTTPSession session, GitHubProxyHandler.ErrorResponder error) {
+        if ("/api/stats/daily".equals(session.getUri())) {
+            return handleDaily(session, error);
+        }
+        return handle(session, error);
     }
 
     /**

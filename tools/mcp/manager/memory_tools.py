@@ -16,6 +16,7 @@ the suite's patches still apply. Helpers and constants stay in ``server.py``.
 import logging
 from typing import Optional
 
+import channel_tools
 import consult_engine
 import repo_config
 import server
@@ -44,6 +45,8 @@ def memory_recall(
     include_messages: bool = False,
     scope: str = "repo",
     reformulated: bool = False,
+    channel: str = "",
+    include_subscriptions: bool = True,
 ) -> dict:
     """Search agent memories with optional LLM synthesis.
 
@@ -75,17 +78,28 @@ def memory_recall(
         reformulated: When true, return the Consultant's rewrite of each
             memory instead of the original text, with the original included
             alongside it for comparison. Beta — off by default.
+        channel: Search only this FlowTree memory channel (not a Slack
+            channel) of the caller's workspace, instead of a repository.
+        include_subscriptions: When the resolved workstream subscribes to
+            channels, merge their memories into a ``repo`` or ``branch``
+            scope search, ranked by distance with the workstream's own
+            memories. Channel memories the workstream itself wrote are
+            left out. Defaults to true.
 
     Returns:
         Dictionary with memories and optional summary. Each memory carries
-        ``text_source`` recording which version of the text is shown. When a
-        documentation corpus is available the summary is grounded in it too,
-        and ``doc_references`` lists the documents consulted.
+        ``text_source`` recording which version of the text is shown, and
+        ``channel`` (``null`` for a branch memory; a channel memory adds its
+        ``origin_repo_url`` and ``origin_branch``). ``recall_truncated`` is
+        set when a subscription search ran out of candidates before
+        ``limit``. When a documentation corpus is available the summary is
+        grounded in it too, and ``doc_references`` lists the documents
+        consulted.
     """
     server._require_scope("memory-read")
     err = server._check_short_strings(
         query=query, namespace=namespace, repo_url=repo_url,
-        branch=branch, workstream_id=workstream_id,
+        branch=branch, workstream_id=workstream_id, channel=channel,
     )
     if err:
         return err
@@ -102,23 +116,54 @@ def memory_recall(
             ],
         }
 
-    effective_repo, effective_branch, err = server._resolve_scope_context(
-        scope=scope, repo_url=repo_url, branch=branch,
-        workstream_id=workstream_id,
-    )
-    if err:
-        return err
-
-    try:
-        memories = client.search(
-            query=query,
-            namespace=namespace,
-            limit=limit,
-            repo_url=effective_repo or None,
-            branch=effective_branch or None,
+    recall_truncated = False
+    if channel:
+        try:
+            name = channel_tools.normalize_channel_name(channel)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        workspace, err = channel_tools.resolve_workspace(workstream_id=workstream_id)
+        if err:
+            return err
+        effective_repo, effective_branch = "", ""
+        try:
+            memories = client.search(
+                query=query, namespace=namespace, limit=limit,
+                channels=[(workspace, name)], channels_only=True,
+            )
+        except ConnectionError as e:
+            return {"ok": False, "error": f"Memory search failed: {e}"}
+    else:
+        effective_repo, effective_branch, err = server._resolve_scope_context(
+            scope=scope, repo_url=repo_url, branch=branch,
+            workstream_id=workstream_id,
         )
-    except ConnectionError as e:
-        return {"ok": False, "error": f"Memory search failed: {e}"}
+        if err:
+            return err
+        subscriber, channels = ("", [])
+        target = channel_tools.subscription_target(workstream_id, repo_url, branch)
+        if include_subscriptions and scope in ("repo", "branch") and target:
+            subscriber, channels = channel_tools.subscriptions_for(target)
+        try:
+            if channels:
+                found = client.search_detailed(
+                    query=query, namespace=namespace, limit=limit,
+                    repo_url=effective_repo or None,
+                    branch=effective_branch or None,
+                    channels=channels, exclude_origin_workstream_id=subscriber,
+                )
+                memories = found["results"]
+                recall_truncated = found["recall_truncated"]
+            else:
+                memories = client.search(
+                    query=query,
+                    namespace=namespace,
+                    limit=limit,
+                    repo_url=effective_repo or None,
+                    branch=effective_branch or None,
+                )
+        except ConnectionError as e:
+            return {"ok": False, "error": f"Memory search failed: {e}"}
 
     # Messages are a non-semantic namespace: retrieved by branch/recency, not
     # embedded in the FAISS index (see MemoryStore NON_SEMANTIC_NAMESPACES).
@@ -126,7 +171,7 @@ def memory_recall(
     # by recency. They are appended after the semantic results and capped, so
     # they never displace a primary (semantically ranked) hit. Messages are
     # most completely retrieved via workstream_context.
-    if (include_messages and namespace != "messages"
+    if (include_messages and namespace != "messages" and not channel
             and effective_repo and effective_branch):
         try:
             msg_memories = client.search_by_branch(
@@ -147,12 +192,14 @@ def memory_recall(
             "memories": [],
         }
 
+    channel_tools.mark_channel_origin(memories)
     memories, notice = present(
         memories,
         reformulated=reformulated or repo_config.repo_setting(
             effective_repo, "preferReformulatedOnRead", prefers_reformulated(),
         ),
     )
+    channel_tools.log_returned("memory_recall", memories)
 
     # Ground the summary in documentation as well as memories, so a memory
     # that has gone stale against the current docs can be spotted. Both the
@@ -233,7 +280,8 @@ def memory_recall(
         "memories": [
             projected(m, (
                 "id", "content", "score", "tags", "created_at",
-                "repo_url", "branch",
+                "repo_url", "branch", "channel", "origin_workstream_id",
+                "origin_repo_url", "origin_branch",
             ))
             for m in memories
         ],
@@ -246,6 +294,8 @@ def memory_recall(
 
     if doc_refs:
         result["doc_references"] = doc_refs
+    if recall_truncated:
+        result["recall_truncated"] = True
 
     if summary:
         result["summary"] = summary
@@ -280,6 +330,7 @@ def memory_store(
     tags: Optional[list[str]] = None,
     source: Optional[str] = None,
     reformulate: Optional[bool] = None,
+    channel: str = "",
 ) -> dict:
     """Store a memory from an external client.
 
@@ -307,10 +358,18 @@ def memory_store(
         source: Optional source identifier.
         reformulate: Whether to rewrite the note before storing. Defaults to
             the repository's ``reformulateOnStore`` setting.
+        channel: A FlowTree memory channel (not a Slack channel) of the
+            caller's workspace. When set, the memory goes to that channel
+            instead of a branch; ``workstream_id`` then only identifies the
+            writer, and an explicit ``repo_url``/``branch`` is rejected as
+            ambiguous. An unknown, well-formed name creates the channel.
+            Store twice to put a note in both a branch and a channel.
 
     Returns:
         Dictionary with the created entry. ``reformulated_stored`` reports
-        whether a rewrite was actually stored.
+        whether a rewrite was actually stored. A channel store adds
+        ``channel``, ``workspace_id`` and ``channel_created`` (true when
+        this write created the channel — check it to catch a typo).
     """
     server._require_scope("memory-write")
     err = server._check_length(content, "content", server.MAX_PROMPT_LEN)
@@ -322,7 +381,16 @@ def memory_store(
     )
     if err:
         return err
-    server._audit("memory_store", namespace=namespace, content_len=len(content))
+    server._audit("memory_store", namespace=namespace, content_len=len(content),
+                  channel=channel)
+
+    if channel:
+        destination, origin_repo, err = _channel_destination(
+            channel, workstream_id, repo_url, branch)
+        if err:
+            return err
+        return _store_memory(content, namespace, tags, source, reformulate,
+                             destination, origin_repo)
 
     effective_repo, effective_branch, err = server._resolve_branch_context(
         workstream_id=workstream_id, repo_url=repo_url, branch=branch,
@@ -360,6 +428,70 @@ def memory_store(
         "store a memory", effective_repo, effective_branch)
     if archived_err:
         return archived_err
+
+    origin = channel_tools.origin_fields(workstream_id)
+    writer = server._find_workstream(origin["origin_workstream_id"]) \
+        if origin["origin_workstream_id"] else None
+    destination = {"repo_url": effective_repo, "branch": effective_branch,
+                   "workspace_id": channel_tools._workspace_of(writer), **origin}
+    return _store_memory(content, namespace, tags, source, reformulate,
+                         destination, effective_repo)
+
+
+def _channel_destination(channel: str, workstream_id: str, repo_url: str,
+                         branch: str) -> tuple:
+    """Resolve a channel write: its workspace, its registry entry, its origin.
+
+    Returns:
+        ``(destination, origin_repo, error_dict_or_None)``. ``destination``
+        holds the store keywords plus ``channel_created`` (popped before the
+        store); ``origin_repo`` is the writer's repository, whose
+        ``reformulateOnStore`` setting applies.
+    """
+    if repo_url or branch:
+        return None, "", {
+            "ok": False,
+            "error": "A memory has one destination: pass channel, or "
+                     "repo_url/branch, not both. Store twice to keep a note "
+                     "in both places.",
+        }
+    workspace, name, err = channel_tools.resolve_channel(channel, workstream_id)
+    if err:
+        return None, "", err
+    registry, err = channel_tools.require_writable_channel(
+        "write", "memories", workspace, name, workstream_id)
+    if err:
+        return None, "", err
+    origin = channel_tools.origin_fields(workstream_id)
+    writer = server._find_workstream(origin["origin_workstream_id"]) \
+        if origin["origin_workstream_id"] else None
+    destination = {"workspace_id": workspace, "channel": name,
+                   "channel_created": bool(registry.get("created")), **origin}
+    return destination, (writer or {}).get("repoUrl", ""), None
+
+
+def _store_memory(content: str, namespace: str, tags, source, reformulate,
+                  destination: dict, origin_repo: str) -> dict:
+    """Reformulate (when asked) and store one memory at ``destination``.
+
+    Args:
+        content: The note as its author wrote it.
+        namespace: Logical grouping.
+        tags: Optional tags.
+        source: Optional source identifier.
+        reformulate: Explicit reformulation choice, or ``None`` for the
+            origin repository's ``reformulateOnStore`` setting.
+        destination: Keywords for the memory client's ``store``: a branch
+            or a channel, plus the origin fields. ``channel_created`` is
+            reported, not stored.
+        origin_repo: The writer's repository.
+
+    Returns:
+        The tool response for ``memory_store``.
+    """
+    destination = dict(destination)
+    channel_created = destination.pop("channel_created", None)
+    effective_repo = origin_repo
 
     client = server._get_memory_client()
     if client is None:
@@ -399,11 +531,10 @@ def memory_store(
             entry = client.store_dual(
                 original=content,
                 reformulated=rewrite,
-                repo_url=effective_repo,
-                branch=effective_branch,
                 namespace=namespace,
                 tags=tags,
                 source=source,
+                **destination,
             )
         else:
             # Storing the author's own words is always safe. The refusal the
@@ -413,11 +544,10 @@ def memory_store(
             # that shape at the store regardless.
             entry = client.store(
                 content=content,
-                repo_url=effective_repo,
-                branch=effective_branch,
                 namespace=namespace,
                 tags=tags,
                 source=source,
+                **destination,
             )
     except ConnectionError as e:
         return {"ok": False, "error": f"Memory store failed: {e}"}
@@ -428,6 +558,10 @@ def memory_store(
 
     entry["ok"] = True
     entry["reformulated_stored"] = rewrite is not None
+    if destination.get("channel"):
+        entry["channel"] = destination["channel"]
+        entry["workspace_id"] = destination["workspace_id"]
+        entry["channel_created"] = bool(channel_created)
     if want_reformulation and degraded_reason:
         entry["degraded"] = True
         entry["note"] = (
@@ -454,6 +588,7 @@ def memory_namespaces(
     branch: str = "",
     workstream_id: str = "",
     scope: str = "repo",
+    channel: str = "",
 ) -> dict:
     """List every memory namespace with its entry count and latest-write time.
 
@@ -470,6 +605,8 @@ def memory_namespaces(
         scope: Which memories to count — ``repo`` (default) covers the
             current repository across all branches; ``branch`` narrows to
             one branch of it; ``all`` counts every repository in the store.
+        channel: Count the namespaces of this FlowTree memory channel (not
+            a Slack channel) of the caller's workspace instead.
 
     Returns:
         Dictionary with ``namespaces`` (a list of
@@ -495,18 +632,27 @@ def memory_namespaces(
             ],
         }
 
-    effective_repo, effective_branch, err = server._resolve_scope_context(
-        scope=scope, repo_url=repo_url, branch=branch,
-        workstream_id=workstream_id,
-    )
-    if err:
-        return err
+    if channel:
+        try:
+            name = channel_tools.normalize_channel_name(channel)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        workspace, err = channel_tools.resolve_workspace(workstream_id=workstream_id)
+        if err:
+            return err
+        stat_filter = {"workspace_id": workspace, "channel": name}
+    else:
+        effective_repo, effective_branch, err = server._resolve_scope_context(
+            scope=scope, repo_url=repo_url, branch=branch,
+            workstream_id=workstream_id,
+        )
+        if err:
+            return err
+        stat_filter = {"repo_url": effective_repo or None,
+                       "branch": effective_branch or None}
 
     try:
-        stats = client.namespace_stats(
-            repo_url=effective_repo or None,
-            branch=effective_branch or None,
-        )
+        stats = client.namespace_stats(**stat_filter)
     except ConnectionError as e:
         return {"ok": False, "error": f"Namespace lookup failed: {e}"}
 
@@ -607,6 +753,7 @@ def consult(
     branch: str = "",
     workstream_id: str = "",
     conversation_id: str = "",
+    include_subscriptions: bool = True,
 ) -> dict:
     """Ask a question about the codebase, answered from cited evidence.
 
@@ -653,6 +800,12 @@ def consult(
             capability to continue it — keep it to yourself. An id presented
             by another token, unknown, or idle past its expiry is answered
             ``conversation expired``.
+        include_subscriptions: When true (default), notes in the FlowTree
+            memory channels the workstream subscribes to are searched too.
+            A channel note is tier B inside the recency window and C outside
+            it; one written about another repository is not checked against
+            this snapshot. The subscribing workstream is ``workstream_id``,
+            or the token's when no repository or branch is named.
 
     Returns:
         Dictionary with ``answer`` (or ``note`` when nothing could be
@@ -702,6 +855,10 @@ def consult(
         workstream_id=workstream_id,
     )
     caller = consult_engine.resolve_caller(repo_url, branch, workstream_id)
+    subscriptions = ("", [])
+    subscriber = channel_tools.subscription_target(workstream_id, repo_url, branch)
+    if include_subscriptions and subscriber:
+        subscriptions = channel_tools.subscriptions_for(subscriber)
 
     # Every caller now takes a slot in the shared conversation LRU, so a busy
     # static-token client's one-shot calls can evict a job's conversation
@@ -715,6 +872,7 @@ def consult(
             return consult_engine.ConsultTurn(
                 question, context, keywords, effective_repo, effective_branch,
                 scope_err is not None, caller, conversation=conv,
+                subscriptions=subscriptions,
             ).run(docs, server._get_memory_client(), server._get_llm())
     except ConversationError as e:
         return e.response

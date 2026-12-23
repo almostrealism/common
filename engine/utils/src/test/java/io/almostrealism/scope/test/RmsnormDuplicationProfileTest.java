@@ -27,6 +27,7 @@ import io.almostrealism.scope.Scope;
 import io.almostrealism.scope.ScopeExpressionCollector;
 import io.almostrealism.scope.ScopeSettings;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.hardware.ctx.AbstractComputeContext;
 import org.almostrealism.layers.LayerFeatures;
@@ -139,17 +140,13 @@ public class RmsnormDuplicationProfileTest extends TestSuiteBase implements Laye
 		CompilationTimingListener previous = AbstractComputeContext.compilationTimingListener;
 		AbstractComputeContext.compilationTimingListener = new CapturingListener(capturedScopes);
 
-		// Compile the scope fresh rather than reusing a cached instruction set. The JVM-wide
-		// signature cache (DefaultComputer.instructionsCache) would otherwise serve a
-		// structurally identical scope compiled by an earlier test in the same JVM, so no
-		// compilation would occur here and the listener would observe nothing.
-		boolean previousReuse = ScopeSettings.enableInstructionSetReuse;
-		ScopeSettings.enableInstructionSetReuse = false;
+		// Clear the JVM-wide signature cache so the scope compiles fresh: a structurally
+		// identical scope compiled by an earlier test would otherwise be served from it.
+		Hardware.getLocalHardware().getComputer().evictAllInstructions();
 
 		try {
 			op.get().run();
 		} finally {
-			ScopeSettings.enableInstructionSetReuse = previousReuse;
 			AbstractComputeContext.compilationTimingListener = previous;
 		}
 

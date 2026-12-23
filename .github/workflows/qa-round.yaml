@@ -97,6 +97,41 @@ name: "QA Round"
 # describe a public, framework-owned repository that lands harness findings on
 # its own ci/qa-… branches.
 #
+# Adopting the stalled-pull-request round. For each open pull request labelled
+# "ci: stalled" for a day or open for a week, it writes one comment: what blocks
+# the merge, what the last passes changed, and the one decision a person must
+# make. The framework's tools/ci/stalled-pr-digest.py gathers everything but
+# that decision, as the round's leads; require-leads keeps a run with nothing to
+# say from creating a job. The caller names its own tracker project; the
+# repository is the caller's own. A consumer's caller job:
+#
+#     stalled-pr:
+#       uses: almostrealism/common/.github/workflows/qa-round.yaml@master
+#       permissions:
+#         contents: write
+#         pull-requests: write
+#         # The digest reads the head commit's check runs and statuses.
+#         checks: read
+#         statuses: read
+#       with:
+#         round-name: "stalled-pr"
+#         branch-prefix: "qa/stalled-pr-"
+#         min-interval-days: 1
+#         max-open-prs: 14
+#         prompt: stalled-pr
+#         leads-script: tools/ci/stalled-pr-digest.py
+#         require-leads: "true"
+#         template-vars: '{"TRACKER_PROJECT": "<the repository's tracker project>"}'
+#         description: "Say what blocks each stalled pull request and the one decision it needs"
+#         controller-url: ${{ vars.FLOWTREE_CONTROLLER_URL }}
+#         cf-access-client-id: ${{ vars.FLOWTREE_CF_ACCESS_CLIENT_ID }}
+#       secrets:
+#         FLOWTREE_CF_ACCESS_CLIENT_SECRET: ${{ secrets.FLOWTREE_CF_ACCESS_CLIENT_SECRET }}
+#
+# The post-merge defect sweep is adopted the same way, with
+# prompt: post-merge-sweep, the same TRACKER_PROJECT template-var and
+# tracker-capabilities: planner (it sets a priority on each task it files).
+#
 # The round is gated three ways, in order, by the shared cadence script
 # (tools/ci/qa-cadence.sh): no round of this prefix in progress — a previous
 # round's PR open, or its branch younger than grace-hours and not yet carrying
@@ -157,7 +192,7 @@ on:
         default: "false"
         type: string
       prompt:
-        description: "A built-in template selector (defect-hunt | doc-qa | consolidation | flaky-hunt | retrospective), or a path, relative to the caller's checkout, of the caller's own template"
+        description: "A built-in template selector (defect-hunt | doc-qa | consolidation | flaky-hunt | post-merge-sweep | stalled-pr | retrospective), or a path, relative to the caller's checkout, of the caller's own template"
         required: true
         type: string
       template-vars:
@@ -174,6 +209,11 @@ on:
         description: "Path, relative to the framework checkout, of a script run before the prompt is built; its stdout becomes the ${LEADS} section of the prompt (e.g. tools/ci/collect-observed-flakes.py for the flaky round). Empty runs no such step and leaves ${LEADS} empty"
         required: false
         default: ""
+        type: string
+      require-leads:
+        description: "\"true\" submits the round's job only when the leads-script succeeded and printed something; an empty or failed leads section then means there is nothing for an agent to do, and no workstream or job is created. \"false\" (default) keeps the round's fallback to its memory and tracker leads"
+        required: false
+        default: "false"
         type: string
       protect-test-files:
         description: "Keep every test method that exists on the base branch exactly as it is for this job"
@@ -360,6 +400,7 @@ jobs:
       # file unwritten, so the prompt's ${LEADS} is empty and the round falls
       # back to its memory and tracker leads rather than failing.
       - name: Collect the round's leads
+        id: leads
         if: steps.decide.outputs.run == 'true' && inputs.leads-script != ''
         env:
           LEADS_SCRIPT: ${{ inputs.leads-script }}
@@ -382,7 +423,19 @@ jobs:
             rm -f "${{ runner.temp }}/leads.txt"
             echo "::warning::The leads-script failed; the round will fall back to its memory and tracker leads."
           fi
+          if [ -s "${{ runner.temp }}/leads.txt" ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
 
+      # A round with require-leads exists only to act on what its leads-script
+      # found (the stalled-pull-request round reads the pull requests that need
+      # a comment). With nothing found — or the script failing, so nothing is
+      # known — no prompt is built and no workstream or job is created; the
+      # empty branch is retired by the next round, as a round that commits
+      # nothing is. Every later step carries the same condition.
+      #
       # The caller's checkout is the caller-root: a built-in selector names a
       # framework template, a caller path names one in that checkout, read as
       # data. Variables reach the builder only through the environment. A leads
@@ -391,7 +444,7 @@ jobs:
       # as MIN_INTERVAL_DAYS, from which it derives ${LOOKBACK_DAYS} and
       # ${LOOKBACK_SINCE}, the window a round reviewing recent activity covers.
       - name: Build the round's prompt
-        if: steps.decide.outputs.run == 'true'
+        if: steps.decide.outputs.run == 'true' && (inputs.require-leads != 'true' || steps.leads.outputs.found == 'true')
         env:
           MIN_INTERVAL_DAYS: ${{ inputs.min-interval-days }}
           BRANCH: ${{ steps.qa_branch.outputs.branch }}
@@ -411,7 +464,7 @@ jobs:
       # "Retire the workstream of a round that did not start" below.
       - name: Register workstream
         id: register
-        if: steps.decide.outputs.run == 'true'
+        if: steps.decide.outputs.run == 'true' && (inputs.require-leads != 'true' || steps.leads.outputs.found == 'true')
         env:
           SETTLED_CI_TRIGGER: ${{ vars.SETTLED_CI_TRIGGER || 'deployment:test' }}
           CONTROLLER_URL: ${{ inputs.controller-url || 'https://flowtree.almostrealism.ai' }}
@@ -430,7 +483,7 @@ jobs:
 
       - name: Submit the round's agent job
         id: submit
-        if: steps.decide.outputs.run == 'true'
+        if: steps.decide.outputs.run == 'true' && (inputs.require-leads != 'true' || steps.leads.outputs.found == 'true')
         env:
           SETTLED_CI_TRIGGER: ${{ vars.SETTLED_CI_TRIGGER || 'deployment:test' }}
           CONTROLLER_URL: ${{ inputs.controller-url || 'https://flowtree.almostrealism.ai' }}
@@ -482,6 +535,9 @@ jobs:
           MIN_INTERVAL_DAYS: ${{ inputs.min-interval-days }}
           MAX_OPEN_PRS: ${{ inputs.max-open-prs }}
           BRANCH: ${{ steps.qa_branch.outputs.branch }}
+          SUBMITTED: ${{ steps.submit.outcome }}
+          REQUIRE_LEADS: ${{ inputs.require-leads }}
+          LEADS_FOUND: ${{ steps.leads.outputs.found }}
         run: |
           {
             echo "## QA Round — ${ROUND_NAME}"
@@ -490,7 +546,12 @@ jobs:
             echo "**Decision:** \`${RUN:-not run}\` (${REASON:-not run})"
             echo "**Minimum interval:** ${MIN_INTERVAL_DAYS} days"
             echo ""
-            if [ "$RUN" = "true" ]; then
+            # A failed earlier step also leaves submit "skipped", so only the leads output means "nothing to act on".
+            if [ "$RUN" = "true" ] && [ "$REQUIRE_LEADS" = "true" ] && [ "$LEADS_FOUND" = "false" ]; then
+              echo "Created \`${BRANCH}\`; the round's leads found nothing to act on, so no coding-agent job was submitted."
+            elif [ "$RUN" = "true" ] && [ "$SUBMITTED" != "success" ]; then
+              echo "The ${ROUND_NAME} round failed before its coding-agent job was submitted (submit: \`${SUBMITTED}\`); see the failed step above."
+            elif [ "$RUN" = "true" ]; then
               echo "Created \`${BRANCH}\` and submitted a coding-agent job for the ${ROUND_NAME} round."
             else
               case "${REASON}" in

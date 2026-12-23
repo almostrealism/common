@@ -168,6 +168,16 @@ public class JobCompletionEvent {
     private String rescueRef;
 
     /**
+     * The rescue patch itself, Base64-encoded, for a rescue that could not be
+     * pushed, so the controller can keep it and serve it without access to the
+     * agent host; {@code null} otherwise. See {@link #withRescuePatch(String)}.
+     */
+    private String rescuePatch;
+
+    /** Why change validation refused this job's work, or {@code null}; see {@link ValidationRefusal}. */
+    private ValidationRefusal validationRefusal;
+
+    /**
      * Commits this job pushed to dependent repositories, one entry per push.
      * Written by the job and parsed by the controller, which opens a companion
      * pull request for each. Never {@code null}; empty when the job pushed to
@@ -337,6 +347,8 @@ public class JobCompletionEvent {
         if (pullRequestUrl != null) withPullRequestUrl(pullRequestUrl);
         // The instructions already travel in errorMessage; only the location is restored.
         withRescue(JsonFieldExtractor.extractString(body, "rescueRef"), null);
+        withRescuePatch(JsonFieldExtractor.extractString(body, "rescuePatch"));
+        withValidationRefusal(ValidationRefusal.fromJson(body));
         withDependentRepoPushes(DependentRepoPush.listFromJson(body));
         withAutoPublishWhenDegraded(JsonFieldExtractor.extractBoolean(body, "autoPublishWhenDegraded"));
     }
@@ -1033,6 +1045,53 @@ public class JobCompletionEvent {
     public String getRescueRef() { return rescueRef; }
 
     /**
+     * Attaches the rescue patch of a rescue that could not be pushed.
+     *
+     * @param base64Patch the patch bytes, Base64-encoded; {@code null} for none
+     * @return this event for chaining
+     */
+    public JobCompletionEvent withRescuePatch(String base64Patch) {
+        this.rescuePatch = base64Patch == null || base64Patch.isEmpty() ? null : base64Patch;
+        return this;
+    }
+
+    /**
+     * Returns the rescue patch this event carries.
+     *
+     * @return the Base64-encoded patch, or {@code null} when the event carries none
+     */
+    public String getRescuePatch() { return rescuePatch; }
+
+    /**
+     * Returns the controller path that serves the rescue patch of the job
+     * {@code jobId} once its completion event has delivered it.
+     *
+     * @param jobId the job identifier
+     * @return the path, relative to the controller's base URL
+     */
+    public static String rescuePatchPath(String jobId) {
+        return "/api/jobs/" + jobId + "/rescue.patch";
+    }
+
+    /**
+     * Records why change validation refused this job's work.
+     *
+     * @param refusal the refusal, or {@code null} when validation did not refuse it
+     * @return this event for chaining
+     */
+    public JobCompletionEvent withValidationRefusal(ValidationRefusal refusal) {
+        this.validationRefusal = refusal;
+        return this;
+    }
+
+    /**
+     * Returns why change validation refused this job's work.
+     *
+     * @return the refusal, or {@code null} when it was not refused
+     */
+    public ValidationRefusal getValidationRefusal() { return validationRefusal; }
+
+    /**
      * Sets the commits this job pushed to dependent repositories.
      *
      * @param pushes the dependent-repo pushes; {@code null} is treated as empty
@@ -1093,6 +1152,8 @@ public class JobCompletionEvent {
 
         root.put("pullRequestUrl", pullRequestUrl);
         root.put("rescueRef", rescueRef);
+        if (rescuePatch != null) root.put("rescuePatch", rescuePatch);
+        if (validationRefusal != null) validationRefusal.toJson(root);
 
         ArrayNode pushesArray = root.putArray(DependentRepoPush.JSON_FIELD);
         for (DependentRepoPush push : dependentRepoPushes) push.toJson(pushesArray);
