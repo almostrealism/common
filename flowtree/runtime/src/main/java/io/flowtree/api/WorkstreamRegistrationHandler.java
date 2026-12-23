@@ -721,7 +721,7 @@ final class WorkstreamRegistrationHandler {
      * exact match always wins, so a workstream that genuinely tracks
      * {@code (branch, repo)} is never returned as a dependent-repo match.</p>
      *
-     * <p>A genuinely new branch (no exact match above) whose
+     * <p>A genuinely new branch (neither match above) whose
      * {@code planningDocument} a non-archived workstream on the same repository
      * already owns is refused rather than registered, naming that workstream
      * (see {@link NotifierRegistry#findByRepoAndPlanningDocument}). A workstream
@@ -777,8 +777,10 @@ final class WorkstreamRegistrationHandler {
      *
      * <p>A registration from the agent-facing token boundary must pass the
      * {@link RegistrationGate}, which records it, before anything is created.
-     * A confirming call spends its confirmation token at the gate, so every
-     * refusal of the request itself — phase configuration, completion-listener
+     * Both reuse outcomes — the exact match and the dependent-repo match —
+     * create nothing, so they are answered before the gate and recorded as
+     * {@code EXISTING}; no token is issued or spent for them. A confirming
+     * call spends its confirmation token at the gate, so every refusal of the request itself — phase configuration, completion-listener
      * cycle, channel-subscription names and limits — runs before the gate, and
      * no Slack channel is created until the gate has let the call through. The
      * planning-document refusal stays after the gate: for a gated call the
@@ -886,6 +888,15 @@ final class WorkstreamRegistrationHandler {
             return Registration.alreadyRegistered(existing);
         }
 
+        // Reuse a workstream that already covers this branch as a dependent
+        // repo (see method javadoc). Like the exact match it creates nothing,
+        // so it is answered before the gate and recorded as EXISTING.
+        Workstream covering = dependentOwner(defaultBranch, repoUrl);
+        if (covering != null) {
+            if (gated) gate.recordExisting(RegistrationGate.Request.from(body, defaultBranch, targetWorkspaceId), covering);
+            return Registration.dependentRepoMatch(covering);
+        }
+
         // Every request-shape refusal runs before the gate and before any
         // Slack channel exists: a confirming call's token is spent by the
         // gate, so nothing after it may answer 400 for the request itself.
@@ -978,12 +989,6 @@ final class WorkstreamRegistrationHandler {
                     + " planning document."));
             }
         }
-
-        // Reuse a workstream that already covers this branch as a dependent
-        // repo instead of creating a suffixed duplicate (see method javadoc).
-        // TODO(review): a gated confirming call that lands here leaves CONFIRMED with no CREATED/EXISTING entry.
-        Workstream covering = dependentOwner(defaultBranch, repoUrl);
-        if (covering != null) return Registration.dependentRepoMatch(covering);
 
         // Auto-create Slack channel if a name is provided — must be created
         // on the target workspace's notifier so the channel lives in the

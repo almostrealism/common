@@ -20,6 +20,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.JsonFieldExtractor;
+import io.flowtree.github.PullRequest;
 import io.flowtree.slack.NotifierRegistry;
 import io.flowtree.slack.SlackNotifier;
 import io.flowtree.workstream.RegistrationLedger;
@@ -46,6 +47,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
 
 import static org.junit.Assert.assertEquals;
@@ -125,10 +127,19 @@ public class RegistrationGateTest extends TestSuiteBase {
 
     /** A handler over the shared registry and gate whose log lines go to {@code log}. */
     private WorkstreamRegistrationHandler handler(Consumer<String> log) {
+        return handler(log, (repo, branch) -> List.of());
+    }
+
+    /**
+     * A handler over the shared registry and gate whose pull-request lookup,
+     * consulted for dependent-repo matches, is {@code pullRequests}.
+     */
+    private WorkstreamRegistrationHandler handler(Consumer<String> log,
+            BiFunction<String, String, List<PullRequest>> pullRequests) {
         return new WorkstreamRegistrationHandler(registry, Collections.emptyMap(), null,
                 session -> "", msg -> NanoHTTPD.newFixedLengthResponse(Response.Status.BAD_REQUEST,
                         "application/json", "{\"ok\":false,\"error\":\"" + msg + "\"}"),
-                log, (repo, branch) -> List.of(), null, gate);
+                log, pullRequests, null, gate);
     }
 
     /** Registers an existing workstream directly, as if registered long ago. */
@@ -440,6 +451,88 @@ public class RegistrationGateTest extends TestSuiteBase {
     private String tokenFor(String branch) {
         return json(handler().register(body(branch, JUSTIFICATION, null, null), branch).failure())
                 .path("confirmationToken").asText();
+    }
+
+    /**
+     * Registers a workstream on another repository that lists {@link #REPO}
+     * as a dependent repository on {@code branch}, so a registration of
+     * {@code branch} on {@link #REPO} is answered with it.
+     */
+    private Workstream coveringDownstream(String branch) {
+        Workstream ws = new Workstream(null, "#w-downstream");
+        ws.setDefaultBranch(branch);
+        ws.setRepoUrl("git@github.com:almostrealism/downstream.git");
+        ws.setDependentRepos(List.of(REPO));
+        ws.setKind("feature");
+        notifier.registerWorkstream(ws);
+        return ws;
+    }
+
+    /**
+     * A gated first call for a branch another workstream already covers as a
+     * dependent repository is answered with that workstream: no token is
+     * issued, nothing is created, and the call is recorded as EXISTING.
+     */
+    @Test(timeout = 10000)
+    public void dependentRepoMatchIsRecordedAsExistingWithoutAToken() {
+        Workstream downstream = coveringDownstream("feature/audio-codec");
+
+        WorkstreamRegistrationHandler.Registration result = handler(msg -> { }, (repo, branch) -> null)
+                .register(body("feature/audio-codec", JUSTIFICATION, null, null), "feature/audio-codec");
+
+        assertNull(result.failure());
+        assertTrue(result.matchedAsDependentRepo());
+        assertEquals(downstream.getWorkstreamId(), result.workstream().getWorkstreamId());
+        assertEquals(1, notifier.getWorkstreams().size());
+        assertTrue(ledger.entries(Kind.ATTEMPT).isEmpty());
+        List<Entry> existing = ledger.entries(Kind.EXISTING);
+        assertEquals(1, existing.size());
+        assertEquals(downstream.getWorkstreamId(), existing.get(0).workstreamId());
+        assertEquals(CALLER, existing.get(0).caller());
+        assertEquals("feature/audio-codec", existing.get(0).branch());
+    }
+
+    /**
+     * A confirming call that finds the branch has since become covered as a
+     * dependent repository is answered with the covering workstream before
+     * the gate: its token is not spent, nothing is recorded as confirmed, and
+     * the reuse is recorded as EXISTING rather than left without an outcome.
+     */
+    @Test(timeout = 10000)
+    public void confirmingCallAnsweredByADependentRepoMatchDoesNotSpendTheToken() {
+        String token = tokenFor("feature/audio-codec");
+        Workstream downstream = coveringDownstream("feature/audio-codec");
+
+        WorkstreamRegistrationHandler.Registration result = handler(msg -> { }, (repo, branch) -> null)
+                .register(body("feature/audio-codec", JUSTIFICATION, token, EMPTY_STATEMENT),
+                        "feature/audio-codec");
+
+        assertNull(result.failure());
+        assertTrue(result.matchedAsDependentRepo());
+        assertEquals(downstream.getWorkstreamId(), result.workstream().getWorkstreamId());
+        assertTrue(ledger.entries(Kind.CONFIRMED).isEmpty());
+        assertNotNull(ledger.pendingAttempt(token));
+        assertEquals(0, ledger.registrationCount());
+        assertEquals(downstream.getWorkstreamId(), ledger.entries(Kind.EXISTING).get(0).workstreamId());
+    }
+
+    /**
+     * A dependent-repo candidate whose primary repository has no open pull
+     * request on the branch does not cover it, so the gated call is not
+     * answered with it and goes through the gate as a new registration.
+     */
+    @Test(timeout = 10000)
+    public void uncoveredDependentRepoCandidateStillGoesThroughTheGate() {
+        coveringDownstream("feature/audio-codec");
+
+        WorkstreamRegistrationHandler.Registration result = handler(msg -> { }, (repo, branch) -> List.of())
+                .register(body("feature/audio-codec", JUSTIFICATION, null, null), "feature/audio-codec");
+
+        assertNull(result.workstream());
+        assertEquals(Response.Status.CONFLICT, result.failure().getStatus());
+        assertEquals("confirmation-required", json(result.failure()).path("refusal").asText());
+        assertTrue(ledger.entries(Kind.EXISTING).isEmpty());
+        assertEquals(1, ledger.entries(Kind.ATTEMPT).size());
     }
 
     /** A statement long enough to confirm when no workstream was listed. */
