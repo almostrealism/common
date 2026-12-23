@@ -12,6 +12,7 @@ import os
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -170,6 +171,22 @@ class CloseOutReopenTests(_StoreTestBase):
         self.store.close_out("ws-1", "merged", self._BEFORE_REOPEN)
         self.store.update_task(task_id, status="open")
         self.assertEqual([task_id], self.store.close_out("ws-1", "merged", self._AFTER_REOPEN))
+        self.assertEqual("closed", self.store.get_task(task_id)["status"])
+
+    def test_reopen_in_the_merge_second_is_left_open(self):
+        task_id = self._claimed()
+        self.store.close_out("ws-1", "merged")
+        reopened = self.store.update_task(task_id, status="open")
+        self.assertEqual([], self.store.close_out("ws-1", "merged", reopened["updated_at"]))
+        self.assertEqual("open", self.store.get_task(task_id)["status"])
+
+    def test_reopen_one_second_before_the_merge_is_closed(self):
+        task_id = self._claimed()
+        self.store.close_out("ws-1", "merged")
+        reopened = self.store.update_task(task_id, status="open")
+        merged_at = (datetime.strptime(reopened["updated_at"], "%Y-%m-%dT%H:%M:%SZ")
+                     + timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.assertEqual([task_id], self.store.close_out("ws-1", "merged", merged_at))
         self.assertEqual("closed", self.store.get_task(task_id)["status"])
 
     def test_merge_closes_a_task_never_closed_whatever_its_merge_time(self):

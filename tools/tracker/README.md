@@ -190,9 +190,10 @@ agent's update that does not close, are sent as given.
 Close-out (`POST /v1/close-out`) accepts an optional `merged_at`, the time the
 branch's pull request merged, which the controller's reconciler passes. With a
 `merged` outcome, a task that has been closed before (`first_closed_at` set)
-and was changed after `merged_at` is left open: someone reopened it after that
-merge, so the merge no longer decides it. A task last changed before the merge
-is closed as usual.
+and was changed at or after `merged_at` is left open: someone reopened it after
+that merge, so the merge no longer decides it. `updated_at` has one-second
+resolution, so a change in the merge's own second counts as after it. A task
+last changed before the merge is closed as usual.
 
 ### One ready task per workstream
 

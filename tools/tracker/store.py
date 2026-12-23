@@ -996,6 +996,9 @@ class TrackerStore:
         merge, so the merge no longer decides it and it is left open. A task
         last changed before the merge is closed as usual, even one that was
         closed and reopened earlier and has now been delivered again.
+        ``updated_at`` has one-second resolution, so a change in the same
+        second as the merge counts as after it: leaving such a task open is
+        recoverable, while closing a reopen again is what this guard prevents.
 
         Returns:
             The ids of the tasks changed.
@@ -1007,8 +1010,7 @@ class TrackerStore:
         condition = f"workstream_id = ? AND {_AWAITING_CLOSE_OUT}"
         params: list = [workstream_id]
         if outcome == "merged" and merged_at:
-            # TODO(review): a reopen in the same second as merged_at is not "> merged_at"; updated_at has 1s resolution.
-            condition += " AND NOT (first_closed_at IS NOT NULL AND updated_at > ?)"
+            condition += " AND NOT (first_closed_at IS NOT NULL AND updated_at >= ?)"
             params.append(_canonical_timestamp(merged_at))
         with self._write():
             rows = self._conn.execute(
