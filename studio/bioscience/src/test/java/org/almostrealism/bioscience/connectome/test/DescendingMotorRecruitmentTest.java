@@ -258,7 +258,8 @@ public class DescendingMotorRecruitmentTest extends NeuronConnectomeChecks {
 	 * @throws IOException if a shuffle's metadata cannot be read
 	 */
 	private File[] shuffles(int count) throws IOException {
-		// TODO(review): near-copy of ConnectomeShuffleDatasetTest shuffle(mode, seed), minus its assertTotals check
+		// Near-copy of ConnectomeShuffleDatasetTest shuffle(mode, seed); tracker follow-up
+		// "Share the shuffle-directory lookup between connectome dataset tests"
 		JsonNode real = json(maleCns(), METADATA_FILE);
 		File[] directories = new File[count];
 		for (int seed = 0; seed < count; seed++) {

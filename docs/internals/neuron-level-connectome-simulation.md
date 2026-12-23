@@ -352,6 +352,57 @@ neuron's output (`ExponentialSynapseNeurons.silenceOutput`), which leaves the de
 only transmitted spikes and the connectome untouched. A readout that should show a silenced neuron
 as inactive must exclude it explicitly rather than read its rate as zero.
 
+**Per-replica stimulus and simulated-activity datasets.** `model.run_exp` stimulates every trial
+alike. Training data for models that learn from the simulated brain needs each trial under its own
+stimulus, so the network also takes a Poisson rate and an onset for every neuron of every replica:
+`stimulateReplicas(rates, onsets)`, two producers of `[replicas * N]` values (hertz and steps) that
+the setup evaluates on every reset. `PoissonInput.startAt(onsets)` gives each neuron the step from
+which it receives kicks; before it the kick probability is zero, after it the draws are untouched,
+so a neuron whose onset is zero receives exactly the kicks it would without onsets. A neuron with a
+positive per-replica rate is driven for the whole trial, so, like the neurons of a stimulated set,
+it has no refractory period.
+
+`StimulusProtocol` is a declared distribution over named, disjoint groups of neurons. In each trial
+each group is stimulated with a probability; a stimulated group gets a rate drawn uniformly from an
+interval and an onset drawn uniformly from the whole steps up to a latest onset. The draws are made
+on the device by a `CounterRandom` keyed by a seed, with a counter (`STREAM`, one below the seed
+limit) that no step reaches, so the protocol and the Poisson input can share a seed and still draw
+independently. `protocol.stimulate(network)` installs it and returns the `Draw` whose seed selects
+the next run's stimulus.
+
+`ActivityDataset.generate(network, protocol, recorded, binSteps, bins, trials, seed)` runs the
+trials as many at once as there are replicas, pass `p` with seed `seed + p` for both streams. It
+records the cumulative spike counts of the recorded neurons of every replica (a gather through a
+`SplitIndexTraversalOrdering` view of `getSpikeCounts()`) once per bin, and after each pass one
+compiled operation differences consecutive samples and scales them to hertz. Nothing is evaluated
+inside the simulation loop and no value is computed on the host. The dataset holds `rates`
+`[trials, bins, recorded]`, the per-bin `stimulus` `[trials, bins, groups]` (each group's rate times
+the fraction of the bin at or after its onset) and each trial's `active`, `stimulus_rates` and
+`onsets` per group. `save(directory)` writes them as one protobuf collection library,
+`activity.pb`, read back with `StateDictionary`, and a `manifest.json` with the connectome's
+SHA-256, the seed, the bin and trial sizes, the recorded indices and body ids, the protocol and the
+wall time. Safetensors is not written: the project reads that format and writes protobuf. The
+dataset is also an `org.almostrealism.optimize.Dataset`: it yields one `ValueTarget` per trial, the
+trial's `stimulus` `[bins, groups]` as the input and its `rates` `[bins, recorded]` as the expected
+output, both views of the dataset's collections, so a model trained by `ModelOptimizer` reads it
+directly.
+
+```java
+StimulusProtocol protocol = new StimulusProtocol(List.of("sugar", "bitter"),
+        new int[][] { sugar, bitter }, 0.5, 50.0, 200.0, 50.0);
+ConnectomeNetwork network = new ConnectomeNetwork(connectome, 30, 0.0, 0);
+ActivityDataset dataset = ActivityDataset.generate(network, protocol, recorded, 100, 100, 2010, 0);
+dataset.save(new File("results/activity-flywire-630"));
+```
+
+`ActivityDatasetTest` checks on the committed sugar circuit that a dataset is a pure function of its
+seed (two runs with one seed are identical collection for collection and byte for byte on disk;
+another seed differs), that each neuron's bins sum to its spike count, that the one protocol
+`meanRates` can express gives `meanRates`, that a replica's activity under a randomised protocol
+equals that of a network whose replicas all receive its condition with the same seed, and that bins
+of one step equal the spikes recorded step by step. `ActivityDatasetThroughputTest` is the
+long-running measurement; its results are in section 6.
+
 **Lifecycle.** Destroy the network first — which releases the runner, the compiled step, the
 recordings, the neurons and the Poisson input — then the connectome and the collections the drive
 read. The connectome belongs to the caller, so the network never destroys it.
@@ -617,6 +668,51 @@ The full run needs:
    `#recruitmentTable`: 80 experiments, about 12 hours on the Mac Studio, with a 24-hour timeout.
    Record the host, backend, wall time per run (`wallSeconds=`) and the `recruitment=` and
    `recruitedCells=` lines here.
+
+### Simulated-activity dataset throughput
+
+`ActivityDatasetThroughputTest` generates at least 2,000 trial-seconds under a randomised protocol
+and reports the throughput in trial-seconds per wall second (`trialSecondsPerWallSecond=`). It is
+long-running and excluded from the pipeline profile, and a test whose data is missing fails.
+
+**Fixture result (native CPU, not the full connectome).** The FlyWire data was not on the host that
+ran this, so the measurement is on the committed sugar circuit (451 neurons, 21,785 edges). The
+fixture has no type annotations and is not a substitute for the brain-scale figure below.
+
+| Condition | Value |
+|---|---|
+| Host | Linux aarch64 container, 10 CPUs, 4 GB memory limit |
+| Backend | JNI native CPU, FP64 (OpenCL unavailable) |
+| Protocol | the 21 sugar neurons in 3 groups of 7, each stimulated with probability 0.5, 50–200 Hz, onset 0–50 ms |
+| Sizes | 100 replicas, 2,000 trials of 1 s, 100 bins of 10 ms, 256 recorded (unstimulated) neurons |
+| Seed | 0 |
+| Wall time | 1,827.9 s for 2,000 trial-seconds (a first run that failed only in saving: 1,839.9 s) |
+| Throughput | **1.09 trial-seconds per wall second** (1.094; first run 1.087) |
+| Mean recorded rate | 9.266 Hz in both runs |
+| Output | `activity.pb` 207 MB, `manifest.json` 7 KB (not committed) |
+
+The step itself sets this rate: the same network without recording or per-replica stimulus runs
+10,000 steps of 100 replicas in 89.8 s on this host (1.11 trial-seconds per wall second), so
+binning and the randomised stimulus cost about 2%. The first attempt at this run exhausted direct
+memory. On the native backend the simulation loop issued thousands of chained steps ahead of the
+few that could run, and each held a temporary buffer the size of its output. That was a receiver
+defect, fixed in `NativeExecution` (see
+[asynchronous-submission.md](asynchronous-submission.md)), not a property of the generator. The first
+complete run then failed in `save` with a 900 MB heap: protobuf encoding builds the
+51.2-million-value `rates` collection on the Java heap. It passed with `-Xmx2g` and a 1,500 MB
+direct-memory limit.
+
+**Brain-scale run, not yet recorded.** `flywire630TrialSeconds` generates 2,010 trial-seconds on
+the FlyWire 630 connectome. The protocol has sugar and bitter groups of 21 neurons, the other
+sugar-circuit neurons are recorded, and it uses 30 replicas and seed 0. It must run where
+`AR_FLYWIRE_630_CSR` (or the default `/Users/Shared/models-derived` location) holds the data:
+
+```bash
+mvn test -pl studio/bioscience -Dtest='ActivityDatasetThroughputTest#flywire630TrialSeconds' \
+    -DargLine="-DAR_LONG_TESTS=enabled"
+```
+
+It has a 12-hour timeout. Its throughput and wall time belong in this section once it has run.
 
 ---
 
