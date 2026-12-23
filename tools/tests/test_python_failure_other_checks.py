@@ -14,6 +14,7 @@ reads the gates and hands their findings to the builder.
 """
 
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -24,9 +25,11 @@ _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__f
 _BUILDER = os.path.join(_REPO_ROOT, "tools", "ci", "prompts", "build-python-failure-prompt.sh")
 _WORKFLOW = os.path.join(_REPO_ROOT, ".github", "workflows", "analysis.yaml")
 
-# TODO(review): deception-audit is in the job's needs but not pinned here.
 _GATE_JOBS = ("build", "code-policy-check", "test-timeout-check", "duplicate-code-check",
-              "test-integrity-check", "agent-commit-validation", "checkstyle")
+              "test-integrity-check", "deception-audit", "agent-commit-validation",
+              "checkstyle")
+
+_NEEDS_REFERENCE = re.compile(r"needs\.([A-Za-z0-9_-]+)\.")
 
 
 def _job(name):
@@ -88,6 +91,13 @@ class WiringTests(unittest.TestCase):
         needs = _job("auto-resolve-python")["needs"]
         for gate in _GATE_JOBS:
             self.assertIn(gate, needs)
+
+    def test_every_job_output_the_steps_read_is_a_need(self):
+        """A ``needs.<job>`` the steps read but the job does not wait for evaluates empty."""
+        job = _job("auto-resolve-python")
+        referenced = set(_NEEDS_REFERENCE.findall(yaml.safe_dump(job["steps"], width=10 ** 6)))
+        self.assertIn("deception-audit", referenced)
+        self.assertEqual(set(), referenced - set(job["needs"]))
 
     def test_the_gates_are_read_as_auto_review_reads_them(self):
         job = _job("auto-resolve-python")
