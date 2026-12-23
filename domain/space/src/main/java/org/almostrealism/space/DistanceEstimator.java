@@ -55,6 +55,7 @@ public interface DistanceEstimator {
 	 * @param r the ray to estimate against
 	 * @return an estimated distance value (may be an underestimate; negative values indicate no intersection)
 	 */
+	// TODO(review): DistanceEstimationLightingEngine still calls this per march step, building and evaluating a graph each time
 	default double estimateDistance(Ray r) {
 		return estimateDistance(CollectionFeatures.getInstance().cp(r)).evaluate().toDouble();
 	}

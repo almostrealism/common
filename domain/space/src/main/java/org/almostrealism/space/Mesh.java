@@ -619,13 +619,17 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	 *
 	 * @return packed collection of vertex positions organized by triangle, shaped
 	 *         {@code (N, 3, 3)} for {@code N} triangles
+	 * @throws IllegalStateException if this mesh has no triangles, since a collection of
+	 *                               zero corners cannot be allocated
 	 */
 	public PackedCollection getMeshPointData() {
 		if (vertexData != null) {
 			return vertexData.getMeshPointData();
 		}
 
-		if (triangles.isEmpty()) return Vector.table(3, 0);
+		if (triangles.isEmpty()) {
+			throw new IllegalStateException("Mesh has no triangles to gather corners for");
+		}
 
 		int count = triangles.size();
 		PackedCollection corners = TriangleFeatures.getInstance()

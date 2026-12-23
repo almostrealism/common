@@ -19,7 +19,6 @@ package org.almostrealism.space;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.algebra.Vector;
-import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.ShadableSurface;
 import org.almostrealism.geometry.TransformMatrix;
@@ -179,11 +178,16 @@ public class LSystem implements CodeFeatures, ConsoleFeatures {
 	 * an array of {@link ShadableSurface} objects placed in 3D space.
 	 *
 	 * <p>The symbols are read on the host only to decide the shape of the turtle's path: each
-	 * STEP extends the position graph by the current direction scaled to the length of
-	 * {@code d}, each turning symbol extends the direction graph by a rotation, and PUSH/POP
-	 * save and restore the position and direction graphs. No arithmetic is done while the
-	 * sequence is read. The locations of every placed surface are then computed together by
-	 * evaluating one graph, so a sequence costs a single evaluation however many symbols it has.</p>
+	 * STEP extends the position graph by the current direction, each turning symbol extends the
+	 * direction graph by a rotation, and PUSH/POP save and restore the position and direction
+	 * graphs. No arithmetic is done while the sequence is read. The locations of every placed
+	 * surface are then computed together by evaluating one graph, so a sequence costs a single
+	 * evaluation however many symbols it has.</p>
+	 *
+	 * <p>A turn is a composition of rotations, which preserve length, so the direction always
+	 * has the length of {@code d} and a step needs no rescaling. Rescaling it anyway would put
+	 * a length reduction into the path at every step, and each reduction becomes a separate
+	 * argument of the kernel that gathers the locations.</p>
 	 *
 	 * @param data the symbol sequence to interpret
 	 * @param d    the initial movement direction vector, whose length is the step length
@@ -193,7 +197,6 @@ public class LSystem implements CodeFeatures, ConsoleFeatures {
 		List<AbstractSurface> s = new ArrayList<>();
 		List<Producer<PackedCollection>> locations = new ArrayList<>();
 
-		CollectionProducer stepLength = length(cp(d));
 		AbstractSurface base = this.factory.next(null);
 		Producer<PackedCollection> p = cp(base.getLocation());
 		Producer<PackedCollection> dir = cp(d);
@@ -202,7 +205,7 @@ public class LSystem implements CodeFeatures, ConsoleFeatures {
 
 		for (Object symbol : data) {
 			if (symbol.equals(LSystem.STEP)) {
-				p = add(p, scale(dir, stepLength.divide(length(dir))));
+				p = add(p, dir);
 
 				AbstractSurface next = this.factory.next(base);
 				s.add(next);
@@ -228,6 +231,7 @@ public class LSystem implements CodeFeatures, ConsoleFeatures {
 		}
 
 		if (!s.isEmpty()) {
+			// TODO(review): fails past the kernel argument limit for long sequences; each turn adds new rotation matrices as arguments
 			PackedCollection placed = concat(shape(s.size(), 3),
 					locations.toArray(new Producer[0])).evaluate();
 

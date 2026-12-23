@@ -153,4 +153,67 @@ public class MeshCornerGatherTest extends TestSuiteBase {
 		assertCorners(m.getTriangleData(), positions, m.getMeshPointData());
 		assertEquals(new Vector(0.0, 0.0, 4.0), m.getVectors()[3].getNormal());
 	}
+
+	/**
+	 * A mesh with no triangles, whether it has never had vertices or has vertices but no
+	 * connectivity, reports that there is nothing to gather rather than reading an
+	 * unallocated bank or failing inside the allocation of an empty collection.
+	 */
+	@Test(timeout = 60000)
+	public void meshWithoutTrianglesRejectsGather() {
+		assertGatherRejected(new Mesh());
+
+		Mesh pointsOnly = new Mesh();
+		for (int i = 0; i < 5; i++) pointsOnly.addVector(position(i));
+		assertGatherRejected(pointsOnly);
+	}
+
+	/**
+	 * Asserts that gathering the corners of a mesh fails with {@link IllegalStateException}.
+	 *
+	 * @param m the mesh, which has no triangles
+	 */
+	private void assertGatherRejected(Mesh m) {
+		try {
+			m.getMeshPointData();
+			Assert.fail("Expected IllegalStateException for a mesh without triangles");
+		} catch (IllegalStateException expected) {
+			Assert.assertTrue(expected.getMessage().contains("no triangles"));
+		}
+	}
+
+	/**
+	 * Replacing the connectivity with fewer triangles than before gathers only the new
+	 * triangles: rows of the packed connectivity left over from the longer list are not read.
+	 */
+	@Test(timeout = 60000)
+	public void shorterTriangleDataGathersOnlyNewTriangles() {
+		Vector[] positions = new Vector[24];
+		for (int i = 0; i < positions.length; i++) positions[i] = position(i);
+
+		int[][] longer = new int[20][];
+		for (int i = 0; i < longer.length; i++) longer[i] = new int[] {i, i + 1, i + 2};
+
+		Mesh m = new Mesh(positions, longer);
+		assertCorners(longer, positions, m.getMeshPointData());
+
+		int[][] shorter = {{23, 5, 0}, {7, 19, 2}};
+		m.setTriangleData(shorter);
+		assertCorners(shorter, positions, m.getMeshPointData());
+	}
+
+	/**
+	 * Destroying a mesh releases its packed vertex and triangle banks, and destroying a mesh
+	 * that never allocated them (or destroying twice) does nothing.
+	 */
+	@Test(timeout = 60000)
+	public void destroyReleasesBanksOnce() {
+		new Mesh().destroy();
+
+		Mesh m = new Mesh(new Vector[] { position(0), position(1), position(2) },
+				new int[][] {{0, 1, 2}});
+		Assert.assertEquals(9, m.getMeshPointData().getMemLength());
+		m.destroy();
+		m.destroy();
+	}
 }
