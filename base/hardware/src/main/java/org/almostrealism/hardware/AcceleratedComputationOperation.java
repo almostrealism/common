@@ -37,7 +37,6 @@ import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.scope.ExpressionCache;
 import io.almostrealism.scope.Scope;
 import io.almostrealism.scope.ScopeSettings;
-import io.almostrealism.scope.Variable;
 import io.almostrealism.uml.Named;
 import io.almostrealism.uml.Signature;
 import org.almostrealism.hardware.arguments.ProcessArgumentMap;
@@ -854,7 +853,7 @@ public class AcceleratedComputationOperation<T> extends AcceleratedOperation<Mem
 	 *
 	 * @return The output variable
 	 */
-	public Variable getOutputVariable() {
+	public ArrayVariable<?> getOutputVariable() {
 		return getComputation().getOutputVariable();
 	}
 
