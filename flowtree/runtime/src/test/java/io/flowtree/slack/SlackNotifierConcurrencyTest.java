@@ -171,4 +171,41 @@ public class SlackNotifierConcurrencyTest extends TestSuiteBase {
         assertFalse(snapshot.containsKey("second"));
         assertEquals(2, notifier.getWorkstreams().size());
     }
+
+    /**
+     * The concurrent registry cannot hold a null key, so a workstream with no
+     * ID is ignored and lookups or removals by a null ID find nothing instead
+     * of failing.
+     */
+    @Test(timeout = 10000)
+    public void nullWorkstreamIdIsIgnored() {
+        SlackNotifier notifier = new SlackNotifier(null);
+        notifier.registerWorkstream(new Workstream("kept", "C1", "#kept"));
+        notifier.registerWorkstream(new Workstream(null, "C2", "#no-id"));
+
+        assertEquals(1, notifier.getWorkstreams().size());
+        assertNull(notifier.getWorkstream(null));
+        assertNull(notifier.removeWorkstream(null));
+        assertNotNull(notifier.getWorkstream("kept"));
+        assertEquals(1, notifier.getWorkstreams().size());
+    }
+
+    /**
+     * A completion of a job whose thread was never recorded (as after a
+     * restart without a stats store) is still reported, and a completion
+     * with no job ID does not fail.
+     */
+    @Test(timeout = 10000)
+    public void completionWithoutRecordedThreadIsReported() {
+        SlackNotifier notifier = new SlackNotifier(null);
+        List<String> posted = new ArrayList<>();
+        notifier.setMessageCallback(posted::add);
+        notifier.registerWorkstream(new Workstream("ws", "C1", "#ws"));
+
+        notifier.onJobCompleted("ws", JobCompletionEvent.success("unseen-job", "task"));
+        notifier.onJobCompleted("ws", JobCompletionEvent.success(null, "task"));
+
+        assertNull(notifier.getThreadTs("unseen-job"));
+        assertFalse(posted.isEmpty());
+    }
 }

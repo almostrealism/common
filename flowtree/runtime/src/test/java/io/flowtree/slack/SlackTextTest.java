@@ -20,6 +20,8 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 /**
  * Tests {@link SlackText}: escaping of the characters Slack reserves in
@@ -34,6 +36,31 @@ public class SlackTextTest extends TestSuiteBase {
                 new SlackText("<!channel> & <https://x|y>").escaped());
         assertEquals("&amp;amp;", new SlackText("&amp;").escaped());
         assertEquals("plain text", new SlackText("plain text").escaped());
+    }
+
+    /** Null text, which the constructor accepts, renders as empty text rather than failing. */
+    @Test(timeout = 10000)
+    public void nullTextRendersEmpty() {
+        assertEquals("", new SlackText(null).escaped());
+        assertEquals("", new SlackText(null).truncated(10));
+        assertNull(new SlackText(null).toString());
+        assertEquals("", new SlackText("").escaped());
+    }
+
+    /** Text within the limit is kept whole; longer text is cut to exactly the limit, ellipsis included. */
+    @Test(timeout = 10000)
+    public void truncatesAtLimit() {
+        assertEquals("abcde", new SlackText("abcde").truncated(5));
+        String cut = new SlackText("abcdefghij").truncated(6);
+        assertEquals(6, cut.length());
+        assertTrue(cut.startsWith("abc"));
+        assertTrue(cut.endsWith("..."));
+    }
+
+    /** Truncation does not escape: the two renderings are independent. */
+    @Test(timeout = 10000)
+    public void truncationLeavesReservedCharacters() {
+        assertEquals("<a>", new SlackText("<a>").truncated(10));
     }
 
     /** The string form is the text as given, unescaped. */

@@ -49,9 +49,11 @@ public final class SlackText {
      * others introduce are not re-escaped.
      *
      * @return the text with {@code &}, {@code <} and {@code >} replaced by
-     *         their Slack HTML entities
+     *         their Slack HTML entities; empty, never {@code null}, for
+     *         {@code null} text
      */
     public String escaped() {
+        if (text == null) return "";
         return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
     }
 
