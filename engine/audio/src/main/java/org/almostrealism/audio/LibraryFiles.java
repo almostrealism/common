@@ -22,6 +22,7 @@ import org.almostrealism.audio.data.FileWaveDataProviderTree;
 import org.almostrealism.audio.data.WaveDataProvider;
 
 import java.io.File;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -68,12 +69,24 @@ class LibraryFiles {
 	ContentIndex getIndex() { return index; }
 
 	/**
-	 * Returns the provider of every file currently in the tree.
+	 * Returns the provider of every file currently in the tree whose real location lies under the
+	 * real location of the root.
 	 *
-	 * @return the providers, skipping nodes that supply none
+	 * <p>A library root is chosen by a person and may hold links placed by someone else. A file
+	 * reached through a link, or replaced by one after the tree listed it, can name a file outside
+	 * the root; such a provider is left out before anything reads, hashes or indexes it. Each file's
+	 * real path is resolved when it is supplied, so a link put in place after the listing is seen;
+	 * a link swapped in between that resolution and the read itself is not, as no path-based read
+	 * can exclude that.</p>
+	 *
+	 * @return the providers, skipping nodes that supply none and files outside the root
 	 */
 	Stream<FileWaveDataProvider> providers() {
-		return root.children().map(Supplier::get).filter(Objects::nonNull);
+		Path realRoot = root.getRealPath();
+		if (realRoot == null) return Stream.empty();
+
+		return root.children().map(Supplier::get).filter(Objects::nonNull)
+				.filter(provider -> provider.isWithin(realRoot));
 	}
 
 	/**

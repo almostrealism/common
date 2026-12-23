@@ -30,6 +30,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.DoubleConsumer;
@@ -310,6 +312,66 @@ public class AudioLibraryCatalogTest extends TestSuiteBase {
 		} finally {
 			library.persistenceMarkHook = null;
 			writes.end(ticket);
+			library.stop(5);
+		}
+	}
+
+	/**
+	 * Two analyses requested at once from different threads are both submitted. The first request
+	 * is held while it reads its provider's identifier for the submission, and the second request
+	 * is made and submitted in that window; the first must then still return its job's future
+	 * rather than fail because another submission was made while it was being prepared.
+	 */
+	@Test(timeout = 60000)
+	public void concurrentRequestsAreBothSubmitted() throws Exception {
+		AudioLibrary library = library();
+		CountDownLatch holding = new CountDownLatch(1);
+		CountDownLatch release = new CountDownLatch(1);
+
+		DynamicWaveDataProvider held = new DynamicWaveDataProvider("held", SAMPLE_RATE) {
+			/** How many times the identifier has been read. */
+			private final AtomicInteger reads = new AtomicInteger();
+
+			@Override
+			public String getIdentifier() {
+				if (reads.incrementAndGet() == 2) {
+					holding.countDown();
+
+					try {
+						release.await();
+					} catch (InterruptedException e) {
+						Thread.currentThread().interrupt();
+						throw new IllegalStateException(e);
+					}
+				}
+
+				return super.getIdentifier();
+			}
+		};
+
+		AtomicReference<Throwable> failure = new AtomicReference<>();
+		AtomicReference<Object> submitted = new AtomicReference<>();
+		Thread first = new Thread(() -> {
+			try {
+				submitted.set(library.getDetails(held, false, AudioLibrary.BACKGROUND_PRIORITY));
+			} catch (Throwable e) {
+				failure.set(e);
+			}
+		}, "first-request");
+
+		try {
+			first.start();
+			// A submission that does not read the identifier again never reaches the hold
+			holding.await(5, TimeUnit.SECONDS);
+			Assert.assertNotNull(library.getDetails(
+					new DynamicWaveDataProvider("other", SAMPLE_RATE), false, AudioLibrary.BACKGROUND_PRIORITY));
+			release.countDown();
+			first.join();
+
+			Assert.assertNull("a concurrent submission made the first request fail: " + failure.get(), failure.get());
+			Assert.assertNotNull("the first request was not submitted", submitted.get());
+		} finally {
+			release.countDown();
 			library.stop(5);
 		}
 	}
