@@ -126,7 +126,8 @@
 #                       sent without settleWithoutReview, so a review the
 #                       controller dispatches goes ahead at once. Only when no
 #                       review is coming (a skip the controller marks `settled`,
-#                       or a refusal because automated jobs are off) does the
+#                       or a refusal because automated jobs are off, and never
+#                       for a companion's `matchedAsDependentRepo`) does the
 #                       script wait for that job (GitHub's jobs API; needs
 #                       `actions: read`, GITHUB_RUN_ID and GITHUB_REPOSITORY)
 #                       and submit again with settleWithoutReview, only when the
@@ -605,9 +606,10 @@ post_payload() {
 }
 
 # Whether the controller's answer in BODY means no review is coming: a skip
-# that settled the loop, or a refusal because automated jobs are off.
-# TODO(review): a companion (matchedAsDependentRepo) refusal still waits on SETTLE_AFTER_JOB though no run starts for it.
+# that settled the loop, or a refusal because automated jobs are off. A
+# companion answer (matchedAsDependentRepo) is never one: no run starts for it.
 no_review_coming() {
+    [ "$(echo "$BODY" | jq -r '.matchedAsDependentRepo == true')" != "true" ] || return 1
     [ "$(echo "$BODY" | jq -r '.skipped == true and .settled == true')" = "true" ] \
         || [ "$(echo "$BODY" | jq -r '.automated == true and .ok == false')" = "true" ]
 }

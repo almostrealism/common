@@ -210,6 +210,26 @@ class SettleAfterJobTest(unittest.TestCase):
         self.assertFalse(os.path.exists(self._path("runs.log")))
         self.assertIn("context=remediation-cap", self.statuses())
 
+    def test_a_companion_answer_waits_for_nothing(self):
+        companion_skip = json.dumps({"ok": True, "skipped": True, "settled": True,
+                                     "matchedAsDependentRepo": True, "workstreamId": "w-owner",
+                                     "reason": "Branch belongs to a dependent repository"})
+        companion_off = json.dumps({"ok": False, "automated": True,
+                                    "matchedAsDependentRepo": True, "workstreamId": "w-owner"})
+        for body in (companion_skip, companion_off):
+            for name in ("curl.log", "curl.count", "gh.log", "runs.log", "runs.count"):
+                if os.path.exists(self._path(name)):
+                    os.remove(self._path(name))
+            result = self.submit([body], [_jobs("in_progress")])
+            self.assertEqual(0, result.returncode, result.stderr)
+            payloads = self.payloads()
+            self.assertEqual(1, len(payloads), body)
+            self.assertNotIn("settleWithoutReview", payloads[0])
+            self.assertFalse(os.path.exists(self._path("runs.log")),
+                             "a companion never waits on the rehearsal")
+            self.assertNotIn("context=settled-ci", self.statuses())
+            self.assertIn("submitted=false", self.outputs())
+
     def test_without_settle_after_job_the_settlement_is_asked_for_at_once(self):
         result = self.submit([_STARTED_SKIP], [_jobs("in_progress")], SETTLE_AFTER_JOB="")
         self.assertEqual(0, result.returncode, result.stderr)
