@@ -4990,6 +4990,7 @@ jobs:
           BRANCH: ${{ needs.changes.outputs.branch }}
           BASE_BRANCH: ${{ needs.changes.outputs.base_branch }}
           COMMIT_SHA: ${{ needs.changes.outputs.head_sha }}
+          OTHER_CHECKS_FILE: ${{ runner.temp }}/other-failed-checks.txt
         run: |
           # The workflow comes from the merge with the base, the checkout from
           # the PR head, which may predate this builder.
@@ -5007,7 +5008,7 @@ jobs:
           if [ -f ./tools/ci/extract_branch_todos.py ]; then
             python3 ./tools/ci/extract_branch_todos.py "$BASE_BRANCH" "$TODOS" || true
           fi
-          bash ./tools/ci/prompts/build-python-failure-prompt.sh "${{ runner.temp }}/python-failures.log" "${{ runner.temp }}/agent-prompt.txt" "$TODOS" "${{ runner.temp }}/other-failed-checks.txt"
+          bash ./tools/ci/prompts/build-python-failure-prompt.sh "${{ runner.temp }}/python-failures.log" "${{ runner.temp }}/agent-prompt.txt" "$TODOS"
           echo "built=true" >> "$GITHUB_OUTPUT"
 
       - name: Stage submit request (python test failures)

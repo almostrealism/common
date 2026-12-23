@@ -117,7 +117,8 @@ final class CompanionDispatch {
                 ? targetBranch : workstream.getDefaultBranch();
         List<Workstream> peers = peers(workstream, branch, repoUrl);
 
-        // TODO(review): a workstream named only by the request path is treated as resolved by branch here.
+        // Known gap, tracked as "CompanionDispatch.decide ignores the workstream named by the submit URL
+        // path": only the body's workstreamId counts as an explicit owner here.
         String explicitId = JsonFieldExtractor.extractString(body, "workstreamId");
         if (!peers.isEmpty() && !workstream.getWorkstreamId().equals(explicitId)) {
             String message = "Branch " + branch + " is committed to by workstream "

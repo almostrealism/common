@@ -14,16 +14,21 @@
 # passed through to the shared branch-feedback block. It is optional so a
 # caller that has not computed it still produces a prompt.
 #
-# A fourth positional argument is optional: a file listing the other checks
-# that failed on the same commit, with their findings (check-quality-gates.sh's
-# output, plus a line for a failed build or code-policy-check). A python
-# failure skips auto-review, so this prompt is the only one the commit gets;
-# when the file is non-empty it is quoted under "Other checks that failed on
-# this commit" and the agent is told to fix those too in the same pass.
-#
 # Required environment variables:
 #   BRANCH          - branch name where the tests failed
 #   COMMIT_SHA      - commit SHA where the tests failed
+#
+# Optional environment variables:
+#   OTHER_CHECKS_FILE - a file listing the other checks that failed on the
+#                       same commit, with their findings (check-quality-gates.sh's
+#                       output, plus a line for a failed build or
+#                       code-policy-check). A python failure skips auto-review,
+#                       so this prompt is the only one the commit gets; when the
+#                       file is non-empty it is quoted under "Other checks that
+#                       failed on this commit" and the agent is told to fix those
+#                       too in the same pass. It is an environment variable, not
+#                       a positional, because every route builder takes the
+#                       branch-TODO file as its last argument.
 #
 # Exit codes:
 #   0 - prompt written successfully
@@ -34,10 +39,10 @@ set -euo pipefail
 LOG_FILE="${1:-}"
 OUTPUT_FILE="${2:-}"
 TODOS_FILE="${3:-}"
-OTHER_CHECKS_FILE="${4:-}"
+OTHER_CHECKS_FILE="${OTHER_CHECKS_FILE:-}"
 
 if [ -z "$LOG_FILE" ] || [ -z "$OUTPUT_FILE" ]; then
-    echo "Usage: $0 <log-file> <output-file> [todos-section-file] [other-checks-file]" >&2
+    echo "Usage: $0 <log-file> <output-file> [todos-section-file]" >&2
     exit 1
 fi
 

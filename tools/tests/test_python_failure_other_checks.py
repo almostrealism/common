@@ -51,9 +51,12 @@ class PromptTests(unittest.TestCase):
             f.write("FAILED test_x.py::test_y - AssertionError\n")
         self.prompt = os.path.join(self.tmp.name, "prompt.txt")
 
-    def _build(self, *extra):
+    def _build(self, other_checks=None):
         env = dict(os.environ, BRANCH="feature/companion", COMMIT_SHA="abc123")
-        result = subprocess.run(["bash", _BUILDER, self.log, self.prompt, "", *extra],
+        env.pop("OTHER_CHECKS_FILE", None)
+        if other_checks is not None:
+            env["OTHER_CHECKS_FILE"] = other_checks
+        result = subprocess.run(["bash", _BUILDER, self.log, self.prompt, ""],
                                 env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual(0, result.returncode, result.stderr)
         with open(self.prompt) as f:
@@ -100,8 +103,8 @@ class WiringTests(unittest.TestCase):
         self.assertIn("quality-gate-failures.txt", run)
 
     def test_the_prompt_builder_is_given_the_other_failed_checks(self):
-        run = _step(_job("auto-resolve-python"), "Build prompt (python test failures)")["run"]
-        self.assertIn("other-failed-checks.txt", run)
+        step = _step(_job("auto-resolve-python"), "Build prompt (python test failures)")
+        self.assertIn("other-failed-checks.txt", step["env"]["OTHER_CHECKS_FILE"])
 
 
 if __name__ == "__main__":
