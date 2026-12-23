@@ -44,6 +44,8 @@ import org.almostrealism.studio.generative.NoOpGenerationProvider;
 import org.almostrealism.audio.WaveOutput;
 import org.almostrealism.studio.health.MultiChannelAudioOutput;
 import org.almostrealism.studio.persistence.MigrationClassLoader;
+import org.almostrealism.studio.routing.MixdownRoutingResolution;
+import org.almostrealism.studio.routing.MixdownRoutingState;
 import org.almostrealism.music.notes.NoteAudioChoice;
 import org.almostrealism.music.notes.NoteAudioContext;
 import org.almostrealism.audio.CellList;
@@ -338,6 +340,9 @@ public class AudioScene<T extends ShadableSurface> implements Setup, Destroyable
 
 	/** Consolidated pattern-render storage and render-cell tracking for runner builds. */
 	private final PatternRenderBuffers renderBuffers = new PatternRenderBuffers();
+
+	/** The mixdown routing document, its latest resolution, and the listeners told of it. */
+	private final MixdownRoutingState mixdownRouting = new MixdownRoutingState();
 
 	/** The active cell list produced by the most recent {@code getCells} call. */
 	private CellList activeCells;
@@ -948,6 +953,28 @@ public class AudioScene<T extends ShadableSurface> implements Setup, Destroyable
 		}
 
 		return context;
+	}
+
+	/**
+	 * Returns this scene's mixdown routing: the routing document its settings carry (the
+	 * bundled default unless one was supplied), the latest resolution of it, and its listeners.
+	 *
+	 * @return the routing state
+	 */
+	public MixdownRoutingState getMixdownRouting() { return mixdownRouting; }
+
+	/**
+	 * Resolves and validates this scene's routing for the full channel set, records the
+	 * outcome on {@link #getMixdownRouting()}, and returns it. Cached per input shape, so a
+	 * later runner build at the same buffer size reuses the result and one at another size
+	 * validates once more. Never throws; a failure is reported as a fallback.
+	 *
+	 * @return the resolution
+	 */
+	public MixdownRoutingResolution validateMixdownRouting() {
+		return new AudioSceneRealtimeRunner(this).resolveRouting(
+				IntStream.range(0, getChannelCount()).boxed().toList(),
+				AudioSceneRealtimeRunner.ROUTING_VALIDATION_FRAMES);
 	}
 
 	/**

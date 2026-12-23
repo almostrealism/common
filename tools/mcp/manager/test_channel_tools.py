@@ -58,6 +58,26 @@ class TestChannelNames(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 channel_tools.normalize_channel_name(name)
 
+    def test_refusals_name_the_input_and_the_broken_rule(self):
+        """A malformed name cites the pattern; a reserved one cites its prefix."""
+        with self.assertRaises(ValueError) as malformed:
+            channel_tools.normalize_channel_name("Has Space")
+        self.assertIn("invalid channel name", str(malformed.exception))
+        self.assertIn(repr("Has Space"), str(malformed.exception))
+        self.assertIn(channel_tools.CHANNEL_NAME_RE.pattern, str(malformed.exception))
+        with self.assertRaises(ValueError) as reserved:
+            channel_tools.normalize_channel_name("WS-Mine")
+        self.assertIn(repr("WS-Mine"), str(reserved.exception))
+        self.assertIn(repr("ws-"), str(reserved.exception))
+        self.assertIn("reserved", str(reserved.exception))
+
+    def test_none_is_refused_and_two_character_names_accepted(self):
+        """The rule's boundaries: no name at all, and the shortest legal name."""
+        with self.assertRaises(ValueError):
+            channel_tools.normalize_channel_name(None)
+        self.assertEqual("a1", channel_tools.normalize_channel_name("A1"))
+        self.assertEqual("x" * 63, channel_tools.normalize_channel_name("x" * 63))
+
     def test_list_formats_and_presence(self):
         self.assertIsNone(channel_tools.parse_channel_list(""))
         self.assertEqual([], channel_tools.parse_channel_list("[]"))

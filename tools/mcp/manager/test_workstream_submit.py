@@ -449,6 +449,29 @@ class TestWorkstreamSubmitTask(unittest.TestCase):
         self.assertIs(payload["objectOrientedReviewEnabled"], False)
 
     @patch.object(server, "_controller_post")
+    def test_submit_hpc_design_review_sent_true_by_default(self, mock_post):
+        """hpc_design_review_enabled defaults to True and is always sent, so
+        the wire payload carries hpcDesignReviewEnabled=True by default."""
+        _grant_all_scopes()
+        mock_post.return_value = {"ok": True, "jobId": "job-hpc1"}
+        server.workstream_submit_task(prompt="Task", review_enabled=True)
+        payload = mock_post.call_args[0][1]
+        self.assertIs(payload["hpcDesignReviewEnabled"], True)
+
+    @patch.object(server, "_controller_post")
+    def test_submit_hpc_design_review_false_forwarded(self, mock_post):
+        """hpc_design_review_enabled=False must reach the controller as
+        hpcDesignReviewEnabled=False so the on-by-default review can be
+        switched off for a job, without touching the object-oriented review."""
+        _grant_all_scopes()
+        mock_post.return_value = {"ok": True, "jobId": "job-hpc2"}
+        server.workstream_submit_task(prompt="Task",
+                                      hpc_design_review_enabled=False)
+        payload = mock_post.call_args[0][1]
+        self.assertIs(payload["hpcDesignReviewEnabled"], False)
+        self.assertIs(payload["objectOrientedReviewEnabled"], True)
+
+    @patch.object(server, "_controller_post")
     def test_submit_falsification_enabled_omitted_by_default(self, mock_post):
         """falsification_enabled is opt-in (default false), so the wire payload
         must omit falsificationEnabled when the caller did not pass it."""

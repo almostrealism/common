@@ -30,7 +30,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -113,6 +115,52 @@ public class TestHidingAuditTest extends TestSuiteBase {
     public void exitOneBlocks() throws IOException, InterruptedException {
         Path workingDir = installFakeScript("exit 1");
         assertFalse(TestHidingAudit.passes(workingDir.toString(), "master", noopLogger()));
+    }
+
+    /**
+     * A violation is returned as a refusal naming the audit, each path the
+     * report flags once, and the report itself.
+     */
+    @Test(timeout = 10000)
+    public void violationIsReturnedAsARefusalOfTheFlaggedPaths() throws IOException, InterruptedException {
+        Path workingDir = installFakeScript("echo '- **src/test/A.java**: tolerance — 0.001 to 0.1'\n"
+                + "echo '- **src/test/A.java**: assertion loss — 2 to 1'\n"
+                + "echo '- **src/test/B.java**: depth — 2 to 10'\nexit 2");
+        ValidationRefusal refusal = new TestHidingAudit(workingDir.toString(), List.of(), "master")
+                .audit(noopLogger());
+        assertEquals(TestHidingAudit.RULE, refusal.rule());
+        assertEquals(List.of("src/test/A.java", "src/test/B.java"), refusal.paths());
+        assertTrue(refusal.message().contains("depth — 2 to 10"));
+    }
+
+    /** An infrastructure failure refuses the change as a whole and says the change was not checked. */
+    @Test(timeout = 10000)
+    public void infrastructureErrorRefusesTheWholeChange() throws IOException, InterruptedException {
+        Path workingDir = installFakeScript("echo 'no merge-base'\nexit 1");
+        ValidationRefusal refusal = new TestHidingAudit(workingDir.toString(), List.of(), "master")
+                .audit(noopLogger());
+        assertTrue(refusal.paths().isEmpty());
+        assertTrue(refusal.message().contains("could not be checked"));
+        assertTrue(refusal.describe().contains("(the change as a whole)"));
+    }
+
+    /** A clean audit returns no refusal. */
+    @Test(timeout = 10000)
+    public void cleanAuditReturnsNoRefusal() throws IOException, InterruptedException {
+        Path workingDir = installFakeScript("exit 0");
+        assertNull(new TestHidingAudit(workingDir.toString(), List.of(), "master").audit(noopLogger()));
+    }
+
+    /** A refusal survives its JSON forms, standalone and nested in an event body. */
+    @Test(timeout = 10000)
+    public void refusalRoundTripsThroughJson() {
+        ValidationRefusal refusal = new ValidationRefusal(TestHidingAudit.RULE,
+                List.of("src/test/A.java"), "report \"quoted\"\nsecond line");
+        assertEquals(refusal, ValidationRefusal.fromJson(refusal.toJson()));
+        assertEquals(refusal, ValidationRefusal.fromJson(
+                "{\"jobId\":\"j\",\"" + ValidationRefusal.JSON_FIELD + "\":" + refusal.toJson() + "}"));
+        assertNull(ValidationRefusal.fromJson("{\"jobId\":\"j\"}"));
+        assertNull(ValidationRefusal.fromJson("not json"));
     }
 
     /** A script entirely absent from a minimal checkout does not block. */

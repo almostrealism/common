@@ -18,7 +18,9 @@ sys.path.insert(
     0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "common"))
 
 try:
-    from store import MemoryStore, UnknownWorkspaceError, normalize_channel_name
+    from store import (
+        CHANNEL_NAME_RE, MemoryStore, UnknownWorkspaceError, normalize_channel_name,
+    )
     from test_near_duplicate_merge import _KeywordEmbedder
     _IMPORT_ERROR = None
 except Exception as exc:  # numpy/faiss not installed in this environment
@@ -42,6 +44,24 @@ class ChannelNameTests(unittest.TestCase):
             with self.subTest(name=bad):
                 with self.assertRaises(ValueError):
                     normalize_channel_name(bad)
+
+    def test_refusals_name_the_input_and_the_broken_rule(self):
+        """A malformed name cites the pattern; a reserved one cites its prefix."""
+        with self.assertRaises(ValueError) as malformed:
+            normalize_channel_name("under_score")
+        self.assertIn("invalid channel name", str(malformed.exception))
+        self.assertIn(repr("under_score"), str(malformed.exception))
+        self.assertIn(CHANNEL_NAME_RE.pattern, str(malformed.exception))
+        with self.assertRaises(ValueError) as reserved:
+            normalize_channel_name("Job-7")
+        self.assertIn(repr("Job-7"), str(reserved.exception))
+        self.assertIn(repr("job-"), str(reserved.exception))
+        self.assertIn("reserved", str(reserved.exception))
+
+    def test_boundary_lengths_are_accepted(self):
+        """The shortest and the longest legal names pass unchanged."""
+        self.assertEqual("a1", normalize_channel_name("A1"))
+        self.assertEqual("x" * 63, normalize_channel_name("x" * 63))
 
 
 @unittest.skipIf(_IMPORT_ERROR is not None, f"store deps unavailable: {_IMPORT_ERROR}")
