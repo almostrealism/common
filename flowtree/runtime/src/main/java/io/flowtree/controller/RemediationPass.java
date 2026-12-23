@@ -98,15 +98,16 @@ public record RemediationPass(String jobId, String workstreamId, String triggerC
 
     /**
      * Returns whether a pull request whose head is {@code headSha} is still the
-     * commit this pass was sent for. A pass that named no trigger commit is
-     * taken to be about whatever the head is; a different head means a newer
-     * commit, with a pipeline of its own, has replaced the one the pass saw.
+     * commit this pass was sent for. A different head means a newer commit,
+     * with a pipeline of its own, has replaced the one the pass saw. A pass
+     * registered with no commit is about no head: nothing says which commit it
+     * saw, so its outcome is never pinned on one a person may have pushed since.
      *
      * @param headSha the pull request's current head commit
      * @return {@code true} when the pass is about {@code headSha}
      */
     public boolean isAbout(String headSha) {
-        return triggerCommit == null || triggerCommit.equalsIgnoreCase(headSha);
+        return triggerCommit != null && triggerCommit.equalsIgnoreCase(headSha);
     }
 
     /**

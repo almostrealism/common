@@ -234,7 +234,7 @@ public class RemediationOutcomeReporterTest extends TestSuiteBase {
     /** A failed fix is reported with its error message. */
     @Test(timeout = 30000)
     public void failedPassIsReported() {
-        reporter.report(new RemediationPass("job-1", "ws-1", null),
+        reporter.report(new RemediationPass("job-1", "ws-1", HEAD),
                 JobCompletionEvent.failed("job-1", "Resolve test failures", "the agent exited", null));
         Assert.assertEquals(1, writesTo("statuses/" + HEAD).size());
         Assert.assertTrue(writesTo("statuses/" + HEAD).get(0).contains("FAILED: the agent exited"));
@@ -321,6 +321,17 @@ public class RemediationOutcomeReporterTest extends TestSuiteBase {
                 reporter.status(event, "line one\n\n  line two").description());
         Assert.assertEquals("BLOCKED (already_done)", reporter.status(event, null).description());
         Assert.assertEquals(RemediationOutcomeReporter.STATUS_CONTEXT, reporter.status(event, null).context());
+    }
+
+    /**
+     * A pass registered without the head it was sent for (a conflict-resolution
+     * pass submitted before it named one) is not reported on whatever the head
+     * is now: a person may have pushed a newer commit since.
+     */
+    @Test(timeout = 30000)
+    public void aPassWithNoRecordedHeadIsNotMarked() {
+        reporter.report(new RemediationPass("job-1", "ws-1", null), blocked("conflict left unresolved"));
+        Assert.assertTrue(writesTo("").isEmpty());
     }
 
     /** A head that moved past the pass's commit is not marked. */
@@ -435,15 +446,16 @@ public class RemediationOutcomeReporterTest extends TestSuiteBase {
 
     /**
      * A pass is about the head it was sent for, compared without regard to case;
-     * a pass that named no commit is about any head; a different head is not.
+     * a different head is not, and a pass registered with no commit is about no
+     * head, so its outcome is never pinned on a commit it may not have seen.
      */
     @Test(timeout = 30000)
     public void aPassIsAboutOnlyItsTriggerCommit() {
         Assert.assertTrue(new RemediationPass("j", "w", "ABC123").isAbout(HEAD));
         Assert.assertFalse(new RemediationPass("j", "w", "abc124").isAbout(HEAD));
         Assert.assertFalse(new RemediationPass("j", "w", HEAD).isAbout(null));
-        Assert.assertTrue(new RemediationPass("j", "w", null).isAbout(HEAD));
-        Assert.assertTrue(new RemediationPass("j", "w", "").isAbout(HEAD));
+        Assert.assertFalse(new RemediationPass("j", "w", null).isAbout(HEAD));
+        Assert.assertFalse(new RemediationPass("j", "w", "").isAbout(HEAD));
     }
 
     /**

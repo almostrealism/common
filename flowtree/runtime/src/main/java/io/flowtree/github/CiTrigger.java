@@ -82,7 +82,13 @@ public record CiTrigger(Kind kind, String target) implements ConsoleFeatures {
         /** The head commit already had CI started this way; nothing was done. */
         ALREADY_STARTED,
         /** The branch head could not be read or GitHub refused the request. */
-        FAILED
+        FAILED,
+        /**
+         * The branch head is no longer the commit the caller expected: a newer
+         * commit, with gates and a review of its own to come, replaced it, so
+         * nothing was started.
+         */
+        SUPERSEDED
     }
 
     /** The deployment task GitHub records by default, which a companion-keyed task extends. */
@@ -191,12 +197,39 @@ public record CiTrigger(Kind kind, String target) implements ConsoleFeatures {
      */
     public Outcome start(GitHubProxyHandler github, String ownerRepo, String branch,
                          String companions, String token) {
+        return start(github, ownerRepo, branch, companions, null, token);
+    }
+
+    /**
+     * Starts CI as {@link #start(GitHubProxyHandler, String, String, String, String)}
+     * does, but only while the branch head is still {@code expectedHead}. A
+     * caller that settles the review of one commit names it here: when a newer
+     * commit has been pushed since, that commit's own gates and review have not
+     * run, so nothing is started and the outcome is {@link Outcome#SUPERSEDED}.
+     *
+     * @param github       the GitHub operations
+     * @param ownerRepo    the repository's {@code owner/repo}
+     * @param branch       the branch whose head commit to start CI for
+     * @param companions   the companion heads the run is tested against, or
+     *                     {@code null} when the repository is tested alone
+     * @param expectedHead the commit the caller settled, compared without regard
+     *                     to case; {@code null} to start CI for whatever the head is
+     * @param token        a token that can create deployments or dispatch workflows
+     * @return what happened
+     */
+    public Outcome start(GitHubProxyHandler github, String ownerRepo, String branch,
+                         String companions, String expectedHead, String token) {
         String subject = spec() + " for " + ownerRepo + " " + branch
                 + (companions == null ? "" : " with " + companions);
         String sha = github.fetchHeadSha(ownerRepo, branch, token);
         if (sha == null) {
             warn("Settled CI " + subject + " failed: the branch head could not be read");
             return Outcome.FAILED;
+        }
+        if (expectedHead != null && !expectedHead.equalsIgnoreCase(sha)) {
+            log("Settled CI " + subject + " not started: it was requested for " + expectedHead
+                    + " but the head is now " + sha);
+            return Outcome.SUPERSEDED;
         }
         String task = companions == null ? null : DEPLOY_TASK + ":" + companions;
         boolean started = kind == Kind.DEPLOYMENT
