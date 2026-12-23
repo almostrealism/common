@@ -1393,7 +1393,6 @@ public class GitHubProxyHandler implements ConsoleFeatures {
         return null;
     }
 
-
     /**
      * Extracts the GitHub organisation name (the owner portion) from a
      * repository URL.
