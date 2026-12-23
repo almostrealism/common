@@ -719,20 +719,7 @@ public final class RemediationBudgetGuard implements ConsoleFeatures {
      *                        {@code null}
      */
     public record Admission(boolean remediationPass, String triggerCommit, String dispatchId, Skip skip,
-                            String passLabel) {
-
-        /**
-         * Creates an admission with no pass label.
-         *
-         * @param remediationPass whether the submission is a remediation pass
-         * @param triggerCommit   the commit that triggered the submission, or {@code null}
-         * @param dispatchId      the identity of the recorded dispatch, or {@code null}
-         * @param skip            why the submission is skipped, or {@code null}
-         */
-        public Admission(boolean remediationPass, String triggerCommit, String dispatchId, Skip skip) {
-            this(remediationPass, triggerCommit, dispatchId, skip, null);
-        }
-    }
+                            String passLabel) { }
 
     /**
      * Lists the files changed on a workstream's branch between two commits, for
