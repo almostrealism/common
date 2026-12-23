@@ -18,7 +18,7 @@ package io.flowtree.github;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import io.flowtree.git.RepositoryUrl;
-import io.flowtree.slack.SlackNotifier;
+import io.flowtree.slack.SlackText;
 
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
@@ -94,6 +94,16 @@ public record PullRequest(JsonNode json) {
     }
 
     /**
+     * Returns when the pull request was merged.
+     *
+     * @return the {@code merged_at} time, or {@code null} when it is not
+     *         merged or the time is not an ISO-8601 instant
+     */
+    public Instant mergedAt() {
+        return instant("merged_at");
+    }
+
+    /**
      * Reports whether the pull request is still open.
      *
      * @return {@code true} when GitHub reports the state {@code open}
@@ -140,7 +150,19 @@ public record PullRequest(JsonNode json) {
      *         omits it or it is not an ISO-8601 instant
      */
     public Instant updatedAt() {
-        String text = json.path("updated_at").asText("");
+        return instant("updated_at");
+    }
+
+    /**
+     * Reads a time field of the listing.
+     *
+     * @param field the field name, such as {@code updated_at}
+     * @return the time, or {@code null} when the field is absent, null, or
+     *         not an ISO-8601 instant
+     */
+    private Instant instant(String field) {
+        JsonNode node = json.path(field);
+        String text = node.isNull() ? "" : node.asText("");
         if (text.isEmpty()) return null;
         try {
             return Instant.parse(text);
@@ -192,7 +214,7 @@ public record PullRequest(JsonNode json) {
         String label = "PR #" + number();
         String url = htmlUrl();
         String link = url == null || url.isEmpty() ? label : "<" + url + "|" + label + ">";
-        return title().isEmpty() ? link : link + " (" + SlackNotifier.escapeText(title()) + ")";
+        return title().isEmpty() ? link : link + " (" + new SlackText(title()).escaped() + ")";
     }
 
     /**

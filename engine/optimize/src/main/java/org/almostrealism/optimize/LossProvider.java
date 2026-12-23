@@ -16,6 +16,7 @@
 
 package org.almostrealism.optimize;
 
+import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -35,6 +36,8 @@ import org.almostrealism.collect.PackedCollection;
  *   <li>{@link MeanSquaredError} - For regression tasks, penalizes squared differences</li>
  *   <li>{@link MeanAbsoluteError} - For robust regression, penalizes absolute differences</li>
  *   <li>{@link NegativeLogLikelihood} - For classification tasks, works with log-softmax outputs</li>
+ *   <li>{@link MaskedTokenCrossEntropy} - For next-token prediction from logits, with integer
+ *       target ids and a per-row loss mask</li>
  * </ul>
  *
  * <h2>Usage Example</h2>
@@ -124,4 +127,20 @@ public interface LossProvider {
 	Producer<PackedCollection> gradient(
 			Producer<PackedCollection> output,
 			Producer<PackedCollection> target);
+
+	/**
+	 * Returns the shape of the target this loss compares an output of the given shape with.
+	 * {@link ModelOptimizer} reads the expected output of each sample in this shape.
+	 * <p>
+	 * Most losses compare the output with a target of the same shape, element by element, and
+	 * that is the default. A loss whose target is encoded more compactly than the output, such as
+	 * one integer class index per row in place of a one-hot row, declares its own shape.
+	 * </p>
+	 *
+	 * @param outputShape the shape of the model output
+	 * @return the shape of the target
+	 */
+	default TraversalPolicy targetShape(TraversalPolicy outputShape) {
+		return outputShape;
+	}
 }

@@ -18,7 +18,6 @@ package org.almostrealism.optimize;
 
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.hardware.MemoryData;
 
 import java.util.List;
 import java.util.function.Function;
@@ -53,14 +52,14 @@ import java.util.function.Function;
  * ValueTarget<PackedCollection> multiInput = sample.withArguments(mask, positions);
  * }</pre>
  *
- * @param <T> the type of data stored (typically {@link PackedCollection})
+ * @param <T> the type of data stored; every tensor of a value target is a {@link PackedCollection}
  *
  * @see Dataset
  * @see ModelOptimizer
  *
  * @author Michael Murray
  */
-public interface ValueTarget<T extends MemoryData> {
+public interface ValueTarget<T extends PackedCollection> {
 	/**
 	 * Returns the input data for this training example.
 	 *
@@ -129,7 +128,7 @@ public interface ValueTarget<T extends MemoryData> {
 	 * @param expectedOutput the target tensor
 	 * @return a new value target wrapping the input-output pair
 	 */
-	static <T extends MemoryData> ValueTarget<T> of(PackedCollection input, PackedCollection expectedOutput) {
+	static <T extends PackedCollection> ValueTarget<T> of(PackedCollection input, PackedCollection expectedOutput) {
 		return new ValueTarget<T>() {
 			@Override
 			public PackedCollection getInput() {

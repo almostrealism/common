@@ -16,6 +16,7 @@
 
 package io.almostrealism.code;
 
+import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.scope.Variable;
 
 /**
@@ -56,9 +57,14 @@ public interface OutputSupport {
 	 *   <li>Determines output location dynamically at runtime</li>
 	 * </ul>
 	 *
+	 * <p>The output variable is always an {@link ArrayVariable}, since every argument of a
+	 * kernel is one. It is declared as such so that the code that reads the output of a
+	 * computation in a kernel (for example, to delegate an argument to it) does not need to
+	 * cast it.</p>
+	 *
 	 * @return the output variable, or {@code null} if there is no explicit output variable
 	 */
-	default Variable getOutputVariable() {
+	default ArrayVariable<?> getOutputVariable() {
 		return null;
 	}
 }
