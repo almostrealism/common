@@ -18,8 +18,6 @@ package io.flowtree.controller;
 
 import org.almostrealism.io.SystemUtils;
 import com.slack.api.bolt.App;
-import com.slack.api.bolt.AppConfig;
-import com.slack.api.bolt.socket_mode.SocketModeApp;
 import fi.iki.elonen.NanoHTTPD;
 import com.slack.api.methods.SlackApiException;
 import com.slack.api.methods.response.auth.AuthTestResponse;
@@ -229,7 +227,7 @@ public class FlowTreeController implements ConsoleFeatures {
      */
     public FlowTreeController(String botToken, String appToken) {
         this.defaultConnection = new WorkspaceConnection("default", botToken, appToken);
-        this.listener = new SlackListener(this.defaultConnection.notifier);
+        this.listener = new SlackListener(this.defaultConnection.getNotifier());
         this.running = new AtomicBoolean(false);
     }
 
@@ -541,9 +539,9 @@ public class FlowTreeController implements ConsoleFeatures {
      */
     public SlackNotifier getNotifier() {
         if (!workspaceConnections.isEmpty()) {
-            return workspaceConnections.values().iterator().next().notifier;
+            return workspaceConnections.values().iterator().next().getNotifier();
         }
-        return defaultConnection != null ? defaultConnection.notifier : null;
+        return defaultConnection != null ? defaultConnection.getNotifier() : null;
     }
 
     /**
@@ -654,8 +652,8 @@ public class FlowTreeController implements ConsoleFeatures {
                 // multi-workspace routing stays active and start() does not
                 // fall back to single-workspace mode via defaultConnection.
                 WorkspaceConnection noopConn = new WorkspaceConnection(wsEntry.getId(), null, null);
-                if (wsEntry.getDefaultChannel() != null) noopConn.notifier.setDefaultChannelId(wsEntry.getDefaultChannel());
-                if (statsStore != null) noopConn.notifier.setStatsStore(statsStore);
+                if (wsEntry.getDefaultChannel() != null) noopConn.getNotifier().setDefaultChannelId(wsEntry.getDefaultChannel());
+                if (statsStore != null) noopConn.getNotifier().setStatsStore(statsStore);
                 workspaceConnections.put(wsEntry.getId(), noopConn);
                 log("Workspace " + wsEntry.getId() + " has no slackTeamId — registered no-op connection");
                 continue;
@@ -666,12 +664,12 @@ public class FlowTreeController implements ConsoleFeatures {
                         wsEntry.getId(), tokens.getBotToken(), tokens.getAppToken());
                 // Apply the effective invite list (plural wins, singular for legacy).
                 if (!wsEntry.effectiveChannelOwnerUserIds().isEmpty()) {
-                    conn.notifier.setChannelOwnerUserIds(wsEntry.effectiveChannelOwnerUserIds());
+                    conn.getNotifier().setChannelOwnerUserIds(wsEntry.effectiveChannelOwnerUserIds());
                 }
                 if (wsEntry.getDefaultChannel() != null) {
-                    conn.notifier.setDefaultChannelId(wsEntry.getDefaultChannel());
+                    conn.getNotifier().setDefaultChannelId(wsEntry.getDefaultChannel());
                 }
-                if (statsStore != null) conn.notifier.setStatsStore(statsStore);
+                if (statsStore != null) conn.getNotifier().setStatsStore(statsStore);
                 workspaceConnections.put(wsEntry.getId(), conn);
                 log("Configured workspace connection: " + wsEntry.getId()
                         + (wsEntry.getName() != null ? " (" + wsEntry.getName() + ")" : ""));
@@ -681,19 +679,19 @@ public class FlowTreeController implements ConsoleFeatures {
                         + " cross-workspace fallback");
                 WorkspaceConnection conn = new WorkspaceConnection(
                         wsEntry.getId(), null, null);
-                if (statsStore != null) conn.notifier.setStatsStore(statsStore);
+                if (statsStore != null) conn.getNotifier().setStatsStore(statsStore);
                 workspaceConnections.put(wsEntry.getId(), conn);
             }
         }
         if (!workspaceConnections.isEmpty()) {
             defaultConnection = workspaceConnections.values().iterator().next();
-            listener.setNotifier(defaultConnection.notifier);
+            listener.setNotifier(defaultConnection.getNotifier());
 
             // Build workspace-ID → notifier map and push it to the listener so that
             // Phase 1c routing can resolve the correct notifier per workspace.
             Map<String, SlackNotifier> notifierMap = new LinkedHashMap<>();
             for (Map.Entry<String, WorkspaceConnection> entry : workspaceConnections.entrySet()) {
-                notifierMap.put(entry.getKey(), entry.getValue().notifier);
+                notifierMap.put(entry.getKey(), entry.getValue().getNotifier());
             }
             listener.setNotifiersByWorkspace(notifierMap);
         }
@@ -708,7 +706,7 @@ public class FlowTreeController implements ConsoleFeatures {
         SlackNotifier primary = getNotifier();
         if (primary != null) primary.setStatsStore(store);
         for (WorkspaceConnection conn : workspaceConnections.values()) {
-            if (conn.notifier != primary) conn.notifier.setStatsStore(store);
+            if (conn.getNotifier() != primary) conn.getNotifier().setStatsStore(store);
         }
     }
 
@@ -717,29 +715,19 @@ public class FlowTreeController implements ConsoleFeatures {
      * Falls back to simulation mode when tokens are absent.
      */
     private void startSingleWorkspace() throws Exception {
-        String botToken = defaultConnection != null ? defaultConnection.botToken : null;
-        String appToken = defaultConnection != null ? defaultConnection.appToken : null;
-
-        if (botToken == null || botToken.isEmpty() || appToken == null || appToken.isEmpty()) {
+        if (defaultConnection == null || !defaultConnection.hasTokens()) {
             warn("Missing SLACK_BOT_TOKEN or SLACK_APP_TOKEN — running in simulation mode");
             simulationMode = true;
             return;
         }
 
-        // Create the Bolt app
-        AppConfig appConfig = AppConfig.builder()
-            .singleTeamBotToken(botToken)
-            .build();
-        defaultConnection.app = new App(appConfig);
-
-        // Register event handlers
-        registerEventHandlers(defaultConnection.app, defaultConnection.workspaceId);
+        // Create the Bolt app and register event handlers
+        registerEventHandlers(defaultConnection.open(), defaultConnection.getWorkspaceId());
 
         // Resolve bot user ID
         try {
-            AuthTestResponse authTest = defaultConnection.app.client().authTest(r -> r.token(botToken));
+            AuthTestResponse authTest = defaultConnection.identifyBot();
             if (authTest.isOk()) {
-                defaultConnection.identify(authTest.getUserId(), authTest.getBotId());
                 log("Bot User ID: " + defaultConnection.getBotUserId());
                 log("Bot Name: " + authTest.getUser());
                 log("Team: " + authTest.getTeam());
@@ -751,8 +739,7 @@ public class FlowTreeController implements ConsoleFeatures {
         }
 
         // Start Socket Mode
-        defaultConnection.socketModeApp = new SocketModeApp(appToken, defaultConnection.app);
-        defaultConnection.socketModeApp.startAsync();
+        defaultConnection.startSocketMode();
         log("Socket Mode connection established (single workspace)");
     }
 
@@ -762,36 +749,26 @@ public class FlowTreeController implements ConsoleFeatures {
     private void startMultiWorkspace() throws Exception {
         log("Starting multi-workspace mode with " + workspaceConnections.size() + " workspace(s)");
         for (WorkspaceConnection conn : workspaceConnections.values()) {
-            String botToken = conn.botToken;
-            String appToken = conn.appToken;
-
-            if (botToken == null || botToken.isEmpty() || appToken == null || appToken.isEmpty()) {
-                warn("Workspace " + conn.workspaceId + " missing tokens — skipping");
+            if (!conn.hasTokens()) {
+                warn("Workspace " + conn.getWorkspaceId() + " missing tokens — skipping");
                 continue;
             }
 
-            AppConfig appConfig = AppConfig.builder()
-                .singleTeamBotToken(botToken)
-                .build();
-            conn.app = new App(appConfig);
-
-            registerEventHandlers(conn.app, conn.workspaceId);
+            registerEventHandlers(conn.open(), conn.getWorkspaceId());
 
             try {
-                AuthTestResponse authTest = conn.app.client().authTest(r -> r.token(botToken));
+                AuthTestResponse authTest = conn.identifyBot();
                 if (authTest.isOk()) {
-                    conn.identify(authTest.getUserId(), authTest.getBotId());
-                    log("Workspace " + conn.workspaceId + " bot user ID: " + conn.getBotUserId());
+                    log("Workspace " + conn.getWorkspaceId() + " bot user ID: " + conn.getBotUserId());
                 } else {
-                    warn("Workspace " + conn.workspaceId + " auth test failed: " + authTest.getError());
+                    warn("Workspace " + conn.getWorkspaceId() + " auth test failed: " + authTest.getError());
                 }
             } catch (SlackApiException e) {
-                warn("Workspace " + conn.workspaceId + " failed to verify token: " + e.getMessage());
+                warn("Workspace " + conn.getWorkspaceId() + " failed to verify token: " + e.getMessage());
             }
 
-            conn.socketModeApp = new SocketModeApp(appToken, conn.app);
-            conn.socketModeApp.startAsync();
-            log("Socket Mode established for workspace: " + conn.workspaceId);
+            conn.startSocketMode();
+            log("Socket Mode established for workspace: " + conn.getWorkspaceId());
         }
     }
 
@@ -1138,7 +1115,7 @@ public class FlowTreeController implements ConsoleFeatures {
             // in single-workspace (legacy) mode.
             Map<String, SlackNotifier> notifiersByWorkspace = new LinkedHashMap<>();
             for (Map.Entry<String, WorkspaceConnection> e : workspaceConnections.entrySet()) {
-                notifiersByWorkspace.put(e.getKey(), e.getValue().notifier);
+                notifiersByWorkspace.put(e.getKey(), e.getValue().getNotifier());
             }
 
             apiEndpoint = new FlowTreeApiEndpoint(apiPort, primaryNotifier, notifiersByWorkspace);
@@ -1287,26 +1264,12 @@ public class FlowTreeController implements ConsoleFeatures {
 
         // Stop all workspace connections
         for (WorkspaceConnection conn : workspaceConnections.values()) {
-            if (conn.socketModeApp != null) {
-                conn.socketModeApp.stop();
-                conn.socketModeApp = null;
-            }
-            if (conn.app != null) {
-                conn.app.stop();
-                conn.app = null;
-            }
+            conn.close();
         }
 
         // Stop the default (single-workspace) connection if distinct from workspace connections
         if (defaultConnection != null && !workspaceConnections.containsValue(defaultConnection)) {
-            if (defaultConnection.socketModeApp != null) {
-                defaultConnection.socketModeApp.stop();
-                defaultConnection.socketModeApp = null;
-            }
-            if (defaultConnection.app != null) {
-                defaultConnection.app.stop();
-                defaultConnection.app = null;
-            }
+            defaultConnection.close();
         }
 
         log("Stopped");

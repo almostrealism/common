@@ -17,6 +17,7 @@
 package org.almostrealism.hardware.test;
 
 import io.almostrealism.compute.ComputeRequirement;
+import io.almostrealism.concurrent.DefaultLatchSemaphore;
 import io.almostrealism.concurrent.Submittable;
 import io.almostrealism.kernel.KernelPreferences;
 import io.almostrealism.streams.Semaphore;
@@ -154,6 +155,73 @@ public class ChainedSubmissionTest extends TestSuiteBase {
 				": submissions are holding a thread while they wait for their dependency",
 				growth <= MAX_THREAD_GROWTH);
 
+		counter.destroy();
+	}
+
+	/**
+	 * Chains four times {@link NativeExecution#maxPending} native increments of a counter behind a
+	 * dependency that has not settled, on a thread of its own, and checks the receiver's bound: the
+	 * submitting thread stops issuing once {@code maxPending} dispatches are pending, rather than
+	 * holding the memory of every submission it could issue ahead of the work that can run, and
+	 * once the dependency settles every increment runs, in order, and the pending count drains to
+	 * zero (it falls just after each dispatch's completion is released, so it is awaited).
+	 *
+	 * @throws InterruptedException if the test thread is interrupted while it waits
+	 */
+	@Test(timeout = 300000)
+	public void chainAheadOfAnUnsettledDependencyIsBounded() throws InterruptedException {
+		int bound = NativeExecution.maxPending;
+		Assert.assertTrue("the pending bound must be enabled for this test", bound > 0);
+		int submissions = 4 * bound;
+
+		PackedCollection counter = new PackedCollection(1);
+		Submittable increment = Submittable.of(nativeDispatch(a(cp(counter), cp(counter).add(1.0))));
+		increment.submit(null).waitFor();
+		counter.setMem(0, 0.0);
+
+		DefaultLatchSemaphore gate = new DefaultLatchSemaphore((Semaphore) null, 1);
+		AtomicLong issued = new AtomicLong();
+		AtomicReference<Semaphore> last = new AtomicReference<>();
+		Thread submitter = new Thread(() -> {
+			Semaphore pending = gate;
+			for (int i = 0; i < submissions; i++) {
+				pending = increment.submit(pending);
+				issued.incrementAndGet();
+			}
+
+			last.set(pending);
+		}, "chained submitter");
+		submitter.start();
+
+		long deadline = System.currentTimeMillis() + WORKER_OCCUPANCY_TIMEOUT_MS;
+		while (NativeExecution.getPendingCount() < bound && System.currentTimeMillis() < deadline) {
+			Thread.sleep(5);
+		}
+
+		Thread.sleep(200);
+		int held = NativeExecution.getPendingCount();
+		long issuedWhileHeld = issued.get();
+		log("bound=" + bound + " pendingWhileGated=" + held + " issuedWhileGated=" + issuedWhileHeld
+				+ " submitterState=" + submitter.getState());
+		Assert.assertEquals("dispatches pending behind the unsettled dependency", bound, held);
+		Assert.assertTrue("the submitter issued " + issuedWhileHeld + " of " + submissions
+				+ " submissions behind a dependency that had not settled", issuedWhileHeld < submissions);
+		Assert.assertTrue("the submitter should be waiting for room, not " + submitter.getState(),
+				submitter.isAlive());
+
+		gate.countDown();
+		submitter.join(WORKER_OCCUPANCY_TIMEOUT_MS);
+		Assert.assertFalse("the submitter did not finish once the dependency settled", submitter.isAlive());
+		if (last.get() != null) last.get().waitFor();
+
+		Assert.assertEquals(submissions, counter.toDouble(0), 0.0);
+
+		long drained = System.currentTimeMillis() + WORKER_OCCUPANCY_TIMEOUT_MS;
+		while (NativeExecution.getPendingCount() > 0 && System.currentTimeMillis() < drained) {
+			Thread.sleep(5);
+		}
+
+		Assert.assertEquals(0, NativeExecution.getPendingCount());
 		counter.destroy();
 	}
 

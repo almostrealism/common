@@ -19,7 +19,7 @@ package io.flowtree.api;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import io.flowtree.slack.SlackNotifier;
+import io.flowtree.slack.SlackText;
 import io.flowtree.tracker.TrackerService;
 import io.flowtree.tracker.TrackerService.TaskHeadline;
 import io.flowtree.tracker.TrackerService.TaskHeadlines;
@@ -163,7 +163,7 @@ public record MergeArchiveOffer(String workstreamId, Disposition disposition, St
             text.append("Not offering to archive this workstream yet: ").append(reason).append(" (");
             for (int i = 0; i < inFlightJobIds.size(); i++) {
                 if (i > 0) text.append(", ");
-                text.append('`').append(SlackNotifier.escapeText(inFlightJobIds.get(i))).append('`');
+                text.append('`').append(new SlackText(inFlightJobIds.get(i)).escaped()).append('`');
             }
             return text.append("). Archive it once they finish.").toString();
         }
@@ -171,12 +171,12 @@ public record MergeArchiveOffer(String workstreamId, Disposition disposition, St
                 .append("`/flowtree archive` (or `workstream_archive`) if it is finished.");
         if (backlogError != null) {
             text.append("\nThe linked backlog tasks could not be listed: ")
-                    .append(SlackNotifier.escapeText(backlogError));
+                    .append(new SlackText(backlogError).escaped());
         } else if (!linkedBacklog.isEmpty()) {
             text.append("\nOpen backlog tasks still linked to it — close or unlink each:");
             for (TaskHeadline task : linkedBacklog) {
-                text.append("\n• ").append(SlackNotifier.escapeText(task.title()))
-                        .append(" (`").append(SlackNotifier.escapeText(task.id())).append("`)");
+                text.append("\n• ").append(new SlackText(task.title()).escaped())
+                        .append(" (`").append(new SlackText(task.id()).escaped()).append("`)");
             }
             if (backlogOmitted > 0) text.append("\n• … and ").append(backlogOmitted).append(" more");
         }
