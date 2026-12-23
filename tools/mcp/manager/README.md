@@ -244,9 +244,17 @@ the page not `complete`. Each page reads the live listing, so it also carries
 `listing_version`, a digest of every thread's id, comment count and newest
 comment id in order (so a deletion and an addition in one thread still change it):
 when it differs between two pages the history changed in between, positions may
-have shifted, and the listing must be read again from offset 0. `github_pr_reviews` pages the same way with
+have shifted, and the listing must be read again from offset 0. A history longer
+than one page is never `complete` on any page, so a caller that pages it passes
+the first page's `listing_version` back on every later page (`listing_version=`,
+comma-separated across companion repositories): the last page then reports
+`listing_complete: true` when it ends the listing, read no changed thread and
+was cut from the listing with that version, and a page whose listing has
+changed reports `listing_changed: true`. `github_pr_reviews` pages the same way with
 `offset`/`limit` (up to 100; `0` returns every review, as before; each page
-reports its `limit`) and takes an optional `author` filter. Across companion
+reports its `limit`), takes an optional `author` filter, and reports the same
+`listing_version` (a digest of the filtered review ids in order) and
+`listing_complete`. Across companion
 repositories, each `prs` entry carries its own `agent_login` (repositories in
 different orgs can use different tokens), and the top-level `agent_login` is
 present only when they agree. `github_pr_reply` always posts through
