@@ -86,6 +86,42 @@ final class ZipBytes {
 	}
 
 	/**
+	 * Moves the named entry's local-header offset out of its central record's
+	 * 32-bit field and into a ZIP64 extended-information extra field, the way a
+	 * record past the first 4 GiB of a ZIP64 archive carries it. The record's extra
+	 * field must be exactly one 8-byte placeholder field (written with
+	 * {@link java.util.zip.ZipEntry#setExtra}), which is overwritten in place.
+	 *
+	 * @param name          the entry name
+	 * @param includeOffset whether the ZIP64 field carries the offset; when false
+	 *                      the field is left too short to hold it
+	 * @return this
+	 */
+	ZipBytes moveLocalOffsetToZip64Extra(String name, boolean includeOffset) {
+		int header = centralHeader(name);
+		int nameLength = buffer.getShort(header + 28) & 0xFFFF;
+		int extraLength = buffer.getShort(header + 30) & 0xFFFF;
+		if (extraLength != 12) {
+			throw new IllegalArgumentException("Expected one 8-byte placeholder extra field on " + name);
+		}
+
+		long offset = buffer.getInt(header + 42) & 0xFFFFFFFFL;
+		int extra = header + 46 + nameLength;
+		buffer.putShort(extra, (short) 0x0001);
+		if (includeOffset) {
+			buffer.putShort(extra + 2, (short) 8);
+			buffer.putLong(extra + 4, offset);
+		} else {
+			buffer.putShort(extra + 2, (short) 0);
+			buffer.putShort(extra + 4, (short) 0x7FFF);
+			buffer.putShort(extra + 6, (short) 4);
+			buffer.putInt(extra + 8, 0);
+		}
+		buffer.putInt(header + 42, 0xFFFFFFFF);
+		return this;
+	}
+
+	/**
 	 * Writes the edited bytes to a file.
 	 *
 	 * @param archive the file to write

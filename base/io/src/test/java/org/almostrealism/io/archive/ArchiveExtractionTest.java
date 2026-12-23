@@ -50,11 +50,31 @@ public class ArchiveExtractionTest {
 	 * @throws Exception if the archive cannot be written
 	 */
 	private Path writeArchive(Path dir, String name, Map<String, byte[]> entries) throws Exception {
+		return writeArchive(dir, name, entries, null);
+	}
+
+	/**
+	 * Writes a ZIP holding the given entries, in iteration order, giving one entry
+	 * a single 8-byte placeholder extra field that {@link ZipBytes} can rewrite.
+	 *
+	 * @param dir         the directory to write into
+	 * @param name        the archive file name
+	 * @param entries     the entry names and their bytes
+	 * @param placeholder the entry to give the placeholder extra field, or null for none
+	 * @return the archive path
+	 * @throws Exception if the archive cannot be written
+	 */
+	private Path writeArchive(Path dir, String name, Map<String, byte[]> entries,
+							  String placeholder) throws Exception {
 		Path archive = dir.resolve(name);
 		try (OutputStream file = Files.newOutputStream(archive);
 			 ZipOutputStream zip = new ZipOutputStream(file, StandardCharsets.UTF_8)) {
 			for (Map.Entry<String, byte[]> entry : entries.entrySet()) {
-				zip.putNextEntry(new ZipEntry(entry.getKey()));
+				ZipEntry zipEntry = new ZipEntry(entry.getKey());
+				if (entry.getKey().equals(placeholder)) {
+					zipEntry.setExtra(new byte[] { (byte) 0xFE, (byte) 0x7F, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0 });
+				}
+				zip.putNextEntry(zipEntry);
 				zip.write(entry.getValue());
 				zip.closeEntry();
 			}
@@ -184,6 +204,64 @@ public class ArchiveExtractionTest {
 		} catch (IOException expected) {
 			// the second declared record is missing
 		}
+	}
+
+	/**
+	 * A record whose 32-bit local-header offset is the ZIP64 sentinel, as every
+	 * record past the first 4 GiB of a ZIP64 archive is, is read from the offset in
+	 * its ZIP64 extra field and extracted with its exact content, alongside a record
+	 * that uses the 32-bit field.
+	 *
+	 * @throws Exception if the fixture or extraction fails
+	 */
+	@Test(timeout = 60000)
+	public void zip64LocalHeaderOffsetExtracted() throws Exception {
+		Path work = Files.createTempDirectory("archive-extract-zip64-offset").toRealPath();
+		Map<String, byte[]> entries = new LinkedHashMap<>();
+		entries.put("Pack/a.txt", "alpha".getBytes(StandardCharsets.UTF_8));
+		entries.put("Pack/far.txt", "far away content".repeat(64).getBytes(StandardCharsets.UTF_8));
+
+		Path archive = writeArchive(work, "pack.zip", entries, "Pack/far.txt");
+		ZipBytes.of(archive).moveLocalOffsetToZip64Extra("Pack/far.txt", true).write(archive);
+		Path dest = work.resolve("out");
+
+		ArchiveReport report = new Archive(archive).extractInto(dest);
+
+		Assert.assertEquals(ArchiveReport.Outcome.COMPLETED, report.outcome());
+		Assert.assertTrue(report.rejected().isEmpty());
+		Assert.assertEquals(2, report.extracted().size());
+		Assert.assertArrayEquals(entries.get("Pack/far.txt"), Files.readAllBytes(dest.resolve("Pack/far.txt")));
+		Assert.assertArrayEquals(entries.get("Pack/a.txt"), Files.readAllBytes(dest.resolve("Pack/a.txt")));
+	}
+
+	/**
+	 * A record whose local-header offset is the ZIP64 sentinel but whose ZIP64 extra
+	 * field is too short to hold the offset is rejected on its own as
+	 * {@link ArchiveReport.Reason#CORRUPT_ENTRY}; the catalogue is still read and
+	 * the other entry is extracted.
+	 *
+	 * @throws Exception if the fixture or extraction fails
+	 */
+	@Test(timeout = 60000)
+	public void zip64OffsetMissingRejectedPerEntry() throws Exception {
+		Path work = Files.createTempDirectory("archive-extract-zip64-missing").toRealPath();
+		Map<String, byte[]> entries = new LinkedHashMap<>();
+		entries.put("Pack/a.txt", "alpha".getBytes(StandardCharsets.UTF_8));
+		entries.put("Pack/lost.txt", "lost".getBytes(StandardCharsets.UTF_8));
+
+		Path archive = writeArchive(work, "pack.zip", entries, "Pack/lost.txt");
+		ZipBytes.of(archive).moveLocalOffsetToZip64Extra("Pack/lost.txt", false).write(archive);
+		Path dest = work.resolve("out");
+
+		ArchiveReport report = new Archive(archive).extractInto(dest);
+
+		Assert.assertEquals(ArchiveReport.Outcome.COMPLETED, report.outcome());
+		Assert.assertEquals(1, report.extracted().size());
+		Assert.assertEquals(1, report.rejected().size());
+		Assert.assertEquals("Pack/lost.txt", report.rejected().get(0).name());
+		Assert.assertEquals(ArchiveReport.Reason.CORRUPT_ENTRY, report.rejected().get(0).reason());
+		Assert.assertArrayEquals(entries.get("Pack/a.txt"), Files.readAllBytes(dest.resolve("Pack/a.txt")));
+		Assert.assertFalse(Files.exists(dest.resolve("Pack/lost.txt")));
 	}
 
 	/**

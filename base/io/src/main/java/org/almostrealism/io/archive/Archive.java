@@ -96,6 +96,12 @@ public class Archive implements ConsoleFeatures {
 	/** The fixed length of a central-directory file header, before its variable fields. */
 	private static final int CENTRAL_HEADER_LENGTH = 46;
 
+	/** The value of a 32-bit size or offset field whose real value is in a ZIP64 extra field. */
+	private static final long ZIP64_SENTINEL = 0xFFFFFFFFL;
+
+	/** The header id of the ZIP64 extended-information extra field. */
+	private static final int ZIP64_EXTRA = 0x0001;
+
 	/** Signature of a central-directory file header. */
 	private static final long CENTRAL_HEADER = 0x02014b50L;
 
@@ -392,6 +398,10 @@ public class Archive implements ConsoleFeatures {
 			if (recordEnd > central.length) {
 				throw new IOException("Malformed central directory: " + archive);
 			}
+			if (localHeaderOffset == ZIP64_SENTINEL) {
+				localHeaderOffset = zip64LocalHeaderOffset(cb, p + 46 + nameLength, extraLength,
+						size, compressedSize);
+			}
 
 			byte[] nameBytes = Arrays.copyOfRange(central, p + 46, p + 46 + nameLength);
 			boolean utf8 = (flag & 0x800) != 0;
@@ -409,6 +419,44 @@ public class Archive implements ConsoleFeatures {
 		}
 
 		return entries;
+	}
+
+	/**
+	 * Reads the 64-bit local-header offset of a central-directory record whose
+	 * 32-bit offset field holds the ZIP64 sentinel, as every record past the first
+	 * 4 GiB of a ZIP64 archive does. The ZIP64 extended-information extra field
+	 * holds, in order, the expanded size, the compressed size and the offset, each
+	 * present only when its 32-bit field is the sentinel, so the size fields that
+	 * precede the offset are skipped exactly when they are present.
+	 *
+	 * <p>A record with no well-formed ZIP64 field gets an offset of {@code -1}, which
+	 * {@link CentralRecord#open} refuses as an unreadable entry: one malformed record
+	 * is rejected on its own rather than failing the whole catalogue.</p>
+	 *
+	 * @param cb             the central directory, little-endian
+	 * @param extraStart     the position of the record's extra field
+	 * @param extraLength    the length of the record's extra field
+	 * @param size           the record's 32-bit expanded size
+	 * @param compressedSize the record's 32-bit compressed size
+	 * @return the local-header offset, or {@code -1} if the record does not carry one
+	 */
+	private static long zip64LocalHeaderOffset(ByteBuffer cb, int extraStart, int extraLength,
+											   long size, long compressedSize) {
+		int skip = (size == ZIP64_SENTINEL ? 8 : 0) + (compressedSize == ZIP64_SENTINEL ? 8 : 0);
+		int extraEnd = extraStart + extraLength;
+
+		int q = extraStart;
+		while (q + 4 <= extraEnd) {
+			int id = cb.getShort(q) & 0xFFFF;
+			int length = cb.getShort(q + 2) & 0xFFFF;
+			if (q + 4 + length > extraEnd) return -1;
+			if (id == ZIP64_EXTRA) {
+				return length >= skip + 8 ? cb.getLong(q + 4 + skip) : -1;
+			}
+			q += 4 + length;
+		}
+
+		return -1;
 	}
 
 	/**
@@ -628,9 +676,6 @@ public class Archive implements ConsoleFeatures {
 		private ArchiveReport extract() throws IOException {
 			try (RandomAccessFile file = new RandomAccessFile(archive.getArchivePath().toFile(), "r")) {
 				Catalogue catalogue = archive.readCentralDirectory(file, limits.maxEntries());
-				if (catalogue.records().size() > limits.maxEntries()) {
-					throw new ArchiveAbort(ArchiveReport.Reason.ENTRY_LIMIT, archive.getName());
-				}
 
 				Set<String> duplicates = duplicateNames(catalogue.records());
 				List<Planned> toStream = classify(catalogue.records(), duplicates);
@@ -1198,7 +1243,7 @@ public class Archive implements ConsoleFeatures {
 			if (entry.encrypted()) {
 				throw new ZipException("Encrypted entry: " + entry.name());
 			}
-			if (localHeaderOffset + LOCAL_HEADER_LENGTH > dataEnd) {
+			if (localHeaderOffset < 0 || localHeaderOffset > dataEnd - LOCAL_HEADER_LENGTH) {
 				throw new ZipException("Local header outside the entry data: " + entry.name());
 			}
 
