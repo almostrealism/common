@@ -17,6 +17,7 @@
 package org.almostrealism.studio.midi;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Owned;
 import org.almostrealism.collect.CollectionProducer;
@@ -137,8 +138,9 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 	/**
 	 * The weights, when this instance loaded them itself and so owns them; {@code null} when the
 	 * caller supplied the {@link StateDictionary}, which then stays the caller's to release.
-	 * Released last, after the models that read it. It is only ever read by the release of
-	 * {@link Owned} fields, which is reflective, so it is not private.
+	 * Released last, after the models that read it. Unlike the other owned fields, no code in
+	 * this class reads it; only the reflective release of {@link Owned} fields does, so the
+	 * build's unused-private-field check would reject it if it were private.
 	 */
 	@Owned(order = 2)
 	protected StateDictionary ownedWeights;
@@ -306,7 +308,7 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 					true, config.rmsNormEps, weights.get("lm_head.weight"));
 			this.netTokenCompiledModel = netTokenModel.compile(false);
 		} catch (RuntimeException | Error e) {
-			destroy();
+			Try.runAfterFailure(e, this::destroy);
 			throw e;
 		}
 
@@ -430,8 +432,12 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 						: embedNetToken(newEventTokens[step - 1]);
 
 				netTokenPosition.fill(step);
-				PackedCollection rawLogits = netTokenCompiledModel.forward(tokenInput);
-				if (tokenInput != lastHidden) tokenInput.destroy();
+				PackedCollection rawLogits;
+				try {
+					rawLogits = netTokenCompiledModel.forward(tokenInput);
+				} finally {
+					if (tokenInput != lastHidden) tokenInput.destroy();
+				}
 				if (tokenLogitsListener != null) {
 					tokenLogitsListener.tokenLogits(gen, step, rawLogits);
 				}
