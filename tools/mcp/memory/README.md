@@ -179,16 +179,55 @@ When the file (or the legacy `AR_MEMORY_AUTH_TOKEN`, treated as a delegating
 `Authorization: Bearer <value>`.
 
 A delegating token acts for someone else and states for whom in the
-`X-AR-Workspace-Scopes` header (`*` or a comma-separated list). The effective
-scope is the token's scope intersected with that header. A delegating token
-that sends no header gets an empty scope; a non-delegating token's header is
-ignored. A channel row outside the effective scope is invisible: searches,
-lookups and lists filter it out, a delete answers 404 (the same answer as a
-missing row), and a store or import naming it answers 403. Branch rows are
-not workspace-scoped.
+`X-AR-Workspace-Scopes` header (`*` or a comma-separated list). The claim
+counts only with a valid `X-AR-Workspace-Delegation` header:
+`v1.<expires>.<signature>`, where the signature is the hex HMAC-SHA256, keyed
+by `AR_MEMORY_DELEGATION_SECRET`, of `v1`, the exact scope header value and
+the expiry in Unix seconds, joined by newlines. A delegation may live at most
+five minutes (plus a minute of clock skew). The secret is shared only by
+ar-memory and the delegating services (ar-manager, the controller), so
+holding a delegating bearer token alone does not let a caller choose its
+workspaces. The effective scope is the token's scope intersected with the
+verified claim.
+
+The server fails closed. Each of these gets the empty scope:
+
+- a delegating token that sends no claim;
+- a claim with a delegation that is missing, malformed, expired, too
+  long-lived, signed with another secret or signed for another scope;
+- every delegated claim while `AR_MEMORY_DELEGATION_SECRET` is unset;
+- every request while no token is configured.
+
+A non-delegating token's header is ignored: it acts with its own configured
+scope. A refused claim is logged with the token's label and the reason, never
+the token, the delegation or the secret.
+
+A channel row outside the effective scope is invisible: searches, lookups and
+lists filter it out, a delete answers 404 (the same answer as a missing row),
+and a store or import naming it answers 403. The workspace routes need the
+unrestricted scope. Branch rows are not workspace-scoped.
+
+How each caller authenticates:
+
+| Caller | Token entry | Proof of scope |
+|--------|-------------|----------------|
+| Controller (`MemoryService`) | its own token, `"*"` | Non-delegating: none needed. Delegating (or the legacy shared token): signs `*` with `AR_MEMORY_DELEGATION_SECRET`. |
+| ar-manager (`MemoryHTTPClient`) | delegating, `"*"` | Signs the scope of the caller it acts for. That is a job's workspace for an agent's HMAC job token, or the static token's `workspaceScopes`. |
+| Agents | none | They reach memory only through ar-manager. |
+| Scoped tools (QC census, backfill) | non-delegating, their workspaces | None. |
 
 Clients (`tools/mcp/common/memory_auth.py`) read their token from
-`AR_MEMORY_TOKEN`, falling back to `AR_MEMORY_AUTH_TOKEN`.
+`AR_MEMORY_TOKEN`, falling back to `AR_MEMORY_AUTH_TOKEN`, and sign with
+`AR_MEMORY_DELEGATION_SECRET` when it is set.
+
+## Archived channels
+
+The controller pushes each workspace's archived channel names with the
+workspace set (`PUT /api/workspaces`, `archivedChannels` on each item). It
+pushes at startup, after every workspace change and after every change to a
+channel's archived flag. A store into an archived channel answers 409, and an
+import entry naming one is reported in `errors`. Rows already in the channel
+stay readable.
 
 ## Repo URL Normalization
 

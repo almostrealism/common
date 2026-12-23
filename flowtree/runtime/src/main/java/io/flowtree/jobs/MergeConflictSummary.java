@@ -36,9 +36,13 @@ import java.util.List;
  *                             status order (empty when none)
  * @param dependentConflicts   the dependent repositories whose synchronization
  *                             conflicted (empty when none)
+ * @param dependentLeftovers   the dependent repositories whose branch carries an
+ *                             earlier round's commits the base does not have
+ *                             (empty when none)
  */
 public record MergeConflictSummary(boolean primaryConflict, List<String> primaryConflictFiles,
-                                   List<DependentMergeConflict> dependentConflicts) {
+                                   List<DependentMergeConflict> dependentConflicts,
+                                   List<DependentLeftoverWork> dependentLeftovers) {
     /**
      * Makes the summary genuinely immutable by taking unmodifiable copies of the
      * caller-supplied lists, so a caller cannot mutate the recorded conflicts
@@ -49,11 +53,26 @@ public record MergeConflictSummary(boolean primaryConflict, List<String> primary
      *                             synchronization conflicted
      * @param primaryConflictFiles the primary repository's conflicted files
      * @param dependentConflicts   the dependent repositories whose synchronization conflicted
+     * @param dependentLeftovers   the dependent repositories carrying an earlier round's commits
      */
     public MergeConflictSummary {
         primaryConflictFiles = primaryConflictFiles == null
                 ? List.of() : List.copyOf(primaryConflictFiles);
         dependentConflicts = dependentConflicts == null
                 ? List.of() : List.copyOf(dependentConflicts);
+        dependentLeftovers = dependentLeftovers == null
+                ? List.of() : List.copyOf(dependentLeftovers);
+    }
+
+    /**
+     * Creates a summary with no dependent leftover work.
+     *
+     * @param primaryConflict      whether the primary repository's synchronization conflicted
+     * @param primaryConflictFiles the primary repository's conflicted files
+     * @param dependentConflicts   the dependent repositories whose synchronization conflicted
+     */
+    public MergeConflictSummary(boolean primaryConflict, List<String> primaryConflictFiles,
+                                List<DependentMergeConflict> dependentConflicts) {
+        this(primaryConflict, primaryConflictFiles, dependentConflicts, null);
     }
 }
