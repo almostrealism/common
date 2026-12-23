@@ -13,7 +13,6 @@ moving the code that depends on it.
 
 import base64
 import binascii
-import re
 from typing import Optional
 from urllib.parse import quote
 
@@ -21,53 +20,11 @@ import github_api
 import github_check_status
 import merge_readiness
 import companion_prs
+import pr_reviews
 import private_link_incident
 import review_threads
 import server
 from server import mcp
-
-# GitHub renders a light/dark badge image via a <picture> element with
-# <source> variants in Copilot's PR overview review bodies. It carries no
-# information for an agent reading the body, only markup noise. The badge's
-# shape is exactly two prefers-color-scheme <source> variants plus a
-# fallback <img>, nothing else — a <picture> wrapping anything more (a
-# reviewer's screenshot, descriptive text, extra images) is real content and
-# must survive verbatim.
-_PICTURE_RE = re.compile(r"<picture>(.*?)</picture>", re.DOTALL | re.IGNORECASE)
-_SOURCE_DARK_RE = re.compile(
-    r"<source\b[^>]*media=[\"']\(prefers-color-scheme:\s*dark\)[\"'][^>]*/?>",
-    re.IGNORECASE)
-_SOURCE_LIGHT_RE = re.compile(
-    r"<source\b[^>]*media=[\"']\(prefers-color-scheme:\s*light\)[\"'][^>]*/?>",
-    re.IGNORECASE)
-_IMG_RE = re.compile(r"<img\b[^>]*/?>", re.IGNORECASE)
-_ANY_TAG_RE = re.compile(r"<[^>]+>")
-
-
-def _is_picture_badge(inner: str) -> bool:
-    """True when a <picture> element's content is exactly the light/dark
-    badge shape GitHub embeds: a dark and a light source variant plus a
-    single fallback img, with no other tags or text.
-    """
-    if not _SOURCE_DARK_RE.search(inner) or not _SOURCE_LIGHT_RE.search(inner):
-        return False
-    if _ANY_TAG_RE.sub("", inner).strip():
-        return False
-    return (len(_ANY_TAG_RE.findall(inner)) == 3
-            and len(_IMG_RE.findall(inner)) == 1)
-
-
-def _strip_picture_badges(body: str) -> str:
-    """Remove ``<picture>...</picture>`` badge markup from a review body.
-
-    Only the specific light/dark badge shape is removed (see
-    ``_is_picture_badge``); a ``<picture>`` block carrying a screenshot or
-    other meaningful content is left untouched.
-    """
-    if not isinstance(body, str):
-        return body
-    return _PICTURE_RE.sub(
-        lambda m: "" if _is_picture_badge(m.group(1)) else m.group(0), body)
 
 
 def _resolve_pr_listing(tool: str, pr_number: int, workstream_id: str,
@@ -222,6 +179,7 @@ def github_pr_review_comments(
     full_history: bool = False,
     offset: int = 0,
     limit: int = 0,
+    listing_version: str = "",
 ) -> dict:
     """Get code review comments on a pull request.
 
@@ -264,6 +222,11 @@ def github_pr_review_comments(
         limit: With ``full_history``, how many comments to return, up to
             200; ``0`` (the default) means 100. Must be 0 without
             ``full_history``.
+        listing_version: With ``full_history``, the ``listing_version`` of
+            the first page (offset 0), passed on every later page so the
+            last one can report ``listing_complete``; with companion PRs,
+            each repository's version, comma-separated. Must be empty
+            without ``full_history``.
 
     Each comment carries ``in_reply_to_id``: the id of the comment it replies
     to, or ``None`` for a thread's root comment, and ``thread_root_id``: the
@@ -290,14 +253,21 @@ def github_pr_review_comments(
         changed between them, and must be read again from offset 0), and on
         a truncated page
         ``omitted_before``/``omitted_after``; ``complete`` is True only when
-        the page is the whole history. With companion PRs, each ``prs``
-        entry carries its repository's ``agent_login`` and paging fields,
-        the top-level ``agent_login`` is omitted when they differ, and the
-        top-level ``truncated`` is True when any repository's is.
+        the page is the whole history. ``listing_complete`` is True when the
+        pages read from offset 0 by following ``next_offset`` hold the whole
+        history: on a ``complete`` page, or on the last page when the
+        ``listing_version`` passed is still the listing's (see
+        :func:`review_threads.apply_listing_version`); a version that is no
+        longer current gives ``listing_changed``. With companion PRs, each
+        ``prs`` entry carries its repository's ``agent_login`` and paging
+        fields, the top-level ``agent_login`` is omitted when they differ,
+        the top-level ``truncated`` is True when any repository's is, and
+        the top-level ``listing_complete`` only when every repository's is.
     """
-    if not full_history and (offset or limit):
+    if not full_history and (offset or limit or listing_version):
         return {"ok": False,
-                "error": "offset and limit apply only with full_history=True"}
+                "error": "offset, limit and listing_version apply only with "
+                         "full_history=True"}
     bad_page = review_threads.check_page_request(
         offset, limit, review_threads.HISTORY_MAX_LIMIT)
     if bad_page:
@@ -309,8 +279,9 @@ def github_pr_review_comments(
         return err
     if full_history:
         def fetch(o, r, n):
-            return review_threads.fetch_review_history(
-                o, r, n, include_resolved, offset, limit)
+            return review_threads.apply_listing_version(
+                review_threads.fetch_review_history(
+                    o, r, n, include_resolved, offset, limit), listing_version)
     else:
         def fetch(o, r, n):
             return review_threads.fetch_review_comments(o, r, n, include_resolved)
@@ -330,6 +301,7 @@ def github_pr_reviews(
     offset: int = 0,
     limit: int = 0,
     author: str = "",
+    listing_version: str = "",
 ) -> dict:
     """Get the reviews submitted on a pull request, including their bodies.
 
@@ -374,6 +346,10 @@ def github_pr_reviews(
             returns every review from ``offset`` on, as before.
         author: When set, only reviews by this login (case-insensitive)
             are listed, and ``total`` counts only those.
+        listing_version: The ``listing_version`` of the first page (offset
+            0), passed on every later page so the last one can report
+            ``listing_complete``; with companion PRs, each repository's
+            version, comma-separated.
 
     Returns:
         dict with ok=True, a ``reviews`` list (newest first, each with
@@ -383,9 +359,12 @@ def github_pr_reviews(
         (the page size asked for; ``0`` means every review from ``offset``),
         ``next_offset`` (``None`` on the last page), ``complete`` and
         ``truncated``; a truncated page also carries ``omitted_before`` and
-        ``omitted_after``. Or ok=False with error details.
+        ``omitted_after``. ``listing_version`` digests the filtered listing,
+        and ``listing_complete`` and ``listing_changed`` mean what they mean
+        for ``github_pr_review_comments(full_history=True)``. Or ok=False
+        with error details.
     """
-    bad_page = review_threads.check_page_request(offset, limit, REVIEWS_MAX_LIMIT)
+    bad_page = review_threads.check_page_request(offset, limit, pr_reviews.REVIEWS_MAX_LIMIT)
     if bad_page:
         return bad_page
     owner, repo_name, pr_number, effective_branch, companions, primary_error, err = (
@@ -395,69 +374,11 @@ def github_pr_reviews(
         return err
     return companion_prs.combine(
         "reviews", owner, repo_name, pr_number, effective_branch, companions,
-        lambda o, r, n: _fetch_reviews(o, r, n, head_only, offset, limit, author),
+        lambda o, r, n: review_threads.apply_listing_version(
+            pr_reviews.fetch_reviews(o, r, n, head_only, offset, limit, author),
+            listing_version),
         primary_error=primary_error)
 
-
-REVIEWS_MAX_LIMIT = 100
-"""The largest ``limit`` ``github_pr_reviews`` accepts in one call."""
-
-
-def _fetch_reviews(owner: str, repo: str, pr_number: int, head_only: bool,
-                   offset: int = 0, limit: int = 0, author: str = "") -> dict:
-    """Read one page of the reviews submitted on one pull request.
-
-    Args:
-        owner: Repository owner.
-        repo: Repository name.
-        pr_number: The PR number.
-        head_only: Keep only reviews of the PR's current head commit.
-        offset: Position of the first review of the page.
-        limit: Size of the page; ``0`` means every review from ``offset``.
-        author: Keep only reviews by this login (case-insensitive) when set.
-
-    Returns:
-        ``{"ok": True, "reviews": [...], "count": n, "limit": limit}``
-        (newest first) plus
-        :func:`review_threads.page_fields`, or an error dict.
-    """
-    head_sha = ""
-    if head_only:
-        pr_data = server._github_request("GET", f"/repos/{owner}/{repo}/pulls/{pr_number}")
-        if isinstance(pr_data, dict) and pr_data.get("ok") is False:
-            return pr_data
-        if not isinstance(pr_data, dict):
-            return {"ok": False, "error": "Unexpected response fetching PR"}
-        head_sha = pr_data.get("head", {}).get("sha", "")
-
-    all_reviews = server._list_pr_reviews(owner, repo, pr_number)
-    if not isinstance(all_reviews, list):
-        return all_reviews
-
-    reviews = []
-    for r in all_reviews:
-        commit_id = r.get("commit_id")
-        if head_only and commit_id != head_sha:
-            continue
-        login = (r.get("user") or {}).get("login")
-        if author and (login or "").lower() != author.lower():
-            continue
-        reviews.append({
-            "id": r.get("id"),
-            "user": (r.get("user") or {}).get("login"),
-            "state": r.get("state"),
-            "submitted_at": r.get("submitted_at"),
-            "commit_id": commit_id,
-            "body": _strip_picture_badges(r.get("body", "")),
-        })
-
-    reviews.sort(key=lambda r: r.get("submitted_at") or "", reverse=True)
-    page = reviews[offset:offset + limit] if limit else reviews[offset:]
-    result = {"ok": True, "reviews": page, "count": len(page), "limit": limit,
-              **review_threads.page_fields(len(reviews), offset, len(page))}
-    if author:
-        result["author"] = author
-    return result
 
 @mcp.tool()
 def github_pr_conversation(
