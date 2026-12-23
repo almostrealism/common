@@ -32,8 +32,7 @@ SETTLED = (
 
 CHECK_RUNS = "/repos/o/r/commits/abc/check-runs?per_page=100&page=1"
 
-# A permission named in text: "<Name>: Read-only" or "<Name>: Read and write".
-# TODO(review): prose like "The token needs Actions: Read-only" captures the leading words too.
+# The words before an access level: "<words> <Name>: Read-only" or "... Read and write".
 _NAMED = re.compile(r"([A-Z][A-Za-z ]*?): (?:Read-only|Read and write)")
 
 REFUSAL = {"ok": False,
@@ -42,8 +41,21 @@ REFUSAL = {"ok": False,
 
 
 def named_permissions(text: str) -> list:
-    """Every permission name ``text`` names at an access level."""
-    return _NAMED.findall(text)
+    """Every permission name ``text`` names at an access level.
+
+    The words matched before an access level may include leading prose, as in
+    "The token needs Actions: Read-only". Each match yields its longest
+    trailing run of words that is a listed permission; a match with no such
+    run yields all its words, so a name that is not listed is still reported.
+    """
+    names = []
+    for words in _NAMED.findall(text):
+        parts = words.split()
+        suffixes = (" ".join(parts[start:]) for start in range(len(parts)))
+        names.append(next((suffix for suffix in suffixes
+                           if suffix in github_permissions.REPOSITORY_PERMISSIONS),
+                          words))
+    return names
 
 
 def sample_path(endpoint: str) -> str:
@@ -55,6 +67,32 @@ def sample_path(endpoint: str) -> str:
         path = path.replace(placeholder, value)
     return path.replace("...", "runs") if "/actions/" in path \
         else path.replace("/...", "/42")
+
+
+class NamedPermissionsTest(unittest.TestCase):
+    """The guard reads permission names out of prose without false matches."""
+
+    def test_leading_prose_is_not_part_of_the_name(self):
+        self.assertEqual(named_permissions("The token needs Actions: Read-only."),
+                         ["Actions"])
+        self.assertEqual(named_permissions(
+            "Grant Pull requests: Read and write, then Contents: Read-only"),
+            ["Pull requests", "Contents"])
+
+    def test_the_longest_listed_name_is_taken(self):
+        self.assertEqual(named_permissions("Set Codespaces secrets: Read-only"),
+                         ["Codespaces secrets"])
+        self.assertEqual(named_permissions("Codespaces: Read-only"), ["Codespaces"])
+
+    def test_an_unlisted_name_is_reported(self):
+        self.assertEqual(named_permissions("Checks: Read-only"), ["Checks"])
+        self.assertEqual(named_permissions("The token needs Checks: Read-only"),
+                         ["The token needs Checks"])
+
+    def test_text_without_an_access_level_names_nothing(self):
+        self.assertEqual(named_permissions(""), [])
+        self.assertEqual(named_permissions("Actions: Read"), [])
+        self.assertEqual(named_permissions("actions: Read-only"), [])
 
 
 class PermissionListTest(unittest.TestCase):
