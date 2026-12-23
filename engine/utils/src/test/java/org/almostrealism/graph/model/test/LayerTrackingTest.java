@@ -34,30 +34,8 @@ import java.util.Arrays;
  * while preserving correct output values.
  */
 public class LayerTrackingTest extends TestSuiteBase {
-	/**
-	 * The most measurement rounds {@link #testInferenceTrackingPerformance()} takes before it
-	 * accepts that inference is slower than training by more than
-	 * {@link #INFERENCE_SLOWDOWN_MARGIN}.
-	 */
-	private static final int MEASUREMENT_ROUNDS = 3;
-
-	/**
-	 * How much slower than training, as a fraction of the training time, inference may be in
-	 * {@link #testInferenceTrackingPerformance()} and still pass. The modes differ only by the
-	 * per-layer "Input Record" copies the inference compile skips (and its memory sharing), which
-	 * on Metal costs about as much as it saves, so a difference within this margin is negligible.
-	 *
-	 * <p>Derived from the run-to-run behaviour of the scaled measurement on a Metal host (Apple
-	 * silicon), over 16 runs with the default inference memory sharing: the first-round speedup of
-	 * inference over training ranged from -0.5% to -5.0% (mean -3.3%, standard deviation about
-	 * 1.2%), with one further round at -11.4% that a retry absorbed. With memory sharing disabled
-	 * the range was -1.6% to -6.7%. Over 8 runs of the whole class, the first rounds ranged from
-	 * -6.7% to +0.03%; 2 of them missed the margin and passed on their second round. Inference
-	 * therefore runs a few percent slower than training on Metal, not only by noise. 5% is the
-	 * largest margin allowed for this comparison and the smallest that covers most of that spread.
-	 * A 10% slowdown injected into inference failed every round (-8.7% to -16.1%).</p>
-	 */
-	private static final double INFERENCE_SLOWDOWN_MARGIN = 0.05;
+	/** Text in the name of the operation each layer uses to record its forward-pass input. */
+	private static final String INPUT_RECORD = "(Input Record)";
 
 	/**
 	 * Creates a dense model with two layers.
@@ -155,26 +133,20 @@ public class LayerTrackingTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Tests inference vs training tracking performance.
+	 * Tests that an inference compile drops the per-layer input recording a training compile
+	 * performs, and reports how the two modes compare in speed.
 	 *
-	 * <p>A single forward pass of this model takes well under a millisecond, far too little to
-	 * compare reliably, so each timed sample is a batch of {@code passesPerSample} consecutive
-	 * forward passes of one mode, and each mode is timed for {@code samples} such batches: a few
-	 * seconds of measured time per mode. The model is not enlarged instead, because the dense
-	 * kernels grow quadratically with the layer size while the "Input Record" copies inference
-	 * skips grow linearly, so a larger model would dilute the difference being measured.</p>
+	 * <p>Recording each layer's input for the backward pass is the work a training forward pass
+	 * does that an inference forward pass must not. That property is asserted directly, from the
+	 * operations each compiled forward pass ran as its {@link OperationProfileNode} recorded them:
+	 * the training pass runs one "Input Record" operation per layer and the inference pass none.</p>
 	 *
-	 * <p>Both models are compiled up front and their samples are interleaved, alternating which
-	 * mode runs first, so that load from other activity on the machine falls on both modes alike
-	 * rather than on whichever block of samples it happens to overlap. Each mode is then
-	 * represented by the median of its samples, which a few samples slowed by interference cannot
-	 * move.</p>
-	 *
-	 * <p>Inference passes when it is no slower than training by more than
-	 * {@link #INFERENCE_SLOWDOWN_MARGIN}. A machine saturated by other work can still starve one
-	 * mode for long enough to move its median, so a round that misses the margin is measured
-	 * again, up to {@link #MEASUREMENT_ROUNDS} times in all. A genuine regression, where inference
-	 * is meaningfully slower, misses the margin in every round and still fails.</p>
+	 * <p>The wall-clock comparison is measured and logged, not asserted. The skipped records are
+	 * 512-element copies beside four 512x512 dense kernels; on a GPU backend such as Metal that is
+	 * below run-to-run noise, so which mode is faster there says nothing about whether the
+	 * recording was dropped. Each timed sample is a batch of {@code passesPerSample} consecutive
+	 * forward passes of one mode, the samples of the two modes are interleaved, alternating which
+	 * runs first, and each mode is represented by the median of its samples.</p>
 	 */
 	@Test(timeout = 300000)
 	@TestDepth(1)
@@ -207,36 +179,35 @@ public class LayerTrackingTest extends TestSuiteBase {
 			inferenceCompiled.forward(input);
 		}
 
-		double trainingMs = 0;
-		double inferenceMs = 0;
+		long trainingRecords = trainingProfile.getMetadata().values().stream()
+				.filter(detail -> detail.contains(INPUT_RECORD)).count();
+		long inferenceRecords = inferenceProfile.getMetadata().values().stream()
+				.filter(detail -> detail.contains(INPUT_RECORD)).count();
+		log("inputRecordOperations training=" + trainingRecords + " inference=" + inferenceRecords);
 
-		for (int round = 1; round <= MEASUREMENT_ROUNDS; round++) {
-			long[] trainingTimes = new long[samples];
-			long[] inferenceTimes = new long[samples];
-			for (int i = 0; i < samples; i++) {
-				if (i % 2 == 0) {
-					trainingTimes[i] = timeForward(trainingCompiled, input, passesPerSample);
-					inferenceTimes[i] = timeForward(inferenceCompiled, input, passesPerSample);
-				} else {
-					inferenceTimes[i] = timeForward(inferenceCompiled, input, passesPerSample);
-					trainingTimes[i] = timeForward(trainingCompiled, input, passesPerSample);
-				}
+		long[] trainingTimes = new long[samples];
+		long[] inferenceTimes = new long[samples];
+		for (int i = 0; i < samples; i++) {
+			if (i % 2 == 0) {
+				trainingTimes[i] = timeForward(trainingCompiled, input, passesPerSample);
+				inferenceTimes[i] = timeForward(inferenceCompiled, input, passesPerSample);
+			} else {
+				inferenceTimes[i] = timeForward(inferenceCompiled, input, passesPerSample);
+				trainingTimes[i] = timeForward(trainingCompiled, input, passesPerSample);
 			}
-
-			trainingMs = median(trainingTimes) / 1_000_000.0;
-			inferenceMs = median(inferenceTimes) / 1_000_000.0;
-			double speedup = (trainingMs - inferenceMs) / trainingMs * 100.0;
-
-			log("Round " + round + " training mode:  " + String.format("%.3f", trainingMs) +
-					" ms (median of " + samples + " samples of " + passesPerSample + " passes, total " +
-					String.format("%.2f", Arrays.stream(trainingTimes).sum() / 1e9) + " s)");
-			log("Round " + round + " inference mode: " + String.format("%.3f", inferenceMs) +
-					" ms (median of " + samples + " samples of " + passesPerSample + " passes, total " +
-					String.format("%.2f", Arrays.stream(inferenceTimes).sum() / 1e9) + " s)");
-			log("Speedup: " + String.format("%.2f", speedup) + "%");
-
-			if (withinSlowdownMargin(trainingMs, inferenceMs)) break;
 		}
+
+		double trainingMs = median(trainingTimes) / 1_000_000.0;
+		double inferenceMs = median(inferenceTimes) / 1_000_000.0;
+		double speedup = (trainingMs - inferenceMs) / trainingMs * 100.0;
+
+		log("Training mode:  " + String.format("%.3f", trainingMs) +
+				" ms (median of " + samples + " samples of " + passesPerSample + " passes, total " +
+				String.format("%.2f", Arrays.stream(trainingTimes).sum() / 1e9) + " s)");
+		log("Inference mode: " + String.format("%.3f", inferenceMs) +
+				" ms (median of " + samples + " samples of " + passesPerSample + " passes, total " +
+				String.format("%.2f", Arrays.stream(inferenceTimes).sum() / 1e9) + " s)");
+		log("Speedup: " + String.format("%.2f", speedup) + "%");
 
 		trainingCompiled.destroy();
 		inferenceCompiled.destroy();
@@ -248,20 +219,10 @@ public class LayerTrackingTest extends TestSuiteBase {
 			log("Could not save profiles: " + e.getMessage());
 		}
 
-		Assert.assertTrue(
-				"Inference mode should not be slower than training mode by more than " +
-						String.format("%.1f", INFERENCE_SLOWDOWN_MARGIN * 100.0) + "% (training=" +
-						String.format("%.2f", trainingMs) + "ms, inference=" +
-						String.format("%.2f", inferenceMs) + "ms)",
-				withinSlowdownMargin(trainingMs, inferenceMs));
-	}
-
-	/**
-	 * Returns whether {@code inferenceMs} is no slower than {@code trainingMs} by more than
-	 * {@link #INFERENCE_SLOWDOWN_MARGIN} of {@code trainingMs}.
-	 */
-	private static boolean withinSlowdownMargin(double trainingMs, double inferenceMs) {
-		return inferenceMs <= trainingMs * (1.0 + INFERENCE_SLOWDOWN_MARGIN);
+		Assert.assertEquals("The training forward pass should record the input of every layer",
+				layers, trainingRecords);
+		Assert.assertEquals("The inference forward pass should not record the input of any layer",
+				0, inferenceRecords);
 	}
 
 	/** Returns the median of {@code times}. */
