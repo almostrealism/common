@@ -38,26 +38,55 @@ import io.flowtree.jobs.CodingAgentJobFactory;
  */
 public final class PhaseSwitchOverrides {
 
-    /** The JSON submission body the switches are read from. */
-    private final String body;
+    /** Whether to enforce organizational placement, or {@code null} when the submission does not say. */
+    private final Boolean placement;
+
+    /** Whether to run the object-oriented design review, or {@code null} when the submission does not say. */
+    private final Boolean objectOrientedReview;
+
+    /** Whether to run the HPC design review, or {@code null} when the submission does not say. */
+    private final Boolean hpcDesignReview;
+
+    /** Whether to run the retrospective, or {@code null} when the submission does not say. */
+    private final Boolean retrospective;
+
+    /** Whether to run falsification, or {@code null} when the submission does not say. */
+    private final Boolean falsification;
+
+    /** Whether to collaborate with a peer agent, or {@code null} when the submission does not say. */
+    private final Boolean collaborative;
+
+    /** Whether to run the session under tmux, or {@code null} when the submission does not say. */
+    private final Boolean useTmux;
+
+    /** Whether to run the review phase, or {@code null} when the submission does not say. */
+    private final Boolean review;
 
     /**
-     * Creates the switches a submission body names.
+     * Reads the switches a submission body names.
      *
      * @param body the JSON submission body
      */
     public PhaseSwitchOverrides(String body) {
-        this.body = body;
+        this.placement = named(body, "enforceOrganizationalPlacement");
+        this.objectOrientedReview = named(body, "objectOrientedReviewEnabled");
+        this.hpcDesignReview = named(body, "hpcDesignReviewEnabled");
+        this.retrospective = named(body, "retrospectiveEnabled");
+        this.falsification = named(body, "falsificationEnabled");
+        this.collaborative = named(body, "collaborative");
+        this.useTmux = named(body, "useTmux");
+        this.review = named(body, "reviewEnabled");
     }
 
     /**
-     * Returns the value the submission gives a switch, or {@code null} when it
-     * does not name the switch.
+     * Returns the value a submission body gives a switch, or {@code null} when
+     * it does not name the switch.
      *
+     * @param body  the JSON submission body
      * @param field the switch's field name
      * @return the switch value, or {@code null} when absent
      */
-    private Boolean named(String field) {
+    private static Boolean named(String body, String field) {
         return JsonFieldExtractor.hasField(body, field) ? JsonFieldExtractor.extractBoolean(body, field) : null;
     }
 
@@ -68,21 +97,13 @@ public final class PhaseSwitchOverrides {
      * @param factory the job factory to configure
      */
     public void applyTo(CodingAgentJobFactory factory) {
-        Boolean placement = named("enforceOrganizationalPlacement");
         if (placement != null) factory.setEnforceOrganizationalPlacement(placement);
-        Boolean objectOrientedReview = named("objectOrientedReviewEnabled");
         if (objectOrientedReview != null) factory.setObjectOrientedReviewEnabled(objectOrientedReview);
-        Boolean hpcDesignReview = named("hpcDesignReviewEnabled");
         if (hpcDesignReview != null) factory.setHpcDesignReviewEnabled(hpcDesignReview);
-        Boolean retrospective = named("retrospectiveEnabled");
         if (retrospective != null) factory.setRetrospectiveEnabled(retrospective);
-        Boolean falsification = named("falsificationEnabled");
         if (falsification != null) factory.setFalsificationEnabled(falsification);
-        Boolean collaborative = named("collaborative");
         if (collaborative != null) factory.setCollaborative(collaborative);
-        Boolean useTmux = named("useTmux");
         if (useTmux != null) factory.setUseTmux(useTmux);
-        Boolean review = named("reviewEnabled");
         if (review != null) factory.setReviewEnabled(review);
     }
 }
