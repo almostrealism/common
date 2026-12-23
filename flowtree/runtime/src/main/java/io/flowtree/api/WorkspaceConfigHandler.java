@@ -22,15 +22,15 @@ import fi.iki.elonen.NanoHTTPD.Method;
 import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.JsonFieldExtractor;
 import io.flowtree.github.GitHubProxyHandler;
+import io.flowtree.slack.SlackListener;
+import io.flowtree.submission.PhaseConfigResolver;
+import io.flowtree.workstream.WorkspaceEntry;
+import io.flowtree.workstream.WorkstreamConfig;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.Function;
-import io.flowtree.submission.PhaseConfigResolver;
-import io.flowtree.workstream.WorkspaceEntry;
-import io.flowtree.workstream.WorkstreamConfig;
-import io.flowtree.slack.SlackListener;
 
 /**
  * Handles the workspace config endpoints for {@link FlowTreeApiEndpoint}:
