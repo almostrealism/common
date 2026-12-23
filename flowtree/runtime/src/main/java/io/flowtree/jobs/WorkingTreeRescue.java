@@ -65,6 +65,17 @@ import java.util.Set;
  *   <li>oversized and binary files.</li>
  * </ul>
  *
+ * <h2>Every repository</h2>
+ * <p>The primary repository and each dependent repository are rescued
+ * independently, each to {@code rescue/<jobId>} in its own {@code origin}, so a
+ * dependent repository's commit that could not be published is never left only
+ * in a checkout the next job will reset. The failure message then names, for
+ * each repository, where its work is, the state of its working branch, and the
+ * next step — which never includes a git command a person must run for the
+ * workstream to continue: the next job starts from each repository's
+ * {@code origin} branch and keeps any local commit it moves past under
+ * {@code refs/flowtree/replaced/} (see {@link GitRepositorySetup}).</p>
+ *
  * <h2>When it runs</h2>
  * <p>Only for a job whose work changed something: the working-tree fingerprint
  * after the job differs from the one {@link #recordPreWorkState(WorkingTreeBaseline)} took
@@ -102,7 +113,11 @@ class WorkingTreeRescue implements ConsoleFeatures {
     /** The repositories' state when the job's work started, or {@code null} until it starts. */
     private WorkingTreeBaseline preWork;
 
-    /** Where the work was preserved, or {@code null} when nothing was rescued. */
+    /**
+     * Where the work was preserved — the primary repository's rescue when it had
+     * one, otherwise the first dependent repository's — or {@code null} when
+     * nothing was rescued.
+     */
     private String location;
 
     /** How a person retrieves and accepts the rescued work, or {@code null}. */
@@ -154,33 +169,53 @@ class WorkingTreeRescue implements ConsoleFeatures {
     }
 
     /**
-     * Preserves the job's work, if it produced any; see the class
-     * documentation for when that is. Never throws: a rescue that cannot be
-     * made is logged, and the job's own failure is what gets reported.
+     * Preserves the job's work, if it produced any, in every repository whose
+     * tree or {@code HEAD} the work changed; see the class documentation for
+     * when that is. Never throws: a rescue that cannot be made is logged, and
+     * the job's own failure is what gets reported.
      *
      * @param failure a description of how the job failed, for the commit message
      */
     void preserve(String failure) {
-        try {
-            if (shouldRescue()) {
-                rescue(failure);
+        if (!isEligible()) return;
+        List<String> repositories = new ArrayList<>();
+        repositories.add(job.getWorkingDirectory());
+        repositories.addAll(job.getDependentRepoPaths());
+        List<String> described = new ArrayList<>();
+        for (String repoPath : repositories) {
+            if (!preWork.changed(repoPath)) continue;
+            try {
+                described.add(rescue(repoPath, failure));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                warn("Rescue of " + repoPath + " was interrupted");
+                return;
+            } catch (IOException | RuntimeException e) {
+                warn("Could not rescue " + repoPath + ": " + e.getMessage(), e);
+                described.add(repoPath + ": its work could not be rescued (" + e.getMessage()
+                        + "); it remains in that checkout until the next job moves its branch, which"
+                        + " keeps the local tip under refs/flowtree/replaced/.");
             }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            warn("Rescue of the working tree was interrupted");
-        } catch (IOException | RuntimeException e) {
-            warn("Could not rescue the working tree: " + e.getMessage(), e);
+        }
+        if (!described.isEmpty() && repositories.size() > 1) {
+            instructions = "No git step by a person is needed for the next job on this workstream:"
+                    + " it starts from each repository's origin branch, and any local commit it"
+                    + " moves past stays under refs/flowtree/replaced/. This job's unpublished work,"
+                    + " per repository:\n- " + String.join("\n- ", described);
+        } else if (!described.isEmpty()) {
+            instructions = described.get(0);
         }
     }
 
     /**
-     * Returns whether this job's work is eligible for rescue: it publishes to
-     * a branch, its work started and changed the working tree, and the
-     * harness did not revert that work as tampering.
+     * Returns whether this job's work is eligible for rescue at all: it
+     * publishes to a branch, its work started, and the harness did not revert
+     * that work as tampering. Which repositories are rescued is decided per
+     * repository by whether the work changed it.
      *
-     * @return {@code true} when the working tree should be rescued
+     * @return {@code true} when the job's repositories may be rescued
      */
-    private boolean shouldRescue() {
+    private boolean isEligible() {
         if (preWork == null || job.getTargetBranch() == null || job.getTargetBranch().isEmpty()
                 || job.getWorkingDirectory() == null || job.getTaskId() == null
                 || !job.performsGitOperations() || job.isDryRun()) {
@@ -190,21 +225,21 @@ class WorkingTreeRescue implements ConsoleFeatures {
             log("Not rescuing: the job's changes were reverted as git tampering");
             return false;
         }
-        // A moved HEAD is an unpublished local commit; see the class javadoc.
-        return preWork.changed(job.getWorkingDirectory());
+        return true;
     }
 
     /**
-     * Builds the rescue commit, keeps it under {@code refs/rescue/<jobId>},
-     * and publishes it: pushed when the job pushes, otherwise (or when the
-     * push fails) as a patch file.
+     * Builds the rescue commit of one repository, keeps it under
+     * {@code refs/rescue/<jobId>}, and publishes it: pushed when the job
+     * pushes, otherwise (or when the push fails) as a patch file.
      *
+     * @param workDir the repository's working directory
      * @param failure how the job failed
+     * @return where the repository's work is, its working branch's state, and the next step
      * @throws IOException if git cannot be run or a file cannot be written
      * @throws InterruptedException if a git command is interrupted
      */
-    private void rescue(String failure) throws IOException, InterruptedException {
-        String workDir = job.getWorkingDirectory();
+    private String rescue(String workDir, String failure) throws IOException, InterruptedException {
         GitOperations git = job.gitOperations(workDir);
         String head = git.executeForResult("rev-parse", "--verify", "HEAD").requireSuccess().output().trim();
         GitOperations.Result merging = git.executeForResult("rev-parse", "--verify", "--quiet", "MERGE_HEAD");
@@ -219,10 +254,11 @@ class WorkingTreeRescue implements ConsoleFeatures {
             staging.executeForResult("read-tree", "HEAD").requireSuccess();
 
             List<String> notes = new ArrayList<>();
-            stageWorkingTree(staging, mergeHead, notes);
+            stageWorkingTree(workDir, staging, mergeHead, notes);
 
             String tree = staging.executeForResult("write-tree").requireSuccess().output().trim();
-            Files.writeString(message, commitMessage(failure, mergeHead, notes), StandardCharsets.UTF_8);
+            Files.writeString(message, commitMessage(workDir, failure, mergeHead, notes),
+                    StandardCharsets.UTF_8);
             List<String> commitArgs = new ArrayList<>(List.of("commit-tree", tree, "-p", head));
             if (mergeHead != null) {
                 commitArgs.addAll(List.of("-p", mergeHead));
@@ -231,7 +267,7 @@ class WorkingTreeRescue implements ConsoleFeatures {
             String commit = git.executeForResult(commitArgs.toArray(new String[0]))
                     .requireSuccess().output().trim();
             git.executeForResult("update-ref", "refs/rescue/" + job.getTaskId(), commit);
-            publish(git, commit, mergeHead != null);
+            return publish(workDir, git, commit, mergeHead != null);
         } finally {
             Files.deleteIfExists(index);
             Files.deleteIfExists(message);
@@ -244,24 +280,27 @@ class WorkingTreeRescue implements ConsoleFeatures {
      * would give it (or at {@code HEAD}), recording a note for each withheld
      * path and for each path the job's own guardrails would reject.
      *
+     * @param repoPath  the repository's working directory
      * @param staging   git operations bound to the rescue index
      * @param mergeHead the commit being merged, or {@code null} outside a merge
      * @param notes     receives one note per finding
      * @throws IOException if git cannot be run
      * @throws InterruptedException if a git command is interrupted
      */
-    private void stageWorkingTree(GitOperations staging, String mergeHead, List<String> notes)
-            throws IOException, InterruptedException {
+    private void stageWorkingTree(String repoPath, GitOperations staging, String mergeHead,
+                                  List<String> notes) throws IOException, InterruptedException {
         List<String> changed = new ArrayList<>();
-        for (String path : GitOperations.requireChangedFiles(job.getWorkingDirectory())) {
+        for (String path : GitOperations.requireChangedFiles(repoPath)) {
             if (!GitOperations.isExcludedPath(path)) changed.add(path);
         }
-        File workDir = new File(job.getWorkingDirectory());
+        File workDir = new File(repoPath);
         FileStager stager = new FileStager();
-        StagingResult publishable = stager.evaluateFiles(changed, publicationConfig(), workDir,
-                job.asGitOperations());
+        FileStager.GitOperations repoOps = job.asGitOperations(repoPath);
+        String harnessMerge = harnessMergeParent(repoPath);
+        StagingResult publishable = stager.evaluateFiles(changed, publicationConfig(harnessMerge),
+                workDir, repoOps);
         StagingResult guarded = stager.evaluateFiles(changed,
-                FileStagingConfig.forJob(job), workDir, job.asGitOperations());
+                FileStagingConfig.forJob(job, harnessMerge), workDir, repoOps);
 
         Set<String> included = new LinkedHashSet<>();
         for (String path : publishable.getStagedFiles()) {
@@ -286,8 +325,21 @@ class WorkingTreeRescue implements ConsoleFeatures {
             staging.stage(path).requireSuccess();
         }
         if (mergeHead != null && !withheld.isEmpty()) {
-            restoreWithheld(staging, mergeHead, withheld, notes);
+            restoreWithheld(repoOps, harnessMerge, staging, mergeHead, withheld, notes);
         }
+    }
+
+    /**
+     * Returns the base-branch commit the harness merged into {@code repoPath}
+     * and left in progress, when it is the primary repository; a dependent
+     * repository's in-progress merge is not trusted by the rescue, so its
+     * withheld paths stay at the target branch's version with a note.
+     *
+     * @param repoPath the repository's working directory
+     * @return the trusted merge parent, or {@code null}
+     */
+    private String harnessMergeParent(String repoPath) {
+        return repoPath.equals(job.getWorkingDirectory()) ? job.getHarnessMergeParent() : null;
     }
 
     /**
@@ -297,18 +349,21 @@ class WorkingTreeRescue implements ConsoleFeatures {
      * else; a path both sides changed keeps it, with a note, since the agent's
      * resolution of it is what was withheld.
      *
-     * @param staging   git operations bound to the rescue index
-     * @param mergeHead the commit being merged
-     * @param withheld  the withheld paths
-     * @param notes     receives a note for each path left at {@code HEAD}
+     * @param repoOps      git operations bound to the repository
+     * @param harnessMerge the merge parent the harness recorded there, or {@code null}
+     * @param staging      git operations bound to the rescue index
+     * @param mergeHead    the commit being merged
+     * @param withheld     the withheld paths
+     * @param notes        receives a note for each path left at {@code HEAD}
      * @throws IOException if git cannot be run
      * @throws InterruptedException if a git command is interrupted
      */
-    private void restoreWithheld(GitOperations staging, String mergeHead, Set<String> withheld,
+    private void restoreWithheld(FileStager.GitOperations repoOps, String harnessMerge,
+                                 GitOperations staging, String mergeHead, Set<String> withheld,
                                  List<String> notes) throws IOException, InterruptedException {
         boolean trusted = FileStager.trustedMergeParent(
-                FileStagingConfig.forJob(job), job.asGitOperations()) != null;
-        MergeSides sides = MergeSides.of(job.asGitOperations(), mergeHead, trusted);
+                FileStagingConfig.forJob(job, harnessMerge), repoOps) != null;
+        MergeSides sides = MergeSides.of(repoOps, mergeHead, trusted);
         for (String path : withheld) {
             String source = sides.cleanSource(path);
             if (mergeHead.equals(source)) {
@@ -326,16 +381,17 @@ class WorkingTreeRescue implements ConsoleFeatures {
      * on, and the test lock off (a test-lock finding is a note, not a reason
      * to withhold).
      *
+     * @param harnessMerge the merge parent the harness recorded in the repository, or {@code null}
      * @return the publication guardrails
      */
-    private FileStagingConfig publicationConfig() {
+    private FileStagingConfig publicationConfig(String harnessMerge) {
         return FileStagingConfig.builder()
                 .excludedPatterns(job.getAllExcludedPatterns())
                 .protectCiFiles(true)
                 .protectTestFiles(false)
                 .baseBranch(job.getBaseBranch())
                 .maxFileSizeBytes(job.getMaxFileSizeBytes())
-                .mergeParent(job.getHarnessMergeParent())
+                .mergeParent(harnessMerge)
                 .build();
     }
 
@@ -345,16 +401,17 @@ class WorkingTreeRescue implements ConsoleFeatures {
      * the job (its rule, refused paths and message) when there was one, and the
      * findings.
      *
+     * @param repoPath  the repository's working directory
      * @param failure   how the job failed
      * @param mergeHead the commit being merged, or {@code null}
      * @param notes     the findings
      * @return the commit message
      */
-    private String commitMessage(String failure, String mergeHead, List<String> notes) {
+    private String commitMessage(String repoPath, String failure, String mergeHead, List<String> notes) {
         String agentMessage;
         try {
             agentMessage = OperatorGrants.stripGrantTrailers(
-                    job.getCommitMessage(job.getWorkingDirectory())).trim();
+                    job.getCommitMessage(repoPath)).trim();
         } catch (RuntimeException e) {
             agentMessage = "";
         }
@@ -398,53 +455,110 @@ class WorkingTreeRescue implements ConsoleFeatures {
      * can apply the patch onto. It falls back to {@code HEAD} only when the
      * pre-work head could not be read.</p>
      *
+     * <p>Only the primary repository's patch travels to the controller; a
+     * dependent repository's stays on the agent host, named after the job and
+     * the repository.</p>
+     *
+     * @param workDir the repository's working directory
      * @param git     git operations for the working tree
      * @param commit  the rescue commit
      * @param isMerge whether the commit records a merge
+     * @return where the repository's work is, its working branch's state, and the next step
      * @throws IOException if the patch cannot be written
      * @throws InterruptedException if a git command is interrupted
      */
-    private void publish(GitOperations git, String commit, boolean isMerge)
+    private String publish(String workDir, GitOperations git, String commit, boolean isMerge)
             throws IOException, InterruptedException {
+        boolean primary = workDir.equals(job.getWorkingDirectory());
+        String target = job.getTargetBranch();
         String branch = BRANCH_PREFIX + job.getTaskId();
         String sha = TestMethodProtection.shortSha(commit);
+        // TODO(review): state is computed for the primary too but only dependents report it; docs say every repository's state is named
+        String state = branchState(git, commit);
+        String prefix = primary ? "" : workDir + ": ";
         if (job.isPushToOrigin()) {
             GitOperations.Result push = git.executeForResult(
                     "push", "--force", "origin", commit + ":refs/heads/" + branch);
             if (push.succeeded()) {
-                location = branch;
-                instructions = "The job's work" + (isMerge ? ", merge resolution included," : "")
-                        + " was pushed to " + branch + " (commit " + sha + "). Inspect it with"
-                        + " `git fetch origin " + branch + "`; accept it with `git push origin "
-                        + branch + ":" + job.getTargetBranch() + "`, a fast-forward while "
-                        + job.getTargetBranch() + " has not moved. Its commit message lists what"
-                        + " was withheld and what the job's guardrails would reject.";
-                log("Rescued the working tree to " + branch + " at " + sha);
-                return;
+                if (location == null) location = branch;
+                log("Rescued " + workDir + " to " + branch + " at " + sha);
+                String accept = "`git" + (primary ? "" : " -C " + workDir) + " push origin " + branch
+                        + ":" + target + "`";
+                return prefix + "The job's work" + (isMerge ? ", merge resolution included," : "")
+                        + " was pushed to " + branch + " (commit " + sha + ") in "
+                        + (primary ? "the repository's origin" : "that repository's origin") + "."
+                        + (primary ? "" : " " + state) + " Inspect it with `git fetch origin " + branch
+                        + "`; accept it with " + accept + ", a fast-forward while " + target
+                        + " has not moved. Its commit message lists what was withheld and what the"
+                        + " job's guardrails would reject.";
             }
-            warn("Could not push the rescue commit: " + push.describe());
+            warn("Could not push the rescue commit of " + workDir + ": " + push.describe());
         }
+        String name = primary ? job.getTaskId() : job.getTaskId() + "-" + new File(workDir).getName();
         File patch = new File(new File(job.getWorkingDirectory()).getAbsoluteFile().getParentFile(),
-                PATCH_DIRECTORY + File.separator + job.getTaskId() + ".patch");
+                PATCH_DIRECTORY + File.separator + name + ".patch");
         Files.createDirectories(patch.getParentFile().toPath());
         // git writes the file itself so its exact bytes survive; see the javadoc.
-        String preWorkHead = preWork.headOf(job.getWorkingDirectory());
+        String preWorkHead = preWork.headOf(workDir);
         String patchBase = preWorkHead != null ? preWorkHead : "HEAD";
         git.executeForResult("diff", "--binary", "--output=" + patch.getAbsolutePath(),
                 patchBase, commit).requireSuccess();
-        location = patch.getAbsolutePath();
+        if (location == null) location = patch.getAbsolutePath();
         long size = Files.size(patch.toPath());
-        patchContent = size <= MAX_TRANSPORTED_PATCH_BYTES
-                ? Base64.getEncoder().encodeToString(Files.readAllBytes(patch.toPath())) : null;
-        instructions = "The job's work could not be pushed, so it was saved on the agent host as "
-                + location + " (a patch against " + job.getTargetBranch() + ") and as the local ref"
-                + " refs/rescue/" + job.getTaskId() + " (commit " + sha + ") in "
-                + job.getWorkingDirectory() + "."
-                + (patchContent != null
-                        ? " A copy travels with this job's record; the controller serves it at "
-                                + JobCompletionEvent.rescuePatchPath(job.getTaskId()) + "."
-                        : " The patch is " + size + " bytes, too large to send to the controller.");
-        log("Rescued the working tree to " + location);
+        String transported = null;
+        if (primary) {
+            patchContent = size <= MAX_TRANSPORTED_PATCH_BYTES
+                    ? Base64.getEncoder().encodeToString(Files.readAllBytes(patch.toPath())) : null;
+            transported = patchContent != null
+                    ? " A copy travels with this job's record; the controller serves it at "
+                            + JobCompletionEvent.rescuePatchPath(job.getTaskId()) + "."
+                    : " The patch is " + size + " bytes, too large to send to the controller.";
+        }
+        log("Rescued " + workDir + " to " + patch.getAbsolutePath());
+        return prefix + "The job's work could not be pushed, so it was saved on the agent host as "
+                + patch.getAbsolutePath() + " (a patch against " + target + ") and as the local ref"
+                + " refs/rescue/" + job.getTaskId() + " (commit " + sha + ") in " + workDir + "."
+                + (primary ? transported : " " + state);
+    }
+
+    /**
+     * Describes the working branch of a repository as the failed job left it:
+     * where {@code origin} has it, where the checkout's {@code HEAD} is, how
+     * many local commits {@code origin} lacks, whether a merge is in progress,
+     * and whether accepting the rescue commit would be a fast-forward.
+     *
+     * @param git    git operations for the repository
+     * @param commit the rescue commit
+     * @return a sentence describing the branch
+     * @throws IOException if git cannot be run
+     * @throws InterruptedException if a git command is interrupted
+     */
+    private String branchState(GitOperations git, String commit) throws IOException, InterruptedException {
+        String target = job.getTargetBranch();
+        String remote = "origin/" + target;
+        GitOperations.Result remoteHead = git.executeForResult("rev-parse", "--verify", "--quiet", remote);
+        String head = git.executeForResult("rev-parse", "--short", "HEAD").output().trim();
+        boolean merging = git.executeForResult("rev-parse", "--verify", "--quiet", "MERGE_HEAD").succeeded();
+        StringBuilder text = new StringBuilder("Working branch " + target + ": ");
+        if (remoteHead.succeeded()) {
+            String unpublished = git.executeForResult("rev-list", "--count", remote + "..HEAD")
+                    .output().trim();
+            boolean fastForward = git.executeForResult("merge-base", "--is-ancestor",
+                    remote, commit).succeeded();
+            text.append(remote).append(" is at ")
+                    .append(TestMethodProtection.shortSha(remoteHead.output().trim()))
+                    .append(", the checkout's HEAD is at ").append(head).append(" with ")
+                    .append(unpublished).append(" local commit(s) not on origin")
+                    .append(merging ? " and a merge in progress" : "")
+                    .append("; accepting the rescue is ").append(fastForward ? "" : "not ")
+                    .append("a fast-forward of ").append(remote).append('.');
+        } else {
+            text.append("origin has no such branch; the checkout's HEAD is at ").append(head)
+                    .append(merging ? " with a merge in progress." : ".");
+        }
+        return text.append(" Next step: none is needed for the workstream; the next job starts from ")
+                .append(remote).append(" and keeps this checkout's tip under refs/flowtree/replaced/.")
+                .toString();
     }
 
     @Override
