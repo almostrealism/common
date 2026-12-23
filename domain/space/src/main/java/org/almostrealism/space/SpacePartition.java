@@ -388,7 +388,6 @@ public class SpacePartition<T extends ShadableSurface> extends SurfaceGroup<T> {
 		public void appendSurfaces(List<Intersectable> target) {
 			if (this.surfaces != null) {
 				for (int index : this.surfaces) {
-					// TODO(review): deprecated getSurface logs once per surface on every intersectAt call; use a non-logging accessor
 					target.add(SpacePartition.this.getSurface(index));
 				}
 			}
