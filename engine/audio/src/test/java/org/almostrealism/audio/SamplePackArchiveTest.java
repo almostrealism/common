@@ -49,7 +49,6 @@ import java.util.zip.ZipOutputStream;
  * re-import is idempotent by content identity. Each archive is built in the test
  * with {@link ZipOutputStream}; no binary fixtures are checked in.
  */
-// TODO(review): split still partial (fixtures moved to base, class ~1480 lines); create focused test classes.
 public class SamplePackArchiveTest extends SamplePackArchiveTestBase {
 
 	/** The number of frames in each fixture WAV (~0.1 s at 44.1 kHz). */
