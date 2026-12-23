@@ -18,6 +18,7 @@ package org.almostrealism.ml.qwen3;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.dsl.PdslLoader;
@@ -200,7 +201,7 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 			return new Qwen3OmniCaptioner(checkpoint, audio, decoder, tokenizer, encoderProgram,
 					maxSamples, tokens, audioToken, endToken);
 		} catch (RuntimeException | Error e) {
-			Destroyable.releaseOnFailure(e, checkpoint::destroy);
+			Try.runAfterFailure(e, checkpoint::destroy);
 			throw e;
 		}
 	}
@@ -542,6 +543,6 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 */
 	@Override
 	public void destroy() {
-		Destroyable.releaseAll(List.<Runnable>of(super::destroy, checkpoint::destroy));
+		Try.runAll(List.<Runnable>of(super::destroy, checkpoint::destroy));
 	}
 }

@@ -22,19 +22,17 @@ through the module so the test suite's patches apply.
 """
 
 import json
-import re
 from typing import Optional
 from urllib.parse import quote, urlencode
 
 import server
 from server import mcp
 
-# The channel naming rule. The controller's ChannelName value type owns it;
-# ar-memory and this module repeat it so a malformed name is refused early.
-CHANNEL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,62}$")
-
-# Prefixes reserved for workstream and job handles.
-RESERVED_CHANNEL_PREFIXES = ("ws-", "job-")
+# The channel naming rule lives in tools/mcp/common/channel_name.py, shared
+# with ar-memory; it is re-exported here for this module's callers.
+from channel_name import (  # noqa: E402,F401
+    CHANNEL_NAME_RE, RESERVED_CHANNEL_PREFIXES, normalize_channel_name,
+)
 
 # Suffix on a ``subscribed_channels`` entry that opts the subscription in to
 # Slack delivery of channel messages.
@@ -42,30 +40,6 @@ SLACK_SUFFIX = "+slack"
 
 # Workstream configuration limits, enforced again by the controller.
 MAX_SUBSCRIPTIONS = 20
-
-
-def normalize_channel_name(name: str) -> str:
-    """Case-fold and trim a channel name, then check it against the rule.
-
-    Args:
-        name: The channel name as the caller supplied it.
-
-    Returns:
-        The normalized name.
-
-    Raises:
-        ValueError: If the name breaks the rule or uses a reserved prefix.
-    """
-    normalized = (name or "").strip().lower()
-    if not CHANNEL_NAME_RE.match(normalized):
-        raise ValueError(
-            f"invalid channel name {name!r}: a FlowTree memory channel name "
-            f"must match {CHANNEL_NAME_RE.pattern}")
-    for prefix in RESERVED_CHANNEL_PREFIXES:
-        if normalized.startswith(prefix):
-            raise ValueError(
-                f"invalid channel name {name!r}: the prefix {prefix!r} is reserved")
-    return normalized
 
 
 def parse_channel_list(raw: str, allow_slack_suffix: bool = False) -> Optional[list]:

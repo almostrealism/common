@@ -400,7 +400,7 @@ public class PatternLayerManagerTest extends TestSuiteBase implements AudioTestF
 	 * {@code destroy()} releases the manager-owned automation parameter collections even when
 	 * the note-audio cache fails to tear down. The cache is released first, so a failing
 	 * cache entry previously stranded the automation parameters behind the rethrown failure;
-	 * aggregating the independent releases through {@code Destroyable.releaseAll} frees them
+	 * aggregating the independent releases through {@code Try.runAll} frees them
 	 * regardless, and the original cache failure is the one rethrown.
 	 */
 	@Test(timeout = 120000)

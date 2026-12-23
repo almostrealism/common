@@ -273,6 +273,52 @@ public class RemediationRepeatPassTest extends TestSuiteBase {
     }
 
     /**
+     * A pass a person requested is never skipped as a repeat: not of a pass still
+     * unsettled, not of a settled one, and not while a thread waits. It is
+     * counted and recorded as the last dispatch, so an automated repeat of it is
+     * still skipped afterwards.
+     */
+    @Test(timeout = 30000)
+    public void aPersonsRequestedPassIsNeverARepeat() throws Exception {
+        File dir = Files.createTempDirectory("remediation-repeat").toFile();
+        RemediationStateStore store = newStore(dir);
+        try {
+            assertSame(RemediationStateStore.Decision.DISPATCH,
+                    store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD), "d1"));
+            assertSame("an automated repeat of an unsettled pass is skipped",
+                    RemediationStateStore.Decision.ALREADY_REVIEWED,
+                    store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD), "dx"));
+            assertSame("a person's repeat of an unsettled pass dispatches",
+                    RemediationStateStore.Decision.DISPATCH,
+                    store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD), "d2", true));
+            assertEquals("d2", store.get("ws").getLastDispatchId());
+
+            store.registerJob(new RemediationPass("person-1", "ws", "c1", "d2"));
+            assertTrue(store.completeJob("person-1", "ws", "b", null, true, true).isLastPassSettled());
+            assertSame("an automated repeat of the person's settled pass is skipped as settled",
+                    RemediationStateStore.Decision.ALREADY_SETTLED,
+                    store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD)));
+            assertSame("a person's repeat of a settled pass dispatches",
+                    RemediationStateStore.Decision.DISPATCH,
+                    store.evaluateSubmission("ws", 10, "c1", activity(REVIEW, OLD_THREAD), "d3", true));
+            assertFalse("the person's new pass has not ended", store.get("ws").isLastPassSettled());
+
+            store.registerJob(new RemediationPass("person-2", "ws", "c1", "d3"));
+            store.completeJob("person-2", "ws", "b", null, true, true);
+            ReviewActivity waiting = new ReviewActivity(REVIEW, Set.of(OLD_THREAD), Set.of(OLD_THREAD));
+            assertSame("an automated repeat while a thread waits is unanswered",
+                    RemediationStateStore.Decision.UNANSWERED_THREADS,
+                    store.evaluateSubmission("ws", 10, "c1", waiting));
+            assertSame("a person's repeat while a thread waits dispatches",
+                    RemediationStateStore.Decision.DISPATCH,
+                    store.evaluateSubmission("ws", 10, "c1", waiting, "d4", true));
+            assertEquals("each person's pass restarts the count at one", 1, store.get("ws").getPassCount());
+        } finally {
+            store.close();
+        }
+    }
+
+    /**
      * A pass that failed, or was cancelled, without committing does not settle
      * the loop: its repeat is skipped as {@code ALREADY_REVIEWED}, never as
      * {@code ALREADY_SETTLED}, so a failed review is not taken for a clean one.

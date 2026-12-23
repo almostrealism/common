@@ -179,7 +179,7 @@ import java.util.stream.IntStream;
  *
  * <h3>Memory Access Patterns</h3>
  * <ul>
- *   <li><strong>Direct Access:</strong> When delegation ordering is null, access is O(1)
+ *   <li><strong>Direct Access:</strong> When {@link #getMemOrdering()} is null, access is O(1)
  *       with minimal overhead</li>
  *   <li><strong>Ordered Access:</strong> With {@link TraversalOrdering}, each access incurs
  *       index mapping overhead - prefer bulk operations ({@link #toArray()}) for better

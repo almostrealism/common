@@ -1001,6 +1001,7 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 		String id = j.getTaskId();
 		String label = id != null ? id : j.getClass().getSimpleName();
 		this.displayMessage("Relaying job " + label + " to peer " + c);
+		NodeProxy peer = c.getNodeProxy();
 
 		try {
 			c.sendJob(j);
@@ -1016,6 +1017,7 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 			return false;
 		}
 
+		if (this.parent != null) this.parent.getHandOffs().record(id, peer, Instant.now());
 		this.totalRelay++;
 		if (totalRelay % 20 == 0) this.displayMessage("Relayed 20 jobs.");
 		else if (totalRelay == 1) this.displayMessage("Relayed first job.");
@@ -1122,6 +1124,22 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 			}
 		}
 		return false;
+	}
+
+	/**
+	 * Adds the task id of every job this node holds — queued, or running on its worker — to
+	 * {@code ids}, so its group can report which jobs it holds.
+	 *
+	 * @param ids  receives the task ids; a job without one is skipped
+	 */
+	public void appendHeldTaskIds(Set<String> ids) {
+		synchronized (this.jobs) {
+			for (Job j : this.jobs) {
+				if (j.getTaskId() != null) ids.add(j.getTaskId());
+			}
+		}
+		Job running = this.currentJob;
+		if (running != null && running.getTaskId() != null) ids.add(running.getTaskId());
 	}
 
 	/**

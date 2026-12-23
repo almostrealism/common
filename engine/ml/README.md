@@ -179,8 +179,10 @@ int nextToken = generator.next();
 ```java
 import org.almostrealism.ml.qwen3.Qwen3Tokenizer;
 
-// Load tokenizer
+// Load tokenizer from an exported tokenizer.bin (merges.txt beside it)...
 Qwen3Tokenizer tokenizer = new Qwen3Tokenizer("/path/to/tokenizer.bin");
+// ...or from a Hugging Face checkpoint directory (vocab.json, merges.txt, tokenizer_config.json)
+Qwen3Tokenizer fromCheckpoint = Qwen3Tokenizer.fromCheckpoint("/path/to/checkpoint");
 
 // Encode text to token IDs (addBos, addEos)
 String text = "Hello, world!";
@@ -301,6 +303,7 @@ public class StateDictionary implements WeightGroup, Destroyable {
     public PackedCollection require(String key);   // fails, naming the closest keys
     public StateDictionary group(String name);     // non-owning view of the keys under name
     public List<String> members();                 // first segments of the keys (layers numerically)
+    public CollectionProducer stacked(String key); // (WeightGroup) each member's weight key as rows of one producer
 
     @Override
     public void destroy();  // Cleanup resources
@@ -444,6 +447,8 @@ public class AutoregressiveModel<T> implements Destroyable {
     public void setTemperature(double temperature);
     public void setTopP(double topP);  // nucleus sampling threshold in (0, 1]; default 1.0
     public T next();  // Generate next token
+    // reset, feed the prompt, then generate until limit tokens or one that stop accepts (included)
+    public List<T> generate(T[] prompt, int limit, Predicate<T> stop);
 }
 ```
 

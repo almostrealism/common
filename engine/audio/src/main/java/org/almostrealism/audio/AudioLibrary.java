@@ -21,7 +21,6 @@ import org.almostrealism.audio.data.DynamicWaveDataProvider;
 import org.almostrealism.audio.data.FileWaveDataProvider;
 import org.almostrealism.audio.data.FileWaveDataProviderNode;
 import org.almostrealism.audio.data.ContentGroups;
-import org.almostrealism.audio.data.ContentIndex;
 import org.almostrealism.audio.data.FileWaveDataProviderTree;
 import org.almostrealism.audio.data.WaveDataProvider;
 import org.almostrealism.audio.data.WaveDetails;
@@ -30,7 +29,6 @@ import org.almostrealism.audio.data.WaveDetailsStore;
 import org.almostrealism.audio.data.WaveDetailsJob;
 import org.almostrealism.audio.data.WaveDetailsJobQueue;
 import org.almostrealism.audio.similarity.AudioSimilarityGraph;
-import org.almostrealism.audio.similarity.IncrementalSimilarityComputation;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.audio.similarity.PrototypeIndexData;
 import org.almostrealism.audio.similarity.SimilarityLayout;
@@ -43,7 +41,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -58,7 +55,6 @@ import java.util.function.DoubleConsumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -138,11 +134,8 @@ public class AudioLibrary implements ConsoleFeatures {
 	/** Default maximum number of {@link WaveDetails} held in the in-memory cache. */
 	public static int DEFAULT_DETAIL_CACHE_CAPACITY = 1000;
 
-	/** The file tree providing access to audio files in the library directory. */
-	private final FileWaveDataProviderTree<? extends Supplier<FileWaveDataProvider>> root;
-
-	/** Where each identifier's content is, once the tree has been indexed. */
-	private final ContentIndex fileIndex = new ContentIndex();
+	/** The audio files in the library directory, and where each identifier's content is. */
+	private final LibraryFiles files;
 
 	/** Target sample rate for audio analysis. */
 	private final int sampleRate;
@@ -228,7 +221,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 */
 	public AudioLibrary(FileWaveDataProviderTree<? extends Supplier<FileWaveDataProvider>> root,
 						int sampleRate, WaveDetailsStore store) {
-		this.root = root;
+		this.files = new LibraryFiles(root);
 		this.sampleRate = sampleRate;
 		this.store = store;
 		this.identifiers = new HashMap<>();
@@ -289,7 +282,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/** Returns the file provider tree that this library is rooted in. */
-	public FileWaveDataProviderTree<? extends Supplier<FileWaveDataProvider>> getRoot() { return root; }
+	public FileWaveDataProviderTree<? extends Supplier<FileWaveDataProvider>> getRoot() { return files.getRoot(); }
 
 	/** Returns the target sample rate for audio analysis, in Hz. */
 	public int getSampleRate() { return sampleRate; }
@@ -520,12 +513,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * @see WaveDataProvider#getIdentifier()
 	 */
 	public WaveDataProvider find(String identifier) {
-		return root.children()
-				.map(Supplier::get)
-				.filter(Objects::nonNull)
-				.filter(f -> Objects.equals(identifier, f.getIdentifier()))
-				.findFirst()
-				.orElse(null);
+		return files.find(identifier);
 	}
 
 	/**
@@ -538,16 +526,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 *         identifier is blank, unknown, or names a file that is gone
 	 */
 	public File fileFor(String identifier) {
-		if (identifier == null || identifier.isBlank()) return null;
-
-		File indexed = fileIndex.fileFor(identifier);
-		if (indexed != null) return indexed;
-
-		WaveDataProvider provider = find(identifier);
-		if (provider == null) return null;
-
-		File file = new File(provider.getKey());
-		return file.isFile() ? file : null;
+		return files.fileFor(identifier);
 	}
 
 	/**
@@ -560,7 +539,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * @return the file backing it, or {@code null} if the index cannot say
 	 */
 	public File indexedFileFor(String identifier) {
-		return fileIndex.fileFor(identifier);
+		return files.getIndex().fileFor(identifier);
 	}
 
 	/**
@@ -578,9 +557,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * @return the number of identifiers indexed
 	 */
 	public int indexFiles() {
-		ContentIndex.Builder index = fileIndex.builder();
-		root.children().map(Supplier::get).filter(Objects::nonNull).forEach(index::record);
-		return index.install();
+		return files.indexFiles();
 	}
 
 	/**
@@ -592,10 +569,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * @return the content identifier it was indexed under, or {@code null} if none
 	 */
 	public String indexFile(File file) {
-		if (file == null) return null;
-		String identifier = new FileWaveDataProvider(file).getIdentifier();
-		fileIndex.put(identifier, file);
-		return identifier;
+		return files.indexFile(file);
 	}
 
 	/**
@@ -610,16 +584,14 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * @param file the file to forget; {@code null} forgets nothing
 	 */
 	public void forgetFile(File file) {
-		if (file == null) return;
-		FileWaveDataProvider.forgetFile(file);
-		fileIndex.forget(file);
+		files.forget(file);
 	}
 
 	/**
 	 * Discards the identifier index, returning {@link #fileFor} to searching
 	 * the tree for every lookup.
 	 */
-	public void clearFileIndex() { fileIndex.clear(); }
+	public void clearFileIndex() { files.getIndex().clear(); }
 
 	/**
 	 * Returns a read-only view of which indexed files share content, answered from the
@@ -628,7 +600,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 *
 	 * @return the groups of files recorded under the same content identifier
 	 */
-	public ContentGroups getContentGroups() { return fileIndex; }
+	public ContentGroups getContentGroups() { return files.getIndex(); }
 
 	/**
 	 * Returns how many times the index has been replaced, so anything derived from it
@@ -637,7 +609,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 *
 	 * @return the current generation of the index
 	 */
-	public long getIndexGeneration() { return fileIndex.getGeneration(); }
+	public long getIndexGeneration() { return files.getIndex().getGeneration(); }
 
 	/**
 	 * Returns how many identifiers are currently indexed, or {@code -1} when
@@ -645,7 +617,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 *
 	 * @return the size of the index, or {@code -1}
 	 */
-	public int getIndexedFileCount() { return fileIndex.size(); }
+	public int getIndexedFileCount() { return files.getIndex().size(); }
 
 	/**
 	 * Adds pre-computed {@link WaveDetails} to this library.
@@ -1287,28 +1259,6 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
-	 * Computes all pairwise similarities incrementally using approximate filtering.
-	 *
-	 * <p>This method uses a two-phase approach: first computing fast approximate
-	 * similarity using mean-pooled feature embeddings, then only computing exact
-	 * per-frame cosine similarity for pairs above the given threshold. This
-	 * typically eliminates 80-90% of expensive exact comparisons while producing
-	 * a similarity graph suitable for community detection.</p>
-	 *
-	 * <p>Existing similarity values are preserved; only missing pairs above the
-	 * approximate threshold are computed.</p>
-	 *
-	 * @param approximateThreshold minimum approximate cosine similarity for
-	 *        a pair to receive exact computation (recommended: 0.3)
-	 * @return the computation result with timing and filtering statistics
-	 * @see IncrementalSimilarityComputation
-	 */
-	public IncrementalSimilarityComputation.Result computeAllSimilaritiesIncremental(
-			double approximateThreshold) {
-		return new IncrementalSimilarityComputation(factory, allDetails().toList(), approximateThreshold).compute();
-	}
-
-	/**
 	 * Scans the file tree for audio files that have not yet been analyzed (including
 	 * any whose features belong only to another model) and submits background jobs
 	 * to compute their WaveDetails.
@@ -1340,28 +1290,15 @@ public class AudioLibrary implements ConsoleFeatures {
 
 			CompletableFuture<Void> future = new CompletableFuture<>();
 
-			// Indexed here rather than by a walk of its own: this walk already
-			// visits every provider and asks each for its identifier.
-			ContentIndex.Builder index = fileIndex.builder();
-			List<WaveDataProvider> recompute = new ArrayList<>();
-			// Content under several paths is queued once, so "n of N" counts items; unreadable files (null id) each count.
-			Set<String> queued = new HashSet<>();
-
-			root.children().forEach(f -> {
-				FileWaveDataProvider provider = f.get();
-				if (provider == null) return;
-
-				String identifier = index.record(provider);
-				if (!completeIdentifiers.contains(identifier) && (identifier == null || queued.add(identifier))) recompute.add(provider);
-			});
-
-			index.install();
+			// The walk for unanalysed files also rebuilds the index, so the tree is visited once.
+			LibraryFiles.Scan scan = files.rescan(completeIdentifiers::contains);
+			List<WaveDataProvider> recompute = new ArrayList<>(scan.unanalysed());
 
 			// A stale record with no file is recomputed from stored data only when it
 			// is a persistent item that never needed a file (a drawing or generated
 			// source); an orphaned non-persistent file record is skipped, not resynthesised.
 			stale.stream()
-					.filter(id -> !index.contains(id))
+					.filter(id -> !scan.found().contains(id))
 					.map(records::resolve)
 					.filter(d -> d != null && d.isPersistent())
 					.map(d -> resolveProvider(d.getIdentifier()))
@@ -1411,10 +1348,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 */
 	public void cleanup(Predicate<String> preserve) {
 		// Identify current library files
-		Set<String> activeIds = root.children()
-				.map(Supplier::get).filter(Objects::nonNull)
-				.map(WaveDataProvider::getIdentifier).filter(Objects::nonNull)
-				.collect(Collectors.toSet());
+		Set<String> activeIds = files.identifiers();
 
 		// Exclude persistent entries and those associated with active files or otherwise explicitly preserved
 		records.removeUnreferenced(activeIds, preserve);

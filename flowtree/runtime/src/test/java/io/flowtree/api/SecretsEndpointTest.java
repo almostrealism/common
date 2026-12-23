@@ -350,6 +350,17 @@ public class SecretsEndpointTest extends TestSuiteBase {
         assertEquals(403, conn.getResponseCode());
     }
 
+    /** PUT /api/secrets/{name} without a body returns the endpoint's 400 rejection. */
+    @Test(timeout = 10000)
+    public void testAdminCreateWithoutBodyReturns400() throws Exception {
+        HttpURLConnection conn = openPut(
+                "/api/secrets/aws-prod?workspace_id=" + WORKSPACE_A,
+                SHARED_SECRET, "");
+        assertEquals(400, conn.getResponseCode());
+        assertEquals("application/json", conn.getContentType());
+        assertEquals("{\"ok\":false,\"error\":\"Missing request body\"}", readErrorBody(conn));
+    }
+
     // ----------------------------------------------------------------
     // Admin delete endpoint tests
     // ----------------------------------------------------------------
