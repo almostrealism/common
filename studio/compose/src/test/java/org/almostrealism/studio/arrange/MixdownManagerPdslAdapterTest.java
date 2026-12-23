@@ -16,7 +16,7 @@
 
 package org.almostrealism.studio.arrange;
 
-import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.error.Try;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.scope.ScopeSettings;
 import org.almostrealism.audio.CellFeatures;
@@ -127,7 +127,7 @@ public class MixdownManagerPdslAdapterTest extends TestSuiteBase implements Cell
 	 */
 	@After
 	public void restoreFlags() {
-		Destroyable.releaseAll(List.of(this::releaseFixture, restoreFlags));
+		Try.runAll(List.of(this::releaseFixture, restoreFlags));
 	}
 
 	/**
@@ -154,7 +154,7 @@ public class MixdownManagerPdslAdapterTest extends TestSuiteBase implements Cell
 		efx = null;
 		adapter = null;
 		genomeParams = null;
-		Destroyable.releaseAll(releases);
+		Try.runAll(releases);
 	}
 
 	/**

@@ -17,6 +17,7 @@
 package org.almostrealism.studio;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.CodeFeatures;
@@ -883,7 +884,7 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 			 * so it is left untouched here.
 			 *
 			 * <p>These releases are independent, so they are aggregated with
-			 * {@link Destroyable#releaseAll(Iterable)}: a failure in any one of them still
+			 * {@link Try#runAll(Iterable)}: a failure in any one of them still
 			 * runs the rest, so a cleanup-path exception cannot strand the remaining native
 			 * resources. The first failure is rethrown with any later ones suppressed.</p>
 			 */
@@ -894,7 +895,7 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 				for (PdslSide side : sides) releases.add(side::destroy);
 				releases.add(bufferFrameIndex::destroy);
 				for (PackedCollection fx : fxStemSum) releases.add(fx::destroy);
-				Destroyable.releaseAll(releases);
+				Try.runAll(releases);
 			}
 		};
 		} catch (RuntimeException | Error constructionFailure) {
@@ -904,19 +905,16 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 	}
 
 	/**
-	 * Releases a construction rollback list in reverse order, attaching any cleanup failure
-	 * to the construction failure that triggered it.
+	 * Releases a construction rollback list in reverse order through
+	 * {@link Try#runAfterFailure(Throwable, Runnable...)}, which attaches any cleanup failure
+	 * to the construction failure that triggered it without ever replacing it.
 	 *
 	 * @param rollback the releases registered so far
 	 * @param cause    the construction failure being handled
 	 */
 	private static void releaseRollback(List<Runnable> rollback, Throwable cause) {
 		Collections.reverse(rollback);
-		try {
-			Destroyable.releaseAll(rollback);
-		} catch (RuntimeException | Error cleanupFailure) {
-			cause.addSuppressed(cleanupFailure);
-		}
+		Try.runAfterFailure(cause, rollback.toArray(new Runnable[0]));
 	}
 
 	/**

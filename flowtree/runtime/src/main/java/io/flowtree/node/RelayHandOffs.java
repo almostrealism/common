@@ -1,0 +1,101 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package io.flowtree.node;
+
+import io.flowtree.msg.NodeProxy;
+
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * The most recent relay hand-off of each job a {@link NodeGroup} sent to a peer: which peer
+ * accepted it and when.
+ *
+ * <p>Once a job leaves a group's queues, the hand-off is the only thing the group knows about
+ * where it went. {@link JobCustody#of} reads it to tell a job a connected peer accepted from
+ * one handed to a peer that has since disconnected, and therefore held by no queue at all.</p>
+ *
+ * <p>The ledger is bounded to the {@link #capacity} most recent hand-offs, so a long-lived
+ * controller does not accumulate one entry per job it ever relayed. A job old enough to have
+ * been evicted is reported as having no hand-off, which {@link JobCustody#of} treats as
+ * unknown unless every connected peer reports what it holds.</p>
+ *
+ * @author Michael Murray
+ * @see Node#relayJobToPeer(io.flowtree.msg.Connection)
+ */
+public final class RelayHandOffs {
+
+	/** The default number of hand-offs remembered. */
+	public static final int DEFAULT_CAPACITY = 4096;
+
+	/**
+	 * One hand-off: the peer that accepted the job, and when.
+	 *
+	 * @param peer  the peer the job was sent to
+	 * @param at    when the send completed
+	 */
+	public record HandOff(NodeProxy peer, Instant at) { }
+
+	/** The most hand-offs remembered before the oldest is evicted. */
+	private final int capacity;
+
+	/** Task id to its most recent hand-off, oldest first. */
+	private final LinkedHashMap<String, HandOff> handOffs = new LinkedHashMap<>();
+
+	/** Creates a ledger of {@link #DEFAULT_CAPACITY} hand-offs. */
+	public RelayHandOffs() {
+		this(DEFAULT_CAPACITY);
+	}
+
+	/**
+	 * Creates a ledger.
+	 *
+	 * @param capacity  the most hand-offs remembered; at least one
+	 */
+	public RelayHandOffs(int capacity) {
+		this.capacity = Math.max(1, capacity);
+	}
+
+	/**
+	 * Records that the job {@code taskId} was accepted by {@code peer} at {@code at}, replacing any
+	 * earlier hand-off of the same job. Does nothing for a {@code null} task id or peer.
+	 *
+	 * @param taskId  the job's task id
+	 * @param peer    the peer that accepted it
+	 * @param at      when it was accepted
+	 */
+	public synchronized void record(String taskId, NodeProxy peer, Instant at) {
+		if (taskId == null || peer == null) return;
+		handOffs.remove(taskId);
+		handOffs.put(taskId, new HandOff(peer, at));
+		while (handOffs.size() > capacity) {
+			Map.Entry<String, HandOff> eldest = handOffs.entrySet().iterator().next();
+			handOffs.remove(eldest.getKey());
+		}
+	}
+
+	/**
+	 * Returns the most recent hand-off of the job {@code taskId}.
+	 *
+	 * @param taskId  the job's task id
+	 * @return  the hand-off, or {@code null} when none is remembered
+	 */
+	public synchronized HandOff get(String taskId) {
+		return taskId == null ? null : handOffs.get(taskId);
+	}
+}
