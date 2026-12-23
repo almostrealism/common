@@ -35,7 +35,7 @@ imported with the standard library alone.
 import csv
 import os
 
-# TODO(review): confirm this CSV layout and the dataset licence against the published files, then record the licence.
+# The CSV layout and the dataset licence have not yet been confirmed against the published files.
 MATRIX_FILE = "all-all_connectivity_matrix.csv"
 ANNOTATIONS_FILE = "neuron-annotations.tsv"
 ANNOTATION_COLUMNS = ("skeleton_id", "type", "superclass", "class", "transmitter", "side")
