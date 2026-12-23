@@ -19,6 +19,8 @@ package io.flowtree.api;
 import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.jobs.PostCompletionCommandValidator;
 import io.flowtree.jobs.PromptTestInstructionLinter;
+import io.flowtree.github.GitHubProxyHandler;
+import org.almostrealism.io.Console;
 import org.almostrealism.io.ConsoleFeatures;
 
 /**
@@ -38,19 +40,35 @@ import org.almostrealism.io.ConsoleFeatures;
  * @see PostCompletionCommandValidator
  * @see PromptTestInstructionLinter
  */
-class TestExecutionLimitsSubmissionValidator implements ConsoleFeatures {
-    // TODO(review): unsealed only for a test subclass; type collaborators as ErrorResponder/BodyReader interfaces
+final class TestExecutionLimitsSubmissionValidator implements ConsoleFeatures {
 
     /** Builds the 400 response that rejects a submission. */
-    private final BadRequestResponder badRequest;
+    private final GitHubProxyHandler.ErrorResponder badRequest;
+
+    /** The console every rejection is logged to. */
+    private final Console console;
 
     /**
-     * Constructs a new validator that rejects a submission through the given responder.
+     * Constructs a new validator that rejects a submission through the given responder
+     * and logs each rejection to the given console.
      *
      * @param badRequest builds the 400 response carrying a rejection message
+     * @param console    the console each rejection is logged to; the submitting
+     *                   endpoint passes its own, so rejections appear in its log
      */
-    TestExecutionLimitsSubmissionValidator(BadRequestResponder badRequest) {
+    TestExecutionLimitsSubmissionValidator(GitHubProxyHandler.ErrorResponder badRequest, Console console) {
         this.badRequest = badRequest;
+        this.console = console;
+    }
+
+    /**
+     * Returns the console this validator logs rejections to.
+     *
+     * @return the console supplied at construction
+     */
+    @Override
+    public Console console() {
+        return console;
     }
 
     /**

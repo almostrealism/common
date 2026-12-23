@@ -17,6 +17,7 @@
 package io.flowtree.api;
 
 import fi.iki.elonen.NanoHTTPD.Response;
+import org.almostrealism.io.Console;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
@@ -40,7 +41,10 @@ public class TestExecutionLimitsSubmissionValidatorTest extends TestSuiteBase {
 
     /** Builds a validator recording every log line into {@code logLines}. */
     private static TestExecutionLimitsSubmissionValidator validator(List<String> logLines) {
-        return new RecordingSubmissionValidator(logLines);
+        Console console = Console.root().child().addListener(text -> {
+            if (!text.isBlank()) logLines.add(text);
+        });
+        return new TestExecutionLimitsSubmissionValidator(new BadRequestResponder(), console);
     }
 
     /** A broad postCompletionCommand is rejected, and the rejection is logged. */

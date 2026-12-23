@@ -70,7 +70,7 @@ public class AlertEndpointsTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 10000)
 	public void testInboundUnconfiguredReports503() {
-		AlertEndpoints endpoints = new AlertEndpoints(new FixedBodyReader(""));
+		AlertEndpoints endpoints = new AlertEndpoints(new FixedBodyReader(""), new BadRequestResponder());
 
 		Response response = endpoints.handleInbound(null);
 
@@ -84,7 +84,7 @@ public class AlertEndpointsTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 10000)
 	public void testComplianceWithRegistryEnablesInbound() {
-		AlertEndpoints endpoints = new AlertEndpoints(new FixedBodyReader(""));
+		AlertEndpoints endpoints = new AlertEndpoints(new FixedBodyReader(""), new BadRequestResponder());
 		endpoints.setCompliance(Map.of(), new InMemorySmsOptOut());
 
 		Response response = endpoints.handleInbound(null);
@@ -100,7 +100,7 @@ public class AlertEndpointsTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 10000)
 	public void testComplianceWithNullRegistryLeavesInboundUnconfigured() {
-		AlertEndpoints endpoints = new AlertEndpoints(new FixedBodyReader(""));
+		AlertEndpoints endpoints = new AlertEndpoints(new FixedBodyReader(""), new BadRequestResponder());
 		endpoints.setCompliance(null, null);
 
 		Response response = endpoints.handleInbound(null);
@@ -116,7 +116,7 @@ public class AlertEndpointsTest extends TestSuiteBase {
 	@Test(timeout = 10000)
 	public void testSetRecipientsMakesRecipientReachable() {
 		AlertEndpoints endpoints = new AlertEndpoints(
-				new FixedBodyReader("{\"text\":\"Build is green\",\"recipients\":[\"michael\"]}"));
+				new FixedBodyReader("{\"text\":\"Build is green\",\"recipients\":[\"michael\"]}"), new BadRequestResponder());
 		endpoints.setRecipients(michael());
 
 		Response response = endpoints.handleAlert(null);
@@ -138,7 +138,7 @@ public class AlertEndpointsTest extends TestSuiteBase {
 		registry.optOut("+18335551234");
 
 		AlertEndpoints endpoints = new AlertEndpoints(
-				new FixedBodyReader("{\"text\":\"Note\",\"recipients\":[\"michael\"]}"));
+				new FixedBodyReader("{\"text\":\"Note\",\"recipients\":[\"michael\"]}"), new BadRequestResponder());
 		endpoints.setRecipients(michael());
 		endpoints.setCompliance(Map.of("michael", "+18335551234"), registry);
 
@@ -158,7 +158,7 @@ public class AlertEndpointsTest extends TestSuiteBase {
 	@Test(timeout = 10000)
 	public void testAlertBeforeRecipientsConfiguredIsCoherent() {
 		AlertEndpoints endpoints = new AlertEndpoints(
-				new FixedBodyReader("{\"text\":\"Note\",\"recipients\":[\"michael\"]}"));
+				new FixedBodyReader("{\"text\":\"Note\",\"recipients\":[\"michael\"]}"), new BadRequestResponder());
 
 		Response response = endpoints.handleAlert(null);
 

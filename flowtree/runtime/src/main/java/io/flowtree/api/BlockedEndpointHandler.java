@@ -22,6 +22,7 @@ import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.JsonFieldExtractor;
 import io.flowtree.jobs.BlockReport;
 import io.flowtree.jobs.BlockReportRegistry;
+import io.flowtree.github.GitHubProxyHandler;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.Map;
@@ -66,9 +67,9 @@ public final class BlockedEndpointHandler implements ConsoleFeatures {
     /** Re-runs a blocked job on the labels it named, or {@code null} when re-runs are unavailable. */
     private final BlockedJobRerun rerun;
     /** Reads the request body of a NanoHTTPD session. */
-    private final RequestBodyReader bodyReader;
+    private final GitHubProxyHandler.BodyReader bodyReader;
     /** Builds the 400 response for a rejected request. */
-    private final BadRequestResponder badRequest;
+    private final GitHubProxyHandler.ErrorResponder badRequest;
 
     /**
      * Constructs a handler bound to the given registry, which refuses every
@@ -78,8 +79,8 @@ public final class BlockedEndpointHandler implements ConsoleFeatures {
      * @param bodyReader reads the request body of a session
      * @param badRequest builds the 400 response for a rejected request
      */
-    BlockedEndpointHandler(BlockReportRegistry registry, RequestBodyReader bodyReader,
-                           BadRequestResponder badRequest) {
+    BlockedEndpointHandler(BlockReportRegistry registry, GitHubProxyHandler.BodyReader bodyReader,
+                           GitHubProxyHandler.ErrorResponder badRequest) {
         this(registry, null, bodyReader, badRequest);
     }
 
@@ -93,7 +94,7 @@ public final class BlockedEndpointHandler implements ConsoleFeatures {
      * @param badRequest builds the 400 response for a rejected request
      */
     BlockedEndpointHandler(BlockReportRegistry registry, BlockedJobRerun rerun,
-                           RequestBodyReader bodyReader, BadRequestResponder badRequest) {
+                           GitHubProxyHandler.BodyReader bodyReader, GitHubProxyHandler.ErrorResponder badRequest) {
         this.registry = registry;
         this.rerun = rerun;
         this.bodyReader = bodyReader;

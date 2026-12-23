@@ -231,7 +231,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      * share. Starts with an empty directory so the alert route answers
      * coherently before {@link #setAlertRecipients(AlertRecipients)} is called.
      */
-    private final AlertEndpoints alertEndpoints = new AlertEndpoints(bodyReader);
+    private final AlertEndpoints alertEndpoints = new AlertEndpoints(bodyReader, badRequest);
 
     /**
      * Handles {@code /api/stats}, the active-job listing, and heartbeat
@@ -1092,7 +1092,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         int delaySeconds = JsonFieldExtractor.extractInt(body, "delaySeconds");
 
         // No bypass exists for any of these checks; see TestExecutionLimitsSubmissionValidator.
-        Response testLimitsRejection = new TestExecutionLimitsSubmissionValidator(badRequest)
+        Response testLimitsRejection = new TestExecutionLimitsSubmissionValidator(badRequest, console())
                 .validate(workstreamId, command, postCompletionCommand, prompt);
         if (testLimitsRejection != null) {
             return testLimitsRejection;

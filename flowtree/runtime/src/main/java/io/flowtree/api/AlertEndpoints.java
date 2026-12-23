@@ -19,6 +19,7 @@ package io.flowtree.api;
 import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoHTTPD.IHTTPSession;
 import fi.iki.elonen.NanoHTTPD.Response;
+import io.flowtree.github.GitHubProxyHandler;
 import org.almostrealism.io.AlertRecipients;
 import org.almostrealism.io.RateLimit;
 import org.almostrealism.util.SignalWireDeliveryProvider;
@@ -44,7 +45,10 @@ import java.util.Map;
 final class AlertEndpoints {
 
     /** Reads the POST body of an alert request. */
-    private final RequestBodyReader bodyReader;
+    private final GitHubProxyHandler.BodyReader bodyReader;
+
+    /** Builds the 400 response for a rejected alert request. */
+    private final GitHubProxyHandler.ErrorResponder badRequest;
 
     /** The named recipient directory. Starts empty until configuration loads. */
     private AlertRecipients recipients = new AlertRecipients();
@@ -67,9 +71,11 @@ final class AlertEndpoints {
      * loads rather than failing as an unknown route.
      *
      * @param bodyReader reads the POST body of an alert request
+     * @param badRequest builds the 400 response for a rejected alert request
      */
-    AlertEndpoints(RequestBodyReader bodyReader) {
+    AlertEndpoints(GitHubProxyHandler.BodyReader bodyReader, GitHubProxyHandler.ErrorResponder badRequest) {
         this.bodyReader = bodyReader;
+        this.badRequest = badRequest;
         rebuildAlertHandler();
     }
 
@@ -127,7 +133,7 @@ final class AlertEndpoints {
     /** Rebuilds the alert handler from the current recipients and opt-out state. */
     private void rebuildAlertHandler() {
         this.alertHandler = new AlertRequestHandler(recipients,
-                callerAlertLimit(), bodyReader, recipientNumbers, optOut);
+                callerAlertLimit(), bodyReader, badRequest, recipientNumbers, optOut);
     }
 
     /**

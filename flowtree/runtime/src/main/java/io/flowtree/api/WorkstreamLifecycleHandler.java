@@ -29,6 +29,7 @@ import io.flowtree.workstream.Workstream;
 import io.flowtree.slack.SlackListener;
 import io.flowtree.slack.SlackNotifier;
 import io.flowtree.slack.NotifierRegistry;
+import io.flowtree.github.GitHubProxyHandler;
 
 /**
  * Handles the workstream archive / unarchive / delete endpoints
@@ -63,9 +64,9 @@ final class WorkstreamLifecycleHandler implements ConsoleFeatures {
     /** Slack listener used to persist YAML edits after each mutation; may be {@code null}. */
     private final SlackListener listener;
     /** Reads the request body of a NanoHTTPD session. */
-    private final RequestBodyReader bodyReader;
+    private final GitHubProxyHandler.BodyReader bodyReader;
     /** Builds the 400 response for a rejected request. */
-    private final BadRequestResponder badRequest;
+    private final GitHubProxyHandler.ErrorResponder badRequest;
 
     /**
      * Constructs a new handler bound to the given notifier registry and
@@ -79,7 +80,7 @@ final class WorkstreamLifecycleHandler implements ConsoleFeatures {
      * @param badRequest builds the 400 response for a rejected request
      */
     WorkstreamLifecycleHandler(NotifierRegistry notifiers, SlackListener listener,
-                               RequestBodyReader bodyReader, BadRequestResponder badRequest) {
+                               GitHubProxyHandler.BodyReader bodyReader, GitHubProxyHandler.ErrorResponder badRequest) {
         this.notifiers = notifiers;
         this.listener = listener;
         this.bodyReader = bodyReader;

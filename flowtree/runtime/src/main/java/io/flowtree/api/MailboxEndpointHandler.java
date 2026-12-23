@@ -22,6 +22,7 @@ import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.slack.NotifierRegistry;
 import io.flowtree.workstream.MailboxRegistry;
 import io.flowtree.workstream.WorkstreamMailbox;
+import io.flowtree.github.GitHubProxyHandler;
 
 
 /**
@@ -70,7 +71,7 @@ public final class MailboxEndpointHandler {
     private final MailboxRegistry mailboxes;
 
     /** Builds the 400 response for a rejected request. */
-    private final BadRequestResponder badRequest;
+    private final GitHubProxyHandler.ErrorResponder badRequest;
 
     /**
      * Constructs a handler bound to the given registries.
@@ -81,7 +82,7 @@ public final class MailboxEndpointHandler {
      * @param badRequest    builds the 400 response for a rejected request
      */
     MailboxEndpointHandler(NotifierRegistry notifiers, MailboxRegistry mailboxes,
-                           BadRequestResponder badRequest) {
+                           GitHubProxyHandler.ErrorResponder badRequest) {
         this.notifiers = notifiers;
         this.mailboxes = mailboxes;
         this.badRequest = badRequest;

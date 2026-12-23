@@ -25,6 +25,7 @@ import fi.iki.elonen.NanoHTTPD.IHTTPSession;
 import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.slack.NotifierRegistry;
 import io.flowtree.tracker.TrackerService;
+import io.flowtree.github.GitHubProxyHandler;
 
 import java.io.IOException;
 import java.net.URLEncoder;
@@ -78,7 +79,7 @@ class TrackerQueryHandler {
     private final NotifierRegistry notifiers;
 
     /** Builds the 400 response for a rejected request. */
-    private final BadRequestResponder badRequest;
+    private final GitHubProxyHandler.ErrorResponder badRequest;
 
     /**
      * Creates a handler that asks {@code tracker}.
@@ -87,7 +88,7 @@ class TrackerQueryHandler {
      * @param notifiers  the registry of workstreams that may claim a task
      * @param badRequest builds the 400 response for a rejected request
      */
-    TrackerQueryHandler(TrackerService tracker, NotifierRegistry notifiers, BadRequestResponder badRequest) {
+    TrackerQueryHandler(TrackerService tracker, NotifierRegistry notifiers, GitHubProxyHandler.ErrorResponder badRequest) {
         this.tracker = tracker;
         this.notifiers = notifiers;
         this.badRequest = badRequest;

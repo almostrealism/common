@@ -23,6 +23,7 @@ import io.flowtree.controller.JobStatsStore;
 import io.flowtree.controller.PendingJob;
 import io.flowtree.controller.WindowQuery;
 import io.flowtree.controller.WindowStats;
+import io.flowtree.github.GitHubProxyHandler;
 
 import java.time.DateTimeException;
 import java.time.Duration;
@@ -59,7 +60,7 @@ class ThroughputQueryHandler {
     private final Supplier<JobStatsStore> storeSupplier;
 
     /** Builds the 400 response for a rejected request. */
-    private final BadRequestResponder badRequest;
+    private final GitHubProxyHandler.ErrorResponder badRequest;
 
     /** Silence after which a running job stops accruing agent time in the window measures. */
     private Duration silentThreshold = StatsQueryHandler.DEFAULT_SILENT_THRESHOLD;
@@ -73,7 +74,7 @@ class ThroughputQueryHandler {
      * @param storeSupplier supplies the current stats store, possibly {@code null}
      * @param badRequest    builds the 400 response for a rejected request
      */
-    ThroughputQueryHandler(Supplier<JobStatsStore> storeSupplier, BadRequestResponder badRequest) {
+    ThroughputQueryHandler(Supplier<JobStatsStore> storeSupplier, GitHubProxyHandler.ErrorResponder badRequest) {
         this.storeSupplier = storeSupplier;
         this.badRequest = badRequest;
     }

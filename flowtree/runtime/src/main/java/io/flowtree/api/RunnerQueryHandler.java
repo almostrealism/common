@@ -28,6 +28,7 @@ import io.flowtree.github.GitHubRunner;
 import io.flowtree.github.RunnerListing;
 import io.flowtree.github.RunnerMonitor;
 import io.flowtree.github.RunnerSelection;
+import io.flowtree.github.GitHubProxyHandler;
 
 /**
  * Handles the controller's runner endpoints for CI, both read-only:
@@ -56,7 +57,7 @@ class RunnerQueryHandler {
     private final RunnerMonitor monitor;
 
     /** Builds the 400 response for a rejected request. */
-    private final BadRequestResponder badRequest;
+    private final GitHubProxyHandler.ErrorResponder badRequest;
 
     /**
      * Creates a handler backed by {@code monitor}.
@@ -64,7 +65,7 @@ class RunnerQueryHandler {
      * @param monitor    the runner monitor
      * @param badRequest builds the 400 response for a rejected request
      */
-    RunnerQueryHandler(RunnerMonitor monitor, BadRequestResponder badRequest) {
+    RunnerQueryHandler(RunnerMonitor monitor, GitHubProxyHandler.ErrorResponder badRequest) {
         this.monitor = monitor;
         this.badRequest = badRequest;
     }

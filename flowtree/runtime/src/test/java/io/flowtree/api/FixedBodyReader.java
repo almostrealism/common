@@ -17,12 +17,13 @@
 package io.flowtree.api;
 
 import fi.iki.elonen.NanoHTTPD.IHTTPSession;
+import io.flowtree.github.GitHubProxyHandler;
 
 /**
- * A {@link RequestBodyReader} that answers every read with the same body, so a test
+ * A {@link GitHubProxyHandler.BodyReader} that answers every read with the same body, so a test
  * drives a handler without a live HTTP session.
  */
-class FixedBodyReader extends RequestBodyReader {
+class FixedBodyReader implements GitHubProxyHandler.BodyReader {
 
     /** The body every read returns; may be {@code null}. */
     private final String body;
