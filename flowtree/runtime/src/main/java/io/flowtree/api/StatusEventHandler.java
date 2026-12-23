@@ -19,6 +19,7 @@ package io.flowtree.api;
 import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.JsonFieldExtractor;
+import io.flowtree.github.GitHubProxyHandler;
 import io.flowtree.controller.JobLifecycleRecorder;
 import io.flowtree.github.CiTrigger;
 import io.flowtree.jobs.JobCompletionEvent;
@@ -28,7 +29,6 @@ import org.almostrealism.io.ConsoleFeatures;
 import java.time.Instant;
 import java.util.Set;
 import java.util.function.BiConsumer;
-import java.util.function.Function;
 
 /**
  * Handles a status event an agent posts to {@code /api/workstreams/{id}} or
@@ -60,8 +60,8 @@ import java.util.function.Function;
  */
 final class StatusEventHandler implements ConsoleFeatures {
 
-    /** Builds the endpoint's 400 error response for a message. */
-    private final Function<String, Response> errorResponse;
+    /** Builds the 400 response for a rejected request. */
+    private final GitHubProxyHandler.ErrorResponder badRequest;
     /** Job ids eligible for self-notify; membership, not the body, decides the flag. */
     private final Set<String> selfNotifyJobs;
     /** Opens or discards the pending auto pull request of a completing job. */
@@ -80,7 +80,7 @@ final class StatusEventHandler implements ConsoleFeatures {
     /**
      * Creates a handler bound to the endpoint's current collaborators.
      *
-     * @param errorResponse        builds the 400 error response for a message
+     * @param badRequest           builds the 400 response for a rejected request
      * @param selfNotifyJobs       job ids eligible for self-notify
      * @param autoPrPublisher      the auto pull request publisher
      * @param settledCiHandler     the settled-CI handler
@@ -89,11 +89,11 @@ final class StatusEventHandler implements ConsoleFeatures {
      * @param notifiers            resolves a workstream's completion listener
      * @param completeJob          dispatches a terminal event
      */
-    StatusEventHandler(Function<String, Response> errorResponse, Set<String> selfNotifyJobs,
+    StatusEventHandler(GitHubProxyHandler.ErrorResponder badRequest, Set<String> selfNotifyJobs,
                        AutoPullRequestPublisher autoPrPublisher, SettledCiHandler settledCiHandler,
                        StatsQueryHandler statsQueryHandler, JobLifecycleRecorder jobLifecycleRecorder,
                        NotifierRegistry notifiers, BiConsumer<String, JobCompletionEvent> completeJob) {
-        this.errorResponse = errorResponse;
+        this.badRequest = badRequest;
         this.selfNotifyJobs = selfNotifyJobs;
         this.autoPrPublisher = autoPrPublisher;
         this.settledCiHandler = settledCiHandler;
@@ -112,12 +112,12 @@ final class StatusEventHandler implements ConsoleFeatures {
      */
     Response handle(String body, String workstreamId) {
         if (body == null) {
-            return errorResponse.apply("Failed to read request body");
+            return badRequest.respond("Failed to read request body");
         }
 
         String status = JsonFieldExtractor.extractString(body, "status");
         if (status == null || status.isEmpty()) {
-            return errorResponse.apply("Missing required field: status");
+            return badRequest.respond("Missing required field: status");
         }
 
         String jobId = JsonFieldExtractor.extractString(body, "jobId");
@@ -127,7 +127,7 @@ final class StatusEventHandler implements ConsoleFeatures {
         try {
             eventStatus = JobCompletionEvent.Status.valueOf(status);
         } catch (IllegalArgumentException e) {
-            return errorResponse.apply("Invalid status: " + status);
+            return badRequest.respond("Invalid status: " + status);
         }
 
         // Rebuild the event from the posted body (inverse of toJson); self-notify

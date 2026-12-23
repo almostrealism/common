@@ -21,10 +21,11 @@ import fi.iki.elonen.NanoHTTPD.IHTTPSession;
 import fi.iki.elonen.NanoHTTPD.Method;
 import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.JsonFieldExtractor;
+import io.flowtree.github.GitHubProxyHandler;
+import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
-import java.util.function.Consumer;
 import java.util.function.Function;
 import io.flowtree.submission.PhaseConfigResolver;
 import io.flowtree.workstream.WorkspaceEntry;
@@ -68,7 +69,7 @@ import io.flowtree.slack.SlackListener;
  * @author Michael Murray
  * @see FlowTreeApiEndpoint
  */
-final class WorkspaceConfigHandler {
+final class WorkspaceConfigHandler implements ConsoleFeatures {
 
     /** Resolves a workspace ID to its config entry, or {@code null}. */
     private final Function<String, WorkspaceEntry> workspaceLookup;
@@ -82,12 +83,10 @@ final class WorkspaceConfigHandler {
     private final BiFunction<String, String, Boolean> renameWorkspace;
     /** Slack listener used to persist YAML edits after each mutation; may be {@code null}. */
     private final SlackListener listener;
-    /** Reads the POST body from a NanoHTTPD session; reused from the parent endpoint. */
-    private final Function<IHTTPSession, String> readBody;
-    /** Builds a 400 error response with the given message. */
-    private final Function<String, Response> errorResponse;
-    /** Emits a log line via the parent endpoint's logger. */
-    private final Consumer<String> log;
+    /** Reads the request body of a NanoHTTPD session. */
+    private final GitHubProxyHandler.BodyReader bodyReader;
+    /** Builds the 400 response for a rejected request. */
+    private final GitHubProxyHandler.ErrorResponder badRequest;
     /**
      * Told {@code (oldId, newId)} after every successful update, {@code newId}
      * equal to {@code oldId} without a rename; never {@code null}.
@@ -100,16 +99,14 @@ final class WorkspaceConfigHandler {
      *
      * @param workspaceLookup workspace-ID to entry function; never {@code null}
      * @param listener        Slack listener for YAML persistence (may be {@code null})
-     * @param readBody        body reader supplied by the parent endpoint
-     * @param errorResponse   400-error response factory
-     * @param log             log line consumer
+     * @param bodyReader      reads the request body of a session
+     * @param badRequest      builds the 400 response for a rejected request
      */
     WorkspaceConfigHandler(Function<String, WorkspaceEntry> workspaceLookup,
                            SlackListener listener,
-                           Function<IHTTPSession, String> readBody,
-                           Function<String, Response> errorResponse,
-                           Consumer<String> log) {
-        this(workspaceLookup, null, listener, readBody, errorResponse, log, (oldId, newId) -> { });
+                           GitHubProxyHandler.BodyReader bodyReader,
+                           GitHubProxyHandler.ErrorResponder badRequest) {
+        this(workspaceLookup, null, listener, bodyReader, badRequest, (oldId, newId) -> { });
     }
 
     /**
@@ -121,24 +118,21 @@ final class WorkspaceConfigHandler {
      * @param renameWorkspace optional rename callback; {@code null} disables
      *                        rename attempts via this handler
      * @param listener        Slack listener for YAML persistence (may be {@code null})
-     * @param readBody        body reader supplied by the parent endpoint
-     * @param errorResponse   400-error response factory
-     * @param log             log line consumer
+     * @param bodyReader      reads the request body of a session
+     * @param badRequest      builds the 400 response for a rejected request
      * @param onUpdated       told {@code (oldId, newId)} after every successful update
      */
     WorkspaceConfigHandler(Function<String, WorkspaceEntry> workspaceLookup,
                            BiFunction<String, String, Boolean> renameWorkspace,
                            SlackListener listener,
-                           Function<IHTTPSession, String> readBody,
-                           Function<String, Response> errorResponse,
-                           Consumer<String> log,
+                           GitHubProxyHandler.BodyReader bodyReader,
+                           GitHubProxyHandler.ErrorResponder badRequest,
                            BiConsumer<String, String> onUpdated) {
         this.workspaceLookup = workspaceLookup;
         this.renameWorkspace = renameWorkspace;
         this.listener = listener;
-        this.readBody = readBody;
-        this.errorResponse = errorResponse;
-        this.log = log;
+        this.bodyReader = bodyReader;
+        this.badRequest = badRequest;
         this.onUpdated = onUpdated == null ? (oldId, newId) -> { } : onUpdated;
     }
 
@@ -172,7 +166,7 @@ final class WorkspaceConfigHandler {
         if (Method.POST.equals(session.getMethod())) {
             return handle(session, workspaceId);
         }
-        return errorResponse.apply(
+        return badRequest.respond(
                 "Unsupported method for " + URL_PREFIX + "{id}" + URL_SUFFIX
                         + "; use GET to read or POST to update");
     }
@@ -216,12 +210,12 @@ final class WorkspaceConfigHandler {
      * @return JSON response confirming the update, or a 4xx with an error
      */
     Response handle(IHTTPSession session, String workspaceId) {
-        String body = readBody.apply(session);
+        String body = bodyReader.read(session);
         if (body == null) {
-            return errorResponse.apply("Failed to read request body");
+            return badRequest.respond("Failed to read request body");
         }
         String legacyErr = PhaseConfigResolver.rejectLegacyRequestFields(body);
-        if (legacyErr != null) return errorResponse.apply(legacyErr);
+        if (legacyErr != null) return badRequest.respond(legacyErr);
 
         WorkspaceEntry entry = workspaceLookup.apply(workspaceId);
         if (entry == null) {
@@ -241,11 +235,11 @@ final class WorkspaceConfigHandler {
                 ? JsonFieldExtractor.getNumber(body, "syndicationDailyLimit") : null;
         if (JsonFieldExtractor.hasField(body, "syndicationDailyLimit")
                 && (dailyLimit == null || dailyLimit < 0 || dailyLimit != Math.floor(dailyLimit))) {
-            return errorResponse.apply("syndicationDailyLimit must be a non-negative integer");
+            return badRequest.respond("syndicationDailyLimit must be a non-negative integer");
         }
 
         String phaseConfigErr = PhaseConfigResolver.applyToWorkspace(entry, body);
-        if (phaseConfigErr != null) return errorResponse.apply(phaseConfigErr);
+        if (phaseConfigErr != null) return badRequest.respond(phaseConfigErr);
 
         if (name != null && !name.isEmpty()) {
             entry.setName(name);
@@ -268,19 +262,19 @@ final class WorkspaceConfigHandler {
         String resolvedId = workspaceId;
         if (newId != null && !newId.isEmpty() && !newId.equals(workspaceId)) {
             if (renameWorkspace == null) {
-                return errorResponse.apply(
+                return badRequest.respond(
                         "Workspace rename is not enabled on this controller");
             }
             try {
                 Boolean ok = renameWorkspace.apply(workspaceId, newId);
                 if (ok == null || !ok) {
-                    return errorResponse.apply(
+                    return badRequest.respond(
                             "Could not rename workspace '" + workspaceId
                                     + "' to '" + newId + "'");
                 }
                 resolvedId = newId;
             } catch (IllegalArgumentException ex) {
-                return errorResponse.apply(ex.getMessage());
+                return badRequest.respond(ex.getMessage());
             }
         }
 
@@ -289,7 +283,7 @@ final class WorkspaceConfigHandler {
         }
 
         onUpdated.accept(workspaceId, resolvedId);
-        log.accept("Updated workspace config via API: " + resolvedId
+        log("Updated workspace config via API: " + resolvedId
                 + (resolvedId.equals(workspaceId) ? ""
                         : " (renamed from " + workspaceId + ")"));
 

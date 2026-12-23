@@ -20,6 +20,7 @@ import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoHTTPD.IHTTPSession;
 import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.JsonFieldExtractor;
+import io.flowtree.github.GitHubProxyHandler;
 import io.flowtree.channel.ChannelName;
 import io.flowtree.channel.ChannelRegistry;
 import io.flowtree.channel.ChannelSubscriptions;
@@ -37,7 +38,6 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.Function;
 
 /**
  * Handles the conversation of a FlowTree memory channel:
@@ -90,11 +90,11 @@ public final class ChannelMessageHandler implements ConsoleFeatures {
     /** The controller's memory integration, whose ar-memory server archives channel messages. */
     private final MemoryIntegration memory;
 
-    /** Reads the POST body. */
-    private final Function<IHTTPSession, String> readBody;
+    /** Reads the request body of a NanoHTTPD session. */
+    private final GitHubProxyHandler.BodyReader bodyReader;
 
-    /** Builds a 400 error response. */
-    private final Function<String, Response> errorResponse;
+    /** Builds the 400 response for a rejected request. */
+    private final GitHubProxyHandler.ErrorResponder badRequest;
 
     /** Send times within the window, per sending workstream. */
     private final Map<String, Deque<Long>> sends = new ConcurrentHashMap<>();
@@ -107,19 +107,19 @@ public final class ChannelMessageHandler implements ConsoleFeatures {
      * @param mailboxes     the mailbox registry
      * @param memory        the memory integration; {@code null}, or an
      *                      unconfigured server, skips archiving
-     * @param readBody      body reader supplied by the parent endpoint
-     * @param errorResponse 400-error response factory
+     * @param bodyReader    reads the request body of a session
+     * @param badRequest    builds the 400 response for a rejected request
      */
     ChannelMessageHandler(ChannelRegistry registry, NotifierRegistry notifiers,
                           MailboxRegistry mailboxes, MemoryIntegration memory,
-                          Function<IHTTPSession, String> readBody,
-                          Function<String, Response> errorResponse) {
+                          GitHubProxyHandler.BodyReader bodyReader,
+                          GitHubProxyHandler.ErrorResponder badRequest) {
         this.registry = registry;
         this.notifiers = notifiers;
         this.mailboxes = mailboxes;
         this.memory = memory;
-        this.readBody = readBody;
-        this.errorResponse = errorResponse;
+        this.bodyReader = bodyReader;
+        this.badRequest = badRequest;
     }
 
     /**
@@ -135,23 +135,23 @@ public final class ChannelMessageHandler implements ConsoleFeatures {
      *         archived one, 429 over the rate limit
      */
     public Response post(IHTTPSession session, String workspaceId, String rawName) {
-        String body = readBody.apply(session);
-        if (body == null) return errorResponse.apply("Failed to read request body");
+        String body = bodyReader.read(session);
+        if (body == null) return badRequest.respond("Failed to read request body");
         ChannelName name;
         try {
             name = ChannelName.of(rawName);
         } catch (IllegalArgumentException e) {
-            return errorResponse.apply(e.getMessage());
+            return badRequest.respond(e.getMessage());
         }
         String text = JsonFieldExtractor.extractString(body, "text");
-        if (text == null || text.isEmpty()) return errorResponse.apply("Missing required field: text");
+        if (text == null || text.isEmpty()) return badRequest.respond("Missing required field: text");
         if (text.length() > MAX_TEXT_LENGTH) {
-            return errorResponse.apply("text exceeds the channel message limit of "
+            return badRequest.respond("text exceeds the channel message limit of "
                     + MAX_TEXT_LENGTH + " characters");
         }
         String workstreamId = JsonFieldExtractor.extractString(body, "workstreamId");
         Workstream sender = workstreamId == null ? null : notifiers.workstreamFor(workstreamId);
-        if (sender == null) return errorResponse.apply("Unknown sending workstream: " + workstreamId);
+        if (sender == null) return badRequest.respond("Unknown sending workstream: " + workstreamId);
         String senderWorkspace = notifiers.workspaceOf(sender);
         if (senderWorkspace != null && !senderWorkspace.equals(workspaceId)) {
             return status(Response.Status.FORBIDDEN, "The sending workstream is not in workspace "
