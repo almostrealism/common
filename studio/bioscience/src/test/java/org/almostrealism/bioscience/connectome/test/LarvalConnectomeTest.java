@@ -30,8 +30,6 @@ import java.io.IOException;
  * everywhere; {@link LarvalConnectomeDatasetTest} runs the same checks on the converted dataset.
  */
 public class LarvalConnectomeTest extends LarvalConnectomeChecks {
-	// TODO(review): larva-fixture/connectome.safetensors is untracked (binary, refused by the harness); commit it by hand.
-
 	/** The indices of the two neurons of type {@code sensory-A}, the driven neurons of the runs. */
 	private static final int[] SENSORY = { 0, 2 };
 
