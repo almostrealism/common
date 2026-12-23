@@ -20,6 +20,8 @@ import io.flowtree.JsonFieldExtractor;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 /**
  * A job the controller accepted but which has not yet started on any worker — a
@@ -91,6 +93,23 @@ public record PendingJob(String jobId, String workstreamId, Instant submittedAt,
             return false;
         }
         return age(now).compareTo(lostThreshold) > 0;
+    }
+
+    /**
+     * Returns the node-routing labels the job was submitted with, decoded from the
+     * compact {@code key=value;key=value} form the stats store records.
+     *
+     * @return the required labels in submission order; empty when there are none,
+     *         and without any pair that has no {@code =}
+     */
+    public Map<String, String> requiredLabelMap() {
+        Map<String, String> labels = new LinkedHashMap<>();
+        if (requiredLabels == null || requiredLabels.isEmpty()) return labels;
+        for (String pair : requiredLabels.split(";")) {
+            int eq = pair.indexOf('=');
+            if (eq > 0) labels.put(pair.substring(0, eq), pair.substring(eq + 1));
+        }
+        return labels;
     }
 
     /**

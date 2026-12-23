@@ -607,9 +607,11 @@ for details.
 
 Each dependent repository checked out beside the primary one is prepared on the
 same target branch by `GitRepositorySetup.prepareDependentReposBranches()`, with
-one difference from the primary sequence: a stale branch is restarted. A
-base-branch conflict is left in progress for the agent to resolve, exactly as the
-primary repository's is.
+one difference from the primary sequence: a leftover branch from an earlier round
+of work whose content is already in the base is started again from the base. What
+decides it is the branch's content, never its pull request's state, and no
+branch's work is ever discarded. A base-branch conflict is left in progress for
+the agent to resolve, exactly as the primary repository's is.
 
 1. Residual changes are stashed (the working tree is wiped if the stash fails).
 2. When the repository has an `origin` remote (`GitOperations.hasOriginRemote()`),
@@ -619,13 +621,30 @@ primary repository's is.
 3. A target branch that exists neither locally nor on `origin` is created from
    `origin/<baseBranch>` and nothing more is done. An existing one is checked out
    and, when `origin/<targetBranch>` exists, fast-forwarded to it (hard reset to it
-   when the fast-forward fails; no retries).
-4. The branch is **started fresh** (`git reset --hard origin/<baseBranch>`) when
-   its pull request has merged or closed, or when it has no pull request and is
-   behind `origin/<baseBranch>`. An open pull request, or a state that could not
-   be determined, keeps the branch, so in-flight work is never discarded on a
-   failed lookup.
-5. Otherwise `origin/<baseBranch>` is merged in. A clean merge brings the branch
+   when the fast-forward fails; no retries). Before that reset moves past a local
+   commit `origin` does not have, for instance one a failed job could not publish,
+   the local tip is recorded under `refs/flowtree/replaced/<jobId>/<branch>`.
+4. The branch is then compared with `origin/<baseBranch>` by content:
+   - When `HEAD` is an ancestor of the base, the branch fast-forwards to it.
+   - When `HEAD` already contains the base and has exactly the base's tree
+     (`LeftoverBranch.continuesBase`), as after an earlier job's restart that was
+     never published because that job changed nothing, the branch is kept as it
+     is, so restart commits are never stacked one on another.
+   - When every change on the branch is already in the base (`LeftoverBranch`:
+     the branch's whole diff from its fork point applies in reverse to the base,
+     or to a later base commit touching the same paths, as after a squash merge),
+     the branch is **started again from the base**. The old tip is first recorded
+     under `refs/flowtree/replaced/`, and the restart is a commit whose tree is
+     the base's and whose parents are the old tip and the base head, so the next
+     push is an ordinary fast-forward that keeps the old tip reachable from the
+     remote branch. No force-push is ever made; the restart commit alone is not
+     pushed — it is published only with the job's own work, by the normal push.
+   - Otherwise the branch is kept, the commits it holds that the base lacks
+     (`DependentLeftoverWork`) are listed in the agent's prompt under "Earlier
+     Work in Dependent Repositories" unless its pull request is open, and the
+     base is merged in as in step 5, so any difference is handed to the agent
+     when the job starts rather than at push.
+5. When the branch is kept, `origin/<baseBranch>` is merged in. A clean merge brings the branch
    up to date and is published even when the agent changes nothing else, as long
    as `HEAD` is still exactly that merge commit (`wasDependentBaseSynced`). A
    commit the agent made itself on top of that clean merge
@@ -650,9 +669,13 @@ primary repository's is.
    histories) fails the setup rather than leaving the agent a branch behind its
    base. The conflict state reaches the agent's prompt as a `MergeConflictSummary`
    (see `GitManagedJob.getMergeConflicts()`), not through per-method subclass hooks.
-   An owner's `accepted_merge_resolutions` grant names repository-relative paths
-   without naming a repository, so `RepositoryCommitter` honours it only in the
-   job's primary repository; it never accepts a resolution in a dependent one.
+   An owner's `accepted_merge_resolutions` grant applies to a dependent repository
+   as it does to the primary one, but a plain path names the primary repository
+   only: a dependent path is granted as `<repository>:<path>`, where
+   `<repository>` is the dependent checkout's directory name
+   (`RepositoryCommitter.grantedPath`). The refusal for a rejected dependent
+   resolution prints the qualified form to use, and the commit's
+   `Merge-Resolution-Accepted` trailer lists the qualified paths.
 
 Steps 4 and 5 are skipped when there is no base branch, when it equals the target
 branch, or when `origin/<baseBranch>` does not exist.
@@ -661,6 +684,29 @@ At commit time `GitCommitHandler.handleDependentRepos` commits every dependent
 repository, and evaluates every refusal above, before it pushes any of them. A
 later repository that fails the job therefore never follows an earlier one that
 was already published; the earlier repository's merge stays a local commit.
+
+A push that `origin` rejects because the branch moved is reconciled by
+`GitPushReconciler` the same way in the primary and in every dependent
+repository: `origin/<targetBranch>` is merged in, and a conflict goes to the
+agent's push-conflict session. The harness, not the agent, then marks each file
+the session left free of conflict markers as resolved (a file still holding
+markers fails the job, naming it), and commits the merge through
+`RepositoryCommitter` with the job's staging guardrails, test-file protections and
+`accepted_merge_resolutions` grants, so a resolution of a protected file that
+matches neither side still needs the owner's acceptance.
+
+When a job fails after its work changed a repository, `WorkingTreeRescue`
+preserves that work in every repository it changed, the primary and each
+dependent one, at `rescue/<jobId>` in that repository's own `origin` (or as a
+patch beside the working directory). The failure message names, per repository,
+the rescue branch and how to accept it, and for each dependent repository also the
+working branch's state (where `origin` has it, the local `HEAD`, how many local
+commits `origin` lacks, whether a merge is in progress, and whether accepting the
+rescue is a fast-forward) and the next step. No git step by a person is needed for
+the workstream's next job: it starts from each dependent repository's `origin`
+branch and keeps any local tip it moves past under `refs/flowtree/replaced/`. The
+primary repository's state is not described, because the next job does not keep
+its local tip under that ref.
 
 #### Dependent branches inherit the primary branch name
 
@@ -725,7 +771,7 @@ a cached answer costs no request, and at most 20 repositories are looked up
 for one write. A write that would need more lookups than that is refused
 (`UNCHECKED_REPOSITORY_REFERENCES`) rather than sent with references left
 unchecked. The
-ar-manager `github_create_pr`, `github_update_pr` and `github_pr_reply` tools
+ar-manager `github_create_pr`, `github_update_pr`, `github_pr_reply` and `github_pr_comment` tools
 write through the controller's proxy, so they pass this check. No CI workflow
 posts pull request or issue comments.
 

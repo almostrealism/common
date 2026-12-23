@@ -136,6 +136,77 @@ resolved issues). Requires `security_events: write` permission on the PAT.
 
 ### Tier 3: GitHub
 
+#### The GitHub credential and the permissions each read needs
+
+ar-manager holds no GitHub token. Every request goes through the controller's
+`/api/github/proxy`, which authenticates with the token configured for the
+repository's org (`githubOrgs` in the controller's `workstreams.yaml`,
+`GitHubProxyHandler`). Every repository of one org is read with the same
+token, a fine-grained personal access token. On a public repository GitHub
+answers most reads whatever that token grants, so a missing read permission
+shows only on a private repository: there the endpoint answers HTTP 403
+"Resource not accessible by personal access token".
+
+**Settled: check runs cannot be read on a private repository with this token,
+and nothing about the token can change that.** A fine-grained personal access
+token has no "Checks" permission: the
+[list of its permissions](https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens)
+has no such entry, and
+[List check runs for a Git reference](https://docs.github.com/en/rest/checks/runs)
+works only with GitHub App user and installation access tokens, or without
+any permission for public resources. So `GET …/commits/{ref}/check-runs`
+reads on a public repository and is refused on a private one. That refusal
+is expected; it is not reported as an error, and no one is to be asked to
+grant a "Checks" permission. On a private repository CI is judged from the
+head commit's workflow runs and their jobs ("Actions").
+
+These are the repository permissions the tools use, named exactly as GitHub
+names them:
+
+| Permission | Endpoints | Used by |
+|------------|-----------|---------|
+| Actions: Read-only | `GET …/actions/runs`, `GET …/actions/runs/{run_id}/jobs`, job logs, artifacts | `github_pr_check_status`, `merge_readiness`, the workflow-run tools |
+| Commit statuses: Read-only | `GET …/commits/{ref}/status` | `github_pr_check_status`, `github_pr_labels` (`merge_readiness`), only to see a required check posted as a commit status |
+| Contents: Read-only | `GET …/branches/{branch}` (the base branch's classic protection), `GET …/contents/{path}` | `merge_readiness`, `github_read_file` |
+| Metadata: Read-only | `GET …/rules/branches/{branch}` (the base branch's rulesets) | `merge_readiness` |
+| Pull requests: Read-only | `GET …/pulls…`, `GET …/issues/{number}/comments` | the PR read tools |
+| Pull requests: Read and write | `POST`/`PATCH …/pulls…`, `POST …/issues/{number}/comments` | `github_create_pr`, `github_update_pr`, `github_set_pr_state`, `github_pr_reply`, `github_pr_comment` |
+
+`github_permissions` holds this in one place: `REPOSITORY_PERMISSIONS` is
+every permission that exists for the token type, with the documentation URL
+it was taken from; `ENDPOINT_PERMISSIONS` maps each endpoint to one of them,
+and `permission()` refuses any other name, so the table cannot name a
+permission that does not exist; `UNAVAILABLE_ENDPOINTS` lists the endpoints
+no permission of the token type serves (the check runs).
+`test_github_permissions` fails if any remediation text names a permission
+outside the list, or if the check runs are ever mapped to a permission.
+
+A refused request says what it lacked (`github_permissions.permission_error`).
+When the endpoint needs a permission, the error carries `permission_error`,
+`endpoint`, `missing_permission`, `repository` and `documentation`: a setting
+the owner changes once on the org's token; retrying does not help. When the
+endpoint is one the token type cannot use, it carries
+`unavailable_to_credential` instead and says that no token setting can change
+it.
+
+`github_pr_check_status` and `merge_readiness` read the head's CI through
+`github_check_status.read_head`. When the check runs are unavailable, the
+head's workflow runs and the jobs of each decide, `ci_source` says which
+signal was used (`check_runs`, `workflow_jobs`, `workflow_runs`,
+`commit_status` or `none`) and `ci_source_note` says why. A pass is reported
+only when it was observed on the head commit: a run for an older commit is
+`stale`, a run or job still running is `pending`, a failed run or job is
+`failure`, and a skipped job that is a required check of the base branch
+(classic protection or a ruleset), a required check that never ran, a pass
+with no workflow run on the head commit, or a skipped job while the required
+checks cannot be read is `unconfirmed`. A commit status refused to the token
+is named only when a required check is not among the head's jobs, because
+only then could a commit status hold what is missing. A check-run listing
+that was read but came back incomplete or malformed never falls back. Merge
+readiness reports CI "could only be partly read" only when a request the
+token should be able to make failed, and then names every missing
+permission in the blocker.
+
 | Tool | Scope | Description |
 |------|-------|-------------|
 | `github_pr_find` | github | Find a PR by branch/number |
@@ -143,6 +214,7 @@ resolved issues). Requires `security_events: write` permission on the PAT.
 | `github_pr_review_comments` | github | Get review thread comments on a PR (unresolved by default; pass `include_resolved=true` for resolved threads too, `full_history=true` with `offset`/`limit` to page through every comment) |
 | `github_pr_conversation` | github | Get the issue-style conversation comments on a PR |
 | `github_pr_reply` | github | Reply to a PR review thread |
+| `github_pr_comment` | github | Post a top-level comment on a PR's conversation (the write counterpart of `github_pr_conversation`), through `POST /repos/{owner}/{repo}/issues/{number}/comments`. The body is screened for private links and attribution credits before anything reaches GitHub, direct `org`/`repo` addressing passes the workspace scope gate, and a comment on an archived workstream's round is refused |
 | `github_pr_check_status` | github | Get CI/check status for a PR head commit, with the derived `merge_readiness` (draft, labels, head CI, unresolved threads, companion PRs) |
 | `github_pr_labels` | github | Read a PR's labels, draft status, merge state (merged, merged_at, base_branch) and derived `merge_readiness` by number (read-only). `draft` is `null` when GitHub did not report it as a boolean. `ready_to_merge` needs an open (`state` exactly `open`), non-draft PR with readable labels carrying a `ci:` stage from the labeller (none reads as `ci_in_progress`), fully readable passing CI on the head, GitHub mergeability computed, reported mergeable and neither conflicted, branch-protection blocked nor `unstable`, and no unresolved thread or blocking stage on it or a companion PR; every page of check runs is read (a listing short of its reported total, a null or negative `total_count`, a run with no readable status or conclusion, or an unreadable workflow-runs answer, is incomplete) and only the newest attempt of each check counts, an incomplete review-thread answer reads as unreadable, and a dependent repository the caller's scope leaves unread, or a `dependentRepos` that is not a list of strings, blocks (`merge_readiness.py`) |
 | `github_list_workflow_runs` | github | Search GitHub Actions workflow runs (by workflow/branch/event/status) |
@@ -203,9 +275,17 @@ the page not `complete`. Each page reads the live listing, so it also carries
 `listing_version`, a digest of every thread's id, comment count and newest
 comment id in order (so a deletion and an addition in one thread still change it):
 when it differs between two pages the history changed in between, positions may
-have shifted, and the listing must be read again from offset 0. `github_pr_reviews` pages the same way with
+have shifted, and the listing must be read again from offset 0. A history longer
+than one page is never `complete` on any page, so a caller that pages it passes
+the first page's `listing_version` back on every later page (`listing_version=`,
+comma-separated across companion repositories): the last page then reports
+`listing_complete: true` when it ends the listing, read no changed thread and
+was cut from the listing with that version, and a page whose listing has
+changed reports `listing_changed: true`. `github_pr_reviews` pages the same way with
 `offset`/`limit` (up to 100; `0` returns every review, as before; each page
-reports its `limit`) and takes an optional `author` filter. Across companion
+reports its `limit`), takes an optional `author` filter, and reports the same
+`listing_version` (a digest of the filtered review ids in order) and
+`listing_complete`. Across companion
 repositories, each `prs` entry carries its own `agent_login` (repositories in
 different orgs can use different tokens), and the top-level `agent_login` is
 present only when they agree. `github_pr_reply` always posts through
@@ -238,8 +318,8 @@ workspace naming the org. A dependent repository listed twice in different
 letter case is read once. A dependent repository that is not hosted on GitHub
 is skipped.
 
-The write tools that carry prose — `github_create_pr`, `github_update_pr` and
-`github_pr_reply` — refuse a title, body or comment that carries a private link
+The write tools that carry prose — `github_create_pr`, `github_update_pr`,
+`github_pr_reply` and `github_pr_comment` — refuse a title, body or comment that carries a private link
 (a claude.ai page link, a bare session id, or an attribution trailer) before the
 controller proxy is called. Detection (`private_link_detector.py`) normalises
 the text first (Unicode NFKC, zero-width removal, URL and HTML-entity decoding,
@@ -607,7 +687,10 @@ and another workspace may own that one.
 The guard honours the caller's workspace scope. For a brand-new branch, the org parsed
 from `repo_url` must pass `_require_org_in_scope`, the same gate as the direct GitHub
 tools, before any PR lookup is routed to it. A workstream resolved from `target_branch`
-alone is read only when it is in the caller's scope. Anything outside that scope is
+alone is read only when it is in the caller's scope. When `target_branch` resolves
+through the fallback to a workstream that names no repository and `repo_url` is given,
+that `repo_url` must also pass the org and repository scope gates, because the controller
+checks the job out in it. Anything outside that scope is
 neither read nor described in a refusal, and the controller decides the submission.
 
 `concurrent_on_branch=true` submits anyway, for a caller who has decided the new job

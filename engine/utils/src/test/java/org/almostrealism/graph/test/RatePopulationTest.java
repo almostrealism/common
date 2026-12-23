@@ -16,7 +16,8 @@
 
 package org.almostrealism.graph.test;
 
-import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.error.Try;
+
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.RatePopulation;
@@ -286,7 +287,7 @@ public class RatePopulationTest extends TestSuiteBase {
 		assertEquals(3, valid.getInput().getMemLength());
 		valid.destroy();
 
-		Destroyable.releaseAll(List.of(square::destroy, rectangular::destroy, vector::destroy, shortScale::destroy));
+		Try.runAll(List.of(square::destroy, rectangular::destroy, vector::destroy, shortScale::destroy));
 	}
 
 	/**
@@ -311,7 +312,7 @@ public class RatePopulationTest extends TestSuiteBase {
 		assertFalse(weights.isDestroyed());
 		assertFalse(scale.isDestroyed());
 
-		Destroyable.releaseAll(List.of(weights::destroy, scale::destroy));
+		Try.runAll(List.of(weights::destroy, scale::destroy));
 	}
 
 	/**

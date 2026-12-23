@@ -6,10 +6,12 @@ This module is used by server.py to add HTTP endpoints alongside or
 instead of the MCP transport.
 
 Every route but ``/api/health`` authenticates the caller (see
-:mod:`access`) and acts with its effective workspace scope. Scope governs
+:mod:`access`) and acts with its effective workspace scope; a delegated
+scope counts only when its signed delegation verifies. Scope governs
 channel rows (``channel IS NOT NULL``): a channel row outside the scope is
 invisible to reads, answers 404 to a delete, and a store or import into it
-answers 403. Branch rows are served as before.
+answers 403. A store into a channel the controller pushed as archived answers
+409. Branch rows are served as before.
 """
 
 import json
@@ -22,8 +24,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from access import SCOPE_HEADER, AccessControl, TokenEntry
-from store import UnknownWorkspaceError, normalize_channel_name
+from access import DELEGATION_HEADER, SCOPE_HEADER, AccessControl, TokenEntry
+from store import ArchivedChannelError, UnknownWorkspaceError, normalize_channel_name
 
 log = logging.getLogger(__name__)
 
@@ -132,7 +134,8 @@ def create_http_app(
         accepted, entry = access.authenticate(request.headers.get("authorization", ""))
         if not accepted:
             return False, frozenset()
-        return True, AccessControl.effective_scope(entry, request.headers.get(SCOPE_HEADER))
+        return True, access.effective_scope(entry, request.headers.get(SCOPE_HEADER),
+                                            request.headers.get(DELEGATION_HEADER))
 
     async def _json_body(request: Request) -> dict:
         try:
@@ -418,7 +421,8 @@ def create_http_app(
     async def workspaces_put_endpoint(request: Request) -> JSONResponse:
         """PUT /api/workspaces - Replace the known workspaces.
 
-        The controller pushes its whole workspace list, ``[{id, name}]``.
+        The controller pushes its whole workspace list,
+        ``[{id, name, archivedChannels}]``.
         Only a caller whose effective scope is every workspace may do so.
         """
         accepted, scope = _caller(request)
@@ -472,6 +476,9 @@ def create_http_app(
     async def _refusal_handler(request: Request, exc: _Refusal) -> JSONResponse:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=exc.status)
 
+    async def _archived_handler(request: Request, exc: ArchivedChannelError) -> JSONResponse:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
+
     async def _value_error_handler(request: Request, exc: ValueError) -> JSONResponse:
         # Store-layer validation (e.g. malformed namespace or channel name,
         # an unknown workspace) surfaces as ValueError. Map to 400 so the
@@ -480,7 +487,8 @@ def create_http_app(
 
     app = Starlette(
         routes=routes,
-        exception_handlers={_Refusal: _refusal_handler, ValueError: _value_error_handler},
+        exception_handlers={_Refusal: _refusal_handler, ArchivedChannelError: _archived_handler,
+                            ValueError: _value_error_handler},
     )
 
     # Add CORS middleware for browser-based clients

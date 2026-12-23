@@ -86,8 +86,8 @@ python -m pytest test_sa3_real_keys.py -v
 ### export_tokenizer.py
 
 Converts a HuggingFace BPE `tokenizer.json` into the compact length-prefixed `ARTK` binary that
-`engine/ml`'s `SentencePieceBPETokenizer` reads. `engine/ml` has no JSON parser on its classpath and
-a 256k-token vocabulary is tens of megabytes of JSON, so the conversion happens once here, in
+`engine/ml`'s `SentencePieceBPETokenizer` reads. A 256k-token vocabulary is tens of megabytes of
+JSON that would be parsed again on every load, so the conversion happens once here, in
 Python, into a format a `DataInputStream` can read with nothing else.
 
 ```bash
