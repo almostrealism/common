@@ -98,6 +98,7 @@ public class ContentIndex implements ContentGroups {
 
 		Snapshot current = snapshot;
 		File file = current == null ? null : current.resolve(identifier);
+		// TODO(review): unknown identifiers are remembered too, so resolved grows with every distinct id until the next advance
 		File previous = resolved.put(identifier, file == null ? UNRESOLVED : file);
 		if (previous != null && !previous.equals(file == null ? UNRESOLVED : file)) advance();
 		return file;
@@ -279,10 +280,13 @@ public class ContentIndex implements ContentGroups {
 	 * generation, looks identifiers up, and compares the generation later is
 	 * therefore told when a file it was given has since gone.</p>
 	 *
+	 * <p>The check costs one existence test per identifier looked up since the
+	 * entries last changed, so a read after most of a large library has been
+	 * looked up is proportional to the library's size.</p>
+	 *
 	 * @return the current generation
 	 */
 	public long getGeneration() {
-		// TODO(review): each read stats every identifier looked up since the last advance; measure cost on a large library
 		if (!resolved.isEmpty()) noticeResolutionChanges();
 		return generation;
 	}

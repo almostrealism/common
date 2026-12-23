@@ -352,6 +352,49 @@ public class ContentIndexTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Looking up an identifier that is not indexed, repeatedly, never advances the
+	 * generation, and neither does reading the generation when nothing on disk has
+	 * changed since the lookups.
+	 */
+	@Test(timeout = 60000)
+	public void stableLookupsDoNotAdvanceTheGeneration() throws IOException {
+		ContentIndex index = new ContentIndex();
+		File file = newFile();
+		index.put("id-a", file);
+
+		long before = index.getGeneration();
+		for (int i = 0; i < 3; i++) {
+			Assert.assertNull(index.fileFor("id-missing"));
+			Assert.assertEquals(file, index.fileFor("id-a"));
+			Assert.assertEquals(before, index.getGeneration());
+		}
+	}
+
+	/**
+	 * A change to the entries forgets the lookups remembered before it: a file
+	 * deleted after the entries were replaced does not advance the generation
+	 * through a lookup made before the replacement, and the first lookup after
+	 * it does not advance the generation either.
+	 */
+	@Test(timeout = 60000)
+	public void replacingEntriesForgetsEarlierLookups() throws IOException {
+		ContentIndex index = new ContentIndex();
+		File file = newFile();
+		index.put("id-a", file);
+		Assert.assertEquals(file, index.fileFor("id-a"));
+
+		long before = index.getGeneration();
+		index.replace(Map.of("id-a", file));
+		long replaced = index.getGeneration();
+		Assert.assertEquals(before + 1, replaced);
+
+		Assert.assertTrue(file.delete());
+		Assert.assertEquals(replaced, index.getGeneration());
+		Assert.assertNull(index.fileFor("id-a"));
+		Assert.assertEquals(replaced, index.getGeneration());
+	}
+
+	/**
 	 * A file deleted on disk after a lookup resolved to it advances the generation
 	 * the next time the generation is read, before anything looks the identifier up
 	 * again, so a value derived from that lookup and keyed on the generation is not
