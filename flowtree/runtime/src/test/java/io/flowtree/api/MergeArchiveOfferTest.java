@@ -26,6 +26,7 @@ import io.flowtree.api.GitHubWebhookHandler.Outcome;
 import io.flowtree.api.MergeArchiveOffer.Disposition;
 import io.flowtree.controller.JobStatsStore;
 import io.flowtree.controller.PendingJob;
+import io.flowtree.github.GitHubProxyHandler;
 import io.flowtree.github.GitHubWebhookSignature;
 import io.flowtree.github.PullRequest;
 import io.flowtree.jobs.JobCompletionEvent;
@@ -860,6 +861,24 @@ public class MergeArchiveOfferTest extends TestSuiteBase {
         branchPullRequests.put("example-org/example-repo", List.of(pullRequest(44, null, false)));
 
         MergeArchiveOffer offer = deliverClosed("d-unreadable-state", true).archiveOffer();
+
+        assertEquals(Disposition.DEFERRED, offer.disposition());
+        assertEquals(MergeArchiveOffer.UNCHECKED_PULL_REQUESTS, offer.reason());
+    }
+
+    /**
+     * A listing that fills GitHub's page may have left an open pull request on
+     * a later page, so the offer is deferred rather than read as "nothing open".
+     */
+    @Test(timeout = 30000)
+    public void fullPageOfFinishedPullRequestsDefersOffer() {
+        List<PullRequest> page = new ArrayList<>();
+        for (int n = 1; n <= GitHubProxyHandler.PULL_REQUEST_PAGE_SIZE; n++) {
+            page.add(pullRequest(n, "closed", true));
+        }
+        branchPullRequests.put("example-org/example-repo", page);
+
+        MergeArchiveOffer offer = deliverClosed("d-full-page", true).archiveOffer();
 
         assertEquals(Disposition.DEFERRED, offer.disposition());
         assertEquals(MergeArchiveOffer.UNCHECKED_PULL_REQUESTS, offer.reason());

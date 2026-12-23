@@ -91,8 +91,10 @@ final class RepositoryBinding implements ConsoleFeatures {
      * into each of them.
      *
      * <p>The answer is all or nothing: when any repository cannot be checked
-     * (it is not a GitHub repository, its pull requests cannot be listed, or a
-     * listed pull request's state cannot be read) the result is {@code null},
+     * (it is not a GitHub repository, its pull requests cannot be listed, the
+     * listing fills a whole {@link GitHubProxyHandler#PULL_REQUEST_PAGE_SIZE page}
+     * and so may have left an open one on a later page, or a listed pull
+     * request's state cannot be read) the result is {@code null},
      * never a partial list that would read as "nothing else open".</p>
      *
      * @param branch       the branch whose pull requests to list
@@ -114,7 +116,7 @@ final class RepositoryBinding implements ConsoleFeatures {
             String ownerRepo = new RepositoryUrl(repository).getGitHubSlug();
             if (ownerRepo == null) return null;
             List<PullRequest> listed = pullRequests.apply(ownerRepo, branch);
-            if (listed == null) return null;
+            if (listed == null || listed.size() >= GitHubProxyHandler.PULL_REQUEST_PAGE_SIZE) return null;
             for (PullRequest pr : listed) {
                 if (!pr.hasReadableState()) return null;
                 if (pr.isOpen()) open.add(pr);
