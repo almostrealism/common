@@ -255,6 +255,30 @@ public class WorkingTreeRescueTest extends TestSuiteBase {
     }
 
     /**
+     * A repository whose rescue failed is described as keeping its work in its
+     * checkout. Only a dependent repository is told the next job keeps its local
+     * tip under {@code refs/flowtree/replaced/}; the primary one's tip is never
+     * recorded there, so that claim may not be made for it.
+     */
+    @Test(timeout = 30000)
+    public void unrescuedRepositoryClaimsReplacedRefOnlyForDependents() {
+        ScriptedJob job = configure(new ScriptedJob("job-unrescued", work, repo -> { }));
+        WorkingTreeRescue rescue = new WorkingTreeRescue(job);
+        String primary = work.dir().toString();
+        String dependent = work.dir().resolveSibling("dependent-checkout").toString();
+
+        String primaryText = rescue.describeUnrescued(primary, "disk full");
+        assertEquals(primary + ": its work could not be rescued (disk full); it remains in that checkout.",
+                primaryText);
+        assertFalse(primaryText, primaryText.contains("refs/flowtree/replaced/"));
+
+        String dependentText = rescue.describeUnrescued(dependent, "disk full");
+        assertTrue(dependentText, dependentText.startsWith(dependent + ": its work could not be rescued (disk full)"));
+        assertTrue(dependentText, dependentText.endsWith(
+                "until the next job moves its branch, which keeps the local tip under refs/flowtree/replaced/."));
+    }
+
+    /**
      * A job that commits its work locally and then cannot push — the origin is
      * unreachable by the time the push runs — has the lost local commit
      * rescued even though the working tree is clean before and after the job,

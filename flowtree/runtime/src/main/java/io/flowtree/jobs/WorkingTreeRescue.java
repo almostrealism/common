@@ -195,19 +195,35 @@ class WorkingTreeRescue implements ConsoleFeatures {
                 return;
             } catch (IOException | RuntimeException e) {
                 warn("Could not rescue " + repoPath + ": " + e.getMessage(), e);
-                described.add(repoPath + ": its work could not be rescued (" + e.getMessage()
-                        + "); it remains in that checkout until the next job moves its branch, which"
-                        + " keeps the local tip under refs/flowtree/replaced/.");
+                described.add(describeUnrescued(repoPath, e.getMessage()));
             }
         }
         if (!described.isEmpty() && repositories.size() > 1) {
             instructions = "No git step by a person is needed for the next job on this workstream:"
                     + " it starts from each repository's origin branch, and any local commit it"
-                    + " moves past stays under refs/flowtree/replaced/. This job's unpublished work,"
-                    + " per repository:\n- " + String.join("\n- ", described);
+                    + " moves past in a dependent repository stays under refs/flowtree/replaced/."
+                    + " This job's unpublished work, per repository:\n- " + String.join("\n- ", described);
         } else if (!described.isEmpty()) {
             instructions = described.get(0);
         }
+    }
+
+    /**
+     * Describes a repository whose work could not be rescued. Its work stays
+     * in that checkout. Only for a dependent repository does the description
+     * say the next job keeps the local tip under {@code refs/flowtree/replaced/}:
+     * {@link GitRepositorySetup} records a moved-past tip there only for
+     * dependent repositories, so the claim would be false for the primary one.
+     *
+     * @param repoPath the repository's working directory
+     * @param reason   why the rescue failed
+     * @return the sentence for the failure message
+     */
+    String describeUnrescued(String repoPath, String reason) {
+        boolean primary = repoPath.equals(job.getWorkingDirectory());
+        return repoPath + ": its work could not be rescued (" + reason + "); it remains in that checkout"
+                + (primary ? "." : " until the next job moves its branch, which keeps the local tip"
+                        + " under refs/flowtree/replaced/.");
     }
 
     /**
