@@ -1393,22 +1393,6 @@ public class GitHubProxyHandler implements ConsoleFeatures {
         return null;
     }
 
-    /**
-     * Extracts the GitHub {@code owner/repo} path from a repository URL.
-     *
-     * <p>Supports both HTTPS ({@code https://github.com/owner/repo.git})
-     * and SSH ({@code git@github.com:owner/repo.git}) formats; the parsing
-     * is {@link RepositoryUrl#getGitHubSlug()}, so a repository
-     * hosted anywhere but {@code github.com} yields {@code null} rather than
-     * a slug that would address an unrelated GitHub repository.</p>
-     *
-     * @param repoUrl the repository URL
-     * @return the {@code owner/repo} string, or {@code null} if it is not a
-     *         GitHub repository URL
-     */
-    public static String extractOwnerRepo(String repoUrl) {
-        return new RepositoryUrl(repoUrl).getGitHubSlug();
-    }
 
     /**
      * Extracts the GitHub organisation name (the owner portion) from a
@@ -1418,7 +1402,7 @@ public class GitHubProxyHandler implements ConsoleFeatures {
      * @return the organisation name, or {@code null} if not parseable
      */
     public static String extractOrgFromRepoUrl(String repoUrl) {
-        String ownerRepo = extractOwnerRepo(repoUrl);
+        String ownerRepo = new RepositoryUrl(repoUrl).getGitHubSlug();
         if (ownerRepo == null) return null;
         int slash = ownerRepo.indexOf('/');
         return slash > 0 ? ownerRepo.substring(0, slash) : null;

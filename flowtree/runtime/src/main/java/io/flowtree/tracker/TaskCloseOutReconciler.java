@@ -127,7 +127,7 @@ public class TaskCloseOutReconciler implements ConsoleFeatures {
 
             // No slug for a repository hosted anywhere but github.com: its branch
             // must not be queried against a same-named GitHub repository.
-            String ownerRepo = GitHubProxyHandler.extractOwnerRepo(ws.getRepoUrl());
+            String ownerRepo = ws.getGitHubSlug();
             if (ownerRepo == null) continue;
 
             List<PullRequest> prs = pullRequests.apply(ownerRepo, branch);

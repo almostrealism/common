@@ -16,6 +16,7 @@
 
 package io.flowtree.api;
 
+import io.flowtree.git.RepositoryUrl;
 import fi.iki.elonen.NanoHTTPD;
 import io.flowtree.JsonFieldExtractor;
 import io.flowtree.channel.MemoryIntegration;
@@ -372,6 +373,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         this.secretsHandler = new SecretsRequestHandler(notifiers, bodyReader, badRequest);
         this.jobQueryHandler = new JobQueryHandler(this.notifiers, () -> statsQueryHandler);
         this.githubWebhook = new GitHubWebhookHandler(notifiers, bodyReader);
+        githubWebhook.setPullRequests(githubProxyHandler::listPullRequestsForBranch);
         this.blockedRerun = new BlockedJobRerun(
                 jobId -> pendingJobRecovery == null ? null : pendingJobRecovery.submission(jobId),
                 body -> submitRequest(body, false), automatedJobs::isAccepting,
@@ -1372,7 +1374,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
     @Override
     public String pullRequestHead(String repoUrl, String branch) {
         if (repoUrl == null || branch == null || branch.isEmpty()) return null;
-        String ownerRepo = GitHubProxyHandler.extractOwnerRepo(repoUrl);
+        String ownerRepo = new RepositoryUrl(repoUrl).getGitHubSlug();
         if (ownerRepo == null) return null;
         PullRequest pr = githubProxyHandler.findOpenPullRequest(ownerRepo, branch);
         return pr == null ? null : pr.headSha();

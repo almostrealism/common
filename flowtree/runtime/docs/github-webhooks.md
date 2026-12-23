@@ -38,8 +38,10 @@ own; the offer is carried out with `/flowtree archive` or `workstream_archive`.
 
 | Workstream | What is added to the merge announcement |
 |------------|-----------------------------------------|
-| `kind` `standing` or `orchestrator`, or granted the `planner` tracker role | Nothing: it outlives any one pull request. |
+| `kind` `standing` or `orchestrator`, or granted the `planner` tracker role (`Workstream#getArchivalExemption()`, the exemption archive triage's lifecycle classifier labels the workstream with) | Nothing: it outlives any one pull request. |
 | A job is running (`STARTED`) or accepted but not started (`SUBMITTED`) | No offer; the jobs are named, to archive once they finish. |
+| Another pull request on the workstream's branch is still open, in its repository or in a dependent repository the branch is carried into | No offer; the open pull requests are named, to archive once they are merged or closed. |
+| Those pull requests cannot be checked: no lookup is configured, a repository is not on GitHub, GitHub cannot be asked or does not answer within `PULL_REQUEST_LOOKUP_MILLIS` (4 s), or a pull request's state cannot be read | No offer: an unknown is never read as "nothing open". |
 | Otherwise | The offer to archive, listing the open `backlog` tasks still linked to the workstream. |
 
 Close-out (`TaskCloseOutReconciler`) closes the linked `ready` tasks when the
@@ -60,6 +62,15 @@ A job counts as running or pending when the job store still records it as
 A job the controller has announced but not yet written to the store (one
 submitted from Slack or through the shell-command endpoint) counts too, unless
 the store records it as finished. Each job is listed once.
+
+Whether another pull request is open is asked of GitHub by branch
+(`GitHubProxyHandler#listPullRequestsForBranch`, the lookup close-out uses) in
+the workstream's own repository and in every dependent repository, through
+`Workstream#openPullRequests`. The lookup is only made when no earlier row
+decides the offer, and it runs with a four-second deadline, so together with
+the tracker's two seconds the reply still reaches GitHub inside its window. The
+response's `archiveOffer` lists the open pull requests in `openPullRequests`
+(`number` and `url`).
 
 The offer is an addition to the merge announcement, never a condition of it:
 if deciding the offer fails (a job store query that throws, for example), the

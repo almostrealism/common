@@ -219,10 +219,13 @@ def workstream_list(
             thing a slow listing can pay for.
         include_lifecycle: When ``True``, each entry carries ``lifecycle``
             and ``lifecycleReason``. ``lifecycle`` is one of
-            ``"standing"`` / ``"orchestrator"`` / ``"active"`` /
-            ``"merged"`` / ``"abandoned"`` / ``"idle"`` / ``"unknown"``.
-            Standing and orchestrator workstreams are classified from
-            their ``kind`` and never report ``merged``. ``"unknown"``
+            ``"standing"`` / ``"orchestrator"`` / ``"planner"`` /
+            ``"active"`` / ``"merged"`` / ``"abandoned"`` / ``"idle"`` /
+            ``"unknown"``. Standing and orchestrator workstreams are
+            classified from their ``kind``, and a feature workstream holding
+            the ``planner`` tracker role as ``"planner"``; none of them ever
+            reports ``merged``, since none is archived when a pull request
+            merges. ``"unknown"``
             is reported when the branch's pull requests are not known
             (see ``include_pull_request_state``), never ``"idle"``. Requires the same
             GitHub lookup as ``include_pull_request_state``; the cost

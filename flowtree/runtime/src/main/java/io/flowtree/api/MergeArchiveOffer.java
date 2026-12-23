@@ -19,16 +19,17 @@ package io.flowtree.api;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.flowtree.github.PullRequest;
 import io.flowtree.slack.SlackNotifier;
 import io.flowtree.tracker.TrackerService;
 import io.flowtree.tracker.TrackerService.TaskHeadline;
 import io.flowtree.tracker.TrackerService.TaskHeadlines;
-import io.flowtree.workstream.TrackerRoles;
 import io.flowtree.workstream.Workstream;
 
 import java.io.IOException;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.Supplier;
 
 /**
  * What the controller proposes for a workstream once its pull request has
@@ -48,6 +49,14 @@ import java.util.Locale;
  *   <li>{@link Disposition#DEFERRED} while any job on the workstream is
  *       running or accepted but not yet started: archiving then would strand
  *       that job, so the announcement names the jobs instead of offering.</li>
+ *   <li>{@link Disposition#DEFERRED} while another pull request on the
+ *       workstream's branch is still open, in its own repository or in any
+ *       dependent repository the branch is carried into: an open pull request
+ *       is the strongest sign the work goes on, so the announcement names them
+ *       instead of offering. When those pull requests cannot be checked (the
+ *       lookup failed, timed out, or returned a state that cannot be read) the
+ *       offer is deferred too, since "unknown" must never read as "nothing
+ *       open".</li>
  *   <li>{@link Disposition#OFFERED} otherwise, listing the open
  *       {@code backlog} tasks still linked to the workstream. Close-out
  *       finishes the linked {@code ready} tasks on merge; a backlog task is
@@ -59,6 +68,8 @@ import java.util.Locale;
  * @param disposition    what is proposed
  * @param reason         why, in a few words
  * @param inFlightJobIds the running or pending jobs; empty unless deferred
+ * @param openPullRequests the other pull requests still open on the branch;
+ *                       empty unless deferred for them
  * @param linkedBacklog  the open backlog tasks still linked; empty unless offered
  * @param backlogOmitted how many further linked backlog tasks the tracker's
  *                       first page left out of {@code linkedBacklog}
@@ -67,7 +78,8 @@ import java.util.Locale;
  * @see GitHubWebhookHandler
  */
 public record MergeArchiveOffer(String workstreamId, Disposition disposition, String reason,
-                                List<String> inFlightJobIds, List<TaskHeadline> linkedBacklog,
+                                List<String> inFlightJobIds, List<PullRequest> openPullRequests,
+                                List<TaskHeadline> linkedBacklog,
                                 int backlogOmitted, String backlogError) {
 
     /** Builds the JSON form returned in the webhook response. */
@@ -82,11 +94,21 @@ public record MergeArchiveOffer(String workstreamId, Disposition disposition, St
     public static final String BACKLOG_ERROR_SUMMARY =
             "the tracker could not list the linked backlog tasks; see the controller log";
 
+    /**
+     * The reason given when the branch's other pull requests could not be
+     * checked, so whether one is still open is unknown.
+     */
+    public static final String UNCHECKED_PULL_REQUESTS =
+            "the branch's other pull requests could not be checked";
+
     /** What the controller proposes for a workstream whose pull request merged. */
     public enum Disposition {
         /** Archiving is offered. */
         OFFERED,
-        /** A job is running or pending; archiving is not offered yet. */
+        /**
+         * A job is running or pending, or another pull request on the branch
+         * is open or could not be checked; archiving is not offered yet.
+         */
         DEFERRED,
         /** The workstream is never archived on a merge. */
         NOT_ELIGIBLE
@@ -95,27 +117,42 @@ public record MergeArchiveOffer(String workstreamId, Disposition disposition, St
     /**
      * Decides the offer for a workstream whose pull request merged.
      *
-     * @param workstream     the workstream
-     * @param inFlightJobIds the workstream's running or pending jobs
-     * @param tracker        the tracker to list linked backlog tasks from, or
-     *                       {@code null} when none is configured
+     * @param workstream       the workstream
+     * @param inFlightJobIds   the workstream's running or pending jobs
+     * @param openPullRequests lists the pull requests still open on the
+     *                         workstream's branch, as
+     *                         {@link Workstream#openPullRequests} does, returning
+     *                         {@code null} when they could not be checked; asked
+     *                         only when nothing earlier decides the offer
+     * @param tracker          the tracker to list linked backlog tasks from, or
+     *                         {@code null} when none is configured
      * @return the offer
      */
     public static MergeArchiveOffer of(Workstream workstream, List<String> inFlightJobIds,
+                                       Supplier<List<PullRequest>> openPullRequests,
                                        TrackerService tracker) {
         String id = workstream.getWorkstreamId();
-        String kind = workstream.getKind();
-        if (LifecycleClassifier.isLongLivedKind(kind)) {
-            return notEligible(id, "kind=" + kind + " outlives any one pull request");
-        }
-        if (workstream.getTrackerCapabilities().contains(TrackerRoles.PLANNER)) {
-            return notEligible(id, "a planner workstream outlives any one pull request");
+        String exemption = workstream.getArchivalExemption();
+        if (exemption != null) {
+            return notEligible(id, "exempt as " + exemption + ": outlives any one pull request");
         }
         if (workstream.isArchived()) return notEligible(id, "already archived");
         if (!inFlightJobIds.isEmpty()) {
             return new MergeArchiveOffer(id, Disposition.DEFERRED,
                     inFlightJobIds.size() + " job(s) still running or pending",
-                    List.copyOf(inFlightJobIds), List.of(), 0, null);
+                    List.copyOf(inFlightJobIds), List.of(), List.of(), 0, null);
+        }
+        // TODO(review): the merged PR itself is not excluded; a lagging
+        // GitHub listing that still shows it open defers the offer.
+        List<PullRequest> open = openPullRequests.get();
+        if (open == null) {
+            return new MergeArchiveOffer(id, Disposition.DEFERRED, UNCHECKED_PULL_REQUESTS,
+                    List.of(), List.of(), List.of(), 0, null);
+        }
+        if (!open.isEmpty()) {
+            return new MergeArchiveOffer(id, Disposition.DEFERRED,
+                    open.size() + " other pull request(s) still open on the branch",
+                    List.of(), List.copyOf(open), List.of(), 0, null);
         }
         if (tracker == null) return offered(id, new TaskHeadlines(List.of(), 0), null);
         try {
@@ -126,7 +163,8 @@ public record MergeArchiveOffer(String workstreamId, Disposition disposition, St
     }
 
     /**
-     * Builds an offer to archive a workstream with no job running or pending.
+     * Builds an offer to archive a workstream with no job running or pending
+     * and no other pull request open on its branch.
      *
      * @param workstreamId the workstream
      * @param backlog      the linked backlog tasks the tracker listed
@@ -135,8 +173,9 @@ public record MergeArchiveOffer(String workstreamId, Disposition disposition, St
      */
     private static MergeArchiveOffer offered(String workstreamId, TaskHeadlines backlog,
                                              String backlogError) {
-        return new MergeArchiveOffer(workstreamId, Disposition.OFFERED, "no job running or pending",
-                List.of(), backlog.tasks(), backlog.omitted(), backlogError);
+        return new MergeArchiveOffer(workstreamId, Disposition.OFFERED,
+                "no job running or pending and no other pull request open",
+                List.of(), List.of(), backlog.tasks(), backlog.omitted(), backlogError);
     }
 
     /**
@@ -148,7 +187,7 @@ public record MergeArchiveOffer(String workstreamId, Disposition disposition, St
      */
     private static MergeArchiveOffer notEligible(String workstreamId, String reason) {
         return new MergeArchiveOffer(workstreamId, Disposition.NOT_ELIGIBLE, reason,
-                List.of(), List.of(), 0, null);
+                List.of(), List.of(), List.of(), 0, null);
     }
 
     /**
@@ -160,12 +199,21 @@ public record MergeArchiveOffer(String workstreamId, Disposition disposition, St
         if (disposition == Disposition.NOT_ELIGIBLE) return null;
         StringBuilder text = new StringBuilder();
         if (disposition == Disposition.DEFERRED) {
-            text.append("Not offering to archive this workstream yet: ").append(reason).append(" (");
-            for (int i = 0; i < inFlightJobIds.size(); i++) {
-                if (i > 0) text.append(", ");
-                text.append('`').append(SlackNotifier.escapeText(inFlightJobIds.get(i))).append('`');
+            text.append("Not offering to archive this workstream yet: ").append(reason);
+            if (!inFlightJobIds.isEmpty()) {
+                text.append(" (");
+                for (int i = 0; i < inFlightJobIds.size(); i++) {
+                    if (i > 0) text.append(", ");
+                    text.append('`').append(SlackNotifier.escapeText(inFlightJobIds.get(i))).append('`');
+                }
+                return text.append("). Archive it once they finish.").toString();
             }
-            return text.append("). Archive it once they finish.").toString();
+            if (!openPullRequests.isEmpty()) {
+                text.append(':');
+                for (PullRequest pr : openPullRequests) text.append("\n• ").append(pr.slackLink());
+                return text.append("\nArchive it once they are merged or closed.").toString();
+            }
+            return text.append(". Archive it once none is open.").toString();
         }
         text.append("No job is running or pending on this workstream. Archive it with ")
                 .append("`/flowtree archive` (or `workstream_archive`) if it is finished.");
@@ -197,6 +245,10 @@ public record MergeArchiveOffer(String workstreamId, Disposition disposition, St
         json.put("reason", reason);
         ArrayNode jobs = json.putArray("inFlightJobIds");
         inFlightJobIds.forEach(jobs::add);
+        ArrayNode prs = json.putArray("openPullRequests");
+        for (PullRequest pr : openPullRequests) {
+            prs.addObject().put("number", pr.number()).put("url", pr.htmlUrl());
+        }
         ArrayNode tasks = json.putArray("linkedBacklogTasks");
         for (TaskHeadline task : linkedBacklog) {
             tasks.addObject().put("id", task.id()).put("title", task.title());

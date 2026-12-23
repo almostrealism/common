@@ -25,6 +25,7 @@ import java.util.List;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.flowtree.workstream.TrackerRoles;
 import io.flowtree.workstream.Workstream;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
@@ -64,6 +65,27 @@ public class LifecycleClassifierTest extends TestSuiteBase {
 		LifecycleClassifier.Classification cls = LifecycleClassifier.classify(
 				workstream("standing"), null, 14, Instant.now());
 		assertEquals("standing", cls.label);
+	}
+
+	/**
+	 * A feature workstream holding the planner tracker role is exempt from
+	 * archival, as the merge archive offer treats it: it is labelled
+	 * {@code planner} and never {@code merged}, whatever its PR history.
+	 */
+	@Test(timeout = 10000)
+	public void plannerWorkstreamIsNeverProposedForArchival() {
+		Workstream planner = workstream(null);
+		planner.setTrackerCapabilities(List.of(TrackerRoles.PLANNER));
+		List<JsonNode> prs = Arrays.asList(pr("closed", "2026-08-01T00:00:00Z", 11));
+		LifecycleClassifier.Classification cls = LifecycleClassifier.classify(
+				planner, prs, 14, Instant.now().minus(30, ChronoUnit.DAYS));
+		assertEquals("planner", cls.label);
+		assertTrue(planner.isArchivalExempt());
+		assertFalse(workstream(null).isArchivalExempt());
+		assertTrue(workstream("orchestrator").isArchivalExempt());
+		assertEquals(TrackerRoles.PLANNER, planner.getArchivalExemption());
+		assertEquals("orchestrator", workstream("orchestrator").getArchivalExemption());
+		assertEquals(null, workstream(null).getArchivalExemption());
 	}
 
 	/** An open PR is the strongest activity signal. */

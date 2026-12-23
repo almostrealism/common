@@ -20,6 +20,7 @@ import io.flowtree.JsonFieldExtractor;
 import io.flowtree.channel.ChannelSubscriptions;
 import io.flowtree.github.CiTrigger;
 import io.flowtree.github.GitHubProxyHandler;
+import io.flowtree.github.PullRequest;
 import io.flowtree.jobs.CodingAgentJob;
 import io.flowtree.jobs.CodingAgentJobFactory;
 import io.flowtree.jobs.ShellCommandJob;
@@ -34,6 +35,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BiFunction;
 import io.flowtree.controller.FlowTreeController;
 
 /**
@@ -176,16 +178,8 @@ public class Workstream {
      */
     private String workspaceId;
 
-    /**
-     * Whether this workstream is archived. Archived workstreams remain in the
-     * config (so historical job records and memories stay queryable) but are
-     * hidden from default list responses. Persisted by
-     * {@link WorkstreamConfig.WorkstreamEntry#toWorkstream()} and the inverse
-     * sync path, so editing {@code archived: true} into a workstream's YAML
-     * entry brings it back hidden on the next controller load. The archive /
-     * unarchive MCP tools are the intended runtime entry points.
-     */
-    private boolean archived;
+    /** The workstream's {@code kind} and archived flag; see {@link WorkstreamLifecycle}. */
+    private final WorkstreamLifecycle lifecycle = new WorkstreamLifecycle();
 
     /**
      * Whether agents running on this workstream are permitted to call the
@@ -299,37 +293,6 @@ public class Workstream {
      * {@code dormantForCompletionListeners: true} in YAML.
      */
     private boolean dormantForCompletionListeners;
-
-    /**
-     * Workstream classification for archival triage.
-     *
-     * <p>One of:</p>
-     * <ul>
-     *   <li>{@code "feature"} (default) — a single-feature workstream
-     *       tracking a development branch. Eligible for archival once the
-     *       branch has merged and no jobs have run in the configured idle
-     *       window.</li>
-     *   <li>{@code "orchestrator"} — a workstream whose {@code defaultBranch}
-     *       equals the trunk (typically {@code master}); it sits at the
-     *       base rather than tracking a feature. The lifecycle classifier
-     *       short-circuits {@code orchestrator} rows out of the
-     *       {@code merged} / {@code abandoned} / {@code idle} verdicts,
-     *       because archiving a base-tracking workstream would be a
-     *       regression rather than a cleanup.</li>
-     *   <li>{@code "standing"} — a long-lived inbox driver such as
-     *       {@code #eva-orchestrator} or {@code #remanence}. The branch
-     *       name starts with {@code orchestration/} and the workstream
-     *       never closes. The lifecycle classifier returns {@code standing}
-     *       verbatim regardless of recent PR or job activity.</li>
-     * </ul>
-     *
-     * <p>Stored verbatim in the workstream YAML. {@code null} or empty
-     * defaults to {@code "feature"} on read; an explicit value on a
-     * registration wins over the heuristic. Empty string on update is
-     * treated as a no-change signal so an unrelated update does not silently
-     * downgrade a {@code standing} workstream.</p>
-     */
-    private String kind = "feature";
 
     /** Default git user name for new workstreams. */
     public static final String DEFAULT_GIT_USER_NAME = "Flowtree Coding Agent";
@@ -488,6 +451,30 @@ public class Workstream {
      */
     public String getRepoUrl() {
         return repositories.getRepoUrl();
+    }
+
+    /**
+     * Returns the GitHub {@code owner/repo} slug of the primary repository. See
+     * {@link RepositoryBinding#getGitHubSlug()}.
+     *
+     * @return the slug, or {@code null} when the repository is unset or is not
+     *         hosted on {@code github.com}
+     */
+    public String getGitHubSlug() {
+        return repositories.getGitHubSlug();
+    }
+
+    /**
+     * Lists the open pull requests of this workstream's branch in its primary
+     * and dependent repositories. See {@link RepositoryBinding#openPullRequests}.
+     *
+     * @param pullRequests lists the pull requests of {@code (owner/repo, branch)},
+     *                     returning {@code null} when GitHub could not be asked
+     * @return the open pull requests, or {@code null} when any repository could
+     *         not be checked or the workstream has no branch
+     */
+    public List<PullRequest> openPullRequests(BiFunction<String, String, List<PullRequest>> pullRequests) {
+        return repositories.openPullRequests(defaultBranch, pullRequests);
     }
 
     /**
@@ -1037,7 +1024,7 @@ public class Workstream {
      * but their job history and memories remain queryable.
      */
     public boolean isArchived() {
-        return archived;
+        return lifecycle.isArchived();
     }
 
     /**
@@ -1049,7 +1036,7 @@ public class Workstream {
      * @param archived {@code true} to mark archived, {@code false} to restore
      */
     public void setArchived(boolean archived) {
-        this.archived = archived;
+        lifecycle.setArchived(archived);
     }
 
     /**
@@ -1203,38 +1190,21 @@ public class Workstream {
     }
 
     /**
-     * Returns the workstream's classification for archival triage.
+     * Returns the workstream's classification for archival triage; see
+     * {@link WorkstreamLifecycle}.
      *
      * @return one of {@code "feature"}, {@code "orchestrator"},
      *         {@code "standing"}; never {@code null}; defaults to
      *         {@code "feature"} when the workstream has no explicit value
      */
     public String getKind() {
-        if (kind == null || kind.isEmpty()) return "feature";
-        return kind;
+        return lifecycle.getKind();
     }
-
-    // TODO(review): getRawKind() is unused — LifecycleClassifier.classify() only calls
-    // getKind(), never getRawKind(). Either wire it into the classifier or delete it.
-    /**
-     * Returns the raw {@code kind} value as stored on this workstream,
-     * without applying the {@code "feature"} default that {@link #getKind()}
-     * applies. In practice this never differs from {@link #getKind()}:
-     * {@code kind} is initialized to {@code "feature"}, and every setter and
-     * update path normalizes a {@code null} or empty value to
-     * {@code "feature"} before storing it, so an "explicitly cleared" empty
-     * string is not representable here.
-     *
-     * @return the raw {@code kind} string; never {@code null} or empty
-     */
-    public String getRawKind() { return kind; }
 
     /**
      * Sets the workstream's classification. Empty string clears the field
      * so the next read falls back to {@code "feature"}; any other value is
-     * validated against the known set and rejected on a typo so an operator
-     * does not silently end up with an unknown classification that the
-     * lifecycle classifier cannot map.
+     * validated against {@link #getKnownKinds()}.
      *
      * @param kind one of {@code "feature"}, {@code "orchestrator"},
      *             {@code "standing"}; {@code null} or empty clears it
@@ -1242,18 +1212,7 @@ public class Workstream {
      *         recognised classifications
      */
     public void setKind(String kind) {
-        if (kind == null || kind.isEmpty()) {
-            this.kind = "feature";
-            return;
-        }
-        if (!"feature".equals(kind)
-                && !"orchestrator".equals(kind)
-                && !"standing".equals(kind)) {
-            throw new IllegalArgumentException(
-                "Unknown workstream kind: '" + kind
-                + "'. Expected 'feature', 'orchestrator', or 'standing'.");
-        }
-        this.kind = kind;
+        lifecycle.setKind(kind);
     }
 
     /**
@@ -1264,7 +1223,34 @@ public class Workstream {
      * @return immutable set of the three valid classifications
      */
     public static Set<String> getKnownKinds() {
-        return Set.of("feature", "orchestrator", "standing");
+        return WorkstreamLifecycle.KNOWN_KINDS;
+    }
+
+    /**
+     * Returns whether this workstream outlives any one pull request and is
+     * therefore never proposed for archival: its {@code kind} is
+     * {@code standing} or {@code orchestrator}, or it holds the
+     * {@link TrackerRoles#PLANNER planner} tracker role. Archive triage and the
+     * offer made when a pull request merges both ask this one question, so
+     * they cannot disagree about a workstream.
+     *
+     * @return {@code true} when the workstream is never archived on a merge or
+     *         by triage
+     * @see #getArchivalExemption()
+     */
+    public boolean isArchivalExempt() {
+        return getArchivalExemption() != null;
+    }
+
+    /**
+     * Names what exempts this workstream from archival; see
+     * {@link WorkstreamLifecycle#archivalExemption(boolean)}.
+     *
+     * @return {@code "standing"}, {@code "orchestrator"} or {@code "planner"},
+     *         or {@code null} when the workstream is not exempt
+     */
+    public String getArchivalExemption() {
+        return lifecycle.archivalExemption(trackerCapabilities.contains(TrackerRoles.PLANNER));
     }
 
     /**
@@ -1443,7 +1429,7 @@ public class Workstream {
         boolean pipelineCapable = getRepoUrl() != null && !getRepoUrl().isEmpty();
         json.append(",\"hasPlanningDocument\":").append(planningDocument != null && !planningDocument.isEmpty());
         json.append(",\"pipelineCapable\":").append(pipelineCapable);
-        if (archived) {
+        if (isArchived()) {
             json.append(",\"archived\":true");
         }
         if (dispatchCapable) {

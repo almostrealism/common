@@ -327,7 +327,7 @@ final class PullRequestStateCache {
         evictStale();
         Set<String> repositoryNames = new LinkedHashSet<>();
         for (Workstream ws : workstreams) {
-            String ownerRepo = GitHubProxyHandler.extractOwnerRepo(ws.getRepoUrl());
+            String ownerRepo = ws.getGitHubSlug();
             if (ownerRepo != null) repositoryNames.add(ownerRepo);
         }
         refreshPages(handler, repositoryNames);
@@ -397,7 +397,7 @@ final class PullRequestStateCache {
         Set<String> unreachable = new HashSet<>();
         for (Workstream ws : workstreams) {
             if (budget <= 0) break;
-            String ownerRepo = GitHubProxyHandler.extractOwnerRepo(ws.getRepoUrl());
+            String ownerRepo = ws.getGitHubSlug();
             String branch = ws.getDefaultBranch();
             if (ownerRepo == null || unreachable.contains(ownerRepo)) continue;
             RepositoryPage current = repositories.get(ownerRepo);

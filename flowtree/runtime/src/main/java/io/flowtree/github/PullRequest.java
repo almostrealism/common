@@ -112,6 +112,18 @@ public record PullRequest(JsonNode json) {
     }
 
     /**
+     * Reports whether the listing says what state the pull request is in:
+     * {@code open} or {@code closed}. A pull request whose state is absent or
+     * unrecognised is neither known to be open nor known to be finished.
+     *
+     * @return {@code true} when the state is {@code open} or {@code closed}
+     */
+    public boolean hasReadableState() {
+        String state = json.path("state").asText("");
+        return "open".equals(state) || "closed".equals(state);
+    }
+
+    /**
      * Returns the pull request's number.
      *
      * @return the number, or {@code 0} when the listing omits it
