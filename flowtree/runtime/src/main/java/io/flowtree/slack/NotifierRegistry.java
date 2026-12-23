@@ -537,7 +537,6 @@ public final class NotifierRegistry {
      * @return the first matching workstream, or {@code null} if none matches
      */
     public Workstream findByBranchAndDependentRepo(String branch, String repoUrl) {
-        // TODO(review): no production caller remains; this and findAllByBranchAndDependentRepo are test-only now.
         if (!byWorkspace.isEmpty()) {
             for (SlackNotifier n : byWorkspace.values()) {
                 Workstream w = n.findWorkstreamByBranchAndDependentRepo(branch, repoUrl);
