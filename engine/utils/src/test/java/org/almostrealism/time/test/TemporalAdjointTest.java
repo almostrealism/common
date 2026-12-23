@@ -16,6 +16,7 @@
 
 package org.almostrealism.time.test;
 
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
@@ -151,7 +152,7 @@ public class TemporalAdjointTest extends TrajectoryTestBase {
 			releases.add(lossGradient::destroy);
 			releases.add(step::destroy);
 			releases.add(driveGradient::destroy);
-			Destroyable.releaseAll(releases);
+			Try.runAll(releases);
 		}
 	}
 

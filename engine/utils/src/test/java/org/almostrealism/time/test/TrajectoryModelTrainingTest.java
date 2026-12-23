@@ -16,7 +16,7 @@
 
 package org.almostrealism.time.test;
 
-import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.error.Try;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.RatePopulation;
 import org.almostrealism.model.TrajectoryModel;
@@ -125,6 +125,6 @@ public class TrajectoryModelTrainingTest extends TrajectoryTestBase {
 			releases.add(c::destroy);
 		}
 
-		Destroyable.releaseAll(releases);
+		Try.runAll(releases);
 	}
 }

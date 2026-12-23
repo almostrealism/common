@@ -18,6 +18,7 @@ package org.almostrealism.time;
 
 import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Setup;
 import io.almostrealism.profile.OperationProfile;
@@ -368,6 +369,6 @@ public class TemporalAdjoint implements Temporal, Setup, Destroyable {
 		releases.add(lambdaNext::destroy);
 		releases.add(step::destroy);
 		accumulators.forEach(acc -> releases.add(acc::destroy));
-		Destroyable.releaseAll(releases);
+		Try.runAll(releases);
 	}
 }

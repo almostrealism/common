@@ -17,6 +17,7 @@
 package org.almostrealism.time.test;
 
 import io.almostrealism.code.Precision;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -156,7 +157,7 @@ public abstract class TrajectoryTestBase extends TestSuiteBase implements Gradie
 
 		@Override
 		public void destroy() {
-			Destroyable.releaseAll(List.of(() -> Destroyable.destroy(write), original::destroy,
+			Try.runAll(List.of(() -> Destroyable.destroy(write), original::destroy,
 					index::destroy, delta::destroy));
 		}
 	}
@@ -337,7 +338,7 @@ public abstract class TrajectoryTestBase extends TestSuiteBase implements Gradie
 
 		@Override
 		public void destroy() {
-			Destroyable.releaseAll(List.of(population::destroy, weights::destroy, scale::destroy,
+			Try.runAll(List.of(population::destroy, weights::destroy, scale::destroy,
 					gain::destroy, bias::destroy, tau::destroy));
 		}
 	}
@@ -395,7 +396,7 @@ public abstract class TrajectoryTestBase extends TestSuiteBase implements Gradie
 
 		@Override
 		public void destroy() {
-			Destroyable.releaseAll(List.of(state::destroy, next::destroy, drive::destroy));
+			Try.runAll(List.of(state::destroy, next::destroy, drive::destroy));
 		}
 	}
 }

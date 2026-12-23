@@ -532,7 +532,7 @@ Consequences the implementation must state in its javadoc:
   `ParameterUpdate`'s lifecycle across every model, not part of this plan. It is filed as a
   separate backlog task.
 - `destroy()` releases everything it owns even when one release fails
-  (`Destroyable.releaseAll`, as `SimulationRunner.destroy()` does), clears its references so a
+  (`Try.runAll`, as `SimulationRunner.destroy()` does), clears its references so a
   second call is a no-op, and is valid before the first backward, when the adjoint does not yet
   exist. A second call must not reach `TemporalRunner.destroy()` again, which today destroys its
   compiled operations without clearing them.

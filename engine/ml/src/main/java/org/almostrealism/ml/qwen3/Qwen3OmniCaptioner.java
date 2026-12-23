@@ -18,6 +18,7 @@ package org.almostrealism.ml.qwen3;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.dsl.PdslLoader;
@@ -175,11 +176,10 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 			int seqLen = promptLength + tokens;
 			Qwen3MoeConfig decoder = Qwen3MoeConfig.fromCheckpoint(checkpoint.group("thinker"),
 					CheckpointJson.object(thinker, "text_config"), seqLen);
-			decoder.stackExperts(checkpoint, "thinker.");
 			return new Qwen3OmniCaptioner(checkpoint, audio, decoder, tokenizer, encoderProgram,
 					maxSamples, audioToken, endToken);
 		} catch (RuntimeException | Error e) {
-			Destroyable.releaseOnFailure(e, checkpoint::destroy);
+			Try.runAfterFailure(e, checkpoint::destroy);
 			throw e;
 		}
 	}
@@ -192,7 +192,7 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 *
 	 * @param checkpoint     the checkpoint, released with this captioner
 	 * @param audio          the audio encoder's configuration
-	 * @param decoder        the decoder's configuration, whose experts are laid out in the checkpoint
+	 * @param decoder        the decoder's configuration
 	 * @param tokenizer      the checkpoint's tokenizer
 	 * @param encoderProgram the parsed audio encoder model
 	 * @param maxSamples     the most samples of a clip the caches are sized for
@@ -355,6 +355,6 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 */
 	@Override
 	public void destroy() {
-		Destroyable.releaseAll(List.<Runnable>of(super::destroy, checkpoint::destroy));
+		Try.runAll(List.<Runnable>of(super::destroy, checkpoint::destroy));
 	}
 }

@@ -19,6 +19,7 @@ package org.almostrealism.model;
 import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.concurrent.Submittable;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.profile.OperationProfile;
 import io.almostrealism.relation.Producer;
@@ -526,7 +527,7 @@ public class TrajectoryModel implements TrainableModel, Learning, CodeFeatures {
 		initialStateGradient = null;
 		forwardStep = null;
 
-		Destroyable.releaseAll(releases);
+		Try.runAll(releases);
 	}
 
 	/**

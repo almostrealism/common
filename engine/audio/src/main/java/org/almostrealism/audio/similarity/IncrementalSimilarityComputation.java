@@ -16,6 +16,7 @@
 
 package org.almostrealism.audio.similarity;
 
+import org.almostrealism.audio.AudioLibrary;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.WaveDetailsFactory;
 
@@ -53,9 +54,8 @@ import java.util.Map;
  *
  * <h2>Usage</h2>
  * <pre>{@code
- * List<WaveDetails> allDetails = library.allDetails().toList();
  * IncrementalSimilarityComputation computation =
- *     new IncrementalSimilarityComputation(factory, allDetails, 0.3);
+ *     new IncrementalSimilarityComputation(library, 0.3);
  * IncrementalSimilarityComputation.Result result = computation.compute();
  * // result.reductionPercent() -> e.g., 85.0 (85% of pairs skipped)
  * }</pre>
@@ -82,6 +82,20 @@ public class IncrementalSimilarityComputation {
 
 	/** Number of random projection dimensions used by the approximate index; 0 disables projection. */
 	private final int projectionDimensions;
+
+	/**
+	 * Creates an incremental similarity computation over every sample of the given
+	 * library, using the library's {@link WaveDetailsFactory} for exact similarity
+	 * and default projection settings. Existing similarity values are preserved;
+	 * only missing pairs above the threshold are computed.
+	 *
+	 * @param library   the library whose samples are compared
+	 * @param threshold minimum approximate similarity for exact computation
+	 * @see AudioLibrary#allDetails()
+	 */
+	public IncrementalSimilarityComputation(AudioLibrary library, double threshold) {
+		this(library.getWaveDetailsFactory(), library.allDetails().toList(), threshold);
+	}
 
 	/**
 	 * Creates an incremental similarity computation with default projection settings.

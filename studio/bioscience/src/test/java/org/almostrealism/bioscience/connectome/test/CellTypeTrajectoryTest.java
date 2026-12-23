@@ -17,7 +17,7 @@
 package org.almostrealism.bioscience.connectome.test;
 
 import io.almostrealism.code.Precision;
-import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.error.Try;
 import io.almostrealism.profile.OperationProfileNode;
 import org.almostrealism.bioscience.connectome.CellTypeConnectome;
 import org.almostrealism.collect.CollectionProducer;
@@ -114,7 +114,7 @@ public class CellTypeTrajectoryTest extends CellTypeRateChecks {
 
 			log("backend=" + backend() + " largestDifference=" + largest
 					+ " mn9=" + actual[connectome.indexOf(MN9)]);
-			Destroyable.releaseAll(List.of(reference::destroy, runner::destroy, rates::destroy,
+			Try.runAll(List.of(reference::destroy, runner::destroy, rates::destroy,
 					next::destroy, input::destroy));
 		}
 	}
@@ -193,7 +193,7 @@ public class CellTypeTrajectoryTest extends CellTypeRateChecks {
 			releases.add(drive::destroy);
 			releases.add(gradient::destroy);
 			captured.forEach(g -> releases.add(g::destroy));
-			Destroyable.releaseAll(releases);
+			Try.runAll(releases);
 		} finally {
 			profile.save("results/cellTypeTrajectory.xml");
 		}

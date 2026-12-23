@@ -16,7 +16,7 @@
 
 package org.almostrealism.graph.test;
 
-import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.error.Try;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.RatePopulation;
 import org.almostrealism.time.SimulationRunner;
@@ -113,7 +113,7 @@ public class RatePopulationParameterTest extends TestSuiteBase {
 		}
 
 		Assert.assertTrue("rates did not move", Math.abs(expected[0]) > 1e-3);
-		Destroyable.releaseAll(List.of(scalar::destroy, collections::destroy, weights::destroy,
+		Try.runAll(List.of(scalar::destroy, collections::destroy, weights::destroy,
 				gain::destroy, bias::destroy, tau::destroy));
 	}
 
@@ -158,7 +158,7 @@ public class RatePopulationParameterTest extends TestSuiteBase {
 			assertEquals(expected[i], actual[i], 1e-6 * Math.max(1.0, Math.abs(expected[i])));
 		}
 
-		Destroyable.releaseAll(List.of(scalar::destroy, log::destroy, weights::destroy,
+		Try.runAll(List.of(scalar::destroy, log::destroy, weights::destroy,
 				gain::destroy, bias::destroy, rho::destroy));
 	}
 
@@ -203,7 +203,7 @@ public class RatePopulationParameterTest extends TestSuiteBase {
 				new ArrayList<>(scalar.getParameters().keySet()));
 		Assert.assertEquals(1, scalar.getParameters().get("gain").getMemLength());
 
-		Destroyable.releaseAll(List.of(population::destroy, scalar::destroy, weights::destroy,
+		Try.runAll(List.of(population::destroy, scalar::destroy, weights::destroy,
 				gain::destroy, bias::destroy, tau::destroy));
 	}
 
@@ -233,7 +233,7 @@ public class RatePopulationParameterTest extends TestSuiteBase {
 		Assert.assertFalse(tau.isDestroyed());
 		Assert.assertFalse(weights.isDestroyed());
 
-		Destroyable.releaseAll(List.of(weights::destroy, gain::destroy, bias::destroy, tau::destroy));
+		Try.runAll(List.of(weights::destroy, gain::destroy, bias::destroy, tau::destroy));
 	}
 
 	/**
@@ -317,7 +317,7 @@ public class RatePopulationParameterTest extends TestSuiteBase {
 			// expected
 		}
 
-		Destroyable.releaseAll(List.of(scalar::destroy, borrowed::destroy, weights::destroy,
+		Try.runAll(List.of(scalar::destroy, borrowed::destroy, weights::destroy,
 				gain::destroy, bias::destroy, tau::destroy));
 	}
 }

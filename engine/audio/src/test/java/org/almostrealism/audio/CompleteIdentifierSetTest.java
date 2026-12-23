@@ -88,6 +88,39 @@ public class CompleteIdentifierSetTest extends TestSuiteBase {
 		Assert.assertTrue("the surviving id is still present", set.contains("x"));
 	}
 
+	/**
+	 * {@link CompleteIdentifierSet#unkept} returns exactly the identifiers the
+	 * predicate rejects and leaves the set and its validated model unchanged,
+	 * so the caller removes each one itself.
+	 */
+	@Test(timeout = 60000)
+	public void unkeptReportsRejectedIdentifiersWithoutRemovingThem() {
+		CompleteIdentifierSet set = new CompleteIdentifierSet();
+		set.add("keep");
+		set.add("drop-1");
+		set.add("drop-2");
+		Assert.assertTrue(set.revalidate("m1", id -> true).isEmpty());
+
+		List<String> rejected = set.unkept(id -> id.equals("keep"));
+
+		Assert.assertEquals(Set.of("drop-1", "drop-2"), Set.copyOf(rejected));
+		Assert.assertEquals("the set is not changed", 3, set.size());
+		Assert.assertTrue(set.contains("drop-1"));
+		Assert.assertTrue("the validated model is not changed",
+				set.revalidate("m1", id -> false).isEmpty());
+	}
+
+	/** {@link CompleteIdentifierSet#unkept} on an empty set, or with nothing rejected, is empty. */
+	@Test(timeout = 60000)
+	public void unkeptIsEmptyWhenNothingIsRejected() {
+		CompleteIdentifierSet set = new CompleteIdentifierSet();
+		Assert.assertTrue(set.unkept(id -> false).isEmpty());
+
+		set.add("a");
+		Assert.assertTrue(set.unkept(id -> true).isEmpty());
+		Assert.assertEquals(List.of("a"), set.unkept(id -> false));
+	}
+
 	/** A change to a genuinely new model re-runs the scan against that model. */
 	@Test(timeout = 60000)
 	public void revalidateRescansForNewModel() {

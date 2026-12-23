@@ -17,7 +17,9 @@
 package io.flowtree.api;
 
 import io.flowtree.controller.JobStatsStore;
+import io.flowtree.controller.RemediationBudgetGuard;
 import io.flowtree.controller.RemediationStateStore;
+import io.flowtree.jobs.CodingAgentJobFactory;
 import io.flowtree.workstream.Workstream;
 import org.junit.After;
 import org.junit.Assert;
@@ -30,6 +32,7 @@ import java.net.HttpURLConnection;
 import java.nio.file.Files;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -43,6 +46,11 @@ import static org.junit.Assert.assertTrue;
  * by submitting a remediation pass that is rejected before dispatch and
  * asserting the gate left no trace, and a complementary one that is dispatched
  * and asserting the gate counted it.
+ *
+ * <p>It also pins who the per-PR cap exempts: only a submission made through
+ * the in-process path a person's Slack command takes
+ * ({@link FlowTreeApiEndpoint#submit}). A CI pass at the cap is refused, and so
+ * is an HTTP submission whose body merely claims a Slack {@code submittedBy}.</p>
  */
 public class RemediationGateSubmitTest extends FlowTreeApiSubmitTestBase {
 
@@ -114,6 +122,105 @@ public class RemediationGateSubmitTest extends FlowTreeApiSubmitTestBase {
                 TRIGGER_COMMIT, remediationStore.get(WORKSTREAM_ID).getLastDispatchedCommit());
     }
 
+    /** At the cap, CI's pass over {@code POST /api/submit} is refused and nothing changes. */
+    @Test(timeout = 15000)
+    public void aCiPassAtTheCapIsRefused() throws IOException {
+        QueueCapturingServer server = new QueueCapturingServer();
+        endpoint.setServer(server);
+        int budget = fillTheCap();
+
+        HttpURLConnection conn = postRemediationPass();
+        assertEquals(200, conn.getResponseCode());
+        String response = readBody(conn);
+        assertTrue(response, response.contains("\"skipped\":true"));
+        assertTrue(response, response.contains("Per-PR remediation cap of " + budget));
+        assertTrue("nothing is queued", server.queued.isEmpty());
+        assertEquals("the count is untouched", budget, remediationStore.get(WORKSTREAM_ID).getPassCount());
+    }
+
+    /**
+     * An HTTP submission that claims to be a person's Slack command in its
+     * {@code submittedBy} is still capped: the exemption belongs to the
+     * in-process Slack path, never to anything a request body says.
+     */
+    @Test(timeout = 15000)
+    public void aSlackClaimOverHttpIsNotExempt() throws IOException {
+        QueueCapturingServer server = new QueueCapturingServer();
+        endpoint.setServer(server);
+        int budget = fillTheCap();
+
+        HttpURLConnection conn = openPost("/api/submit", personReviewBody());
+        assertEquals(200, conn.getResponseCode());
+        String response = readBody(conn);
+        assertTrue(response, response.contains("\"skipped\":true"));
+        assertTrue(response, response.contains("Per-PR remediation cap of " + budget));
+        assertTrue("nothing is queued", server.queued.isEmpty());
+        assertEquals("the count is not reset", budget, remediationStore.get(WORKSTREAM_ID).getPassCount());
+    }
+
+    /**
+     * The same submission made through the in-process path a person's Slack
+     * command takes is admitted at the cap, and it resets the count and the
+     * cap-reached flag so auto-dispatch resumes after it.
+     */
+    @Test(timeout = 15000)
+    public void aPersonsSlackSubmissionAtTheCapIsAdmittedAndResetsTheCount() throws IOException {
+        QueueCapturingServer server = new QueueCapturingServer();
+        endpoint.setServer(server);
+        fillTheCap();
+        assertTrue("the cap-reached ping is claimed", remediationStore.markNotified(WORKSTREAM_ID));
+
+        String response = endpoint.submit(personReviewBody());
+
+        assertTrue(response, response.contains("\"ok\":true"));
+        assertFalse(response, response.contains("\"skipped\":true"));
+        assertEquals("the person's review is queued", 1, server.queued.size());
+        assertEquals("the count restarts with the person's pass",
+                1, remediationStore.get(WORKSTREAM_ID).getPassCount());
+        assertFalse("the cap-reached flag clears", remediationStore.get(WORKSTREAM_ID).isNotified());
+
+        String personJob = ((CodingAgentJobFactory) server.queued.get(0)).getTaskId();
+        remediationStore.completeJob(personJob, WORKSTREAM_ID, "fix/some-branch", "c-person", true);
+        HttpURLConnection next = postRemediationPassFor("c-person");
+        assertEquals(200, next.getResponseCode());
+        String nextResponse = readBody(next);
+        assertFalse(nextResponse, nextResponse.contains("\"skipped\":true"));
+        assertEquals("CI's next pass, on the person's pass's commit, dispatches", 2, server.queued.size());
+        assertEquals("the loop's own commit continues the count the person restarted",
+                2, remediationStore.get(WORKSTREAM_ID).getPassCount());
+    }
+
+    /**
+     * Records remediation passes on the workstream until the per-PR cap the
+     * endpoint's guard uses is reached, each producing {@link #TRIGGER_COMMIT},
+     * so a pass on that commit is the loop's own.
+     *
+     * @return the cap
+     */
+    private int fillTheCap() {
+        int budget = RemediationBudgetGuard.budgetFromEnv();
+        for (int i = 0; i < budget; i++) {
+            String jobId = "pass-" + i;
+            remediationStore.evaluateSubmission(WORKSTREAM_ID, budget, TRIGGER_COMMIT);
+            remediationStore.registerJob(jobId, WORKSTREAM_ID);
+            remediationStore.completeJob(jobId, WORKSTREAM_ID, "fix/some-branch", TRIGGER_COMMIT, true);
+        }
+        return budget;
+    }
+
+    /**
+     * The body {@code /flowtree review} submits: a remediation pass on
+     * {@link #TRIGGER_COMMIT} whose {@code submittedBy} names the Slack command.
+     *
+     * @return the request body
+     */
+    private static String personReviewBody() {
+        return "{\"prompt\":\"Review branch changes.\",\"workstreamId\":\"" + WORKSTREAM_ID + "\","
+                + "\"remediationPass\":true,\"triggerCommit\":\"" + TRIGGER_COMMIT + "\","
+                + "\"description\":\"Review branch changes (/flowtree review)\","
+                + "\"submittedBy\":\"slack:/flowtree review\"}";
+    }
+
     /**
      * Posts a remediation-pass submission for the registered workstream.
      *
@@ -121,9 +228,20 @@ public class RemediationGateSubmitTest extends FlowTreeApiSubmitTestBase {
      * @throws IOException if the request cannot be sent
      */
     private HttpURLConnection postRemediationPass() throws IOException {
+        return postRemediationPassFor(TRIGGER_COMMIT);
+    }
+
+    /**
+     * Posts a remediation-pass submission for the registered workstream on a commit.
+     *
+     * @param commit the triggering commit
+     * @return the open connection
+     * @throws IOException if the request cannot be sent
+     */
+    private HttpURLConnection postRemediationPassFor(String commit) throws IOException {
         return openPost("/api/submit",
                 "{\"prompt\":\"Review branch changes.\",\"workstreamId\":\"" + WORKSTREAM_ID + "\","
-                + "\"remediationPass\":true,\"triggerCommit\":\"" + TRIGGER_COMMIT + "\","
+                + "\"remediationPass\":true,\"triggerCommit\":\"" + commit + "\","
                 + "\"description\":\"Review branch changes\"}");
     }
 }

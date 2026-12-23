@@ -17,6 +17,7 @@
 package org.almostrealism.graph;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
@@ -270,7 +271,7 @@ public class RatePopulation implements DifferentiableTemporal, LayerFeatures, De
 			}
 		} catch (IllegalArgumentException e) {
 			if (ownsParameters) {
-				throw Destroyable.releaseOnFailure(e, gain::destroy, bias::destroy, timeConstant::destroy);
+				throw Try.runAfterFailure(e, gain::destroy, bias::destroy, timeConstant::destroy);
 			}
 
 			throw e;
@@ -510,6 +511,6 @@ public class RatePopulation implements DifferentiableTemporal, LayerFeatures, De
 			releases.add(timeConstant::destroy);
 		}
 
-		Destroyable.releaseAll(releases);
+		Try.runAll(releases);
 	}
 }

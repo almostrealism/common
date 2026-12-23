@@ -16,6 +16,7 @@
 
 package org.almostrealism.time.test;
 
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Lifecycle;
 import io.almostrealism.lifecycle.Setup;
@@ -157,7 +158,7 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 			releases.add(target::destroy);
 			captured.values().forEach(c -> releases.add(c::destroy));
 			gradients.forEach(g -> releases.add(g::destroy));
-			Destroyable.releaseAll(releases);
+			Try.runAll(releases);
 		}
 	}
 
@@ -464,7 +465,7 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 			log(expected.getMessage());
 		}
 
-		Destroyable.releaseAll(List.of(h::destroy, p::destroy, wrongDrive::destroy, wrongGradient::destroy));
+		Try.runAll(List.of(h::destroy, p::destroy, wrongDrive::destroy, wrongGradient::destroy));
 	}
 
 	/**
@@ -512,7 +513,7 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 		fresh.model.submitForward(null, secondDrive);
 		Assert.assertArrayEquals(fresh.model.getOutput().toArray(), reused, 1e-9);
 
-		Destroyable.releaseAll(List.of(first::destroy, fresh::destroy, secondDrive::destroy, p::destroy));
+		Try.runAll(List.of(first::destroy, fresh::destroy, secondDrive::destroy, p::destroy));
 	}
 
 	/**
@@ -543,7 +544,7 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 		fresh.model.submitBackward(null, g2);
 		assertSameGradients(fresh.snapshot(), repeated, 1e-9);
 
-		Destroyable.releaseAll(List.of(h::destroy, fresh::destroy, g1::destroy, g2::destroy,
+		Try.runAll(List.of(h::destroy, fresh::destroy, g1::destroy, g2::destroy,
 				projection::destroy, p::destroy));
 	}
 
@@ -569,7 +570,7 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 		h.backward();
 		assertSameGradients(untouched, h.snapshot(), 1e-9);
 
-		Destroyable.releaseAll(List.of(h::destroy, projection::destroy, p::destroy));
+		Try.runAll(List.of(h::destroy, projection::destroy, p::destroy));
 	}
 
 	/**
@@ -615,7 +616,7 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 		b.backward();
 		assertSameGradients(a.snapshot(), b.snapshot(), 1e-9);
 
-		Destroyable.releaseAll(List.of(a::destroy, b::destroy, plain::destroy, hooked::destroy, matrix::destroy));
+		Try.runAll(List.of(a::destroy, b::destroy, plain::destroy, hooked::destroy, matrix::destroy));
 	}
 
 	/**
@@ -662,6 +663,6 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 		Assert.assertEquals(N, p.population.getRates().toArray().length);
 		Assert.assertEquals(5 * N, h.drive.toArray().length);
 
-		Destroyable.releaseAll(List.of(early::destroy, h::destroy, p::destroy));
+		Try.runAll(List.of(early::destroy, h::destroy, p::destroy));
 	}
 }

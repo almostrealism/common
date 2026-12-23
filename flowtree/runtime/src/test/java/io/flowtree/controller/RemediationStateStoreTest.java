@@ -18,6 +18,7 @@ package io.flowtree.controller;
 
 import io.flowtree.jobs.JobCompletionEvent;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
 import java.io.File;
@@ -34,6 +35,7 @@ import java.util.function.BiPredicate;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
@@ -373,6 +375,44 @@ public class RemediationStateStoreTest extends TestSuiteBase {
             assertEquals("no second ping while the cap stays reached", 1, notifier.pings.size());
 
             assertNull(guard.skipReason("ws", true, "someone-elses-sha"));
+        } finally {
+            store.close();
+        }
+    }
+
+    /**
+     * A pass a person requested is admitted at the cap on the loop's own commit,
+     * where the same pass from CI is refused, and it resets the count and the
+     * notified flag so CI's next pass on the commit it produces dispatches.
+     */
+    @Test(timeout = 30000)
+    public void aPersonsRequestedPassIsAdmittedAtTheCapAndResetsTheCount() throws Exception {
+        File dir = Files.createTempDirectory("rem-guard-person-pass").toFile();
+        dir.deleteOnExit();
+        RemediationStateStore store = newStore(dir);
+        RecordingNotifier notifier = new RecordingNotifier();
+        try {
+            String own = driveToPassCount(store, "ws", 3);
+            RemediationBudgetGuard guard = new RemediationBudgetGuard(store, 3, notifier);
+
+            RemediationBudgetGuard.Admission ci = guard.admit("ws", true, own, "Review branch changes", false);
+            assertNotNull("CI's pass at the cap is refused", ci.skip());
+            assertTrue(ci.skip().reason(), ci.skip().reason().contains("cap"));
+            assertTrue("the refusal claimed the ping", store.get("ws").isNotified());
+
+            RemediationBudgetGuard.Admission person = guard.admit("ws", true, own, "Review (person)", true);
+            assertNull("a person's pass at the cap is admitted", person.skip());
+            assertNotNull("it is recorded as a dispatch", person.dispatchId());
+            assertEquals("the count restarts with the person's pass", 1, store.get("ws").getPassCount());
+            assertFalse("the notified flag clears", store.get("ws").isNotified());
+            Assert.assertEquals("the person's pass is recorded against its commit",
+                    own, store.get("ws").getLastDispatchedCommit());
+
+            guard.dispatched("person-job", "ws", person);
+            store.completeJob("person-job", "ws", "b", "c-person", true);
+            assertNull("CI's next pass, on the commit the person's pass produced, dispatches",
+                    guard.skipReason("ws", true, "c-person"));
+            assertEquals(2, store.get("ws").getPassCount());
         } finally {
             store.close();
         }

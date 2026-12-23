@@ -59,6 +59,9 @@ class ThroughputQueryHandler {
     /** Supplies the current stats store, or {@code null} when stats are not configured. */
     private final Supplier<JobStatsStore> storeSupplier;
 
+    /** Builds the 400 response for a rejected request. */
+    private final GitHubProxyHandler.ErrorResponder badRequest;
+
     /** Silence after which a running job stops accruing agent time in the window measures. */
     private Duration silentThreshold = StatsQueryHandler.DEFAULT_SILENT_THRESHOLD;
 
@@ -69,9 +72,11 @@ class ThroughputQueryHandler {
      * Constructs a handler reading through {@code storeSupplier}.
      *
      * @param storeSupplier supplies the current stats store, possibly {@code null}
+     * @param badRequest    builds the 400 response for a rejected request
      */
-    ThroughputQueryHandler(Supplier<JobStatsStore> storeSupplier) {
+    ThroughputQueryHandler(Supplier<JobStatsStore> storeSupplier, GitHubProxyHandler.ErrorResponder badRequest) {
         this.storeSupplier = storeSupplier;
+        this.badRequest = badRequest;
     }
 
     /**
@@ -107,10 +112,9 @@ class ThroughputQueryHandler {
      * can tell "stats off" from a transport failure.</p>
      *
      * @param session the NanoHTTPD session supplying query parameters
-     * @param error   callback used to build HTTP 400 error responses
      * @return an HTTP response carrying the {@link WindowStats} JSON
      */
-    Response handleWindow(IHTTPSession session, GitHubProxyHandler.ErrorResponder error) {
+    Response handleWindow(IHTTPSession session) {
         JobStatsStore store = storeSupplier == null ? null : storeSupplier.get();
         if (store == null) {
             return NanoHTTPD.newFixedLengthResponse(Response.Status.OK,
@@ -126,25 +130,25 @@ class ThroughputQueryHandler {
         String fromParam = emptyToNull(params.get("from"));
         String toParam = emptyToNull(params.get("to"));
         if (preset != null && (fromParam != null || toParam != null)) {
-            return error.respond("Supply either 'preset' or 'from'/'to', not both");
+            return badRequest.respond("Supply either 'preset' or 'from'/'to', not both");
         }
         try {
             if (preset != null) {
                 query = WindowQuery.ofPreset(preset, now, silentThreshold).withWorkstream(workstream);
             } else {
                 if (fromParam == null || toParam == null) {
-                    return error.respond("Supply 'preset' (1h/3h/6h/24h/7d) or both 'from' and 'to' "
+                    return badRequest.respond("Supply 'preset' (1h/3h/6h/24h/7d) or both 'from' and 'to' "
                             + "as ISO-8601 instants");
                 }
                 Instant from = Instant.parse(fromParam);
                 Instant to = Instant.parse(toParam);
                 if (!to.isAfter(from)) {
-                    return error.respond("'to' must be after 'from'");
+                    return badRequest.respond("'to' must be after 'from'");
                 }
                 query = new WindowQuery(from, to, workstream, silentThreshold);
             }
         } catch (IllegalArgumentException | DateTimeException e) {
-            return error.respond(e.getMessage());
+            return badRequest.respond(e.getMessage());
         }
 
         WindowStats stats = store.getWindowStats(query, now, lostThreshold);

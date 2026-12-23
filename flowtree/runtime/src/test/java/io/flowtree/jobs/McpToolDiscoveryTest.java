@@ -384,6 +384,7 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 			"github_pr_reviews",
 			"github_pr_conversation",
 			"github_pr_reply",
+			"github_pr_comment",
 			"github_list_open_prs",
 			"github_create_pr",
 			"github_update_pr",
@@ -482,6 +483,13 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 			updatePrParams.contains("workstream_id"));
 		assertTrue("github_update_pr must declare branch in signature",
 			updatePrParams.contains("branch"));
+
+		List<String> commentParams =
+			McpToolDiscovery.discoverToolParameters(managerSources, "github_pr_comment");
+		for (String param : List.of("pr_number", "body", "workstream_id", "branch", "org", "repo")) {
+			assertTrue("github_pr_comment must declare " + param + " in signature",
+				commentParams.contains(param));
+		}
 
 		List<String> setStateParams =
 			McpToolDiscovery.discoverToolParameters(managerSources, "github_set_pr_state");
@@ -1330,5 +1338,24 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 				+ " without it a timed-out send cannot be retried without duplicating",
 			McpToolDiscovery.discoverToolParameters(
 				managerSources, "send_message").contains("message_id"));
+	}
+
+	/**
+	 * Verifies that {@code job_report_blocked} declares the
+	 * {@code rerun_required_labels} parameter in its signature. Without it an
+	 * agent whose Node lacks a resource cannot name the Node labels its work
+	 * should continue on, and a person has to re-submit the job by hand.
+	 */
+	@Test(timeout = 30000)
+	public void managerReportBlockedHasRerunRequiredLabelsParameter() {
+		List<Path> managerSources = McpToolDiscovery.locateManagerSources();
+		assertFalse("manager tool sources must be locatable from the test working"
+			+ " directory; a silent skip here would let MCP tool/schema drift go"
+			+ " undetected", managerSources.isEmpty());
+
+		assertTrue("job_report_blocked must declare rerun_required_labels in signature;"
+				+ " without it a blocked job cannot ask to continue on other Node labels",
+			McpToolDiscovery.discoverToolParameters(
+				managerSources, "job_report_blocked").contains("rerun_required_labels"));
 	}
 }

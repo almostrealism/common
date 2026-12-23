@@ -1,0 +1,33 @@
+diff --git a/domain/space/src/main/java/org/almostrealism/space/MeshData.java b/domain/space/src/main/java/org/almostrealism/space/MeshData.java
+--- a/domain/space/src/main/java/org/almostrealism/space/MeshData.java
++++ b/domain/space/src/main/java/org/almostrealism/space/MeshData.java
+@@ -118,6 +118,20 @@ public class MeshData extends PackedCollection {
+ 		});
+ 	}
+ 
++	/**
++	 * Intersects a single ray with this mesh using its compiled closest-hit graph, writing
++	 * into a destination this mesh reuses across calls so that no memory is allocated per ray.
++	 *
++	 * @param ray the ray's six components (origin, direction)
++	 * @return the closest hit as (distance, triangle index)
++	 */
++	private PackedCollection closestHit(PackedCollection ray) {
++		if (hitBuffer == null) hitBuffer = Pair.bank(1);
++		closestIntersection(1).into(hitBuffer).evaluate(this, ray);
++		return hitBuffer;
++	}
++
+ 	/**
+ 	 * Evaluates the intersection of a single ray with all triangles in this mesh,
+ 	 * returning the closest intersection point.
+@@ -130,8 +144,8 @@ public class MeshData extends PackedCollection {
+ 	 *         (or negative if no intersection) and {@code getB()} is the triangle index
+ 	 */
+ 	public synchronized Pair evaluateIntersection(Evaluable<Ray> ray, Object[] args) {
+-		return evaluateIntersectionAccelerated(ray, args);
++		PackedCollection hit = closestHit(ray.evaluate(args));
++		return new Pair(hit.toDouble(0), hit.toDouble(1));
+ 	}
+ 
+ 	/**
