@@ -44,10 +44,18 @@ import java.util.regex.Pattern;
  * @author Michael Murray
  */
 public class OperationSource {
-	// TODO(review): also renames numbered builtins (exp2, log2, float4), so programs differing only in one compare equal
-	/** An identifier that carries a number, which the code generator assigns per compilation. */
+	/** An identifier that carries a number, which may be one the code generator assigns per compilation. */
 	private static final Pattern NUMBERED_IDENTIFIER =
 			Pattern.compile("\\b[A-Za-z_][A-Za-z_]*[0-9][A-Za-z0-9_]*\\b");
+
+	/**
+	 * A numbered identifier of the language rather than of the code generator: letters followed
+	 * by a single number and an optional {@code _t}, such as the builtins {@code exp2},
+	 * {@code log10} and {@code atan2} and the types {@code float4} and {@code int64_t}. The names
+	 * the code generator numbers ({@code _v12}, {@code _42_i}, {@code f_name_7}) always begin
+	 * with or contain an underscore before their number, so they never take this shape.
+	 */
+	private static final Pattern LANGUAGE_IDENTIFIER = Pattern.compile("[A-Za-z]+[0-9]+(?:_t)?");
 
 	/** The source code string for the operation. */
 	private String source;
@@ -131,11 +139,13 @@ public class OperationSource {
 	/**
 	 * Returns this program in a form that two compilations of the same program share: a line
 	 * listing the {@link #getArgumentNames() argument names} in binding order, followed by the
-	 * {@link #getSource() source}, with every identifier that carries a number replaced by
+	 * {@link #getSource() source}, with every identifier the code generator numbered replaced by
 	 * {@code id<n>}, where {@code n} is the order of its first appearance. The code generator
 	 * numbers variables, functions and producers afresh for every compilation, so two
 	 * compilations of one program differ only in those numbers; any other difference is a
-	 * difference of program. The {@link #getArgumentKeys() argument keys} identify nodes of one
+	 * difference of program. Numbered identifiers of the language itself, such as {@code exp2}
+	 * or {@code float4}, are kept as they are, so programs that differ in which of them they use
+	 * remain different. The {@link #getArgumentKeys() argument keys} identify nodes of one
 	 * profile and are not part of the program.
 	 *
 	 * @return the canonical form of this program
@@ -147,8 +157,10 @@ public class OperationSource {
 		StringBuilder canonical = new StringBuilder();
 
 		while (matcher.find()) {
-			String name = names.computeIfAbsent(matcher.group(), n -> "id" + names.size());
-			matcher.appendReplacement(canonical, name);
+			String identifier = matcher.group();
+			String name = LANGUAGE_IDENTIFIER.matcher(identifier).matches() ? identifier
+					: names.computeIfAbsent(identifier, n -> "id" + names.size());
+			matcher.appendReplacement(canonical, Matcher.quoteReplacement(name));
 		}
 
 		matcher.appendTail(canonical);
