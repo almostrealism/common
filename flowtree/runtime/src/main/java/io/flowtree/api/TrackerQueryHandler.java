@@ -25,11 +25,11 @@ import fi.iki.elonen.NanoHTTPD.IHTTPSession;
 import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.slack.NotifierRegistry;
 import io.flowtree.tracker.TrackerService;
+import io.flowtree.github.GitHubProxyHandler;
 
 import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.util.function.Function;
 import org.almostrealism.io.JsonString;
 
 /**
@@ -48,7 +48,7 @@ import org.almostrealism.io.JsonString;
  *
  * <p>{@code claim} claims the next ready task of a release for a registered
  * workstream, so CI can hand that task to the agent it is about to run rather
- * than having the agent claim it. See {@link #handleClaim(String, Function)}.</p>
+ * than having the agent claim it. See {@link #handleClaim(String)}.</p>
  *
  * @see FlowTreeApiEndpoint
  */
@@ -79,30 +79,34 @@ class TrackerQueryHandler {
     /** The registry a claiming workstream must be registered in. */
     private final NotifierRegistry notifiers;
 
+    /** Builds the 400 response for a rejected request. */
+    private final GitHubProxyHandler.ErrorResponder badRequest;
+
     /**
      * Creates a handler that asks {@code tracker}.
      *
-     * @param tracker   the tracker service
-     * @param notifiers the registry of workstreams that may claim a task
+     * @param tracker    the tracker service
+     * @param notifiers  the registry of workstreams that may claim a task
+     * @param badRequest builds the 400 response for a rejected request
      */
-    TrackerQueryHandler(TrackerService tracker, NotifierRegistry notifiers) {
+    TrackerQueryHandler(TrackerService tracker, NotifierRegistry notifiers, GitHubProxyHandler.ErrorResponder badRequest) {
         this.tracker = tracker;
         this.notifiers = notifiers;
+        this.badRequest = badRequest;
     }
 
     /**
      * Handles {@code GET /api/tracker/claimable?project=<name>&release=<name>}.
      *
      * @param session       the HTTP session carrying the query parameters
-     * @param errorResponse 400-error response factory
      * @return the tracker's response, a 400 when a name is missing, or a 503
      *         when the tracker cannot be reached
      */
-    Response handleClaimable(IHTTPSession session, Function<String, Response> errorResponse) {
+    Response handleClaimable(IHTTPSession session) {
         String project = RequestParameters.first(session, "project", null);
         String release = RequestParameters.first(session, "release", null);
         if (project == null || release == null) {
-            return errorResponse.apply("project and release are required");
+            return badRequest.respond("project and release are required");
         }
         try {
             TrackerService.Reply reply = tracker.get("/v1/claimable?project="
@@ -131,21 +135,20 @@ class TrackerQueryHandler {
      * refuses the claim.</p>
      *
      * @param body          the request body, or {@code null} when there was none
-     * @param errorResponse 400-error response factory
      * @return the claimed task, or an error response
      */
-    Response handleClaim(String body, Function<String, Response> errorResponse) {
+    Response handleClaim(String body) {
         JsonNode request;
         try {
             request = body == null ? MAPPER.createObjectNode() : MAPPER.readTree(body);
         } catch (IOException e) {
-            return errorResponse.apply("request body is not valid JSON");
+            return badRequest.respond("request body is not valid JSON");
         }
         String project = request.path("project").asText("").trim();
         String release = request.path("release").asText("").trim();
         String workstreamId = request.path("workstreamId").asText("").trim();
         if (project.isEmpty() || release.isEmpty() || workstreamId.isEmpty()) {
-            return errorResponse.apply("project, release and workstreamId are required");
+            return badRequest.respond("project, release and workstreamId are required");
         }
         if (notifiers.workstreamFor(workstreamId) == null) {
             return failure(Response.Status.NOT_FOUND, "Unknown workstream: " + workstreamId);

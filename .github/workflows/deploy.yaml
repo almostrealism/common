@@ -175,9 +175,10 @@ jobs:
           DRAIN_TIMEOUT_SECONDS: '1800'
         run: ./tools/ci/drain-agent-jobs.sh
 
-      # Belt and braces: re-read the in-flight count once, strictly, so a
-      # drain that read an unreadable answer as zero never proceeds into live
-      # work. A drain that timed out has already failed the job.
+      # Belt and braces: re-read the in-flight count once, strictly, so the
+      # restart never proceeds into live work on the drain's word alone. A
+      # drain that timed out has already failed the job, which skips the
+      # restart steps below.
       - name: Confirm no agent job is in flight
         if: >-
           steps.quiesce.outputs.reopen == 'true' &&

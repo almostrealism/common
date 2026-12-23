@@ -21,16 +21,16 @@ import fi.iki.elonen.NanoHTTPD.IHTTPSession;
 import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.JsonFieldExtractor;
 import io.flowtree.jobs.JobCompletionEvent;
+import org.almostrealism.io.ConsoleFeatures;
 
 import java.time.Instant;
 import java.util.List;
-import java.util.function.Consumer;
-import java.util.function.Function;
 import io.flowtree.workstream.Workstream;
 import io.flowtree.slack.SlackListener;
 import io.flowtree.slack.SlackNotifier;
 import io.flowtree.slack.NotifierRegistry;
 import org.almostrealism.io.JsonString;
+import io.flowtree.github.GitHubProxyHandler;
 
 /**
  * Handles the workstream archive / unarchive / delete endpoints
@@ -55,7 +55,7 @@ import org.almostrealism.io.JsonString;
  * @author Michael Murray
  * @see FlowTreeApiEndpoint
  */
-final class WorkstreamLifecycleHandler {
+final class WorkstreamLifecycleHandler implements ConsoleFeatures {
 
     /** Threshold above which an unexpectedly large unarchive request body is logged. */
     private static final int MAX_REQUEST_BODY_LOG = 1024;
@@ -64,33 +64,28 @@ final class WorkstreamLifecycleHandler {
     private final NotifierRegistry notifiers;
     /** Slack listener used to persist YAML edits after each mutation; may be {@code null}. */
     private final SlackListener listener;
-    /** Reads the POST body from a NanoHTTPD session; reused from the parent endpoint. */
-    private final Function<IHTTPSession, String> readBody;
-    /** Builds a 400 error response with the given message. */
-    private final Function<String, Response> errorResponse;
-    /** Emits a log line via the parent endpoint's logger. */
-    private final Consumer<String> log;
+    /** Reads the request body of a NanoHTTPD session. */
+    private final GitHubProxyHandler.BodyReader bodyReader;
+    /** Builds the 400 response for a rejected request. */
+    private final GitHubProxyHandler.ErrorResponder badRequest;
 
     /**
      * Constructs a new handler bound to the given notifier registry and
-     * listener, delegating I/O and logging to the parent endpoint.
+     * listener, reading request bodies and building rejections through the
+     * given collaborators.
      *
-     * @param notifiers     the workspace notifier registry
-     * @param listener      the Slack listener used for YAML persistence
-     *                      (may be {@code null} in tests)
-     * @param readBody      body reader supplied by the parent endpoint
-     * @param errorResponse 400-error response factory
-     * @param log           log line consumer
+     * @param notifiers  the workspace notifier registry
+     * @param listener   the Slack listener used for YAML persistence
+     *                   (may be {@code null} in tests)
+     * @param bodyReader reads the request body of a session
+     * @param badRequest builds the 400 response for a rejected request
      */
     WorkstreamLifecycleHandler(NotifierRegistry notifiers, SlackListener listener,
-                               Function<IHTTPSession, String> readBody,
-                               Function<String, Response> errorResponse,
-                               Consumer<String> log) {
+                               GitHubProxyHandler.BodyReader bodyReader, GitHubProxyHandler.ErrorResponder badRequest) {
         this.notifiers = notifiers;
         this.listener = listener;
-        this.readBody = readBody;
-        this.errorResponse = errorResponse;
-        this.log = log;
+        this.bodyReader = bodyReader;
+        this.badRequest = badRequest;
     }
 
     /**
@@ -107,12 +102,12 @@ final class WorkstreamLifecycleHandler {
         Workstream workstream = ownerNotifier != null
                 ? ownerNotifier.getWorkstream(workstreamId) : null;
         if (workstream == null) {
-            return errorResponse.apply("Unknown workstream: " + workstreamId);
+            return badRequest.respond("Unknown workstream: " + workstreamId);
         }
         Response activeErr = rejectIfActiveJobs(workstreamId, "archiving");
         if (activeErr != null) return activeErr;
 
-        String body = readBody.apply(session);
+        String body = bodyReader.read(session);
         boolean archiveSlackChannel = true;
         if (body != null && body.contains("archiveSlackChannel")) {
             archiveSlackChannel = JsonFieldExtractor.extractBoolean(body, "archiveSlackChannel");
@@ -133,13 +128,13 @@ final class WorkstreamLifecycleHandler {
             slackError = ownerNotifier.archiveChannel(workstream.getChannelId());
             slackChannelArchived = slackError == null;
             if (slackError != null) {
-                log.accept("Workstream " + workstreamId
+                log("Workstream " + workstreamId
                         + " archived but Slack channel "
                         + workstream.getChannelId()
                         + " could not be archived: " + slackError);
             }
         }
-        log.accept("Archived workstream " + workstreamId
+        log("Archived workstream " + workstreamId
                 + " (slackChannelArchived=" + slackChannelArchived + ")");
 
         StringBuilder json = new StringBuilder();
@@ -170,22 +165,22 @@ final class WorkstreamLifecycleHandler {
         // Drain the request body so NanoHTTPD's HTTP keep-alive does not
         // leave bytes on the socket for the next request on the same
         // connection. The body itself carries no parameters for unarchive.
-        String body = readBody.apply(session);
+        String body = bodyReader.read(session);
         if (body != null && body.length() > MAX_REQUEST_BODY_LOG) {
-            log.accept("Unarchive request body exceeded "
+            log("Unarchive request body exceeded "
                     + MAX_REQUEST_BODY_LOG + " chars; discarding contents");
         }
         SlackNotifier ownerNotifier = notifiers.notifierFor(workstreamId);
         Workstream workstream = ownerNotifier != null
                 ? ownerNotifier.getWorkstream(workstreamId) : null;
         if (workstream == null) {
-            return errorResponse.apply("Unknown workstream: " + workstreamId);
+            return badRequest.respond("Unknown workstream: " + workstreamId);
         }
         workstream.setArchived(false);
         if (listener != null && !listener.persistConfig()) {
             return FlowTreeApiEndpoint.persistFailureResponse("Unarchive");
         }
-        log.accept("Unarchived workstream " + workstreamId);
+        log("Unarchived workstream " + workstreamId);
         return NanoHTTPD.newFixedLengthResponse(Response.Status.OK,
                 "application/json",
                 "{\"ok\":true,\"workstreamId\":\""
@@ -213,12 +208,12 @@ final class WorkstreamLifecycleHandler {
         Workstream workstream = ownerNotifier != null
                 ? ownerNotifier.getWorkstream(workstreamId) : null;
         if (workstream == null) {
-            return errorResponse.apply("Unknown workstream: " + workstreamId);
+            return badRequest.respond("Unknown workstream: " + workstreamId);
         }
-        String body = readBody.apply(session);
+        String body = bodyReader.read(session);
         boolean force = body != null && JsonFieldExtractor.extractBoolean(body, "force");
         if (!workstream.isArchived() && !force) {
-            return errorResponse.apply("Workstream " + workstreamId
+            return badRequest.respond("Workstream " + workstreamId
                     + " is not archived. Archive it first (workstream_archive)"
                     + " or pass force=true to delete a live workstream.");
         }
@@ -232,7 +227,7 @@ final class WorkstreamLifecycleHandler {
         } else {
             ownerNotifier.removeWorkstream(workstreamId);
         }
-        log.accept("Deleted workstream " + workstreamId);
+        log("Deleted workstream " + workstreamId);
         return NanoHTTPD.newFixedLengthResponse(Response.Status.OK,
                 "application/json",
                 "{\"ok\":true,\"workstreamId\":\""
@@ -258,7 +253,7 @@ final class WorkstreamLifecycleHandler {
             if (i > 0) ids.append(", ");
             ids.append(activeJobs.get(i));
         }
-        return errorResponse.apply("workstream has " + activeJobs.size()
+        return badRequest.respond("workstream has " + activeJobs.size()
                 + " active job" + (activeJobs.size() == 1 ? "" : "s")
                 + "; cancel or wait for completion before " + gerund
                 + ". Active job IDs: " + ids);
