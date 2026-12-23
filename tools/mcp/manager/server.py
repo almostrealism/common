@@ -248,6 +248,7 @@ from workspace_map import (
     _workspaces_for_org,
     _require_org_in_scope,
     _require_repo_in_scope,
+    _require_branch_in_scope,
     _require_workstream_in_scope,
     _dispatch_capable_cache,
     _dispatch_capable_lock,

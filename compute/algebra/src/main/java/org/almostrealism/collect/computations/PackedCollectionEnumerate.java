@@ -440,8 +440,9 @@ public class PackedCollectionEnumerate
 	}
 
 	/**
-	 * Returns the inverse of this enumeration applied to {@code values} when this
-	 * enumeration is a permutation, or {@code null} when it is not.
+	 * Returns the transpose of this enumeration applied to {@code values} when this
+	 * enumeration is a permutation (whose transpose is its inverse), or {@code null} when
+	 * it is not.
 	 *
 	 * <p>An enumeration with a window of length one and stride one along a single axis
 	 * {@code k} of the item, spanning every other axis whole, takes each element exactly
@@ -455,7 +456,7 @@ public class PackedCollectionEnumerate
 	 * @return {@code values} in the shape of the input, or {@code null}
 	 */
 	@Override
-	protected CollectionProducer inverseProjection(Producer<PackedCollection> values) {
+	protected CollectionProducer transposeProjection(Producer<PackedCollection> values) {
 		int axis = permutedAxis();
 		if (axis < 0) return null;
 
