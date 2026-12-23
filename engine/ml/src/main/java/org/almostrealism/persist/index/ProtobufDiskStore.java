@@ -67,19 +67,26 @@ import java.util.logging.Logger;
  * records while another periodically flushes. Every operation on the records
  * (the pending batch, the record index and the batch cache) holds this
  * store's monitor. The vector index is guarded by a separate lock. The
- * lock-order rule is monitor-then-vector-lock: an operation that needs both —
- * a record stored together with its vector, {@link #flush()} and
- * {@link #close()} — acquires the store's monitor first and then the
- * vector-index lock, never the reverse, so the record and its vector are
- * replaced atomically and persisted together. {@link #flush()} acquires the
- * vector-index lock before it releases the monitor, so the records it commits
- * and the vector index it saves are one snapshot, and then writes the vector
- * index holding only the vector-index lock, so record reads are not blocked by
- * that write. Flushes and {@link #close()} are serialized by a further lock
+ * lock-order rule is monitor-then-vector-lock: an operation that holds both —
+ * {@code put} and {@link #delete}, which drop the identifier's vector, a record
+ * stored together with its vector, {@link #flush()} and {@link #close()} —
+ * acquires the store's monitor first and then the vector-index lock, never the
+ * reverse, so the record and its vector change together.
+ * {@link #flush()} acquires the vector-index lock before it releases the
+ * monitor, so the records it commits and the vector index it saves are one
+ * snapshot, and then writes the vector index holding only the vector-index
+ * lock. A {@code put} or {@link #delete} issued during that write waits for
+ * the vector-index lock while holding the monitor, and record reads queue
+ * behind it. Flushes and {@link #close()} are serialized by a further lock
  * taken before the monitor, so a flush waiting for another does not hold the
- * monitor. Vector-only operations ({@link #setIndexModel},
- * {@link #insertEmbedding} and search) take the vector-index lock alone,
- * without the store's monitor, and so do not block record access.
+ * monitor.
+ * Vector-only operations ({@link #setIndexModel}, {@link #insertEmbedding},
+ * {@link #hasIndexedEmbedding} and {@link #indexedEmbeddingCount}) take the
+ * vector-index lock alone, without the store's monitor, and so do not block
+ * record access. {@link #searchIdentifiers} and {@link #search} take the two
+ * one after the other, never together: the vector-index lock while querying
+ * the index, then, once it is released, the monitor for each candidate
+ * ({@link #containsKey}, and {@link #get} as well for {@link #search}).
  * {@link #scan} and {@link #pairwiseScan} hold the monitor only while they
  * load each batch, not while the visitor runs.</p>
  *

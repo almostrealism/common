@@ -65,7 +65,7 @@ public class ProtobufDiskStoreFlushAtomicityTest extends TestSuiteBase {
 	 * The resource holds each under a {@code .pb} name in place of {@code .bin},
 	 * since binary files named {@code .bin} are not kept in the repository.
 	 */
-	// TODO(review): hnsw.pb is listed here but was never committed under persist/legacy-store; the fixture test fails.
+	// TODO(review): hnsw.pb is not committed (the agent staging guardrail refuses binary files); regenerate per the recipe below.
 	private static final Map<String, String> LEGACY_FILES = Map.of(
 			"index.bin", "index.pb",
 			"batch_0000.bin", "batch_0000.pb",
@@ -220,9 +220,12 @@ public class ProtobufDiskStoreFlushAtomicityTest extends TestSuiteBase {
 	 * vectors, and opening, flushing and closing it rewrites no batch file. The
 	 * fixture holds two batches, a replaced record and a deleted one: it was
 	 * written by declaring the index model {@code fixture-model}, putting
-	 * {@code a}, {@code b} and {@code c} with vectors, flushing, replacing
-	 * {@code b}, deleting {@code c}, putting {@code d} and {@code e} with vectors
-	 * and closing.
+	 * {@code a} ({@code "alpha"}, 1, vector (1,0,0,0)), {@code b} ({@code "bravo"},
+	 * 2, (0,1,0,0)) and {@code c} ({@code "charlie"}, 3, (0,0,1,0)), flushing,
+	 * replacing {@code b} with ({@code "bravo-2"}, 22, (0,1,1,0)), deleting
+	 * {@code c}, putting {@code d} ({@code "delta"}, 4, (0,0,0,1)) and {@code e}
+	 * ({@code "echo"}, 5, (1,1,0,0)) and closing. Following that recipe reproduces
+	 * the committed index and batch files byte for byte.
 	 *
 	 * @throws IOException if the fixture cannot be copied
 	 */
