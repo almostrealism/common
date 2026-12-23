@@ -16,13 +16,17 @@
 
 package org.almostrealism.audio.test;
 
+import io.almostrealism.scope.ArrayVariable;
 import org.almostrealism.audio.CellFeatures;
 import org.almostrealism.audio.CellList;
 import org.almostrealism.audio.WaveOutput;
 import org.almostrealism.audio.computations.DefaultEnvelopeComputation;
 import org.almostrealism.audio.sources.SineWaveCell;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.AcceleratedComputationOperation;
+import org.almostrealism.hardware.ProcessDetailsFactory;
 import org.almostrealism.hardware.computations.Loop;
+import org.almostrealism.hardware.mem.MemoryDataDestination;
 import org.almostrealism.util.TestProperties;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -38,6 +42,10 @@ import java.util.function.Supplier;
  * <p>The envelope of a {@link SineWaveCell} is read through a reshape, which is an argument
  * computed before the kernel that reads it is dispatched; the loop must compute it again for
  * every frame rather than reading the first frame's envelope for the whole render.</p>
+ *
+ * <p>A delay cell gives the tick arguments that are {@link MemoryDataDestination destinations}
+ * the kernel writes. Those compute nothing before dispatch, so a loop whose only such
+ * arguments are destinations must remain a single kernel.</p>
  */
 public class CompiledCellLoopTest extends TestSuiteBase implements CellFeatures {
 	/** Number of frames rendered by each variant. */
@@ -46,21 +54,33 @@ public class CompiledCellLoopTest extends TestSuiteBase implements CellFeatures 
 	/** Tolerance for frame-by-frame comparison of the two renders. */
 	private static final double TOLERANCE = 1e-5;
 
+	/** Delay, in seconds, applied by the delayed source; shorter than {@link #FRAMES}. */
+	private static final double DELAY = 0.01;
+
 	/**
 	 * Creates a sine cell whose note is audible for the whole render.
 	 *
+	 * @param envelope whether the cell applies an envelope, which it reads through a reshape
 	 * @return the configured cell
 	 */
-	private SineWaveCell sine() {
+	private SineWaveCell sine(boolean envelope) {
 		SineWaveCell cell = new SineWaveCell();
 		cell.setFreq(440.0);
 		cell.setNoteLength(1000);
 		cell.setAmplitude(1.0);
-		cell.setEnvelope(DefaultEnvelopeComputation::new);
+		if (envelope) cell.setEnvelope(DefaultEnvelopeComputation::new);
 		return cell;
 	}
 
-	/** How {@link #render(Mode)} drives the cell. */
+	/** The cells {@link #render(Mode, Source)} drives. */
+	private enum Source {
+		/** A sine cell with an envelope, written directly to the output. */
+		ENVELOPED,
+		/** A sine cell without an envelope, passed through a delay cell to the output. */
+		DELAYED
+	}
+
+	/** How {@link #render(Mode, Source)} drives the cell. */
 	private enum Mode {
 		/** A Java loop that runs the compiled per-frame tick once per frame. */
 		JAVA,
@@ -71,16 +91,32 @@ public class CompiledCellLoopTest extends TestSuiteBase implements CellFeatures 
 	}
 
 	/**
-	 * Renders {@link #FRAMES} frames of a {@link #sine()} cell into a {@link WaveOutput}.
+	 * Builds the cells for the given source, writing their signal to channel 0 of the output.
 	 *
-	 * @param mode how to drive the cell
+	 * @param source which cells to build
+	 * @param out the output the cells write to
+	 * @return the cells
+	 */
+	private CellList build(Source source, WaveOutput out) {
+		if (source == Source.DELAYED) {
+			return cells(sine(false)).d(i -> c(DELAY)).map(i -> out.getWriterCell(0));
+		}
+
+		SineWaveCell cell = sine(true);
+		cell.setReceptor(out.getWriter(0));
+		return cells(cell);
+	}
+
+	/**
+	 * Renders {@link #FRAMES} frames of the given source into a {@link WaveOutput}.
+	 *
+	 * @param mode how to drive the cells
+	 * @param source which cells to render
 	 * @return the rendered frames
 	 */
-	private double[] render(Mode mode) {
+	private double[] render(Mode mode, Source source) {
 		WaveOutput out = new WaveOutput(FRAMES);
-		SineWaveCell cell = sine();
-		cell.setReceptor(out.getWriter(0));
-		CellList cells = cells(cell);
+		CellList cells = build(source, out);
 
 		try {
 			if (mode == Mode.ITER) {
@@ -109,13 +145,14 @@ public class CompiledCellLoopTest extends TestSuiteBase implements CellFeatures 
 
 	/**
 	 * Asserts that a render driven by the given mode is audible and matches the frame-by-frame
-	 * Java render.
+	 * Java render of the same source.
 	 *
-	 * @param mode how to drive the cell for the render under test
+	 * @param mode how to drive the cells for the render under test
+	 * @param source which cells to render
 	 */
-	private void assertMatchesJavaRender(Mode mode) {
-		double[] expected = render(Mode.JAVA);
-		double[] actual = render(mode);
+	private void assertMatchesJavaRender(Mode mode, Source source) {
+		double[] expected = render(Mode.JAVA, source);
+		double[] actual = render(mode, source);
 
 		double expectedPeak = 0.0;
 		double actualPeak = 0.0;
@@ -140,7 +177,49 @@ public class CompiledCellLoopTest extends TestSuiteBase implements CellFeatures 
 	 */
 	@Test(timeout = 120000)
 	public void compiledLoopMatchesJavaLoop() {
-		assertMatchesJavaRender(Mode.LOOP);
+		assertMatchesJavaRender(Mode.LOOP, Source.ENVELOPED);
+	}
+
+	/**
+	 * The compiled loop over the tick of a sine cell passed through a delay cell must match the
+	 * frame-by-frame Java render.
+	 */
+	@Test(timeout = 120000)
+	public void compiledDelayLoopMatchesJavaLoop() {
+		assertMatchesJavaRender(Mode.LOOP, Source.DELAYED);
+	}
+
+	/**
+	 * The loop over a delayed sine cell's tick has destination arguments and no argument
+	 * computed before dispatch, so {@link Loop#get()} must return the single kernel that
+	 * performs every iteration rather than repeating the atom from Java once per frame.
+	 */
+	@Test(timeout = 120000)
+	public void delayLoopWithDestinationArgumentsIsOneKernel() {
+		WaveOutput out = new WaveOutput(FRAMES);
+
+		try {
+			CellList cells = build(Source.DELAYED, out);
+			cells.setup().get().run();
+			Loop loop = (Loop) loop(cells, FRAMES);
+
+			AcceleratedComputationOperation<Void> compiled = compileRunnable(loop);
+			compiled.load();
+			ProcessDetailsFactory<?> details = compiled.getDetailsFactory();
+
+			boolean destination = compiled.getArgumentVariables().stream()
+					.filter(argument -> argument.getProducerArgumentReference() == null)
+					.map(argument -> details.getEvaluator().getEvaluable((ArrayVariable) argument))
+					.anyMatch(MemoryDataDestination.class::isInstance);
+			Assert.assertTrue("the delay must give the kernel a destination argument", destination);
+			Assert.assertFalse("a destination is not computed before dispatch",
+					details.hasComputedArguments());
+
+			Assert.assertTrue("the loop must compile to one kernel",
+					loop.get() instanceof AcceleratedComputationOperation);
+		} finally {
+			out.destroy();
+		}
 	}
 
 	/**
@@ -153,6 +232,6 @@ public class CompiledCellLoopTest extends TestSuiteBase implements CellFeatures 
 	@Test(timeout = 120000)
 	@TestProperties(knownIssue = true)
 	public void compiledIterationMatchesJavaLoop() {
-		assertMatchesJavaRender(Mode.ITER);
+		assertMatchesJavaRender(Mode.ITER, Source.ENVELOPED);
 	}
 }
