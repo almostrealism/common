@@ -20,6 +20,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.flowtree.JsonFieldExtractor;
+import io.flowtree.git.RepositoryUrl;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.io.File;
@@ -279,7 +280,11 @@ public final class RegistrationLedger implements ConsoleFeatures {
 
     /**
      * Returns the owner override for {@code (repoUrl, branch)} that no
-     * registration has used yet, or {@code null}. An override is used by the
+     * registration has used yet, or {@code null}. The repository is matched as
+     * every other repository lookup in the controller matches it, by
+     * {@link RepositoryUrl#isSameRepository}, so an override recorded with the
+     * HTTPS form of a repository applies to a registration sending its SSH
+     * form. An override is used by the
      * {@link Kind#CREATED} or {@link Kind#CLEARED} entry that names its id in
      * {@link Entry#override()}.
      *
@@ -289,9 +294,8 @@ public final class RegistrationLedger implements ConsoleFeatures {
      */
     public synchronized Entry unusedOverride(String repoUrl, String branch) {
         Entry found = null;
-        // TODO(review): repoUrl is compared as an exact string; an SSH vs HTTPS form of one repo misses the override.
         for (Entry e : entries) {
-            if (e.kind() == Kind.OVERRIDE && same(repoUrl, e.repoUrl()) && same(branch, e.branch())) {
+            if (e.kind() == Kind.OVERRIDE && sameRepository(repoUrl, e.repoUrl()) && same(branch, e.branch())) {
                 found = e;
             }
             if (found != null && found.id().equals(e.override())) found = null;
@@ -327,6 +331,17 @@ public final class RegistrationLedger implements ConsoleFeatures {
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    /**
+     * Compares two optional repository URLs as the same repository: both
+     * absent (null or empty) match, otherwise they match when
+     * {@link RepositoryUrl#isSameRepository} says so, so an SSH and an HTTPS
+     * form of one repository are equal.
+     */
+    private static boolean sameRepository(String a, String b) {
+        if ((a == null || a.isEmpty()) && (b == null || b.isEmpty())) return true;
+        return new RepositoryUrl(a).isSameRepository(new RepositoryUrl(b));
     }
 
     /**

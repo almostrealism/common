@@ -775,6 +775,19 @@ final class WorkstreamRegistrationHandler {
      * keeps a second caller from creating the same workstream between this
      * call's lookup and its store.
      *
+     * <p>A registration from the agent-facing token boundary must pass the
+     * {@link RegistrationGate}, which records it, before anything is created.
+     * A confirming call spends its confirmation token at the gate, so every
+     * refusal of the request itself — phase configuration, completion-listener
+     * cycle, channel-subscription names and limits — runs before the gate, and
+     * no Slack channel is created until the gate has let the call through. The
+     * planning-document refusal stays after the gate: for a gated call the
+     * gate's own duplicate-work check already refuses (and records) a plan
+     * another workstream owns, on a normalised path, before any token is
+     * spent, so the handler's check is reached by a gated call only when an
+     * owner override let it through — and an override is spent by the
+     * creation it allows, not by a refusal.</p>
+     *
      * @param body          the raw request body JSON
      * @param defaultBranch the branch the workstream tracks; must be non-empty
      * @return the resulting {@link Registration}
@@ -873,58 +886,10 @@ final class WorkstreamRegistrationHandler {
             return Registration.alreadyRegistered(existing);
         }
 
-        // A registration from the agent-facing token boundary must pass the
-        // registration gate, which records it, before anything is created.
-        RegistrationGate.Decision decision = null;
-        // TODO(review): the token is consumed here, before the plan/phase/cycle/channel refusals below; a later 400 wastes it.
-        if (gated) {
-            decision = gate.evaluate(RegistrationGate.Request.from(body, defaultBranch, targetWorkspaceId));
-            if (!decision.proceeds() || decision.dispatchOnly()) return Registration.failed(decision.response());
-        }
-
-        // Refuse a workstream whose plan a non-archived one already owns (see
-        // findByRepoAndPlanningDocument). Guarded on a non-empty
-        // planningDocument: a registration naming no plan cannot collide.
-        if (planningDocument != null && !planningDocument.isEmpty()) {
-            Workstream planOwner =
-                notifiers.findByRepoAndPlanningDocument(repoUrl, planningDocument);
-            if (planOwner != null) {
-                log.accept("Refusing to register branch " + defaultBranch
-                    + ": planning document " + planningDocument
-                    + " is already owned by workstream " + planOwner.getWorkstreamId());
-                return Registration.failed(errorResponse.apply(
-                    "A non-archived workstream already owns this planning document: "
-                    + planOwner.getWorkstreamId() + " (branch "
-                    + planOwner.getDefaultBranch() + "). A workstream is a collection"
-                    + " of work that fits together and lives for many days while a"
-                    + " project completes — not a commit, and not a PR per change."
-                    + " Owner input on active work, a doc tweak, or a single change"
-                    + " belongs on that existing workstream: send a task to "
-                    + planOwner.getWorkstreamId() + " instead. Register a new"
-                    + " workstream only for a genuinely new project, with its own"
-                    + " planning document."));
-            }
-        }
-
-        // Reuse a workstream that already covers this branch as a dependent
-        // repo instead of creating a suffixed duplicate (see method javadoc).
-        Workstream covering = dependentOwner(defaultBranch, repoUrl);
-        if (covering != null) return Registration.dependentRepoMatch(covering);
-
-        // Auto-create Slack channel if a name is provided — must be created
-        // on the target workspace's notifier so the channel lives in the
-        // right Slack.
-        String channelId = null;
-        if (channelName != null && !channelName.isEmpty()) {
-            channelId = targetNotifier.createChannel(channelName);
-        }
-
-        Workstream workstream;
-        if (channelId != null) {
-            workstream = new Workstream(channelId, "#" + channelName);
-        } else {
-            workstream = new Workstream(null, channelName);
-        }
+        // Every request-shape refusal runs before the gate and before any
+        // Slack channel exists: a confirming call's token is spent by the
+        // gate, so nothing after it may answer 400 for the request itself.
+        Workstream workstream = new Workstream(null, channelName);
 
         workstream.setDefaultBranch(defaultBranch);
 
@@ -978,7 +943,60 @@ final class WorkstreamRegistrationHandler {
         String cycleErr = checkListenerCycle(workstream, completionListeners);
         if (cycleErr != null) return Registration.failed(errorResponse.apply(cycleErr));
         workstream.setCompletionListeners(completionListeners);
-        String channelErr = applyChannelSubscriptions(workstream, body);
+        ChannelSubscriptions subscriptions;
+        try {
+            subscriptions = proposedSubscriptions(workstream, body);
+        } catch (IllegalArgumentException e) {
+            return Registration.failed(errorResponse.apply(e.getMessage()));
+        }
+
+        RegistrationGate.Decision decision = null;
+        if (gated) {
+            decision = gate.evaluate(RegistrationGate.Request.from(body, defaultBranch, targetWorkspaceId));
+            if (!decision.proceeds() || decision.dispatchOnly()) return Registration.failed(decision.response());
+        }
+
+        // Refuse a workstream whose plan a non-archived one already owns (see
+        // findByRepoAndPlanningDocument and this method's javadoc).
+        if (planningDocument != null && !planningDocument.isEmpty()) {
+            Workstream planOwner =
+                notifiers.findByRepoAndPlanningDocument(repoUrl, planningDocument);
+            if (planOwner != null) {
+                log.accept("Refusing to register branch " + defaultBranch
+                    + ": planning document " + planningDocument
+                    + " is already owned by workstream " + planOwner.getWorkstreamId());
+                return Registration.failed(errorResponse.apply(
+                    "A non-archived workstream already owns this planning document: "
+                    + planOwner.getWorkstreamId() + " (branch "
+                    + planOwner.getDefaultBranch() + "). A workstream is a collection"
+                    + " of work that fits together and lives for many days while a"
+                    + " project completes — not a commit, and not a PR per change."
+                    + " Owner input on active work, a doc tweak, or a single change"
+                    + " belongs on that existing workstream: send a task to "
+                    + planOwner.getWorkstreamId() + " instead. Register a new"
+                    + " workstream only for a genuinely new project, with its own"
+                    + " planning document."));
+            }
+        }
+
+        // Reuse a workstream that already covers this branch as a dependent
+        // repo instead of creating a suffixed duplicate (see method javadoc).
+        // TODO(review): a gated confirming call that lands here leaves CONFIRMED with no CREATED/EXISTING entry.
+        Workstream covering = dependentOwner(defaultBranch, repoUrl);
+        if (covering != null) return Registration.dependentRepoMatch(covering);
+
+        // Auto-create Slack channel if a name is provided — must be created
+        // on the target workspace's notifier so the channel lives in the
+        // right Slack.
+        String channelId = null;
+        if (channelName != null && !channelName.isEmpty()) {
+            channelId = targetNotifier.createChannel(channelName);
+        }
+        if (channelId != null) {
+            workstream.setChannelId(channelId);
+            workstream.setChannelName("#" + channelName);
+        }
+        String channelErr = createSubscribedChannels(workstream, subscriptions);
         if (channelErr != null) return Registration.failed(errorResponse.apply(channelErr));
         // Dispatch capability: the default is false; only opt-in workstreams
         // can register or update child workstreams. The flag is purely a
@@ -1329,23 +1347,58 @@ final class WorkstreamRegistrationHandler {
      * @return an error message, or {@code null} when applied
      */
     private String applyChannelSubscriptions(Workstream workstream, String body) {
+        ChannelSubscriptions proposed;
+        try {
+            proposed = proposedSubscriptions(workstream, body);
+        } catch (IllegalArgumentException e) {
+            return e.getMessage();
+        }
+        return createSubscribedChannels(workstream, proposed);
+    }
+
+    /**
+     * Reads and validates the {@code subscribedChannels} /
+     * {@code syndicationChannels} arrays of a request body without changing
+     * anything: the names are validated with {@link ChannelSubscriptions} and
+     * the per-channel subscriber limit is checked against the live workstreams.
+     * A field that is absent keeps the workstream's current value.
+     *
+     * @param workstream the workstream being registered or updated; its
+     *                   workspace must already be set
+     * @param body       the request body
+     * @return the proposed subscriptions, or {@code null} when the body names
+     *         neither field
+     * @throws IllegalArgumentException with a client-facing message when a
+     *         name is invalid or a channel would exceed its subscriber limit
+     */
+    private ChannelSubscriptions proposedSubscriptions(Workstream workstream, String body) {
         boolean hasSubscribed = JsonFieldExtractor.hasField(body, "subscribedChannels");
         boolean hasSyndication = JsonFieldExtractor.hasField(body, "syndicationChannels");
         if (!hasSubscribed && !hasSyndication) return null;
         ChannelSubscriptions current = workstream.getChannelSubscriptions();
-        ChannelSubscriptions proposed;
-        try {
-            proposed = new ChannelSubscriptions(
-                    hasSubscribed ? JsonFieldExtractor.extractStringArray(body, "subscribedChannels")
-                            : current.subscribed(),
-                    hasSyndication ? JsonFieldExtractor.extractStringArray(body, "syndicationChannels")
-                            : current.syndication());
-        } catch (IllegalArgumentException e) {
-            return e.getMessage();
-        }
+        ChannelSubscriptions proposed = new ChannelSubscriptions(
+                hasSubscribed ? JsonFieldExtractor.extractStringArray(body, "subscribedChannels")
+                        : current.subscribed(),
+                hasSyndication ? JsonFieldExtractor.extractStringArray(body, "syndicationChannels")
+                        : current.syndication());
         String limitErr = proposed.checkSubscriberLimit(workstream.getWorkstreamId(),
                 workstream.getWorkspaceId(), notifiers);
-        if (limitErr != null) return limitErr;
+        if (limitErr != null) throw new IllegalArgumentException(limitErr);
+        return proposed;
+    }
+
+    /**
+     * Creates every channel of already-validated subscriptions that is unknown
+     * in the workstream's workspace, then stores the subscriptions on the
+     * workstream. Nothing is changed when an error is returned.
+     *
+     * @param workstream the workstream being registered or updated
+     * @param proposed   the subscriptions from {@link #proposedSubscriptions},
+     *                   or {@code null} for none to apply
+     * @return an error message, or {@code null} when applied
+     */
+    private String createSubscribedChannels(Workstream workstream, ChannelSubscriptions proposed) {
+        if (proposed == null) return null;
         String workspaceId = workstream.getWorkspaceId();
         if (channels != null && channels.isOpen() && workspaceId != null && !workspaceId.isEmpty()) {
             try {

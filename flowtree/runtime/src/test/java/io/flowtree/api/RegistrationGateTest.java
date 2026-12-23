@@ -239,6 +239,35 @@ public class RegistrationGateTest extends TestSuiteBase {
         assertEquals("invalid-confirmation", reused.path("refusal").asText());
     }
 
+    /**
+     * A confirming call refused for the shape of its own request (here a
+     * syndication channel carrying the Slack suffix) is refused before the
+     * gate: its token stays pending, nothing is recorded as confirmed, and the
+     * corrected call with the same token creates the workstream.
+     */
+    @Test(timeout = 10000)
+    public void malformedConfirmingCallDoesNotSpendTheToken() {
+        Workstream other = existing("feature/rendering-pipeline", "feature");
+        String token = tokenFor("feature/audio-codec");
+        String statement = other.getWorkstreamId() + " carries the rendering pipeline, which shares no code"
+                + " or plan with the audio codec.";
+        String valid = body("feature/audio-codec", JUSTIFICATION, token, statement);
+        String malformed = valid.replace("}", ",\"syndicationChannels\":[\"news" + "+slack\"]}");
+
+        WorkstreamRegistrationHandler.Registration refused = handler().register(malformed, "feature/audio-codec");
+        assertNull(refused.workstream());
+        assertEquals(Response.Status.BAD_REQUEST, refused.failure().getStatus());
+        assertTrue(ledger.entries(Kind.CONFIRMED).isEmpty());
+        assertNotNull(ledger.pendingAttempt(token));
+        assertEquals(1, notifier.getWorkstreams().size());
+
+        WorkstreamRegistrationHandler.Registration created = handler().register(valid, "feature/audio-codec");
+        assertNull(created.failure());
+        assertNotNull(created.workstream());
+        assertEquals(1, ledger.entries(Kind.CONFIRMED).size());
+        assertNull(ledger.pendingAttempt(token));
+    }
+
     /** A token cannot carry a different justification than the one it was issued for. */
     @Test(timeout = 10000)
     public void tokenIsBoundToTheJustification() {

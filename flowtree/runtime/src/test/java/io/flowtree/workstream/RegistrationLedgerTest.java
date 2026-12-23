@@ -107,6 +107,42 @@ public class RegistrationLedgerTest extends TestSuiteBase {
         assertEquals(2, ledger.entries().size());
     }
 
+    /**
+     * An owner override applies to any URL form of its repository (SSH,
+     * HTTPS, with or without {@code .git}, any case) but never to another
+     * repository or another branch, and stops applying once a registration
+     * has used it.
+     */
+    @Test(timeout = 10000)
+    public void anOverrideMatchesEveryFormOfItsRepository() {
+        RegistrationLedger ledger = new RegistrationLedger();
+        Entry override = ledger.append(Entry.of(Kind.OVERRIDE)
+                .withTarget("ws", "https://github.com/org/app", "feature/x"));
+
+        assertEquals(override, ledger.unusedOverride("git@github.com:org/app.git", "feature/x"));
+        assertEquals(override, ledger.unusedOverride("https://github.com/Org/App.git", "feature/x"));
+        assertEquals(override, ledger.unusedOverride("https://github.com/org/app", "feature/x"));
+        assertNull(ledger.unusedOverride("git@github.com:org/other.git", "feature/x"));
+        assertNull(ledger.unusedOverride("git@github.com:other/app.git", "feature/x"));
+        assertNull(ledger.unusedOverride("git@github.com:org/app.git", "feature/y"));
+        assertNull(ledger.unusedOverride(null, "feature/x"));
+
+        ledger.append(Entry.of(Kind.CREATED).withTarget("ws", "git@github.com:org/app.git", "feature/x")
+                .withOverride(override.id()));
+        assertNull(ledger.unusedOverride("https://github.com/org/app", "feature/x"));
+    }
+
+    /** An override recorded with no repository applies only to a registration naming none. */
+    @Test(timeout = 10000)
+    public void anOverrideWithoutARepositoryMatchesOnlyAnAbsentOne() {
+        RegistrationLedger ledger = new RegistrationLedger();
+        Entry override = ledger.append(Entry.of(Kind.OVERRIDE).withTarget("ws", null, "feature/x"));
+
+        assertEquals(override, ledger.unusedOverride(null, "feature/x"));
+        assertEquals(override, ledger.unusedOverride("", "feature/x"));
+        assertNull(ledger.unusedOverride("git@github.com:org/app.git", "feature/x"));
+    }
+
     /** Only a confirmed or cleared entry consumes a token. */
     @Test(timeout = 10000)
     public void consumeRejectsANonConsumingKind() {
