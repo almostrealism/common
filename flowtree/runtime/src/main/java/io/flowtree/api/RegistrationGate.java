@@ -37,6 +37,7 @@ import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiPredicate;
 import java.util.function.Function;
@@ -404,10 +405,11 @@ final class RegistrationGate {
      * @param body       the registration body
      * @param workstream the workstream created
      * @param decision   the gate's decision, or {@code null} for an ungated registration
-     * @return {@code true} when the creation was recorded; {@code false} when
-     *         the ledger could not be written
+     * @return empty when the creation was recorded; otherwise why the ledger
+     *         could not be written, naming the ledger file and the underlying
+     *         I/O failure so the caller's log line can say what went wrong
      */
-    boolean recordCreated(String body, Workstream workstream, Decision decision) {
+    Optional<String> recordCreated(String body, Workstream workstream, Decision decision) {
         Entry entry = Entry.of(Kind.CREATED).withTime(clock.instant())
                 .withCaller(JsonFieldExtractor.extractString(body, CALLER_FIELD))
                 .withTarget(workstream.getWorkspaceId(), workstream.getRepoUrl(), workstream.getDefaultBranch())
@@ -421,10 +423,10 @@ final class RegistrationGate {
         }
         try {
             ledger().append(entry);
-            return true;
+            return Optional.empty();
         } catch (IllegalStateException e) {
-            // TODO(review): the I/O cause is discarded; the caller's log line cannot say why the write failed.
-            return false;
+            Throwable cause = e.getCause();
+            return Optional.of(cause == null ? e.getMessage() : e.getMessage() + ": " + cause);
         }
     }
 

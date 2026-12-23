@@ -44,7 +44,9 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -118,10 +120,15 @@ public class RegistrationGateTest extends TestSuiteBase {
 
     /** Builds a handler over the registry, gated by {@link #gate}. */
     private WorkstreamRegistrationHandler handler() {
+        return handler(msg -> { });
+    }
+
+    /** A handler over the shared registry and gate whose log lines go to {@code log}. */
+    private WorkstreamRegistrationHandler handler(Consumer<String> log) {
         return new WorkstreamRegistrationHandler(registry, Collections.emptyMap(), null,
                 session -> "", msg -> NanoHTTPD.newFixedLengthResponse(Response.Status.BAD_REQUEST,
                         "application/json", "{\"ok\":false,\"error\":\"" + msg + "\"}"),
-                msg -> { }, (repo, branch) -> List.of(), null, gate);
+                log, (repo, branch) -> List.of(), null, gate);
     }
 
     /** Registers an existing workstream directly, as if registered long ago. */
@@ -468,7 +475,8 @@ public class RegistrationGateTest extends TestSuiteBase {
     /**
      * A ledger that cannot be written after the workstream is created does
      * not fail the registration: the workstream exists and is returned, and
-     * only its creation entry is missing.
+     * only its creation entry is missing. The handler's log line says why the
+     * write failed: it names the ledger file and carries the I/O cause.
      */
     @Test(timeout = 10000)
     public void ledgerWriteFailureAfterCreationDoesNotFailRegistration() throws IOException {
@@ -479,13 +487,43 @@ public class RegistrationGateTest extends TestSuiteBase {
         blocked.deleteOnExit();
         gate.openLedger(dataDirectory);
 
+        List<String> logged = new ArrayList<>();
         String ci = "{\"defaultBranch\":\"ci/qa-round\",\"repoUrl\":\"" + REPO + "\"}";
-        WorkstreamRegistrationHandler.Registration pr = handler().register(ci, "ci/qa-round");
+        WorkstreamRegistrationHandler.Registration pr = handler(logged::add).register(ci, "ci/qa-round");
         assertNull(pr.failure());
         assertNotNull(pr.workstream());
         assertNotNull(notifier.findWorkstreamByBranchAndRepo("ci/qa-round", REPO));
         assertTrue(gate.ledger().entries(Kind.CREATED).isEmpty());
-        assertFalse(gate.recordCreated(ci, pr.workstream(), null));
+
+        String failure = logged.stream().filter(line -> line.startsWith("Registration ledger write failed"))
+                .findFirst().orElse(null);
+        assertNotNull("the handler must log the ledger write failure", failure);
+        assertTrue(failure, failure.contains(pr.workstream().getWorkstreamId()));
+        assertTrue(failure, failure.contains(blocked.getPath()));
+        assertTrue(failure, failure.contains("java.io.FileNotFoundException"));
+
+        Optional<String> reason = gate.recordCreated(ci, pr.workstream(), null);
+        assertTrue(reason.isPresent());
+        assertTrue(reason.get(), reason.get().contains(blocked.getPath()));
+        assertTrue(reason.get(), reason.get().contains("java.io.FileNotFoundException"));
+    }
+
+    /**
+     * A creation the ledger can record reports no failure and adds exactly
+     * one {@link Kind#CREATED} entry for the workstream.
+     */
+    @Test(timeout = 10000)
+    public void recordedCreationReportsNoFailure() {
+        String ci = "{\"defaultBranch\":\"ci/qa-round\",\"repoUrl\":\"" + REPO + "\"}";
+        List<String> logged = new ArrayList<>();
+        WorkstreamRegistrationHandler.Registration pr = handler(logged::add).register(ci, "ci/qa-round");
+        assertNotNull(pr.workstream());
+        assertTrue(logged.stream().noneMatch(line -> line.startsWith("Registration ledger write failed")));
+        assertEquals(1, gate.ledger().entries(Kind.CREATED).size());
+
+        assertFalse(gate.recordCreated(ci, pr.workstream(), null).isPresent());
+        assertEquals(2, gate.ledger().entries(Kind.CREATED).size());
+        assertEquals(pr.workstream().getWorkstreamId(), gate.ledger().entries(Kind.CREATED).get(1).workstreamId());
     }
 
     /** The project tag ignores the branch prefix, numbers and generic words. */
