@@ -186,6 +186,7 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 		}
 
 		int sampleRate = source.getSampleRate();
+		// TODO(review): a halved short-clip frame re-times content at a hop ratio up to 2% off alpha'
 		WaveData stretched = timeStretch(source, alpha);
 		try {
 			int channels = source.getChannelCount();
