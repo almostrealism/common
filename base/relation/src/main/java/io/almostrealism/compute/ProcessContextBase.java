@@ -172,7 +172,6 @@ public class ProcessContextBase implements ProcessContext {
 		if (parent == null) return;
 
 		this.readers = parent.getReaders();
-		// TODO(review): reuse the parent's function when it is a ProcessContextBase, so lookups do not chain per depth
 		this.argumentLimits = parent::getArgumentLimit;
 	}
 

@@ -306,8 +306,13 @@ class GitCommitHandler implements ConsoleFeatures {
      */
     private void push() throws IOException, InterruptedException {
         String repoPath = job.getWorkingDirectory() != null ? job.getWorkingDirectory() : ".";
-        new GitPushReconciler(job, repoPath, job::executeGit, job::executeGitWithOutput)
-                .push(job.getTargetBranch());
+        GitPushReconciler reconciler = new GitPushReconciler(job, repoPath,
+                job::executeGit, job::executeGitWithOutput, flowtreeCommitWhitelist);
+        try {
+            reconciler.push(job.getTargetBranch());
+        } finally {
+            skippedFiles.addAll(reconciler.getSkippedFiles());
+        }
     }
 
     /**
@@ -795,8 +800,16 @@ class GitCommitHandler implements ConsoleFeatures {
         if (!job.isPushToOrigin() || job.isDryRun()) {
             return;
         }
-        new GitPushReconciler(job, depPath, gitOps::execute, gitOps::executeWithOutput)
-                .push(job.getTargetBranch());
+        GitPushReconciler reconciler = new GitPushReconciler(job, depPath,
+                gitOps::execute, gitOps::executeWithOutput, flowtreeCommitWhitelist);
+        try {
+            reconciler.push(job.getTargetBranch());
+        } finally {
+            if (!reconciler.getSkippedWork().isEmpty()) {
+                dependentRepoFailures.add(depPath + " (reconciliation merge committed, but these files"
+                        + " were skipped: " + String.join(", ", reconciler.getSkippedWork()) + ")");
+            }
+        }
         log("Pushed dependent repo: " + depPath);
         String pushedHash = gitOps.executeWithOutput("rev-parse", "HEAD").trim();
         dependentRepoPushes.add(new DependentRepoPush(

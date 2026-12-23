@@ -23,6 +23,7 @@ import org.junit.Test;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -30,6 +31,7 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -333,5 +335,53 @@ public class SyndicationListenerTest extends TestSuiteBase {
         assertEquals("stored", SyndicationListener.Result.fromResponse(structured).outcome());
         assertEquals("nothing", SyndicationListener.Result.fromResponse(escaped).outcome());
         assertEquals("failed", SyndicationListener.Result.fromResponse("{}").outcome());
+    }
+
+    /**
+     * The synthesis cost is read from a plain or escaped tool result; an
+     * explicit {@code null} or a missing field is unknown, never zero.
+     */
+    @Test(timeout = 10000)
+    public void costIsParsedFromToolResults() {
+        String structured = "{\"result\":{\"structuredContent\":"
+                + "{\"ok\":true,\"outcome\":\"stored\",\"cost_usd\":0.0042}}}";
+        String escaped = "data: {\"result\":{\"content\":[{\"type\":\"text\",\"text\":"
+                + "\"{\\\"outcome\\\": \\\"nothing\\\", \\\"cost_usd\\\": 1.5e-05}\"}]}}\n";
+        String unknown = "{\"result\":{\"structuredContent\":{\"outcome\":\"stored\",\"cost_usd\":null}}}";
+        String none = "{\"result\":{\"structuredContent\":{\"outcome\":\"stored\"}}}";
+        assertEquals(0.0042, SyndicationListener.Result.fromResponse(structured).costUsd(), 0.0);
+        assertEquals(1.5e-05, SyndicationListener.Result.fromResponse(escaped).costUsd(), 0.0);
+        assertNull(SyndicationListener.Result.fromResponse(unknown).costUsd());
+        assertNull(SyndicationListener.Result.fromResponse(none).costUsd());
+    }
+
+    /**
+     * The cost recorded for a retried call is the sum of both attempts, and
+     * unknown when either attempt's cost is unknown.
+     *
+     * @throws InterruptedException if interrupted while draining
+     */
+    @Test(timeout = 20000)
+    public void retriedCallRecordsTheCostOfBothAttempts() throws InterruptedException {
+        SyndicationLedger ledger = new SyndicationLedger(null);
+        ScriptedListener listener = new ScriptedListener(
+                new SyndicationListener.Target("T01", List.of("digest"), true, 100), ledger);
+        listener.script.add(new SyndicationListener.Result("failed", "store down", 0.25));
+        listener.script.add(new SyndicationListener.Result("stored", null, 0.5));
+        listener.script.add(new SyndicationListener.Result("failed", "timeout"));
+        listener.script.add(new SyndicationListener.Result("stored", null, 0.5));
+
+        Instant before = Instant.now();
+        complete(listener, "w1", "j1", JobCompletionEvent.Status.SUCCESS);
+        assertTrue(listener.drain(Duration.ofSeconds(10)));
+        SyndicationWindow first = ledger.window(before, Instant.now().plusSeconds(1), null);
+        assertEquals(0.75, first.total().costUsd(), 1e-12);
+        assertEquals("full", first.total().costCoverage());
+
+        complete(listener, "w1", "j2", JobCompletionEvent.Status.SUCCESS);
+        assertTrue(listener.drain(Duration.ofSeconds(10)));
+        SyndicationWindow both = ledger.window(before, Instant.now().plusSeconds(1), null);
+        assertEquals(0.75, both.total().costUsd(), 1e-12);
+        assertEquals("partial:1/2", both.total().costCoverage());
     }
 }

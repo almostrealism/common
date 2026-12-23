@@ -196,7 +196,7 @@ changes
   ├── test            (when base/compute/domain/engine changed)
   ├── test-media      (when studio/extern/engine/domain/compute/base changed)
   ├── code-policy-check (when code_changed)
-  └── test-timeout-check (when code_changed)
+  └── test-timeout-check (after build)
                 │
           analysis     (after build, test, test-media complete or are skipped)
 ```
@@ -413,23 +413,26 @@ The `tools/` module has no layer flag. It depends on `engine/ml` (engine layer).
 
 ## Job Reference: test-timeout-check
 
-**Purpose**: Verify that tests annotated `@TestProperties(knownIssue = true)` complete within their extended timeout budget.
+**Purpose**: Verify that every `@Test` annotation in the repository declares a `timeout` parameter, so no test can hang a CI runner indefinitely. It is a static source scan; it runs no test under a time limit.
 
-**Needs**: `changes`
+**Needs**: `build`
 
-**Condition**: `code_changed == 'true'`
+**Condition**: none of its own; it runs whenever `build` succeeds, and `build` runs when `code_changed == 'true'`
 
 **Runner**: `ubuntu-latest`
 
+**Gate**: the test lanes list `test-timeout-check` in their `needs` and require `needs.test-timeout-check.result == 'success'`, so a missing timeout skips every test lane. Its `passed` output is read by the `auto-review` and `auto-resolve` jobs.
+
 ### Steps
 
-1. **Checkout** — full clone
-2. **Run `@TestProperties(knownIssue = true)` tests** — verifies extended-timeout tests do not hang indefinitely
-3. **Run tools/ timeout-specific tests** — tools timeout scenarios
+1. **Checkout Code** — full clone of the PR head
+2. **Set up JDK**, **Restore Maven dependencies**, **Download build artifacts**, **Restore build artifacts** — reuse `build`'s installed artifacts rather than rebuilding
+3. **Check Test Timeouts** — `mvn test -pl tools -Dtest=CodePolicyEnforcementTest#enforceTestTimeouts`, which scans every test source directory and fails if any `@Test` omits `timeout`
+4. **Summary** — writes the result to the job summary
 
-### Purpose of `knownIssue` tests
+### `knownIssue` tests are not run here
 
-Some tests are marked `@TestProperties(knownIssue = true)` to indicate they have known intermittent behavior. These tests run with an extended timeout. The `test-timeout-check` job verifies they complete successfully within that extended budget, catching cases where a known-intermittent test has regressed into a permanent hang.
+No step of this job runs tests marked `@TestProperties(knownIssue = true)`, and neither does any other CI lane: the lanes run with `AR_TEST_PROFILE=pipeline`, under which `TestUtils.getSkipKnownIssues()` returns true. Whether CI should run `knownIssue` tests is an open question for the project owner, not something this job does.
 
 ### Coverage artifacts
 
