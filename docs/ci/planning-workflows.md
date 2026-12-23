@@ -39,8 +39,12 @@ seconds apart, the group serialises their two runs correctly, yet the second
 run still submits a second job beside the first, which is running by then. The
 guarantee therefore rests on three independent layers:
 
-1. **Workflow.** The job's concurrency group is keyed on the tracker project
-   (`goal-decomposition-${{ inputs.project }}`) with `cancel-in-progress: false`.
+1. **Workflow.** The job's concurrency group is keyed on the calling repository
+   (`goal-decomposition-${{ github.repository }}`) with `cancel-in-progress: false`.
+   GitHub scopes concurrency groups to the repository that runs them, and each
+   tracker project is decomposed from one repository, so this serialises every
+   run for a project; keying on the project instead would only split one
+   repository's runs into several groups that share its standing workstream.
    GitHub keeps one pending run behind the running one, and a newer trigger
    replaces the pending run instead of adding another, which is safe because a
    run that waited reconciles the newest default branch (it fetches the branch

@@ -270,12 +270,25 @@ class GoalDecompositionWorkflowTests(unittest.TestCase):
         # A tag sharing the default branch's name must not satisfy the guard.
         self.assertIn("github.ref_type == 'branch'", condition)
 
-    def test_runs_for_one_tracker_project_are_serialized_and_not_cancelled(self):
-        """Groups are scoped to the running repository; keying on the project
-        serialises every run that reconciles that project. The wait for the
-        previous agent job is pinned in test_decomposition_exclusivity.py."""
+    def test_runs_in_one_repository_are_serialized_and_not_cancelled(self):
+        """Every run in one repository shares one group and none is cancelled.
+
+        The original asserted only that the group contains
+        ``github.repository``; this also asserts the group *is* the repository
+        key, which is stricter: no other input (such as the tracker project)
+        may split a repository's runs across several groups."""
         concurrency = _job()["concurrency"]
-        self.assertEqual("goal-decomposition-${{ inputs.project }}", concurrency["group"])
+        self.assertIn("github.repository", concurrency["group"])
+        self.assertEqual("goal-decomposition-${{ github.repository }}", concurrency["group"])
+        self.assertIs(False, concurrency["cancel-in-progress"])
+
+    def test_runs_for_one_tracker_project_are_serialized_and_not_cancelled(self):
+        """Groups are scoped to the running repository and each tracker project
+        is decomposed from one repository, so a group that no input can vary
+        holds every run for that project. The wait for the previous agent job
+        is pinned in test_decomposition_exclusivity.py."""
+        concurrency = _job()["concurrency"]
+        self.assertNotIn("inputs.", concurrency["group"])
         self.assertIs(False, concurrency["cancel-in-progress"])
 
     def test_every_script_comes_from_the_framework_checkout(self):

@@ -42,7 +42,8 @@ name: "Goal Decomposition"
 #       secrets:
 #         FLOWTREE_CF_ACCESS_CLIENT_SECRET: ${{ secrets.FLOWTREE_CF_ACCESS_CLIENT_SECRET }}
 #
-# Never two at once: runs are serialised per tracker project and wait for the
+# Never two at once: runs are serialised per repository (and therefore per
+# tracker project, each of which is decomposed from one repository) and wait for the
 # previous round's agent job before submitting (see the job's concurrency
 # comment). A caller must not wrap this call in a concurrency group with
 # cancel-in-progress: true, which would cancel a run part-way through its
@@ -138,10 +139,14 @@ jobs:
     permissions:
       contents: write
 
-    # One decomposition run at a time per tracker project (concurrency groups
-    # are scoped to the repository that runs them, and each tracker project is
-    # decomposed from one repository), so two merges landing together reconcile
-    # one after the other instead of both filing the same tasks. Never
+    # One decomposition run at a time per repository, and so per tracker
+    # project, since each project is decomposed from one repository. Concurrency
+    # groups are scoped to the repository that runs them, so keying on the
+    # project could only split a repository's runs into several groups: two
+    # callers in one repository with different projects would then run at once
+    # and race on the shared standing workstream branch. Two merges landing
+    # together reconcile one after the other instead of both filing the same
+    # tasks. Never
     # cancelled: a run part-way through its submission must finish. GitHub keeps
     # at most one run pending behind the running one, and a newer trigger
     # replaces the pending run rather than adding a second, which is safe
@@ -154,7 +159,7 @@ jobs:
     # submits with REFUSE_IF_IN_FLIGHT, which the controller enforces atomically
     # (refuseIfInFlight). No layer is relied on alone.
     concurrency:
-      group: goal-decomposition-${{ inputs.project }}
+      group: goal-decomposition-${{ github.repository }}
       cancel-in-progress: false
     # Long enough to wait out one decomposition job (the wait gives up first).
     timeout-minutes: 120
