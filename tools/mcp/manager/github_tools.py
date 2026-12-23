@@ -1243,22 +1243,27 @@ def github_pr_check_status(
         companion_prs. Failed check runs include html_url and details_url for
         log access.
 
-        A sub-request that fails (for example, a token with Actions:read but
-        not Checks:read on a private repository, where the check-runs
-        endpoint 403s) does not fail the whole call: the result still
-        answers ok=True with the signals that were readable, carries
-        ``partial: true`` and an ``errors`` dict naming the failed
-        request(s); a refusal for lack of a token permission names the
-        permission, the endpoint and the repository. When the check runs
-        cannot be read, ``overall_status`` is derived from the head's
-        workflow runs and the jobs of each (listed under ``workflow_jobs``)
-        and, where available, the combined commit status. ``ci_source``
-        says which signal was used: ``check_runs``, ``workflow_jobs``,
-        ``workflow_runs``, ``commit_status`` or ``none``. On the job
-        fallback a skipped or missing required check of the base branch is
-        not a pass: the status is ``unconfirmed`` and ``unconfirmed`` lists
-        why. ``overall_status`` is ``unknown`` only when no signal at all
-        could be read.
+        Settled, do not re-derive: check runs cannot be read on a private
+        repository with the org's fine-grained personal access token.
+        GitHub serves that endpoint only to GitHub App tokens (or to anyone
+        for public resources), and that token type has no "Checks"
+        permission, so this is expected and is not a token setting. Never
+        advise granting a "Checks" permission. There, ``overall_status`` is
+        judged from the head's workflow runs and the jobs of each (listed
+        under ``workflow_jobs``) and, where readable, the combined commit
+        status; ``ci_source`` says which signal was used (``check_runs``,
+        ``workflow_jobs``, ``workflow_runs``, ``commit_status`` or ``none``)
+        and ``ci_source_note`` why. The unavailable check runs are not an
+        error and do not make the result partial. A skipped or missing
+        required check of the base branch, or a pass with no workflow run on
+        the head commit, is ``unconfirmed``, and ``unconfirmed`` lists why.
+
+        Any other sub-request that fails does not fail the whole call: the
+        result answers ok=True with what was readable, ``partial: true`` and
+        an ``errors`` dict; a refusal for lack of a token permission names
+        the permission (only one that exists for the token type, see
+        ``github_permissions``), the endpoint and the repository.
+        ``overall_status`` is ``unknown`` only when no signal could be read.
     """
     server._require_scope("github")
     if org and repo:
@@ -1358,6 +1363,7 @@ def github_pr_check_status(
         "check_runs": head["check_runs"],
         "ci_source": head["ci_source"],
         "next_steps": next_steps,
+        **({"ci_source_note": head["ci_source_note"]} if head["ci_source_note"] else {}),
         **readiness,
     }
     # A partial result still answers ok=True (the workflow runs and/or commit
@@ -1444,6 +1450,13 @@ def github_pr_labels(
 
     ``merge_blockers`` gives the reasons in words. Strictly read-only: it
     reports labels and never adds, removes, or edits them.
+
+    Settled, do not re-derive: on a private repository check runs cannot be
+    read with the org's fine-grained personal access token (GitHub serves
+    them only to GitHub App tokens; that token type has no "Checks"
+    permission). This is expected, not a token setting; never advise granting
+    a "Checks" permission. CI there is judged from the head commit's workflow
+    runs and their jobs, as ``github_pr_check_status`` describes.
 
     Because the PR is fetched by number, this is also the exact lookup for
     whether a given pull request was merged, into which branch and when.
