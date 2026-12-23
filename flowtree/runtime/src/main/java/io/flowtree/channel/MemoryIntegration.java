@@ -27,7 +27,9 @@ import io.flowtree.workstream.WorkstreamConfig;
 import java.io.File;
 import java.io.IOException;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * The controller's side of FlowTree memory: the ar-memory server it writes
@@ -151,14 +153,30 @@ public class MemoryIntegration implements JobCompletionListener, ConsoleFeatures
     }
 
     /**
-     * Pushes the set of known workspaces to ar-memory. Does nothing when no
-     * server is configured; a failure is logged.
+     * Pushes the set of known workspaces, with each workspace's archived
+     * channels, to ar-memory. Called at startup, after every workspace change
+     * and after every change to a channel's archived flag. Does nothing when
+     * no server is configured; a failure is logged.
      *
      * @return {@code true} when the push succeeded
      */
-    public boolean pushWorkspaces() {
+    public synchronized boolean pushWorkspaces() {
         if (!service.isConfigured()) return false;
-        String error = service.putWorkspaces(workspaces());
+        List<WorkspaceEntry> known = workspaces();
+        Map<String, List<String>> archived = new HashMap<>();
+        if (channels != null && channels.isOpen()) {
+            for (WorkspaceEntry ws : known) {
+                if (ws.getId() == null || ws.getId().isEmpty()) continue;
+                try {
+                    archived.put(ws.getId(), channels.archivedNames(ws.getId()));
+                } catch (IOException e) {
+                    warn("Not pushing workspaces to ar-memory: archived channels of " + ws.getId()
+                            + " could not be read: " + e.getMessage());
+                    return false;
+                }
+            }
+        }
+        String error = service.putWorkspaces(known, archived);
         if (error != null) warn("Could not push workspaces to ar-memory: " + error);
         return error == null;
     }

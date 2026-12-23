@@ -809,7 +809,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         Response workspaceConfigResp = workspaceConfigHandler().handleIfMatches(uri, session);
         if (workspaceConfigResp != null) return workspaceConfigResp;
         Response channelResp = new ChannelEndpointHandler(memory.getChannels(), notifiers, channelMessages,
-                bodyReader::read, this::errorResponse).handleIfMatches(uri, session);
+                memory::pushWorkspaces, bodyReader::read, this::errorResponse).handleIfMatches(uri, session);
         if (channelResp != null) return channelResp;
         if (Method.POST.equals(method)) {
             if ("/api/submit".equals(uri)) {

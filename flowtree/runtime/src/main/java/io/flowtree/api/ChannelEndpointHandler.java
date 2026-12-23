@@ -82,21 +82,26 @@ final class ChannelEndpointHandler {
     /** The channel conversation handler, or {@code null} when none is open. */
     private final ChannelMessageHandler messages;
 
+    /** Run after a channel's archived flag changes, so ar-memory learns it. */
+    private final Runnable archivedChanged;
+
     /**
      * Creates a handler over a registry.
      *
-     * @param registry      the channel registry, or {@code null} when none is open
-     * @param notifiers     the workspace notifier registry, for subscriber counts
-     * @param messages      the channel conversation handler, or {@code null}
-     * @param readBody      body reader supplied by the parent endpoint
-     * @param errorResponse 400-error response factory
+     * @param registry        the channel registry, or {@code null} when none is open
+     * @param notifiers       the workspace notifier registry, for subscriber counts
+     * @param messages        the channel conversation handler, or {@code null}
+     * @param archivedChanged run after a channel's archived flag changes
+     * @param readBody        body reader supplied by the parent endpoint
+     * @param errorResponse   400-error response factory
      */
     ChannelEndpointHandler(ChannelRegistry registry, NotifierRegistry notifiers,
-                           ChannelMessageHandler messages,
+                           ChannelMessageHandler messages, Runnable archivedChanged,
                            Function<IHTTPSession, String> readBody,
                            Function<String, Response> errorResponse) {
         this.registry = registry;
         this.messages = messages;
+        this.archivedChanged = archivedChanged;
         this.notifiers = notifiers;
         this.readBody = readBody;
         this.errorResponse = errorResponse;
@@ -202,18 +207,24 @@ final class ChannelEndpointHandler {
                 + ",\"archived\":" + result.channel().archived() + "}");
     }
 
-    /** Changes a channel's description or archived flag. */
+    /**
+     * Changes a channel's description or archived flag. A change of the
+     * archived flag is passed on to ar-memory, which refuses writes into an
+     * archived channel itself.
+     */
     private Response update(String workspaceId, ChannelName name, String body) throws IOException {
         String description = JsonFieldExtractor.hasField(body, "description")
                 ? JsonFieldExtractor.extractString(body, "description") : null;
         Boolean archived = JsonFieldExtractor.hasField(body, "archived")
                 ? JsonFieldExtractor.extractBoolean(body, "archived") : null;
+        ChannelRegistry.Channel before = registry.find(workspaceId, name);
         ChannelRegistry.Channel channel = registry.update(workspaceId, name, description, archived);
         if (channel == null) {
             return json(Response.Status.NOT_FOUND, "{\"ok\":false,\"error\":"
                     + FlowTreeApiEndpoint.escapeJsonValue("Unknown channel '" + name + "' in workspace '"
                     + workspaceId + "'") + "}");
         }
+        if (before != null && before.archived() != channel.archived()) archivedChanged.run();
         int subscribers = notifiers.subscribersOf(workspaceId, channel.name()).size();
         return json(Response.Status.OK, "{\"ok\":true,\"channel\":" + channel.toJson(subscribers) + "}");
     }

@@ -214,6 +214,31 @@ public class MemoryChannelEndpointTest extends TestSuiteBase {
     }
 
     /**
+     * Archiving or unarchiving a channel pushes the workspace set again with
+     * each workspace's archived channel names, so ar-memory itself refuses a
+     * direct store into an archived channel.
+     */
+    @Test(timeout = 20000)
+    public void archivingPushesArchivedChannelsToMemory() throws Exception {
+        post("/api/channels/" + WORKSPACE_ID + "/releases/use", "{}");
+        post("/api/channels/" + WORKSPACE_ID + "/design/use", "{}");
+        assertEquals(200, post("/api/channels/" + WORKSPACE_ID + "/releases", "{\"archived\":true}").status());
+        JsonNode pushed = MAPPER.readTree(last("PUT", "/api/workspaces").body()).get("workspaces").get(0);
+        assertEquals(WORKSPACE_ID, pushed.get("id").asText());
+        assertEquals(1, pushed.get("archivedChannels").size());
+        assertEquals("releases", pushed.get("archivedChannels").get(0).asText());
+
+        assertEquals(200, post("/api/channels/" + WORKSPACE_ID + "/releases", "{\"archived\":false}").status());
+        pushed = MAPPER.readTree(last("PUT", "/api/workspaces").body()).get("workspaces").get(0);
+        assertEquals(0, pushed.get("archivedChannels").size());
+
+        int pushes = count("PUT", "/api/workspaces");
+        assertEquals(200, post("/api/channels/" + WORKSPACE_ID + "/design",
+                "{\"description\":\"no archive change\"}").status());
+        assertEquals("a description change pushes nothing", pushes, count("PUT", "/api/workspaces"));
+    }
+
+    /**
      * A channel may be named after a route action ({@code use}, {@code messages},
      * {@code mailbox}): it can be created, written to, read and archived like
      * any other, and a path with too many segments is refused.
@@ -590,6 +615,13 @@ public class MemoryChannelEndpointTest extends TestSuiteBase {
             }
         }
         throw new AssertionError("ar-memory received no " + method + " " + path + "; got " + received);
+    }
+
+    /** Returns how many stub requests had the given method and path. */
+    private int count(String method, String path) {
+        synchronized (received) {
+            return (int) received.stream().filter(r -> r.method().equals(method) && r.path().equals(path)).count();
+        }
     }
 
     /** Finds one workstream in the {@code GET /api/workstreams} listing. */
