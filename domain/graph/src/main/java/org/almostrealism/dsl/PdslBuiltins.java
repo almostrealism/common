@@ -49,7 +49,7 @@ import java.util.function.Supplier;
 /**
  * The PDSL language's BUILT-IN FUNCTION LIBRARY: the standard, domain-agnostic
  * layer constructors every PDSL program can call without registering a primitive
- * (dense, conv1d, conv_transpose1d, rmsnorm, layernorm, dynamic_tanh, softmax, log_softmax,
+ * (dense, conv1d, conv_transpose1d, rmsnorm, layernorm, group_norm, dynamic_tanh, softmax, log_softmax,
  * embedding, the activations including snake, the trigonometric cos and sin, slice, lerp,
  * reshape, permute, identity, scale, modulate, blend, concat_input, prepend, repeat, repeat_each,
  * sum_channels, capture, cache_write,
@@ -107,6 +107,7 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 			case "conv_transpose1d": return callConvTranspose1d(args);
 			case "rmsnorm": return callRmsnorm(args);
 			case "layernorm": return callLayernorm(args);
+			case "group_norm": return callGroupNorm(args);
 			case "dynamic_tanh": return callDynamicTanh(args);
 			case "softmax": return callSoftmax(args);
 			case "log_softmax": return callLogSoftmax(args);
@@ -914,6 +915,29 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 			}
 			return norm.apply(shape);
 		};
+	}
+
+	/**
+	 * Builds a channel-first GroupNorm layer factory, PyTorch's {@code GroupNorm}: the channels of a
+	 * {@code [batch, channels, ...]} input are split into {@code groups} groups, each group is
+	 * normalized over its channels and positions, and each channel is then scaled and shifted by its
+	 * own weight and bias.
+	 *
+	 * @param args {@code (groups, weights, biases, epsilon)}; the weights and biases hold one value
+	 *             per channel and either may be {@code null} for none
+	 * @return a factory that creates the normalization for a {@code [batch, channels, ...]} input
+	 * @see org.almostrealism.layers.NormalizationLayerFeatures#groupNorm
+	 */
+	private Function<TraversalPolicy, CellularLayer> callGroupNorm(List<Object> args) {
+		if (args.size() != 4) {
+			throw new PdslParseException(
+					"group_norm() expects 4 arguments (groups, weights, biases, epsilon), got " + args.size());
+		}
+		int groups = toInt(args.get(0));
+		PackedCollection weights = (PackedCollection) args.get(1);
+		PackedCollection biases = (PackedCollection) args.get(2);
+		double epsilon = toDouble(args.get(3));
+		return shape -> groupNorm(shape, groups, weights, biases, epsilon);
 	}
 
 	/**

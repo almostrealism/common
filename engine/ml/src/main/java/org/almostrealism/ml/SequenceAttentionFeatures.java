@@ -514,6 +514,142 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	}
 
 	/**
+	 * Builds bidirectional self-attention with separate query, key, value and output projections
+	 * and no position rotation or query/key normalization: the {@code projected_self_attention}
+	 * layer of {@link #SEQUENCE_ATTENTION_ASSET}. Every position of a
+	 * {@code [batch, seqLen, dim]} sequence attends to every position of its own batch entry.
+	 *
+	 * @param batchSize the batch dimension
+	 * @param seqLen    the sequence length
+	 * @param heads     the number of attention heads, dividing the projections' width
+	 * @param wq        query projection, {@code [inner, dim]}
+	 * @param bq        query bias, {@code [inner]}, or {@code null}
+	 * @param wk        key projection, {@code [inner, dim]}
+	 * @param bk        key bias, {@code [inner]}, or {@code null}
+	 * @param wv        value projection, {@code [inner, dim]}
+	 * @param bv        value bias, {@code [inner]}, or {@code null}
+	 * @param wo        output projection, {@code [dim, inner]}
+	 * @param bo        output bias, {@code [dim]}, or {@code null}
+	 * @return the self-attention block, {@code [batch, seqLen, dim] -> [batch, seqLen, dim]}
+	 */
+	default Block projectedSelfAttention(int batchSize, int seqLen, int heads,
+										 PackedCollection wq, PackedCollection bq,
+										 PackedCollection wk, PackedCollection bk,
+										 PackedCollection wv, PackedCollection bv,
+										 PackedCollection wo, PackedCollection bo) {
+		Map<String, Object> args = projectedAttentionArguments(batchSize, seqLen, heads, wq, bq, wo, bo);
+		args.put("wk", wk);
+		args.put("bk", bk);
+		args.put("wv", wv);
+		args.put("bv", bv);
+		args.put("key_mask", everyPositionValid(batchSize, seqLen));
+
+		PdslLoader loader = new PdslLoader();
+		return loader.buildLayer(loader.parseResource(SEQUENCE_ATTENTION_ASSET), "projected_self_attention",
+				shape(batchSize, seqLen, wq.getShape().length(1)), args);
+	}
+
+	/**
+	 * Builds cross-attention from a sequence to an encoder context with separate query, key,
+	 * value and output projections and no position rotation or query/key normalization: the
+	 * {@code projected_cross_attention} layer of {@link #SEQUENCE_ATTENTION_ASSET}, the attention
+	 * of a latent diffusion U-Net to its text conditioning.
+	 *
+	 * <p>The keys and values are projected from {@code context} by {@link #contextHeads} and enter
+	 * the layer as constant operands, so the key and value projections receive no gradient from a
+	 * backward pass through this block: it serves inference over a frozen checkpoint.</p>
+	 *
+	 * @param batchSize     the batch dimension
+	 * @param seqLen        the query sequence length
+	 * @param contextSeqLen the number of context tokens
+	 * @param heads         the number of attention heads, dividing the projections' width
+	 * @param wq            query projection, {@code [inner, dim]}
+	 * @param bq            query bias, {@code [inner]}, or {@code null}
+	 * @param wk            key projection, {@code [inner, contextDim]}
+	 * @param bk            key bias, {@code [inner]}, or {@code null}
+	 * @param wv            value projection, {@code [inner, contextDim]}
+	 * @param bv            value bias, {@code [inner]}, or {@code null}
+	 * @param wo            output projection, {@code [dim, inner]}
+	 * @param bo            output bias, {@code [dim]}, or {@code null}
+	 * @param context       the context, {@code [batch, contextSeqLen, contextDim]}
+	 * @param contextMask   one validity value per context token, {@code [batch, contextSeqLen]},
+	 *                      or {@code null} when every token is valid
+	 * @return the cross-attention block, {@code [batch, seqLen, dim] -> [batch, seqLen, dim]}
+	 */
+	default Block projectedCrossAttention(int batchSize, int seqLen, int contextSeqLen, int heads,
+										  PackedCollection wq, PackedCollection bq,
+										  PackedCollection wk, PackedCollection bk,
+										  PackedCollection wv, PackedCollection bv,
+										  PackedCollection wo, PackedCollection bo,
+										  Producer<PackedCollection> context,
+										  Producer<PackedCollection> contextMask) {
+		Map<String, Object> args = projectedAttentionArguments(batchSize, seqLen, heads, wq, bq, wo, bo);
+		args.put("keys", contextHeads(batchSize, contextSeqLen, heads, context, wk, bk));
+		args.put("values", contextHeads(batchSize, contextSeqLen, heads, context, wv, bv));
+		args.put("key_mask", contextMask != null ? contextMask : everyPositionValid(batchSize, contextSeqLen));
+
+		PdslLoader loader = new PdslLoader();
+		return loader.buildLayer(loader.parseResource(SEQUENCE_ATTENTION_ASSET), "projected_cross_attention",
+				shape(batchSize, seqLen, wq.getShape().length(1)), args);
+	}
+
+	/**
+	 * Projects an encoder context to the keys or values of an attention, one row per head:
+	 * {@code [batch, contextSeqLen, contextDim] -> [batch, heads, contextSeqLen, inner / heads]}.
+	 *
+	 * @param batchSize     the batch dimension
+	 * @param contextSeqLen the number of context tokens
+	 * @param heads         the number of attention heads, dividing {@code inner}
+	 * @param context       the context, {@code [batch, contextSeqLen, contextDim]}
+	 * @param weight        the projection, {@code [inner, contextDim]}
+	 * @param bias          the projection bias, {@code [inner]}, or {@code null}
+	 * @return the projected context, one row per head
+	 */
+	default CollectionProducer contextHeads(int batchSize, int contextSeqLen, int heads,
+											Producer<PackedCollection> context,
+											PackedCollection weight, PackedCollection bias) {
+		int inner = weight.getShape().length(0);
+		int contextDim = weight.getShape().length(1);
+		return linear(c(context).reshape(batchSize, contextSeqLen, contextDim), weight, bias)
+				.reshape(batchSize, contextSeqLen, heads, inner / heads)
+				.permute(0, 2, 1, 3);
+	}
+
+	/**
+	 * Binds the arguments the projected attention layers of {@link #SEQUENCE_ATTENTION_ASSET}
+	 * share: the batch and head geometry and the query and output projections.
+	 *
+	 * @param batchSize the batch dimension
+	 * @param seqLen    the query sequence length
+	 * @param heads     the number of attention heads
+	 * @param wq        query projection, {@code [inner, dim]}
+	 * @param bq        query bias, or {@code null}
+	 * @param wo        output projection, {@code [dim, inner]}
+	 * @param bo        output bias, or {@code null}
+	 * @return a mutable map of the shared bindings
+	 * @throws IllegalArgumentException if {@code heads} does not divide the projections' width
+	 */
+	private Map<String, Object> projectedAttentionArguments(int batchSize, int seqLen, int heads,
+															PackedCollection wq, PackedCollection bq,
+															PackedCollection wo, PackedCollection bo) {
+		int inner = wq.getShape().length(0);
+		if (inner % heads != 0) {
+			throw new IllegalArgumentException(heads + " heads do not divide an attention " + inner + " wide");
+		}
+
+		Map<String, Object> args = new HashMap<>();
+		args.put("batch", batchSize);
+		args.put("seq_len", seqLen);
+		args.put("heads", heads);
+		args.put("head_dim", inner / heads);
+		args.put("wq", wq);
+		args.put("bq", bq);
+		args.put("wo", wo);
+		args.put("bo", bo);
+		return args;
+	}
+
+	/**
 	 * Builds a scaled dot-product attention block using the same sequence length for queries and context.
 	 *
 	 * @param batchSize Batch dimension

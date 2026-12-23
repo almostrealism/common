@@ -60,6 +60,28 @@ public interface WeightGroup extends CollectionFeatures {
 	PackedCollection require(String key);
 
 	/**
+	 * Returns the weight with the given name viewed in the shape a reader expects of it, failing
+	 * when this group holds none or holds it with a different number of values. A checkpoint may
+	 * store a tensor in another layout of the same size, such as a 1x1 convolution kernel as a
+	 * matrix; the view gives the reader the shape it computes with.
+	 *
+	 * @param key      the weight's name within this group
+	 * @param expected the shape the reader expects
+	 * @return the weight, viewed in {@code expected}
+	 * @throws IllegalArgumentException if this group holds no weight named {@code key}, or holds it
+	 *                                  with a size other than that of {@code expected}
+	 */
+	default PackedCollection require(String key, TraversalPolicy expected) {
+		PackedCollection weight = require(key);
+		if (weight.getShape().getTotalSizeLong() != expected.getTotalSizeLong()) {
+			throw new IllegalArgumentException("Expected " + expected + " for " + key
+					+ " while " + weight.getShape() + " was provided");
+		}
+
+		return weight.range(expected);
+	}
+
+	/**
 	 * Returns the weights under one name of this group's hierarchy, as a group of their own whose
 	 * names omit that name and the dot after it.
 	 *

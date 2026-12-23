@@ -188,6 +188,36 @@ searches. Never write the dumps to a tracked path such as `src/test/resources`: 
 regenerable and must not be committed. The model load dominates the cost of a rerun (a few
 seconds), so regenerating many times is cheap once the environment and cache exist.
 
+## Tango latent diffusion U-Net weights and parity reference
+
+`dump_tango_unet_reference.py` exports the U-Net of a published Tango checkpoint as
+`StateDictionary` shards and dumps one reference forward pass, the two inputs of
+`TangoUNetParityTest` (see `engine/ml/docs/tango-replication.md`). It needs the published
+weights, so it runs on a host that can download them, not on a build agent:
+
+```bash
+python3 -m venv /tmp/tango-venv && source /tmp/tango-venv/bin/activate
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+pip install diffusers numpy safetensors protobuf huggingface_hub
+(cd engine/ml/scripts && ./generate_protobuf_python.sh)
+
+# Any Tango or Tango 2 model repository: they share the U-Net architecture.
+python -c "from huggingface_hub import hf_hub_download as d; \
+  print(d('declare-lab/tango-full-ft-audiocaps', 'pytorch_model_main.bin'))"
+
+python engine/ml/scripts/dump_tango_unet_reference.py --checkpoint <path printed above>
+```
+
+The script builds the U-Net from the published architecture (or `--unet-config` for the
+repository's `diffusion_model_config.json`), loads the `unet.` tensors of the checkpoint
+strictly, and runs it in float32 on a seeded `[1, 8, 256, 16]` latent at training step 500
+with a seeded `[1, 16, 1024]` context whose last five tokens are masked. Its outputs go to
+the git-ignored directories `engine/ml/target/test-classes/tango-unet-weights` and
+`tango-unet-references`, where the parity test looks by default; elsewhere, point
+`AR_TANGO_UNET_WEIGHTS` and `AR_TANGO_UNET_REFERENCES` at them. The weights are about
+3.5 GB in float32 and are published under a non-commercial licence: never commit them or
+the reference dumps.
+
 ## CLAP2 audio-text weights and reference dumps
 
 `extract_clap2_weights.py` converts a LAION CLAP2 checkpoint (`open_clip_model.safetensors`

@@ -707,6 +707,17 @@ the same prompt feeding and loop and returns the generated tokens.
 
 The ar-ml module also includes support for transformer-based diffusion models for audio generation.
 
+### LatentDiffusionUNet
+
+`LatentDiffusionUNet` is the latent diffusion U-Net of the `diffusers` `UNet2DConditionModel`
+family (residual blocks with timestep injection, spatial transformers with masked
+cross-attention, skip connections across four resolutions), built from the general layers of
+`UNetFeatures` and `unet_blocks.pdsl` and loading a checkpoint by its published key names.
+`LatentDiffusionUNetConfig.tango(contextLength)` is the denoiser of the Tango text-to-audio
+model; the replication's design, status and later stages are in
+[docs/tango-replication.md](docs/tango-replication.md). It is a `DiffusionModel`, so
+`DiffusionSampler` drives it.
+
 ### DiffusionTransformer
 
 A conditional diffusion architecture combining self-attention with optional cross-attention:

@@ -1,0 +1,361 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.almostrealism.ml.audio;
+
+import io.almostrealism.code.DataContext;
+import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.profile.OperationProfileNode;
+import org.almostrealism.collect.CollectionProducer;
+import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.Hardware;
+import org.almostrealism.ml.StateDictionary;
+import org.almostrealism.util.TestDepth;
+import org.almostrealism.util.TestProperties;
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
+import org.junit.Test;
+
+import java.io.IOException;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+
+/**
+ * Tests of {@link LatentDiffusionUNet} on small synthetic weights under the published checkpoint
+ * names ({@link LatentDiffusionUNetWeightFixture}), in a configuration with the published topology
+ * (four levels, cross-attention on the first three, two residual blocks per encoder level) at a
+ * fraction of the width:
+ *
+ * <ul>
+ *   <li>the key mapping reads every published tensor, rejects a missing, misshapen or unknown one,
+ *       and the published Tango layout has the published parameter count</li>
+ *   <li>the map has the expected shape after every level, and every skip connection the expected
+ *       shape</li>
+ *   <li>the same inputs give the same output, and changing the context, the timestep or a valid
+ *       context token changes it while changing a masked token does not</li>
+ *   <li>one sampling step of {@link DiffusionSampler} with {@link DDIMSamplingStrategy} runs the network
+ *       and depends on the conditioning</li>
+ * </ul>
+ */
+public class LatentDiffusionUNetTest extends TestSuiteBase {
+
+	/** Seed of the synthetic weights. */
+	private static final long WEIGHT_SEED = 41;
+
+	/** The number of context tokens of the small configuration. */
+	private static final int CONTEXT_LENGTH = 3;
+
+	/** The features of each context token of the small configuration. */
+	private static final int CONTEXT_DIM = 6;
+
+	/** The difference an input change must at least cause in the output. */
+	private static final double SENSITIVITY = 1e-4;
+
+	/**
+	 * The published topology at a small width: a 4-channel 16x8 latent, levels of 8, 16, 16 and 16
+	 * channels with cross-attention on the first three, two residual blocks per level, four
+	 * normalization groups, and three context tokens of six features.
+	 *
+	 * @return the configuration
+	 */
+	static LatentDiffusionUNetConfig smallConfig() {
+		return new LatentDiffusionUNetConfig(4, 4, new int[] { 8, 16, 16, 16 },
+				new boolean[] { true, true, true, false }, new int[] { 2, 2, 4, 4 }, 2,
+				4, 1e-5, 1e-6, 1e-5, CONTEXT_DIM, CONTEXT_LENGTH, 16, 8, true, 0.0, 1000);
+	}
+
+	/** Every published tensor is read, and the published Tango layout has its published size. */
+	@Test(timeout = 120000)
+	public void keyMappingReadsEveryPublishedWeight() {
+		LatentDiffusionUNetConfig config = smallConfig();
+		LatentDiffusionUNetWeightFixture layout = new LatentDiffusionUNetWeightFixture(config);
+		LatentDiffusionUNet unet = new LatentDiffusionUNet(config, new StateDictionary(layout.weights(WEIGHT_SEED)));
+		try {
+			unet.getModel();
+			unet.validateWeights();
+		} finally {
+			unet.destroy();
+		}
+
+		LatentDiffusionUNetWeightFixture tango = new LatentDiffusionUNetWeightFixture(LatentDiffusionUNetConfig.tango(77));
+		long parameters = tango.parameterCount();
+		log("Tango U-Net layout: " + tango.shapes().size() + " tensors, " + parameters + " parameters");
+		Assert.assertEquals("The published Tango U-Net has 866M parameters", 866e6, parameters, 1e6);
+	}
+
+	/** A missing tensor, a tensor of the wrong size and a tensor the network does not use are rejected. */
+	@Test(timeout = 120000)
+	public void keyMappingRejectsAMismatchedCheckpoint() {
+		LatentDiffusionUNetConfig config = smallConfig();
+		String key = "up_blocks.1.attentions.2.transformer_blocks.0.attn2.to_k.weight";
+
+		Map<String, PackedCollection> missing = new LatentDiffusionUNetWeightFixture(config).weights(WEIGHT_SEED);
+		missing.remove(key);
+		IllegalArgumentException error = Assert.assertThrows(IllegalArgumentException.class,
+				() -> new LatentDiffusionUNet(config, new StateDictionary(missing)).getModel());
+		Assert.assertTrue(error.getMessage(), error.getMessage().contains(key));
+
+		Map<String, PackedCollection> misshapen = new LatentDiffusionUNetWeightFixture(config).weights(WEIGHT_SEED);
+		misshapen.put(key, new PackedCollection(shape(16, CONTEXT_DIM + 1)));
+		error = Assert.assertThrows(IllegalArgumentException.class,
+				() -> new LatentDiffusionUNet(config, new StateDictionary(misshapen)).getModel());
+		Assert.assertTrue(error.getMessage(), error.getMessage().contains(key));
+
+		Map<String, PackedCollection> extra = new LatentDiffusionUNetWeightFixture(config).weights(WEIGHT_SEED);
+		extra.put("down_blocks.3.attentions.0.norm.weight", new PackedCollection(shape(16)));
+		LatentDiffusionUNet unet = new LatentDiffusionUNet(config, new StateDictionary(extra));
+		unet.getModel();
+		error = Assert.assertThrows(IllegalArgumentException.class, unet::validateWeights);
+		Assert.assertTrue(error.getMessage(), error.getMessage().contains("down_blocks.3.attentions.0.norm.weight"));
+	}
+
+	/**
+	 * The map halves at every encoder level boundary and doubles at every decoder level boundary,
+	 * and the twelve skip connections have the shapes of the encoder stages that saved them.
+	 */
+	@Test(timeout = 120000)
+	public void shapesThroughEveryResolution() {
+		LatentDiffusionUNet unet = new LatentDiffusionUNet(smallConfig(),
+				new StateDictionary(new LatentDiffusionUNetWeightFixture(smallConfig()).weights(WEIGHT_SEED)));
+		try {
+			unet.getModel();
+
+			int[][] levels = {
+					{ 8, 8, 4 }, { 16, 4, 2 }, { 16, 2, 1 }, { 16, 2, 1 },
+					{ 16, 2, 1 },
+					{ 16, 4, 2 }, { 16, 8, 4 }, { 16, 16, 8 }, { 8, 16, 8 } };
+			assertShapes("level", levels, unet.getLevelShapes());
+
+			int[][] skips = {
+					{ 8, 16, 8 }, { 8, 16, 8 }, { 8, 16, 8 }, { 8, 8, 4 },
+					{ 16, 8, 4 }, { 16, 8, 4 }, { 16, 4, 2 },
+					{ 16, 4, 2 }, { 16, 4, 2 }, { 16, 2, 1 },
+					{ 16, 2, 1 }, { 16, 2, 1 } };
+			assertShapes("skip", skips, unet.getSkipShapes());
+		} finally {
+			unet.destroy();
+		}
+	}
+
+	/**
+	 * The network is deterministic, and the context, the timestep and every valid context token
+	 * reach the output, while a token the mask excludes does not.
+	 */
+	@Test(timeout = 900000)
+	public void conditioningReachesTheOutput() {
+		LatentDiffusionUNetConfig config = smallConfig();
+		PackedCollection mask = pack(1.0, 1.0, 0.0).reshape(shape(1, CONTEXT_LENGTH));
+		LatentDiffusionUNet unet = new LatentDiffusionUNet(config,
+				new StateDictionary(new LatentDiffusionUNetWeightFixture(config).weights(WEIGHT_SEED)), mask);
+
+		try {
+			Random random = new Random(7);
+			PackedCollection x = new PackedCollection(unet.getLatentShape()).randnFill(random);
+			PackedCollection t = pack(0.4).reshape(shape(1, 1));
+			PackedCollection context = new PackedCollection(shape(1, CONTEXT_LENGTH, CONTEXT_DIM)).randnFill(random);
+
+			long start = System.currentTimeMillis();
+			unet.compile(null);
+			log("Small U-Net compiled in " + (System.currentTimeMillis() - start) + " ms");
+
+			double[] reference = run(unet, x, t, context);
+			Assert.assertEquals(unet.getLatentShape().getTotalSize(), reference.length);
+			for (double v : reference) Assert.assertTrue("output must be finite", Double.isFinite(v));
+			Assert.assertTrue("output must not vanish", maxAbs(reference) > SENSITIVITY);
+
+			Assert.assertArrayEquals("changing nothing changes nothing", reference, run(unet, x, t, context), 0.0);
+
+			PackedCollection otherContext = new PackedCollection(context.getShape()).randnFill(new Random(8));
+			assertChanged("a different context", reference, run(unet, x, t, otherContext));
+			assertChanged("a different timestep", reference, run(unet, x, pack(0.9).reshape(shape(1, 1)), context));
+
+			PackedCollection validTokenChanged = withToken(context, 1, new Random(9));
+			assertChanged("a different valid token", reference, run(unet, x, t, validTokenChanged));
+
+			PackedCollection maskedTokenChanged = withToken(context, 2, new Random(10));
+			Assert.assertArrayEquals("a masked token must not reach the output",
+					reference, run(unet, x, t, maskedTokenChanged), 1e-6);
+		} finally {
+			unet.destroy();
+		}
+	}
+
+	/**
+	 * One DDIM step of the framework's sampler runs the network on the noise and returns a finite
+	 * latent of the network's shape that depends on the conditioning.
+	 */
+	@Test(timeout = 900000)
+	public void oneSamplerStep() {
+		LatentDiffusionUNetConfig config = smallConfig();
+		LatentDiffusionUNet unet = new LatentDiffusionUNet(config,
+				new StateDictionary(new LatentDiffusionUNetWeightFixture(config).weights(WEIGHT_SEED)));
+
+		try {
+			DiffusionSampler sampler = new DiffusionSampler(unet,
+					new DDIMSamplingStrategy(new DiffusionNoiseScheduler(config.getTrainTimesteps(), new Random(3))),
+					config.getTrainTimesteps(), unet.getLatentShape())
+					.setNumInferenceSteps(1).setVerbose(false);
+
+			PackedCollection context = new PackedCollection(shape(1, CONTEXT_LENGTH, CONTEXT_DIM)).randnFill(new Random(11));
+			PackedCollection otherContext = new PackedCollection(context.getShape()).randnFill(new Random(12));
+
+			double[] latent = sampler.sample(5, context, null).toArray();
+			Assert.assertEquals(unet.getLatentShape().getTotalSize(), latent.length);
+			for (double v : latent) Assert.assertTrue("latent must be finite", Double.isFinite(v));
+
+			assertChanged("the sampled latent must depend on the context",
+					latent, sampler.sample(5, otherContext, null).toArray());
+			Assert.assertArrayEquals("the same seed and context must sample the same latent",
+					latent, sampler.sample(5, context, null).toArray(), 0.0);
+		} finally {
+			unet.destroy();
+		}
+	}
+
+	/**
+	 * Measures one denoising step of the network at the published Tango size (the 866M-parameter
+	 * U-Net on the 8x256x16 latent of 10.24 seconds of audio, 16 context tokens): the time to build
+	 * and compile it, the distinct kernels compiled and the kernels dispatched by one step, the time
+	 * of the first and of a second step, and the device memory held after compilation and after
+	 * the step. The weights are the network's own zero-initialized buffers, which the measurement
+	 * does not depend on. The output
+	 * must have the latent's shape and be finite. The weights alone take 3.5 GB of device memory,
+	 * so the measurement runs only where long-running, high-memory tests are enabled.
+	 *
+	 * @throws IOException if the profile cannot be saved
+	 */
+	@Test(timeout = 2400000)
+	@TestDepth(3)
+	@TestProperties(longRunning = true, highMemory = true)
+	public void tangoDenoisingStepMeasurement() throws IOException {
+		LatentDiffusionUNetConfig config = LatentDiffusionUNetConfig.tango(16);
+		OperationProfileNode profile = initKernelMetrics(new OperationProfileNode("tango_unet_step"));
+		LatentDiffusionUNet unet = new LatentDiffusionUNet(config, null);
+
+		DataContext<?> data = Hardware.getLocalHardware().getDataContext();
+		try {
+			long memoryBefore = data.getAllocatedMemory();
+			long start = System.currentTimeMillis();
+			unet.compile(profile);
+			long compileMillis = System.currentTimeMillis() - start;
+			long memoryCompiled = data.getAllocatedMemory();
+
+			PackedCollection x = new PackedCollection(unet.getLatentShape()).randnFill(new Random(1));
+			PackedCollection t = pack(0.5).reshape(shape(1, 1));
+			PackedCollection context = new PackedCollection(
+					shape(1, config.getContextLength(), config.getCrossAttentionDim())).randnFill(new Random(2));
+
+			long runsBefore = profile.getRunCount();
+			start = System.currentTimeMillis();
+			double[] output = run(unet, x, t, context);
+			long stepMillis = System.currentTimeMillis() - start;
+			long dispatches = profile.getRunCount() - runsBefore;
+			long memoryStep = data.getAllocatedMemory();
+
+			start = System.currentTimeMillis();
+			run(unet, x, t, context);
+			long secondStepMillis = System.currentTimeMillis() - start;
+
+			log("tangoCompileMillis=" + compileMillis + " tangoStepMillis=" + stepMillis
+					+ " tangoSecondStepMillis=" + secondStepMillis
+					+ " tangoKernelsCompiled=" + profile.getOperationSources().size()
+					+ " tangoKernelDispatches=" + dispatches
+					+ " tangoDeviceMiBBefore=" + memoryBefore / (1 << 20)
+					+ " tangoDeviceMiBCompiled=" + memoryCompiled / (1 << 20)
+					+ " tangoDeviceMiBAfterStep=" + memoryStep / (1 << 20));
+
+			Assert.assertEquals(unet.getLatentShape().getTotalSize(), output.length);
+			for (double v : output) Assert.assertTrue("output must be finite", Double.isFinite(v));
+		} finally {
+			Hardware.getLocalHardware().clearProfile();
+			unet.destroy();
+			profile.save("results/tango_unet_step.xml");
+		}
+	}
+
+	/**
+	 * Runs the network and copies its output, which the network overwrites on its next call.
+	 *
+	 * @param unet    the network
+	 * @param x       the latent
+	 * @param t       the timestep
+	 * @param context the context
+	 * @return the output values
+	 */
+	private static double[] run(LatentDiffusionUNet unet, PackedCollection x, PackedCollection t,
+								PackedCollection context) {
+		return unet.forward(x, t, context, null).toArray();
+	}
+
+	/**
+	 * Returns a copy of {@code context} with one token replaced by Gaussian values.
+	 *
+	 * @param context the context
+	 * @param token   the token to replace
+	 * @param random  the generator
+	 * @return the changed context
+	 */
+	private PackedCollection withToken(PackedCollection context, int token, Random random) {
+		PackedCollection noise = new PackedCollection(context.getShape()).randnFill(random);
+		CollectionProducer selected = equals(integers(0, CONTEXT_LENGTH), c(token), c(1.0), c(0.0))
+				.repeat(CONTEXT_DIM).reshape(context.getShape());
+		return cp(context).add(cp(noise).subtract(cp(context)).multiply(selected)).evaluate();
+	}
+
+	/**
+	 * Asserts that two outputs differ by more than {@link #SENSITIVITY} somewhere.
+	 *
+	 * @param what     the change that was made
+	 * @param expected the output before the change
+	 * @param actual   the output after it
+	 */
+	private static void assertChanged(String what, double[] expected, double[] actual) {
+		double difference = 0;
+		for (int i = 0; i < expected.length; i++) {
+			difference = Math.max(difference, Math.abs(expected[i] - actual[i]));
+		}
+		Assert.assertTrue(what + " must change the output (largest difference " + difference + ")",
+				difference > SENSITIVITY);
+	}
+
+	/**
+	 * The largest magnitude of the values.
+	 *
+	 * @param values the values
+	 * @return the largest magnitude
+	 */
+	private static double maxAbs(double[] values) {
+		double max = 0;
+		for (double v : values) max = Math.max(max, Math.abs(v));
+		return max;
+	}
+
+	/**
+	 * Asserts that every shape is {@code [1, channels, height, width]} as listed.
+	 *
+	 * @param what     what the shapes are
+	 * @param expected the channels, height and width of every shape
+	 * @param actual   the shapes
+	 */
+	private static void assertShapes(String what, int[][] expected, List<TraversalPolicy> actual) {
+		Assert.assertEquals(what + " count", expected.length, actual.size());
+		for (int i = 0; i < expected.length; i++) {
+			Assert.assertArrayEquals(what + " " + i, new int[] { 1, expected[i][0], expected[i][1], expected[i][2] },
+					actual.get(i).extent());
+		}
+	}
+}

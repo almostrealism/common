@@ -1,0 +1,165 @@
+/**
+ * The residual and attention blocks of a latent diffusion U-Net: the convolutional denoising network
+ * that image and audio latent diffusion models run once per sampling step over a
+ * [batch, channels, height, width] latent. Each resolution level of the U-Net stacks these blocks,
+ * the resampling stages of unet_resampling.pdsl carry the map from one level to the next, and the
+ * decoder half concatenates the encoder half's feature maps along the channels (the skip connections)
+ * before its residual blocks.
+ *
+ *   unet_resnet_block            a residual block whose input and output have the same channels
+ *   unet_resnet_block_shortcut   a residual block that changes the channels, with a 1x1 convolution
+ *                                on its skip path
+ *   unet_spatial_transformer     a transformer over the positions of the map, with cross-attention
+ *                                to the conditioning, added back to the map
+ *   unet_input                   the 3x3 convolution from the latent's channels to the first level's
+ *   unet_output                  the closing normalize-activate-convolve back to the latent's channels
+ *   unet_skip_save               copies the map into a skip buffer, leaving the signal unchanged
+ *   unet_skip_join               appends a skip buffer to the map along the channels
+ *
+ * The residual block takes the diffusion timestep as a per-channel shift. The caller projects the
+ * timestep embedding to one value per output channel ([batch, out_channels], the block's
+ * time_shift) and binds it with a per-channel scale of one (time_scale); the block adds it to every
+ * position of its first convolution's output, through the feature-wise affine `modulate` along the
+ * channel axis, so the same block structure serves every timestep.
+ *
+ * The weights have the layouts of the PyTorch modules a checkpoint stores: a convolution weight is
+ * [out_channels, in_channels, kernel, kernel], a linear weight [out_features, in_features], and a
+ * GroupNorm weight or bias one value per channel.
+ */
+
+/**
+ * The body of a residual block, without its skip path: two normalize-activate-convolve stages with
+ * the timestep shift between them.
+ * [batch, in_channels, height, width] -> [batch, out_channels, height, width].
+ *
+ *   group_norm(groups)          per-group statistics, per-channel affine
+ *   silu
+ *   conv2d                      3x3, stride 1, zero padding 1       [batch, out_channels, height, width]
+ *   modulate(time_scale,        each channel shifted by its projected timestep embedding
+ *            time_shift, 1)
+ *   group_norm(groups)
+ *   silu
+ *   conv2d                      3x3, stride 1, zero padding 1       [batch, out_channels, height, width]
+ */
+layer unet_resnet_body(groups: int, epsilon: float,
+                       norm1_weight: weight, norm1_bias: weight,
+                       conv1_weight: weight, conv1_bias: weight,
+                       time_scale: weight, time_shift: weight,
+                       norm2_weight: weight, norm2_bias: weight,
+                       conv2_weight: weight, conv2_bias: weight) {
+    group_norm(groups, norm1_weight, norm1_bias, epsilon)
+    silu()
+    conv2d(conv1_weight, conv1_bias, 1, 1)
+    modulate(time_scale, time_shift, 1)
+    group_norm(groups, norm2_weight, norm2_bias, epsilon)
+    silu()
+    conv2d(conv2_weight, conv2_bias, 1, 1)
+}
+
+/**
+ * Residual block with the same channels in and out: x -> x + unet_resnet_body(x).
+ * [batch, channels, height, width] -> same.
+ */
+layer unet_resnet_block(groups: int, epsilon: float,
+                        norm1_weight: weight, norm1_bias: weight,
+                        conv1_weight: weight, conv1_bias: weight,
+                        time_scale: weight, time_shift: weight,
+                        norm2_weight: weight, norm2_bias: weight,
+                        conv2_weight: weight, conv2_bias: weight) {
+    accum {
+        unet_resnet_body(groups, epsilon, norm1_weight, norm1_bias, conv1_weight, conv1_bias,
+                         time_scale, time_shift, norm2_weight, norm2_bias, conv2_weight, conv2_bias)
+    }
+}
+
+/**
+ * Residual block that changes the channels: x -> shortcut(x) + unet_resnet_body(x), where the
+ * shortcut is a 1x1 convolution to the output channels.
+ * [batch, in_channels, height, width] -> [batch, out_channels, height, width].
+ */
+layer unet_resnet_block_shortcut(groups: int, epsilon: float,
+                                 norm1_weight: weight, norm1_bias: weight,
+                                 conv1_weight: weight, conv1_bias: weight,
+                                 time_scale: weight, time_shift: weight,
+                                 norm2_weight: weight, norm2_bias: weight,
+                                 conv2_weight: weight, conv2_bias: weight,
+                                 shortcut_weight: weight, shortcut_bias: weight) {
+    accum_blocks(
+        { conv2d(shortcut_weight, shortcut_bias, 1, 0) },
+        {
+            unet_resnet_body(groups, epsilon, norm1_weight, norm1_bias, conv1_weight, conv1_bias,
+                             time_scale, time_shift, norm2_weight, norm2_bias, conv2_weight, conv2_bias)
+        }
+    )
+}
+
+/**
+ * Spatial transformer: the positions of the map become a sequence, a transformer block (self-attention,
+ * cross-attention to the conditioning and a feed-forward, built by the caller for the
+ * [batch, height * width, channels] sequence) transforms it, and the result is added back to the map.
+ * The input and output projections are linear maps of each position's channels.
+ * [batch, channels, height, width] -> same.
+ *
+ *   group_norm(groups)                                        [batch, channels, height, width]
+ *   reshape, permute     one row of channels per position     [batch, height * width, channels]
+ *   dense(proj_in)                                            [batch, height * width, channels]
+ *   transformer_block                                         [batch, height * width, channels]
+ *   dense(proj_out)                                           [batch, height * width, channels]
+ *   permute, reshape     back to the map                      [batch, channels, height, width]
+ */
+layer unet_spatial_transformer(batch: int, channels: int, height: int, width: int,
+                               groups: int, epsilon: float,
+                               norm_weight: weight, norm_bias: weight,
+                               proj_in_weight: weight, proj_in_bias: weight,
+                               transformer_block: block,
+                               proj_out_weight: weight, proj_out_bias: weight) {
+    accum {
+        group_norm(groups, norm_weight, norm_bias, epsilon)
+        reshape([batch, channels, height * width])
+        permute(0, 2, 1)
+        dense(proj_in_weight, proj_in_bias)
+        transformer_block
+        dense(proj_out_weight, proj_out_bias)
+        permute(0, 2, 1)
+        reshape([batch, channels, height, width])
+    }
+}
+
+/**
+ * The input stage: a 3x3 convolution with zero padding 1 from the latent's channels to the channels
+ * of the first resolution level. [batch, in_channels, height, width] -> [batch, channels, height, width].
+ */
+layer unet_input(conv_weight: weight, conv_bias: weight) {
+    conv2d(conv_weight, conv_bias, 1, 1)
+}
+
+/**
+ * The output stage: group normalization, SiLU and a 3x3 convolution with zero padding 1 back to the
+ * latent's channels. [batch, channels, height, width] -> [batch, out_channels, height, width].
+ */
+layer unet_output(groups: int, epsilon: float, norm_weight: weight, norm_bias: weight,
+                  conv_weight: weight, conv_bias: weight) {
+    group_norm(groups, norm_weight, norm_bias, epsilon)
+    silu()
+    conv2d(conv_weight, conv_bias, 1, 1)
+}
+
+/**
+ * Saves the map for a skip connection: the map is copied into the skip buffer on a branch and the
+ * signal continues unchanged. The decoder half reads the buffer back through unet_skip_join, so a
+ * skip connection carries no gradient: these layers serve inference.
+ * [batch, channels, height, width] -> same.
+ */
+layer unet_skip_save(batch: int, channels: int, height: int, width: int,
+                     skip: producer([batch, channels, height, width])) {
+    branch { capture(skip) }
+}
+
+/**
+ * Joins a saved skip connection: the skip buffer is appended after the map along the channels, the
+ * concatenation the decoder half's residual blocks take as input.
+ * [batch, channels, height, width] -> [batch, channels + skip_channels, height, width].
+ */
+layer unet_skip_join(skip: weight) {
+    concat_input(skip, 1)
+}

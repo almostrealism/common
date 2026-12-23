@@ -64,7 +64,9 @@
  *
  * Besides these twelve, projected_self_attention takes separate, biased query, key and value
  * projections as weights rather than one fused projection layer, and rotates nothing: the attention of
- * a Whisper-style audio encoder (see qwen3_omni_audio.pdsl). grouped_query_attention_qk_rmsnorm_causal
+ * a Whisper-style audio encoder (see qwen3_omni_audio.pdsl), and projected_cross_attention is its
+ * cross-attention counterpart, attending to keys and values projected from an encoder context (the
+ * text conditioning of a latent diffusion U-Net). grouped_query_attention_qk_rmsnorm_causal
  * takes separate query, key, value and output projection layers, fewer key/value heads than query
  * heads, and an attention as wide as heads * head_dim whatever the stream's width: the whole-sequence
  * form of attention_qk_norm in attention.pdsl (Qwen3 and its mixture-of-experts decoders).
@@ -149,6 +151,33 @@ layer projected_self_attention(batch: int, seq_len: int, heads: int, head_dim: i
         split_heads(batch, seq_len, heads, head_dim)
     }
 
+    dense(wq, bq)
+    split_heads(batch, seq_len, heads, head_dim)
+    sdpa_scores(keys, key_mask, head_dim)
+    sdpa_context(values)
+    merge_heads(batch, seq_len, heads, head_dim)
+    dense(wo, bo)
+}
+
+/**
+ * Cross-attention with a separate, optionally biased query projection and no position rotation or
+ * query/key normalization: every position of a [batch, seq_len, dim] sequence attends to the keys
+ * and values of an encoder context (the text conditioning of a latent diffusion U-Net). The keys and
+ * values arrive already projected from the context and laid out one row per head,
+ * [batch, heads, context_len, head_dim], because they are computed from a different input than the
+ * sequence this layer transforms; they are constant operands of the two products. key_mask,
+ * [batch, context_len], removes the context's padding tokens from the softmax.
+ * [batch, seq_len, dim] -> [batch, seq_len, out_dim], where out_dim is the height of wo.
+ *
+ *   dense(wq, bq) → split_heads                       [batch, heads, seq_len, head_dim]
+ *   sdpa_scores(keys, key_mask)                       [batch, heads, seq_len, context_len]
+ *   sdpa_context(values)                              [batch, heads, seq_len, head_dim]
+ *   merge_heads                                       [batch, seq_len, heads * head_dim]
+ *   dense(wo, bo)                                     [batch, seq_len, out_dim]
+ */
+layer projected_cross_attention(batch: int, seq_len: int, heads: int, head_dim: int,
+                                wq: weight, bq: weight, keys: weight, values: weight,
+                                key_mask: weight, wo: weight, bo: weight) {
     dense(wq, bq)
     split_heads(batch, seq_len, heads, head_dim)
     sdpa_scores(keys, key_mask, head_dim)
