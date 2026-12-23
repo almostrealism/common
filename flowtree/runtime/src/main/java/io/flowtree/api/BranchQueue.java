@@ -313,20 +313,16 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
         List<QueuedJob> onBranch = refreshed(queue, jobStore, repoUrl, branch);
         List<QueuedJob> waiting = onBranch.stream().filter(e -> e.state().isWaiting()).toList();
         boolean managed = !onBranch.isEmpty();
-        if (continuing.get()) {
-            // TODO(review): skips inFlight; a job started after the BLOCKED row but before this re-run then runs beside it.
-            if (asked || !waiting.isEmpty()) starting = newEntry(body, workstreamId, repoUrl, branch, asked, null);
-            return null;
-        }
         List<InFlight> inFlight = inFlight(jobStore, workstreamId, repoUrl, branch);
+        if (continuing.get()) return admitContinuation(queue, body, workstreamId, repoUrl, branch, asked, waiting, inFlight);
         if (waiting.isEmpty() && inFlight.isEmpty()) {
-            if (asked) starting = newEntry(body, workstreamId, repoUrl, branch, true, null);
+            if (asked) starting = newEntry(body, workstreamId, repoUrl, branch, true, null, queue.nextSeq(), false);
             return null;
         }
         if (!asked && !managed) return null;
 
         String ahead = waiting.isEmpty() ? inFlight.get(0).jobId() : null;
-        QueuedJob entry = newEntry(body, workstreamId, repoUrl, branch, asked, ahead)
+        QueuedJob entry = newEntry(body, workstreamId, repoUrl, branch, asked, ahead, queue.nextSeq(), false)
                 .withState(State.QUEUED, null, QueuedJob.CONTROLLER, Instant.now());
         if (!queue.save(entry)) {
             return refusal("The controller could not record the queue entry, so the job was not accepted");
@@ -335,6 +331,46 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
                 + (ahead != null ? "job " + ahead : waiting.size() + " queued entr" + (waiting.size() == 1 ? "y" : "ies")));
         return queuedResponse(entry, waiting.size() + 1,
                 waiting.isEmpty() ? null : waiting.get(waiting.size() - 1).queueId());
+    }
+
+    /**
+     * Admits a {@link #submitContinuation continuation} of a blocked job, which
+     * takes the blocked job's turn on its branch. With nothing else in flight it
+     * starts at once, recorded as started when entries wait (or it asked to
+     * queue) so the next entry waits on it. Work that started on the branch
+     * after the blocked job ended, while it had no waiting entries to order that
+     * work behind, or work submitted beside it with
+     * {@value #CONCURRENT_ON_BRANCH}, is still in flight; the continuation never
+     * starts beside it. It is queued instead at the head of the branch's queue,
+     * ahead of every waiting entry, waiting on that work only to end: it starts
+     * however that work ends, since it does not continue that work.
+     *
+     * @param queue        the durable queue
+     * @param body         the request body
+     * @param workstreamId the resolved workstream
+     * @param repoUrl      the repository the job checks out
+     * @param branch       the branch the job checks out and pushes
+     * @param asked        whether the body asked to queue
+     * @param waiting      the branch's waiting entries, in queue order
+     * @param inFlight     the jobs in flight on the branch, newest first
+     * @return the queued response, or {@code null} when the continuation starts now
+     */
+    private Response admitContinuation(BranchQueueStore queue, String body, String workstreamId, String repoUrl,
+                                       String branch, boolean asked, List<QueuedJob> waiting, List<InFlight> inFlight) {
+        if (inFlight.isEmpty()) {
+            if (asked || !waiting.isEmpty()) {
+                starting = newEntry(body, workstreamId, repoUrl, branch, asked, null, queue.nextSeq(), true);
+            }
+            return null;
+        }
+        long seq = waiting.isEmpty() ? queue.nextSeq() : waiting.get(0).seq() - 1;
+        QueuedJob entry = newEntry(body, workstreamId, repoUrl, branch, asked, inFlight.get(0).jobId(), seq, true);
+        if (!queue.save(entry)) {
+            return refusal("The controller could not record the queue entry, so the re-run was not accepted");
+        }
+        log("Queued continuation " + entry.queueId() + " on " + branch + " at the head of the queue, behind job "
+                + entry.aheadJobId());
+        return queuedResponse(entry, 1, null);
     }
 
     /**
@@ -658,15 +694,28 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
                 + reason);
     }
 
-    /** Builds a new entry for a submission. */
+    /**
+     * Builds a new entry for a submission.
+     *
+     * @param body         the request body
+     * @param workstreamId the resolved workstream
+     * @param repoUrl      the repository the job checks out
+     * @param branch       the branch the job checks out and pushes
+     * @param asked        whether the body asked to queue
+     * @param ahead        the job the entry waits on, or {@code null}
+     * @param seq          the entry's place in its branch's order
+     * @param continuation whether the entry continues a blocked job, which starts however the job ahead
+     *                     ends; otherwise that is decided by the body's {@value #ON_AHEAD_FAILURE}
+     * @return the entry, {@link State#QUEUED}
+     */
     private QueuedJob newEntry(String body, String workstreamId, String repoUrl, String branch,
-                               boolean asked, String ahead) {
+                               boolean asked, String ahead, long seq, boolean continuation) {
         Instant now = Instant.now();
-        return new QueuedJob(UUID.randomUUID().toString(), store.nextSeq(), workstreamId, repoUrl, branch,
+        boolean runIfAheadFails = continuation
+                || RUN_ANYWAY.equals(JsonFieldExtractor.extractString(body, ON_AHEAD_FAILURE));
+        return new QueuedJob(UUID.randomUUID().toString(), seq, workstreamId, repoUrl, branch,
                 JsonFieldExtractor.extractString(body, "description"), JsonFieldExtractor.extractString(body, "submittedBy"),
-                body, State.QUEUED, asked,
-                RUN_ANYWAY.equals(JsonFieldExtractor.extractString(body, ON_AHEAD_FAILURE)), ahead, null, null,
-                now, now, QueuedJob.CONTROLLER);
+                body, State.QUEUED, asked, runIfAheadFails, ahead, null, null, now, now, QueuedJob.CONTROLLER);
     }
 
     /** The response to a queued submission. */

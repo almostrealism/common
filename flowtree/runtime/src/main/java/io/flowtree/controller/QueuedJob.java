@@ -36,13 +36,16 @@ import java.util.Collection;
  * or lost while it waits, and the lost-job escalation never sees it.</p>
  *
  * <p>Entries on one branch are ordered by {@link #seq()}, the order in which
- * the controller accepted them. The entry at the head of a branch's queue
+ * the controller accepted them, except that the controller's continuation of a
+ * job that ended blocked is placed ahead of every entry waiting on its branch,
+ * since it takes the blocked job's turn. The entry at the head of a branch's queue
  * waits on {@link #aheadJobId()}, the most recent job it has seen in flight on
  * the branch; the outcome of that job decides whether the entry starts or is
  * {@link State#HELD held}.</p>
  *
  * @param queueId          the entry's identifier
- * @param seq              the acceptance order, increasing across all branches
+ * @param seq              the entry's place in its branch's order: the acceptance order, increasing across
+ *                         all branches, or one below the branch's first waiting entry for a continuation
  * @param workstreamId     the workstream the submission resolved to
  * @param repoUrl          the repository the job checks out, as submitted or as its workstream names it;
  *                         {@code null} for a workstream with no repository

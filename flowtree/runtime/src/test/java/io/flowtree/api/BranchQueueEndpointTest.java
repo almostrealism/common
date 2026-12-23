@@ -285,6 +285,98 @@ public class BranchQueueEndpointTest extends FlowTreeApiSubmitTestBase {
     }
 
     /**
+     * A blocked job's re-run never starts beside work that started on the branch
+     * while the blocked job was ending, here on a companion workstream, when no
+     * entry waits: it is queued behind that work and starts when that work ends,
+     * even though that work did not succeed, because the re-run does not
+     * continue it.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 60000)
+    public void blockedJobReRunWaitsForWorkStartedBesideIt() throws IOException {
+        submit("first", queue());
+        String first = server.queued.get(0).getTaskId();
+        Workstream owner = companionWithJobInFlight();
+        requestRerun(first);
+
+        Assert.assertNull("the re-run does not start beside the companion's job",
+                finish(first, JobCompletionEvent.Status.BLOCKED));
+        Assert.assertEquals(List.of("first"), prompts());
+        List<String> waiting = waitingQueueIds();
+        Assert.assertEquals("the re-run is queued", 1, waiting.size());
+        assertEntry(waiting.get(0), "QUEUED", 1);
+        Assert.assertEquals("owner-job", field(entry(waiting.get(0)), "behindJobId"));
+
+        endpoint.completeJob(owner.getWorkstreamId(),
+                new JobCompletionEvent("owner-job", JobCompletionEvent.Status.FAILED, "done"));
+        Assert.assertEquals("the re-run starts when the companion's job ends", List.of("first", "first"), prompts());
+        Assert.assertEquals(Map.of("platform", "macos"),
+                ((CodingAgentJobFactory) server.queued.get(1)).getRequiredLabels());
+        Assert.assertEquals("STARTED", field(entry(waiting.get(0)), "state"));
+    }
+
+    /**
+     * When work started beside a blocked job and entries wait on the branch,
+     * the blocked job's re-run is queued at the head, ahead of those entries,
+     * and the next entry then waits on the job the re-run became.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 60000)
+    public void queuedReRunTakesTheHeadOfTheQueue() throws IOException {
+        submit("first", queue());
+        String second = queueId(submit("second", queue()));
+        String first = server.queued.get(0).getTaskId();
+        Workstream owner = companionWithJobInFlight();
+        requestRerun(first);
+
+        finish(first, JobCompletionEvent.Status.BLOCKED);
+        Assert.assertEquals(List.of("first"), prompts());
+        List<String> waiting = waitingQueueIds();
+        Assert.assertEquals("the re-run is ahead of the waiting entry", 2, waiting.size());
+        Assert.assertEquals(second, waiting.get(1));
+        assertEntry(waiting.get(0), "QUEUED", 1);
+        assertEntry(second, "QUEUED", 2);
+
+        endpoint.completeJob(owner.getWorkstreamId(),
+                new JobCompletionEvent("owner-job", JobCompletionEvent.Status.SUCCESS, "done"));
+        Assert.assertEquals(List.of("first", "first"), prompts());
+        String rerun = server.queued.get(1).getTaskId();
+        Assert.assertEquals("the waiting entry now waits on the re-run", rerun, field(entry(second), "behindJobId"));
+
+        finish(rerun, JobCompletionEvent.Status.SUCCESS);
+        Assert.assertEquals(List.of("first", "first", "second"), prompts());
+    }
+
+    /**
+     * Registers a workstream that commits to the test branch and records a job
+     * of it in flight, as work that started on the branch beside the queue.
+     *
+     * @return the companion workstream, whose job is {@code owner-job}
+     */
+    private Workstream companionWithJobInFlight() {
+        Workstream owner = workstream("ws-branch-queue-owner", "https://github.com/example-org/owner.git");
+        owner.setDependentRepos(List.of(REPO));
+        notifier.registerWorkstream(owner);
+        stats.recordJobSubmitted("owner-job", owner.getWorkstreamId(), "owner work", "ci", Map.of(), Instant.now());
+        return owner;
+    }
+
+    /**
+     * Has a job ask to be re-run on {@code platform:macos} if it ends blocked.
+     *
+     * @param jobId the job
+     * @throws IOException if the request fails
+     */
+    private void requestRerun(String jobId) throws IOException {
+        HttpURLConnection report = openPost("/api/workstreams/" + WORKSTREAM_ID + "/jobs/" + jobId + "/blocked",
+                "{\"category\":\"missing_resource\",\"detail\":\"no Metal device\","
+                        + "\"rerunRequiredLabels\":{\"platform\":\"macos\"}}");
+        Assert.assertEquals(200, report.getResponseCode());
+    }
+
+    /**
      * A submission cannot claim a blocked job's turn by naming the job it
      * continues: on a branch the queue manages it is queued like any other.
      *

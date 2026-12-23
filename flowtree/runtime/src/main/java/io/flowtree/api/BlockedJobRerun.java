@@ -295,6 +295,15 @@ final class BlockedJobRerun implements JobCompletionListener, ConsoleFeatures {
             return;
         }
         String rerunJobId = response == null ? null : JsonFieldExtractor.extractString(response, "jobId");
+        String queueId = response == null ? null : JsonFieldExtractor.extractString(response, "queueId");
+        if ((rerunJobId == null || rerunJobId.isEmpty()) && queueId != null && !queueId.isEmpty()) {
+            // TODO(review): the job this entry later starts as never gets the blocked_rerun trigger reason.
+            log("Queued the re-run of blocked job " + request.jobId() + " as queue entry " + queueId);
+            notices.accept(workstreamId, asked + " after it ended blocked for want of a resource. Other work is"
+                    + " in flight on its branch, so the re-run was queued as entry " + queueId + " at the head"
+                    + " of the branch's queue and starts there when that work ends.");
+            return;
+        }
         if (rerunJobId == null || rerunJobId.isEmpty()) {
             String reason = response == null ? null : JsonFieldExtractor.extractString(response, "error");
             if (reason == null || reason.isEmpty()) {
