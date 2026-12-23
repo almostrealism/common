@@ -981,12 +981,27 @@ public interface SpectrogramFeatures extends SpectralFeatures {
 					+ " for " + length + " samples at hop " + hopSize);
 		}
 
-		CollectionProducer logMel = logMelSpectrogram(fftSize, hopSize, sampleRate, numMelBands,
-				fMin, fMax, signal).reshape(shape(frames, numMelBands));
-		CollectionProducer current = logMel.subset(shape(frames - 1, numMelBands), 1, 0);
-		CollectionProducer previous = logMel.subset(shape(frames - 1, numMelBands), 0, 0);
-		CollectionProducer flux = rectify(current.subtract(previous));
-		return flux.traverse(1).sum().reshape(shape(frames - 1));
+		return spectralFlux(logMelSpectrogram(fftSize, hopSize, sampleRate, numMelBands,
+				fMin, fMax, signal).reshape(shape(frames, numMelBands)));
+	}
+
+	/**
+	 * Computes the spectral flux of a time-major spectrogram: each frame's bands minus the previous
+	 * frame's, half-wave {@link #rectify rectified} so only rises in energy count, summed across the
+	 * bands. This is the flux {@link #onsetStrength} takes of a log-mel spectrogram, for a caller
+	 * that computes the spectrogram's frames itself.
+	 *
+	 * @param spectrogram the spectrogram, shape {@code [frames, bands]}, time-major
+	 * @return the flux, shape {@code [frames - 1]}; element {@code t} is the flux into frame
+	 *         {@code t + 1}
+	 */
+	default CollectionProducer spectralFlux(Producer<PackedCollection> spectrogram) {
+		TraversalPolicy shape = shape(spectrogram);
+		int frames = shape.length(0);
+		int bands = shape.length(1);
+		CollectionProducer current = c(spectrogram).subset(shape(frames - 1, bands), 1, 0);
+		CollectionProducer previous = c(spectrogram).subset(shape(frames - 1, bands), 0, 0);
+		return rectify(current.subtract(previous)).traverse(1).sum().reshape(shape(frames - 1));
 	}
 
 	/**
