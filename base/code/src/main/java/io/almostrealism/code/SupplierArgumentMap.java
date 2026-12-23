@@ -85,7 +85,7 @@ public class SupplierArgumentMap implements ArgumentProvider, Destroyable {
 	 */
 	public ArrayVariable get(Supplier key) {
 		if (key instanceof Computation) {
-			ArrayVariable out = (ArrayVariable) ((Computation) key).getOutputVariable();
+			ArrayVariable<?> out = ((Computation<?>) key).getOutputVariable();
 			if (out != null) return out;
 		}
 
