@@ -56,6 +56,12 @@ import java.util.Objects;
  * record cannot be read the submission is refused: whether a job is in flight
  * is then unknown, and unknown is not "none".</p>
  *
+ * <p>A follow-up a running job submits for its own branch is refused like any
+ * other while that job is still in flight. In particular, a
+ * {@code deduplicationMode=spawn} job posts its deduplication follow-up before
+ * it finishes, so that follow-up is refused; deferring the submission to the
+ * parent's terminal event is tracked as separate work.</p>
+ *
  * @see FlowTreeApiEndpoint
  */
 public final class BranchSubmissionGate implements ConsoleFeatures {
@@ -95,7 +101,6 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
      * @return the refusal, or {@code null} when the claim now holds its branch
      */
     private synchronized Refusal decide(Claim claim) {
-        // TODO(review): a spawn-mode deduplication job is posted while its parent runs, so it is always refused.
         if (!claim.concurrentOnBranch) {
             for (Claim other : reserved) {
                 if (other.overlaps(claim)) {

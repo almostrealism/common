@@ -17,7 +17,7 @@
 package io.flowtree.jobs;
 
 import io.flowtree.controller.JobStatsStore;
-import io.flowtree.slack.SlackNotifier;
+import io.flowtree.slack.SlackText;
 import io.flowtree.workstream.Workstream;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
@@ -45,11 +45,11 @@ public class TruncationCallSitesTest extends TestSuiteBase {
 	/** Slack text keeps short input, maps null to empty, and ends long input with an ellipsis. */
 	@Test(timeout = 30000)
 	public void slackTruncationUsesEllipsis() {
-		assertEquals("short", SlackNotifier.truncate("short", 10));
-		assertEquals("", SlackNotifier.truncate(null, 10));
-		assertEquals("abcdef", SlackNotifier.truncate("abcdef", 6));
-		assertEquals("ab...", SlackNotifier.truncate("abcdefgh", 5));
-		assertEquals("a...", SlackNotifier.truncate("abcdefgh", 4));
+		assertEquals("short", new SlackText("short").truncated(10));
+		assertEquals("", new SlackText(null).truncated(10));
+		assertEquals("abcdef", new SlackText("abcdef").truncated(6));
+		assertEquals("ab...", new SlackText("abcdefgh").truncated(5));
+		assertEquals("a...", new SlackText("abcdefgh").truncated(4));
 	}
 
 	/**
@@ -61,10 +61,10 @@ public class TruncationCallSitesTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 30000)
 	public void slackTruncationHandlesSmallLimits() {
-		assertEquals("abc", SlackNotifier.truncate("abcdefgh", 3));
-		assertEquals("ab", SlackNotifier.truncate("abcdef", 2));
-		assertEquals("", SlackNotifier.truncate("abcdef", 0));
-		assertEquals("", SlackNotifier.truncate("abcdef", -1));
+		assertEquals("abc", new SlackText("abcdefgh").truncated(3));
+		assertEquals("ab", new SlackText("abcdef").truncated(2));
+		assertEquals("", new SlackText("abcdef").truncated(0));
+		assertEquals("", new SlackText("abcdef").truncated(-1));
 	}
 
 	/** Shell output truncation ends long input with the bracketed marker at exactly the limit. */

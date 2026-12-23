@@ -728,8 +728,12 @@ class TestSubmitCollisionBranchOwner(unittest.TestCase):
             target_branch="feature/x")
         self.assertFalse(result["ok"])
         self.assertIn("job-other-repo", result["error"])
-        mock_by_branch.assert_called_once_with(
-            "git@github.com:org/other.git", "feature/x")
+        self.assertEqual(
+            [mock.call("git@github.com:org/other.git", "feature/x",
+                       enforce_scope=False),
+             mock.call("git@github.com:org/other.git", "feature/x")],
+            mock_by_branch.call_args_list,
+            "the archived-branch guard, then the branch-owner lookup")
         mock_post.assert_not_called()
 
     @patch.object(server, "_find_open_pr_by_branch", return_value=_NO_PR)
@@ -776,8 +780,12 @@ class TestSubmitCollisionBranchOwner(unittest.TestCase):
             repo_url="git@github.com:org/other.git")
         self.assertFalse(result["ok"])
         self.assertIn("job-other-default", result["error"])
-        mock_by_branch.assert_called_once_with(
-            "git@github.com:org/other.git", "feature/x")
+        self.assertEqual(
+            [mock.call("git@github.com:org/other.git", "feature/x",
+                       enforce_scope=False),
+             mock.call("git@github.com:org/other.git", "feature/x")],
+            mock_by_branch.call_args_list,
+            "the archived-branch guard, then the branch-owner lookup")
         mock_get.assert_any_call("/api/workstreams/ws-other-repo/jobs/pending")
         mock_post.assert_not_called()
 
