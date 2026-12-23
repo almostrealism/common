@@ -25,6 +25,7 @@ import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.channels.FileChannel;
 import java.nio.charset.Charset;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
@@ -46,9 +47,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.zip.ZipEntry;
 import java.util.zip.ZipException;
-import java.util.zip.ZipFile;
 
 /**
  * A ZIP archive on disk that can be read and safely extracted. An archive is the
@@ -88,6 +87,15 @@ import java.util.zip.ZipFile;
  * @see ArchiveLimits
  */
 public class Archive implements ConsoleFeatures {
+	/** Signature of a local file header. */
+	private static final long LOCAL_HEADER = 0x04034b50L;
+
+	/** The fixed length of a local file header, before its name and extra field. */
+	private static final int LOCAL_HEADER_LENGTH = 30;
+
+	/** The fixed length of a central-directory file header, before its variable fields. */
+	private static final int CENTRAL_HEADER_LENGTH = 46;
+
 	/** Signature of a central-directory file header. */
 	private static final long CENTRAL_HEADER = 0x02014b50L;
 
@@ -171,13 +179,17 @@ public class Archive implements ConsoleFeatures {
 	 * unix mode in the external attributes), encrypted entries and the entry count
 	 * are known before any entry is inflated.
 	 *
+	 * <p>This catalogue read applies no entry-count limit; an extraction reads the
+	 * catalogue with its {@link ArchiveLimits#maxEntries()} instead, so an archive
+	 * declaring more entries than allowed is refused before any record is parsed.</p>
+	 *
 	 * @return the archive's entries
 	 * @throws IOException if the file is not a ZIP, its central directory is
 	 *                     malformed, or an entry name cannot be decoded
 	 */
 	public List<ArchiveEntry> entries() throws IOException {
 		try (RandomAccessFile file = new RandomAccessFile(archive.toFile(), "r")) {
-			return readCentralDirectory(file);
+			return readCentralDirectory(file, Long.MAX_VALUE).entries();
 		}
 	}
 
@@ -236,11 +248,20 @@ public class Archive implements ConsoleFeatures {
 	 * reaches exactly the end of the file, so a copy of the signature embedded
 	 * in a real record's comment does not select a fake, empty catalogue.
 	 *
-	 * @param file the archive, opened read-only
-	 * @return the entries, in central-directory order
-	 * @throws IOException if the structure is malformed or a name cannot be decoded
+	 * <p>The declared entry count is checked against {@code maxEntries} before the
+	 * directory is read into memory or any record is parsed, so the work done for a
+	 * hostile archive is bounded by the limit rather than by the archive's size.
+	 * The parse then requires the directory to hold exactly the declared number of
+	 * records, which is what makes the declared count a sound bound.</p>
+	 *
+	 * @param file       the archive, opened read-only
+	 * @param maxEntries the most entries the archive may declare
+	 * @return the catalogue, in central-directory order
+	 * @throws IOException  if the structure is malformed or a name cannot be decoded
+	 * @throws ArchiveAbort with {@link ArchiveReport.Reason#ENTRY_LIMIT} if the
+	 *                      archive declares more than {@code maxEntries} entries
 	 */
-	private List<ArchiveEntry> readCentralDirectory(RandomAccessFile file) throws IOException {
+	private Catalogue readCentralDirectory(RandomAccessFile file, long maxEntries) throws IOException {
 		long length = file.length();
 		int scan = (int) Math.min(length, MAX_EOCD_SCAN);
 		byte[] tail = new byte[scan];
@@ -282,11 +303,20 @@ public class Archive implements ConsoleFeatures {
 		if (centralSize > Integer.MAX_VALUE) {
 			throw new IOException("Central directory too large: " + archive);
 		}
+		if (totalEntries < 0) {
+			throw new IOException("Malformed entry count: " + archive);
+		}
+		if (totalEntries > maxEntries) {
+			throw new ArchiveAbort(ArchiveReport.Reason.ENTRY_LIMIT, getName());
+		}
+		if (totalEntries > centralSize / CENTRAL_HEADER_LENGTH) {
+			throw new IOException("Entry count does not fit the central directory: " + archive);
+		}
 
 		byte[] central = new byte[(int) centralSize];
 		file.seek(centralOffset);
 		file.readFully(central);
-		return parseCentralHeaders(central, totalEntries);
+		return new Catalogue(parseCentralHeaders(central, totalEntries), centralOffset);
 	}
 
 	/**
@@ -326,17 +356,18 @@ public class Archive implements ConsoleFeatures {
 	 * the records read so far, so an extraction never expands a partial archive.
 	 * A directory whose bytes are not fully consumed by the declared records is
 	 * rejected too: an understated count would otherwise hide later records that
-	 * {@link ZipFile#getEntry} still sees but that were never safety-classified.
+	 * another reader of the archive would still see but that were never
+	 * safety-classified.
 	 *
 	 * @param central      the central-directory bytes
 	 * @param totalEntries the count the archive declares
-	 * @return the entries, exactly {@code totalEntries} of them
+	 * @return the records, exactly {@code totalEntries} of them
 	 * @throws IOException if a header runs past the directory, a record is missing,
 	 *                     or a name cannot be decoded
 	 */
-	private List<ArchiveEntry> parseCentralHeaders(byte[] central, long totalEntries) throws IOException {
+	private List<CentralRecord> parseCentralHeaders(byte[] central, long totalEntries) throws IOException {
 		ByteBuffer cb = ByteBuffer.wrap(central).order(ByteOrder.LITTLE_ENDIAN);
-		List<ArchiveEntry> entries = new ArrayList<>();
+		List<CentralRecord> entries = new ArrayList<>();
 
 		int p = 0;
 		for (long index = 0; index < totalEntries; index++) {
@@ -347,12 +378,15 @@ public class Archive implements ConsoleFeatures {
 			int versionMadeBy = cb.getShort(p + 4) & 0xFFFF;
 			int host = (versionMadeBy >>> 8) & 0xFF;
 			int flag = cb.getShort(p + 8) & 0xFFFF;
+			int method = cb.getShort(p + 10) & 0xFFFF;
+			long crc = cb.getInt(p + 16) & 0xFFFFFFFFL;
 			long compressedSize = cb.getInt(p + 20) & 0xFFFFFFFFL;
 			long size = cb.getInt(p + 24) & 0xFFFFFFFFL;
 			int nameLength = cb.getShort(p + 28) & 0xFFFF;
 			int extraLength = cb.getShort(p + 30) & 0xFFFF;
 			int commentLength = cb.getShort(p + 32) & 0xFFFF;
 			long externalAttributes = cb.getInt(p + 38) & 0xFFFFFFFFL;
+			long localHeaderOffset = cb.getInt(p + 42) & 0xFFFFFFFFL;
 
 			long recordEnd = (long) p + 46 + nameLength + extraLength + commentLength;
 			if (recordEnd > central.length) {
@@ -365,7 +399,8 @@ public class Archive implements ConsoleFeatures {
 			int unixMode = host == 3 ? (int) ((externalAttributes >>> 16) & 0xFFFF) : 0;
 			boolean encrypted = (flag & 0x1) != 0;
 
-			entries.add(new ArchiveEntry(name, compressedSize, size, unixMode, encrypted));
+			ArchiveEntry entry = new ArchiveEntry(name, compressedSize, size, unixMode, encrypted);
+			entries.add(new CentralRecord(entry, method, crc, localHeaderOffset));
 			p += 46 + nameLength + extraLength + commentLength;
 		}
 
@@ -567,43 +602,59 @@ public class Archive implements ConsoleFeatures {
 		public final ArchiveReport run() throws IOException {
 			try {
 				prepareDestination();
+				return extract();
+			} catch (ArchiveAbort abort) {
+				rollback();
+				return aborted(abort.reason, abort.entryName);
+			} catch (IOException | RuntimeException e) {
+				rollback();
+				throw e;
+			}
+		}
 
-				List<ArchiveEntry> catalogue = archive.entries();
-				if (catalogue.size() > limits.maxEntries()) {
-					rollback();
-					return aborted(ArchiveReport.Reason.ENTRY_LIMIT, archive.getName());
+		/**
+		 * Reads and classifies the catalogue, enforces the up-front limits, then
+		 * streams and places the accepted entries. The catalogue and every entry's
+		 * data are read through one open handle on the archive, so the entries
+		 * extracted are the entries that were classified. Each entry is read from its
+		 * own data region, so a record that cannot be read — an encrypted entry, an
+		 * unknown compression method, a corrupt stream — is rejected on its own while
+		 * the rest of the archive is still extracted.
+		 *
+		 * @return the completed report
+		 * @throws IOException  if the archive cannot be read or staging cannot be created
+		 * @throws ArchiveAbort on an archive-level problem
+		 */
+		private ArchiveReport extract() throws IOException {
+			try (RandomAccessFile file = new RandomAccessFile(archive.getArchivePath().toFile(), "r")) {
+				Catalogue catalogue = archive.readCentralDirectory(file, limits.maxEntries());
+				if (catalogue.records().size() > limits.maxEntries()) {
+					throw new ArchiveAbort(ArchiveReport.Reason.ENTRY_LIMIT, archive.getName());
 				}
 
-				Set<String> duplicates = duplicateNames(catalogue);
-				List<Planned> toStream = classify(catalogue, duplicates);
+				Set<String> duplicates = duplicateNames(catalogue.records());
+				List<Planned> toStream = classify(catalogue.records(), duplicates);
 
 				long declaredTotal = 0;
 				for (Planned planned : toStream) declaredTotal += Math.max(0, planned.entry().size());
 
 				if (declaredTotal > limits.maxExpandedBytes()
 						|| declaredTotal > Files.getFileStore(destinationReal).getUsableSpace()) {
-					rollback();
-					return aborted(ArchiveReport.Reason.SIZE_LIMIT, archive.getName());
+					throw new ArchiveAbort(ArchiveReport.Reason.SIZE_LIMIT, archive.getName());
 				}
 
 				begin();
 
-				try (ZipFile zip = new ZipFile(archive.getArchivePath().toFile(), IBM437)) {
+				try {
 					staging = Files.createTempDirectory(destinationReal, STAGING_PREFIX);
 					Files.createFile(staging.resolve(STAGING_MARKER));
 
 					for (Planned planned : toStream) {
-						streamEntry(zip, planned);
+						streamEntry(file.getChannel(), catalogue.dataEnd(), planned);
 					}
-				} catch (ArchiveAbort abort) {
-					rollback();
-					return aborted(abort.reason, abort.entryName);
 				} finally {
 					deleteStaging();
 				}
-			} catch (IOException | RuntimeException e) {
-				rollback();
-				throw e;
 			}
 
 			return new ArchiveReport(destination, ArchiveReport.Outcome.COMPLETED,
@@ -680,16 +731,17 @@ public class Archive implements ConsoleFeatures {
 
 		/**
 		 * Returns the names that appear on more than one central-directory record,
-		 * which cannot be read unambiguously through {@link ZipFile#getEntry}.
+		 * which other readers of the archive resolve ambiguously by name.
 		 *
-		 * @param catalogue the archive's entries
+		 * @param catalogue the archive's records
 		 * @return the duplicated names
 		 */
-		private Set<String> duplicateNames(List<ArchiveEntry> catalogue) {
+		private Set<String> duplicateNames(List<CentralRecord> catalogue) {
 			Set<String> seen = new HashSet<>();
 			Set<String> duplicates = new HashSet<>();
-			for (ArchiveEntry entry : catalogue) {
-				if (!seen.add(entry.name())) duplicates.add(entry.name());
+			for (CentralRecord record : catalogue) {
+				String name = record.entry().name();
+				if (!seen.add(name)) duplicates.add(name);
 			}
 			return duplicates;
 		}
@@ -705,14 +757,15 @@ public class Archive implements ConsoleFeatures {
 		 * rejected, returning the accepted entries that will be streamed with their
 		 * resolved targets.
 		 *
-		 * @param catalogue  the archive's entries
+		 * @param catalogue  the archive's records
 		 * @param duplicates the duplicated names
 		 * @return the entries to stream
 		 */
-		private List<Planned> classify(List<ArchiveEntry> catalogue, Set<String> duplicates) {
+		private List<Planned> classify(List<CentralRecord> catalogue, Set<String> duplicates) {
 			List<Planned> toStream = new ArrayList<>();
 
-			for (ArchiveEntry entry : catalogue) {
+			for (CentralRecord record : catalogue) {
+				ArchiveEntry entry = record.entry();
 				if (entry.isSymlink()) {
 					rejected.add(new ArchiveReport.Entry(entry.name(), ArchiveReport.Reason.SYMLINK, null, null));
 					continue;
@@ -734,7 +787,7 @@ public class Archive implements ConsoleFeatures {
 					if (resolution.isRejected()) {
 						rejected.add(new ArchiveReport.Entry(entry.name(), resolution.rejection(), null, null));
 					} else {
-						toStream.add(new Planned(entry, resolution.target()));
+						toStream.add(new Planned(record, resolution.target()));
 					}
 				}
 			}
@@ -745,25 +798,21 @@ public class Archive implements ConsoleFeatures {
 		/**
 		 * Streams one entry to staging with its digest and the size counters,
 		 * validates its content, deduplicates by content, and places it, recording
-		 * the per-entry outcome. Throws {@link ArchiveAbort} on an archive-level
-		 * problem.
+		 * the per-entry outcome. An entry whose data cannot be read is rejected as
+		 * {@link ArchiveReport.Reason#CORRUPT_ENTRY}. Throws {@link ArchiveAbort} on
+		 * an archive-level problem.
 		 *
-		 * @param zip     the open archive
+		 * @param channel the open archive
+		 * @param dataEnd the position where entry data ends and the central directory begins
 		 * @param planned the entry to stream and its resolved target
 		 */
-		private void streamEntry(ZipFile zip, Planned planned) {
+		private void streamEntry(FileChannel channel, long dataEnd, Planned planned) {
 			ArchiveEntry entry = planned.entry();
-			ZipEntry zipEntry = zip.getEntry(entry.name());
-			if (zipEntry == null) {
-				rejected.add(new ArchiveReport.Entry(entry.name(), ArchiveReport.Reason.CORRUPT_ENTRY, null, null));
-				return;
-			}
-
 			Path part = staging.resolve((partCounter++) + ".part");
 			MessageDigest digest = newDigest();
 			long written = 0;
 
-			try (InputStream in = zip.getInputStream(zipEntry);
+			try (InputStream in = planned.record().open(channel, dataEnd);
 				 OutputStream out = Files.newOutputStream(part, StandardOpenOption.CREATE_NEW)) {
 				byte[] buffer = new byte[STREAM_BUFFER];
 				while (true) {
@@ -1082,12 +1131,96 @@ public class Archive implements ConsoleFeatures {
 	}
 
 	/**
-	 * An accepted entry paired with the destination path it resolved to.
+	 * An accepted entry's central-directory record paired with the destination path
+	 * it resolved to.
 	 *
-	 * @param entry  the archive entry
+	 * @param record the entry's central-directory record
 	 * @param target the absolute target path it will be placed at
 	 */
-	private record Planned(ArchiveEntry entry, Path target) { }
+	private record Planned(CentralRecord record, Path target) {
+		/**
+		 * Returns the planned entry.
+		 *
+		 * @return the archive entry
+		 */
+		ArchiveEntry entry() {
+			return record.entry();
+		}
+	}
+
+	/**
+	 * The central directory of an archive: its records in directory order and the
+	 * position at which the directory starts, which is also where every entry's
+	 * data must end.
+	 *
+	 * @param records the central-directory records
+	 * @param dataEnd the offset of the central directory
+	 */
+	private record Catalogue(List<CentralRecord> records, long dataEnd) {
+		/**
+		 * Returns the entries the records describe.
+		 *
+		 * @return the entries, in central-directory order
+		 */
+		List<ArchiveEntry> entries() {
+			List<ArchiveEntry> entries = new ArrayList<>(records.size());
+			for (CentralRecord record : records) entries.add(record.entry());
+			return entries;
+		}
+	}
+
+	/**
+	 * One central-directory record: the entry it describes plus what is needed to
+	 * read that entry's data on its own — its compression method, its declared
+	 * CRC-32 and the offset of its local header.
+	 *
+	 * @param entry             the entry the record describes
+	 * @param method            the compression method
+	 * @param crc               the declared CRC-32 of the expanded content
+	 * @param localHeaderOffset the offset of the entry's local file header
+	 */
+	private record CentralRecord(ArchiveEntry entry, int method, long crc, long localHeaderOffset) {
+		/**
+		 * Opens this entry's expanded content. The local header is read to find where
+		 * the data starts; the header and the whole compressed region must lie
+		 * before {@code dataEnd}, so an entry can never read the central directory or
+		 * past the end of the archive.
+		 *
+		 * @param channel the open archive
+		 * @param dataEnd the offset of the central directory
+		 * @return the entry's expanded content
+		 * @throws ZipException if the local header is missing or malformed, the data
+		 *                      region lies outside the entry data, or the entry
+		 *                      cannot be read (encrypted, unsupported method)
+		 * @throws IOException  if the archive cannot be read
+		 */
+		InputStream open(FileChannel channel, long dataEnd) throws IOException {
+			if (entry.encrypted()) {
+				throw new ZipException("Encrypted entry: " + entry.name());
+			}
+			if (localHeaderOffset + LOCAL_HEADER_LENGTH > dataEnd) {
+				throw new ZipException("Local header outside the entry data: " + entry.name());
+			}
+
+			ByteBuffer header = ByteBuffer.allocate(LOCAL_HEADER_LENGTH).order(ByteOrder.LITTLE_ENDIAN);
+			while (header.hasRemaining()) {
+				if (channel.read(header, localHeaderOffset + header.position()) <= 0) {
+					throw new ZipException("Local header truncated: " + entry.name());
+				}
+			}
+			if ((header.getInt(0) & 0xFFFFFFFFL) != LOCAL_HEADER) {
+				throw new ZipException("Missing local header: " + entry.name());
+			}
+
+			long dataStart = localHeaderOffset + LOCAL_HEADER_LENGTH
+					+ (header.getShort(26) & 0xFFFF) + (header.getShort(28) & 0xFFFF);
+			if (dataStart + entry.compressedSize() > dataEnd) {
+				throw new ZipException("Entry data outside the archive data: " + entry.name());
+			}
+
+			return new EntryDataStream(channel, dataStart, entry.compressedSize(), method, entry.size(), crc);
+		}
+	}
 
 	/**
 	 * Thrown inside an extraction to unwind to the archive-level rollback, carrying

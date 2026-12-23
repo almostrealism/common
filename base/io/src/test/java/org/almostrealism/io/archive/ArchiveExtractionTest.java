@@ -99,6 +99,94 @@ public class ArchiveExtractionTest {
 	}
 
 	/**
+	 * An encrypted record is rejected on its own as
+	 * {@link ArchiveReport.Reason#CORRUPT_ENTRY} and never written, while the
+	 * other entries of the same archive are still extracted: it is an entry-level
+	 * problem and does not abort or roll back the extraction.
+	 *
+	 * @throws Exception if the fixture or extraction fails
+	 */
+	@Test(timeout = 60000)
+	public void encryptedEntryRejectedPerEntry() throws Exception {
+		Path work = Files.createTempDirectory("archive-extract-encrypted").toRealPath();
+		Map<String, byte[]> entries = new LinkedHashMap<>();
+		entries.put("Pack/a.txt", "alpha".getBytes(StandardCharsets.UTF_8));
+		entries.put("Pack/secret.txt", "hidden".getBytes(StandardCharsets.UTF_8));
+		entries.put("Pack/b.txt", "bravo".getBytes(StandardCharsets.UTF_8));
+
+		Path archive = writeArchive(work, "pack.zip", entries);
+		ZipBytes.of(archive).orCentralFlag("Pack/secret.txt", 0x1).write(archive);
+		Path dest = work.resolve("out");
+
+		ArchiveReport report = new Archive(archive).extractInto(dest);
+
+		Assert.assertEquals(ArchiveReport.Outcome.COMPLETED, report.outcome());
+		Assert.assertEquals(2, report.extracted().size());
+		Assert.assertEquals(1, report.rejected().size());
+		Assert.assertEquals("Pack/secret.txt", report.rejected().get(0).name());
+		Assert.assertEquals(ArchiveReport.Reason.CORRUPT_ENTRY, report.rejected().get(0).reason());
+		Assert.assertArrayEquals("alpha".getBytes(StandardCharsets.UTF_8),
+				Files.readAllBytes(dest.resolve("Pack/a.txt")));
+		Assert.assertArrayEquals("bravo".getBytes(StandardCharsets.UTF_8),
+				Files.readAllBytes(dest.resolve("Pack/b.txt")));
+		Assert.assertFalse(Files.exists(dest.resolve("Pack/secret.txt")));
+	}
+
+	/**
+	 * An archive whose end-of-central-directory record declares more entries than
+	 * {@link ArchiveLimits#maxEntries()} is aborted with
+	 * {@link ArchiveReport.Reason#ENTRY_LIMIT} from the declared count alone, before
+	 * any central-directory record is parsed: the forged directory here holds far
+	 * fewer records than it declares, so a parse would fail on the missing records
+	 * instead of reporting the limit.
+	 *
+	 * @throws Exception if the fixture or extraction fails
+	 */
+	@Test(timeout = 60000)
+	public void declaredEntryCountAbortsBeforeParse() throws Exception {
+		Path work = Files.createTempDirectory("archive-extract-declared").toRealPath();
+		Map<String, byte[]> entries = new LinkedHashMap<>();
+		entries.put("a.txt", "alpha".getBytes(StandardCharsets.UTF_8));
+		entries.put("b.txt", "bravo".getBytes(StandardCharsets.UTF_8));
+
+		Path archive = writeArchive(work, "pack.zip", entries);
+		ZipBytes.of(archive).declareEntryCount(60000).write(archive);
+		Path dest = work.resolve("out");
+
+		ArchiveReport report = new Archive(archive).extractInto(dest, ArchiveLimits.DEFAULT.withMaxEntries(10));
+
+		Assert.assertEquals(ArchiveReport.Outcome.ABORTED, report.outcome());
+		Assert.assertTrue(hasReason(report.rejected(), ArchiveReport.Reason.ENTRY_LIMIT));
+		Assert.assertTrue(report.extracted().isEmpty());
+		Assert.assertFalse("the destination created by the extraction is rolled back", Files.exists(dest));
+	}
+
+	/**
+	 * The catalogue read with no limit still reads an archive whose declared count
+	 * is exact, and still rejects one whose declared count exceeds the records it
+	 * holds, so bounding the parse by the declared count does not loosen the
+	 * consistency check between the count and the directory.
+	 *
+	 * @throws Exception if the fixture cannot be written
+	 */
+	@Test(timeout = 60000)
+	public void overstatedEntryCountStillMalformed() throws Exception {
+		Path work = Files.createTempDirectory("archive-extract-overstated").toRealPath();
+		Map<String, byte[]> entries = new LinkedHashMap<>();
+		entries.put("a.txt", "alpha".getBytes(StandardCharsets.UTF_8));
+		Path archive = writeArchive(work, "pack.zip", entries);
+		Assert.assertEquals(1, new Archive(archive).entries().size());
+
+		ZipBytes.of(archive).declareEntryCount(2).write(archive);
+		try {
+			new Archive(archive).entries();
+			Assert.fail("a directory declaring more records than it holds must be rejected");
+		} catch (IOException expected) {
+			// the second declared record is missing
+		}
+	}
+
+	/**
 	 * When an entry's parent path runs through a pre-existing regular file, that one
 	 * entry is reported as {@link ArchiveReport.Reason#PATH_CONFLICT} and the
 	 * extraction continues: it does not fail the {@link Files#move} as an I/O error
