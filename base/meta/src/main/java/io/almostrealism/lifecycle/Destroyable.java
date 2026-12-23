@@ -16,8 +16,8 @@
 
 package io.almostrealism.lifecycle;
 
-import java.util.ArrayList;
-import java.util.Arrays;
+import io.almostrealism.error.Try;
+
 import java.util.List;
 
 /**
@@ -139,7 +139,7 @@ public interface Destroyable extends AutoCloseable {
 	 *
 	 * <p>Each owned field is read and cleared to {@code null} while holding this object's
 	 * monitor, and the values are destroyed afterwards with the failure aggregation of
-	 * {@link #releaseAll(Iterable)}: every value is attempted, the first failure is rethrown
+	 * {@link Try#runAll(Iterable)}: every value is attempted, the first failure is rethrown
 	 * once all have run, and later failures are attached to it as suppressed. Because the
 	 * fields are cleared first, destroying the object twice releases nothing further, and a
 	 * {@code null} field is skipped. Fields that are not annotated are never touched, which is
@@ -209,7 +209,7 @@ public interface Destroyable extends AutoCloseable {
 	 * Runs a one-shot operation and then destroys it if it is {@link Destroyable}, whether or
 	 * not running it succeeds.
 	 *
-	 * <p>Failures are aggregated as by {@link #releaseAll(Iterable)}: if both running and
+	 * <p>Failures are aggregated as by {@link Try#runAll(Iterable)}: if both running and
 	 * destroying fail, the run failure is rethrown with the destroy failure attached as
 	 * suppressed, so the reason the operation failed is never replaced by a cleanup failure.</p>
 	 *
@@ -222,7 +222,7 @@ public interface Destroyable extends AutoCloseable {
 	 * @param operation the operation to run and then destroy
 	 */
 	static void runOnce(Runnable operation) {
-		releaseAll(List.of(operation), () -> destroy(operation));
+		Try.runAll(List.of(operation), () -> destroy(operation));
 	}
 
 	/**
@@ -246,95 +246,4 @@ public interface Destroyable extends AutoCloseable {
 
 		return destroyed;
 	}
-
-	/**
-	 * Runs every release action in the given iterable, even when earlier ones fail.
-	 *
-	 * <p>Cleanup that frees several independent resources must not let one failing release
-	 * leave the rest allocated. Every action is attempted; the first unchecked failure
-	 * ({@link RuntimeException} or {@link Error}) is rethrown once all have run, with any
-	 * later ones attached to it as suppressed. {@link Error}s are aggregated too because
-	 * callers such as Metal completion-callback draining run arbitrary actions whose
-	 * {@link AssertionError}, {@link LinkageError}, or {@link OutOfMemoryError} must not
-	 * skip the releases owned by subsequent actions.</p>
-	 *
-	 * @param releases the release actions to run, in iteration order; null is treated as empty
-	 * @throws RuntimeException the first failure raised by any action, if it is a {@link RuntimeException}
-	 * @throws Error the first failure raised by any action, if it is an {@link Error}
-	 */
-	static void releaseAll(Iterable<? extends Runnable> releases) {
-		releaseAll(releases, new Runnable[0]);
-	}
-
-	/**
-	 * Runs every release action in the given iterable and then each of the further actions,
-	 * even when earlier ones fail, with the same failure aggregation as
-	 * {@link #releaseAll(Iterable)}.
-	 *
-	 * <p>This replaces a {@code try}/{@code finally} around a group of releases followed by one
-	 * more: {@code releaseAll(callbacks, buffer::release)} runs the callbacks and then releases
-	 * the buffer, whichever of them throws.</p>
-	 *
-	 * @param releases the release actions to run first, in iteration order; null is treated as empty
-	 * @param more     further release actions to run after them, in order
-	 * @throws RuntimeException the first failure raised by any action, if it is a {@link RuntimeException}
-	 * @throws Error the first failure raised by any action, if it is an {@link Error}
-	 */
-	static void releaseAll(Iterable<? extends Runnable> releases, Runnable... more) {
-		List<Runnable> all = new ArrayList<>();
-		if (releases != null) releases.forEach(all::add);
-		all.addAll(Arrays.asList(more));
-
-		Throwable failure = null;
-
-		for (Runnable release : all) {
-			try {
-				release.run();
-			} catch (RuntimeException | Error e) {
-				if (failure == null) {
-					failure = e;
-				} else if (failure != e) {
-					failure.addSuppressed(e);
-				}
-			}
-		}
-
-		if (failure instanceof RuntimeException) throw (RuntimeException) failure;
-		if (failure instanceof Error) throw (Error) failure;
-	}
-
-	/**
-	 * Runs the release actions for an operation that has failed, and returns that failure for
-	 * the caller to rethrow, so a release can never replace the reason the operation failed.
-	 *
-	 * <p>Every action is attempted, as by {@link #releaseAll(Iterable)}. A failure of the
-	 * releases is attached to {@code failure} as suppressed, unless it is that very same
-	 * instance (the JVM may throw one preallocated {@link OutOfMemoryError} again), which
-	 * {@link Throwable#addSuppressed} would reject. A constructor or factory that must release
-	 * what it allocated before failing writes the following, rethrowing {@code e} itself so a
-	 * multi-catch keeps its precise rethrow types:</p>
-	 * <pre>{@code
-	 * try {
-	 *     load();
-	 * } catch (RuntimeException | Error e) {
-	 *     Destroyable.releaseOnFailure(e, resource::destroy);
-	 *     throw e;
-	 * }
-	 * }</pre>
-	 *
-	 * @param failure  the failure of the operation, which is what the caller rethrows
-	 * @param releases the release actions to run, in order
-	 * @param <T>      the type of the failure
-	 * @return {@code failure}, carrying any failure of the releases as suppressed
-	 */
-	static <T extends Throwable> T releaseOnFailure(T failure, Runnable... releases) {
-		try {
-			releaseAll(Arrays.asList(releases));
-		} catch (RuntimeException | Error cleanup) {
-			if (cleanup != failure) failure.addSuppressed(cleanup);
-		}
-
-		return failure;
-	}
 }
-

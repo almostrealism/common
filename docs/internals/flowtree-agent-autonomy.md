@@ -378,21 +378,22 @@ date, pull request, class or tool.
   - A survey of 143 workstreams active from 2026-12-10 to 2026-12-21 found no job that ended
     BLOCKED asking for a Mac, GPU or CUDA host, and no record of a workstream moved from Linux to
     macOS.
-  - Since 2026-12-20 (pull request #1404), `workstream_submit_task` sends `submittedBy`, and the
-    ar-manager action log records every tool call. Configuration changes made outside ar-manager
-    are still not journaled (rung 3).
+  - Since 2026-12-20 (pull request #1404), `workstream_submit_task` sends `submittedBy`
+    (`submit_preflight.submitter_identity`), and the ar-manager action log records every tool
+    call. Configuration changes made outside ar-manager are still not journaled (rung 3).
 
 The incidents dated 2026-12-18 to 2026-12-20 are verified, with their evidence, in the
 orchestrator-guardrails plan (pull request #1404). The entries spanning 2026-12-10 to 2026-12-21,
 and those dated 2026-12-21, are verified in the first agent-autonomy round's report.
 
-## Related plans
+## Related work
 
 - **Orchestrator guardrails** (pull request #1404): a declared deliverable contract, job
   dependencies, completion events delivered to the orchestrator, validated ids, submission
   preflight, submitter identity and an action log, a fleet-status tool with a reason for every
-  waiting job, and per-session budgets. It covers rungs 6 and 13 and part of 2, 5 and 8. Its
-  action log, preflight and submitter identity have landed.
+  waiting job, and per-session budgets. It covers rungs 6 and 13 and part of 2, 5 and 8. Built so
+  far: the deliverable contract (`JobDeliverable`, the `deliverable` submission field), and in
+  ar-manager id validation, submission preflight, submitter identity and the action log.
   - It also proposes refusing a submission to a branch whose last job ended BLOCKED until the
     head moves or the owner acknowledges the report. That refusal must let through the
     controller's own re-run of a `missing_resource` block (rung 1), which names the job it
@@ -401,8 +402,8 @@ and those dated 2026-12-21, are verified in the first agent-autonomy round's rep
   things. Once they exist, a controller re-run (rung 1) must stay within the scope of whoever
   submitted the job it continues.
 - **Memory channels** (pull request #1403): workspace-scoped channels for memories and messages,
-  with subscription and syndication. A channel is a natural place for fleet and allocation
-  events that several workstreams must see.
+  with subscription and syndication, described in `flowtree/runtime/docs/memory-channels.md`. A
+  channel is a natural place for fleet and allocation events that several workstreams must see.
 - **PR dependency hold** (in `docs/plans/`): a pull request that waits for another to merge, and
   on-demand settled CI. Its settled-CI part exists as `SettledCiHandler`.
 

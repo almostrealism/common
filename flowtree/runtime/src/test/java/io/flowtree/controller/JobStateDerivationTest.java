@@ -22,6 +22,9 @@ import org.junit.Test;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -71,6 +74,25 @@ public class JobStateDerivationTest extends TestSuiteBase {
                 old.toJson(now, lostThreshold).contains("\"state\":\"LOST\""));
         assertTrue("the submitter appears in the rendered JSON",
                 recent.toJson(now, lostThreshold).contains("\"submittedBy\":\"submitter\""));
+    }
+
+    /**
+     * The recorded {@code key=value;key=value} labels decode in submission order, a value may
+     * itself contain {@code =}, and a pair without a key or without {@code =} is dropped.
+     */
+    @Test(timeout = 10000)
+    public void requiredLabelMapDecodesRecordedLabels() {
+        Instant now = Instant.parse("2026-08-22T12:00:00Z");
+        PendingJob labelled = new PendingJob("job-1", "ws-1", now, null,
+                "platform=linux;gpu=a=b;malformed;=orphan;;tier=", "job");
+        Map<String, String> labels = labelled.requiredLabelMap();
+        assertEquals(List.of("platform", "gpu", "tier"), new ArrayList<>(labels.keySet()));
+        assertEquals("linux", labels.get("platform"));
+        assertEquals("a=b", labels.get("gpu"));
+        assertEquals("", labels.get("tier"));
+
+        assertTrue(new PendingJob("job-2", "ws-1", now, null, null, "job").requiredLabelMap().isEmpty());
+        assertTrue(new PendingJob("job-3", "ws-1", now, null, "", "job").requiredLabelMap().isEmpty());
     }
 
     /** A non-positive threshold never flags a job, keeping the derivation conservative. */

@@ -28,8 +28,7 @@ import io.flowtree.github.GitHubRunner;
 import io.flowtree.github.RunnerListing;
 import io.flowtree.github.RunnerMonitor;
 import io.flowtree.github.RunnerSelection;
-
-import java.util.function.Function;
+import io.flowtree.github.GitHubProxyHandler;
 
 /**
  * Handles the controller's runner endpoints for CI, both read-only:
@@ -57,13 +56,18 @@ class RunnerQueryHandler {
     /** The monitor that reads and caches the runner list and makes the choice. */
     private final RunnerMonitor monitor;
 
+    /** Builds the 400 response for a rejected request. */
+    private final GitHubProxyHandler.ErrorResponder badRequest;
+
     /**
      * Creates a handler backed by {@code monitor}.
      *
-     * @param monitor the runner monitor
+     * @param monitor    the runner monitor
+     * @param badRequest builds the 400 response for a rejected request
      */
-    RunnerQueryHandler(RunnerMonitor monitor) {
+    RunnerQueryHandler(RunnerMonitor monitor, GitHubProxyHandler.ErrorResponder badRequest) {
         this.monitor = monitor;
+        this.badRequest = badRequest;
     }
 
     /**
@@ -72,34 +76,31 @@ class RunnerQueryHandler {
      * @param session       the HTTP session
      * @param method        the HTTP method
      * @param uri           the request URI
-     * @param errorResponse 400-error response factory
      * @return the response
      */
-    Response handle(IHTTPSession session, Method method, String uri,
-                    Function<String, Response> errorResponse) {
+    Response handle(IHTTPSession session, Method method, String uri) {
         if (!Method.GET.equals(method)) {
-            return errorResponse.apply("GET only");
+            return badRequest.respond("GET only");
         }
         if ("/api/runners/select".equals(uri)) {
-            return handleSelect(session, errorResponse);
+            return handleSelect(session);
         }
         if ("/api/runners".equals(uri)) {
             return handleList(session);
         }
-        return errorResponse.apply("unknown runner endpoint: " + uri);
+        return badRequest.respond("unknown runner endpoint: " + uri);
     }
 
     /**
      * Handles {@code GET /api/runners/select?required=<label>&fleets=<csv>&org=<org>}.
      *
      * @param session       the HTTP session
-     * @param errorResponse 400-error response factory
      * @return the selection as JSON
      */
-    private Response handleSelect(IHTTPSession session, Function<String, Response> errorResponse) {
+    private Response handleSelect(IHTTPSession session) {
         String required = RequestParameters.first(session, "required", null);
         if (required == null || required.isBlank()) {
-            return errorResponse.apply("required is required");
+            return badRequest.respond("required is required");
         }
         String org = RequestParameters.first(session, "org", null);
         RunnerSelection selection = monitor.select(org, required.trim(),

@@ -1,6 +1,7 @@
 package org.almostrealism.ml.qwen3;
 
 import io.almostrealism.compute.ComputeRequirement;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.profile.OperationProfile;
 import io.almostrealism.profile.OperationProfileNode;
@@ -357,7 +358,7 @@ public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 
 			return AutoregressiveModel.of(compiledModel, position, this::embedding);
 		} catch (RuntimeException | Error e) {
-			Destroyable.releaseOnFailure(e,
+			Try.runAfterFailure(e,
 					() -> Destroyable.destroy(compiledModel),
 					() -> Destroyable.destroy(position));
 			compiledModel = null;
@@ -433,7 +434,7 @@ public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 	 */
 	@Override
 	public void destroy() {
-		Destroyable.releaseAll(List.<Runnable>of(
+		Try.runAll(List.<Runnable>of(
 				() -> Destroyable.destroy(model),
 				() -> Destroyable.destroy(compiledModel),
 				() -> Destroyable.destroy(position)));
