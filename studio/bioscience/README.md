@@ -45,11 +45,13 @@ This module exists to:
 - `scripts/`: Python scripts that convert third-party biological datasets into the formats the
   Java loaders read. `male_cns.py` reads and filters the MaleCNS tables and holds the shared
   safetensors and checksum helpers; `flywire.py` reads the FlyWire tables distributed with the
-  Shiu et al. (2024) model; `male_cns_cell_types.py` writes the cell-type matrix;
+  Shiu et al. (2024) model; `larva.py` reads the larval whole-brain connectome of Winding et al.
+  (2023) (see [The larval connectome](#the-larval-connectome) below);
+  `male_cns_cell_types.py` writes the cell-type matrix;
   `male_cns_cell_types.py rates` runs the rate model's sugar experiment on that matrix in FP64 and
   `male_cns_cell_types.py circuit` cuts the committed cell-type sugar circuit out of it (below);
   `connectome_csr.py` writes the neuron-level compressed rows of MaleCNS, either FlyWire
-  snapshot, or a small synthetic connectome (the committed test fixture under
+  snapshot, the larval connectome, or a small synthetic connectome (the committed test fixture under
   `src/test/resources/connectome/synthetic` is its output); `brian2_reference.py` writes the Brian2
   references the network is checked against: `synthetic` runs the model's equations on a converted
   connectome under a seeded kick schedule (the committed fixture under
@@ -65,8 +67,8 @@ This module exists to:
   rate, trials fired and first-spike median and interquartile range). A kick-schedule
   reference stores the kicks and the spikes as `(step, neuron)` events. Brian2 is needed only for
   these runs. Their dependencies are listed in `scripts/requirements.txt`. They are tested by
-  `scripts/test_male_cns.py` (standard library only), `scripts/test_connectome_csr.py` and
-  `scripts/test_male_cns_cell_types.py` (both need numpy):
+  `scripts/test_male_cns.py` (standard library only), `scripts/test_connectome_csr.py`,
+  `scripts/test_larva.py` and `scripts/test_male_cns_cell_types.py` (these need numpy):
 
   ```bash
   python3 -m unittest discover -s studio/bioscience/scripts -p "test_*.py"
@@ -126,7 +128,7 @@ under the pipeline profile in the `Run Bioscience Tests` step of every media lan
   is 1.2e-4 on the circuit in FP32 (native and Metal) and 1.1e-13 on native FP64, and on the full
   matrix 1.2e-3 on Metal and 1.1e-12 on native FP64.
 - The tests on the full datasets (`NeuronConnectomeDatasetTest`, `ConnectomeNetworkDatasetTest`,
-  `CellTypeConnectomeTest`, `CellTypeRateModelTest`) are declared
+  `LarvalConnectomeDatasetTest`, `CellTypeConnectomeTest`, `CellTypeRateModelTest`) are declared
   `@TestProperties(longRunning = true, excludeProfiles = TestUtils.PIPELINE)`: excluded from
   pipeline-profile runs, and run locally when long tests are enabled
   (`AR_LONG_TESTS=enabled`).
@@ -145,6 +147,7 @@ directory named by the property in parentheses):
 | MaleCNS | `connectome_csr.py --dataset male-cns --source <male-cns release>` | `male-cns/csr` (`AR_MALE_CNS_CSR`) |
 | FlyWire 630 | `connectome_csr.py --dataset flywire-630 --source <flywire-783 directory>` | `flywire/csr-630` (`AR_FLYWIRE_630_CSR`) |
 | FlyWire 783 | `connectome_csr.py --dataset flywire-783 --source <flywire-783 directory>` | `flywire/csr-783` (`AR_FLYWIRE_783_CSR`) |
+| Larva (Winding et al. 2023) | `connectome_csr.py --dataset larva --source <larva directory>` | `larva/csr` (`AR_LARVA_CSR`) |
 | Cell types | `male_cns_cell_types.py --source <male-cns release>` | `male-cns/cell-type-matrix` (`AR_MALE_CNS_CELL_TYPES`) |
 | Cell-type rate reference | `male_cns_cell_types.py rates --matrix <models-derived>/male-cns/cell-type-matrix --output <models-derived>/male-cns/cell-type-rate-reference` | `male-cns/cell-type-rate-reference` (`AR_MALE_CNS_CELL_TYPE_RATES`) |
 | Brian2 sugar references | `brian2_reference.py sugar --repo <model repo> --rate <100, 150 or 200> --processes <n> --output <models-derived>/flywire/brian2-reference/sugarR_630_<rate>Hz` | `flywire/brian2-reference/sugarR_630_<rate>Hz` (`AR_FLYWIRE_BRIAN2_REFERENCE`, the parent directory) |
@@ -192,6 +195,54 @@ selectivity rather than silence: each MN9 at no more than 5% of its rate in the 
 reference. The FlyWire control still requires MN9 silent. See
 [the internals page](../../docs/internals/neuron-level-connectome-simulation.md), section 6.
 
+### The larval connectome
+
+The whole-brain connectome of the first-instar *Drosophila* larva, about 3,000 neurons, is a
+development substrate rather than a validation one: there is no Brian2 reference for it, but a
+whole small brain runs in seconds, and as a dense matrix (about 9M entries) it is small enough for
+a `RatePopulation` and for training through time.
+
+- **Citation.** Winding, M., Pedigo, B. D., Barnes, C. L., et al. "The connectome of an insect
+  brain." *Science* 379, eadd9330 (2023). doi:10.1126/science.add9330.
+- **Source.** The adjacency matrices distributed as supplementary data of that article: one CSV
+  per edge type and one summing them, `all-all_connectivity_matrix.csv`, which `larva.py` reads by
+  default (`--matrix` names another, for example a single edge type).
+- **Licence.** The terms are those under which the article's supplementary data is distributed.
+  They were not confirmed while the ingest was written; whoever downloads the data reads them on
+  the article's supplementary-materials page and records them in the converted directory. The
+  data and anything converted from it stay outside this repository.
+
+`larva.py` reads the matrix in the article's layout: a label cell then the CATMAID skeleton id of
+every neuron on the first line (their order is the neuron index), then one line per neuron, its
+skeleton id followed by its synapse count onto each column; the row is the presynaptic neuron. The
+matrices carry no transmitter, so the signs come from an optional `neuron-annotations.tsv` beside
+the matrix, a table in this project's format (`skeleton_id`, `type`, `superclass`, `class`,
+`transmitter`, `side`, tab-separated) prepared from the article's annotations: GABA and glutamate
+are inhibitory, as in Shiu et al. (2024), and every neuron it does not list, or every neuron when
+there is no table, is excitatory. `connectome.json` records which rule was applied. The reader
+rejects, naming the file, line and column, an empty or label-only header, a skeleton id that is
+not a positive integer or is repeated, a row of the wrong width, a row whose id is not a header
+column, a header neuron without a row, and a count that is not a finite non-negative integer; the
+annotation table is rejected for a wrong header or width, an unknown or repeated id, or a side
+other than `L`, `R`, `M` or empty. `connectome_csr.py` then rejects any edge index outside the
+neurons and any repeated edge, as for every dataset.
+
+To run the real ingest, place `all-all_connectivity_matrix.csv` (and, optionally,
+`neuron-annotations.tsv`) in one directory, by convention `/Users/Shared/models/larva-winding-2023`,
+and run
+
+    connectome_csr.py --dataset larva --source /Users/Shared/models/larva-winding-2023 \
+        --output /Users/Shared/models-derived/larva/csr
+
+A `SHA256SUMS` beside the source files is checked when present. `LarvalConnectomeDatasetTest` then
+checks the totals and spot checks and runs one spiking (`ConnectomeNetwork`) and one dense rate
+(`RatePopulation`) run, logging `perStepMicros=` and `simulatedPerWallSecond=` for each.
+
+The committed `src/test/resources/connectome/larva-source` is a hand-made ten-neuron source in the
+same layout, holding none of the real data, and `larva-fixture` is its conversion;
+`scripts/test_larva.py` requires the conversion to reproduce the committed fixture and exercises
+every rejection above, and `LarvalConnectomeTest` runs the same Java checks and runs on it in CI.
+
 ## Tests
 
 Unlike the `domain/` modules, this module has test sources of its own, in
@@ -201,11 +252,12 @@ Unlike the `domain/` modules, this module has test sources of its own, in
   as a safetensors file and as the text layout a committed fixture uses. It needs no external data.
 - `CellTypeSugarCircuitTest` runs the rate model's sugar experiment on the committed cell-type
   sugar circuit, the scaled-down counterpart of `CellTypeRateModelTest`. It runs in CI.
-- `NeuronConnectomeTest`, `ConnectomeNetworkTest` and `NeuronLevelConnectomeSimulationExamplesTest`
-  run on the committed fixtures described above, and `ExponentialSynapseNeuronsTest` (in
+- `NeuronConnectomeTest`, `ConnectomeNetworkTest`, `NeuronLevelConnectomeSimulationExamplesTest`
+  and `LarvalConnectomeTest` run on the committed fixtures described above, and `ExponentialSynapseNeuronsTest` (in
   `org.almostrealism.biology.neuron.test`) checks the neuron model on its own. These run in CI.
 - `CellTypeConnectomeTest` and `CellTypeRateModelTest` (a `RatePopulation` with one unit per cell
-  type), `NeuronConnectomeDatasetTest` and `ConnectomeNetworkDatasetTest` run on the converted
+  type), `NeuronConnectomeDatasetTest`, `ConnectomeNetworkDatasetTest` and
+  `LarvalConnectomeDatasetTest` run on the converted
   datasets, which are not in the repository. They are long-running and excluded from the pipeline
   profile, and when they run, a missing dataset fails them (see the table above for each
   directory and the property that overrides it).

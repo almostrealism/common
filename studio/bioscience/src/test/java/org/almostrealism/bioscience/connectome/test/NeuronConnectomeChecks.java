@@ -91,6 +91,9 @@ public abstract class NeuronConnectomeChecks extends TestSuiteBase {
 	/** The property or environment variable naming the converted FlyWire 783 directory. */
 	public static final String FLYWIRE_783_PROPERTY = "AR_FLYWIRE_783_CSR";
 
+	/** The property or environment variable naming the converted larval connectome directory. */
+	public static final String LARVA_PROPERTY = "AR_LARVA_CSR";
+
 	/**
 	 * Returns the directory of a converted connectome kept outside the repository, requiring it
 	 * on every host: a test that asks for a full dataset runs only when someone asks for it (they
@@ -131,6 +134,28 @@ public abstract class NeuronConnectomeChecks extends TestSuiteBase {
 	 */
 	protected File flywire783() {
 		return requireConnectome(FLYWIRE_783_PROPERTY, DERIVED + "/flywire/csr-783");
+	}
+
+	/**
+	 * Returns the converted larval whole-brain connectome of Winding et al. (2023), failing the
+	 * test when it is absent.
+	 *
+	 * @return the directory
+	 */
+	protected File larva() {
+		return requireConnectome(LARVA_PROPERTY, DERIVED + "/larva/csr");
+	}
+
+	/**
+	 * Returns the directory of the committed larval fixture, written by
+	 * {@code connectome_csr.py --dataset larva} from the hand-made source fixture under
+	 * {@code src/test/resources/connectome/larva-source}, which is in the layout of the larval
+	 * dataset but holds none of its data.
+	 *
+	 * @return the directory
+	 */
+	protected File larvaFixture() {
+		return resourceDirectory("/connectome/larva-fixture/" + NeuronConnectome.TENSORS_FILE);
 	}
 
 	/**

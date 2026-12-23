@@ -6,6 +6,8 @@ Usage (in a virtual environment with studio/bioscience/scripts/requirements.txt)
         --source /Users/Shared/models/male-cns-v1.0 --output <directory>
     python connectome_csr.py --dataset flywire-630 \\
         --source /Users/Shared/models/flywire-783 --output <directory>
+    python connectome_csr.py --dataset larva \\
+        --source /Users/Shared/models/larva-winding-2023 --output <directory>
     python connectome_csr.py --dataset synthetic --neurons 40 --output <directory>
     python connectome_csr.py --dataset flywire-630 \\
         --source /Users/Shared/models/flywire-783 --shuffle weights --seed 0 \\
@@ -24,6 +26,11 @@ spike vector.
 - ``flywire-630`` / ``flywire-783``: the neurons of the authors' completeness
   table, in its row order (the index of their Brian2 model), with the signs of
   their connectivity table.
+- ``larva``: the whole-brain connectome of the first-instar larva (Winding et
+  al. 2023), read by ``larva`` from one adjacency matrix of the article
+  (``--matrix``, by default the sum over edge types), in its column order. The
+  sign of a neuron is the Shiu et al. transmitter rule applied to the optional
+  annotation table of ``larva``; without one every neuron is excitatory.
 - ``synthetic``: a small random connectome drawn with a fixed seed, written by
   the same path, for tests that must not depend on the datasets.
 
@@ -68,6 +75,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import connectome_shuffle  # noqa: E402
 import flywire  # noqa: E402
+import larva  # noqa: E402
 import male_cns  # noqa: E402
 
 TENSORS_OUTPUT = "connectome.safetensors"
@@ -237,6 +245,46 @@ def read_flywire(source, snapshot):
     annotations = [("", "", "", "", "")] * len(body_ids)
     return Dataset("flywire-" + snapshot, body_ids, annotations, signs, pre, post, counts,
                    list(flywire.SNAPSHOTS[snapshot]), description, edges_by_body)
+
+
+def read_larva(source, matrix=larva.MATRIX_FILE):
+    """Reads the larval connectome of Winding et al. (2023).
+
+    Args:
+        source: the directory holding the adjacency matrix and, optionally,
+            ``larva.ANNOTATIONS_FILE``.
+        matrix: the file name of the adjacency matrix to read.
+
+    Returns:
+        A Dataset whose neurons are the matrix columns in order.
+
+    Raises:
+        SystemExit: if a file is malformed, naming the file, line and problem.
+    """
+    import numpy as np
+
+    annotation_path = os.path.join(source, larva.ANNOTATIONS_FILE)
+    try:
+        table = larva.read_matrix(os.path.join(source, matrix))
+        annotated = os.path.exists(annotation_path)
+        annotations = (larva.read_annotations(annotation_path, table.body_ids) if annotated
+                       else [("", "", "", "", "")] * len(table.body_ids))
+    except ValueError as error:
+        raise SystemExit("larva: %s" % error)
+
+    signs = np.array([male_cns.transmitter_sign(a[3] or None) for a in annotations], dtype=np.int64)
+    pre, post, count = table.edges()
+    description = {
+        "source": "%s, supplementary %s" % (larva.CITATION, matrix),
+        "neurons": "the columns of %s, in order (CATMAID skeleton ids)" % matrix,
+        "sign": ("Shiu et al. (2024) applied to the 'transmitter' column of %s: -1 for gaba or glutamate, "
+                 "+1 otherwise and for a neuron it does not list" % larva.ANNOTATIONS_FILE) if annotated
+                else "+1 for every neuron: the matrices carry no transmitter and no %s was given"
+                     % larva.ANNOTATIONS_FILE,
+    }
+    sources = [matrix] + ([larva.ANNOTATIONS_FILE] if annotated else [])
+    return Dataset("larva", table.body_ids, annotations, signs, pre, post, count, sources,
+                   description, table.edges_by_body)
 
 
 def synthetic(neurons):
@@ -540,9 +588,11 @@ def main(argv=None):
     """Runs the conversion."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--dataset", required=True,
-                        choices=["male-cns", "flywire-630", "flywire-783", "synthetic"])
+                        choices=["male-cns", "flywire-630", "flywire-783", "larva", "synthetic"])
     parser.add_argument("--source", help="the dataset directory (not used by synthetic)")
     parser.add_argument("--output", required=True, help="the directory to write")
+    parser.add_argument("--matrix", default=larva.MATRIX_FILE,
+                        help="the adjacency matrix file of the larva dataset")
     parser.add_argument("--min-count", type=int, default=1, help="the fewest synapses an edge keeps")
     parser.add_argument("--neurons", type=int, default=40, help="the size of a synthetic connectome")
     parser.add_argument("--shuffle", choices=connectome_shuffle.MODES,
@@ -560,6 +610,8 @@ def main(argv=None):
         parser.error("--source is required for " + args.dataset)
     elif args.dataset == "male-cns":
         dataset = read_male_cns(args.source)
+    elif args.dataset == "larva":
+        dataset = read_larva(args.source, args.matrix)
     else:
         dataset = read_flywire(args.source, args.dataset.split("-")[1])
 

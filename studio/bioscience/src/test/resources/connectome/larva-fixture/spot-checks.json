@@ -1,0 +1,169 @@
+[
+ {
+  "index": 4,
+  "body_id": "7505",
+  "in_degree": 2,
+  "in_synapses": 3,
+  "out_degree": 3,
+  "out_synapses": 13,
+  "strongest_inputs": [
+   {
+    "body_id": "7202",
+    "weight": -2
+   },
+   {
+    "body_id": "7505",
+    "weight": -1
+   }
+  ]
+ },
+ {
+  "index": 6,
+  "body_id": "7707",
+  "in_degree": 2,
+  "in_synapses": 6,
+  "out_degree": 2,
+  "out_synapses": 7,
+  "strongest_inputs": [
+   {
+    "body_id": "7606",
+    "weight": 4
+   },
+   {
+    "body_id": "7404",
+    "weight": 2
+   }
+  ]
+ },
+ {
+  "index": 3,
+  "body_id": "7404",
+  "in_degree": 3,
+  "in_synapses": 13,
+  "out_degree": 2,
+  "out_synapses": 9,
+  "strongest_inputs": [
+   {
+    "body_id": "7303",
+    "weight": 6
+   },
+   {
+    "body_id": "7202",
+    "weight": -4
+   },
+   {
+    "body_id": "7505",
+    "weight": -3
+   }
+  ]
+ },
+ {
+  "index": 7,
+  "body_id": "7808",
+  "in_degree": 2,
+  "in_synapses": 14,
+  "out_degree": 1,
+  "out_synapses": 8,
+  "strongest_inputs": [
+   {
+    "body_id": "7505",
+    "weight": -9
+   },
+   {
+    "body_id": "7707",
+    "weight": 5
+   }
+  ]
+ },
+ {
+  "index": 1,
+  "body_id": "7202",
+  "in_degree": 3,
+  "in_synapses": 8,
+  "out_degree": 2,
+  "out_synapses": 6,
+  "strongest_inputs": [
+   {
+    "body_id": "7101",
+    "weight": 5
+   },
+   {
+    "body_id": "7707",
+    "weight": 2
+   },
+   {
+    "body_id": "7303",
+    "weight": 1
+   }
+  ]
+ },
+ {
+  "index": 5,
+  "body_id": "7606",
+  "in_degree": 1,
+  "in_synapses": 7,
+  "out_degree": 2,
+  "out_synapses": 5,
+  "strongest_inputs": [
+   {
+    "body_id": "7404",
+    "weight": 7
+   }
+  ]
+ },
+ {
+  "index": 8,
+  "body_id": "7909",
+  "in_degree": 2,
+  "in_synapses": 9,
+  "out_degree": 1,
+  "out_synapses": 1,
+  "strongest_inputs": [
+   {
+    "body_id": "7808",
+    "weight": 8
+   },
+   {
+    "body_id": "7606",
+    "weight": 1
+   }
+  ]
+ },
+ {
+  "index": 2,
+  "body_id": "7303",
+  "in_degree": 1,
+  "in_synapses": 3,
+  "out_degree": 2,
+  "out_synapses": 7,
+  "strongest_inputs": [
+   {
+    "body_id": "7101",
+    "weight": 3
+   }
+  ]
+ },
+ {
+  "index": 0,
+  "body_id": "7101",
+  "in_degree": 1,
+  "in_synapses": 1,
+  "out_degree": 2,
+  "out_synapses": 8,
+  "strongest_inputs": [
+   {
+    "body_id": "7909",
+    "weight": 1
+   }
+  ]
+ },
+ {
+  "index": 9,
+  "body_id": "8010",
+  "in_degree": 0,
+  "in_synapses": 0,
+  "out_degree": 0,
+  "out_synapses": 0,
+  "strongest_inputs": []
+ }
+]
