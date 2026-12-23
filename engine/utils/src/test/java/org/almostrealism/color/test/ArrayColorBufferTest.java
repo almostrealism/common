@@ -1,0 +1,130 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+package org.almostrealism.color.test;
+
+import org.almostrealism.color.RGB;
+import org.almostrealism.color.buffer.ArrayColorBuffer;
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
+import org.junit.Test;
+
+/**
+ * Tests the interpolated lookup of {@link ArrayColorBuffer#getColorAt(double, double, boolean)}:
+ * the buffer is indexed {@code [column][row]}, a sample is the average of the cell it falls in
+ * and its eight neighbours, each weighted by the inverse square of the distance from the sample
+ * to the neighbour's centre.
+ */
+public class ArrayColorBufferTest extends TestSuiteBase {
+	/** The tolerance for comparing colour channels. */
+	private static final double TOLERANCE = 1e-9;
+
+	/**
+	 * Returns a buffer of the given size with every cell set to the same colour.
+	 *
+	 * @param w     the number of columns
+	 * @param h     the number of rows
+	 * @param color the colour, as red, green and blue
+	 * @return the buffer
+	 */
+	private ArrayColorBuffer uniform(int w, int h, double[] color) {
+		ArrayColorBuffer buffer = new ArrayColorBuffer();
+		buffer.setColorBufferSize(w, h, 1.0);
+
+		for (int i = 0; i < w; i++) {
+			for (int j = 0; j < h; j++) {
+				buffer.addColor((i + 0.5) / w, (j + 0.5) / h, true, new RGB(color[0], color[1], color[2]));
+			}
+		}
+
+		return buffer;
+	}
+
+	/**
+	 * Asserts the channels of a colour.
+	 *
+	 * @param expected the expected red, green and blue
+	 * @param actual   the colour
+	 */
+	private void assertColor(double[] expected, RGB actual) {
+		Assert.assertEquals(expected[0], actual.getRed(), TOLERANCE);
+		Assert.assertEquals(expected[1], actual.getGreen(), TOLERANCE);
+		Assert.assertEquals(expected[2], actual.getBlue(), TOLERANCE);
+	}
+
+	/**
+	 * In a buffer four columns wide and two rows tall, the sample (0.3, 0.9) falls in column 1 of
+	 * the last row (row 1), which has no row below it. Every cell holds the same colour, so any
+	 * weighted average of them is that colour.
+	 */
+	@Test(timeout = 30000)
+	public void sampleInLastRowOfWideBuffer() {
+		double[] color = {0.2, 0.4, 0.6};
+		assertColor(color, uniform(4, 2, color).getColorAt(0.3, 0.9, true));
+	}
+
+	/**
+	 * A sample left of the buffer, at u = -0.3 (column -1.2 of four), is clamped to column 0,
+	 * just as a sample right of it is clamped to the last column. Every cell holds the same
+	 * colour, so the result is that colour.
+	 */
+	@Test(timeout = 30000)
+	public void sampleOutsideBufferIsClamped() {
+		double[] color = {0.2, 0.4, 0.6};
+		ArrayColorBuffer buffer = uniform(4, 2, color);
+
+		assertColor(color, buffer.getColorAt(-0.3, 0.3, true));
+		assertColor(color, buffer.getColorAt(0.3, -0.3, true));
+		assertColor(color, buffer.getColorAt(1.3, 0.3, true));
+	}
+
+	/**
+	 * In a two-by-two buffer the centre of cell (0, 0) is (0.25, 0.25). The sample there is at
+	 * distance zero from that cell, whose inverse-square weight dominates every other, so the
+	 * result is exactly that cell's colour.
+	 */
+	@Test(timeout = 30000)
+	public void sampleAtCellCentreIsThatCell() {
+		ArrayColorBuffer buffer = new ArrayColorBuffer();
+		buffer.setColorBufferSize(2, 2, 1.0);
+		buffer.addColor(0.25, 0.25, true, new RGB(1.0, 0.0, 0.0));
+		buffer.addColor(0.75, 0.25, true, new RGB(0.0, 1.0, 0.0));
+		buffer.addColor(0.25, 0.75, true, new RGB(0.0, 0.0, 1.0));
+		buffer.addColor(0.75, 0.75, true, new RGB(1.0, 1.0, 1.0));
+
+		assertColor(new double[] {1.0, 0.0, 0.0}, buffer.getColorAt(0.25, 0.25, true));
+	}
+
+	/**
+	 * A buffer one column wide and three rows tall holds red, green and blue in rows 0, 1 and 2,
+	 * whose centres are at v = 2/12, 6/12 and 10/12. The sample v = 7/12 is in row 1, 1/12 below
+	 * its centre, so its distances to the three centres are 5/12, 1/12 and 3/12, and the inverse
+	 * square weights are 144/25 = 5.76, 144 and 16, totalling 165.76. The nearer row 2 (blue)
+	 * must therefore weigh more than row 0 (red).
+	 */
+	@Test(timeout = 30000)
+	public void verticalNeighboursWeightedByDistance() {
+		ArrayColorBuffer buffer = new ArrayColorBuffer();
+		buffer.setColorBufferSize(1, 3, 1.0);
+		buffer.addColor(0.5, 2.0 / 12, true, new RGB(1.0, 0.0, 0.0));
+		buffer.addColor(0.5, 6.0 / 12, true, new RGB(0.0, 1.0, 0.0));
+		buffer.addColor(0.5, 10.0 / 12, true, new RGB(0.0, 0.0, 1.0));
+
+		double total = 5.76 + 144.0 + 16.0;
+		assertColor(new double[] {5.76 / total, 144.0 / total, 16.0 / total},
+				buffer.getColorAt(0.5, 7.0 / 12, true));
+	}
+}

@@ -29,11 +29,14 @@ import java.util.TreeSet;
  */
 @Deprecated
 public class PriorityQueue {
-	/** Scale factor used to convert double priorities to integer comparison values. */
+	/** Scale factor used to derive a hash code from a priority value. */
 	private static double c = Math.pow(10.0, 10.0);
 
 	/** The sorted backing store for queued items. */
 	private SortedSet data;
+
+	/** The number of items inserted so far, used to order items of equal priority. */
+	private long inserted;
 
 	/**
 	 * A comparable wrapper that pairs an object with a double priority value.
@@ -48,6 +51,9 @@ public class PriorityQueue {
 		/** The priority of the stored object (lower = higher priority). */
 		double p;
 
+		/** The insertion order of this item, which separates items of equal priority. */
+		long order;
+
 		/**
 		 * Constructs a {@link StoredItem} wrapping the given object with the specified priority.
 		 *
@@ -55,8 +61,21 @@ public class PriorityQueue {
 		 * @param p the priority value
 		 */
 		public StoredItem(Object o, double p) {
+			this(o, p, 0);
+		}
+
+		/**
+		 * Constructs a {@link StoredItem} wrapping the given object with the specified priority
+		 * and insertion order.
+		 *
+		 * @param o     the object to store
+		 * @param p     the priority value
+		 * @param order the insertion order, used to separate items of equal priority
+		 */
+		public StoredItem(Object o, double p, long order) {
 			this.o = o;
 			this.p = p;
+			this.order = order;
 		}
 
 		/**
@@ -85,14 +104,16 @@ public class PriorityQueue {
 
 		/**
 		 * Compares this item to another by priority, such that lower priorities sort last.
+		 * Items of equal priority are ordered by insertion, the earlier one sorting last,
+		 * so that the backing set keeps both of them.
 		 *
 		 * @param o the object to compare to (must be a {@link StoredItem})
 		 * @return a negative integer, zero, or a positive integer
 		 */
 		@Override
 		public int compareTo(StoredItem o) {
-			int x = (int) ((o.p - this.p) * c);
-			return x;
+			int x = Double.compare(o.p, this.p);
+			return x != 0 ? x : Long.compare(o.order, this.order);
 		}
 	}
 	
@@ -111,7 +132,7 @@ public class PriorityQueue {
 	 * @return the new size of the queue
 	 */
 	public int put(Object o, double p) {
-		this.data.add(new StoredItem(o, p));
+		this.data.add(new StoredItem(o, p, this.inserted++));
 		return this.data.size();
 	}
 	
