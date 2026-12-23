@@ -103,7 +103,7 @@ function inertViewer(reason, glyphs) {
   return {
     available: false, reason, glyphs,
     setGroups: noop, setNodes: noop, setEdges: noop, setRegions: noop, onPick: noop,
-    flyTo: noop, frame: noop, setFocus: noop, clearFocus: noop, dispose: noop,
+    flyTo: noop, frame: noop, setFocus: noop, clearFocus: noop, refreshLabels: noop, dispose: noop,
   };
 }
 
@@ -128,7 +128,10 @@ function prefersReducedMotion() {
  * - `frame(ids)` — move so the bounding sphere of those nodes fits the view at the camera's
  *   field of view and aspect ({@link frameDistance}); unknown ids are ignored;
  * - `setFocus(id, ids)` — enlarge `id`, keep the `ids` neighbourhood bright, dim the rest,
- *   draw the neighbourhood's edges and label it (labels capped per frame);
+ *   draw the neighbourhood's edges and label it (labels capped per frame); a null `id`
+ *   brightens and labels the neighbourhood without enlarging any one node;
+ * - `refreshLabels()` — rewrite the text of the labels on screen from `labelOf`, in place,
+ *   without rebuilding the meshes or moving the camera;
  * - `clearFocus()` — undo the focus; `dispose()` — release GPU resources.
  *
  * @param {HTMLCanvasElement} canvas the canvas to draw into
@@ -139,11 +142,16 @@ function prefersReducedMotion() {
  * @param {function(object): number[]} [options.sizeOf] per-node scale `[sx, sy, sz]`; uniform 1 when omitted
  * @param {function(string): {colour: *, dashed: boolean}} [options.edgeStyle] style for an edge kind;
  *   {@link defaultEdgeStyle} when omitted
+ * @param {function(object): string} [options.labelOf] the text of a node's label, set as text
+ *   (never markup); the node's `label` when omitted
+ * @param {number} [options.labelCap] the most labels shown at once; 40 when omitted
  * @returns {object} the viewer API
  */
 export function createViewer(canvas, options = {}) {
   const glyphs = { ...GLYPHS, ...(options.glyphs ?? {}) };
   const edgeStyle = options.edgeStyle ?? defaultEdgeStyle;
+  const labelOf = options.labelOf ?? ((node) => node.label);
+  const labelCap = options.labelCap ?? LABEL_CAP;
   const gl = canvas.getContext('webgl2', { antialias: true });
   if (!gl) return inertViewer('WebGL2 is not available in this browser', glyphs);
 
@@ -334,7 +342,7 @@ export function createViewer(canvas, options = {}) {
     if (state.focus) {
       wanted.add(state.focus.id);
       for (const id of state.focus.ids) {
-        if (wanted.size >= LABEL_CAP) break;
+        if (wanted.size >= labelCap) break;
         wanted.add(id);
       }
     }
@@ -346,7 +354,7 @@ export function createViewer(canvas, options = {}) {
       if (!entry || state.labels.has(id)) continue;
       const element = document.createElement('span');
       element.className = 'viewer-label' + (state.focus && id === state.focus.id ? ' viewer-label--focus' : '');
-      element.textContent = entry.node.label;
+      element.textContent = labelOf(entry.node);
       element.setAttribute('aria-hidden', 'true');
       layer.appendChild(element);
       state.labels.set(id, element);
@@ -529,6 +537,12 @@ export function createViewer(canvas, options = {}) {
     clearFocus() {
       state.focus = null;
       applyFocus();
+    },
+    refreshLabels() {
+      for (const [id, element] of state.labels) {
+        const entry = state.index.get(id);
+        if (entry) element.textContent = labelOf(entry.node);
+      }
     },
     dispose() {
       state.disposed = true;

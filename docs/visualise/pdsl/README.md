@@ -80,6 +80,39 @@ Generation writes each trace to `../data/pdsl/<name>.json`, validates it against
 `scripts/check-visualisation-data.py` regenerates and validates the samples when the tools build is
 present, and skips them otherwise.
 
+## Embed mode
+
+`embed.html` shows only the built plane of a trace, for an application that hosts the visualiser
+in a web view or a page of its own. It has none of the developer chrome (no picker, file input,
+search, stepper, token cursor, source panel, compiled plane or source links), and it never loads
+anything by itself: no `fetch`, no file, no URL parameters. The host hands the envelope in.
+
+`embed.js` publishes a frozen `window.pdslVisualiser` and then dispatches a
+`pdsl-visualiser-ready` event on `document`. Module scripts run before the page's `load` event,
+so a host that waits for the page to finish loading can call it at once:
+
+| Call | Does |
+|---|---|
+| `pdslVisualiser.load(envelope)` | Shows the built plane (`group: "built"`) of a `pdsl-trace` envelope, given as a JSON string or a plain object (copied). Returns the number of blocks shown. Throws, keeping the plane already shown, when the value is not an envelope or has no built plane. |
+| `pdslVisualiser.updateAttrs(updates)` | Merges attrs into shown blocks: `{"<node id>": {"label": "…", "note": "…"}}`, a JSON string or an object. Labels and notes change in place; the layout, camera and meshes are kept. Returns `{updated, unknown}`, where `unknown` lists ids that are not blocks on the built plane. |
+| `pdslVisualiser.labelOf(id)` | The `{label, note}` a block shows, or `null`. |
+
+Each block is labelled with its node's `attrs.label` and, on a second line, `attrs.note`, when they
+are non-blank strings; otherwise with the node's own label (the block kind) and no note. Text from
+the envelope is set as text, never as markup, and nothing in it is evaluated. The blocks are also
+written as a text list: visually hidden beside a working 3-D view, and shown in its place when
+WebGL2 is not available.
+
+A host page that imports the module instead of loading `embed.html` uses `createEmbed(parts)`,
+the same API over elements it supplies (`canvas`, `labels`, `list`, `notice`).
+
+From a JavaFX `WebView`, for example, pass the envelope as a string so nothing has to be quoted
+into script source: `((JSObject) engine.executeScript("window.pdslVisualiser")).call("load", json)`.
+
+The embed mode loads from any origin that serves ES modules, including a class-path URL in an
+application that serves these folders from its class path (`ar-tools` carries them under
+`visualise/`; see "Class-path resources" in `../README.md`).
+
 ## Deep links
 
 The URL is the shareable state: `?trace=<sample>` or `?src=<path>`, plus `&stage=<stageId>` and

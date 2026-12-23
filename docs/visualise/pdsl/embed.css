@@ -1,0 +1,38 @@
+/*
+ * The embed mode's layout, on top of shared/chrome.css: the built plane fills
+ * the page, with no header, stepper or side panel. It reuses the shell's custom
+ * properties (light and dark themes) and its label and notice styles. The list
+ * of blocks is the 2-D surface: visually hidden beside a working 3-D view, and
+ * shown in its place when the viewer is not available.
+ */
+
+body.embed {
+  display: block;
+  height: 100vh;
+  overflow: hidden;
+}
+
+body.embed main {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+#embed-canvas { width: 100%; height: 100%; display: block; }
+
+/* A label carries the block's label and, on a second line, its short note. */
+body.embed .viewer-label { white-space: pre-line; }
+
+.embed-list {
+  position: absolute;
+  inset: 0 0 auto 0;
+  max-height: 100%;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0.75rem 1rem 0.75rem 2rem;
+  background: var(--bg);
+}
+
+.embed-list li { margin: 0.2rem 0; }
+
+.embed-note { display: block; color: var(--muted); font-size: 0.9em; }

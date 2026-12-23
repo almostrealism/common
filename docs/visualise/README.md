@@ -28,7 +28,19 @@ python3 -m http.server --directory docs 8000
 ```
 
 It traces one `.pdsl` document through the pipeline. `pdsl/README.md` covers generating a trace of
-any document, the pre-generated samples, deep links and manual acceptance.
+any document, the pre-generated samples, the embed mode (`pdsl/embed.html`, for an application
+that hosts the visualiser and hands it an envelope), deep links and manual acceptance.
+
+## Class-path resources
+
+Serving `docs/` as above is how the views are launched locally, and it is unchanged. In addition,
+the `ar-tools` build copies `shared/`, `pdsl/` and `schema/` from this folder, byte for byte, to
+`visualise/shared/`, `visualise/pdsl/` and `visualise/schema/` on its class path (the `<resources>`
+section of `tools/pom.xml`), so an application that embeds the visualiser can serve them from its
+class path, e.g. `getResource("visualise/pdsl/embed.html")`. There is no JavaScript build step and
+no second copy in the repository: this folder is the only source, and
+`VisualiserResourcesTest` (in `tools`) fails when the packaged files differ from it. `explorer/`,
+`payloads/` and the generated `data/` are not packaged.
 
 ## What is here
 
@@ -39,7 +51,7 @@ any document, the pre-generated samples, deep links and manual acceptance.
 | `schema/pdsl-trace.schema.json` | The `pdsl-trace` payload: how one `.pdsl` document became a `Block` or `Model` — source, tokens, parse tree, interpreted definitions and bindings, built blocks, and (when compiled) the operation tree. |
 | `explorer/` | The concept explorer: start from a concept (spine, family or per-layer map), highlight the types that realise it, step outward through the layer → module → package → type trail, see `extends`/`implements` edges and the concept map's gaps drawn as dashed missing-link markers, and share a view by URL. `explorer/concepts.js` holds its pure entry-point/selection/URL logic. |
 | `payloads/README.md` | Where each payload kind is defined. |
-| `pdsl/` | The PDSL processing visualiser: a trace of source → parse tree → interpreted definitions → built block graph → compiled operations. See `pdsl/README.md`. |
+| `pdsl/` | The PDSL processing visualiser: a trace of source → parse tree → interpreted definitions → built block graph → compiled operations, plus its embed mode (`embed.html`, `embed.js`). See `pdsl/README.md`. |
 | `shared/viewer.js` | The 3-D shell: instanced glyphs (shape encodes kind, colour encodes layer), id-colour picking, focus+context, fly-to, level-of-detail labels. Falls back to an inert viewer without WebGL2. |
 | `shared/envelope.js` | Loads, shape-checks and indexes an envelope (neighbours, ancestors, search). Kind-agnostic; also runs under Node. |
 | `shared/chrome.js`, `shared/chrome.css` | The 2-D chrome: search, breadcrumb with back/forward, details panel, legend/minimap. Keyboard operable, announced through `aria-live`, light and dark themes. |
