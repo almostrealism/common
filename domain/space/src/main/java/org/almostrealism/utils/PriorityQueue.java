@@ -55,16 +55,6 @@ public class PriorityQueue {
 		long order;
 
 		/**
-		 * Constructs a {@link StoredItem} wrapping the given object with the specified priority.
-		 *
-		 * @param o the object to store
-		 * @param p the priority value
-		 */
-		public StoredItem(Object o, double p) {
-			this(o, p, 0);
-		}
-
-		/**
 		 * Constructs a {@link StoredItem} wrapping the given object with the specified priority
 		 * and insertion order.
 		 *
