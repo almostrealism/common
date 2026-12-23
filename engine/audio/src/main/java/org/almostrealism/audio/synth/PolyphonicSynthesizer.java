@@ -16,6 +16,7 @@
 
 package org.almostrealism.audio.synth;
 
+import io.almostrealism.error.Try;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.audio.filter.ADSREnvelope;
 import org.almostrealism.audio.tone.DefaultKeyboardTuning;
@@ -484,7 +485,7 @@ public class PolyphonicSynthesizer extends SummationCell implements Setup, Destr
 		retiredModulators.forEach(lfo -> releases.add(lfo::destroy));
 		retiredModulators.clear();
 
-		Destroyable.releaseAll(releases);
+		Try.runAll(releases);
 	}
 
 	// ========== Note Control Methods ==========
