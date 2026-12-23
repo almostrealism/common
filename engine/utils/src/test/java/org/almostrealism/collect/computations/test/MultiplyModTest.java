@@ -36,8 +36,8 @@ public class MultiplyModTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 60000)
 	public void smallModulus() {
-		assertMultiplyMod(7, new double[] {0, 1, 3, 6, 6, 5, 0},
-				new double[] {5, 6, 4, 6, 1, 5, 0});
+		assertMultiplyMod(7, pack(0, 1, 3, 6, 6, 5, 0),
+				pack(5, 6, 4, 6, 1, 5, 0));
 	}
 
 	/**
@@ -46,8 +46,8 @@ public class MultiplyModTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 60000)
 	public void directPathBoundary() {
-		assertMultiplyMod(4096, new double[] {4095, 4095, 2048, 1, 0, 1234},
-				new double[] {4095, 2, 2, 4095, 4095, 3071});
+		assertMultiplyMod(4096, pack(4095, 4095, 2048, 1, 0, 1234),
+				pack(4095, 2, 2, 4095, 4095, 3071));
 	}
 
 	/**
@@ -55,8 +55,8 @@ public class MultiplyModTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 60000)
 	public void splitPathBoundary() {
-		assertMultiplyMod(4097, new double[] {4096, 4096, 2048, 1, 0, 4095, 65},
-				new double[] {4096, 2, 3, 4096, 4096, 4095, 63});
+		assertMultiplyMod(4097, pack(4096, 4096, 2048, 1, 0, 4095, 65),
+				pack(4096, 2, 3, 4096, 4096, 4095, 63));
 	}
 
 	/**
@@ -65,8 +65,8 @@ public class MultiplyModTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 60000)
 	public void largestModulus() {
-		assertMultiplyMod(65536, new double[] {65535, 65535, 40961, 12345, 32768, 1, 0, 255},
-				new double[] {65535, 65533, 54321, 60001, 3, 65535, 65535, 257});
+		assertMultiplyMod(65536, pack(65535, 65535, 40961, 12345, 32768, 1, 0, 255),
+				pack(65535, 65533, 54321, 60001, 3, 65535, 65535, 257));
 	}
 
 	/**
@@ -75,8 +75,8 @@ public class MultiplyModTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 60000)
 	public void nonSquareModulus() {
-		assertMultiplyMod(50000, new double[] {49999, 49999, 30011, 223, 224, 7},
-				new double[] {49999, 224, 41117, 224, 223, 49993});
+		assertMultiplyMod(50000, pack(49999, 49999, 30011, 223, 224, 7),
+				pack(49999, 224, 41117, 224, 223, 49993));
 	}
 
 	/**
@@ -87,13 +87,18 @@ public class MultiplyModTest extends TestSuiteBase {
 	 * @param a the first factors, integers in {@code [0, n)}
 	 * @param b the second factors, integers in {@code [0, n)}, as many as {@code a}
 	 */
-	private void assertMultiplyMod(int n, double[] a, double[] b) {
-		PackedCollection result = multiplyMod(cp(pack(a)), cp(pack(b)), n).evaluate();
-		assertEquals(a.length, result.getShape().getTotalSize());
+	private void assertMultiplyMod(int n, PackedCollection a, PackedCollection b) {
+		int count = a.getShape().getTotalSize();
+		assertEquals(count, b.getShape().getTotalSize());
 
-		for (int i = 0; i < a.length; i++) {
-			long expected = ((long) a[i] * (long) b[i]) % n;
-			assertEquals("(" + (long) a[i] + " * " + (long) b[i] + ") mod " + n,
+		PackedCollection result = multiplyMod(cp(a), cp(b), n).evaluate();
+		assertEquals(count, result.getShape().getTotalSize());
+
+		for (int i = 0; i < count; i++) {
+			long factorA = (long) a.toDouble(i);
+			long factorB = (long) b.toDouble(i);
+			long expected = (factorA * factorB) % n;
+			assertEquals("(" + factorA + " * " + factorB + ") mod " + n,
 					(double) expected, result.toDouble(i), 0.0);
 		}
 	}

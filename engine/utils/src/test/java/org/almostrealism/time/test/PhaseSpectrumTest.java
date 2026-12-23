@@ -152,16 +152,17 @@ public class PhaseSpectrumTest extends TestSuiteBase implements TemporalFeatures
 	@Test(timeout = 30000)
 	public void testWrapPhase() {
 		double twoPi = 2.0 * Math.PI;
-		double[] angles = {0.0, 1.0, -1.0, 3.0, -3.0, 3.3, -3.3, 7.0, -20.0, 50.0};
+		PackedCollection angles = pack(0.0, 1.0, -1.0, 3.0, -3.0, 3.3, -3.3, 7.0, -20.0, 50.0);
 		double[] expected = {0.0, 1.0, -1.0, 3.0, -3.0, 3.3 - twoPi, -3.3 + twoPi,
 				7.0 - twoPi, -20.0 + 3 * twoPi, 50.0 - 8 * twoPi};
 
-		PackedCollection wrapped = wrapPhase(cp(pack(angles))).evaluate();
+		PackedCollection wrapped = wrapPhase(cp(angles)).evaluate();
 
-		assertEquals(angles.length, wrapped.getShape().getTotalSize());
-		for (int i = 0; i < angles.length; i++) {
+		assertEquals(expected.length, angles.getShape().getTotalSize());
+		assertEquals(expected.length, wrapped.getShape().getTotalSize());
+		for (int i = 0; i < expected.length; i++) {
 			double value = wrapped.toDouble(i);
-			assertEquals("Wrapped angle of " + angles[i], expected[i], value, 1e-4);
+			assertEquals("Wrapped angle of " + angles.toDouble(i), expected[i], value, 1e-4);
 			assertTrue("Wrapped angle " + value + " should lie in [-pi, pi]",
 					value >= -Math.PI - 1e-6 && value <= Math.PI + 1e-6);
 		}
