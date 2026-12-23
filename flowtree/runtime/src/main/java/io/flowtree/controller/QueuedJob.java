@@ -57,6 +57,8 @@ import java.util.Collection;
  * @param askedToQueue     whether the submission asked to queue; {@code false} for a submission the
  *                         controller ordered behind an existing queue on its own
  * @param runIfAheadFails  whether the submission chose to start even when the job ahead did not succeed
+ * @param triggerReason    the trigger reason the job this entry becomes is recorded with, or {@code null}
+ *                         for an ordinary submission, which keeps the default
  * @param aheadJobId       the job the entry waits on, or {@code null} when it waits only on earlier entries
  * @param heldReason       why the entry is held, or why it ended; {@code null} otherwise
  * @param startedJobId     the job the entry became, once started
@@ -67,7 +69,7 @@ import java.util.Collection;
  */
 public record QueuedJob(String queueId, long seq, String workstreamId, String repoUrl, String branch,
                         String description, String submittedBy, String body, State state,
-                        boolean askedToQueue, boolean runIfAheadFails, String aheadJobId,
+                        boolean askedToQueue, boolean runIfAheadFails, String triggerReason, String aheadJobId,
                         String heldReason, String startedJobId, Instant queuedAt,
                         Instant changedAt, String changedBy) {
 
@@ -130,7 +132,7 @@ public record QueuedJob(String queueId, long seq, String workstreamId, String re
      */
     public QueuedJob withState(State newState, String reason, String by, Instant at) {
         return new QueuedJob(queueId, seq, workstreamId, repoUrl, branch, description, submittedBy, body,
-                newState, askedToQueue, runIfAheadFails, aheadJobId, reason, startedJobId, queuedAt, at, by);
+                newState, askedToQueue, runIfAheadFails, triggerReason, aheadJobId, reason, startedJobId, queuedAt, at, by);
     }
 
     /**
@@ -141,7 +143,8 @@ public record QueuedJob(String queueId, long seq, String workstreamId, String re
      */
     public QueuedJob withAhead(String jobId) {
         return new QueuedJob(queueId, seq, workstreamId, repoUrl, branch, description, submittedBy, body,
-                state, askedToQueue, runIfAheadFails, jobId, heldReason, startedJobId, queuedAt, changedAt, changedBy);
+                state, askedToQueue, runIfAheadFails, triggerReason, jobId, heldReason, startedJobId, queuedAt,
+                changedAt, changedBy);
     }
 
     /**
@@ -153,7 +156,7 @@ public record QueuedJob(String queueId, long seq, String workstreamId, String re
      */
     public QueuedJob startedAs(String jobId, Instant at) {
         return new QueuedJob(queueId, seq, workstreamId, repoUrl, branch, description, submittedBy, body,
-                State.STARTED, askedToQueue, runIfAheadFails, aheadJobId, null, jobId, queuedAt, at, CONTROLLER);
+                State.STARTED, askedToQueue, runIfAheadFails, triggerReason, aheadJobId, null, jobId, queuedAt, at, CONTROLLER);
     }
 
     /**
@@ -211,6 +214,7 @@ public record QueuedJob(String queueId, long seq, String workstreamId, String re
         json.put("submittedBy", submittedBy);
         json.put("askedToQueue", askedToQueue);
         json.put("onAheadFailure", runIfAheadFails ? "run" : "hold");
+        json.put("triggerReason", triggerReason);
         json.put("reason", heldReason);
         json.put("startedJobId", startedJobId);
         json.put("queuedAt", queuedAt == null ? null : queuedAt.toString());

@@ -83,7 +83,9 @@ import java.util.function.Function;
  * controller restart in that window drops it and the job ends {@code BLOCKED}
  * as it would have without one. Each outcome is posted to the workstream as a
  * notice, and the re-run's job record carries the trigger reason
- * {@value #TRIGGER_REASON}.</p>
+ * {@value #TRIGGER_REASON}: recorded here when the re-run starts at once, and
+ * by {@link BranchQueue} when it waits in its branch's queue for other work to
+ * end and starts later.</p>
  *
  * @author Michael Murray
  * @see BlockedEndpointHandler
@@ -297,7 +299,6 @@ final class BlockedJobRerun implements JobCompletionListener, ConsoleFeatures {
         String rerunJobId = response == null ? null : JsonFieldExtractor.extractString(response, "jobId");
         String queueId = response == null ? null : JsonFieldExtractor.extractString(response, "queueId");
         if ((rerunJobId == null || rerunJobId.isEmpty()) && queueId != null && !queueId.isEmpty()) {
-            // TODO(review): the job this entry later starts as never gets the blocked_rerun trigger reason.
             log("Queued the re-run of blocked job " + request.jobId() + " as queue entry " + queueId);
             notices.accept(workstreamId, asked + " after it ended blocked for want of a resource. Other work is"
                     + " in flight on its branch, so the re-run was queued as entry " + queueId + " at the head"

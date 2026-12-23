@@ -46,6 +46,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -79,7 +80,10 @@ import java.util.function.Supplier;
  * {@link #submitContinuation}. The re-run takes the blocked job's turn: it
  * starts at once rather than queueing behind the entries that waited for the
  * blocked job, and those entries then wait on the re-run, so the continuation
- * of the work is never ordered after the work meant to follow it.</p>
+ * of the work is never ordered after the work meant to follow it. A
+ * continuation that has to wait for other work is queued at the head of the
+ * queue, and the job it starts as is recorded with
+ * {@link BlockedJobRerun#TRIGGER_REASON}, as a re-run that starts at once is.</p>
  *
  * <p><b>Atomicity.</b> The decision and the job's own {@code SUBMITTED} row are
  * made under one lock: {@link #submit} wraps every submission, {@link #admit}
@@ -157,6 +161,9 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
     /** Submits a request body by the ordinary submit path and returns the response JSON. */
     private final Function<String, String> submitter;
 
+    /** Records a trigger reason for a job: {@code (jobId, reason)}. */
+    private final BiConsumer<String, String> triggerReasons;
+
     /** Whether any worker is connected; an entry is not started while none is. */
     private final BooleanSupplier canDispatch;
 
@@ -169,17 +176,19 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
     /**
      * Creates the queue over the endpoint's collaborators.
      *
-     * @param jobs          supplies the job store
-     * @param notifiers     the workstreams, and their notice channels
-     * @param submitter     submits a body by the ordinary path and returns the response JSON
-     * @param canDispatch   whether a worker is connected
-     * @param lostThreshold the wait after which a pending job counts as lost
+     * @param jobs           supplies the job store
+     * @param notifiers      the workstreams, and their notice channels
+     * @param submitter      submits a body by the ordinary path and returns the response JSON
+     * @param triggerReasons records the trigger reason of a job an entry starts as, given {@code (jobId, reason)}
+     * @param canDispatch    whether a worker is connected
+     * @param lostThreshold  the wait after which a pending job counts as lost
      */
     BranchQueue(Supplier<JobStatsStore> jobs, NotifierRegistry notifiers, Function<String, String> submitter,
-                BooleanSupplier canDispatch, Duration lostThreshold) {
+                BiConsumer<String, String> triggerReasons, BooleanSupplier canDispatch, Duration lostThreshold) {
         this.jobs = jobs;
         this.notifiers = notifiers;
         this.submitter = submitter;
+        this.triggerReasons = triggerReasons;
         this.canDispatch = canDispatch;
         this.lostThreshold = lostThreshold;
     }
@@ -510,6 +519,7 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
         if (jobId != null && !jobId.isEmpty()) {
             QueuedJob now = queue.find(entry.queueId());
             if (now != null && now.state() != State.STARTED) queue.save(now.startedAs(jobId, Instant.now()));
+            if (entry.triggerReason() != null) triggerReasons.accept(jobId, entry.triggerReason());
             log("Started queue entry " + entry.queueId() + " on " + entry.branch() + " as job " + jobId);
             notifiers.postWorkstreamNotice(entry.workstreamId(), "Queued job " + entry.queueId() + " on " + entry.branch()
                     + " reached the front of the queue and started as job " + jobId + ".");
@@ -705,7 +715,8 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
      * @param ahead        the job the entry waits on, or {@code null}
      * @param seq          the entry's place in its branch's order
      * @param continuation whether the entry continues a blocked job, which starts however the job ahead
-     *                     ends; otherwise that is decided by the body's {@value #ON_AHEAD_FAILURE}
+     *                     ends and becomes a job recorded with {@link BlockedJobRerun#TRIGGER_REASON};
+     *                     otherwise the former is decided by the body's {@value #ON_AHEAD_FAILURE}
      * @return the entry, {@link State#QUEUED}
      */
     private QueuedJob newEntry(String body, String workstreamId, String repoUrl, String branch,
@@ -715,7 +726,8 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
                 || RUN_ANYWAY.equals(JsonFieldExtractor.extractString(body, ON_AHEAD_FAILURE));
         return new QueuedJob(UUID.randomUUID().toString(), seq, workstreamId, repoUrl, branch,
                 JsonFieldExtractor.extractString(body, "description"), JsonFieldExtractor.extractString(body, "submittedBy"),
-                body, State.QUEUED, asked, runIfAheadFails, ahead, null, null, now, now, QueuedJob.CONTROLLER);
+                body, State.QUEUED, asked, runIfAheadFails, continuation ? BlockedJobRerun.TRIGGER_REASON : null,
+                ahead, null, null, now, now, QueuedJob.CONTROLLER);
     }
 
     /** The response to a queued submission. */

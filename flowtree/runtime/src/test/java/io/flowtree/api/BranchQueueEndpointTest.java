@@ -43,6 +43,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -73,8 +74,8 @@ public class BranchQueueEndpointTest extends FlowTreeApiSubmitTestBase {
 
     /** Server that captures the factories the endpoint dispatches. */
     private QueueCapturingServer server;
-    /** Stats store backing the endpoint's job records. */
-    private JobStatsStore stats;
+    /** Stats store backing the endpoint's job records, which also captures the trigger reasons recorded. */
+    private TriggerRecordingStore stats;
     /** The controller's data directory, kept across a simulated restart. */
     private File dataDir;
 
@@ -88,7 +89,7 @@ public class BranchQueueEndpointTest extends FlowTreeApiSubmitTestBase {
     public void attach() throws IOException {
         dataDir = Files.createTempDirectory("branch-queue").toFile();
         dataDir.deleteOnExit();
-        stats = new JobStatsStore(new File(dataDir, "stats").getAbsolutePath());
+        stats = new TriggerRecordingStore(new File(dataDir, "stats").getAbsolutePath());
         stats.initialize();
         server = new QueueCapturingServer();
         wire(endpoint, notifier);
@@ -347,6 +348,67 @@ public class BranchQueueEndpointTest extends FlowTreeApiSubmitTestBase {
 
         finish(rerun, JobCompletionEvent.Status.SUCCESS);
         Assert.assertEquals(List.of("first", "first", "second"), prompts());
+    }
+
+    /**
+     * A blocked job's re-run that waits in the queue for other work is recorded
+     * with the {@link BlockedJobRerun#TRIGGER_REASON blocked_rerun} trigger
+     * reason when the queue later starts it, as a re-run that starts at once
+     * is. The entry carries the reason while it waits, and the ordinary entry
+     * queued behind it carries none, so the job it becomes keeps the default.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 60000)
+    public void queuedReRunStartsAsABlockedRerun() throws IOException {
+        submit("first", queue());
+        String second = queueId(submit("second", queue()));
+        String first = server.queued.get(0).getTaskId();
+        Workstream owner = companionWithJobInFlight();
+        requestRerun(first);
+
+        finish(first, JobCompletionEvent.Status.BLOCKED);
+        String continuation = waitingQueueIds().get(0);
+        Assert.assertEquals(BlockedJobRerun.TRIGGER_REASON, field(entry(continuation), "triggerReason"));
+        Assert.assertNull("an ordinary entry carries no trigger reason", field(entry(second), "triggerReason"));
+        Assert.assertTrue("nothing is recorded while the re-run waits: " + stats.reasons,
+                stats.reasons.isEmpty());
+
+        endpoint.completeJob(owner.getWorkstreamId(),
+                new JobCompletionEvent("owner-job", JobCompletionEvent.Status.SUCCESS, "done"));
+        String rerun = server.queued.get(1).getTaskId();
+        Assert.assertEquals(rerun, field(entry(continuation), "startedJobId"));
+        Assert.assertEquals(Map.of(rerun, BlockedJobRerun.TRIGGER_REASON), stats.reasons);
+
+        String secondJob = finish(rerun, JobCompletionEvent.Status.SUCCESS);
+        Assert.assertNotNull("the waiting entry starts after the re-run", secondJob);
+        Assert.assertFalse("the ordinary entry's job keeps the default trigger reason",
+                stats.reasons.containsKey(secondJob));
+    }
+
+    /**
+     * A blocked job's re-run that starts at once is recorded with the
+     * {@link BlockedJobRerun#TRIGGER_REASON blocked_rerun} trigger reason
+     * exactly once, by {@link BlockedJobRerun}; the entry that waited for the
+     * blocked job, and later starts behind the re-run, is recorded with none.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 60000)
+    public void immediateReRunIsRecordedOnce() throws IOException {
+        submit("first", queue());
+        submit("second", queue());
+        String first = server.queued.get(0).getTaskId();
+        requestRerun(first);
+
+        String rerun = finish(first, JobCompletionEvent.Status.BLOCKED);
+        Assert.assertNotNull("the blocked job is re-run at once", rerun);
+        Assert.assertEquals(Map.of(rerun, BlockedJobRerun.TRIGGER_REASON), stats.reasons);
+        Assert.assertEquals(1, stats.recorded);
+
+        String secondJob = finish(rerun, JobCompletionEvent.Status.SUCCESS);
+        Assert.assertNotNull(secondJob);
+        Assert.assertEquals("the entry behind the re-run records no reason", 1, stats.recorded);
     }
 
     /**
@@ -682,6 +744,32 @@ public class BranchQueueEndpointTest extends FlowTreeApiSubmitTestBase {
         target.setStatsStore(stats);
         target.setDataDirectory(dataDir);
         registry.registerWorkstream(workstream(WORKSTREAM_ID, REPO));
+    }
+
+    /** A job store that also captures every trigger reason recorded on it. */
+    private static final class TriggerRecordingStore extends JobStatsStore {
+
+        /** The last trigger reason recorded for each job. */
+        private final Map<String, String> reasons = new ConcurrentHashMap<>();
+
+        /** How many trigger reasons have been recorded. */
+        private volatile int recorded;
+
+        /**
+         * Creates the store over an HSQLDB file database.
+         *
+         * @param dbPath path to the database file (without extension)
+         */
+        TriggerRecordingStore(String dbPath) {
+            super(dbPath);
+        }
+
+        @Override
+        public synchronized void setTriggerReason(String jobId, String triggerReason) {
+            reasons.put(jobId, triggerReason);
+            recorded++;
+            super.setTriggerReason(jobId, triggerReason);
+        }
     }
 
     /** A workstream on the test branch with a git identity. */

@@ -382,6 +382,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         this.githubWebhook = new GitHubWebhookHandler(notifiers, bodyReader);
         this.branchQueue = new BranchQueue(() -> statsQueryHandler.store(), notifiers,
                 body -> submitRequest(body, false),
+                (jobId, reason) -> statsQueryHandler.recordTriggerReason(jobId, reason),
                 () -> server != null && server.getNodeGroup().getServers().length > 0,
                 PendingJob.DEFAULT_LOST_THRESHOLD);
         this.blockedRerun = new BlockedJobRerun(

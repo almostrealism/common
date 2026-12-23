@@ -61,6 +61,7 @@ public class BranchQueueStore extends ControllerDatabase {
         + "    state               VARCHAR(16)   NOT NULL,"
         + "    asked_to_queue      BOOLEAN       NOT NULL,"
         + "    run_if_ahead_fails  BOOLEAN       NOT NULL,"
+        + "    trigger_reason      VARCHAR(64),"
         + "    ahead_job_id        VARCHAR(255),"
         + "    held_reason         VARCHAR(4000),"
         + "    started_job_id      VARCHAR(255),"
@@ -71,8 +72,8 @@ public class BranchQueueStore extends ControllerDatabase {
 
     /** The columns of a row, in the order {@link #save} binds them. */
     private static final String COLUMNS = "queue_id, seq, workstream_id, repo_url, branch, description, "
-        + "submitted_by, submit_body, state, asked_to_queue, run_if_ahead_fails, ahead_job_id, held_reason, "
-        + "started_job_id, queued_at, changed_at, changed_by";
+        + "submitted_by, submit_body, state, asked_to_queue, run_if_ahead_fails, trigger_reason, ahead_job_id, "
+        + "held_reason, started_job_id, queued_at, changed_at, changed_by";
 
     /**
      * Creates a queue store backed by an HSQLDB file database.
@@ -115,14 +116,14 @@ public class BranchQueueStore extends ControllerDatabase {
      */
     public synchronized boolean save(QueuedJob entry) {
         if (!isOpen() || entry == null) return false;
-        String sql = "MERGE INTO branch_queue USING (VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)) "
+        String sql = "MERGE INTO branch_queue USING (VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)) "
             + "AS v(" + COLUMNS + ") ON branch_queue.queue_id = v.queue_id "
             + "WHEN MATCHED THEN UPDATE SET workstream_id = v.workstream_id, state = v.state, "
             + "ahead_job_id = v.ahead_job_id, held_reason = v.held_reason, started_job_id = v.started_job_id, "
             + "changed_at = v.changed_at, changed_by = v.changed_by "
             + "WHEN NOT MATCHED THEN INSERT (" + COLUMNS + ") VALUES (v.queue_id, v.seq, v.workstream_id, "
             + "v.repo_url, v.branch, v.description, v.submitted_by, v.submit_body, v.state, v.asked_to_queue, "
-            + "v.run_if_ahead_fails, v.ahead_job_id, v.held_reason, v.started_job_id, v.queued_at, "
+            + "v.run_if_ahead_fails, v.trigger_reason, v.ahead_job_id, v.held_reason, v.started_job_id, v.queued_at, "
             + "v.changed_at, v.changed_by)";
         try (PreparedStatement ps = connection().prepareStatement(sql)) {
             ps.setString(1, entry.queueId());
@@ -136,12 +137,13 @@ public class BranchQueueStore extends ControllerDatabase {
             ps.setString(9, entry.state().name());
             ps.setBoolean(10, entry.askedToQueue());
             ps.setBoolean(11, entry.runIfAheadFails());
-            ps.setString(12, entry.aheadJobId());
-            ps.setString(13, truncate(entry.heldReason()));
-            ps.setString(14, entry.startedJobId());
-            ps.setTimestamp(15, timestamp(entry.queuedAt()));
-            ps.setTimestamp(16, timestamp(entry.changedAt()));
-            ps.setString(17, entry.changedBy());
+            ps.setString(12, entry.triggerReason());
+            ps.setString(13, entry.aheadJobId());
+            ps.setString(14, truncate(entry.heldReason()));
+            ps.setString(15, entry.startedJobId());
+            ps.setTimestamp(16, timestamp(entry.queuedAt()));
+            ps.setTimestamp(17, timestamp(entry.changedAt()));
+            ps.setString(18, entry.changedBy());
             ps.executeUpdate();
             return true;
         } catch (SQLException e) {
@@ -195,8 +197,8 @@ public class BranchQueueStore extends ControllerDatabase {
                 rs.getString("repo_url"), rs.getString("branch"), rs.getString("description"),
                 rs.getString("submitted_by"), rs.getString("submit_body"),
                 QueuedJob.State.valueOf(rs.getString("state")), rs.getBoolean("asked_to_queue"),
-                rs.getBoolean("run_if_ahead_fails"), rs.getString("ahead_job_id"), rs.getString("held_reason"),
-                rs.getString("started_job_id"), instant(rs.getTimestamp("queued_at")),
+                rs.getBoolean("run_if_ahead_fails"), rs.getString("trigger_reason"), rs.getString("ahead_job_id"),
+                rs.getString("held_reason"), rs.getString("started_job_id"), instant(rs.getTimestamp("queued_at")),
                 instant(rs.getTimestamp("changed_at")), rs.getString("changed_by"));
     }
 
