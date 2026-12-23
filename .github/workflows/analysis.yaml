@@ -2294,6 +2294,55 @@ jobs:
           fi
           python3 scripts/vendor-promotion-log.py check
 
+  # ─── Private Reference Check ───────────────────────────────────────
+  # A public repository's pull request is public text: its title, description
+  # and commit messages must not name or link a private repository or product
+  # (a dependent repository's pull request never points back at a private main
+  # repository's). tools/ci/check_private_references.py reads the pull request
+  # live, so an edited description is judged as it stands at run time. The
+  # private repositories come from configuration (the AR_PRIVATE_REPOSITORIES
+  # and AR_PRIVATE_PRODUCT_NAMES variables, never written into this repository)
+  # and from GitHub, which is asked about every repository the text links. The
+  # job prints only the place and kind of a finding, never the text. Runs on
+  # every pull request with no path gate: description text has no path. The
+  # script comes from the default branch when it is there, so a branch cannot
+  # change the check that judges it.
+  private-reference-check:
+    name: Private reference check
+    needs: changes
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout the default branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: trusted
+
+      - name: Checkout the pull request head
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: head
+
+      - name: Check the pull request text
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          AR_PRIVATE_REPOSITORIES: ${{ vars.AR_PRIVATE_REPOSITORIES }}
+          AR_PRIVATE_PRODUCT_NAMES: ${{ vars.AR_PRIVATE_PRODUCT_NAMES }}
+        run: |
+          SCRIPT=trusted/tools/ci/check_private_references.py
+          if [ ! -f "${SCRIPT}" ]; then
+            echo "::notice::The default branch has no check_private_references.py yet; running this head's copy"
+            SCRIPT=head/tools/ci/check_private_references.py
+          fi
+          python3 "${SCRIPT}" "${PR_NUMBER}"
+
   # ─── Python Unit Tests ─────────────────────────────────────────────
   # Runs the unittest suites that live alongside Python code under tools/.
   # Currently covers:
@@ -2720,6 +2769,11 @@ jobs:
     if: needs.changes.result == 'success' && github.event_name != 'deployment'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
+    # packages: write lets master's push run publish the images it rehearsed
+    # (the "Publish the rehearsed images" step); a pull request run never does.
+    permissions:
+      contents: read
+      packages: write
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
@@ -2751,6 +2805,37 @@ jobs:
           FLEET_BIND_ADDR: 127.0.0.1
           DEPLOY_WAIT_TIMEOUT: '900'
         run: ./flowtree/runtime/rebuild.sh --rehearse --agents
+
+      # Only in master's push run, the run the deploy gate reads: push the
+      # controller-stack images this job just built and preflighted, and record
+      # their content digests in the manifest the deploy ships
+      # (docs/ci/deployment.md). The registry login lives in a throwaway
+      # DOCKER_CONFIG that is deleted when the step ends; the token is read
+      # from stdin and never printed.
+      - name: Publish the rehearsed images
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REGISTRY_USER: ${{ github.actor }}
+          REPOSITORY_OWNER: ${{ github.repository_owner }}
+          IMAGE_MANIFEST: ${{ runner.temp }}/rehearsed-images/rehearsed-images.manifest
+        run: |
+          DOCKER_CONFIG="$(mktemp -d "${RUNNER_TEMP}/registry-login.XXXXXX")"
+          export DOCKER_CONFIG
+          trap 'rm -rf "${DOCKER_CONFIG}"' EXIT
+          printf '%s' "${REGISTRY_TOKEN}" \
+            | docker login ghcr.io --username "${REGISTRY_USER}" --password-stdin >/dev/null
+          OWNER="$(printf '%s' "${REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          ./flowtree/runtime/rebuild.sh --publish="ghcr.io/${OWNER}/flowtree"
+
+      - name: Upload the rehearsed image manifest
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rehearsed-images
+          path: ${{ runner.temp }}/rehearsed-images/rehearsed-images.manifest
+          if-no-files-found: error
+          overwrite: true
 
   # ─── Flowtree Tests ────────────────────────────────────────────────
   # Runs in parallel with the test matrix after the validation gates.
@@ -6639,6 +6724,7 @@ jobs:
       - duplicate-code-check
       - checkstyle
       - vendor-promotion-log
+      - private-reference-check
       - python-tests
       - python-evals
       - agent-volume-isolation
@@ -6677,6 +6763,7 @@ jobs:
           CHECKSTYLE_RESULT: ${{ needs.checkstyle.result }}
           CHECKSTYLE_PASSED: ${{ needs.checkstyle.outputs.passed }}
           VENDOR_PROMOTION_LOG_RESULT: ${{ needs.vendor-promotion-log.result }}
+          PRIVATE_REFERENCE_RESULT: ${{ needs.private-reference-check.result }}
           PYTHON_TESTS_RESULT: ${{ needs.python-tests.result }}
           PYTHON_EVALS_RESULT: ${{ needs.python-evals.result }}
           AGENT_VOLUME_ISOLATION_RESULT: ${{ needs.agent-volume-isolation.result }}
@@ -6722,6 +6809,7 @@ jobs:
           check_job "test-timeout-check"      "$TEST_TIMEOUT_RESULT"
           check_job "duplicate-code-check"    "$DUPLICATE_CODE_RESULT"
           check_job "vendor-promotion-log"    "$VENDOR_PROMOTION_LOG_RESULT"
+          check_job "private-reference-check" "$PRIVATE_REFERENCE_RESULT"
           check_job "python-tests"            "$PYTHON_TESTS_RESULT"
           check_job "python-evals"            "$PYTHON_EVALS_RESULT"
           check_job "agent-volume-isolation"  "$AGENT_VOLUME_ISOLATION_RESULT"
@@ -6767,6 +6855,7 @@ jobs:
           echo "| duplicate-code-check | ${{ needs.duplicate-code-check.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| checkstyle | ${{ needs.checkstyle.result }} (passed=${{ needs.checkstyle.outputs.passed }}) |" >> "$GITHUB_STEP_SUMMARY"
           echo "| vendor-promotion-log | ${{ needs.vendor-promotion-log.result }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| private-reference-check | ${{ needs.private-reference-check.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| python-tests | ${{ needs.python-tests.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| python-evals | ${{ needs.python-evals.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| agent-volume-isolation | ${{ needs.agent-volume-isolation.result }} |" >> "$GITHUB_STEP_SUMMARY"
