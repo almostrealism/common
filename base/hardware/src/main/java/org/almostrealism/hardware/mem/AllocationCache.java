@@ -16,7 +16,7 @@
 
 package org.almostrealism.hardware.mem;
 
-import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.error.Try;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -170,7 +170,7 @@ public class AllocationCache<H> {
 			releases.add(() -> release.accept(handle));
 		}
 
-		Destroyable.releaseAll(releases);
+		Try.runAll(releases);
 	}
 
 	/**
