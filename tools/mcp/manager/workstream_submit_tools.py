@@ -1003,7 +1003,7 @@ def workstream_submit_task(
         collision = _detect_submit_collision(
             archived_target, archived_ws, repo_url, target_branch)
         if collision:
-            return _collision_rejection(collision)
+            return submit_preflight.collision_refusal(collision)
     server._audit("workstream_submit_task", workstream_id=workstream_id,
            target_branch=target_branch, repo_url=repo_url,
            create_workstream_if_missing=create_workstream_if_missing,
@@ -1554,65 +1554,3 @@ def _detect_submit_collision(resolved_ws_id: str, resolved_ws, repo_url: str,
     if not blocking_jobs and not labels:
         return None
     return {"jobs": blocking_jobs, "labels": labels, "pr": pr}
-
-
-def _collision_rejection(descriptor: dict) -> dict:
-    """Build the refusal returned when a submission would collide.
-
-    Named in the style of ``_operator_only_rejection`` /
-    ``_pr_instruction_rejection``: it explains the collision and lists the
-    in-flight jobs and any agent-dispatched PR labels. It offers
-    ``queue_on_branch`` first, the controller-held queue that runs the job
-    after the in-flight work; ``concurrent_on_branch`` is named only as the
-    way to run beside it.
-
-    Args:
-        descriptor: The descriptor from :func:`_detect_submit_collision`.
-
-    Returns:
-        dict with ok=False, an error naming the collision, and next_steps.
-    """
-    jobs = descriptor.get("jobs") or []
-    labels = descriptor.get("labels") or []
-    pr = descriptor.get("pr")
-    lines = [
-        "Submission refused: the target branch already has work in flight "
-        "that the new job would collide with. Two jobs on the same branch produce "
-        "overlapping commits and wasted runs.",
-    ]
-    if jobs:
-        lines.append("")
-        lines.append("In-flight jobs:")
-        for job in jobs:
-            age = job.get("ageText")
-            age_part = f", {age}" if age else ""
-            lines.append(
-                f"  - {job.get('jobId')} ({job.get('state')}{age_part}): "
-                f"{job.get('description')}")
-    if labels and pr:
-        lines.append("")
-        lines.append(
-            f"Pull request #{pr.get('number')} ({pr.get('url')}) carries "
-            f"agent-dispatched label(s): {', '.join(labels)}. This means CI "
-            "already sent an agent to work this branch.")
-    lines.append("")
-    lines.append(
-        "To run the new work after the in-flight work, resubmit with "
-        "queue_on_branch=true: the controller queues it behind that work and "
-        "starts it when the branch is free (add run_if_ahead_fails=true to start "
-        "it even if the job ahead fails). Otherwise wait until that job has "
-        "finished (workstream_get_job reports a terminal status) and submit "
-        "then. A LOST job blocks too: the controller "
-        "can still dispatch it to a worker or re-dispatch it on restart. Only if "
-        "the two jobs touch disjoint files and may run at the same time, "
-        "resubmit with concurrent_on_branch=true.")
-    return {
-        "ok": False,
-        "refusal": "collision",
-        "error": "\n".join(lines),
-        "next_steps": [
-            "Resubmit with queue_on_branch=true to run after the in-flight work.",
-            "Only if the jobs may run at the same time on this branch, resubmit "
-            "with concurrent_on_branch=true.",
-        ],
-    }
