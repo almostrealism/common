@@ -90,6 +90,9 @@ public class MemoryIntegration implements JobCompletionListener, ConsoleFeatures
     /** Returns the channel registry, or {@code null} when none is open. */
     public ChannelRegistry getChannels() { return channels; }
 
+    /** Returns the syndication ledger, or {@code null} until {@link #openChannels(File)}. */
+    public SyndicationLedger getLedger() { return ledger; }
+
     /**
      * Opens the channel registry in the controller's data directory, closing
      * any registry opened earlier.

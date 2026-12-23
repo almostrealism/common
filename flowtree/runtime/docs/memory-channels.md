@@ -121,8 +121,17 @@ endpoint's notifier registry through `MemoryIntegration`. It:
   `AR_MANAGER_URL`, authenticated with `AR_MANAGER_SYNDICATION_TOKEN`. A failed call is
   retried once after `SyndicationListener.RETRY_DELAY`, on the same worker rather than
   through the queue;
-- records the outcome (`stored`, `nothing`, `failed`, ...) in the ledger, and alerts after
-  `SyndicationListener.FAILURE_ALERT_THRESHOLD` consecutive failures in a workspace.
+- records the outcome (`stored`, `nothing`, `failed`, ...) and the synthesis cost in the
+  ledger, and alerts after `SyndicationListener.FAILURE_ALERT_THRESHOLD` consecutive failures
+  in a workspace. `job_syndicate` returns `cost_usd`: `0.0` when it made no synthesis, the
+  cost the inference provider stated otherwise, and `null` when the backend states none. A
+  retried call records the sum of both attempts, or no cost when either is unknown.
+
+The throughput report (`GET /api/throughput/window`, the `throughput_window` tool) reads the
+ledger through `SyndicationLedger.window` into a `syndication` section: counts by outcome and
+the summed cost, in total and per workspace, counted in the window containing the claim time.
+A job stopped by the limit or dropped spent nothing; any other row without a recorded cost is
+unknown, and `costCoverage` says how many costs are known instead of counting them as zero.
 
 `job_syndicate` reads the job's prompt, diff, commit and pull request, asks the inference
 model whether anything is worth telling the channel, and stores the answer as a channel
