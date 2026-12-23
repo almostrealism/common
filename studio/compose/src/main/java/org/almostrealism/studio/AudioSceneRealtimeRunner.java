@@ -611,7 +611,7 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 				OperationList tick = new OperationList("AudioScene RealTime Runner Tick");
 
 				// OUTSIDE LOOP: Reset buffer frame index and prepare pattern data
-				tick.add(() -> () -> bufferFrameIndex.setMem(0, 0));
+				tick.add(a(cp(bufferFrameIndex), c(0.0)));
 				tick.add(clockSync);
 				for (PatternAudioBuffer renderCell : scene.getRenderCells()) {
 					tick.add(renderCell.prepareBatch());
@@ -956,7 +956,7 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 			@Override
 			public Supplier<Runnable> tick() {
 				OperationList tick = new OperationList("AudioScene PDSL RealTime Runner Tick");
-				tick.add(() -> () -> bufferFrameIndex.setMem(0, 0));
+				tick.add(a(cp(bufferFrameIndex), c(0.0)));
 				tick.add(clockSync);
 				tick.add(left.automationRefresh());
 				tick.add(right.automationRefresh());
