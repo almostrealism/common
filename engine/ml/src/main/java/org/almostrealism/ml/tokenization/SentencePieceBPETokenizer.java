@@ -44,7 +44,7 @@ import java.util.Set;
  *
  * <p>The vocabulary and merge list are read from the binary written by
  * {@code engine/ml/scripts/export_tokenizer.py}, not from {@code tokenizer.json}. A 256k
- * vocabulary is tens of megabytes of JSON and this module has no JSON parser, so the
+ * vocabulary is tens of megabytes of JSON that would be parsed again on every load, so the
  * conversion happens once, in Python, into a length-prefixed format {@link DataInputStream}
  * can read directly. Length prefixes rather than delimiters are required because the
  * vocabulary contains tokens that are runs of newlines and runs of {@code U+2581}.</p>

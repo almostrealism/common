@@ -16,6 +16,7 @@
 
 package org.almostrealism.music.pattern;
 
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.compute.Process;
 import io.almostrealism.relation.Producer;
@@ -520,7 +521,7 @@ public class PatternSystemManager implements NoteSourceProvider, CodeFeatures, D
 	 * another thread either finishes against live memory or is rejected.</p>
 	 *
 	 * <p>The list is detached before any manager is destroyed, and every manager is
-	 * released through {@link Destroyable#releaseAll(Iterable)} so that one failing
+	 * released through {@link Try#runAll(Iterable)} so that one failing
 	 * teardown neither leaves the later managers allocated nor prevents the list from
 	 * being emptied; the first failure is rethrown with any later ones attached as
 	 * suppressed.</p>
@@ -529,7 +530,7 @@ public class PatternSystemManager implements NoteSourceProvider, CodeFeatures, D
 		List<PatternLayerManager> removed = new ArrayList<>(patterns);
 		patterns.clear();
 		patternGeneration++;
-		Destroyable.releaseAll(removed.stream()
+		Try.runAll(removed.stream()
 				.map(manager -> (Runnable) manager::destroy)
 				.collect(Collectors.toList()));
 	}
@@ -546,14 +547,14 @@ public class PatternSystemManager implements NoteSourceProvider, CodeFeatures, D
 	 * garbage collector's reference queue.</p>
 	 *
 	 * <p>The pattern release and the volume release are independent, so they are
-	 * aggregated with {@link Destroyable#releaseAll(Iterable)}: the volume is freed even
+	 * aggregated with {@link Try#runAll(Iterable)}: the volume is freed even
 	 * when {@link #clear()} reports a teardown failure, and that original failure is the
 	 * one rethrown (with any volume-release failure attached as suppressed).</p>
 	 */
 	@Override
 	public void destroy() {
 		Destroyable.super.destroy();
-		Destroyable.releaseAll(List.of(this::clear, () -> {
+		Try.runAll(List.of(this::clear, () -> {
 			if (volume != null) {
 				volume.destroy();
 				volume = null;

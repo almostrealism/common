@@ -588,19 +588,33 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 	 */
 	@Override
 	public Semaphore submit(Semaphore dependsOn) {
+		return dispatch(dependsOn).getSemaphore();
+	}
+
+	/**
+	 * Dispatches this operation, with no arguments, ordered after {@code dependsOn}, under this
+	 * operation's {@link #getComputeRequirements() compute requirements}, and returns the details
+	 * of the dispatch once it has been issued, without waiting for it to complete.
+	 *
+	 * <p>This is the single step behind {@link #submit(Semaphore)}. A subclass whose submission
+	 * must also act on the dispatch (registering work on its completion, for example) calls this
+	 * rather than repeating the dispatch, so every submission runs under the same requirements.
+	 * The dispatch has been issued ({@link AcceleratedProcessDetails#awaitReady()}) when this
+	 * returns, so an operation chained after it is encoded after it.</p>
+	 *
+	 * @param dependsOn completion that must fire before the dispatch reads memory, or
+	 *                  {@code null} to begin a chain
+	 * @return the details of the issued dispatch, carrying its completion
+	 */
+	protected AcceleratedProcessDetails dispatch(Semaphore dependsOn) {
 		try {
 			if (getComputeRequirements() != null) {
 				Hardware.getLocalHardware().getComputer().pushRequirements(getComputeRequirements());
 			}
 
 			AcceleratedProcessDetails process = apply(null, new Object[0], dependsOn);
-
-			// Ensure this operation is encoded/dispatched before returning, so a subsequent
-			// chained operation is encoded after it (preserving order). The completion wait
-			// itself stays deferred — that is what the returned semaphore carries.
 			process.awaitReady();
-
-			return process.getSemaphore();
+			return process;
 		} finally {
 			if (getComputeRequirements() != null) {
 				Hardware.getLocalHardware().getComputer().popRequirements();

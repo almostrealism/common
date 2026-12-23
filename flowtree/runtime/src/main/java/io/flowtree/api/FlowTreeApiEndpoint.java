@@ -222,13 +222,16 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
     /** Reads request bodies for every route, including PATCH bodies NanoHTTPD discards. */
     private final RequestBodyReader bodyReader = new RequestBodyReader();
 
+    /** Builds the {@code 400} response every route returns for a request it rejects. */
+    private final BadRequestResponder badRequest = new BadRequestResponder();
+
     /**
      * The SMS alerting surface: {@code POST /api/alerts} and the inbound
      * SignalWire webhook, with the recipient directory and opt-out state they
      * share. Starts with an empty directory so the alert route answers
      * coherently before {@link #setAlertRecipients(AlertRecipients)} is called.
      */
-    private final AlertEndpoints alertEndpoints = new AlertEndpoints(bodyReader::read);
+    private final AlertEndpoints alertEndpoints = new AlertEndpoints(bodyReader, badRequest);
 
     /**
      * Handles {@code /api/stats}, the active-job listing, and heartbeat
@@ -265,7 +268,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      * picked up without reconstructing the handler.
      */
     private final ThroughputQueryHandler throughputQueryHandler =
-            new ThroughputQueryHandler(() -> statsQueryHandler.store());
+            new ThroughputQueryHandler(() -> statsQueryHandler.store(), badRequest);
 
     /** The kill switch for automated submissions and its config endpoint. */
     private final AutomatedJobsSwitch automatedJobs = new AutomatedJobsSwitch();
@@ -364,9 +367,9 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         notifiers.addCompletionListener(memory);
         this.githubProxyHandler = new GitHubProxyHandler(githubOrgTokens);
         this.settledCiHandler = new SettledCiHandler(notifiers::workstreamFor, githubProxyHandler, bodyReader);
-        this.runnerQueryHandler = new RunnerQueryHandler(new RunnerMonitor(githubProxyHandler));
+        this.runnerQueryHandler = new RunnerQueryHandler(new RunnerMonitor(githubProxyHandler), badRequest);
         this.autoPrPublisher = new AutoPullRequestPublisher(githubProxyHandler);
-        this.secretsHandler = new SecretsRequestHandler(notifiers);
+        this.secretsHandler = new SecretsRequestHandler(notifiers, bodyReader, badRequest);
         this.jobQueryHandler = new JobQueryHandler(this.notifiers, () -> statsQueryHandler);
         this.githubWebhook = new GitHubWebhookHandler(notifiers, bodyReader);
         this.blockedRerun = new BlockedJobRerun(
@@ -499,7 +502,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      */
     public void setTrackerService(String url, String authToken) {
         this.tracker = new TrackerService(url, authToken);
-        this.trackerQueryHandler = new TrackerQueryHandler(tracker, notifiers);
+        this.trackerQueryHandler = new TrackerQueryHandler(tracker, notifiers, badRequest);
         githubWebhook.setTracker(tracker);
     }
 
@@ -745,14 +748,14 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         if (Method.GET.equals(method) && "/api/tracker/claimable".equals(uri)) {
             return trackerQueryHandler == null
                     ? errorResponse("tracker service not configured")
-                    : trackerQueryHandler.handleClaimable(session, this::errorResponse);
+                    : trackerQueryHandler.handleClaimable(session);
         }
 
         if (Method.POST.equals(method) && "/api/tracker/claim".equals(uri)) {
             return trackerQueryHandler == null
                     ? newFixedLengthResponse(Response.Status.SERVICE_UNAVAILABLE, "application/json",
                             "{\"ok\":false,\"error\":\"tracker service not configured\"}")
-                    : trackerQueryHandler.handleClaim(bodyReader.read(session), this::errorResponse);
+                    : trackerQueryHandler.handleClaim(bodyReader.read(session));
         }
 
         if (Method.GET.equals(method) && uri.startsWith("/api/stats")) {
@@ -760,7 +763,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         }
 
         if (Method.GET.equals(method) && "/api/throughput/window".equals(uri)) {
-            return throughputQueryHandler.handleWindow(session, this::errorResponse);
+            return throughputQueryHandler.handleWindow(session);
         }
 
         if (Method.GET.equals(method) && "/api/workstreams".equals(uri)) {
@@ -800,7 +803,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         }
 
         if (Method.GET.equals(method) && uri.startsWith("/api/runners")) {
-            return runnerQueryHandler.handle(session, method, uri, this::errorResponse);
+            return runnerQueryHandler.handle(session, method, uri);
         }
 
         Response workspaceConfigResp = workspaceConfigHandler().handleIfMatches(uri, session);
@@ -871,7 +874,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
 
         if (uri.startsWith("/api/secrets") && (Method.GET.equals(method)
                 || Method.PUT.equals(method) || Method.DELETE.equals(method))) {
-            return secretsHandler.handle(session, method, uri, bodyReader::read, this::errorResponse);
+            return secretsHandler.handle(session, method, uri);
         }
 
         return newFixedLengthResponse(Response.Status.NOT_FOUND,
@@ -1089,7 +1092,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         int delaySeconds = JsonFieldExtractor.extractInt(body, "delaySeconds");
 
         // No bypass exists for any of these checks; see TestExecutionLimitsSubmissionValidator.
-        Response testLimitsRejection = new TestExecutionLimitsSubmissionValidator(this::log, this::errorResponse)
+        Response testLimitsRejection = new TestExecutionLimitsSubmissionValidator(badRequest, console())
                 .validate(workstreamId, command, postCompletionCommand, prompt);
         if (testLimitsRejection != null) {
             return testLimitsRejection;
@@ -1457,9 +1460,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      * Creates an error response with the specified message.
      */
     private Response errorResponse(String message) {
-        String json = "{\"ok\":false,\"error\":\"" + JsonFieldExtractor.escapeJson(message) + "\"}";
-        return newFixedLengthResponse(Response.Status.BAD_REQUEST,
-                "application/json", json);
+        return badRequest.respond(message);
     }
 
     /**
@@ -1499,8 +1500,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      * notifiers and listener. See {@link WorkstreamLifecycleHandler}.
      */
     private WorkstreamLifecycleHandler lifecycleHandler() {
-        return new WorkstreamLifecycleHandler(notifiers, listener, bodyReader::read,
-                this::errorResponse, this::log);
+        return new WorkstreamLifecycleHandler(notifiers, listener, bodyReader, badRequest);
     }
 
     /**
@@ -1538,8 +1538,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      * @return a fresh handler reading and recording through {@link #blockReports}
      */
     private BlockedEndpointHandler blockedEndpointHandler() {
-        return new BlockedEndpointHandler(blockReports, blockedRerun, bodyReader::read,
-                this::errorResponse, this::log);
+        return new BlockedEndpointHandler(blockReports, blockedRerun, bodyReader, badRequest);
     }
 
     /**
@@ -1563,7 +1562,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      *         registries
      */
     private MailboxEndpointHandler mailboxEndpointHandler() {
-        return new MailboxEndpointHandler(notifiers, mailboxes, this::errorResponse);
+        return new MailboxEndpointHandler(notifiers, mailboxes, badRequest);
     }
 
     /**
@@ -1583,13 +1582,13 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
     /** Handles {@code GET /api/stats}. Delegates to {@link StatsQueryHandler}. */
     private Response handleStatsQuery(IHTTPSession session) {
         if ("/api/stats/daily".equals(session.getUri())) {
-            return statsQueryHandler.handleDaily(session, this::errorResponse);
+            return statsQueryHandler.handleDaily(session, badRequest);
         }
-        return statsQueryHandler.handle(session, this::errorResponse);
+        return statsQueryHandler.handle(session, badRequest);
     }
 
     /** Handles requests to {@code /api/github/proxy} by forwarding them to {@link GitHubProxyHandler}. */
     private Response handleGitHubProxy(IHTTPSession session, Method method) {
-        return githubProxyHandler.handle(session, method, bodyReader::read, this::errorResponse);
+        return githubProxyHandler.handle(session, method, bodyReader, badRequest);
     }
 }

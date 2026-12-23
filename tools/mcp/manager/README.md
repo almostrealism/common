@@ -136,6 +136,46 @@ resolved issues). Requires `security_events: write` permission on the PAT.
 
 ### Tier 3: GitHub
 
+#### The GitHub credential and the permissions each read needs
+
+ar-manager holds no GitHub token. Every request goes through the controller's
+`/api/github/proxy`, which authenticates with the token configured for the
+repository's org (`githubOrgs` in the controller's `workstreams.yaml`,
+`GitHubProxyHandler`). Every repository of one org is read with the same
+token. On a public repository GitHub answers most reads whatever that token
+grants, so a missing read permission shows only on a private repository: there
+the endpoint answers HTTP 403 "Resource not accessible by personal access
+token". A fine-grained token needs these repository permissions on every
+repository of the workspace:
+
+| Permission | Endpoints | Used by |
+|------------|-----------|---------|
+| Actions: Read-only | `GET …/actions/runs`, `GET …/actions/runs/{run_id}/jobs`, job logs, artifacts | `github_pr_check_status`, `merge_readiness`, the workflow-run tools |
+| Checks: Read-only | `GET …/commits/{ref}/check-runs` | `github_pr_check_status`, `github_pr_labels` (`merge_readiness`) |
+| Commit statuses: Read-only | `GET …/commits/{ref}/status` | `github_pr_check_status`, `github_pr_labels` (`merge_readiness`) |
+| Metadata: Read-only | `GET …/branches/{branch}`, `GET …/rules/branches/{branch}` (the base branch's required checks) | `merge_readiness` |
+| Pull requests: Read-only | `GET …/pulls…`, `GET …/issues/{number}/comments` | the PR read tools |
+| Pull requests: Read and write | `POST`/`PATCH …/pulls…`, `POST …/issues/{number}/comments` | `github_create_pr`, `github_update_pr`, `github_set_pr_state`, `github_pr_reply`, `github_pr_comment` |
+
+A refused request names what it lacked: the error carries `permission_error`,
+`endpoint`, `missing_permission` and `repository`
+(`github_api.permission_error`, from the `ENDPOINT_PERMISSIONS` table). That
+is a setting the owner changes once on the org's token; retrying does not help.
+
+When the check runs are refused but the workflow runs can be read,
+`github_pr_check_status` and `merge_readiness` derive the head's CI from the
+head's workflow runs and the jobs of each (`github_check_status.read_head`),
+and `ci_source` says which signal was used (`check_runs`, `workflow_jobs`,
+`workflow_runs`, `commit_status` or `none`). A pass is reported only when it
+was observed on the head commit: a run for an older commit is `stale`, a run
+or job still running is `pending`, and a skipped job that is a required check
+of the base branch (classic protection or a ruleset), a required check that
+never ran, or a skipped job while the required checks cannot be read is
+`unconfirmed`. A check-run listing that was read but came back incomplete or
+malformed never falls back. Merge readiness reports CI "could only be partly
+read" only when no confirming source could be read, and then names every
+missing permission in the blocker.
+
 | Tool | Scope | Description |
 |------|-------|-------------|
 | `github_pr_find` | github | Find a PR by branch/number |
@@ -143,6 +183,7 @@ resolved issues). Requires `security_events: write` permission on the PAT.
 | `github_pr_review_comments` | github | Get review thread comments on a PR (unresolved by default; pass `include_resolved=true` for resolved threads too, `full_history=true` with `offset`/`limit` to page through every comment) |
 | `github_pr_conversation` | github | Get the issue-style conversation comments on a PR |
 | `github_pr_reply` | github | Reply to a PR review thread |
+| `github_pr_comment` | github | Post a top-level comment on a PR's conversation (the write counterpart of `github_pr_conversation`), through `POST /repos/{owner}/{repo}/issues/{number}/comments`. The body is screened for private links and attribution credits before anything reaches GitHub, direct `org`/`repo` addressing passes the workspace scope gate, and a comment on an archived workstream's round is refused |
 | `github_pr_check_status` | github | Get CI/check status for a PR head commit, with the derived `merge_readiness` (draft, labels, head CI, unresolved threads, companion PRs) |
 | `github_pr_labels` | github | Read a PR's labels, draft status, merge state (merged, merged_at, base_branch) and derived `merge_readiness` by number (read-only). `draft` is `null` when GitHub did not report it as a boolean. `ready_to_merge` needs an open (`state` exactly `open`), non-draft PR with readable labels carrying a `ci:` stage from the labeller (none reads as `ci_in_progress`), fully readable passing CI on the head, GitHub mergeability computed, reported mergeable and neither conflicted, branch-protection blocked nor `unstable`, and no unresolved thread or blocking stage on it or a companion PR; every page of check runs is read (a listing short of its reported total, a null or negative `total_count`, a run with no readable status or conclusion, or an unreadable workflow-runs answer, is incomplete) and only the newest attempt of each check counts, an incomplete review-thread answer reads as unreadable, and a dependent repository the caller's scope leaves unread, or a `dependentRepos` that is not a list of strings, blocks (`merge_readiness.py`) |
 | `github_list_workflow_runs` | github | Search GitHub Actions workflow runs (by workflow/branch/event/status) |
@@ -238,8 +279,8 @@ workspace naming the org. A dependent repository listed twice in different
 letter case is read once. A dependent repository that is not hosted on GitHub
 is skipped.
 
-The write tools that carry prose — `github_create_pr`, `github_update_pr` and
-`github_pr_reply` — refuse a title, body or comment that carries a private link
+The write tools that carry prose — `github_create_pr`, `github_update_pr`,
+`github_pr_reply` and `github_pr_comment` — refuse a title, body or comment that carries a private link
 (a claude.ai page link, a bare session id, or an attribution trailer) before the
 controller proxy is called. Detection (`private_link_detector.py`) normalises
 the text first (Unicode NFKC, zero-width removal, URL and HTML-entity decoding,

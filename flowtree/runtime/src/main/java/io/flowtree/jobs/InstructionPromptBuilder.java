@@ -917,7 +917,8 @@ public class InstructionPromptBuilder {
         if (workstreamUrl != null && !workstreamUrl.isEmpty()) {
             sb.append("You can read and respond to GitHub PR review comments using ");
             sb.append("github_pr_find, github_pr_review_comments, github_pr_reviews, ");
-            sb.append("github_pr_conversation, and github_pr_reply. ");
+            sb.append("github_pr_conversation, and github_pr_reply; github_pr_comment posts a ");
+            sb.append("top-level comment on a PR's conversation when there is no thread to reply to. ");
             sb.append("Use these to check for code review feedback and address it. ");
             sb.append("Pass include_resolved=true to github_pr_review_comments to also see ");
             sb.append("comments on threads that have already been marked resolved -- the default ");

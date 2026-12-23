@@ -18,6 +18,7 @@ package org.almostrealism.audio;
 
 import io.almostrealism.code.Computation;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Lifecycle;
 import io.almostrealism.relation.Evaluable;
@@ -500,7 +501,7 @@ public class WaveOutput implements Lifecycle, Destroyable, CodeFeatures {
 	 * A buffer supplied by the caller is left to the caller.
 	 *
 	 * <p>The writers, the channel-producer views and the owned buffer are released through
-	 * {@link Destroyable#releaseAll} so that a failure releasing one does not strand the rest;
+	 * {@link Try#runAll} so that a failure releasing one does not strand the rest;
 	 * in particular the owned buffer is released even when an earlier view release fails.</p>
 	 */
 	@Override
@@ -513,7 +514,7 @@ public class WaveOutput implements Lifecycle, Destroyable, CodeFeatures {
 		if (ownedData != null) releases.add(ownedData::destroy);
 
 		try {
-			Destroyable.releaseAll(releases);
+			Try.runAll(releases);
 		} finally {
 			channels = null;
 			data = null;
