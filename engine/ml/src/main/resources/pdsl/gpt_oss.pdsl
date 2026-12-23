@@ -1,0 +1,99 @@
+/**
+ * gpt-oss decoder: the whole forward pass of one token, from its embedding to one score per
+ * vocabulary entry, for the open-weight gpt-oss models (gpt-oss-20b and gpt-oss-120b).
+ *
+ * Each layer is a pre-norm residual attention stage followed by a pre-norm residual
+ * mixture-of-experts stage (gpt_oss_block). What distinguishes the architecture:
+ *
+ *   - Grouped-query attention with a bias on every projection (q, k, v and o), and one learned
+ *     attention sink per query head: a logit each head's softmax includes with no value attached
+ *     (attention_sink and attend_with_sinks in attention.pdsl).
+ *   - The layers alternate between attention over a sliding window of the last
+ *     settings.sliding_window tokens (even layers) and attention over the whole sequence (odd
+ *     layers). A sliding-window layer is given key/value caches of settings.sliding_rows rows
+ *     (the window, or seq_len when that is shorter), which cache_write treats as a ring, so it
+ *     attends to exactly its window; a full layer's caches
+ *     hold seq_len rows. The model iterates over the layers in pairs, so the configuration must
+ *     alternate strictly, starting with a sliding layer (GptOssConfig checks this).
+ *   - Rotary position embedding with YaRN context extension (yarn_rope_freqs), whose table also
+ *     carries YaRN's attention scaling.
+ *   - A router with a bias choosing settings.experts_per_token experts by their logits, gated by
+ *     the softmax over the chosen logits alone; each expert is a clamped SwiGLU over a fused,
+ *     interleaved gate/up projection, with biases (clamped_swiglu in feed_forward.pdsl).
+ *   - An untied output projection, lm_head.
+ *
+ * The checkpoint is read with the published tensor names, except that each layer's experts are a
+ * group of numbered members (mlp.experts.<e>.gate_up_proj.weight and .bias,
+ * mlp.experts.<e>.down_proj.weight and .bias), not the published stacked and quantized tensors.
+ * GptOssCheckpoint decodes the published tensors and presents them that way.
+ *
+ * Arguments:
+ *   settings  heads, kv_heads, head_size, layers, seq_len, sliding_rows, hidden_dim,
+ *             experts_per_token, swiglu_alpha, swiglu_limit, epsilon and the rotary settings
+ *             rope_theta, rope_factor, rope_original_context, rope_beta_fast, rope_beta_slow
+ *   weights   the checkpoint: model.layers, model.norm and lm_head
+ *   position  the index of the current token in the sequence
+ */
+
+import "/pdsl/attention.pdsl"
+import "/pdsl/feed_forward.pdsl"
+
+/**
+ * One gpt-oss decoder layer: [1, dim] -> [1, dim]. rows is the number of key/value cache rows:
+ * the sliding window for a sliding-window layer, seq_len for a full-attention layer. block is
+ * the layer's weights and rope the rotary table every layer shares.
+ *
+ *   accum   attention_sink(...)              rmsnorm + attention with sinks    [1, dim]
+ *   accum   rmsnorm(post_attention_layernorm)                                  [1, dim]
+ *           mixture experts by top_k_router  the chosen experts' clamped SwiGLU
+ *                                            outputs, summed with their gates   [1, dim]
+ */
+layer gpt_oss_block(settings: model_settings, block: checkpoint, rows: int,
+                    rope: weight, position: scalar) {
+    // Residual attention with sinks over the layer's window (or the whole sequence).
+    accum {
+        attention_sink(settings.heads, settings.kv_heads, settings.head_size, rows,
+                       block.input_layernorm.weight,
+                       block.self_attn.q_proj.weight,
+                       block.self_attn.k_proj.weight,
+                       block.self_attn.v_proj.weight,
+                       block.self_attn.o_proj.weight,
+                       block.self_attn.q_proj.bias,
+                       block.self_attn.k_proj.bias,
+                       block.self_attn.v_proj.bias,
+                       block.self_attn.o_proj.bias,
+                       block.self_attn.sinks,
+                       rope, position, settings.epsilon,
+                       zeros([rows, settings.heads * settings.head_size]),
+                       zeros([rows, settings.heads * settings.head_size]))
+    }
+
+    // Residual mixture of experts over the normalized stream.
+    accum {
+        rmsnorm(block.post_attention_layernorm.weight, settings.epsilon)
+        mixture block.mlp.experts as expert by top_k_router(block.mlp.router.weight,
+                                                            block.mlp.router.bias,
+                                                            settings.experts_per_token, true) {
+            clamped_swiglu(expert.gate_up_proj.weight, expert.gate_up_proj.bias,
+                           expert.down_proj.weight, expert.down_proj.bias,
+                           settings.hidden_dim, settings.swiglu_alpha, settings.swiglu_limit)
+        }
+    }
+}
+
+model gpt_oss(settings: model_settings, weights: checkpoint, position: scalar) {
+    let rope = yarn_rope_freqs(settings.rope_theta, settings.head_size, settings.seq_len,
+                               settings.rope_factor, settings.rope_original_context,
+                               settings.rope_beta_fast, settings.rope_beta_slow)
+
+    // Layers alternate: a sliding-window layer, then a full-attention layer.
+    for pair in 0..settings.layers / 2 {
+        gpt_oss_block(settings, weights.model.layers[2 * pair], settings.sliding_rows,
+                      rope, position)
+        gpt_oss_block(settings, weights.model.layers[2 * pair + 1], settings.seq_len,
+                      rope, position)
+    }
+
+    rmsnorm(weights.model.norm.weight, settings.epsilon)
+    dense(weights.lm_head.weight)
+}

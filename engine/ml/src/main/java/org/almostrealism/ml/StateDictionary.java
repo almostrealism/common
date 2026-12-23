@@ -426,6 +426,24 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	}
 
 	/**
+	 * Returns a weight, requiring it to have a given shape: a checkpoint's published shape, for
+	 * example, before its contents are read in a particular layout.
+	 *
+	 * @param key      the weight's name
+	 * @param expected the shape it must have
+	 * @return the weight
+	 * @throws IllegalArgumentException if there is no such weight, or it has another shape
+	 */
+	public PackedCollection require(String key, TraversalPolicy expected) {
+		PackedCollection weight = require(key);
+		if (!weight.getShape().equalsIgnoreAxis(expected)) {
+			throw new IllegalArgumentException(key + " is " + weight.getShape() + ", not " + expected);
+		}
+
+		return weight;
+	}
+
+	/**
 	 * Returns the weights under one name of this dictionary's dotted hierarchy, as a dictionary
 	 * of its own whose keys omit that name: in a checkpoint, {@code group("model")} holds
 	 * {@code layers.0.mlp.up_proj.weight} for {@code model.layers.0.mlp.up_proj.weight}. The
@@ -492,6 +510,43 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 		encodings.keySet().removeAll(replacements.keySet());
 		encodings.putAll(replacements.sourceEncodings);
 		return new StateDictionary(overlaid, encodings, false);
+	}
+
+	/**
+	 * Returns this dictionary with some weights taken out and others put in under new names: the
+	 * layout a model reads, when a checkpoint publishes the same tensors in another one. A checkpoint
+	 * that stores every expert of a layer as one stacked (and perhaps quantized) tensor, for example,
+	 * is read by a mixture as a group of numbered members; the stacked tensors are removed and each
+	 * member's rows of their decoded form are added under the member's names.
+	 *
+	 * <p>The result is a non-owning view like an {@link #overlay}: it copies no tensor and destroying
+	 * it releases nothing. This dictionary keeps owning its tensors, the caller keeps owning the
+	 * added ones, and both must outlive every model built from the view.</p>
+	 *
+	 * @param removed the names of this dictionary's weights the view leaves out
+	 * @param added   the weights the view adds, by name
+	 * @return the restructured dictionary
+	 * @throws IllegalArgumentException if a removed name is not a weight of this dictionary, or an
+	 *                                  added name is one this dictionary keeps
+	 */
+	public StateDictionary restructured(Set<String> removed, Map<String, PackedCollection> added) {
+		for (String key : removed) {
+			require(key);
+		}
+
+		for (String key : added.keySet()) {
+			if (weights.containsKey(key) && !removed.contains(key)) {
+				throw new IllegalArgumentException("Cannot add " + key + ": the dictionary already holds it");
+			}
+		}
+
+		Map<String, PackedCollection> restructured = new HashMap<>(weights);
+		restructured.keySet().removeAll(removed);
+		restructured.putAll(added);
+		Map<String, NumberSystem> encodings = new HashMap<>(sourceEncodings);
+		encodings.keySet().removeAll(removed);
+		encodings.keySet().removeAll(added.keySet());
+		return new StateDictionary(restructured, encodings, false);
 	}
 
 	/**

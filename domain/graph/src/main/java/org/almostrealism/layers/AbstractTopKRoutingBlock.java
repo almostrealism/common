@@ -17,6 +17,7 @@
 package org.almostrealism.layers;
 
 import io.almostrealism.collect.TraversalPolicy;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.model.DefaultBlock;
 
@@ -44,18 +45,25 @@ public abstract class AbstractTopKRoutingBlock extends DefaultBlock implements M
 	/** The number of members the router chooses among. */
 	protected final int members;
 
+	/** One score offset per member, {@code [members]}, added to every row's scores; or {@code null}. */
+	protected final PackedCollection bias;
+
 	/**
 	 * Creates the routing stage for an input of the given shape, which it passes through unchanged.
+	 * A row's score for a member is {@code router @ row}, plus that member's entry of {@code bias}
+	 * when there is one: the scores of a linear router layer with a bias.
 	 *
 	 * @param inputShape  the input shape
 	 * @param router      the router weights, {@code [members, width]}
+	 * @param bias        the router bias, {@code [members]}, or {@code null} for none
 	 * @param k           how many members each row is routed to
 	 * @param renormalize whether the gates are normalized over each row's chosen members only
-	 * @throws IllegalArgumentException if the router is not two-dimensional, or {@code k} is not
-	 *                                  between one and the number of members
+	 * @throws IllegalArgumentException if the router is not two-dimensional, the bias does not hold
+	 *                                  one value per member, or {@code k} is not between one and the
+	 *                                  number of members
 	 */
-	protected AbstractTopKRoutingBlock(TraversalPolicy inputShape, PackedCollection router, int k,
-									   boolean renormalize) {
+	protected AbstractTopKRoutingBlock(TraversalPolicy inputShape, PackedCollection router,
+									   PackedCollection bias, int k, boolean renormalize) {
 		super(inputShape, inputShape);
 
 		if (router.getShape().getDimensions() != 2) {
@@ -69,9 +77,29 @@ public abstract class AbstractTopKRoutingBlock extends DefaultBlock implements M
 					+ " members cannot route to " + k + " of them");
 		}
 
+		if (bias != null && bias.getShape().getTotalSize() != members) {
+			throw new IllegalArgumentException("A router bias of shape " + bias.getShape()
+					+ " does not hold one value for each of " + members + " members");
+		}
+
 		this.router = router;
+		this.bias = bias;
 		this.k = k;
 		this.renormalize = renormalize;
+	}
+
+	/**
+	 * Returns the router's scores with its bias added: {@code scores} holds {@code rows} rows of one
+	 * score per member, and the bias is added to every row. Without a bias the scores are returned
+	 * as they are.
+	 *
+	 * @param scores the unbiased scores, {@code rows * members} values
+	 * @param rows   the number of routed rows the scores hold
+	 * @return the biased scores, in the shape of {@code scores}
+	 */
+	protected CollectionProducer biased(CollectionProducer scores, int rows) {
+		if (bias == null) return scores;
+		return scores.add(repeat(rows, reshape(shape(members), cp(bias))).reshape(scores.getShape()));
 	}
 
 	/**

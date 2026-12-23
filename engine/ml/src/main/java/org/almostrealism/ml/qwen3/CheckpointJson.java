@@ -21,7 +21,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.function.Predicate;
+import java.util.stream.StreamSupport;
 
 /**
  * Strict readers for the JSON files a Hugging Face checkpoint publishes beside its weights
@@ -34,7 +37,7 @@ import java.util.function.Predicate;
  * value to have the JSON type the field is published with, and rejects anything else with an
  * {@link IllegalArgumentException} naming the field.</p>
  */
-final class CheckpointJson {
+public final class CheckpointJson {
 	/** Parses the checkpoint's JSON files. */
 	private static final ObjectMapper JSON = new ObjectMapper();
 
@@ -49,7 +52,7 @@ final class CheckpointJson {
 	 * @throws IOException if the file cannot be read or is not JSON
 	 * @throws IllegalArgumentException if the file is empty or its top level is not an object
 	 */
-	static JsonNode read(Path file) throws IOException {
+	public static JsonNode read(Path file) throws IOException {
 		JsonNode root = JSON.readTree(file.toFile());
 		if (root == null || !root.isObject()) {
 			throw new IllegalArgumentException(file + " does not hold a JSON object");
@@ -66,7 +69,7 @@ final class CheckpointJson {
 	 * @return the field's value
 	 * @throws IllegalArgumentException if the field is absent or not an object
 	 */
-	static JsonNode object(JsonNode parent, String field) {
+	public static JsonNode object(JsonNode parent, String field) {
 		return require(parent, field, JsonNode::isObject, "an object");
 	}
 
@@ -78,7 +81,7 @@ final class CheckpointJson {
 	 * @return the field's value
 	 * @throws IllegalArgumentException if the field is absent, not an integer, or out of range
 	 */
-	static int integer(JsonNode parent, String field) {
+	public static int integer(JsonNode parent, String field) {
 		return require(parent, field, v -> v.isIntegralNumber() && v.canConvertToInt(),
 				"an integer").intValue();
 	}
@@ -91,7 +94,7 @@ final class CheckpointJson {
 	 * @return the field's value
 	 * @throws IllegalArgumentException if the field is absent or not a number
 	 */
-	static double number(JsonNode parent, String field) {
+	public static double number(JsonNode parent, String field) {
 		return require(parent, field, JsonNode::isNumber, "a number").doubleValue();
 	}
 
@@ -103,7 +106,7 @@ final class CheckpointJson {
 	 * @return the field's value
 	 * @throws IllegalArgumentException if the field is absent or not a boolean
 	 */
-	static boolean bool(JsonNode parent, String field) {
+	public static boolean bool(JsonNode parent, String field) {
 		return require(parent, field, JsonNode::isBoolean, "a boolean").booleanValue();
 	}
 
@@ -116,7 +119,7 @@ final class CheckpointJson {
 	 * @return the field's value, or false when it is absent
 	 * @throws IllegalArgumentException if the field is present but not a boolean
 	 */
-	static boolean optionalBool(JsonNode parent, String field) {
+	public static boolean optionalBool(JsonNode parent, String field) {
 		return parent.has(field) && bool(parent, field);
 	}
 
@@ -128,8 +131,27 @@ final class CheckpointJson {
 	 * @return the field's value
 	 * @throws IllegalArgumentException if the field is absent or not a string
 	 */
-	static String text(JsonNode parent, String field) {
+	public static String text(JsonNode parent, String field) {
 		return require(parent, field, JsonNode::isTextual, "a string").textValue();
+	}
+
+	/**
+	 * Returns a field whose value is a JSON array of strings, such as the per-layer
+	 * {@code layer_types} of a decoder that alternates attention kinds.
+	 *
+	 * @param parent the object holding the field
+	 * @param field  the field's name
+	 * @return the strings, in order
+	 * @throws IllegalArgumentException if the field is absent, not an array, or holds anything
+	 *                                  other than strings
+	 */
+	public static List<String> texts(JsonNode parent, String field) {
+		JsonNode array = require(parent, field,
+				v -> v.isArray() && StreamSupport.stream(v.spliterator(), false).allMatch(JsonNode::isTextual),
+				"an array of strings");
+		List<String> values = new ArrayList<>();
+		array.forEach(v -> values.add(v.textValue()));
+		return values;
 	}
 
 	/**

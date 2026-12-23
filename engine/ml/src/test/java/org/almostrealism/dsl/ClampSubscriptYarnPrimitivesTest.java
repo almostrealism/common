@@ -1,0 +1,184 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+package org.almostrealism.dsl;
+
+import io.almostrealism.collect.TraversalPolicy;
+import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.ml.RotationFeatures;
+import org.almostrealism.ml.StateDictionary;
+import org.almostrealism.model.CompiledModel;
+import org.almostrealism.model.Model;
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
+import org.junit.Test;
+
+import java.util.HashMap;
+import java.util.Map;
+
+/**
+ * Tests of general primitives first needed by the gpt-oss decoder: {@code clamp}, subscripting a
+ * weight group by member index, and YaRN's rotary frequencies ({@code yarn_rope_freqs} and
+ * {@link RotationFeatures#computeYarnInvFreq}).
+ */
+public class ClampSubscriptYarnPrimitivesTest extends TestSuiteBase implements RotationFeatures {
+	/** Layers over one input row of four values. */
+	private static final String SOURCE = String.join("\n",
+			"layer both() { clamp(-1.0, 2.0) }",
+			"layer above() { clamp(null, 1.0) }",
+			"layer below() { clamp(0.5, null) }",
+			"layer pick(weights: checkpoint, i: int) { dense(weights.layers[i].w) }",
+			"layer last(weights: checkpoint) { dense(weights.layers[2 * 1].w) }",
+			"layer yarn(seq_len: int, position: scalar) {",
+			"    let table = yarn_rope_freqs(150000.0, 8, seq_len, 32.0, 4096, 32.0, 1.0)",
+			"    rope_rotation(1, 8, table, position)",
+			"}");
+
+	/** clamp bounds every value on both sides, or one side when the other bound is null. */
+	@Test(timeout = 120000)
+	public void clampBoundsValues() {
+		PackedCollection input = pack(-3.0, 0.75, 1.5, 5.0);
+		assertLayer("both", new HashMap<>(), input, new double[] {-1.0, 0.75, 1.5, 2.0});
+		assertLayer("above", new HashMap<>(), input, new double[] {-3.0, 0.75, 1.0, 1.0});
+		assertLayer("below", new HashMap<>(), input, new double[] {0.5, 0.75, 1.5, 5.0});
+	}
+
+	/**
+	 * A weight group subscripted by an index, or by an expression, is that member: each layer of a
+	 * three-member group is an identity scaled by its index plus one, so the output names the
+	 * member that was read.
+	 */
+	@Test(timeout = 120000)
+	public void weightGroupSubscriptSelectsMember() {
+		Map<String, PackedCollection> weights = new HashMap<>();
+		for (int m = 0; m < 3; m++) {
+			weights.put("layers." + m + ".w", identity(4).multiply(m + 1).evaluate());
+		}
+
+		PackedCollection input = pack(1.0, -2.0, 0.5, 3.0);
+		double[] values = input.toArray();
+		try (StateDictionary group = new StateDictionary(weights)) {
+			for (int m = 0; m < 3; m++) {
+				Map<String, Object> args = new HashMap<>();
+				args.put("weights", group);
+				args.put("i", m);
+				double[] expected = new double[4];
+				for (int i = 0; i < 4; i++) expected[i] = (m + 1) * values[i];
+				assertLayer("pick", args, input, expected);
+			}
+
+			Map<String, Object> args = new HashMap<>();
+			args.put("weights", group);
+			assertLayer("last", args, input, new double[] {3.0, -6.0, 1.5, 9.0});
+
+			args.put("i", 3);
+			try {
+				new PdslLoader().buildLayer(new PdslLoader().parse(SOURCE), "pick", shape(1, 4), args);
+				Assert.fail("member 3 of a three-member group was accepted");
+			} catch (PdslParseException expected) {
+				Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("No member 3"));
+			}
+		}
+	}
+
+	/**
+	 * YaRN keeps the frequencies of pairs that turn more than {@code betaFast} times over the
+	 * original context, divides by the factor those that turn fewer than {@code betaSlow} times, and
+	 * moves linearly between the two; with a factor of one it is the ordinary rotary embedding.
+	 */
+	@Test(timeout = 120000)
+	public void yarnFrequenciesFollowTheirDefinition() {
+		int dim = 64;
+		double theta = 150000;
+		double factor = 32.0;
+		double[] base = computeInvFreq(dim, theta).evaluate().toArray();
+		double[] yarn = computeYarnInvFreq(dim, theta, factor, 4096, 32.0, 1.0).evaluate().toArray();
+		double[] identity = computeYarnInvFreq(dim, theta, 1.0, 4096, 32.0, 1.0).evaluate().toArray();
+
+		double low = dim / 2.0 * Math.log(4096 / (2 * Math.PI * 32.0)) / Math.log(theta);
+		double high = dim / 2.0 * Math.log(4096 / (2 * Math.PI * 1.0)) / Math.log(theta);
+		boolean kept = false;
+		boolean divided = false;
+		boolean between = false;
+		for (int i = 0; i < dim / 2; i++) {
+			double expectedBase = 1.0 / Math.pow(theta, 2.0 * i / dim);
+			Assert.assertEquals(expectedBase, base[i], 1e-6 * expectedBase);
+			double ramp = Math.max(0.0, Math.min(1.0, (i - low) / (high - low)));
+			double expected = expectedBase * (1 - ramp) + expectedBase / factor * ramp;
+			Assert.assertEquals("pair " + i, expected, yarn[i], 1e-6 * expectedBase);
+			Assert.assertEquals("pair " + i, base[i], identity[i], 1e-6 * expectedBase);
+			kept |= ramp == 0.0;
+			divided |= ramp == 1.0;
+			between |= ramp > 0.0 && ramp < 1.0;
+		}
+
+		Assert.assertTrue("the test covers kept, divided and interpolated pairs", kept && divided && between);
+		Assert.assertEquals(0.1 * Math.log(factor) + 1.0, yarnConcentration(factor), 1e-12);
+		Assert.assertEquals(1.0, yarnConcentration(1.0), 0.0);
+	}
+
+	/**
+	 * The PDSL primitive yarn_rope_freqs is the table computeYarnRopeFreqs computes: a head of
+	 * eight rotated at position three by that table, read through rope_rotation, is the split-half
+	 * rotation by the table's cosines and sines, which already carry YaRN's attention scaling.
+	 */
+	@Test(timeout = 120000)
+	public void yarnRopeFreqsPrimitiveMatchesTable() {
+		int position = 3;
+		double[] table = computeYarnRopeFreqs(8, 8, 150000.0, 32.0, 4096, 32.0, 1.0).evaluate().toArray();
+		PackedCollection input = pack(1.0, -0.5, 0.25, 2.0, -1.5, 0.75, 1.25, -2.0);
+		double[] values = input.toArray();
+		double[] expected = new double[8];
+		for (int i = 0; i < 4; i++) {
+			double cos = table[(position * 4 + i) * 2];
+			double sin = table[(position * 4 + i) * 2 + 1];
+			expected[i] = values[i] * cos - values[i + 4] * sin;
+			expected[i + 4] = values[i + 4] * cos + values[i] * sin;
+		}
+
+		Map<String, Object> args = new HashMap<>();
+		args.put("seq_len", 8);
+		args.put("position", p(pack(position)));
+		assertLayer("yarn", args, input, expected);
+		Assert.assertEquals("cos at position zero is the concentration", yarnConcentration(32.0), table[0], 1e-6);
+		Assert.assertEquals("sin at position zero is zero", 0.0, table[1], 1e-6);
+	}
+
+	/**
+	 * Builds a layer of {@link #SOURCE}, runs it on one row and compares its output.
+	 *
+	 * @param name     the layer
+	 * @param args     its arguments
+	 * @param input    the input row
+	 * @param expected the expected output row
+	 */
+	private void assertLayer(String name, Map<String, Object> args, PackedCollection input, double[] expected) {
+		PdslLoader loader = new PdslLoader();
+		TraversalPolicy row = shape(1, input.getShape().getTotalSize());
+		Model model = new Model(row);
+		model.add(loader.buildLayer(loader.parse(SOURCE), name, row, args));
+		CompiledModel compiled = model.compile(false);
+		try {
+			double[] output = compiled.forward(input.reshape(row)).toArray();
+			Assert.assertEquals(expected.length, output.length);
+			for (int i = 0; i < expected.length; i++) {
+				Assert.assertEquals(name + " [" + i + "]", expected[i], output[i], 1e-6);
+			}
+		} finally {
+			compiled.destroy();
+		}
+	}
+}

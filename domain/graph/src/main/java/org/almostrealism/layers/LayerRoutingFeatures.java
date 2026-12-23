@@ -264,7 +264,26 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 	 */
 	default TopKRoutingBlock topKRouting(TraversalPolicy inputShape, PackedCollection router, int k,
 										 boolean renormalize) {
-		return new TopKRoutingBlock(inputShape, router, k, renormalize);
+		return topKRouting(inputShape, router, null, k, renormalize);
+	}
+
+	/**
+	 * Creates the routing stage of a sparse mixture of experts whose router is a linear layer with a
+	 * bias: each member's score is {@code router @ input} plus that member's entry of {@code bias}.
+	 * Otherwise as {@link #topKRouting(TraversalPolicy, PackedCollection, int, boolean)}.
+	 *
+	 * @param inputShape   the input shape, whose total size is the router's input width
+	 * @param router       the router weights, {@code [members, width]}
+	 * @param bias         the router bias, {@code [members]}, or {@code null} for none
+	 * @param k            how many members each input is routed to
+	 * @param renormalize  whether the gates are normalized over the chosen members only
+	 * @return the routing stage
+	 * @throws IllegalArgumentException if the shapes do not agree, or {@code k} is not between one
+	 *                                  and the number of members
+	 */
+	default TopKRoutingBlock topKRouting(TraversalPolicy inputShape, PackedCollection router,
+										 PackedCollection bias, int k, boolean renormalize) {
+		return new TopKRoutingBlock(inputShape, router, bias, k, renormalize);
 	}
 
 	/**
@@ -284,7 +303,26 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 	 */
 	default SequenceTopKRoutingBlock sequenceTopKRouting(TraversalPolicy inputShape, PackedCollection router,
 														 int k, boolean renormalize) {
-		return new SequenceTopKRoutingBlock(inputShape, router, k, renormalize);
+		return sequenceTopKRouting(inputShape, router, null, k, renormalize);
+	}
+
+	/**
+	 * Creates the routing stage of a sparse mixture of experts over every row of a sequence, whose
+	 * router is a linear layer with a bias added to every row's scores. Otherwise as
+	 * {@link #sequenceTopKRouting(TraversalPolicy, PackedCollection, int, boolean)}.
+	 *
+	 * @param inputShape   the input shape, a whole number of router-width rows
+	 * @param router       the router weights, {@code [members, width]}
+	 * @param bias         the router bias, {@code [members]}, or {@code null} for none
+	 * @param k            how many members each row is routed to
+	 * @param renormalize  whether the gates are normalized over each row's chosen members only
+	 * @return the routing stage
+	 * @throws IllegalArgumentException if the shapes do not agree, or {@code k} is not between one
+	 *                                  and the number of members
+	 */
+	default SequenceTopKRoutingBlock sequenceTopKRouting(TraversalPolicy inputShape, PackedCollection router,
+														 PackedCollection bias, int k, boolean renormalize) {
+		return new SequenceTopKRoutingBlock(inputShape, router, bias, k, renormalize);
 	}
 
 	/**

@@ -169,7 +169,8 @@ public class TransformerConfig {
 	 * derived head size (see {@link #derivedHeadSize(int, int)}) requires that division.
 	 *
 	 * @throws IllegalArgumentException if any size other than {@link #layerCount} is not positive,
-	 *                                  or if {@link #layerCount} is negative
+	 *                                  if {@link #layerCount} is negative, or if the query heads
+	 *                                  do not divide evenly into groups, one per key/value head
 	 */
 	private void validate() {
 		if (dim <= 0 || hiddenDim <= 0 || headCount <= 0 || kvHeadCount <= 0 || vocabSize <= 0 || seqLen <= 0) {
@@ -184,6 +185,11 @@ public class TransformerConfig {
 
 		if (headSize <= 0) {
 			throw new IllegalArgumentException("headSize must be positive, not " + headSize);
+		}
+
+		if (headCount % kvHeadCount != 0) {
+			throw new IllegalArgumentException(headCount + " query heads cannot be grouped evenly over "
+					+ kvHeadCount + " key/value heads");
 		}
 	}
 

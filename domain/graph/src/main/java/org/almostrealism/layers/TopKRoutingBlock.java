@@ -74,7 +74,24 @@ public class TopKRoutingBlock extends AbstractTopKRoutingBlock {
 	 */
 	public TopKRoutingBlock(TraversalPolicy inputShape, PackedCollection router, int k,
 							boolean renormalize) {
-		super(inputShape, router, k, renormalize);
+		this(inputShape, router, null, k, renormalize);
+	}
+
+	/**
+	 * Creates the routing stage for an input of the given shape, whose router adds a bias to every
+	 * member's score.
+	 *
+	 * @param inputShape  the input shape, whose total size is the router's input width
+	 * @param router      the router weights, {@code [members, width]}
+	 * @param bias        the router bias, {@code [members]}, or {@code null} for none
+	 * @param k           how many members each input is routed to
+	 * @param renormalize whether the gates are normalized over the chosen members only
+	 * @throws IllegalArgumentException if the shapes do not agree, or {@code k} is not between one
+	 *                                  and the number of members
+	 */
+	public TopKRoutingBlock(TraversalPolicy inputShape, PackedCollection router, PackedCollection bias,
+							int k, boolean renormalize) {
+		super(inputShape, router, bias, k, renormalize);
 
 		if (inputShape.getTotalSize() != getRouterWidth()) {
 			throw new IllegalArgumentException("A router of width " + getRouterWidth()
@@ -130,8 +147,8 @@ public class TopKRoutingBlock extends AbstractTopKRoutingBlock {
 	/** {@inheritDoc} */
 	@Override
 	protected Supplier<Runnable> forwardPush(Producer<PackedCollection> in) {
-		CollectionProducer scores = matmul(p(router), reshape(shape(getRouterWidth()), in))
-				.reshape(shape(members)).traverse(0);
+		CollectionProducer scores = biased(matmul(p(router), reshape(shape(getRouterWidth()), in))
+				.reshape(shape(members)), 1).traverse(0);
 		CollectionProducer positions = indicesOfMax(scores, k);
 		CollectionProducer top = rows(shape(k, 1), reshape(shape(members, 1), scores), positions)
 				.reshape(shape(k)).traverse(0);

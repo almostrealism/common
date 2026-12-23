@@ -136,6 +136,7 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 			case "sum_channels": return callSumChannels(args);
 			case "capture": return callCapture(producerArg(args, 0, 1, "capture"));
 			case "top_k_router": return callTopKRouter(args);
+			case "clamp": return callClamp(args);
 			case "cache_write": return callCacheRow("cache_write", args, this::cacheWrite);
 			case "cache_read": return callCacheRow("cache_read", args, this::cacheRead);
 			case "scaled_dot_product": return callScaledDotProduct(args, consumedBranchOperands);
@@ -607,25 +608,66 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 	}
 
 	/**
-	 * Builds the router of a {@code mixture}: {@code top_k_router(weights, k, renormalize)}, where
-	 * {@code weights} is {@code [members, width]}, {@code k} is how many members each input goes to,
-	 * and {@code renormalize} says whether the gates are normalized over the chosen members alone.
+	 * Builds the router of a {@code mixture}: {@code top_k_router(weights, k, renormalize)} or
+	 * {@code top_k_router(weights, bias, k, renormalize)}, where {@code weights} is
+	 * {@code [members, width]}, the optional {@code bias} is one {@code [members]} score offset per
+	 * member ({@code null} for none), {@code k} is how many members each input goes to, and
+	 * {@code renormalize} says whether the gates are normalized over the chosen members alone.
 	 *
 	 * @param args the evaluated arguments
 	 * @return the router, a build-time value
-	 * @throws PdslParseException if the arguments are not a weight tensor, a count and a boolean
+	 * @throws PdslParseException if the arguments are not a weight tensor, an optional bias tensor,
+	 *                            a count and a boolean
 	 */
 	private PdslRouter callTopKRouter(List<Object> args) {
-		if (args.size() != 3 || !(args.get(0) instanceof PackedCollection)
-				|| !(args.get(2) instanceof Boolean)) {
-			throw new PdslParseException("top_k_router() expects (weights, k, renormalize), got " + args);
+		int kIndex = args.size() - 2;
+		boolean biased = args.size() == 4;
+		if ((args.size() != 3 && !biased) || !(args.get(0) instanceof PackedCollection)
+				|| (biased && args.get(1) != null && !(args.get(1) instanceof PackedCollection))
+				|| !(args.get(args.size() - 1) instanceof Boolean)) {
+			throw new PdslParseException("top_k_router() expects (weights, k, renormalize) or "
+					+ "(weights, bias, k, renormalize), got " + args);
 		}
-		return new PdslRouter((PackedCollection) args.get(0), PdslPrimitiveContext.toInt(args.get(1)),
-				(Boolean) args.get(2));
+		return new PdslRouter((PackedCollection) args.get(0),
+				biased ? (PackedCollection) args.get(1) : null,
+				PdslPrimitiveContext.toInt(args.get(kIndex)),(Boolean) args.get(args.size() - 1));
 	}
 
 	/**
-	 * Builds a dense (fully-connected) layer block from weight and optional bias arguments.
+	 * Builds a layer factory that limits every element of its input to an interval,
+	 * {@code clamp(min, max)}: an element below {@code min} becomes {@code min} and one above
+	 * {@code max} becomes {@code max}. Either bound may be {@code null}, leaving that side
+	 * unbounded, as for a gated activation that limits only its largest values.
+	 *
+	 * @param args {@code (min, max)}, each a number or {@code null}
+	 * @return a factory that creates the clamp for any input shape
+	 * @throws PdslParseException if there are not two arguments, both bounds are {@code null}, or
+	 *                            {@code min} exceeds {@code max}
+	 */
+	private Function<TraversalPolicy, CellularLayer> callClamp(List<Object> args) {
+		if (args.size() != 2 || (args.get(0) == null && args.get(1) == null)) {
+			throw new PdslParseException("clamp() expects (min, max) with at least one bound, got " + args);
+		}
+
+		Double min = args.get(0) == null ? null : toDouble(args.get(0));
+		Double max = args.get(1) == null ? null : toDouble(args.get(1));
+		if (min != null && max != null && min > max) {
+			throw new PdslParseException("clamp() minimum " + min + " exceeds its maximum " + max);
+		}
+
+		return inputShape -> layer("clamp", inputShape, inputShape, input -> {
+			CollectionProducer value = c(input).each();
+			if (min != null) value = max(value, c(min));
+			if (max != null) value = min(value, c(max));
+			return value;
+		});
+	}
+
+	/**
+	 * Builds a dense (fully-connected) layer block from weight and optional bias arguments. When
+	 * either is a producer, such as a {@code mixture} member's chosen tensor, both are operands of
+	 * the layer computed when it runs rather than registered weights; a {@code null} bias adds
+	 * nothing.
 	 *
 	 * @param args Evaluated arguments: weight tensor, and optionally bias tensor
 	 * @return A dense {@link Block}
@@ -635,6 +677,10 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 			return dense((Producer<PackedCollection>) args.get(0));
 		} else if (args.size() == 1) {
 			return dense((PackedCollection) args.get(0));
+		} else if (args.size() == 2
+				&& (args.get(0) instanceof Producer || args.get(1) instanceof Producer)) {
+			return dense(normalizeToProducer(args.get(0), null, "dense() weight"),
+					args.get(1) == null ? null : normalizeToProducer(args.get(1), null, "dense() bias"));
 		} else if (args.size() == 2) {
 			return dense(
 					(PackedCollection) args.get(0),

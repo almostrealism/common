@@ -339,6 +339,12 @@ is always a built-in call: `scale(...)`, `dense(...)`, and so on.
 needs `channels` in scope. Under vectorized `for each channel` it yields the whole bank. It is not
 a general indexing operator.
 
+`g[i]` on a weight group (a `checkpoint` value, or a group reached from one) is the group's member
+at position `i` in its member order (`WeightGroup.member`), numbered members in numeric order: so
+`weights.model.layers[2 * pair + 1]` is the odd layer of a pair. An index outside the group is a
+parse error naming it. This is how a model whose layers differ by position (gpt-oss alternates
+sliding-window and full attention) iterates over its layers with `for`.
+
 ## Name resolution and scope
 
 **Scopes.** Every `buildLayer` or `buildModel` call is one *build*. It has a **program scope**,
@@ -414,7 +420,7 @@ layer block_with_imports(size: int) {
 
 ## Builtin catalog
 
-The 43 built-ins dispatched by `PdslBuiltins` (package-private). These are the domain-agnostic
+The 44 built-ins dispatched by `PdslBuiltins` (package-private). These are the domain-agnostic
 core, available to every program. The attention and rotary position primitives of the
 machine-learning engine are an extension, cataloged under
 [The machine-learning extension](#the-machine-learning-extension). The interpreter itself evaluates
@@ -433,7 +439,7 @@ means neither the code nor a test settles it.
 
 | Builtin | Call forms | Input → output | Lowers to | Gradient |
 |---------|------------|----------------|-----------|----------|
-| `dense` | `dense(w)`, `dense(w, b)` | `[..., in]` → `[..., out]`, with `w` `[out, in]` | `LayerFeatures.dense` | input: passes; `w`, `b`: trains (registered weights). In `dense(w)`, `w` may instead be a producer, such as a `mixture` member's chosen weight: it is then an operand computed when the layer runs, and constant (not a registered weight) |
+| `dense` | `dense(w)`, `dense(w, b)` | `[..., in]` → `[..., out]`, with `w` `[out, in]` | `LayerFeatures.dense` | input: passes; `w`, `b`: trains (registered weights). In either form, `w` and `b` may instead be producers, such as a `mixture` member's chosen weight and bias: they are then operands computed when the layer runs, and constant (not registered weights) |
 | `embedding` | `embedding(table)` | token ids of any shape `s` → `s` with a trailing `dim` axis (`[seq_len]` → `[seq_len, dim]`); each id is replaced by its row of the `[vocab, dim]` `table` | `LayerFeatures.embedding` | ids: none (they are indices); `table`: trains (registered weight; each position's gradient accumulates into the row it selected, `EmbeddingLogSoftmaxPrimitivesTest.embeddingAccumulatesEveryPositionsGradientIntoItsRow`) |
 | `conv1d` | `conv1d(w, b, stride, padding)`, `conv1d(w, stride, padding)` | `[batch, in_ch, len]` → `[batch, out_ch, len']`, with `w` `[out_ch, in_ch, kernel]` | `ConvolutionLayerFeatures.convolution1d` | input: passes; `w`, `b`: trains (registered weights); no PDSL gradient test |
 | `conv2d` | `conv2d(w, b, stride, padding)`, `conv2d(w, stride, padding)` | `[batch, in_ch, h, w]` → `[batch, out_ch, (h + 2 * padding - kernel) / stride + 1, (w + 2 * padding - kernel) / stride + 1]`, with `w` `[out_ch, in_ch, kernel, kernel]`; PyTorch's `Conv2d(in_ch, out_ch, kernel, stride, padding)` | `ConvolutionLayerFeatures.convolution2d(TraversalPolicy, PackedCollection, PackedCollection, int, int, ...)` | input: passes; `w`, `b`: trains (registered weights); no PDSL gradient test |
@@ -448,6 +454,7 @@ means neither the code nor a test settles it.
 | `gelu` | `gelu()` | preserved; the tanh approximation, PyTorch's `GELU(approximate="tanh")` | `ActivationFeatures.gelu` | input: passes |
 | `gelu_erf` | `gelu_erf()` | preserved; the exact form `0.5 · x · (1 + erf(x / √2))`, PyTorch's default `GELU()` and Hugging Face's `"gelu"` | `ActivationFeatures.geluErf` (`erf` is `CollectionFeatures.erf`, absolute error below 1.5e-7) | input: passes |
 | `sigmoid` | `sigmoid()` | preserved | `ActivationFeatures.sigmoid` | input: passes |
+| `clamp` | `clamp(min, max)` (either bound may be `null` for no bound on that side) | preserved; every element is bounded to `[min, max]` | `PdslBuiltins.callClamp` (`layer` around `max`/`min`) | input: passes where the bound is not active (`ClampSubscriptYarnPrimitivesTest.clampBoundsValues` checks the values only) |
 | `tanh_act` | `tanh_act()` | preserved | `ActivationFeatures.tanh` | input: passes |
 | `cos` | `cos()` | preserved; applies cosine element-wise | `PdslBuiltins.callTrigonometric` (`layer` around `cos`) | input: passes (the cosine producer defines its own derivative) |
 | `sin` | `sin()` | preserved; applies sine element-wise | `PdslBuiltins.callTrigonometric` (`layer` around `sin`) | input: passes (the sine producer defines its own derivative) |
@@ -494,7 +501,7 @@ part of a backward pass.
 | `range` | `range(source, [shape], offset)` | a zero-copy `PackedCollection` view | `PackedCollection.range` | not a graph value; a view of `source` that trains with `source` wherever it is used as a weight |
 | `zeros` | `zeros([shape])` | a new zero-filled `PackedCollection`, one per call | `PackedCollection` + `clear()` | not a graph value (state storage) |
 | `sinusoids` | `sinusoids(length, channels)` (`channels` even, at least 4) | the producer of the `[length, channels]` sinusoidal position table: row `p` holds `sin(p · wᵢ)` then `cos(p · wᵢ)`, `wᵢ = 10000^(−i / (channels/2 − 1))`, the table of the Transformer and of Whisper-style audio encoders | `LayerFeatures.sinusoidalPositions` | constant: a producer computed when the stage that reads it runs |
-| `top_k_router` | `top_k_router(w, k, renormalize)`, with `w` `[members, width]` | a `PdslRouter`, used only after `by` in a `mixture`: it scores every member with `w @ input`, chooses the `k` highest (ties to the lower position, `CollectionFeatures.indicesOfMax`), and gates them with the softmax of their scores, over every member or, when `renormalize` is `true`, over the chosen `k` alone | `LayerRoutingFeatures.topKRouting` | input: passes the incoming gradient through unchanged, so layers before a `mixture` train; `w` and the discrete top-k selection: none — the scores and gate weights are written as a side effect and do not train |
+| `top_k_router` | `top_k_router(w, k, renormalize)`, `top_k_router(w, b, k, renormalize)`, with `w` `[members, width]` and `b` `[members]` | a `PdslRouter`, used only after `by` in a `mixture`: it scores every member with `w @ input` (plus `b` when given), chooses the `k` highest (ties to the lower position, `CollectionFeatures.indicesOfMax`), and gates them with the softmax of their scores, over every member or, when `renormalize` is `true`, over the chosen `k` alone | `LayerRoutingFeatures.topKRouting` | input: passes the incoming gradient through unchanged, so layers before a `mixture` train; `w` and the discrete top-k selection: none — the scores and gate weights are written as a side effect and do not train |
 
 ## Extending PDSL
 
@@ -573,6 +580,7 @@ same purpose, and normalizes its tensor arguments through `PdslPrimitiveContext.
 | `split_half_rope` | `split_half_rope(heads, head_size)` | total `heads * head_size` → `[heads, head_size / 2, 2]` | `AttentionFeatures.reshapeToSplitHalfRope` | input: not verified |
 | `merge_half_rope` | `merge_half_rope(heads, head_size)`, which returns a `Block` | `[heads, head_size / 2, 2]` → `[heads, head_size]` | `AttentionFeatures.reshapeFromSplitHalfRope` | input: not verified |
 | `rope_freqs` | `rope_freqs(theta, head_size, seq_len)`, a build-time value | `CollectionProducer` `[seq_len, head_size / 2, 2]` | `RotationFeatures.computeRopeFreqs` | constant |
+| `yarn_rope_freqs` | `yarn_rope_freqs(theta, head_size, seq_len, factor, original_context, beta_fast, beta_slow)`, a build-time value | `CollectionProducer` `[seq_len, head_size / 2, 2]`: the table of YaRN-extended frequencies, its entries multiplied by YaRN's attention scaling `0.1 ln(factor) + 1` | `RotationFeatures.computeYarnRopeFreqs` | constant (`ClampSubscriptYarnPrimitivesTest`) |
 
 ## Errors and diagnostics
 
@@ -801,9 +809,9 @@ Each limit below is recorded with its evidence. Fixing any of them changes this 
 - **Several built-ins cast instead of normalizing.** `conv1d`, `conv2d`, `conv_transpose1d`, `rmsnorm`,
   `layernorm`, `dynamic_tanh`, `snake`, `sequence_rope` and `range` cast their tensor arguments to
   `PackedCollection`, so a producer argument fails with `ClassCastException`, not a
-  `PdslParseException`. `dense` accepts a producer for its weight in the one-argument form (that is
-  how a `mixture` body projects through a chosen expert), but its two-argument form still casts.
-  A `mixture` body can therefore use only `dense` on the chosen member's weights.
+  `PdslParseException`. `dense` accepts producers for its weight and bias (that is how a `mixture`
+  body projects through a chosen expert), so a `mixture` body can use `dense` on the chosen
+  member's weights and biases, but not the casting built-ins.
 - **A `mixture` over a sequence computes every member for every row.** Each row is routed on its
   own, but a member a row did not choose still runs on that row, multiplied by a zero gate. Applying
   a member only to the rows routed to it would need a row count known only at run time, or a
@@ -842,7 +850,8 @@ Each limit below is recorded with its evidence. Fixing any of them changes this 
   outside a multi-channel layer.
 - **Errors carry no structured position**, and the textual position differs by source (see
   [Errors and diagnostics](#errors-and-diagnostics)).
-- **No slicing of weight groups.** `stack` always repeats over every member of the group.
+- **No slicing of weight groups.** `stack` always repeats over every member of the group, and its
+  body has no index; a model whose layers differ by position subscripts the group in a `for` loop.
 - **A layer cannot introduce or branch a second input.** `branch` and `let x = branch` fork the
   layer's own main-path signal (`PdslInterpreter.interpretBranch` and `interpretLet` both call
   `SequentialBlock.branch()`), and a bound `block`/`projection` parameter is applied as one stage or

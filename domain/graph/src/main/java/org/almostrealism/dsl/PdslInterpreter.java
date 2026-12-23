@@ -1052,6 +1052,13 @@ public class PdslInterpreter {
 				// bank-aware primitives can accept it).
 				return new PdslChannelBank(obj, toInt(env.get("channels")));
 			}
+			if (obj instanceof WeightGroup) {
+				try {
+					return ((WeightGroup) obj).member(toInt(indexValue));
+				} catch (IllegalArgumentException e) {
+					throw new PdslParseException(e.getMessage() + " at line " + subscript.getLine());
+				}
+			}
 			if (obj instanceof PackedCollection) {
 				PackedCollection coll = (PackedCollection) obj;
 				int channels = toInt(env.get("channels"));

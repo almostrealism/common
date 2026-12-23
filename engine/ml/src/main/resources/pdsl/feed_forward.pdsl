@@ -188,3 +188,39 @@ layer gated_linear_feed_forward_rmsnorm_modulated(batch: int, seq_len: int, dim:
     modulate(mod_scale, mod_shift, 2)
     glu_feed_forward(in_projection, out_projection, gate_activation, batch, seq_len, inner_dim)
 }
+
+/**
+ * Clamped SwiGLU over one fused, interleaved gate/up projection, with biases on both projections:
+ * the expert network of gpt-oss. [1, dim] -> [1, dim].
+ *
+ * gate_up is [2 * hidden, dim]: row 2i is unit i's gate projection and row 2i + 1 its linear (up)
+ * projection, so one dense computes both, and the interleaved output is split by viewing it as
+ * [hidden, 2] and slicing its two columns. The gate is clamped from above by limit and activated
+ * by x * sigmoid(alpha * x); the linear half is clamped to [-limit, limit] and offset by one:
+ *
+ *   out = down · ( g * sigmoid(alpha * g) ⊙ (u + 1) ) + down_bias
+ *   g   = min(gate, limit),   u = clamp(up, -limit, limit)
+ *
+ *   dense(gate_up, gate_up_bias)                                    [1, 2 * hidden]
+ *   reshape                                                         [hidden, 2]
+ *   product(
+ *     { slice column 0; clamp(null, limit); g * sigmoid(alpha g) }  [hidden, 1]
+ *     { slice column 1; clamp(-limit, limit); add(1) }              [hidden, 1]
+ *   )                                                               [hidden, 1]
+ *   reshape                                                         [1, hidden]
+ *   dense(down, down_bias)                                          [1, dim]
+ *
+ * Each weight may be a checkpoint tensor or a computed one, such as the tensor of the expert a
+ * router chose (a `mixture` body).
+ */
+layer clamped_swiglu(gate_up: weight, gate_up_bias: weight, down: weight, down_bias: weight,
+                     hidden: int, alpha: float, limit: float) {
+    dense(gate_up, gate_up_bias)
+    reshape([hidden, 2])
+    product(
+        { slice([hidden, 1], 0, 0); clamp(null, limit); product({ identity() }, { scale(alpha); sigmoid() }) },
+        { slice([hidden, 1], 0, 1); clamp(0 - limit, limit); add(1) }
+    )
+    reshape([1, hidden])
+    dense(down, down_bias)
+}

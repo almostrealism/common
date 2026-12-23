@@ -81,7 +81,24 @@ public class SequenceTopKRoutingBlock extends AbstractTopKRoutingBlock {
 	 */
 	public SequenceTopKRoutingBlock(TraversalPolicy inputShape, PackedCollection router, int k,
 									boolean renormalize) {
-		super(inputShape, router, k, renormalize);
+		this(inputShape, router, null, k, renormalize);
+	}
+
+	/**
+	 * Creates the routing stage for an input of the given shape, whose router adds a bias to every
+	 * member's score of every row.
+	 *
+	 * @param inputShape  the input shape, whose total size is a whole number of router-width rows
+	 * @param router      the router weights, {@code [members, width]}
+	 * @param bias        the router bias, {@code [members]}, or {@code null} for none
+	 * @param k           how many members each row is routed to
+	 * @param renormalize whether the gates are normalized over each row's chosen members only
+	 * @throws IllegalArgumentException if the shapes do not agree, or {@code k} is not between one
+	 *                                  and the number of members
+	 */
+	public SequenceTopKRoutingBlock(TraversalPolicy inputShape, PackedCollection router,
+									PackedCollection bias, int k, boolean renormalize) {
+		super(inputShape, router, bias, k, renormalize);
 
 		if (inputShape.getTotalSize() % getRouterWidth() != 0) {
 			throw new IllegalArgumentException("A router of width " + getRouterWidth()
@@ -151,8 +168,8 @@ public class SequenceTopKRoutingBlock extends AbstractTopKRoutingBlock {
 		CollectionProducer total = perRow(pool.traverse(1).sum());
 
 		OperationList ops = new OperationList("sequence top-" + k + " routing");
-		ops.add(into("routing scores", matmul(p(router), reshape(shape(rows, getRouterWidth()).traverse(1), in))
-				.reshape(shape(rows, members)), p(scores), false));
+		ops.add(into("routing scores", biased(matmul(p(router), reshape(shape(rows, getRouterWidth()).traverse(1), in))
+				.reshape(shape(rows, members)), rows), p(scores), false));
 		ops.add(into("routing gates", weights.multiply(chosen).divide(total).transpose(),
 				p(gates), false));
 		ops.add(getDownstream().push(in));

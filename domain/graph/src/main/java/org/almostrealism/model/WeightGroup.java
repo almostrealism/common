@@ -95,6 +95,25 @@ public interface WeightGroup extends CollectionFeatures {
 	}
 
 	/**
+	 * Returns the member at a position of {@link #members()}: for a checkpoint's
+	 * {@code model.layers}, member {@code i} is layer {@code i}. This is how a model that treats
+	 * its layers differently by position, such as one alternating two kinds of attention, reads
+	 * the weights of a particular layer.
+	 *
+	 * @param index the member's position, from zero
+	 * @return the weights under that member
+	 * @throws IllegalArgumentException if the group has no member at {@code index}
+	 */
+	default WeightGroup member(int index) {
+		List<String> members = members();
+		if (index < 0 || index >= members.size()) {
+			throw new IllegalArgumentException("No member " + index + " in a group of "
+					+ members.size() + " members");
+		}
+		return group(members.get(index));
+	}
+
+	/**
 	 * Returns whether this group holds a weight with the given name.
 	 *
 	 * @param key the weight's name within this group

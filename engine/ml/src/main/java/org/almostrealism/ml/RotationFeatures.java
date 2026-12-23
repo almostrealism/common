@@ -435,6 +435,89 @@ public interface RotationFeatures extends PairFeatures, LayerRoutingFeatures {
 	}
 
 	/**
+	 * Computes the inverse frequencies of YaRN context extension (Peng et al., "YaRN: Efficient
+	 * Context Window Extension of Large Language Models"): the RoPE inverse frequencies of
+	 * {@link #computeInvFreq(int, double)}, with each pair's frequency interpolated between its
+	 * original value and that value divided by {@code factor}, by how many turns the pair makes
+	 * over the original context.
+	 *
+	 * <p>Pair {@code i} completes {@code originalContext * invFreq[i] / (2 pi)} turns over the
+	 * original context. Pairs completing more than {@code betaFast} turns keep their frequency
+	 * (extrapolation), pairs completing fewer than {@code betaSlow} have it divided by
+	 * {@code factor} (interpolation), and those between move linearly from one to the other:</p>
+	 * <pre>
+	 * low    = (d / 2) ln(originalContext / (2 pi betaFast)) / ln(theta)
+	 * high   = (d / 2) ln(originalContext / (2 pi betaSlow)) / ln(theta)
+	 * ramp_i = clamp((i - low) / (high - low), 0, 1)
+	 * inv_i  = invFreq_i (1 - ramp_i) + (invFreq_i / factor) ramp_i
+	 * </pre>
+	 * <p>With {@code factor} one the result is {@link #computeInvFreq(int, double)}. The attention
+	 * scaling YaRN pairs with these frequencies is {@link #yarnConcentration(double)}.</p>
+	 *
+	 * @param dimHead         per-head dimension
+	 * @param theta           RoPE base frequency
+	 * @param factor          context extension factor, at least one
+	 * @param originalContext the context length the model was first trained on
+	 * @param betaFast        turns above which a pair keeps its frequency
+	 * @param betaSlow        turns below which a pair's frequency is fully interpolated
+	 * @return the inverse frequencies, shape {@code (dimHead / 2)}
+	 * @throws IllegalArgumentException if {@code factor} is below one, {@code originalContext} is
+	 *                                  not positive, {@code betaFast} is not above
+	 *                                  {@code betaSlow}, or {@link #computeInvFreq} rejects the head
+	 *                                  dimension or base
+	 */
+	default CollectionProducer computeYarnInvFreq(int dimHead, double theta, double factor,
+												  int originalContext, double betaFast, double betaSlow) {
+		if (!(factor >= 1.0) || originalContext <= 0 || !(betaFast > betaSlow) || !(betaSlow > 0)) {
+			throw new IllegalArgumentException("YaRN needs a factor of at least one, a positive original"
+					+ " context and betaFast > betaSlow > 0, not factor " + factor + ", context "
+					+ originalContext + ", betaFast " + betaFast + ", betaSlow " + betaSlow);
+		}
+
+		double half = dimHead / 2.0;
+		double low = half * Math.log(originalContext / (2 * Math.PI * betaFast)) / Math.log(theta);
+		double high = half * Math.log(originalContext / (2 * Math.PI * betaSlow)) / Math.log(theta);
+		CollectionProducer ramp = bound(integers(0, dimHead / 2).add(-low).multiply(1.0 / (high - low)),
+				0.0, 1.0);
+		return computeInvFreq(dimHead, theta).multiply(ramp.multiply(1.0 / factor - 1.0).add(1.0));
+	}
+
+	/**
+	 * Returns the YaRN attention scaling for a context extension factor, {@code 0.1 ln(factor) + 1}
+	 * (one for a factor of one). Multiplying the rotary cosines and sines by it scales every query
+	 * and key, and so every attention logit by its square, which is how YaRN keeps the entropy of
+	 * attention over the extended context close to what it was over the original one.
+	 *
+	 * @param factor context extension factor, at least one
+	 * @return the scaling of the rotated queries and keys
+	 */
+	default double yarnConcentration(double factor) {
+		return factor <= 1.0 ? 1.0 : 0.1 * Math.log(factor) + 1.0;
+	}
+
+	/**
+	 * Precomputes the rotary table of YaRN context extension: the {@code [cos, sin]} table of
+	 * {@link #computeRopeFreqs(int, CollectionProducer)} over {@link #computeYarnInvFreq}, with
+	 * every entry multiplied by {@link #yarnConcentration(double)}, so the rotation that reads it
+	 * also applies YaRN's attention scaling to the rotated queries and keys.
+	 *
+	 * @param seqLen          the number of positions the table covers
+	 * @param dimHead         per-head dimension
+	 * @param theta           RoPE base frequency
+	 * @param factor          context extension factor, at least one
+	 * @param originalContext the context length the model was first trained on
+	 * @param betaFast        turns above which a pair keeps its frequency
+	 * @param betaSlow        turns below which a pair's frequency is fully interpolated
+	 * @return the table, shape {@code (seqLen, dimHead / 2, 2)}
+	 */
+	default CollectionProducer computeYarnRopeFreqs(int seqLen, int dimHead, double theta, double factor,
+													int originalContext, double betaFast, double betaSlow) {
+		return computeRopeFreqs(seqLen,
+				computeYarnInvFreq(dimHead, theta, factor, originalContext, betaFast, betaSlow))
+				.multiply(yarnConcentration(factor));
+	}
+
+	/**
 	 * Computes rotary frequency tensor from inverse frequencies for full-sequence RoPE.
 	 *
 	 * <p>This precomputes position * inv_freq for all positions, producing a tensor
