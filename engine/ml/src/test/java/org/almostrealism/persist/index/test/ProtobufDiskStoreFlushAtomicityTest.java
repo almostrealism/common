@@ -65,6 +65,7 @@ public class ProtobufDiskStoreFlushAtomicityTest extends TestSuiteBase {
 	 * The resource holds each under a {@code .pb} name in place of {@code .bin},
 	 * since binary files named {@code .bin} are not kept in the repository.
 	 */
+	// TODO(review): hnsw.pb is listed here but was never committed under persist/legacy-store; the fixture test fails.
 	private static final Map<String, String> LEGACY_FILES = Map.of(
 			"index.bin", "index.pb",
 			"batch_0000.bin", "batch_0000.pb",
