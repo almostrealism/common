@@ -274,12 +274,155 @@ class HeadCiFallbackTest(unittest.TestCase):
             self.assertIn(permission, blocker)
         self.assertFalse(any("/jobs" in p for p in fake.paths), fake.paths)
 
+    def test_a_required_check_posted_as_a_passing_status_confirms_a_pass(self, _):
+        rules = [{"type": "required_status_checks", "parameters": {
+            "required_status_checks": [{"context": "external/ci"}]}}]
+        status = {"state": "success", "total_count": 1,
+                  "statuses": [{"context": "external/ci", "state": "success"}]}
+        fake = FakeGitHub(runs=listing("workflow_runs", [run()]),
+                          checks=CHECKS_REFUSED, status=status,
+                          jobs=listing("jobs", [job("build")]),
+                          branch=UNPROTECTED, rules=rules)
+        result = self.check(fake)
+        self.assertEqual(result["ci_source"], "workflow_jobs")
+        self.assertEqual(result["overall_status"], "success")
+        self.assertNotIn("unconfirmed", result)
+        self.assertEqual(result["merge_readiness"], merge_readiness.READY_TO_MERGE)
+
+    def test_a_required_status_that_did_not_pass_is_not_observed(self, _):
+        rules = [{"type": "required_status_checks", "parameters": {
+            "required_status_checks": [{"context": "external/ci"}]}}]
+        status = {"state": "success", "total_count": 1,
+                  "statuses": [{"context": "other", "state": "success"},
+                               {"context": "external/ci", "state": "pending"}]}
+        fake = FakeGitHub(runs=listing("workflow_runs", [run()]),
+                          checks=CHECKS_REFUSED, status=status,
+                          jobs=listing("jobs", [job("build")]),
+                          branch=UNPROTECTED, rules=rules)
+        result = self.check(fake)
+        self.assertEqual(result["overall_status"], github_check_status.UNCONFIRMED)
+        self.assertEqual(result["unconfirmed"], [
+            "required check 'external/ci' was not observed on the head commit"])
+
+    def test_an_unconfirmed_pass_names_its_reasons_in_the_next_steps(self, _):
+        protected = {"name": "master", "protected": True, "protection": {
+            "required_status_checks": {"contexts": [],
+                                       "checks": [{"context": "test"}]}}}
+        fake = FakeGitHub(runs=listing("workflow_runs", [run()]),
+                          checks=CHECKS_REFUSED, status=STATUS_REFUSED,
+                          jobs=listing("jobs", [job("build"),
+                                                job("test", "skipped")]),
+                          branch=protected, rules=NO_RULES)
+        result = self.check(fake)
+        self.assertEqual(result["overall_status"], github_check_status.UNCONFIRMED)
+        self.assertEqual(result["next_steps"][0],
+                         "No job failed, but a pass cannot be confirmed: "
+                         "required job 'test' was skipped")
+        self.assertIn("CI on the head commit did not fail, but a pass cannot be "
+                      "confirmed: required job 'test' was skipped",
+                      result["merge_blockers"][0])
+
     def test_a_malformed_check_run_listing_never_falls_back(self, _):
         fake = FakeGitHub(runs=listing("workflow_runs", [run()]),
                           checks={"check_runs": None}, status=STATUS_REFUSED)
         result = self.check(fake)
         self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED)
         self.assertFalse(any("/jobs" in p for p in fake.paths), fake.paths)
+
+
+class RequiredChecksTest(unittest.TestCase):
+    """``required_checks`` reads both places GitHub keeps the required checks."""
+
+    def read(self, branch, rules, base="master"):
+        """``required_checks`` against a fake answering ``branch`` and ``rules``."""
+        fake = FakeGitHub(branch=branch, rules=rules)
+        with patch.object(server, "_github_request", side_effect=fake):
+            return github_check_status.required_checks("owner", "repo", base), fake
+
+    def test_an_unknown_base_is_unknown_without_a_request(self):
+        (names, error), fake = self.read(UNPROTECTED, NO_RULES, base="")
+        self.assertIsNone(names)
+        self.assertIn("base branch is unknown", error["error"])
+        self.assertEqual(fake.paths, [])
+
+    def test_classic_protection_and_rulesets_are_merged(self):
+        protected = {"name": "master", "protected": True, "protection": {
+            "required_status_checks": {"contexts": ["build", 7],
+                                       "checks": [{"context": "test"}, {}]}}}
+        rules = [{"type": "pull_request"},
+                 {"type": "required_status_checks", "parameters": {
+                     "required_status_checks": [{"context": "lint"}, "bad"]}}]
+        (names, error), _ = self.read(protected, rules)
+        self.assertIsNone(error)
+        self.assertEqual(names, {"build", "test", "lint"})
+
+    def test_an_unprotected_branch_without_rules_requires_nothing(self):
+        (names, error), _ = self.read(UNPROTECTED, NO_RULES)
+        self.assertEqual((names, error), (set(), None))
+
+    def test_protection_that_is_not_reported_is_unknown(self):
+        (names, error), _ = self.read({"name": "master", "protected": True}, NO_RULES)
+        self.assertIsNone(names)
+        self.assertIn("protected but its protection was not reported", error["error"])
+
+    def test_an_unreadable_branch_or_ruleset_is_unknown(self):
+        refusal = {"ok": False, "error": "GitHub returned HTTP 404"}
+        for branch, rules in ((refusal, NO_RULES), (None, NO_RULES),
+                              (UNPROTECTED, refusal), (UNPROTECTED, {"x": 1})):
+            (names, error), _ = self.read(branch, rules)
+            self.assertIsNone(names, (branch, rules))
+            self.assertFalse(error["ok"], (branch, rules))
+
+    def test_the_base_branch_is_quoted_in_the_path(self):
+        fake = MagicMock(side_effect=[UNPROTECTED, NO_RULES])
+        with patch.object(server, "_github_request", fake):
+            github_check_status.required_checks("owner", "repo", "release/1")
+        paths = [call.args[1] for call in fake.call_args_list]
+        self.assertEqual(paths, ["/repos/owner/repo/branches/release%2F1",
+                                 "/repos/owner/repo/rules/branches/release%2F1"])
+
+
+class HeadCiStatusTest(unittest.TestCase):
+    """How readiness reads a ``read_head`` result that carries errors."""
+
+    def test_a_confirming_source_stands_over_permission_refusals(self):
+        for source in ("check_runs", "workflow_jobs"):
+            head = {"overall_status": "success", "ci_source": source,
+                    "errors": {"commit_status_error": STATUS_REFUSED,
+                               "required_checks_error": {"ok": False}}}
+            self.assertEqual(merge_readiness.head_ci_status(head), "success", source)
+
+    def test_a_non_permission_failure_or_weaker_source_is_incomplete(self):
+        cases = (
+            ("workflow_jobs", {"workflow_jobs_error": {"ok": False, "error": "500"}}),
+            ("workflow_runs", {"check_runs_error": CHECKS_REFUSED}),
+            ("commit_status", {"workflow_runs_error": RUNS_REFUSED}),
+            ("workflow_jobs", {"check_runs_error": "not a dict"}),
+        )
+        for source, errors in cases:
+            head = {"overall_status": "success", "ci_source": source, "errors": errors}
+            self.assertEqual(merge_readiness.head_ci_status(head),
+                             merge_readiness.INCOMPLETE, (source, errors))
+
+    def test_a_failure_stands_whatever_failed_to_read(self):
+        head = {"overall_status": "failure", "ci_source": "none",
+                "errors": {"x": {"ok": False}}}
+        self.assertEqual(merge_readiness.head_ci_status(head), "failure")
+
+    def test_reasons_carry_the_unconfirmed_list_and_each_missing_permission(self):
+        head = {"unconfirmed": ["required job 'test' was skipped"],
+                "errors": {"check_runs_error": CHECKS_REFUSED,
+                           "workflow_jobs_error": {"ok": False, "error": "500"}}}
+        self.assertEqual(merge_readiness.head_ci_reasons(head), [
+            "required job 'test' was skipped",
+            "the token lacks 'Checks: Read-only' for "
+            "GET /repos/{owner}/{repo}/commits/{ref}/check-runs on owner/repo"])
+        self.assertEqual(merge_readiness.head_ci_reasons({}), [])
+
+    def test_base_ref_reads_only_a_string_ref(self):
+        self.assertEqual(merge_readiness.base_ref({"base": {"ref": "master"}}), "master")
+        for pr in ({}, {"base": None}, {"base": "master"}, {"base": {"ref": 3}}):
+            self.assertEqual(merge_readiness.base_ref(pr), "", pr)
 
 
 class PermissionErrorTest(unittest.TestCase):

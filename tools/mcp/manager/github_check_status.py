@@ -522,6 +522,7 @@ def _primary_source(check_runs: list, errors: dict, commit_status_state: str) ->
 def _passed_status_contexts(payload: dict) -> list:
     """The contexts of the commit statuses in a combined-status answer that
     report ``success``, so a required check posted as a status is seen."""
+    # TODO(review): only page 1 of statuses (default 30) is read; later required statuses read as unconfirmed.
     statuses = payload.get("statuses") if isinstance(payload, dict) else None
     if not isinstance(statuses, list):
         return []
