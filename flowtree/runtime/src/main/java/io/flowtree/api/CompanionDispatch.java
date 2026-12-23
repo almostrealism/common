@@ -23,6 +23,7 @@ import io.flowtree.git.RepositoryUrl;
 import io.flowtree.jobs.CodingAgentJob;
 import io.flowtree.slack.NotifierRegistry;
 import io.flowtree.workstream.Workstream;
+import org.almostrealism.io.JsonString;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -193,10 +194,10 @@ final class CompanionDispatch {
     private Decision skip(Workstream owner, String reason, String extra) {
         log.accept("Skipping job submission — " + reason);
         String ownerJson = owner == null ? "" : ",\"matchedAsDependentRepo\":true,\"workstreamId\":"
-                + FlowTreeApiEndpoint.escapeJsonValue(owner.getWorkstreamId());
+                + new JsonString(owner.getWorkstreamId());
         return new Decision(NanoHTTPD.newFixedLengthResponse(Response.Status.OK, "application/json",
                 "{\"ok\":true,\"skipped\":true" + ownerJson + ",\"reason\":"
-                + FlowTreeApiEndpoint.escapeJsonValue(reason) + extra + "}"), null, null);
+                + new JsonString(reason) + extra + "}"), null, null);
     }
 
     /**
