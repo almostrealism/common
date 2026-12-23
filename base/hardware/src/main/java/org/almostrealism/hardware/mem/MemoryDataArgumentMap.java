@@ -848,7 +848,7 @@ public class MemoryDataArgumentMap extends SupplierArgumentMap {
 			if (total > limit) return false;
 		}
 
-		return true;
+		return total <= limit;
 	}
 
 	/**

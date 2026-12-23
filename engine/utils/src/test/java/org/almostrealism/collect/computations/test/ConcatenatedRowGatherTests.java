@@ -25,6 +25,7 @@ import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.CollectionConcatenateComputation;
 import org.almostrealism.collect.computations.CollectionRowGatherComputation;
+import org.almostrealism.hardware.mem.MemoryDataArgumentMap;
 import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -165,6 +166,88 @@ public class ConcatenatedRowGatherTests extends TestSuiteBase implements Allocat
 
 			Assert.assertEquals((long) INPUTS * LARGE_SIZE, materializedValues(isolated(groups)));
 			Assert.assertTrue(materializedValues(isolated(selections)) * 8 < materializedValues(isolated(groups)));
+		} finally {
+			inputs.forEach(PackedCollection::destroy);
+		}
+	}
+
+	/**
+	 * For a limit of {@link #LIMIT} arguments, a gather of several output rows from a stack of
+	 * inputs that each hold two rows chooses, for every output row independently, the selection of
+	 * the group holding that row: rows from the last and first inputs, and from both sides of a
+	 * group boundary, are each copied exactly, including the second row of an input. Each input
+	 * holds two rows of the largest length that can be folded, so no input is folded.
+	 */
+	@Test(timeout = 300000)
+	public void gathersSeveralRowsFromDifferentGroups() {
+		int rowLength = MemoryDataArgumentMap.maxAggregateLength;
+		int[] chosen = {2 * INPUTS - 1, 0, 29, 31, 28};
+		List<PackedCollection> inputs = new ArrayList<>();
+		for (int e = 0; e < INPUTS; e++) {
+			inputs.add(integers(0, 2 * rowLength).add(c(100000.0 * e))
+					.reshape(shape(2, rowLength)).evaluate());
+		}
+
+		try (PackedCollection index = pack(2 * INPUTS - 1, 0, 29, 31, 28)) {
+			CollectionProducer gather = rows(shape(chosen.length, rowLength),
+					reshape(shape(2 * INPUTS, rowLength), concat(0, producers(inputs))), p(index));
+			Assert.assertTrue(((CollectionRowGatherComputation) gather)
+					.grouped(ProcessContext.base((Process<?, ?>) gather), LIMIT).isChoice());
+			Process<?, ?> optimized = optimize(gather);
+
+			List<Process<?, ?>> isolated = isolated(optimized);
+			long selections = isolated.stream()
+					.map(p -> p.getChildren().iterator().next())
+					.filter(p -> p instanceof CollectionRowGatherComputation g && g.isSelection())
+					.count();
+			Assert.assertTrue(selections > 1);
+
+			try (PackedCollection result = ((Producer<PackedCollection>) optimized).get().evaluate()) {
+				double[] values = result.toArray();
+				Assert.assertEquals(chosen.length * rowLength, values.length);
+				for (int r = 0; r < chosen.length; r++) {
+					int row = chosen[r];
+					for (int j = 0; j < rowLength; j++) {
+						Assert.assertEquals("row " + row + " value " + j,
+								100000.0 * (row / 2) + (row % 2) * rowLength + j,
+								values[r * rowLength + j], 0.0);
+					}
+				}
+			}
+		} finally {
+			inputs.forEach(PackedCollection::destroy);
+		}
+	}
+
+	/**
+	 * A gather is left as it is when it fits the limit, when its collection is not a
+	 * concatenation along the leading axis, or when it is already the choice among selections.
+	 */
+	@Test(timeout = 120000)
+	public void gatherIsUnchangedWhenGroupingDoesNotApply() {
+		List<PackedCollection> inputs = inputs(SIZE);
+		try (PackedCollection position = new PackedCollection(1)) {
+			Producer<PackedCollection>[] all = producers(inputs);
+
+			CollectionRowGatherComputation few = (CollectionRowGatherComputation) rows(shape(1, SIZE),
+					reshape(shape(4, SIZE), concat(0, all[0], all[1], all[2], all[3])), p(position));
+			Assert.assertSame(few, few.grouped(ProcessContext.base(few), LIMIT));
+
+			CollectionRowGatherComputation alongRow = (CollectionRowGatherComputation) rows(shape(1, SIZE),
+					reshape(shape(INPUTS, SIZE), concat(1, all)), p(position));
+			Assert.assertSame(alongRow, alongRow.grouped(ProcessContext.base(alongRow), LIMIT));
+
+			CollectionRowGatherComputation plain = (CollectionRowGatherComputation) rows(shape(1, SIZE),
+					cp(inputs.get(0)), p(position));
+			Assert.assertSame(plain, plain.grouped(ProcessContext.base(plain), LIMIT));
+
+			CollectionRowGatherComputation many = (CollectionRowGatherComputation) gather(concat(0, all), position, SIZE);
+			Assert.assertFalse(many.isSelection() || many.isChoice());
+			CollectionRowGatherComputation choice = many.grouped(ProcessContext.base(many), LIMIT);
+			Assert.assertNotSame(many, choice);
+			Assert.assertTrue(choice.isChoice());
+			Assert.assertFalse(choice.isSelection());
+			Assert.assertSame(choice, choice.grouped(ProcessContext.base(choice), LIMIT));
 		} finally {
 			inputs.forEach(PackedCollection::destroy);
 		}
