@@ -148,6 +148,29 @@ public class RemediationGateSubmitTest extends FlowTreeApiSubmitTestBase {
     }
 
     /**
+     * A review pass names both its trigger commit and the head it reports on.
+     * The trigger commit is the one the pass was sent for, so the pass is
+     * registered on it and the gate records it; the reported commit is used only
+     * when no trigger commit is named.
+     */
+    @Test(timeout = 15000)
+    public void aTriggerCommitTakesPrecedenceOverTheReportedCommit() throws IOException {
+        endpoint.setServer(new QueueCapturingServer());
+
+        HttpURLConnection conn = openPost("/api/submit",
+                "{\"prompt\":\"Review the branch.\",\"workstreamId\":\"" + WORKSTREAM_ID + "\","
+                + "\"remediationPass\":true,\"triggerCommit\":\"" + TRIGGER_COMMIT + "\","
+                + "\"reportedCommit\":\"c9\",\"description\":\"Review branch changes\"}");
+        assertEquals(200, conn.getResponseCode());
+        String jobId = readBody(conn).replaceAll("(?s).*\"jobId\":\"([^\"]+)\".*", "$1");
+
+        Assert.assertEquals("the pass is registered on its trigger commit",
+                TRIGGER_COMMIT, remediationStore.registeredPass(jobId).triggerCommit());
+        Assert.assertEquals("the gate records the trigger commit, not the reported one",
+                TRIGGER_COMMIT, remediationStore.get(WORKSTREAM_ID).getLastDispatchedCommit());
+    }
+
+    /**
      * A skip says whether it settled the review loop, so a submitter that holds
      * the settlement back (until a slower gate has passed) can tell a settled
      * repeat from a skip that stops the loop, such as the cap.
