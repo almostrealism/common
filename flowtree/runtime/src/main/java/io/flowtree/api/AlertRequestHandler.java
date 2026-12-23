@@ -29,7 +29,6 @@ import org.almostrealism.util.SmsOptOutRegistry;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Function;
 
 /**
  * Handles {@code POST /api/alerts} for {@link FlowTreeApiEndpoint}, delivering
@@ -78,8 +77,8 @@ public final class AlertRequestHandler implements ConsoleFeatures {
      */
     private final RateLimit callerLimit;
 
-    /** Reads the POST body from a NanoHTTPD session; supplied by the endpoint. */
-    private final Function<IHTTPSession, String> readBody;
+    /** Reads the POST body from a NanoHTTPD session. */
+    private final RequestBodyReader bodyReader;
 
     /**
      * Handle → destination number, so an opted-out recipient can be recognised
@@ -101,11 +100,11 @@ public final class AlertRequestHandler implements ConsoleFeatures {
      *
      * @param recipients  the named recipient directory
      * @param callerLimit the per-caller send budget
-     * @param readBody    body reader supplied by the parent endpoint
+     * @param bodyReader  reads the request body of a session
      */
     AlertRequestHandler(AlertRecipients recipients, RateLimit callerLimit,
-                        Function<IHTTPSession, String> readBody) {
-        this(recipients, callerLimit, readBody, Map.of(), null);
+                        RequestBodyReader bodyReader) {
+        this(recipients, callerLimit, bodyReader, Map.of(), null);
     }
 
     /**
@@ -114,16 +113,16 @@ public final class AlertRequestHandler implements ConsoleFeatures {
      *
      * @param recipients       the named recipient directory
      * @param callerLimit      the per-caller send budget
-     * @param readBody         body reader supplied by the parent endpoint
+     * @param bodyReader       reads the request body of a session
      * @param recipientNumbers handle → destination number, for opt-out lookup
      * @param optOut           the opt-out record, or {@code null} for none
      */
     AlertRequestHandler(AlertRecipients recipients, RateLimit callerLimit,
-                        Function<IHTTPSession, String> readBody,
+                        RequestBodyReader bodyReader,
                         Map<String, String> recipientNumbers, SmsOptOutRegistry optOut) {
         this.recipients = recipients;
         this.callerLimit = callerLimit;
-        this.readBody = readBody;
+        this.bodyReader = bodyReader;
         this.recipientNumbers = recipientNumbers == null ? Map.of() : recipientNumbers;
         this.optOut = optOut;
     }
@@ -140,7 +139,7 @@ public final class AlertRequestHandler implements ConsoleFeatures {
      *         could not be resolved
      */
     Response handle(IHTTPSession session) {
-        String body = readBody.apply(session);
+        String body = bodyReader.read(session);
 
         String text = JsonFieldExtractor.extractString(body, "text");
         if (text == null || text.isBlank()) {
@@ -258,6 +257,7 @@ public final class AlertRequestHandler implements ConsoleFeatures {
      * @return the error response
      */
     private Response error(String message) {
+        // TODO(review): duplicates BadRequestResponder.respond; inject the endpoint's responder instead
         return NanoHTTPD.newFixedLengthResponse(Response.Status.BAD_REQUEST,
                 "application/json",
                 "{\"ok\":false,\"error\":\"" + JsonFieldExtractor.escapeJson(message) + "\"}");

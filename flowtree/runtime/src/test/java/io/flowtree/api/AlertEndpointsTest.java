@@ -16,7 +16,6 @@
 
 package io.flowtree.api;
 
-import fi.iki.elonen.NanoHTTPD.IHTTPSession;
 import fi.iki.elonen.NanoHTTPD.Response;
 import org.almostrealism.io.Alert;
 import org.almostrealism.io.AlertRecipients;
@@ -27,7 +26,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Function;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -42,17 +40,6 @@ public class AlertEndpointsTest extends TestSuiteBase {
 
 	/** Alerts delivered to the recipient registered as {@code michael}. */
 	private final List<Alert> delivered = new ArrayList<>();
-
-	/**
-	 * Returns a body reader that always yields the given request body,
-	 * regardless of session, matching how the handlers read a POST body.
-	 *
-	 * @param body the body to return
-	 * @return a body reader yielding {@code body}
-	 */
-	private static Function<IHTTPSession, String> bodyReader(String body) {
-		return session -> body;
-	}
 
 	/**
 	 * Returns a directory with {@code michael} registered to collect alerts.
@@ -83,7 +70,7 @@ public class AlertEndpointsTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 10000)
 	public void testInboundUnconfiguredReports503() {
-		AlertEndpoints endpoints = new AlertEndpoints(bodyReader(""));
+		AlertEndpoints endpoints = new AlertEndpoints(new FixedBodyReader(""));
 
 		Response response = endpoints.handleInbound(null);
 
@@ -97,7 +84,7 @@ public class AlertEndpointsTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 10000)
 	public void testComplianceWithRegistryEnablesInbound() {
-		AlertEndpoints endpoints = new AlertEndpoints(bodyReader(""));
+		AlertEndpoints endpoints = new AlertEndpoints(new FixedBodyReader(""));
 		endpoints.setCompliance(Map.of(), new InMemorySmsOptOut());
 
 		Response response = endpoints.handleInbound(null);
@@ -113,7 +100,7 @@ public class AlertEndpointsTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 10000)
 	public void testComplianceWithNullRegistryLeavesInboundUnconfigured() {
-		AlertEndpoints endpoints = new AlertEndpoints(bodyReader(""));
+		AlertEndpoints endpoints = new AlertEndpoints(new FixedBodyReader(""));
 		endpoints.setCompliance(null, null);
 
 		Response response = endpoints.handleInbound(null);
@@ -129,7 +116,7 @@ public class AlertEndpointsTest extends TestSuiteBase {
 	@Test(timeout = 10000)
 	public void testSetRecipientsMakesRecipientReachable() {
 		AlertEndpoints endpoints = new AlertEndpoints(
-				bodyReader("{\"text\":\"Build is green\",\"recipients\":[\"michael\"]}"));
+				new FixedBodyReader("{\"text\":\"Build is green\",\"recipients\":[\"michael\"]}"));
 		endpoints.setRecipients(michael());
 
 		Response response = endpoints.handleAlert(null);
@@ -151,7 +138,7 @@ public class AlertEndpointsTest extends TestSuiteBase {
 		registry.optOut("+18335551234");
 
 		AlertEndpoints endpoints = new AlertEndpoints(
-				bodyReader("{\"text\":\"Note\",\"recipients\":[\"michael\"]}"));
+				new FixedBodyReader("{\"text\":\"Note\",\"recipients\":[\"michael\"]}"));
 		endpoints.setRecipients(michael());
 		endpoints.setCompliance(Map.of("michael", "+18335551234"), registry);
 
@@ -171,7 +158,7 @@ public class AlertEndpointsTest extends TestSuiteBase {
 	@Test(timeout = 10000)
 	public void testAlertBeforeRecipientsConfiguredIsCoherent() {
 		AlertEndpoints endpoints = new AlertEndpoints(
-				bodyReader("{\"text\":\"Note\",\"recipients\":[\"michael\"]}"));
+				new FixedBodyReader("{\"text\":\"Note\",\"recipients\":[\"michael\"]}"));
 
 		Response response = endpoints.handleAlert(null);
 

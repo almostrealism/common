@@ -19,9 +19,7 @@ package io.flowtree.api;
 import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.jobs.PostCompletionCommandValidator;
 import io.flowtree.jobs.PromptTestInstructionLinter;
-
-import java.util.function.Consumer;
-import java.util.function.Function;
+import org.almostrealism.io.ConsoleFeatures;
 
 /**
  * Enforces the "no broad test runs" rule against a job submission's shell command(s) and
@@ -40,22 +38,19 @@ import java.util.function.Function;
  * @see PostCompletionCommandValidator
  * @see PromptTestInstructionLinter
  */
-final class TestExecutionLimitsSubmissionValidator {
+class TestExecutionLimitsSubmissionValidator implements ConsoleFeatures {
+    // TODO(review): unsealed only for a test subclass; type collaborators as ErrorResponder/BodyReader interfaces
 
-    /** Emits a log line via the parent endpoint's logger. */
-    private final Consumer<String> log;
-    /** Builds an error {@link Response} for a rejection message. */
-    private final Function<String, Response> errorResponse;
+    /** Builds the 400 response that rejects a submission. */
+    private final BadRequestResponder badRequest;
 
     /**
-     * Constructs a new validator bound to the given collaborators.
+     * Constructs a new validator that rejects a submission through the given responder.
      *
-     * @param log           log line consumer
-     * @param errorResponse builds an error response for a rejection message
+     * @param badRequest builds the 400 response carrying a rejection message
      */
-    TestExecutionLimitsSubmissionValidator(Consumer<String> log, Function<String, Response> errorResponse) {
-        this.log = log;
-        this.errorResponse = errorResponse;
+    TestExecutionLimitsSubmissionValidator(BadRequestResponder badRequest) {
+        this.badRequest = badRequest;
     }
 
     /**
@@ -73,18 +68,18 @@ final class TestExecutionLimitsSubmissionValidator {
         for (String candidate : new String[] {command, postCompletionCommand}) {
             PostCompletionCommandValidator validator = new PostCompletionCommandValidator(candidate).validate();
             if (validator.hasViolations()) {
-                log.accept("Rejected job submission for workstream " + workstreamId
+                log("Rejected job submission for workstream " + workstreamId
                         + ": broad test-run command (" + validator.getViolations().get(0) + ")");
-                return errorResponse.apply(validator.formatRejection());
+                return badRequest.respond(validator.formatRejection());
             }
         }
         // A direct /api/submit caller has no other path to the prompt-instruction check
         // ar-manager's workstream_submit_task applies; see PromptTestInstructionLinter's javadoc.
         PromptTestInstructionLinter promptLinter = new PromptTestInstructionLinter(prompt).lint();
         if (promptLinter.hasViolations()) {
-            log.accept("Rejected job submission for workstream " + workstreamId
+            log("Rejected job submission for workstream " + workstreamId
                     + ": broad test-run prompt instruction (" + promptLinter.getViolations().get(0) + ")");
-            return errorResponse.apply(promptLinter.formatRejection());
+            return badRequest.respond(promptLinter.formatRejection());
         }
         return null;
     }

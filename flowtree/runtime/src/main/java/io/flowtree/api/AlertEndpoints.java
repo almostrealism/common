@@ -25,7 +25,6 @@ import org.almostrealism.util.SignalWireDeliveryProvider;
 import org.almostrealism.util.SmsOptOutRegistry;
 
 import java.util.Map;
-import java.util.function.Function;
 
 /**
  * The SMS alerting surface of {@link FlowTreeApiEndpoint}: the outbound
@@ -44,8 +43,8 @@ import java.util.function.Function;
  */
 final class AlertEndpoints {
 
-    /** Reads the POST body from a session; supplied by the owning endpoint. */
-    private final Function<IHTTPSession, String> readBody;
+    /** Reads the POST body of an alert request. */
+    private final RequestBodyReader bodyReader;
 
     /** The named recipient directory. Starts empty until configuration loads. */
     private AlertRecipients recipients = new AlertRecipients();
@@ -67,10 +66,10 @@ final class AlertEndpoints {
      * answers coherently ("no recipients are configured") before configuration
      * loads rather than failing as an unknown route.
      *
-     * @param readBody body reader supplied by the owning endpoint
+     * @param bodyReader reads the POST body of an alert request
      */
-    AlertEndpoints(Function<IHTTPSession, String> readBody) {
-        this.readBody = readBody;
+    AlertEndpoints(RequestBodyReader bodyReader) {
+        this.bodyReader = bodyReader;
         rebuildAlertHandler();
     }
 
@@ -128,7 +127,7 @@ final class AlertEndpoints {
     /** Rebuilds the alert handler from the current recipients and opt-out state. */
     private void rebuildAlertHandler() {
         this.alertHandler = new AlertRequestHandler(recipients,
-                callerAlertLimit(), readBody, recipientNumbers, optOut);
+                callerAlertLimit(), bodyReader, recipientNumbers, optOut);
     }
 
     /**

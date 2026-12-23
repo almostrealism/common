@@ -65,7 +65,7 @@ public class AlertRequestHandlerTest extends TestSuiteBase {
 	 */
 	protected AlertRequestHandler handler(String body, RateLimit limit) {
 		AlertRecipients recipients = new AlertRecipients().add("michael", delivered::add);
-		return new AlertRequestHandler(recipients, limit, session -> body);
+		return new AlertRequestHandler(recipients, limit, new FixedBodyReader(body));
 	}
 
 	/**
@@ -196,7 +196,7 @@ public class AlertRequestHandlerTest extends TestSuiteBase {
 	public void testEmptyDirectoryIsReported() {
 		AlertRequestHandler handler = new AlertRequestHandler(new AlertRecipients(),
 				new RateLimit(10, Duration.ofHours(1)),
-				session -> "{\"text\":\"Note\",\"recipients\":[\"michael\"]}");
+				new FixedBodyReader("{\"text\":\"Note\",\"recipients\":[\"michael\"]}"));
 
 		Response response = handler.handle(null);
 		assertEquals(Response.Status.BAD_REQUEST, response.getStatus());
@@ -232,7 +232,7 @@ public class AlertRequestHandlerTest extends TestSuiteBase {
 				.add("mmurray", delivered::add);
 		AlertRequestHandler handler = new AlertRequestHandler(recipients,
 				new RateLimit(10, Duration.ofHours(1)),
-				session -> "{\"text\":\"Note\",\"recipients\":[\"michael\",\"mmurray\"]}",
+				new FixedBodyReader("{\"text\":\"Note\",\"recipients\":[\"michael\",\"mmurray\"]}"),
 				numbers, registry);
 
 		Response response = handler.handle(null);
@@ -254,7 +254,7 @@ public class AlertRequestHandlerTest extends TestSuiteBase {
 		AlertRecipients recipients = new AlertRecipients().add("michael", delivered::add);
 		AlertRequestHandler handler = new AlertRequestHandler(recipients,
 				new RateLimit(10, Duration.ofHours(1)),
-				session -> "{\"text\":\"Note\",\"recipients\":[\"michael\"]}",
+				new FixedBodyReader("{\"text\":\"Note\",\"recipients\":[\"michael\"]}"),
 				numbers, registry);
 
 		Response response = handler.handle(null);

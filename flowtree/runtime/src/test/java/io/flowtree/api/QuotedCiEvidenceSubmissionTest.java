@@ -16,7 +16,6 @@
 
 package io.flowtree.api;
 
-import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoHTTPD.Response;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
@@ -115,10 +114,7 @@ public class QuotedCiEvidenceSubmissionTest extends TestSuiteBase {
 
 	/** Validates {@code prompt} as {@code /api/submit} does, recording rejections in {@code logLines}. */
 	private Response submit(String prompt, List<String> logLines) {
-		TestExecutionLimitsSubmissionValidator validator = new TestExecutionLimitsSubmissionValidator(
-				logLines::add,
-				message -> NanoHTTPD.newFixedLengthResponse(
-						Response.Status.BAD_REQUEST, "text/plain", message));
+		TestExecutionLimitsSubmissionValidator validator = new RecordingSubmissionValidator(logLines);
 		return validator.validate("ws-quoted-evidence", null, null, prompt);
 	}
 

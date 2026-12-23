@@ -16,7 +16,6 @@
 
 package io.flowtree.api;
 
-import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoHTTPD.Response;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
@@ -39,14 +38,9 @@ import static org.junit.Assert.assertTrue;
  */
 public class TestExecutionLimitsSubmissionValidatorTest extends TestSuiteBase {
 
-    /** Builds a validator recording every log line into {@code logLines} and rendering a
-     * rejection message straight through as the response body (no real HTTP wrapping needed
-     * for these tests). */
+    /** Builds a validator recording every log line into {@code logLines}. */
     private static TestExecutionLimitsSubmissionValidator validator(List<String> logLines) {
-        return new TestExecutionLimitsSubmissionValidator(
-                logLines::add,
-                message -> NanoHTTPD.newFixedLengthResponse(
-                        Response.Status.BAD_REQUEST, "application/json", message));
+        return new RecordingSubmissionValidator(logLines);
     }
 
     /** A broad postCompletionCommand is rejected, and the rejection is logged. */
