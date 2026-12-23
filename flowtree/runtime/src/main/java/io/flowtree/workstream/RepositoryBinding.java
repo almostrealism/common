@@ -197,16 +197,23 @@ final class RepositoryBinding implements ConsoleFeatures {
      * revision count as {@link CiTrigger.Outcome#ALREADY_STARTED}. Only a
      * successful listing with no open pull request leaves a dependent out.</p>
      *
-     * @param github     the GitHub operations, holding the per-organisation tokens
-     * @param githubOrg  the primary repository's organisation whose token to
-     *                   use; {@code null} to derive it from the repository URL
-     * @param baseBranch the workstream's base branch; {@code null} for {@code master}
-     * @param branch     the branch whose review loop settled
+     * <p>When {@code expectedHead} is given, the primary repository's run starts
+     * only while its head is still that commit; when a newer commit replaced it,
+     * nothing is started in any repository and the outcome is
+     * {@link CiTrigger.Outcome#SUPERSEDED}.</p>
+     *
+     * @param github       the GitHub operations, holding the per-organisation tokens
+     * @param githubOrg    the primary repository's organisation whose token to
+     *                     use; {@code null} to derive it from the repository URL
+     * @param baseBranch   the workstream's base branch; {@code null} for {@code master}
+     * @param branch       the branch whose review loop settled
+     * @param expectedHead the primary head commit the loop settled on, or
+     *                     {@code null} to start CI for whatever the head is
      * @return the primary repository's outcome, or {@code null} when nothing was
      *         attempted for it; dependent-repository outcomes are logged
      */
     CiTrigger.Outcome startSettledCi(GitHubProxyHandler github, String githubOrg,
-                                     String baseBranch, String branch) {
+                                     String baseBranch, String branch, String expectedHead) {
         if (settledCiTrigger == null || branch == null || branch.isEmpty()
                 || branch.equals(baseBranch != null ? baseBranch : "master")) {
             return null;
@@ -241,9 +248,10 @@ final class RepositoryBinding implements ConsoleFeatures {
             }
         }
         CiTrigger.Outcome primary = startSettledCiForRepo(github, repoUrl, githubOrg, branch,
-                heads.length() == 0 ? null : heads.toString());
+                heads.length() == 0 ? null : heads.toString(), expectedHead);
+        if (primary == CiTrigger.Outcome.SUPERSEDED) return primary;
         for (String dependent : companions) {
-            startSettledCiForRepo(github, dependent, null, branch, null);
+            startSettledCiForRepo(github, dependent, null, branch, null, null);
         }
         return primary;
     }
@@ -260,11 +268,14 @@ final class RepositoryBinding implements ConsoleFeatures {
      * @param companions the companion heads the run is tested against, as
      *                   {@link CiTrigger#start(GitHubProxyHandler, String, String, String, String)}
      *                   takes them; {@code null} when tested alone
+     * @param expectedHead the head commit the run is for, or {@code null} for
+     *                   whatever the head is
      * @return the outcome, or {@code null} when the repository is not on GitHub
      *         or no token is configured for its organisation
      */
     private CiTrigger.Outcome startSettledCiForRepo(GitHubProxyHandler github, String repoUrl,
-                                                    String githubOrg, String branch, String companions) {
+                                                    String githubOrg, String branch, String companions,
+                                                    String expectedHead) {
         String ownerRepo = GitHubProxyHandler.extractOwnerRepo(repoUrl);
         if (ownerRepo == null) {
             return null;
@@ -277,6 +288,6 @@ final class RepositoryBinding implements ConsoleFeatures {
                     + " not started: no GitHub token is configured for " + org);
             return null;
         }
-        return settledCiTrigger.start(github, ownerRepo, branch, companions, token);
+        return settledCiTrigger.start(github, ownerRepo, branch, companions, expectedHead, token);
     }
 }
