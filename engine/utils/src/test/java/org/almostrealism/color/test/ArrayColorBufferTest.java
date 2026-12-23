@@ -127,4 +127,50 @@ public class ArrayColorBufferTest extends TestSuiteBase {
 		assertColor(new double[] {5.76 / total, 144.0 / total, 16.0 / total},
 				buffer.getColorAt(0.5, 7.0 / 12, true));
 	}
+
+	/**
+	 * In a buffer three columns wide and two rows tall, the sample (0.4, 0.3) falls in cell
+	 * (1, 0), so all six cells are its neighbours, including the three of the row below it.
+	 * Each cell holds a different colour, and the result must be the average of them weighted
+	 * by the inverse square of the distance from the sample to each cell's centre.
+	 */
+	@Test(timeout = 30000)
+	public void neighboursInBothAxesWeightedByDistance() {
+		int w = 3;
+		int h = 2;
+		double u = 0.4;
+		double v = 0.3;
+		double[][][] colors = {
+				{{1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}},
+				{{0.0, 0.0, 1.0}, {1.0, 1.0, 0.0}},
+				{{0.0, 1.0, 1.0}, {1.0, 0.0, 1.0}}
+		};
+
+		ArrayColorBuffer buffer = new ArrayColorBuffer();
+		buffer.setColorBufferSize(w, h, 1.0);
+
+		double[] expected = new double[3];
+		double total = 0.0;
+
+		for (int i = 0; i < w; i++) {
+			for (int j = 0; j < h; j++) {
+				double cu = (i + 0.5) / w;
+				double cv = (j + 0.5) / h;
+				buffer.addColor(cu, cv, true, new RGB(colors[i][j][0], colors[i][j][1], colors[i][j][2]));
+
+				double weight = 1.0 / ((u - cu) * (u - cu) + (v - cv) * (v - cv));
+				total += weight;
+
+				for (int k = 0; k < 3; k++) {
+					expected[k] += weight * colors[i][j][k];
+				}
+			}
+		}
+
+		for (int k = 0; k < 3; k++) {
+			expected[k] /= total;
+		}
+
+		assertColor(expected, buffer.getColorAt(u, v, true));
+	}
 }

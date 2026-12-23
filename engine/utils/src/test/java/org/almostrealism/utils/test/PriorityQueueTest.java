@@ -71,4 +71,34 @@ public class PriorityQueueTest extends TestSuiteBase {
 		Assert.assertEquals("lower", q.next());
 		Assert.assertEquals("higher", q.next());
 	}
+
+	/** Items of equal priority come out in the order they were put, first in first out. */
+	@Test(timeout = 30000)
+	public void equalPrioritiesComeOutInInsertionOrder() {
+		PriorityQueue q = new PriorityQueue();
+		q.put("first", 2.0);
+		q.put("second", 2.0);
+		q.put("third", 2.0);
+
+		Assert.assertEquals("first", q.next());
+		Assert.assertEquals("second", q.next());
+		Assert.assertEquals("third", q.next());
+	}
+
+	/**
+	 * Priorities 1.0, 500.0 and 1000.0 are far apart, so their comparison must not depend on
+	 * any fixed scale factor: they come out lowest first.
+	 */
+	@Test(timeout = 30000)
+	public void widelySeparatedPrioritiesAreOrdered() {
+		PriorityQueue q = new PriorityQueue();
+		q.put("high", 1000.0);
+		q.put("low", 1.0);
+		q.put("middle", 500.0);
+
+		Assert.assertEquals(1.0, q.peek(), 0.0);
+		Assert.assertEquals("low", q.next());
+		Assert.assertEquals("middle", q.next());
+		Assert.assertEquals("high", q.next());
+	}
 }
