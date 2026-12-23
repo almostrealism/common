@@ -20,24 +20,21 @@ import io.almostrealism.compute.PhysicalScope;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.InstanceReference;
 import io.almostrealism.expression.StaticReference;
-import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.lang.LanguageOperations;
-import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.scope.ReadPositions;
-import io.almostrealism.scope.ScopeSettings;
 import io.almostrealism.scope.Variable;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
-import java.util.Set;
 
 /**
  * A statement that assigns an expression value to a destination expression.
  *
  * <p>An {@code ExpressionAssignment} represents either a simple assignment ({@code dest = expr})
  * or a declaration-plus-assignment ({@code type dest = expr}) in the generated code. It implements
- * {@link Statement} so it can be included directly in a {@link io.almostrealism.scope.Scope}.</p>
+ * {@link Statement} so it can be included directly in a {@link io.almostrealism.scope.Scope}.
+ * The destination and the value it writes, and what follows from them alone, are handled by
+ * {@link WriteStatement}, which it shares with {@link AtomicAccumulation}.</p>
  *
  * <p>The destination must be a reference expression (such as an {@link io.almostrealism.expression.InstanceReference}
  * or {@link io.almostrealism.expression.StaticReference}), and the expression must be non-null.</p>
@@ -45,15 +42,12 @@ import java.util.Set;
  * @param <T> the type of the assigned value
  *
  * @see Statement
+ * @see WriteStatement
  * @see io.almostrealism.scope.Scope
  */
-public class ExpressionAssignment<T> implements Statement<ExpressionAssignment<T>> {
+public class ExpressionAssignment<T> extends WriteStatement<T, ExpressionAssignment<T>> {
 	/** Whether this assignment also declares the destination variable. */
 	private final boolean declaration;
-	/** The destination expression that receives the assigned value. */
-	private final Expression<T> destination;
-	/** The source expression whose value is assigned to the destination. */
-	private final Expression<T> expression;
 
 	/**
 	 * Creates a simple assignment (without variable declaration).
@@ -75,13 +69,13 @@ public class ExpressionAssignment<T> implements Statement<ExpressionAssignment<T
 	 * @throws IllegalArgumentException if {@code expression} is {@code null}
 	 */
 	public ExpressionAssignment(boolean declaration, Expression<T> destination, Expression<T> expression) {
+		super(destination, expression);
+
 		if (expression == null) {
 			throw new IllegalArgumentException();
 		}
 
 		this.declaration = declaration;
-		this.destination = destination;
-		this.expression = expression;
 	}
 
 	/**
@@ -92,18 +86,12 @@ public class ExpressionAssignment<T> implements Statement<ExpressionAssignment<T
 	public boolean isDeclaration() { return declaration; }
 
 	/**
-	 * Returns the destination expression that receives the assigned value.
-	 *
-	 * @return the destination expression
-	 */
-	public Expression<T> getDestination() { return destination; }
-
-	/**
-	 * Returns the source expression whose value is assigned to the destination.
+	 * Returns the source expression whose value is assigned to the destination: the
+	 * {@link #getValue() value} this statement writes.
 	 *
 	 * @return the source expression
 	 */
-	public Expression<T> getExpression() { return expression; }
+	public Expression<T> getExpression() { return getValue(); }
 
 	/**
 	 * {@inheritDoc}
@@ -113,7 +101,7 @@ public class ExpressionAssignment<T> implements Statement<ExpressionAssignment<T
 	 */
 	@Override
 	public boolean isDeclarationOf(Expression<?> e) {
-		return declaration && expression.equals(e);
+		return declaration && getExpression().equals(e);
 	}
 
 	/**
@@ -124,7 +112,7 @@ public class ExpressionAssignment<T> implements Statement<ExpressionAssignment<T
 	 */
 	@Override
 	public boolean computes(Expression<?> e) {
-		return expression.contains(e);
+		return getExpression().contains(e);
 	}
 
 	/**
@@ -136,7 +124,7 @@ public class ExpressionAssignment<T> implements Statement<ExpressionAssignment<T
 	@Override
 	public ExpressionAssignment<T> replaceComputed(Expression<?> target, Expression<?> replacement) {
 		if (!computes(target)) return this;
-		return new ExpressionAssignment<>(declaration, destination, expression.replace(target, replacement));
+		return create(getDestination(), getExpression().replace(target, replacement));
 	}
 
 	/**
@@ -153,32 +141,6 @@ public class ExpressionAssignment<T> implements Statement<ExpressionAssignment<T
 	}
 
 	/**
-	 * {@inheritDoc}
-	 *
-	 * <p>Returns the union of the destination's and expression's dependencies.
-	 *
-	 * @return a mutable list of all variable dependencies
-	 */
-	@Override
-	public List<Variable<?, ?>> getDependencies() {
-		List<Variable<?, ?>> deps = new ArrayList<>();
-		if (destination != null) deps.addAll(destination.getDependencies());
-		if (expression != null) deps.addAll(expression.getDependencies());
-		return deps;
-	}
-
-	/**
-	 * {@inheritDoc}
-	 *
-	 * <p>Whatever this assignment writes, it writes through its destination, so the destination
-	 * {@link Expression#containsAssignment(ArrayVariable, long, long) answers}.</p>
-	 */
-	@Override
-	public boolean containsAssignment(ArrayVariable<?> array, long start, long end) {
-		return destination != null && destination.containsAssignment(array, start, end);
-	}
-
-	/**
 	 * Returns the name this assignment declares, by which the expressions that follow it refer to
 	 * the declared value. The destination {@link Expression#getDeclaredName() answers}, since it is
 	 * the destination that a declaration names.
@@ -187,33 +149,21 @@ public class ExpressionAssignment<T> implements Statement<ExpressionAssignment<T
 	 *         destination does not name a value
 	 */
 	public String getDeclaredName() {
-		if (!declaration || destination == null) return null;
-		return destination.getDeclaredName();
+		if (!declaration || getDestination() == null) return null;
+		return getDestination().getDeclaredName();
 	}
 
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Whatever this assignment changes, it changes through its destination, so the
-	 * destination {@link Expression#appendAssignedNames(Set) answers}.</p>
+	 * <p>The destination of an assignment is written, not read, when it is a
+	 * {@link Expression#isVariableReference() variable reference}, so only what locating the
+	 * element reads (its position) counts; a destination of any other kind cannot be told apart
+	 * from an expression that is evaluated, so all of it counts.</p>
 	 */
 	@Override
-	public void appendAssignedNames(Set<String> names) {
-		if (destination != null) destination.appendAssignedNames(names);
-	}
-
-	/**
-	 * {@inheritDoc}
-	 *
-	 * <p>An assignment reads what its expression reads. Its destination is written, not read,
-	 * when it is a {@link Expression#isVariableReference() variable reference}, so only what
-	 * locating the element reads (its position) counts; a destination of any other kind cannot
-	 * be told apart from an expression that is evaluated, so all of it counts.</p>
-	 */
-	@Override
-	public void appendReadPositions(ReadPositions reads) {
-		if (expression != null && reads.visit(expression)) expression.appendReadPositions(reads);
-		if (destination == null) return;
+	protected void appendDestinationReadPositions(ReadPositions reads) {
+		Expression<T> destination = getDestination();
 
 		if (!destination.isVariableReference()) {
 			if (reads.visit(destination)) destination.appendReadPositions(reads);
@@ -225,30 +175,40 @@ public class ExpressionAssignment<T> implements Statement<ExpressionAssignment<T
 		}
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>An assignment adds its destination, when it has one, and then its expression.</p>
+	 */
+	@Override
+	public void appendExpressionRoots(List<Expression<?>> roots) {
+		if (getDestination() != null) roots.add(getDestination());
+		roots.add(getExpression());
+	}
+
 	@Override
 	public String getStatement(LanguageOperations lang) {
+		Expression<T> destination = getDestination();
+
 		if (declaration) {
-			return lang.declaration(destination.getType(), destination.getExpression(lang), expression.getExpression(lang));
+			return lang.declaration(destination.getType(), destination.getExpression(lang), getExpression().getExpression(lang));
 		} else {
-			return lang.assignment(destination.getExpression(lang), expression.getExpression(lang));
+			return lang.assignment(destination.getExpression(lang), getExpression().getExpression(lang));
 		}
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The new assignment is a declaration exactly when this one is.</p>
+	 */
 	@Override
-	public ExpressionAssignment<T> simplify(KernelStructureContext context, int depth) {
-		return new ExpressionAssignment<>(declaration,
-				ScopeSettings.reviewSimplification(destination, destination.simplify(context, depth + 1)),
-				ScopeSettings.reviewSimplification(expression, expression.simplify(context, depth + 1)));
+	protected ExpressionAssignment<T> create(Expression<T> destination, Expression<T> expression) {
+		return new ExpressionAssignment<>(declaration, destination, expression);
 	}
 
 	@Override
-	public ExpressionAssignment<T> replace(Expression target, Expression replacement) {
-		Expression<T> newDestination = destination == null ? null : destination.replace(target, replacement);
-		Expression<T> newExpression = expression.replace(target, replacement);
-
-		if (newDestination == destination && newExpression == expression) return this;
-		return new ExpressionAssignment<>(declaration, newDestination, newExpression);
-	}
+	protected ExpressionAssignment<T> self() { return this; }
 
 	/**
 	 * Returns whether this assignment references {@code array} through an element other than
