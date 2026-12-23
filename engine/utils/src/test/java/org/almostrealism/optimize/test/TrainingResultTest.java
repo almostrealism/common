@@ -26,7 +26,7 @@ import java.util.List;
 
 /**
  * Tests for {@link TrainingResult#isFinite()}, which reports whether a training
- * run produced a usable loss record.
+ * run produced a usable loss record, and for how a diverged run is reported.
  */
 public class TrainingResultTest extends TestSuiteBase {
 
@@ -62,5 +62,42 @@ public class TrainingResultTest extends TestSuiteBase {
 	public void divergedValidationLossIsNotFinite() {
 		Assert.assertFalse(result(List.of(1.0, 0.5), List.of(0.9, Double.NaN)).isFinite());
 		Assert.assertTrue(result(List.of(1.0, 0.5), List.of(0.9, 0.6)).isFinite());
+	}
+
+	/**
+	 * A run stopped by divergence is an early stop, so a result that claims divergence
+	 * without an early stop is inconsistent and is refused.
+	 */
+	@Test(timeout = 10000)
+	public void divergedWithoutEarlyStopIsRejected() {
+		try {
+			TrainingResult result = new TrainingResult(List.of(1.0, 4.0), List.of(), 2, 0,
+					Double.MAX_VALUE, Duration.ZERO, false, true);
+			Assert.fail("A diverged result without an early stop was created: " + result.isDiverged());
+		} catch (IllegalArgumentException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("early stop"));
+		}
+	}
+
+	/**
+	 * A diverged run reports the divergence and the early stop, and is not converged even
+	 * when its validation loss decreased, while the same early stop without divergence is.
+	 */
+	@Test(timeout = 10000)
+	public void divergedRunIsNotConverged() {
+		List<Double> train = List.of(1.0, 0.8, 3.0);
+		List<Double> validation = List.of(0.9, 0.7, 0.6);
+
+		TrainingResult diverged = new TrainingResult(train, validation, 3, 2,
+				0.6, Duration.ZERO, true, true);
+		Assert.assertTrue(diverged.isDiverged());
+		Assert.assertTrue(diverged.isEarlyStopped());
+		Assert.assertFalse(diverged.converged());
+
+		TrainingResult stopped = new TrainingResult(train, validation, 3, 2,
+				0.6, Duration.ZERO, true, false);
+		Assert.assertFalse(stopped.isDiverged());
+		Assert.assertTrue(stopped.converged());
+		Assert.assertFalse(result(train, validation).isDiverged());
 	}
 }

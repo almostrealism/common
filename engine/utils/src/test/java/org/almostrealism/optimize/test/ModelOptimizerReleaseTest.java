@@ -79,6 +79,32 @@ public class ModelOptimizerReleaseTest extends TestSuiteBase implements LayerFea
 	}
 
 	/**
+	 * Destroying an optimizer that never trained, and destroying a trained optimizer a second
+	 * time, both succeed and leave the model usable.
+	 */
+	@Test(timeout = 120000)
+	public void destroyIsSafeBeforeTrainingAndWhenRepeated() {
+		Model model = new Model(shape(4), 1e-2);
+		model.add(dense(pack(0.12, -0.31, 0.25, 0.08, -0.17, 0.22, -0.05, 0.41, 0.33, -0.26, 0.14, -0.09)
+				.reshape(shape(3, 4)), pack(0.05, -0.1, 0.02)));
+		CompiledModel compiled = model.compile();
+		List<ValueTarget<PackedCollection>> samples =
+				List.of(ValueTarget.of(pack(1.0, 1.0, -1.0, 0.5), pack(0.1, -0.2, 0.3)));
+
+		ModelOptimizer unused = new ModelOptimizer(compiled, () -> Dataset.of(samples));
+		unused.destroy();
+		unused.destroy();
+
+		ModelOptimizer trained = new ModelOptimizer(compiled, () -> Dataset.of(samples));
+		trained.setLogFrequency(0);
+		Assert.assertEquals(1, trained.optimize(1).getEpochsCompleted());
+		trained.destroy();
+		trained.destroy();
+
+		Assert.assertEquals(3, compiled.forward(samples.get(0).getInput()).getMemLength());
+	}
+
+	/**
 	 * Trains the model for one epoch with a new optimizer and destroys the optimizer. The first
 	 * call also allocates what the model itself keeps for training, which it holds for as long as
 	 * it lives, so the measured calls follow one that is not measured.
