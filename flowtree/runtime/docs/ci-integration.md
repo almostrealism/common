@@ -554,8 +554,11 @@ defaults to `git@github.com:$GITHUB_REPOSITORY.git`, matching
 For CI, no per-project configuration is needed: `submit-agent-job.sh` sends the
 flag by default and derives `repoUrl` from `GITHUB_REPOSITORY`. Set
 `CREATE_WORKSTREAM=false` to restore the previous behaviour of rejecting
-submissions for unregistered branches. Callers going through ar-manager pass
-`create_workstream_if_missing=True` to `workstream_submit_task`.
+submissions for unregistered branches. A submission forwarded by ar-manager
+carries `registrationCaller` and is refused (`409`, `refusal:
+"registration-required"`) when it would create a workstream: callers behind the
+token boundary register through the gated registration described under
+[Registration gate](#registration-gate).
 
 ### Messages Endpoint
 
@@ -668,6 +671,68 @@ The workstream is registered in memory and persisted to the YAML config file via
 The other fields of the request are not applied to an existing workstream; a caller that needs them set sends them to the update endpoint, as `tools/ci/register-workstream.sh` does.
 
 This holds for requests that arrive together as well as one after another. Several callers register the same branch at the same moment by design: opening a pull request that changes code starts both the `Build and Test` pipeline's `register-workstream` job (gated on `code_changed`, so it is skipped for a docs-only PR, where only the `Register Workstream` workflow fires) and the `Register Workstream` workflow, and a job submitted with `createWorkstreamIfMissing` creates the workstream it needs through the same code. The controller looks for an existing workstream and creates a new one as a single step (`NotifierRegistry.registerExclusively`), so exactly one of those requests creates the workstream and the rest are answered with it. No caller has to coordinate with the others, and none should try to: two workstreams on one branch make a later lookup by branch alone fail as ambiguous.
+
+### Registration gate
+
+Every workstream the controller creates is appended to its registration record
+(`RegistrationLedger`, the `workstream-registrations.jsonl` file in the data
+directory). The record is append-only: no route edits or deletes an entry.
+
+A request that carries `registrationCaller` is gated (`RegistrationGate`).
+ar-manager writes that field on every registration it forwards, from the
+verified identity of the token that made the call. Requests that do not come
+through ar-manager carry no such field and are not gated. Those are:
+
+- CI registering a pull request's branch (`tools/ci/register-workstream.sh`)
+- the scheduled QA and planning rounds
+- the remediation dispatcher
+- `createWorkstreamIfMissing` submissions from `tools/ci/submit-agent-job.sh`
+
+They are recorded with the caller `unattributed`.
+
+A gated request also carries `justification`, and, on its second call,
+`confirmationToken` and `checkedStatement`. Every gated call is recorded and
+posted to the owner's notification channel (the workspace notifier's default
+channel). The gate then answers, in order:
+
+| Refusal | When |
+|---------|------|
+| `justification-too-short` | The justification has fewer than 40 characters |
+| `workstream-cap` | The workspace already has 20 non-archived workstreams. The refusal lists the oldest and idlest, and nothing the caller sends lifts it |
+| `duplicate-work` | Any of the following holds, and no owner override exists for exactly this repository and branch:<br>- the justification, plan instructions or planning document names a non-archived feature workstream (its id, an 8-character prefix of the id, or its branch) or a tracker task linked to one<br>- the planning document belongs to another non-archived workstream on the repository<br>- a feature workstream on the repository shares two words of the branch's project tag and ran a job in the last 14 days |
+| `confirmation-required` | A first call with none of the above. The answer carries `confirmationToken` (valid for one hour, once, for the same caller, branch, repository and justification) and `mustAccountFor` |
+| `invalid-confirmation`, `statement-incomplete` | The token does not match, or the statement does not name every workstream in `mustAccountFor` |
+
+Every refusal is a `409` that carries the following, and a confirmed
+registration carries the same fields in its `200`:
+
+- the justification, quoted back
+- `overlappingWorkstreams`, with branch, linked tasks, planning document and the
+  reasons for the overlap
+- `history`, the count of registrations and of those the owner judged to be
+  violations
+- `ownerNotified` and `ownerAnnouncement`
+
+A request with `dispatchOnly: true` passes the same gate and creates nothing.
+`project_create_branch` sends one before it dispatches the workflow that
+registers the branch.
+
+The owner's controls are served under `/api/workstream-registrations`
+(`RegistrationEndpoints`):
+
+| Route | Purpose |
+|-------|---------|
+| `GET /api/workstream-registrations` | Lists the whole record |
+| `GET /api/workstream-registrations/audit` | Reports open workstreams that look like a split of existing work, with their justifications |
+| `POST /api/workstream-registrations/audit` | Posts that audit to the owner. It is also posted weekly when it finds anything |
+| `POST /api/workstream-registrations/override` | Records a one-time owner approval. Body: `{"repoUrl","branch","reason"}` |
+| `POST /api/workstream-registrations/verdict` | Records the owner's judgement of a past registration (`violation` or `legitimate`). Body: `{"workstreamId","verdict","note"}` |
+
+The three `POST` routes require an `X-Owner-Secret` header equal to the
+controller's `AR_REGISTRATION_OWNER_SECRET` environment variable. When the
+variable is unset they refuse every request. No agent environment holds the
+secret and no ar-manager tool calls these routes. Each use is appended to the
+record.
 
 ### Update Endpoint
 

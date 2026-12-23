@@ -175,19 +175,17 @@ def workstream_submit_task(
             lookup (SSH, HTTPS, and suffix-less URLs for one repository all
             match), but a workstream created from it is cloned from it, so
             pass the URL the agent can clone.
-        create_workstream_if_missing: Register a workstream for
-            ``target_branch`` and ``repo_url`` when none exists, instead of
-            rejecting the submission. Use it for automated submissions on
-            branches nobody registered by hand — a CI auto-resolve job, for
-            instance. The result reports ``workstreamCreated`` when a
-            workstream was created. A workstream is a collection of work that
-            fits together and lives for many days while a project completes —
-            not a commit, and not a PR per change — so do not use this flag to
-            spin up a workstream for a one-off: a single-sentence or single-file
-            change, a doc tweak, or recording owner decisions about work that
-            already has a workstream. Owner input on active work is a task on
-            that work's existing workstream (pass its ``workstream_id``), not a
-            reason to create a new one.
+        create_workstream_if_missing: Resolve ``target_branch`` and
+            ``repo_url`` to a workstream when one exists. Through this tool the
+            controller never registers one as a side effect: a submission for a
+            branch with no workstream is refused (``registration-required``),
+            because every registration made through ar-manager passes the
+            registration gate of ``workstream_register``, which records the
+            justification and refuses work that already has a home. Carry the
+            work on the existing workstream it belongs to (pass its
+            ``workstream_id``, changing its branch with
+            ``workstream_update_config`` if needed). CI's own automated
+            submissions reach the controller directly and are unaffected.
         description: Short human-readable description of the task (shown
             in Slack notifications).
         max_turns: Maximum Claude Code turns (0 = use workstream default).
@@ -969,11 +967,14 @@ def workstream_submit_task(
         payload["targetBranch"] = target_branch
     if repo_url:
         payload["repoUrl"] = repo_url
-    if create_workstream_if_missing:
-        payload["createWorkstreamIfMissing"] = True
     # The controller records this on the job (JobStatsStore submitted_by), so
     # an orchestrator's jobs can be told apart from CI's.
     payload["submittedBy"] = submit_preflight.submitter_identity()
+    if create_workstream_if_missing:
+        payload["createWorkstreamIfMissing"] = True
+        # Marks the request as coming through the token boundary, so the
+        # controller refuses to register a workstream as a side effect of it.
+        payload["registrationCaller"] = payload["submittedBy"]
     if description:
         payload["description"] = description
     if max_turns > 0:

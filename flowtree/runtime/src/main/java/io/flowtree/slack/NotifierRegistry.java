@@ -21,6 +21,7 @@ import io.flowtree.jobs.JobCompletionEvent;
 import io.flowtree.jobs.JobCompletionListener;
 
 import java.util.function.Function;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -226,6 +227,20 @@ public final class NotifierRegistry {
     public boolean postWorkstreamNotice(String workstreamId, String message) {
         SlackNotifier owner = notifierFor(workstreamId);
         return owner != null && owner.postWorkstreamNotice(workstreamId, message);
+    }
+
+    /**
+     * Returns when a workstream last ran a job, from its notifier's job record,
+     * or {@code null} when no notifier holds the workstream or it has run none.
+     *
+     * @param workstreamId the workstream
+     * @return the time of its most recent job, or {@code null}
+     */
+    public Instant lastJobAt(String workstreamId) {
+        SlackNotifier owner = notifierFor(workstreamId);
+        if (owner == null) return null;
+        List<JobCompletionEvent> recent = owner.getRecentJobs(workstreamId, 1);
+        return recent.isEmpty() ? null : recent.get(0).getEventTime();
     }
 
     /**

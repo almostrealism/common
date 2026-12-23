@@ -93,12 +93,31 @@ and **not** a PR per change. Registering one for a single-sentence or
 single-file change, a documentation tweak, or to record the owner's decisions
 about work that already has a workstream is **not permitted**: when the owner
 weighs in on active work, that is a task on the existing workstream for that
-work, not a reason to register a new one. `workstream_register` enforces this
-mechanically — it requires a `justification` (the project, why no existing
-workstream on the repo is its home, and the expected span of the work) and
-refuses, naming the workstream that already owns the plan, when a non-archived
-workstream on the same repository already targets the planning document the new
-branch would edit.
+work, not a reason to register a new one.
+
+The controller enforces this through its registration gate. ar-manager stamps
+every registration it forwards with the verified identity of the caller, so no
+caller can avoid the gate. That covers `workstream_register`,
+`project_create_branch` and `workstream_submit_task` with
+`create_workstream_if_missing`; the last of these can no longer create a
+workstream at all. The gate:
+
+- **Records every call permanently.** The record holds the `justification`
+  verbatim, the caller, the time, the branch and repository, and the outcome.
+  It is append-only and kept in the controller's data directory. Every call is
+  also posted to the owner's notification channel.
+- **Caps open workstreams.** A workspace with 20 open (non-archived) workstreams
+  refuses every registration. Nothing a caller passes lifts the cap.
+- **Refuses duplicate work.** It refuses work that already has a home, naming
+  the existing workstream and pointing to
+  `workstream_update_config(default_branch=...)`.
+- **Never accepts a first call.** The first call is refused with a token. Only
+  a second call that returns the token, together with `checked_workstreams`
+  explaining why each listed workstream is not the home, proceeds.
+
+The owner's override, verdicts and the split audit are controller routes under
+`/api/workstream-registrations`; no ar-manager tool reaches them. See
+`RegistrationGate` and `RegistrationEndpoints` in `flowtree/runtime`.
 
 Work an operator starts on purpose — as opposed to the merge-triggered
 `plan-next-task` automation that maintains a fixed number of active project

@@ -134,6 +134,7 @@ import io.flowtree.submission.PhaseConfigResolver;
  *       liveness heartbeat — see {@link StatsQueryHandler}</td></tr>
  *   <tr><td>GET</td><td>/api/tracker/claimable</td><td>--</td><td>Count the claimable tasks of a tracker release — see {@link TrackerQueryHandler}</td></tr>
  *   <tr><td>POST</td><td>/api/tracker/claim</td><td>{@code {"project","release","workstreamId"}}</td><td>Claim the next ready task of a release for a workstream</td></tr>
+ *   <tr><td>GET/POST</td><td>/api/workstream-registrations[/audit|/override|/verdict]</td><td>see {@link RegistrationEndpoints}</td><td>The workstream registration record and the owner's controls over it</td></tr>
  *   <tr><td>GET</td><td>/api/jobs/{jobId}</td><td>--</td><td>Look up a specific job event by ID</td></tr>
  *   <tr><td>GET</td><td>/api/workstreams/{id}/rescues|/refusal, /api/jobs/{jobId}/rescue.patch</td><td>--</td><td>Failed work: rescued jobs, the standing validation refusal, a kept rescue patch — see {@link JobQueryHandler}</td></tr>
  *   <tr><td>GET</td><td>/api/config/accept-automated-jobs</td><td>--</td><td>Check whether automated job submissions are accepted</td></tr>
@@ -298,6 +299,8 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
     private final BlockReportRegistry blockReports = new BlockReportRegistry();
     /** The ar-memory server, the memory channel registry and the workspace push. */
     private final MemoryIntegration memory;
+    /** The workstream registration record, its gate, and the owner's controls over both. */
+    private final RegistrationEndpoints registrations;
 
     /** Channel conversations; {@code null} until {@link #setDataDirectory} opens the registry. */
     private ChannelMessageHandler channelMessages;
@@ -361,6 +364,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         super(port);
         this.notifiers = new NotifierRegistry(primaryNotifier, notifiersByWorkspace);
         this.memory = new MemoryIntegration(notifiers);
+        this.registrations = new RegistrationEndpoints(notifiers, () -> tracker, bodyReader::read);
         notifiers.addCompletionListener(memory);
         this.githubProxyHandler = new GitHubProxyHandler(githubOrgTokens);
         this.settledCiHandler = new SettledCiHandler(notifiers::workstreamFor, githubProxyHandler, bodyReader);
@@ -568,11 +572,14 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      * @param dataDirectory the controller's data directory; conversations are
      *                      written to its
      *                      {@value MailboxRegistry#DIRECTORY_NAME} subdirectory
+     *                      the workstream registration record to its
+     *                      {@value io.flowtree.workstream.RegistrationLedger#FILE_NAME} file,
      *                      and recoverable factories to its
      *                      {@value PendingJobRecovery#DATABASE_NAME} database
      */
     public synchronized void setDataDirectory(File dataDirectory) {
         memory.openChannels(dataDirectory);
+        registrations.open(dataDirectory);
         this.mailboxes = new MailboxRegistry(
                 new File(dataDirectory, MailboxRegistry.DIRECTORY_NAME));
         this.channelMessages = new ChannelMessageHandler(memory.getChannels(), notifiers, mailboxes,
@@ -756,7 +763,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         }
 
         if (Method.GET.equals(method) && uri.startsWith("/api/stats")) {
-            return handleStatsQuery(session);
+            return statsQueryHandler.handleQuery(session, this::errorResponse);
         }
 
         if (Method.GET.equals(method) && "/api/throughput/window".equals(uri)) {
@@ -784,6 +791,8 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
             return mailboxEndpointHandler().handle(session, workstreamId);
         }
 
+        Response registrationResp = registrations.handleIfMatches(method, uri, session);
+        if (registrationResp != null) return registrationResp;
         Response jobResp = jobQueryHandler.handleIfMatches(method, uri, session);
         if (jobResp != null) return jobResp;
 
@@ -796,7 +805,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         if ("/api/github/proxy".equals(uri)
                 && (Method.GET.equals(method) || Method.POST.equals(method)
                     || Method.PUT.equals(method) || Method.PATCH.equals(method))) {
-            return handleGitHubProxy(session, method);
+            return githubProxyHandler.handle(session, method, bodyReader::read, this::errorResponse);
         }
 
         if (Method.GET.equals(method) && uri.startsWith("/api/runners")) {
@@ -1576,20 +1585,6 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
     private WorkstreamRegistrationHandler workstreamRegistrationHandler() {
         return new WorkstreamRegistrationHandler(notifiers, orgToWorkspaceId,
                 listener, bodyReader::read, this::errorResponse, this::log, githubProxyHandler::listPullRequestsForBranch,
-                memory.getChannels());
-    }
-
-    // TODO(review): javadoc here was compressed to dodge the file-length limit; see memory.
-    /** Handles {@code GET /api/stats}. Delegates to {@link StatsQueryHandler}. */
-    private Response handleStatsQuery(IHTTPSession session) {
-        if ("/api/stats/daily".equals(session.getUri())) {
-            return statsQueryHandler.handleDaily(session, this::errorResponse);
-        }
-        return statsQueryHandler.handle(session, this::errorResponse);
-    }
-
-    /** Handles requests to {@code /api/github/proxy} by forwarding them to {@link GitHubProxyHandler}. */
-    private Response handleGitHubProxy(IHTTPSession session, Method method) {
-        return githubProxyHandler.handle(session, method, bodyReader::read, this::errorResponse);
+                memory.getChannels(), registrations.gate());
     }
 }

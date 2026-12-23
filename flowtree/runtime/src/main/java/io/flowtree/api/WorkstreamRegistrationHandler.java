@@ -19,6 +19,7 @@ package io.flowtree.api;
 import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoHTTPD.IHTTPSession;
 import fi.iki.elonen.NanoHTTPD.Response;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.flowtree.JsonFieldExtractor;
 import io.flowtree.channel.ChannelRegistry;
 import io.flowtree.channel.ChannelSubscriptions;
@@ -104,6 +105,12 @@ final class WorkstreamRegistrationHandler {
      * subscription is created when unknown; {@code null} when none is open.
      */
     private final ChannelRegistry channels;
+    /**
+     * Gates registrations made through the agent-facing token boundary and
+     * records every registration; {@code null} only in tests that exercise
+     * neither, in which case nothing is gated or recorded.
+     */
+    private final RegistrationGate gate;
 
     /**
      * Constructs a new handler bound to the given notifier registry.
@@ -125,7 +132,7 @@ final class WorkstreamRegistrationHandler {
                                   Function<String, Response> errorResponse,
                                   Consumer<String> log,
                                   BiFunction<String, String, List<PullRequest>> branchPullRequestLookup) {
-        this(notifiers, orgToWorkspaceId, listener, readBody, errorResponse, log, branchPullRequestLookup, null);
+        this(notifiers, orgToWorkspaceId, listener, readBody, errorResponse, log, branchPullRequestLookup, null, null);
     }
 
     /**
@@ -149,6 +156,33 @@ final class WorkstreamRegistrationHandler {
                                   Consumer<String> log,
                                   BiFunction<String, String, List<PullRequest>> branchPullRequestLookup,
                                   ChannelRegistry channels) {
+        this(notifiers, orgToWorkspaceId, listener, readBody, errorResponse, log, branchPullRequestLookup,
+                channels, null);
+    }
+
+    /**
+     * Constructs a new handler that gates and records registrations with {@code gate}.
+     *
+     * @param notifiers               the workspace notifier registry
+     * @param orgToWorkspaceId        GitHub-org to workspace-ID lookup; never {@code null}
+     * @param listener                Slack listener for YAML persistence (may be {@code null})
+     * @param readBody                body reader supplied by the parent endpoint
+     * @param errorResponse           400-error response factory
+     * @param log                     log line consumer
+     * @param branchPullRequestLookup lists a repository's pull requests for a branch
+     * @param channels                the memory channel registry, or {@code null}
+     * @param gate                    the registration gate, or {@code null} for none
+     */
+    WorkstreamRegistrationHandler(NotifierRegistry notifiers,
+                                  Map<String, String> orgToWorkspaceId,
+                                  SlackListener listener,
+                                  Function<IHTTPSession, String> readBody,
+                                  Function<String, Response> errorResponse,
+                                  Consumer<String> log,
+                                  BiFunction<String, String, List<PullRequest>> branchPullRequestLookup,
+                                  ChannelRegistry channels,
+                                  RegistrationGate gate) {
+        this.gate = gate;
         this.channels = channels;
         this.notifiers = notifiers;
         this.orgToWorkspaceId = orgToWorkspaceId;
@@ -218,6 +252,14 @@ final class WorkstreamRegistrationHandler {
         }
         PhaseConfigBundle registeredBundle = workstream.getPhaseConfigBundle();
         PhaseConfigResolver.appendBundleJson(json, registeredBundle);
+        if (registration.gateAnswer() != null) {
+            registration.gateAnswer().fields().forEachRemaining(field -> {
+                if (!"ok".equals(field.getKey())) {
+                    json.append(",").append(JsonFieldExtractor.MAPPER.valueToTree(field.getKey()))
+                        .append(":").append(field.getValue());
+                }
+            });
+        }
         json.append("}");
 
         return NanoHTTPD.newFixedLengthResponse(Response.Status.OK,
@@ -253,6 +295,8 @@ final class WorkstreamRegistrationHandler {
         private final boolean matchedAsDependentRepo;
         /** The failure response, or {@code null} when registration succeeded. */
         private final Response failure;
+        /** The registration gate's answer fields for a gated creation, or {@code null}. */
+        private final ObjectNode gateAnswer;
 
         /**
          * Creates a registration outcome. Callers should use the static
@@ -267,6 +311,24 @@ final class WorkstreamRegistrationHandler {
          */
         private Registration(Workstream workstream, String channelId, String channelName,
                              boolean existing, boolean matchedAsDependentRepo, Response failure) {
+            this(workstream, channelId, channelName, existing, matchedAsDependentRepo, failure, null);
+        }
+
+        /**
+         * Creates a registration outcome carrying the registration gate's answer.
+         *
+         * @param workstream             the resolved workstream, or {@code null} on failure
+         * @param channelId              the created Slack channel ID, or {@code null}
+         * @param channelName            the Slack channel name, or {@code null}
+         * @param existing               whether the workstream already existed
+         * @param matchedAsDependentRepo whether the match was a dependent-repo match
+         * @param failure                the failure response, or {@code null} on success
+         * @param gateAnswer             the gate's answer fields, or {@code null}
+         */
+        private Registration(Workstream workstream, String channelId, String channelName,
+                             boolean existing, boolean matchedAsDependentRepo, Response failure,
+                             ObjectNode gateAnswer) {
+            this.gateAnswer = gateAnswer;
             this.workstream = workstream;
             this.channelId = channelId;
             this.channelName = channelName;
@@ -295,8 +357,26 @@ final class WorkstreamRegistrationHandler {
          */
         boolean matchedAsDependentRepo() { return matchedAsDependentRepo; }
 
-        /** Returns the failure response, or {@code null} when registration succeeded. */
+        /**
+         * Returns the response that answers the request in place of a
+         * workstream — a failure, or a registration gate's clearance to
+         * dispatch — or {@code null} when a workstream was resolved.
+         */
         Response failure() { return failure; }
+
+        /** Returns the registration gate's answer fields for a gated creation, or {@code null}. */
+        ObjectNode gateAnswer() { return gateAnswer; }
+
+        /**
+         * Returns a copy of this outcome carrying the registration gate's answer fields.
+         *
+         * @param answer the gate's answer fields
+         * @return the outcome
+         */
+        Registration withGateAnswer(ObjectNode answer) {
+            return new Registration(workstream, channelId, channelName, existing,
+                    matchedAsDependentRepo, failure, answer);
+        }
 
         /**
          * Returns an outcome describing a workstream created by this call.
@@ -420,6 +500,20 @@ final class WorkstreamRegistrationHandler {
                 + " one created without a repository would have nothing to check out."));
         }
 
+        // A submission forwarded by ar-manager carries its caller's identity, and a
+        // workstream registered as a side effect of it would skip the registration
+        // gate; such a caller registers through workstream_register instead.
+        if (RegistrationGate.isGated(body)) {
+            String caller = JsonFieldExtractor.extractString(body, "registrationCaller");
+            return Registration.failed(NanoHTTPD.newFixedLengthResponse(Response.Status.CONFLICT,
+                "application/json", "{\"ok\":false,\"refusal\":\"registration-required\",\"error\":"
+                + "\"No workstream exists for branch " + JsonFieldExtractor.escapeJson(targetBranch)
+                + " (requested by " + JsonFieldExtractor.escapeJson(caller)
+                + "). A submission made through ar-manager cannot create one: carry the work on the"
+                + " existing workstream it belongs to (change that workstream's branch with"
+                + " workstream_update_config if needed), or register a workstream with"
+                + " workstream_register, which records and checks the justification.\"}"));
+        }
         Registration created = register(
                 registrationRequest(targetBranch, repoUrl,
                         JsonFieldExtractor.extractString(body, "baseBranch"),
@@ -771,10 +865,20 @@ final class WorkstreamRegistrationHandler {
         // across every workspace so callers don't race-create duplicates if
         // the workspace derivation ever differs between calls.
         Workstream existing = notifiers.findByBranchAndRepo(defaultBranch, repoUrl);
+        boolean gated = gate != null && RegistrationGate.isGated(body);
         if (existing != null) {
             log.accept("Workstream already exists for branch " + defaultBranch
                 + ": " + existing.getWorkstreamId() + " — returning existing");
+            if (gated) gate.recordExisting(RegistrationGate.Request.from(body, defaultBranch, targetWorkspaceId), existing);
             return Registration.alreadyRegistered(existing);
+        }
+
+        // A registration from the agent-facing token boundary must pass the
+        // registration gate, which records it, before anything is created.
+        RegistrationGate.Decision decision = null;
+        if (gated) {
+            decision = gate.evaluate(RegistrationGate.Request.from(body, defaultBranch, targetWorkspaceId));
+            if (!decision.proceeds() || decision.dispatchOnly()) return Registration.failed(decision.response());
         }
 
         // Refuse a workstream whose plan a non-archived one already owns (see
@@ -952,7 +1056,9 @@ final class WorkstreamRegistrationHandler {
         log.accept("Registered workstream via API: " + workstream.getWorkstreamId()
             + " (branch=" + defaultBranch + ", channel=" + channelName + ")");
 
-        return Registration.created(workstream, channelId, channelName);
+        if (gate != null) gate.recordCreated(body, workstream, decision);
+        Registration created = Registration.created(workstream, channelId, channelName);
+        return decision == null ? created : created.withGateAnswer(decision.body());
     }
 
     /**
