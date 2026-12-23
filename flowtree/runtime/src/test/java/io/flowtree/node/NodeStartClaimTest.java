@@ -193,24 +193,28 @@ public class NodeStartClaimTest extends TestSuiteBase {
 		});
 
 		NodeGroup group = offlineGroup();
-		Node worker = group.getNodes()[0];
-		Assert.assertEquals("an idle worker is a free slot", 1, group.getFreeSlotCount());
+		try {
+			Node worker = group.getNodes()[0];
+			Assert.assertEquals("an idle worker is a free slot", 1, group.getFreeSlotCount());
 
-		Job job = job("job-slot");
-		worker.addJob(job);
-		Assert.assertTrue("the controller was asked", firstAsked.await(10, TimeUnit.SECONDS));
-		Thread.sleep(500);
+			Job job = job("job-slot");
+			worker.addJob(job);
+			Assert.assertTrue("the controller was asked", firstAsked.await(10, TimeUnit.SECONDS));
+			Thread.sleep(500);
 
-		Assert.assertFalse("the job is held by the worker, not queued", worker.hasJob("job-slot"));
-		Assert.assertTrue("a worker retrying a claim is working", worker.isWorking());
-		Assert.assertEquals("the claimed job counts toward the worker's load", 1, worker.getLoad());
-		Assert.assertEquals("a worker retrying a claim is not a free slot", 0, group.getFreeSlotCount());
+			Assert.assertFalse("the job is held by the worker, not queued", worker.hasJob("job-slot"));
+			Assert.assertTrue("a worker retrying a claim is working", worker.isWorking());
+			Assert.assertEquals("the claimed job counts toward the worker's load", 1, worker.getLoad());
+			Assert.assertEquals("a worker retrying a claim is not a free slot", 0, group.getFreeSlotCount());
 
-		job.getCompletableFuture().get(StartClaim.RETRY_INTERVAL_MILLIS + 20000, TimeUnit.MILLISECONDS);
-		Assert.assertEquals("asked once, then once more after the retry interval", 2, requests.get());
-		awaitIdle(worker);
-		Assert.assertEquals("a worker whose job finished holds nothing", 0, worker.getLoad());
-		Assert.assertEquals("a worker whose job finished is a free slot again", 1, group.getFreeSlotCount());
+			job.getCompletableFuture().get(StartClaim.RETRY_INTERVAL_MILLIS + 20000, TimeUnit.MILLISECONDS);
+			Assert.assertEquals("asked once, then once more after the retry interval", 2, requests.get());
+			awaitIdle(worker);
+			Assert.assertEquals("a worker whose job finished holds nothing", 0, worker.getLoad());
+			Assert.assertEquals("a worker whose job finished is a free slot again", 1, group.getFreeSlotCount());
+		} finally {
+			group.stop();
+		}
 	}
 
 	/**
@@ -228,16 +232,20 @@ public class NodeStartClaimTest extends TestSuiteBase {
 		});
 
 		NodeGroup group = offlineGroup();
-		Node worker = group.getNodes()[0];
-		Job job = job("job-refused-slot");
-		worker.addJob(job);
+		try {
+			Node worker = group.getNodes()[0];
+			Job job = job("job-refused-slot");
+			worker.addJob(job);
 
-		Assert.assertTrue("the controller was asked", asked.await(10, TimeUnit.SECONDS));
-		awaitIdle(worker);
-		Assert.assertFalse("a refused job does not run", job.getCompletableFuture().isDone());
-		Assert.assertFalse("a refused job is not kept", worker.hasJob("job-refused-slot"));
-		Assert.assertEquals("a worker whose claim was refused holds nothing", 0, worker.getLoad());
-		Assert.assertEquals("a worker whose claim was refused is a free slot", 1, group.getFreeSlotCount());
+			Assert.assertTrue("the controller was asked", asked.await(10, TimeUnit.SECONDS));
+			awaitIdle(worker);
+			Assert.assertFalse("a refused job does not run", job.getCompletableFuture().isDone());
+			Assert.assertFalse("a refused job is not kept", worker.hasJob("job-refused-slot"));
+			Assert.assertEquals("a worker whose claim was refused holds nothing", 0, worker.getLoad());
+			Assert.assertEquals("a worker whose claim was refused is a free slot", 1, group.getFreeSlotCount());
+		} finally {
+			group.stop();
+		}
 	}
 
 	/**
@@ -254,12 +262,11 @@ public class NodeStartClaimTest extends TestSuiteBase {
 
 	/**
 	 * Returns a group of one worker node with no servers, whose worker thread starts when a job
-	 * is added to it.
+	 * is added to it. The caller stops the group when it is done with it.
 	 *
 	 * @return the group
 	 */
 	private static NodeGroup offlineGroup() {
-		// TODO(review): callers never stop the group; wrap their bodies in try/finally group.stop() as JobCustodyTest does
 		Properties p = new Properties();
 		p.setProperty("server.port", "0");
 		p.setProperty("group.thread.sleep", "10000");
