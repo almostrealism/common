@@ -38,6 +38,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 
 /**
  * A {@link NodeGroup} manages a collection of child {@link Node}s and
@@ -127,6 +128,9 @@ public class NodeGroup extends Node implements Runnable, NodeProxy.EventListener
 	 * {@link Job} objects up to {@link #maxTasks} factories per cycle.
 	 */
 	private final List<JobFactory> tasks;
+
+	/** The peer each relayed job was last handed to; see {@link JobCustody}. */
+	private final RelayHandOffs handOffs = new RelayHandOffs();
 
 	/**
 	 * String-encoded task representations received while their
@@ -1041,6 +1045,7 @@ public class NodeGroup extends Node implements Runnable, NodeProxy.EventListener
 	 * @return {@code true} if the job is queued somewhere in this group
 	 */
 	public boolean hasQueuedJob(String taskId) {
+		// TODO(review): no production caller remains; duplicates appendHeldTaskIds — fold or remove with the legacy LostJobRecovery ctor.
 		if (taskId == null) return false;
 		if (super.hasJob(taskId) || this.relayNode.hasJob(taskId)) return true;
 		synchronized (this.tasks) {
@@ -1052,6 +1057,49 @@ public class NodeGroup extends Node implements Runnable, NodeProxy.EventListener
 			if (n.hasJob(taskId)) return true;
 		}
 		return false;
+	}
+
+	/**
+	 * Adds the task id of every job this group holds — an accepted {@link JobFactory} not yet
+	 * turned into a job, the group's own queue, the relay node, and each worker {@link Node}'s
+	 * queue and running job — to {@code ids}. A worker reports these to the controller in its
+	 * {@link NodeStatusReport status}, so the controller can tell a job a worker holds from one
+	 * nothing holds.
+	 *
+	 * @param ids  receives the task ids
+	 */
+	@Override
+	public void appendHeldTaskIds(Set<String> ids) {
+		synchronized (this.tasks) {
+			for (JobFactory f : this.tasks) {
+				if (f.getTaskId() != null) ids.add(f.getTaskId());
+			}
+		}
+		super.appendHeldTaskIds(ids);
+		this.relayNode.appendHeldTaskIds(ids);
+		for (Node n : this.nodes) n.appendHeldTaskIds(ids);
+	}
+
+	/**
+	 * Returns how many worker {@link Node}s are not running a job.
+	 *
+	 * @return  the number of free execution slots
+	 */
+	public int getFreeSlotCount() {
+		int free = 0;
+		for (Node n : this.nodes) {
+			if (!n.isWorking()) free++;
+		}
+		return free;
+	}
+
+	/**
+	 * Returns the record of the peer each job this group relayed was last handed to.
+	 *
+	 * @return  the hand-off ledger; never {@code null}
+	 */
+	public RelayHandOffs getHandOffs() {
+		return this.handOffs;
 	}
 
 	/**

@@ -650,9 +650,13 @@ primary repository's is.
    histories) fails the setup rather than leaving the agent a branch behind its
    base. The conflict state reaches the agent's prompt as a `MergeConflictSummary`
    (see `GitManagedJob.getMergeConflicts()`), not through per-method subclass hooks.
-   An owner's `accepted_merge_resolutions` grant names repository-relative paths
-   without naming a repository, so `RepositoryCommitter` honours it only in the
-   job's primary repository; it never accepts a resolution in a dependent one.
+   An owner's `accepted_merge_resolutions` grant applies to a dependent repository
+   as it does to the primary one, but a plain path names the primary repository
+   only: a dependent path is granted as `<repository>:<path>`, where
+   `<repository>` is the dependent checkout's directory name
+   (`RepositoryCommitter.grantedPath`). The refusal for a rejected dependent
+   resolution prints the qualified form to use, and the commit's
+   `Merge-Resolution-Accepted` trailer lists the qualified paths.
 
 Steps 4 and 5 are skipped when there is no base branch, when it equals the target
 branch, or when `origin/<baseBranch>` does not exist.
