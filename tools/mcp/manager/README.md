@@ -670,10 +670,29 @@ tools, before any PR lookup is routed to it. A workstream resolved from `target_
 alone is read only when it is in the caller's scope. Anything outside that scope is
 neither read nor described in a refusal, and the controller decides the submission.
 
+To run *after* the in-flight work, submit with `queue_on_branch=true`. The controller
+holds a queue per repository branch (`io.flowtree.api.BranchQueue`, persisted in its data
+directory, so it survives a restart): it accepts the job at once, answers `queued=true`
+with a `queueId` (not a job id), its `position` and `behindJobId`/`behindQueueId`, and
+starts it through the normal submit path when nothing is running, pending or queued
+ahead of it on that branch, in any workstream that commits there. Queued jobs start one
+at a time in submission order. When the job ahead fails, is blocked or is lost, the
+queued job is `HELD` and the workstream is told; `run_if_ahead_fails=true` chosen at
+submit time starts it anyway after a failed or blocked job (never after a lost one,
+which may still be dispatched). While the branch has a queue, a submission without
+`queue_on_branch` (a CI dispatch, for example) is ordered behind it instead of running
+beside it. A queued job is not pending: it is never reported as `LOST`.
+`workstream_get_status` lists `queued_jobs` (with `queued_jobs_warning` for held ones),
+`workstream_get_job` answers for a `queueId`, and the controller serves `GET /api/queue`.
+`workstream_withdraw_queued_job` drops a waiting entry and `workstream_release_held_job`
+lets a held one start; both are for the owner or an orchestrator only (refused to a
+coding agent's harness and to a workstream that is not dispatch-capable) and are
+recorded in the action log. `queue_on_branch` is refused when the controller does not
+serve `GET /api/queue`, so it never starts a job beside the in-flight work.
+
 `concurrent_on_branch=true` submits anyway, for a caller who has decided the new job
 should run beside the in-flight one (for example, work on disjoint files). It does not
-reorder or wait: the job starts now. To run *after* the in-flight work, wait for that
-job to finish (`workstream_get_job`) and submit then. Unlike
+reorder or wait: the job starts now, and the controller never queues it. Unlike
 `sensitive_file_protection_enabled` / `skip_agent_permission_prompts`, this is a normal
 caller decision, not a capability escalation, so an in-flight agent may set it. The
 removed `queue_behind_inflight` flag, whose name promised the queueing it never did, is

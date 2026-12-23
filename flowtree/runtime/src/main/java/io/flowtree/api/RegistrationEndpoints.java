@@ -42,7 +42,6 @@ import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -98,7 +97,7 @@ final class RegistrationEndpoints implements ConsoleFeatures {
     /** Workspace notifiers: the workstreams, their jobs, and the owners' channels. */
     private final NotifierRegistry notifiers;
     /** Reads a request body. */
-    private final Function<IHTTPSession, String> readBody;
+    private final RequestBodyReader bodyReader;
     /** The owner's secret, or {@code null} when none is configured. */
     private final Supplier<String> ownerSecret;
     /** The gate built over the controller's facts; it owns the registration record. */
@@ -111,14 +110,14 @@ final class RegistrationEndpoints implements ConsoleFeatures {
      *
      * @param notifiers   the workspace notifiers
      * @param tracker     the tracker service, or a supplier of {@code null} when none is configured
-     * @param readBody    reads a request body
+     * @param bodyReader  reads a request body
      * @param ownerSecret the owner's secret, or a supplier of {@code null}
      * @param clock       the clock
      */
     RegistrationEndpoints(NotifierRegistry notifiers, Supplier<TrackerService> tracker,
-                          Function<IHTTPSession, String> readBody, Supplier<String> ownerSecret, Clock clock) {
+                          RequestBodyReader bodyReader, Supplier<String> ownerSecret, Clock clock) {
         this.notifiers = notifiers;
-        this.readBody = readBody;
+        this.bodyReader = bodyReader;
         this.ownerSecret = ownerSecret;
         this.gate = new RegistrationGate(new RegistrationLedger(), () -> notifiers.allWorkstreams().values(),
                 notifiers::workspaceOf, notifiers::lastJobAt, id -> linkedTasks(tracker.get(), id),
@@ -130,11 +129,11 @@ final class RegistrationEndpoints implements ConsoleFeatures {
      *
      * @param notifiers the workspace notifiers
      * @param tracker   the tracker service supplier
-     * @param readBody  reads a request body
+     * @param bodyReader reads a request body
      */
     RegistrationEndpoints(NotifierRegistry notifiers, Supplier<TrackerService> tracker,
-                          Function<IHTTPSession, String> readBody) {
-        this(notifiers, tracker, readBody, () -> System.getenv(OWNER_SECRET_ENV), Clock.systemUTC());
+                          RequestBodyReader bodyReader) {
+        this(notifiers, tracker, bodyReader, () -> System.getenv(OWNER_SECRET_ENV), Clock.systemUTC());
     }
 
     /** Returns the gate registrations pass through. */
@@ -174,7 +173,7 @@ final class RegistrationEndpoints implements ConsoleFeatures {
         if (!"/audit".equals(sub) && !"/override".equals(sub) && !"/verdict".equals(sub)) return null;
         Response refused = requireOwner(session);
         if (refused != null) return refused;
-        String body = readBody.apply(session);
+        String body = bodyReader.read(session);
         if (body == null) return error(Response.Status.BAD_REQUEST, "Failed to read request body");
         if ("/audit".equals(sub)) return postAudit();
         if ("/override".equals(sub)) return override(body);

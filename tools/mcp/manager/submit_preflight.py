@@ -7,8 +7,8 @@ the plan it implements has not been approved. Each check is a lookup, not a
 judgement, so it is made here rather than left to the submitter.
 
 Also home to the submitter identity forwarded with every submission, the
-validation of a declared deliverable, and the refusal of the removed
-``queue_behind_inflight`` flag.
+validation of a declared deliverable, the refusal of the removed
+``queue_behind_inflight`` flag, and the checks on ``queue_on_branch``.
 
 Helpers are reached as ``server.<name>`` so the tests' patches on the server
 module apply here too.
@@ -110,8 +110,65 @@ def removed_queue_flag_refusal(value) -> Optional[dict]:
             "The `queue_behind_inflight` parameter is no longer supported. It never "
             "queued or waited: it only skipped the collision guard, so the new job "
             "started at once beside the in-flight one. To run after the in-flight "
-            "work, wait for that job to finish (workstream_get_job) and submit then. "
-            "To run alongside it on purpose, pass concurrent_on_branch=true."
+            "work, pass queue_on_branch=true: the controller queues the job and "
+            "starts it when the branch is free. To run alongside it on purpose, "
+            "pass concurrent_on_branch=true."
+        ),
+    }
+
+
+def queue_option_refusal(queue_on_branch: bool, run_if_ahead_fails: bool,
+                         concurrent_on_branch: bool, shell_job: bool) -> Optional[dict]:
+    """Refuse a contradictory or meaningless combination of the queue options.
+
+    Args:
+        queue_on_branch: Whether the caller asked to run after in-flight work.
+        run_if_ahead_fails: Whether the caller asked to start even when the
+            job ahead does not succeed.
+        concurrent_on_branch: Whether the caller asked to run beside in-flight
+            work.
+        shell_job: Whether the job is a shell command, which never commits.
+
+    Returns:
+        A failure dict, or None when the combination is valid.
+    """
+    error = None
+    if queue_on_branch and concurrent_on_branch:
+        error = ("queue_on_branch runs the job after the branch's in-flight work and "
+                 "concurrent_on_branch runs it beside that work; pass one of them.")
+    elif run_if_ahead_fails and not queue_on_branch:
+        error = "run_if_ahead_fails applies only to a job submitted with queue_on_branch=true."
+    elif queue_on_branch and shell_job:
+        error = ("A shell-command job never commits, so it cannot collide on the branch "
+                 "and is not queued; submit it without queue_on_branch.")
+    if error is None:
+        return None
+    return {"ok": False, "refusal": "queue-options", "error": error}
+
+
+def queue_support_refusal() -> Optional[dict]:
+    """Refuse ``queue_on_branch`` when the controller holds no branch queue.
+
+    A controller that predates the queue would ignore the request field and
+    start the job at once, beside the in-flight work: exactly what the removed
+    ``queue_behind_inflight`` flag did. The queue route answers only on a
+    controller that holds the queue, so the submission is refused unless it
+    does.
+
+    Returns:
+        A failure dict, or None when the controller serves ``GET /api/queue``.
+    """
+    view = server._controller_get("/api/queue")
+    if isinstance(view, dict) and view.get("ok") is True and isinstance(view.get("entries"), list):
+        return None
+    return {
+        "ok": False,
+        "refusal": "queue-unavailable",
+        "error": (
+            "queue_on_branch needs a controller that holds the branch queue, and this "
+            "controller does not answer GET /api/queue, so the job was not submitted "
+            "(it would otherwise start beside the in-flight work). Deploy the "
+            "controller with the queue, or submit later."
         ),
     }
 

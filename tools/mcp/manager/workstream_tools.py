@@ -412,7 +412,13 @@ def workstream_get_status(workstream_id: str, period: str = "weekly",
             failed jobs left rescued work, ``pending_rescues`` lists each one
             (``jobId``, ``rescueRef``, ``failedAt``, ``laterSuccess``, and the
             ``validationRefusal`` that refused it, if any) with a
-            ``pending_rescues_warning``. Set
+            ``pending_rescues_warning``. Jobs waiting in the branch's queue
+            (submitted with ``queue_on_branch``, or ordered behind that queue by
+            the controller) are listed in ``queued_jobs``, each with its
+            ``queueId``, ``state`` (``QUEUED``, ``HELD`` or ``STARTING``),
+            ``position``, ``behindJobId`` / ``behindQueueId`` and, when held,
+            the ``reason``; a ``queued_jobs_warning`` names any that are held.
+            A queued job is not pending and is never reported as ``LOST``. Set
             ``False`` to skip the extra controller and GitHub reads.
 
     Returns:
@@ -470,6 +476,18 @@ def workstream_get_status(workstream_id: str, period: str = "weekly",
                     f"{len(lost)} job(s) are LOST — accepted by the controller "
                     f"but never started on any worker: {names}."
                 )
+
+        queued = server._controller_get(
+            f"/api/workstreams/{workstream_id}/jobs/queued")
+        if isinstance(queued, list):
+            waiting = [j for j in queued if isinstance(j, dict) and j.get("queued")]
+            result["queued_jobs"] = waiting
+            held = [j for j in waiting if j.get("state") == "HELD"]
+            if held:
+                names = ", ".join(str(j.get("queueId")) for j in held)
+                result["queued_jobs_warning"] = (
+                    f"{len(held)} queued job(s) are HELD and will not start until "
+                    f"the owner or an orchestrator releases or withdraws them: {names}.")
 
         # Failed jobs whose work waits on a rescue branch or patch for a decision.
         rescues = server._controller_get(f"/api/workstreams/{workstream_id}/rescues")

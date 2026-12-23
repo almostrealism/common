@@ -445,9 +445,13 @@ def _get_dispatch_capable_ids() -> set:
     return new_ids
 
 
-def _require_dispatch_capable() -> None:
+def _require_dispatch_capable(
+        tools: str = "workstream_register / workstream_update_config") -> None:
     """Raise :class:`PermissionError` when the calling workstream is not
     dispatch-capable.
+
+    Args:
+        tools: The tool or tools being called, named in the refusal.
 
     Unscoped tokens (superadmin) are always permitted.  Job-scoped HMAC
     tokens are denied when the calling workstream's ``dispatchCapable`` flag
@@ -465,7 +469,7 @@ def _require_dispatch_capable() -> None:
     if caller_ws_id in _get_dispatch_capable_ids():
         return
     raise PermissionError(
-        "workstream_register / workstream_update_config require the"
+        tools + " require the"
         " calling workstream to be dispatch-capable. The current"
         " workstream ('" + caller_ws_id + "') has dispatchCapable=false"
         " in the controller config. Operators enable this flag per"

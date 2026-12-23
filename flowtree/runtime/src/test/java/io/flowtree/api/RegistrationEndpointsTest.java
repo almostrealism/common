@@ -75,7 +75,12 @@ public class RegistrationEndpointsTest extends TestSuiteBase {
     /** Creates endpoints over {@code notifier} whose requests carry {@code body}. */
     private static RegistrationEndpoints endpoints(SlackNotifier notifier, String body, String secret) {
         return new RegistrationEndpoints(new NotifierRegistry(notifier, null), () -> null,
-                s -> body, () -> secret, Clock.systemUTC());
+                new RequestBodyReader() {
+                    @Override
+                    public String read(IHTTPSession session) {
+                        return body;
+                    }
+                }, () -> secret, Clock.systemUTC());
     }
 
     /** Without the owner's secret, no override or verdict is recorded. */
