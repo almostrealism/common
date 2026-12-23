@@ -26,6 +26,7 @@ import org.almostrealism.io.Console;
 import org.almostrealism.io.SystemUtils;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.CellularLayer;
+import org.almostrealism.layers.MixtureRouting;
 import org.almostrealism.layers.TopKRoutingBlock;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.Model;
@@ -44,6 +45,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.IntFunction;
 
 /**
  * Interprets a parsed PDSL program to construct {@link Block} and {@link Model}
@@ -836,15 +838,22 @@ public class PdslInterpreter {
 	 *
 	 * <p>The router's stage is appended first: it passes the input on unchanged and records which
 	 * members the input goes to and with what gates. The body is then built once per slot of the
-	 * router (its {@code k}), each time with {@code name} bound to a {@link PdslRoutedMember} that
-	 * reads the member recorded for that slot, and followed by that slot's gate. The slots receive
-	 * the same input and their outputs are summed. The members' tensors are stacked once, on first
-	 * use, and shared by every slot.</p>
+	 * routing stage, each time with {@code name} bound to the weights that slot computes with, and
+	 * followed by that slot's gate. The slots receive the same input and their outputs are summed.</p>
 	 *
-	 * <p>The routing stage owns the {@code chosen} and {@code gates} state it records and releases it
-	 * when the model is destroyed; the stacked tensors are producers that read the members' weights
-	 * in place and hold no allocation of their own. If building the mixture fails, the routing stage
-	 * is destroyed before the failure propagates, since no model will ever own it.</p>
+	 * <p>An input of one router-width row (a decoder running one position at a time) is routed by a
+	 * {@link TopKRoutingBlock}, whose {@code k} slots each bind {@code name} to a
+	 * {@link PdslRoutedMember} that reads the member recorded for that slot. The members' tensors are
+	 * stacked once, on first use, and shared by every slot. An input of several rows (every position of
+	 * a sequence at once) is routed row by row by a
+	 * {@link org.almostrealism.layers.SequenceTopKRoutingBlock}, and its members are applied grouped by
+	 * member: one slot per member, binding {@code name} to that member's own weights, computing it for
+	 * every row and weighing each row by the member's gate for it, zero for a row not routed to it.</p>
+	 *
+	 * <p>The routing stage owns the state it records its decision in and releases it when the model is
+	 * destroyed; the stacked tensors are producers that read the members' weights in place and hold no
+	 * allocation of their own. If building the mixture fails, the routing stage is destroyed before the
+	 * failure propagates, since no model will ever own it.</p>
 	 *
 	 * @param mixture the mixture statement
 	 * @param block   the block being built
@@ -875,20 +884,44 @@ public class PdslInterpreter {
 		}
 
 		TraversalPolicy inputShape = block.getOutputShape();
-		TopKRoutingBlock routing = router.routing(inputShape);
+		if (router.routesRows(inputShape)) {
+			List<String> members = experts.members();
+			interpretMixtureSlots(mixture, block, env, router.sequenceRouting(inputShape),
+					slot -> experts.group(members.get(slot)));
+		} else {
+			TopKRoutingBlock routing = router.routing(inputShape);
+			TraversalPolicy one = new TraversalPolicy(1);
+			PdslRoutedMember first = new PdslRoutedMember(experts, routing.getChosen().range(one, 0));
+			interpretMixtureSlots(mixture, block, env, routing,
+					slot -> first.atPosition(routing.getChosen().range(one, slot)));
+		}
+	}
+
+	/**
+	 * Builds the slots of a {@code mixture} after its routing stage: the body once per slot, with the
+	 * statement's name bound to the weights that slot computes with and followed by the slot's gate.
+	 * The routing stage and the sum of the slots are appended to {@code block}. If building fails, the
+	 * routing stage is destroyed before the failure propagates.
+	 *
+	 * @param mixture the mixture statement
+	 * @param block   the block being built
+	 * @param env     the scope the statement appears in
+	 * @param routing the routing stage, which says how many slots there are and gates each
+	 * @param member  the weights each slot binds the statement's name to
+	 */
+	private void interpretMixtureSlots(PdslNode.MixtureStatement mixture, SequentialBlock block,
+									   PdslEnvironment env, MixtureRouting routing,
+									   IntFunction<Object> member) {
+		TraversalPolicy inputShape = block.getOutputShape();
 		try {
 			List<Block> slots = new ArrayList<>();
-			PdslRoutedMember chosen = null;
-			for (int slot = 0; slot < router.getK(); slot++) {
-				PackedCollection position = routing.getChosen().range(new TraversalPolicy(1), slot);
-				chosen = chosen == null ? new PdslRoutedMember(experts, position)
-						: chosen.atPosition(position);
+			for (int slot = 0; slot < routing.getSlots(); slot++) {
 				PdslEnvironment slotEnv = new PdslEnvironment(env);
-				slotEnv.set(mixture.getName(), chosen);
-				SequentialBlock member = new SequentialBlock(inputShape);
-				interpretBody(mixture.getBody(), member, slotEnv);
-				member.add(routing.gate(member.getOutputShape(), slot));
-				slots.add(member);
+				slotEnv.set(mixture.getName(), member.apply(slot));
+				SequentialBlock body = new SequentialBlock(inputShape);
+				interpretBody(mixture.getBody(), body, slotEnv);
+				body.add(routing.gate(body.getOutputShape(), slot));
+				slots.add(body);
 			}
 
 			block.add(routing);

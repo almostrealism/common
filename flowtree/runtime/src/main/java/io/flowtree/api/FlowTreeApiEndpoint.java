@@ -78,6 +78,7 @@ import org.almostrealism.util.SmsOptOutRegistry;
 import io.flowtree.workstream.WorkspaceEntry;
 import io.flowtree.workstream.WorkspaceSecretEntry;
 import io.flowtree.submission.PhaseConfigResolver;
+import org.almostrealism.io.JsonString;
 
 /**
  * HTTP API endpoint for FlowTree orchestration.
@@ -269,7 +270,8 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      * picked up without reconstructing the handler.
      */
     private final ThroughputQueryHandler throughputQueryHandler =
-            new ThroughputQueryHandler(() -> statsQueryHandler.store(), badRequest);
+            new ThroughputQueryHandler(() -> statsQueryHandler.store(), () -> getMemoryIntegration().getLedger(),
+                    badRequest);
 
     /** The kill switch for automated submissions and its config endpoint. */
     private final AutomatedJobsSwitch automatedJobs = new AutomatedJobsSwitch();
@@ -363,6 +365,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
     public FlowTreeApiEndpoint(int port, SlackNotifier primaryNotifier,
             Map<String, SlackNotifier> notifiersByWorkspace) {
         super(port);
+        setTempFileManagerFactory(RequestSpool::new);
         this.notifiers = new NotifierRegistry(primaryNotifier, notifiersByWorkspace);
         this.memory = new MemoryIntegration(notifiers);
         notifiers.addCompletionListener(memory);
@@ -760,7 +763,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         }
 
         if (Method.GET.equals(method) && uri.startsWith("/api/stats")) {
-            return handleStatsQuery(session);
+            return statsQueryHandler.route(session, badRequest);
         }
 
         if (Method.GET.equals(method) && "/api/throughput/window".equals(uri)) {
@@ -800,7 +803,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         if ("/api/github/proxy".equals(uri)
                 && (Method.GET.equals(method) || Method.POST.equals(method)
                     || Method.PUT.equals(method) || Method.PATCH.equals(method))) {
-            return handleGitHubProxy(session, method);
+            return githubProxyHandler.handle(session, method, bodyReader, badRequest);
         }
 
         if (Method.GET.equals(method) && uri.startsWith("/api/runners")) {
@@ -1073,8 +1076,8 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
                 triggerCommit, JsonFieldExtractor.extractString(body, "description"), byPerson);
         RemediationBudgetGuard.Skip remediationSkip = admission.skip();
         if (remediationSkip != null) {
-            return newFixedLengthResponse(Response.Status.OK, "application/json", "{\"ok\":true,"
-                + "\"skipped\":true,\"reason\":\"" + JsonFieldExtractor.escapeJson(remediationSkip.reason()) + "\""
+            return newFixedLengthResponse(Response.Status.OK, "application/json", "{\"ok\":true,\"skipped\":true,"
+                + "\"settled\":" + remediationSkip.settled() + ",\"reason\":\"" + JsonFieldExtractor.escapeJson(remediationSkip.reason()) + "\""
                 + settledCiHandler.onReviewWithheld(body, workstream, remediationSkip) + "}");
         }
 
@@ -1211,7 +1214,8 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
                 factory.getDisplaySummary(),
                 JsonFieldExtractor.extractString(body, "submittedBy"),
                 requiredLabels, Instant.now());
-        remediationGuard.dispatched(factory.getTaskId(), workstreamId, admission);
+        remediationGuard.dispatched(factory.getTaskId(), workstreamId,
+                admission.reportedOn(JsonFieldExtractor.extractString(body, "reportedCommit")));
         // Persist for restart recovery; cleared at the terminal choke point.
         if (pendingJobRecovery != null) {
             pendingJobRecovery.persist(factory.getTaskId(), factory.toWire(), body);
@@ -1411,23 +1415,10 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
     static Response persistFailureResponse(String operation) {
         return newFixedLengthResponse(Response.Status.INTERNAL_ERROR,
                 "application/json",
-                "{\"ok\":false,\"error\":" + escapeJsonValue(operation
+                "{\"ok\":false,\"error\":" + new JsonString(operation
                     + " applied in memory but the workstreams config could not be written to"
                     + " disk; the change is not durable and would be lost on restart. Retry.")
                 + "}");
-    }
-
-    /**
-     * Escapes a string as a JSON string value (with surrounding quotes).
-     * Shared by every handler in this package so the JSON shape produced by
-     * one endpoint is identical to the next; the escaping itself is
-     * {@link JsonFieldExtractor#escapeJson(String)}.
-     *
-     * @param s the string to escape
-     * @return the JSON-escaped quoted string
-     */
-    static String escapeJsonValue(String s) {
-        return "\"" + JsonFieldExtractor.escapeJson(s) + "\"";
     }
 
     /**
@@ -1511,19 +1502,5 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         return new WorkstreamRegistrationHandler(notifiers, orgToWorkspaceId,
                 listener, bodyReader::read, this::errorResponse, this::log, githubProxyHandler::listPullRequestsForBranch,
                 memory.getChannels());
-    }
-
-    // TODO(review): javadoc here was compressed to dodge the file-length limit; see memory.
-    /** Handles {@code GET /api/stats}. Delegates to {@link StatsQueryHandler}. */
-    private Response handleStatsQuery(IHTTPSession session) {
-        if ("/api/stats/daily".equals(session.getUri())) {
-            return statsQueryHandler.handleDaily(session, badRequest);
-        }
-        return statsQueryHandler.handle(session, badRequest);
-    }
-
-    /** Handles requests to {@code /api/github/proxy} by forwarding them to {@link GitHubProxyHandler}. */
-    private Response handleGitHubProxy(IHTTPSession session, Method method) {
-        return githubProxyHandler.handle(session, method, bodyReader, badRequest);
     }
 }

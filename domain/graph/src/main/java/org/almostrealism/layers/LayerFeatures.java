@@ -1165,12 +1165,13 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 * to every row of the last axis of the input and reshaped to the input shape with its
 	 * last dimension replaced by the number of nodes. The bias is repeated for every row
 	 * explicitly, so it is added per node even when there are as many rows as nodes (an
-	 * implicit broadcast would then pair bias entries with rows). When the matrix multiply
-	 * takes its vector path (at most 1000 nodes), every computation the operator is built
-	 * from has an {@link org.almostrealism.calculus.ReduceAxis#OUT output-reduced} delta, so
-	 * the backward pass forms the weight and input gradients without materializing the
-	 * operator's Jacobian. A wider layer is lowered to a weighted sum, which has no reduced
-	 * delta yet, so its gradients still contract the full Jacobian.
+	 * implicit broadcast would then pair bias entries with rows). Every computation the
+	 * operator is built from has an {@link org.almostrealism.calculus.ReduceAxis#OUT
+	 * output-reduced} delta, so the backward pass forms the weight and input gradients without
+	 * materializing the operator's Jacobian. This holds on both lowerings of the matrix
+	 * multiply: the multiply and sum of its vector path (at most 1000 nodes) and the weighted
+	 * sum a wider layer is lowered to, whose reduced delta is the transposed weighted sum of
+	 * the upstream gradient with the other operand.
 	 *
 	 * <p>A scalar feature (a weight of size one) projects as an outer product. Written as
 	 * {@code matmul(weights, input)}, a {@code [rows, 1]} column input is indistinguishable from a

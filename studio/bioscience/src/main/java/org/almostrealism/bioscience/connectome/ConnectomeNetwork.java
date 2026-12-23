@@ -41,6 +41,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BinaryOperator;
 import java.util.function.Supplier;
 import java.util.function.ToDoubleFunction;
 import java.util.stream.Stream;
@@ -92,7 +93,13 @@ import java.util.stream.Stream;
  * the model's spike table; none of them reaches another neuron. The neurons carry the silencing
  * ({@link ExponentialSynapseNeurons#silenceOutput(PackedCollection)}), so the delay line holds
  * only the spikes that are transmitted. A readout that should show a silenced neuron as inactive
- * must exclude it explicitly. Every replica is stimulated and silenced alike.</p>
+ * must exclude it explicitly. Every replica is stimulated and silenced alike by these.</p>
+ *
+ * <p>Replicas can also be stimulated differently, which {@code model.run_exp} cannot express:
+ * {@link #stimulateReplicas(Producer, Producer)} adds a Poisson rate and an onset for every
+ * neuron of every replica, given as producers that the setup evaluates, so a stimulus protocol
+ * drawn on the device (a different stimulated set, rate and onset per trial) changes from one
+ * run to the next with no recompilation. A neuron before its onset receives no kicks.</p>
  *
  * <p>Times are in milliseconds and potentials in millivolts; rates are in hertz.</p>
  */
@@ -167,6 +174,21 @@ public class ConnectomeNetwork implements Temporal, Setup, Destroyable, Collecti
 	 * {@link #silence(int...)} names a neuron.
 	 */
 	private PackedCollection silenced;
+
+	/**
+	 * The Poisson rate of each neuron of each replica in hertz, added to that of the stimulated
+	 * sets, or {@code null} until {@link #stimulateReplicas(Producer, Producer)} is called.
+	 */
+	private Producer<PackedCollection> replicaRates;
+
+	/**
+	 * The step from which each neuron of each replica receives its Poisson input, or {@code null}
+	 * until {@link #stimulateReplicas(Producer, Producer)} is called.
+	 */
+	private Producer<PackedCollection> replicaOnsets;
+
+	/** The onsets written by the setup from {@link #replicaOnsets}, or {@code null} without them. */
+	private PackedCollection onsets;
 
 	/** The spike delay line, {@code [delay + 1, replicas * N]}. */
 	private final PackedCollection ring;
@@ -331,6 +353,43 @@ public class ConnectomeNetwork implements Temporal, Setup, Destroyable, Collecti
 	}
 
 	/**
+	 * Drives every neuron of every replica with Poisson input at a rate and from an onset of its
+	 * own, in addition to the stimulated sets. Both are producers that the setup evaluates
+	 * whenever the network is set up (on the first run of its runner and after each
+	 * {@link SimulationRunner#reset()}), so a protocol whose producers read a seed that changes
+	 * between runs gives every run its own stimulus, while the step and the setup are compiled
+	 * once. A neuron with a positive rate here is driven, so it has no refractory period for the
+	 * whole run, as the neurons of a stimulated set have none; before its onset it receives no
+	 * kicks. The caller keeps every rate within {@code [0, 1 / dt]} and every onset a whole
+	 * number of steps. Call this before the network is first stepped or set up.
+	 *
+	 * @param rates  producer of the Poisson rate of each neuron of each replica in hertz,
+	 *               {@code [replicas * N]} values with replica {@code r}'s neurons at
+	 *               {@code r * N}; zero for a neuron that receives no input
+	 * @param onsets producer of the first step of each neuron's input, laid out as the rates
+	 * @throws IllegalArgumentException if either does not have one value per neuron of every replica
+	 * @throws IllegalStateException    if the step or the setup has already been built, or the
+	 *                                  replicas are already stimulated this way
+	 */
+	public void stimulateReplicas(Producer<PackedCollection> rates, Producer<PackedCollection> onsets) {
+		requireUnbuilt();
+		if (replicaRates != null) {
+			throw new IllegalStateException("The replicas are already stimulated");
+		}
+
+		int count = targets.getShape().getTotalSize();
+		if (shape(rates).getTotalSize() != count || shape(onsets).getTotalSize() != count) {
+			throw new IllegalArgumentException("Rates " + shape(rates) + " and onsets " + shape(onsets)
+					+ " do not each hold one value for each of " + count + " neurons");
+		}
+
+		this.replicaRates = rates;
+		this.replicaOnsets = onsets;
+		this.onsets = new PackedCollection(shape(count));
+		this.poisson.startAt(this.onsets);
+	}
+
+	/**
 	 * Returns the indices of the silenced neurons.
 	 *
 	 * @return the indices of the silenced neurons
@@ -433,8 +492,8 @@ public class ConnectomeNetwork implements Temporal, Setup, Destroyable, Collecti
 
 	/**
 	 * Returns the network to its initial condition: the neurons at rest with no spikes counted,
-	 * an empty delay line, and the Poisson targets, Poisson rates and silenced neurons of every
-	 * replica written.
+	 * an empty delay line, and the Poisson targets, Poisson rates, onsets and silenced neurons of
+	 * every replica written.
 	 *
 	 * @return the operations of the setup
 	 */
@@ -442,8 +501,17 @@ public class ConnectomeNetwork implements Temporal, Setup, Destroyable, Collecti
 	public Supplier<Runnable> setup() {
 		built = true;
 		OperationList setup = new OperationList("connectome-network-setup");
-		setup.add(perNeuron(targets, set -> 1.0));
-		setup.add(perNeuron(rates, set -> set.rate() * 1e-3));
+		if (replicaRates == null) {
+			setup.add(perNeuron(targets, set -> 1.0, null, null));
+			setup.add(perNeuron(rates, set -> set.rate() * 1e-3, null, null));
+		} else {
+			CollectionProducer driven = greaterThan(c(replicaRates), c(0.0));
+			setup.add(perNeuron(targets, set -> 1.0, driven, this::max));
+			setup.add(perNeuron(rates, set -> set.rate() * 1e-3, c(replicaRates).multiply(c(1e-3)),
+					CollectionProducer::add));
+			setup.add(a(cp(onsets), c(replicaOnsets).reshape(shape(onsets))));
+		}
+
 		if (silenced != null) {
 			setup.add(write(silenced, silencedNeurons.length == 0 ? null : connectome.mask(silencedNeurons)));
 		}
@@ -455,13 +523,22 @@ public class ConnectomeNetwork implements Temporal, Setup, Destroyable, Collecti
 
 	/**
 	 * Returns the assignment of a value to every stimulated neuron of every replica, and of zero
-	 * to every other neuron.
+	 * to every other neuron, combined with a value of each neuron of each replica when one is
+	 * given. The combination is chosen by what the destination holds: Poisson rates add, while
+	 * the refractory-exemption mask takes the maximum so that a neuron driven both ways is still
+	 * exempt exactly once (a mask value of 2 would make its refractory period negative).
 	 *
 	 * @param destination the {@code [replicas * N]} collection to write
 	 * @param value       the value of the neurons of a stimulated set
+	 * @param perReplica  producer of the {@code [replicas * N]} values of every neuron of every
+	 *                    replica, or {@code null} for none
+	 * @param combine     how a stimulated-set value and a per-replica value of one neuron combine,
+	 *                    or {@code null} when there are no per-replica values
 	 * @return the assignment
 	 */
-	private Supplier<Runnable> perNeuron(PackedCollection destination, ToDoubleFunction<StimulatedSet> value) {
+	private Supplier<Runnable> perNeuron(PackedCollection destination, ToDoubleFunction<StimulatedSet> value,
+										 CollectionProducer perReplica,
+										 BinaryOperator<CollectionProducer> combine) {
 		CollectionProducer values = null;
 		for (StimulatedSet set : stimulated) {
 			if (set.neurons().length == 0) continue;
@@ -469,7 +546,11 @@ public class ConnectomeNetwork implements Temporal, Setup, Destroyable, Collecti
 			values = values == null ? term : values.add(term);
 		}
 
-		return write(destination, values);
+		if (perReplica == null) return write(destination, values);
+
+		CollectionProducer own = perReplica.reshape(shape(destination));
+		return a(cp(destination), values == null ? own
+				: combine.apply(values.traverse(0).repeat(replicas).reshape(shape(destination)), own));
 	}
 
 	/**
@@ -596,14 +677,15 @@ public class ConnectomeNetwork implements Temporal, Setup, Destroyable, Collecti
 	/**
 	 * Returns the number of elements of memory this network allocates for its own state: the
 	 * step counter, the Poisson targets, rates and seed, the delay line, the spike totals, the
-	 * neuron state, the silencing mask once a neuron has been silenced and, when the network has
+	 * neuron state, the silencing mask once a neuron has been silenced, the onsets once the
+	 * replicas are stimulated one by one and, when the network has
 	 * no caller's drive, its silent drive. The connectome and a caller's drive belong to the
 	 * caller and are not counted.
 	 *
 	 * @return the number of elements of the network's own state
 	 */
 	public long getStateMemLength() {
-		return Stream.of(step, targets, rates, silenced, ring, totals, poisson.getSeed(), neurons.getMembrane(),
+		return Stream.of(step, targets, rates, silenced, onsets, ring, totals, poisson.getSeed(), neurons.getMembrane(),
 						neurons.getSynapse(), neurons.getRefractory(), neurons.getSpikes(),
 						neurons.getSpikeCounts(), silentDrive)
 				.filter(Objects::nonNull)
@@ -628,6 +710,7 @@ public class ConnectomeNetwork implements Temporal, Setup, Destroyable, Collecti
 		if (targets != null) targets.destroy();
 		if (rates != null) rates.destroy();
 		if (silenced != null) silenced.destroy();
+		if (onsets != null) onsets.destroy();
 		if (step != null) step.destroy();
 		if (silentDrive != null) silentDrive.destroy();
 	}
