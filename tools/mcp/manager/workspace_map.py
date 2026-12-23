@@ -372,6 +372,53 @@ def _require_workstream_in_scope(workstream_id: str) -> None:
     _require_workspace(ws_id)
 
 
+def _require_branch_in_scope(repo_url: str, branch: str) -> None:
+    """Raise :class:`PermissionError` unless the current request's workspace
+    scope covers the workstream a ``(repo_url, branch)`` address resolves to.
+
+    For a caller that names its target by branch rather than by workstream
+    id. The address is resolved without the scope filter, the way the
+    controller resolves it (:func:`_find_workstream_by_branch`, including its
+    fallback to a workstream that names no repository), so the workstream
+    the controller would select is the one authorized, whichever workspace
+    owns it. When no workstream resolves, the branch is new: the caller must
+    name its repository, whose GitHub org must pass
+    :func:`_require_org_in_scope` and whose repository and branch must pass
+    :func:`_require_repo_in_scope`. The same repository checks apply when
+    the branch resolves through the fallback to a workstream that names no
+    repository while the caller passes ``repo_url``: the controller checks
+    the job out in that repository, and owning a repo-less workstream on a
+    branch name must not authorize an unrelated repository. A branch without
+    a repository that resolves to nothing (no workstream, or several in
+    different repositories) cannot be placed and is refused. Unscoped callers
+    always pass.
+
+    Args:
+        repo_url: The repository the caller named, or empty.
+        branch: The branch the caller named; empty is refused.
+
+    Raises:
+        PermissionError: When the caller is scoped and the address resolves
+            to a workstream, or a repository, outside its scope, or cannot be
+            resolved.
+    """
+    if not _get_workspace_scopes():
+        return
+    owner = _find_workstream_by_branch(repo_url, branch, enforce_scope=False)
+    if owner:
+        _require_workspace(owner.get("workspaceId") or owner.get("slackWorkspaceId"))
+        if not repo_url or owner.get("repoUrl"):
+            return
+    owner_repo = _extract_owner_repo(repo_url) if repo_url else None
+    if not branch or not owner_repo:
+        raise PermissionError(
+            f"Branch '{branch}' resolves to no workstream that names its repository, "
+            "so a scoped token must also pass that repository as a GitHub repo_url "
+            "(or pass a workstream_id).")
+    _require_org_in_scope(owner_repo[0])
+    _require_repo_in_scope(repo_url, branch)
+
+
 # ---------------------------------------------------------------------------
 # Dispatch-capable cache
 # ---------------------------------------------------------------------------

@@ -17,10 +17,13 @@
 package io.flowtree.controller;
 
 import io.flowtree.github.PullRequestEscalation;
+import io.flowtree.github.ReviewThread;
+import io.flowtree.github.ReviewThreadListing;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.Assert.assertTrue;
 
@@ -52,6 +55,30 @@ public class RemediationEscalationTest extends TestSuiteBase {
         assertTrue("lists the added TODO's file and link",
                 message.contains("src/Bar.java")
                     && message.contains("https://github.com/o/r/blob/abc/src/Bar.java#L7"));
+    }
+
+    /**
+     * The ping lists the unresolved threads of the branch's companion pull
+     * request in a dependent repository, under a section naming that pull
+     * request, so the person paged sees every thread the loop left behind.
+     */
+    @Test(timeout = 30000)
+    public void listsCompanionThreads() {
+        String companionThread = "https://github.com/o/lib/pull/7#discussion_r10";
+        ReviewThread thread = new ReviewThread(false, 1, "Lib.java", 4, companionThread, "owner",
+                "Please handle the empty input.", companionThread, "Please handle the empty input.");
+        PullRequestEscalation.Companion companion = new PullRequestEscalation.Companion("o/lib",
+                "https://github.com/o/lib/pull/7", "aaa111", new ReviewThreadListing(List.of(thread), true));
+        PullRequestEscalation facts = new PullRequestEscalation("https://github.com/o/r/pull/42",
+                List.of(), List.of(), true, Set.of(), List.of(companion));
+        RemediationEscalation escalation = new RemediationEscalation((repoUrl, branch, dependents) -> facts);
+
+        String message = escalation.compose("git@github.com:o/r.git", "feature", List.of("o/lib"), 10);
+
+        assertTrue(message, message.contains(
+                "Unresolved review threads on the companion pull request https://github.com/o/lib/pull/7"));
+        assertTrue("lists the companion thread's file and link",
+                message.contains("Lib.java") && message.contains(companionThread));
     }
 
     /** With no unresolved threads or TODOs, each section says so explicitly. */
