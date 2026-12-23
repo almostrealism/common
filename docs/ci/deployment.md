@@ -100,7 +100,10 @@ job, so the workflow drains first: it closes job intake via
 `POST /api/config/accept-automated-jobs {"accept": false}`, waits with
 `tools/ci/drain-agent-jobs.sh` until the controller's `GET /api/jobs/in-flight`
 reports a `total` of zero (`STARTED` plus `SUBMITTED` jobs across every
-workstream; `tools/tests/test_drain_agent_jobs.py` pins the route), and
+workstream; `tools/tests/test_drain_agent_jobs.py` pins the route). An answer
+it cannot read is not zero: the wait keeps polling and, if the count never
+becomes readable, fails at its timeout. Only an unreachable controller ends the
+wait early, and the guard below refuses that case. The workflow
 **fails rather than forcing** when the wait expires (`skip_drain: true` on a
 manual run overrides this deliberately). Intake is reopened in an `always()`
 step so a failed deploy cannot leave the controller permanently quiesced.
@@ -149,7 +152,7 @@ controller stack alone.
 
 Each drain is followed by `drain-agent-jobs.sh --confirm`, one strict reading
 of `/api/jobs/in-flight` that fails on any in-flight job and on an answer it
-cannot read (which the wait loop counts as zero), and also on an unreachable
+cannot read, and also on an unreachable
 controller, since losing it proves nothing about the host Servers' jobs. In
 `deploy` the guard runs whenever the drain ran: a controller that was already
 unreachable is one the stack deploy may be there to repair. In
