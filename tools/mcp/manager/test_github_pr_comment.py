@@ -131,6 +131,26 @@ class GithubPrCommentTest(unittest.TestCase):
         self.assertIn("archived", result["error"])
         mock_gh.assert_not_called()
 
+    def test_the_workstreams_own_branch_is_not_looked_up_as_another_round(self, _):
+        fake = FakeConversation()
+        with patch.object(server, "_find_workstream_by_branch",
+                          return_value=_ARCHIVED) as by_branch, \
+                patch.object(server, "_github_request", side_effect=fake):
+            result = server.github_pr_comment(
+                pr_number=7, body="Hi", workstream_id="ws-live", branch="feature/live")
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["id"], 900)
+        by_branch.assert_not_called()
+
+    def test_an_answer_without_a_comment_id_is_not_reported_as_posted(self, _):
+        for answer in ({"ok": True, "status": 201, "text": ""}, None, []):
+            with patch.object(server, "_github_request", return_value=answer):
+                result = server.github_pr_comment(
+                    pr_number=7, body="Hi", workstream_id="ws-live")
+            self.assertFalse(result["ok"], answer)
+            self.assertEqual(result["error"],
+                             "GitHub did not return the posted comment")
+
     def test_an_empty_body_or_bad_number_is_refused(self, _):
         with patch.object(server, "_github_request") as mock_gh:
             for kwargs in ({"pr_number": 7, "body": "  "},
