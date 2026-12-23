@@ -462,10 +462,9 @@ def read_head(owner: str, repo: str, head_sha: str, base: str = "") -> dict:
     commit_status_state = ""
     passed_statuses: list = []
     if partial_errors and not check_runs:
+        status_path = f"/repos/{owner}/{repo}/commits/{head_sha}/status"
         status_result = server._github_request(
-            "GET",
-            f"/repos/{owner}/{repo}/commits/{head_sha}/status",
-        )
+            "GET", f"{status_path}?per_page={_PAGE_SIZE}&page=1")
         if isinstance(status_result, dict) and status_result.get("ok") is False:
             partial_errors["commit_status_error"] = status_result
         else:
@@ -474,7 +473,8 @@ def read_head(owner: str, repo: str, head_sha: str, base: str = "") -> dict:
                 partial_errors["commit_status_error"] = {"ok": False,
                                                          "error": status_error}
             else:
-                passed_statuses = _passed_status_contexts(status_result)
+                passed_statuses = _passed_status_contexts(
+                    read_commit_statuses(status_path, status_result))
             pipeline_current = pipeline_current or bool(commit_status_state)
 
     overall = overall_status(
@@ -519,13 +519,46 @@ def _primary_source(check_runs: list, errors: dict, commit_status_state: str) ->
     return SOURCE_NONE
 
 
-def _passed_status_contexts(payload: dict) -> list:
-    """The contexts of the commit statuses in a combined-status answer that
-    report ``success``, so a required check posted as a status is seen."""
-    # TODO(review): only page 1 of statuses (default 30) is read; later required statuses read as unconfirmed.
-    statuses = payload.get("statuses") if isinstance(payload, dict) else None
-    if not isinstance(statuses, list):
-        return []
+def read_commit_statuses(path: str, first_page: dict) -> list:
+    """Every status of a combined commit-status answer, following its pages.
+
+    The combined-status endpoint pages its ``statuses`` array like any other
+    listing (:data:`_PAGE_SIZE` per page here, as the first page was asked
+    for), while its ``total_count`` counts them all, so a head carrying more
+    statuses than one page holds keeps the rest on later pages. Pages are read
+    until ``total_count`` statuses are collected, a page comes back short, or
+    :data:`_MAX_PAGES` is reached. A page that fails or is malformed ends the
+    reading with what was collected: the result is only ever used to confirm
+    a required check, so a status left unread fails closed (the check reads
+    as not observed) and never reads as a pass.
+
+    Args:
+        path: the ``/repos/{owner}/{repo}/commits/{sha}/status`` path, without
+            a query string.
+        first_page: the already-read first page, whose ``total_count`` has
+            been validated by :func:`combined_commit_state`.
+
+    Returns:
+        the status objects read, in page order.
+    """
+    listed = first_page.get("statuses")
+    statuses = list(listed) if isinstance(listed, list) else []
+    total = first_page.get("total_count")
+    page = 1
+    while (isinstance(listed, list) and len(listed) >= _PAGE_SIZE
+           and len(statuses) < total and page < _MAX_PAGES):
+        page += 1
+        result = server._github_request(
+            "GET", f"{path}?per_page={_PAGE_SIZE}&page={page}")
+        listed = result.get("statuses") if isinstance(result, dict) else None
+        if isinstance(listed, list):
+            statuses.extend(listed)
+    return statuses
+
+
+def _passed_status_contexts(statuses: list) -> list:
+    """The contexts of the commit statuses that report ``success``, so a
+    required check posted as a status is seen."""
     return [s.get("context") for s in statuses
             if isinstance(s, dict) and s.get("state") == "success"
             and isinstance(s.get("context"), str)]

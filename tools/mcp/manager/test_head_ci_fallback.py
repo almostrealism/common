@@ -304,6 +304,49 @@ class HeadCiFallbackTest(unittest.TestCase):
         self.assertEqual(result["unconfirmed"], [
             "required check 'external/ci' was not observed on the head commit"])
 
+    def paged_status_check(self, second_page):
+        """Run the tool on a head whose 101 statuses span two pages, the
+        required ``external/ci`` status alone on the second, answered by
+        ``second_page``; return the result and the status paths requested."""
+        rules = [{"type": "required_status_checks", "parameters": {
+            "required_status_checks": [{"context": "external/ci"}]}}]
+        first = {"state": "success", "total_count": 101,
+                 "statuses": [{"id": i, "context": f"other/{i}", "state": "success"}
+                              for i in range(100)]}
+        fake = FakeGitHub(runs=listing("workflow_runs", [run()]),
+                          checks=CHECKS_REFUSED, status=first,
+                          jobs=listing("jobs", [job("build")]),
+                          branch=UNPROTECTED, rules=rules)
+
+        def answer(method, path, payload=None, timeout=15):
+            if path.split("?", 1)[0].endswith("/status") and "page=2" in path:
+                fake.paths.append(path)
+                return second_page
+            return fake(method, path, payload, timeout)
+
+        with patch.object(server, "_github_request", side_effect=answer):
+            result = server.github_pr_check_status(pr_number=42)
+        return result, [p for p in fake.paths if "/status" in p]
+
+    def test_a_required_status_on_a_later_page_confirms_a_pass(self, _):
+        result, paths = self.paged_status_check(
+            {"state": "success", "total_count": 101,
+             "statuses": [{"id": 100, "context": "external/ci", "state": "success"}]})
+        self.assertEqual(paths, [
+            f"/repos/owner/repo/commits/{SHA}/status?per_page=100&page=1",
+            f"/repos/owner/repo/commits/{SHA}/status?per_page=100&page=2"])
+        self.assertEqual(result["overall_status"], "success")
+        self.assertNotIn("unconfirmed", result)
+        self.assertEqual(result["merge_readiness"], merge_readiness.READY_TO_MERGE)
+
+    def test_an_unreadable_later_status_page_is_not_a_pass(self, _):
+        result, paths = self.paged_status_check(STATUS_REFUSED)
+        self.assertEqual(len(paths), 2, paths)
+        self.assertEqual(result["overall_status"], github_check_status.UNCONFIRMED)
+        self.assertEqual(result["unconfirmed"], [
+            "required check 'external/ci' was not observed on the head commit"])
+        self.assertNotEqual(result["merge_readiness"], merge_readiness.READY_TO_MERGE)
+
     def test_an_unconfirmed_pass_names_its_reasons_in_the_next_steps(self, _):
         protected = {"name": "master", "protected": True, "protection": {
             "required_status_checks": {"contexts": [],
@@ -380,6 +423,64 @@ class RequiredChecksTest(unittest.TestCase):
         paths = [call.args[1] for call in fake.call_args_list]
         self.assertEqual(paths, ["/repos/owner/repo/branches/release%2F1",
                                  "/repos/owner/repo/rules/branches/release%2F1"])
+
+
+class ReadCommitStatusesTest(unittest.TestCase):
+    """``read_commit_statuses`` following a combined status's pages."""
+
+    PATH = "/repos/o/r/commits/abc/status"
+
+    @staticmethod
+    def statuses(start, count):
+        """``count`` passing statuses with ids from ``start``."""
+        return [{"id": i, "context": f"c/{i}", "state": "success"}
+                for i in range(start, start + count)]
+
+    def read(self, first, pages):
+        """Read with ``first`` as page 1 and ``pages`` answering later pages."""
+        with patch.object(server, "_github_request", side_effect=pages) as gh:
+            statuses = github_check_status.read_commit_statuses(self.PATH, first)
+        return statuses, [c.args[1] for c in gh.call_args_list]
+
+    def test_a_complete_first_page_requests_nothing_more(self):
+        for first in ({"total_count": 2, "statuses": self.statuses(0, 2)},
+                      {"total_count": 0, "statuses": []},
+                      {"total_count": 100, "statuses": self.statuses(0, 100)}):
+            statuses, paths = self.read(first, [])
+            self.assertEqual(statuses, first["statuses"])
+            self.assertEqual(paths, [])
+
+    def test_later_pages_are_read_until_the_total_is_collected(self):
+        pages = [{"statuses": self.statuses(100, 100)},
+                 {"statuses": self.statuses(200, 5)}]
+        statuses, paths = self.read(
+            {"total_count": 205, "statuses": self.statuses(0, 100)}, pages)
+        self.assertEqual([s["id"] for s in statuses], list(range(205)))
+        self.assertEqual(paths, [f"{self.PATH}?per_page=100&page=2",
+                                 f"{self.PATH}?per_page=100&page=3"])
+
+    def test_a_short_or_unreadable_page_ends_the_reading(self):
+        for later in ({"statuses": self.statuses(100, 3)}, STATUS_REFUSED,
+                      {"statuses": None}, ["not", "a", "dict"]):
+            statuses, paths = self.read(
+                {"total_count": 400, "statuses": self.statuses(0, 100)},
+                [later, AssertionError("read past the end")])
+            self.assertEqual(len(paths), 1, later)
+            extra = later.get("statuses") if isinstance(later, dict) else None
+            self.assertEqual(len(statuses), 100 + len(extra or []), later)
+
+    def test_reading_stops_at_the_page_bound(self):
+        limit = github_check_status._MAX_PAGES
+        pages = [{"statuses": self.statuses(100 * p, 100)} for p in range(1, limit + 2)]
+        statuses, paths = self.read(
+            {"total_count": 100 * (limit + 5), "statuses": self.statuses(0, 100)},
+            pages)
+        self.assertEqual(len(paths), limit - 1)
+        self.assertEqual(len(statuses), 100 * limit)
+
+    def test_a_first_page_without_a_status_list_reads_nothing(self):
+        statuses, paths = self.read({"total_count": 3}, [])
+        self.assertEqual((statuses, paths), ([], []))
 
 
 class HeadCiStatusTest(unittest.TestCase):
