@@ -279,6 +279,7 @@ class NodeGroupMessageHandler implements ConsoleFeatures {
 		NodeStatusReport report = NodeStatusReport.parse(m.getData());
 		if (report != null) {
 			p.setStatus(report);
+			group.getHandOffs().acknowledge(p, report.heldJobs());
 		}
 
 		return h;

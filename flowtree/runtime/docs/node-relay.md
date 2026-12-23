@@ -132,6 +132,12 @@ a free slot that no earlier hand-off has already taken
 (`RelayHandOffs.freeSlotsOf`). That job is removed from the queue and
 sent to such a worker, chosen at random among equally able ones.
 
+A hand-off takes a slot only until the worker's status accounts for it.
+Every status report that arrives is passed to `RelayHandOffs.acknowledge`;
+a job the worker has once listed as held is no longer counted against its
+free slots, so when it finishes and drops out of the next report its slot
+is free again at once rather than after `REPORT_SETTLE`.
+
 - A job no worker can start now keeps its place, and a later job some
   free worker can run is not held behind it.
 - A worker that reports no free slot is never sent a job. A job pushed

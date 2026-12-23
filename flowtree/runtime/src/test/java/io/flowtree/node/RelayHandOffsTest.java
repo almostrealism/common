@@ -23,6 +23,8 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.time.Instant;
+import java.util.Collections;
+import java.util.Set;
 
 /**
  * Tests for {@link RelayHandOffs}: replacement of a job's earlier hand-off, eviction of the
@@ -134,5 +136,38 @@ public class RelayHandOffsTest extends TestSuiteBase {
 		Assert.assertNull(ledger.get(null));
 		Assert.assertNull("a null peer records nothing", ledger.get("job-b"));
 		Assert.assertNotNull("ignored records must not evict a real hand-off", ledger.get("job-a"));
+	}
+
+	/**
+	 * A job the peer's report listed as held has reached it, so a later report that no longer
+	 * lists it (the job finished) frees the slot instead of counting the hand-off as still on its
+	 * way. A hand-off no report has listed is still counted against the peer's free slots.
+	 *
+	 * @throws Exception if a proxy cannot be created
+	 */
+	@Test(timeout = 30000)
+	public void acknowledgedHandOffNoLongerAwaitsReport() throws Exception {
+		RelayHandOffs ledger = new RelayHandOffs();
+		NodeProxy peer = peer();
+		Instant now = Instant.now();
+		ledger.record("job-a", peer, now);
+		ledger.record("job-b", peer, now);
+
+		NodeStatusReport running = new NodeStatusReport(true, Collections.emptyMap(), 1, 2,
+				Set.of("job-a"), Boolean.TRUE);
+		peer.setStatus(running);
+		ledger.acknowledge(peer, running.heldJobs());
+		Assert.assertEquals("only the unlisted hand-off awaits a report", 1,
+				ledger.countAwaitingReport(peer));
+
+		peer.setStatus(new NodeStatusReport(false, Collections.emptyMap(), 2, 2,
+				Collections.emptySet(), Boolean.TRUE));
+		Assert.assertEquals("the finished job no longer occupies a slot", 1,
+				ledger.countAwaitingReport(peer));
+		Assert.assertEquals(Integer.valueOf(1), ledger.freeSlotsOf(peer));
+
+		ledger.record("job-a", peer, Instant.now());
+		Assert.assertEquals("a new hand-off of the same job awaits a new report", 2,
+				ledger.countAwaitingReport(peer));
 	}
 }

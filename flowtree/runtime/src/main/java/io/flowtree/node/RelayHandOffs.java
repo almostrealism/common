@@ -19,6 +19,7 @@ package io.flowtree.node;
 import io.flowtree.msg.NodeProxy;
 
 import java.time.Instant;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
@@ -58,6 +59,13 @@ public final class RelayHandOffs {
 	/** Task id to its most recent hand-off, oldest first. */
 	private final LinkedHashMap<String, HandOff> handOffs = new LinkedHashMap<>();
 
+	/**
+	 * Task ids whose latest hand-off the receiving peer has listed as held in a status report.
+	 * Such a job has reached the peer, so a later report that no longer lists it means the job
+	 * finished, not that the report predates its arrival.
+	 */
+	private final Set<String> acknowledged = new HashSet<>();
+
 	/** Creates a ledger of {@link #DEFAULT_CAPACITY} hand-offs. */
 	public RelayHandOffs() {
 		this(DEFAULT_CAPACITY);
@@ -83,10 +91,28 @@ public final class RelayHandOffs {
 	public synchronized void record(String taskId, NodeProxy peer, Instant at) {
 		if (taskId == null || peer == null) return;
 		handOffs.remove(taskId);
+		acknowledged.remove(taskId);
 		handOffs.put(taskId, new HandOff(peer, at));
 		while (handOffs.size() > capacity) {
 			Map.Entry<String, HandOff> eldest = handOffs.entrySet().iterator().next();
 			handOffs.remove(eldest.getKey());
+			acknowledged.remove(eldest.getKey());
+		}
+	}
+
+	/**
+	 * Notes a status report from {@code peer}: every job handed to it that the report lists as
+	 * held has reached it. Called for each report as it arrives, so a job that starts and finishes
+	 * between two dispatch decisions is still seen in the report its worker sent on starting it.
+	 *
+	 * @param peer  the peer that reported
+	 * @param held  the task ids the report lists as held, or {@code null} when it lists none
+	 */
+	public synchronized void acknowledge(NodeProxy peer, Set<String> held) {
+		if (peer == null || held == null) return;
+		for (String taskId : held) {
+			HandOff handOff = handOffs.get(taskId);
+			if (handOff != null && handOff.peer() == peer) acknowledged.add(taskId);
 		}
 	}
 
@@ -103,8 +129,10 @@ public final class RelayHandOffs {
 	/**
 	 * Returns how many jobs were handed to {@code peer} that its latest status report cannot yet
 	 * reflect: hand-offs its report does not list, made too recently before the report for it to
-	 * have included them ({@link JobCustody#REPORT_SETTLE}). Each such job is about to occupy one
-	 * of the free slots the report counts, so the slot is no longer free for another job.
+	 * have included them ({@link JobCustody#REPORT_SETTLE}), and never {@link #acknowledge listed}
+	 * by an earlier report. Each such job is about to occupy one of the free slots the report
+	 * counts, so the slot is no longer free for another job. A job an earlier report listed has
+	 * already been counted by the peer itself; its absence now means it finished.
 	 *
 	 * <p>A peer that has never reported has no report to discount, so the answer is 0; a report
 	 * that does not list held jobs counts every hand-off since the settle window before it.</p>
@@ -122,6 +150,7 @@ public final class RelayHandOffs {
 		for (Map.Entry<String, HandOff> entry : handOffs.entrySet()) {
 			HandOff handOff = entry.getValue();
 			if (handOff.peer() != peer || handOff.at().isBefore(since)) continue;
+			if (acknowledged.contains(entry.getKey())) continue;
 			if (held == null || !held.contains(entry.getKey())) count++;
 		}
 		return count;
