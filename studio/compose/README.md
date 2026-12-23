@@ -248,6 +248,17 @@ java -DAR_HARDWARE_MEMORY_SCALE=10 -cp ... org.almostrealism.studio.ml.SampleCap
     /path/to/Qwen3-Omni-30B-A3B-Captioner ~/Music/Samples captions.json --count 100
 ```
 
+### SampleQuestion
+
+`SampleQuestion` asks a `Qwen3OmniCaptioner` a text question about one or two audio files, which
+it hears in order in the same user message, each mixed down and resampled as `SampleCaptions`
+does and limited to its share of the captioner's longest clip:
+
+```bash
+java -DAR_HARDWARE_MEMORY_SCALE=10 -cp ... org.almostrealism.studio.ml.SampleQuestion \
+    /path/to/Qwen3-Omni-30B-A3B-Captioner "Which of the two is brighter?" a.wav b.wav
+```
+
 ## Persistence Package
 
 The `org.almostrealism.studio.persistence` package handles audio library storage.

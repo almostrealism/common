@@ -64,7 +64,7 @@ import io.flowtree.controller.RemediationEscalation;
 import io.flowtree.controller.RemediationOutcomeReporter;
 import io.flowtree.controller.RemediationStateStore;
 import io.flowtree.controller.PendingJob;
-import io.flowtree.submission.PhaseSwitchOverrides;
+import io.flowtree.submission.JobOptionOverrides;
 import io.flowtree.submission.ResourceLimitOverrides;
 import io.flowtree.submission.SubmissionConfigResolver;
 import io.flowtree.workstream.MailboxRegistry;
@@ -1082,9 +1082,6 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         String repoUrl = bodyRepoUrl;
         String baseBranch = JsonFieldExtractor.extractString(body, "baseBranch");
         String jobDescription = JsonFieldExtractor.extractString(body, "description");
-        boolean protectTestFiles = JsonFieldExtractor.extractBoolean(body, "protectTestFiles");
-        boolean enforceChanges = JsonFieldExtractor.extractBoolean(body, "enforceChanges");
-        int maxDeduplicationPasses = JsonFieldExtractor.extractInt(body, "maxDeduplicationPasses");
         boolean autoCreatePr = JsonFieldExtractor.extractBoolean(body, "autoCreatePr");
         boolean createPrAsDraft = JsonFieldExtractor.extractBoolean(body, "createPrAsDraft");
         String postCompletionCommand = JsonFieldExtractor.extractString(body, "postCompletionCommand");
@@ -1130,47 +1127,12 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
             factory.setDefaultWorkspacePath(listener.getDefaultWorkspacePath());
         }
 
-        // Test file protection
-        if (protectTestFiles) factory.setProtectTestFiles(true);
+        JobOptionOverrides options = new JobOptionOverrides(body);
+        if (options.validationError() != null) return badRequest.respond(options.validationError());
+        options.applyTo(factory);
 
-        // Enforcement mode (require code changes or loop)
-        if (enforceChanges) factory.setEnforceChanges(true);
-
-        // Cap on enforce-changes re-runs; 0 is meaningful (report an empty
-        // result DEGRADED without re-running), so presence decides, not value.
-        if (JsonFieldExtractor.hasField(body, "maxEnforceChangesRetries")) {
-            int maxEnforceChangesRetries = JsonFieldExtractor.extractInt(body, "maxEnforceChangesRetries");
-            if (maxEnforceChangesRetries < 0) {
-                return badRequest.respond("maxEnforceChangesRetries must not be negative");
-            }
-            factory.setMaxEnforceChangesRetries(maxEnforceChangesRetries);
-        }
-
-        String deliverable = JsonFieldExtractor.extractString(body, "deliverable");
-        if (deliverable != null && !deliverable.isEmpty()) {
-            try {
-                factory.setDeliverable(JobDeliverable.parse(deliverable));
-            } catch (IllegalArgumentException e) {
-                return badRequest.respond(e.getMessage());
-            }
-        }
-
-        // Deduplication mode (local inline session or spawn follow-up job)
-        if (deduplicationMode != null && !deduplicationMode.isEmpty()) {
-            factory.setDeduplicationMode(deduplicationMode);
-        }
-        if (maxDeduplicationPasses > 0) {
-            factory.setMaxDeduplicationPasses(maxDeduplicationPasses);
-        }
-        new PhaseSwitchOverrides(body).applyTo(factory);
-        // Zero wall-clock hours is meaningful, so presence marks the override.
-        if (JsonFieldExtractor.hasField(body, "maxWallClockHours"))
-            factory.setMaxWallClockHours(JsonFieldExtractor.extractInt(body, "maxWallClockHours"));
         // Operator grants: the controller reads them off the request body here
         // and signs each with a secret the agent never sees; see OperatorGrants.
-        if (JsonFieldExtractor.hasField(body, "sensitiveFileProtectionEnabled"))
-            factory.setSensitiveFileProtectionEnabled(
-                    JsonFieldExtractor.extractBoolean(body, "sensitiveFileProtectionEnabled"));
         List<String> acceptedResolutions = List.of();
         if (JsonFieldExtractor.hasField(body, "acceptedMergeResolutions")) {
             try {
@@ -1182,8 +1144,6 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
             }
         }
         factory.applyOperatorGrants(acceptedResolutions, System.getenv("AR_AGENT_BYPASS_SECRET"));
-        int maxReviewPasses = JsonFieldExtractor.extractInt(body, "maxReviewPasses");
-        if (maxReviewPasses > 0) factory.setMaxReviewPasses(maxReviewPasses);
         if (postCompletionCommand != null && !postCompletionCommand.isEmpty()) {
             factory.setPostCompletionCommand(postCompletionCommand);
             if (postCompletionWorkingDir != null && !postCompletionWorkingDir.isEmpty()) {
