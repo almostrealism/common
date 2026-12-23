@@ -371,6 +371,56 @@ public class ContentIndexTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Looking up an identifier that has no recorded path, on an index that has
+	 * nothing yet and on one that does, returns {@code null} and leaves the
+	 * generation where it was. Recording that identifier afterwards advances the
+	 * generation exactly once and the lookup finds it.
+	 */
+	@Test(timeout = 60000)
+	public void unknownIdentifierLookupsAreNotTracked() throws IOException {
+		ContentIndex index = new ContentIndex();
+		long empty = index.getGeneration();
+		Assert.assertNull(index.fileFor("id-new"));
+		Assert.assertEquals(empty, index.getGeneration());
+
+		File existing = newFile();
+		index.put("id-a", existing);
+		long before = index.getGeneration();
+		for (int i = 0; i < 100; i++) {
+			Assert.assertNull(index.fileFor("id-unknown-" + i));
+		}
+		Assert.assertNull(index.fileFor("id-new"));
+		Assert.assertEquals(before, index.getGeneration());
+
+		File added = newFile();
+		index.put("id-new", added);
+		Assert.assertEquals(before + 1, index.getGeneration());
+		Assert.assertEquals(added, index.fileFor("id-new"));
+		Assert.assertEquals(before + 1, index.getGeneration());
+	}
+
+	/**
+	 * An identifier whose recorded files are all gone is still tracked when looked
+	 * up, even though the lookup returns {@code null}: restoring the file advances
+	 * the generation at the next read.
+	 */
+	@Test(timeout = 60000)
+	public void recordedIdentifierWithNoExistingFileIsStillTracked() throws IOException {
+		ContentIndex index = new ContentIndex();
+		File file = newFile();
+		index.put("id-a", file);
+		Assert.assertTrue(file.delete());
+
+		Assert.assertNull(index.fileFor("id-a"));
+		long gone = index.getGeneration();
+		Assert.assertEquals(gone, index.getGeneration());
+
+		Assert.assertTrue(file.createNewFile());
+		Assert.assertEquals(gone + 1, index.getGeneration());
+		Assert.assertEquals(file, index.fileFor("id-a"));
+	}
+
+	/**
 	 * A change to the entries forgets the lookups remembered before it: a file
 	 * deleted after the entries were replaced does not advance the generation
 	 * through a lookup made before the replacement, and the first lookup after

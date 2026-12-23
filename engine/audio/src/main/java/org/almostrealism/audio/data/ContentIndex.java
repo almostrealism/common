@@ -90,6 +90,11 @@ public class ContentIndex implements ContentGroups {
 	 * lookup of the same identifier advances {@link #getGeneration()}, as does a
 	 * read of the generation that finds a remembered answer no longer holds.</p>
 	 *
+	 * <p>An identifier with no recorded path is not remembered: it can only come to
+	 * resolve to something by being recorded, and recording it advances the
+	 * generation anyway, so remembering it would only grow what every read of the
+	 * generation has to check.</p>
+	 *
 	 * @param identifier the content identifier
 	 * @return the file, or {@code null} if the index cannot say
 	 */
@@ -97,8 +102,9 @@ public class ContentIndex implements ContentGroups {
 		if (identifier == null || identifier.isBlank()) return null;
 
 		Snapshot current = snapshot;
-		File file = current == null ? null : current.resolve(identifier);
-		// TODO(review): unknown identifiers are remembered too, so resolved grows with every distinct id until the next advance
+		if (current == null || !current.records(identifier)) return null;
+
+		File file = current.resolve(identifier);
 		File previous = resolved.put(identifier, file == null ? UNRESOLVED : file);
 		if (previous != null && !previous.equals(file == null ? UNRESOLVED : file)) advance();
 		return file;
@@ -315,6 +321,16 @@ public class ContentIndex implements ContentGroups {
 	 */
 	private record Snapshot(Map<String, File> primary, Map<String, List<File>> paths,
 							Map<File, File> canonical) {
+		/**
+		 * Returns whether any path is recorded for the identifier.
+		 *
+		 * @param identifier the content identifier
+		 * @return true if the identifier has a recorded path
+		 */
+		private boolean records(String identifier) {
+			return paths.containsKey(identifier);
+		}
+
 		/**
 		 * Returns the first path recorded for the identifier that still exists.
 		 *
