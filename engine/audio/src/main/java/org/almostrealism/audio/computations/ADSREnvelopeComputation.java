@@ -138,7 +138,7 @@ public class ADSREnvelopeComputation extends CollectionProducerComputationBase
 						conditional(isSustain, sustainLevel,
 								conditional(isRelease, releaseLevelOut, level))));
 
-		ArrayVariable output = (ArrayVariable) getOutputVariable();
+		ArrayVariable<Double> output = getOutputVariable();
 		scope.assign(output.valueAt(0), newPhase);
 		scope.assign(output.valueAt(1), newPosition);
 		scope.assign(output.valueAt(2), newLevel);

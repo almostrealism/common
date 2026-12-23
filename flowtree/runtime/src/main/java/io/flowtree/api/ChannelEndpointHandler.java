@@ -28,6 +28,7 @@ import io.flowtree.slack.NotifierRegistry;
 import java.io.IOException;
 import java.util.List;
 import java.util.function.Function;
+import org.almostrealism.io.JsonString;
 
 /**
  * Serves the FlowTree memory channel registry for {@link FlowTreeApiEndpoint}.
@@ -147,7 +148,7 @@ final class ChannelEndpointHandler {
             return errorResponse.apply(e.getMessage());
         } catch (IOException e) {
             return json(Response.Status.INTERNAL_ERROR,
-                    "{\"ok\":false,\"error\":" + JsonResponses.escapeJsonValue(e.getMessage()) + "}");
+                    "{\"ok\":false,\"error\":" + new JsonString(e.getMessage()) + "}");
         }
     }
 
@@ -194,7 +195,7 @@ final class ChannelEndpointHandler {
             return json(Response.Status.OK, json.append("]}").toString());
         } catch (IOException e) {
             return json(Response.Status.INTERNAL_ERROR,
-                    "{\"ok\":false,\"error\":" + JsonResponses.escapeJsonValue(e.getMessage()) + "}");
+                    "{\"ok\":false,\"error\":" + new JsonString(e.getMessage()) + "}");
         }
     }
 
@@ -226,7 +227,7 @@ final class ChannelEndpointHandler {
         ChannelRegistry.Channel channel = registry.update(workspaceId, name, description, archived);
         if (channel == null) {
             return json(Response.Status.NOT_FOUND, "{\"ok\":false,\"error\":"
-                    + JsonResponses.escapeJsonValue("Unknown channel '" + name + "' in workspace '"
+                    + new JsonString("Unknown channel '" + name + "' in workspace '"
                     + workspaceId + "'") + "}");
         }
         if (archived != null) archivedChanged.run();

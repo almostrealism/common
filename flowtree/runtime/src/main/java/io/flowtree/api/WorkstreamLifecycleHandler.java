@@ -29,6 +29,7 @@ import io.flowtree.workstream.Workstream;
 import io.flowtree.slack.SlackListener;
 import io.flowtree.slack.SlackNotifier;
 import io.flowtree.slack.NotifierRegistry;
+import org.almostrealism.io.JsonString;
 import io.flowtree.github.GitHubProxyHandler;
 
 /**
@@ -116,7 +117,7 @@ final class WorkstreamLifecycleHandler implements ConsoleFeatures {
         // archived flag is durably written. A failed write must surface as an
         // error, not a green ok that vanishes on the next restart.
         if (listener != null && !listener.persistConfig()) {
-            return JsonResponses.persistFailureResponse("Archive");
+            return FlowTreeApiEndpoint.persistFailureResponse("Archive");
         }
 
         String archivedAt = Instant.now().toString();
@@ -143,7 +144,7 @@ final class WorkstreamLifecycleHandler implements ConsoleFeatures {
                 .append("\",\"slackChannelArchived\":").append(slackChannelArchived);
         if (slackError != null) {
             json.append(",\"slackChannelArchiveError\":")
-                    .append(JsonResponses.escapeJsonValue(slackError));
+                    .append(new JsonString(slackError));
         }
         json.append("}");
         return NanoHTTPD.newFixedLengthResponse(Response.Status.OK,
@@ -177,7 +178,7 @@ final class WorkstreamLifecycleHandler implements ConsoleFeatures {
         }
         workstream.setArchived(false);
         if (listener != null && !listener.persistConfig()) {
-            return JsonResponses.persistFailureResponse("Unarchive");
+            return FlowTreeApiEndpoint.persistFailureResponse("Unarchive");
         }
         log("Unarchived workstream " + workstreamId);
         return NanoHTTPD.newFixedLengthResponse(Response.Status.OK,
@@ -221,7 +222,7 @@ final class WorkstreamLifecycleHandler implements ConsoleFeatures {
 
         if (listener != null) {
             if (!listener.unregisterAndPersistWorkstream(workstream)) {
-                return JsonResponses.persistFailureResponse("Delete");
+                return FlowTreeApiEndpoint.persistFailureResponse("Delete");
             }
         } else {
             ownerNotifier.removeWorkstream(workstreamId);

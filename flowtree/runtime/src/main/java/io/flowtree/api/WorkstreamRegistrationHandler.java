@@ -930,7 +930,7 @@ final class WorkstreamRegistrationHandler {
         if (!persisted) {
             log.accept("Registration persist failed for " + workstream.getWorkstreamId()
                 + " (branch=" + defaultBranch + ", channel=" + channelName + ")");
-            return Registration.failed(JsonResponses.persistFailureResponse("Registration"));
+            return Registration.failed(FlowTreeApiEndpoint.persistFailureResponse("Registration"));
         }
 
         // Read the workstream back through the same view the list and context
@@ -1164,7 +1164,7 @@ final class WorkstreamRegistrationHandler {
         }
 
         if (listener != null && !listener.registerAndPersistWorkstream(workstream)) {
-            return JsonResponses.persistFailureResponse("Update");
+            return FlowTreeApiEndpoint.persistFailureResponse("Update");
         }
 
         log.accept("Updated workstream via API: " + workstreamId);

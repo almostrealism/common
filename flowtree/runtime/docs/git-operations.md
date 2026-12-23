@@ -787,8 +787,20 @@ A write to a public repository that names a private product or links a private
 repository is refused, and so is an agent's `commit.txt` that does. A write to,
 or commit in, the private repository itself is not checked. The harness's own
 fallback commit messages and companion descriptions are redacted instead of
-refused. `AR_PRIVATE_PRODUCT_NAMES` also configures the in-session product-name
-check in `tools/mcp/commit/commit_check.py`.
+refused. `AR_PRIVATE_PRODUCT_NAMES` and `AR_PRIVATE_REPOSITORIES` also configure
+the in-session check in `tools/mcp/commit/commit_check.py`, which refuses a
+commit message or added line that names a private product or names or links a
+private repository, except in that repository itself.
+
+Whatever produced it, the text of a public repository's pull request is checked
+once more in CI: the `private-reference-check` job of `analysis.yaml`, which the
+merge gate requires, runs `tools/ci/check_private_references.py` against the
+pull request's title, description and commit messages as they stand. It reads
+the private repositories and products from the repository or organization
+variables of the same two names, and asks GitHub about every repository the text
+links or cross-references; one GitHub does not show to be public fails the
+check, and so does a lookup it cannot answer. It reports the place and kind of a
+finding, never the text.
 
 ---
 

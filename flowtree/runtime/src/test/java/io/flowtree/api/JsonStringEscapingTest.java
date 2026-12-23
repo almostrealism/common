@@ -20,6 +20,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.flowtree.controller.ActiveJob;
 import io.flowtree.workstream.Workstream;
+import org.almostrealism.io.JsonString;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
@@ -34,7 +35,8 @@ import static org.junit.Assert.assertTrue;
  * Pins the JSON string escaping performed by the hand-built JSON renderers in
  * {@code flowtree/runtime}: {@link Workstream#toSummaryJson()},
  * {@link ActiveJob#toJson(Instant)} and
- * {@link JsonResponses#escapeJsonValue(String)}.
+ * {@link JsonString#toString()}, which the API handlers write every string
+ * value through.
  *
  * <p>Every renderer must produce output a strict JSON parser accepts and that
  * decodes back to the original text. That includes the C0 control characters,
@@ -131,20 +133,20 @@ public class JsonStringEscapingTest extends TestSuiteBase {
 	}
 
 	/**
-	 * {@link JsonResponses#escapeJsonValue(String)} produces a quoted
+	 * {@link JsonString#toString()} produces a quoted
 	 * JSON string, escapes control characters as {@code \\u00xx}, and decodes
 	 * back to the original text, including backspace and form feed.
 	 */
 	@Test(timeout = 10000)
 	public void escapeJsonValueQuotesAndEscapes() throws IOException {
 		assertEquals("\"say \\\"hi\\\" C:\\\\tmp\\nnext\\rline\"",
-				JsonResponses.escapeJsonValue(BASIC));
+				new JsonString(BASIC).toString());
 		assertEquals("\"col\\tumn \\u001b[31mred\\u001b[0m\"",
-				JsonResponses.escapeJsonValue(CONTROL));
-		assertEquals("\"\"", JsonResponses.escapeJsonValue(""));
+				new JsonString(CONTROL).toString());
+		assertEquals("\"\"", new JsonString("").toString());
 
 		String edges = "a\bb\fc\u0001d\u001fe";
-		JsonNode decoded = MAPPER.readTree(JsonResponses.escapeJsonValue(edges));
+		JsonNode decoded = MAPPER.readTree(new JsonString(edges).toString());
 		assertEquals(edges, decoded.asText());
 	}
 }

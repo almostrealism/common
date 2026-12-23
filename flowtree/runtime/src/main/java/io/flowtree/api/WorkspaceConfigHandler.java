@@ -285,7 +285,7 @@ final class WorkspaceConfigHandler {
         }
 
         if (listener != null && !listener.persistConfig()) {
-            return JsonResponses.persistFailureResponse("Workspace update");
+            return FlowTreeApiEndpoint.persistFailureResponse("Workspace update");
         }
 
         onUpdated.accept(workspaceId, resolvedId);

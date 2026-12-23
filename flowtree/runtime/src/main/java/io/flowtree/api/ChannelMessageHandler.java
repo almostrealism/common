@@ -38,6 +38,7 @@ import java.util.Deque;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
+import org.almostrealism.io.JsonString;
 
 /**
  * Handles the conversation of a FlowTree memory channel:
@@ -256,20 +257,20 @@ public final class ChannelMessageHandler implements ConsoleFeatures {
         MemoryService service = memory == null ? null : memory.getService();
         if (service == null || !service.isConfigured()) return;
         StringBuilder payload = new StringBuilder("{\"content\":")
-                .append(JsonResponses.escapeJsonValue(message.text()))
+                .append(new JsonString(message.text()))
                 .append(",\"namespace\":\"messages\",\"workspace_id\":")
-                .append(JsonResponses.escapeJsonValue(workspaceId))
-                .append(",\"channel\":").append(JsonResponses.escapeJsonValue(name.value()))
+                .append(new JsonString(workspaceId))
+                .append(",\"channel\":").append(new JsonString(name.value()))
                 .append(",\"origin_kind\":\"message\",\"origin_workstream_id\":")
-                .append(JsonResponses.escapeJsonValue(workstreamId));
+                .append(new JsonString(workstreamId));
         if (message.jobId() != null) {
-            payload.append(",\"origin_job_id\":").append(JsonResponses.escapeJsonValue(message.jobId()));
+            payload.append(",\"origin_job_id\":").append(new JsonString(message.jobId()));
         }
         payload.append(",\"tags\":[\"channel-message\"");
         if (message.activity() != null) {
-            payload.append(",").append(JsonResponses.escapeJsonValue("activity:" + message.activity()));
+            payload.append(",").append(new JsonString("activity:" + message.activity()));
         }
-        payload.append("],\"source\":").append(JsonResponses.escapeJsonValue(message.sender()))
+        payload.append("],\"source\":").append(new JsonString(message.sender()))
                 .append("}");
         String error = service.store(payload.toString());
         if (error != null) warn("Could not archive channel " + name + " message: " + error);
@@ -297,6 +298,6 @@ public final class ChannelMessageHandler implements ConsoleFeatures {
     /** Builds an error response with the given status. */
     private static Response status(Response.Status status, String error) {
         return NanoHTTPD.newFixedLengthResponse(status, "application/json",
-                "{\"ok\":false,\"error\":" + JsonResponses.escapeJsonValue(error) + "}");
+                "{\"ok\":false,\"error\":" + new JsonString(error) + "}");
     }
 }

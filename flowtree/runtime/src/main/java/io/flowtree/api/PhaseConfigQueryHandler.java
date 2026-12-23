@@ -27,6 +27,7 @@ import io.flowtree.workstream.Workstream;
 
 import java.util.List;
 import java.util.function.Function;
+import org.almostrealism.io.JsonString;
 
 /**
  * Handles {@code POST /api/workstreams/{id}/phase-config} for
@@ -120,7 +121,7 @@ class PhaseConfigQueryHandler {
         PhaseConfigResolver phaseConfig = resolver.phaseConfigResolver();
         StringBuilder json = new StringBuilder();
         json.append("{\"ok\":true,\"workstreamId\":")
-                .append(JsonResponses.escapeJsonValue(workstreamId));
+                .append(new JsonString(workstreamId));
         PhaseConfigResolver.appendBundleJson(json, phaseConfig.resolvedBundle());
         phaseConfig.appendPhaseConfigResolutionJson(json);
         phaseConfig.appendFallbackResolutionJson(json);
@@ -138,7 +139,7 @@ class PhaseConfigQueryHandler {
         for (String warning : warnings) {
             if (!first) json.append(",");
             first = false;
-            json.append(JsonResponses.escapeJsonValue(warning));
+            json.append(new JsonString(warning));
         }
         json.append("]");
     }
@@ -146,8 +147,8 @@ class PhaseConfigQueryHandler {
     /** Builds an {@code {"ok":false,"workstreamId":...,"error":...}} response with {@code status}. */
     private static Response error(Response.Status status, String workstreamId, String message) {
         String json = "{\"ok\":false,\"workstreamId\":"
-                + JsonResponses.escapeJsonValue(workstreamId)
-                + ",\"error\":" + JsonResponses.escapeJsonValue(message) + "}";
+                + new JsonString(workstreamId)
+                + ",\"error\":" + new JsonString(message) + "}";
         return NanoHTTPD.newFixedLengthResponse(status, "application/json", json);
     }
 }

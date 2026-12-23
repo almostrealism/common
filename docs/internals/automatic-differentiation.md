@@ -170,7 +170,8 @@ input), then the chain-rule matrix, then `deltaMatrix` as the last resort.
 | `CollectionSumComputation` | `deltaDependent` | every element of a group gets the group output's weight; a tangent is summed over each group |
 | `PackedCollectionRepeat` | `deltaDependent` | each input element appears in `r` copies with derivative 1, so `OUT` sums the copies' weights and `IN` repeats the input's tangent |
 | `CollectionMaxComputation` | `deltaDependent` | the derivative of the selected (argmax) element; `max` is not linear |
-| `IndexProjectionProducerComputation` (permute, enumerate, subset, and with them `transpose()`) | `deltaDependent` → `deltaProjected` | each output is one input element, so `IN` applies the same projection to the tangent (`projectionOf`), and `OUT` sends the weight back through `inverseProjection` — the inverse permutation for `CollectionPermute`, and for a `PackedCollectionEnumerate` that is a permutation (how `transpose()` is built); a projection with no inverse (one that repeats or skips elements) contracts the Jacobian |
+| `IndexProjectionProducerComputation` (permute, enumerate, subset, and with them `transpose()`) | `deltaDependent` → `deltaProjected` | each output is one input element, so `IN` applies the same projection to the tangent (`projectionOf`), and `OUT` sends the weight back through `transposeProjection` — the inverse permutation for `CollectionPermute`, and for a `PackedCollectionEnumerate` that is a permutation (how `transpose()` is built); for a `PackedCollectionSubset` at a constant position, the weight padded with zeros to the input's shape (`pad`); a projection with no transpose it can express (one that repeats elements, or a subset at a position computed at run time) contracts the Jacobian |
+| `CollectionConcatenateComputation` | `deltaDependent` (for `OUT`) | each input receives the part of the weight lying over it along the concatenation axis (a `subset` of the weight), and its own `OUT` delta carries that part on; the parts reaching the target are summed |
 | `CollectionExponentComputation` | `deltaElement` (+ `deltaDependent` for the `NONE` Jacobian) | power rule: `deltaElement(1)` is `v·u^(v-1)`, the partial for the base; no partial is given for an exponent that depends on the target |
 | `CollectionMinusComputation` | `deltaElement` (+ `deltaDependent` for the `NONE` Jacobian) | `-1` at every element, so a reduced delta negates the weight or the tangent; every `subtract` goes through it |
 | `UnaryCollectionComputation` (sine, cosine, hyperbolic tangent), `CollectionExponentialComputation`, `CollectionLogarithmComputation` | `deltaElement` (+ `deltaDependent` for the `NONE` Jacobian) | the cofactor `g'(f(x))` — `cos x`, `-sin x`, `1 - tanh² x`, `eˣ`, `1/x` — which the `NONE` rule also multiplies by |
@@ -308,9 +309,19 @@ The layer system turns these deltas into a trainable backward pass.
   function.get().delta(input,      ReduceAxis.OUT, gradient).reshape(inSize).each();
   function.get().delta(weights[i], ReduceAxis.OUT, gradient).reshape(weightSize).each();
   ```
-  Whether that gradient is *applied* is decided by the weight's update strategy: each weight carries
-  a `ParameterUpdate`, and a frozen weight is given `ParameterUpdate.disabled()`, a no-op that emits
-  an empty operation — so its gradient is never folded back into the weight. Every weight's
+  A weight is frozen when every region of memory its producer provides is either read-only (such
+  as a weight mapped from a checkpoint, which can never be written) or memory its `ParameterUpdate`
+  is not applied to (`ParameterUpdate.isAppliedTo`). Freezing is decided by the model that owns the
+  weights: `Model.freeze(weights)` records them, and the model installs every update it is given
+  `excluding` them, so freezing survives `Model.setParameterUpdate` replacing every layer's update.
+  Freezing a weight freezes every view of it; freezing a view leaves the rest of the memory it
+  views trainable. A low-rank adapted model freezes the base weights it creates; `LoRALinear` and
+  `LoRAProjectionFactory` never freeze the weights they are given. For a frozen weight
+  `DefaultGradientPropagation` forms no gradient at all and applies no update. Every other
+  weight's gradient is applied by its `ParameterUpdate`;
+  `ParameterUpdate.disabled()` is a no-op update, which still forms the gradient and discards it,
+  so it suits a model that is never trained (or a test that only records gradients), not a weight
+  that must stay fixed while the rest of the model trains. Every weight's
   gradient is formed from the weights the forward pass used before any update is applied: the
   gradient of one weight may read another (the four vectors a learned differential-attention lambda
   is built from, for instance), so the gradient of a later weight whose process tree may read the
@@ -323,7 +334,8 @@ The layer system turns these deltas into a trainable backward pass.
 - **`Learning`** marks a component that holds learnable parameters and needs a `ParameterUpdate`
   installed before the first backward pass; **`ParameterUpdate`** is the strategy that applies a
   gradient to a weight (`scaled(learningRate)` for plain descent, `of(factor)` for a custom
-  transform, `disabled()` for frozen).
+  transform, `disabled()` for a no-op; a weight that must not change is frozen by its model, as
+  above).
 - Gradient routing: **`LayerRoutingFeatures`** wires the branches of structural layers
   (accumulation, concatenation, residual) so both share the gradient flow, and **`BranchBlock`**
   accumulates each child's gradient into a shared buffer before pushing the total upstream.

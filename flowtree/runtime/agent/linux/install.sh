@@ -24,6 +24,11 @@
 #      restarted; they are never overwritten underneath it. The module's
 #      agent.properties is installed with the operator's typed node list
 #      (nodes.properties, see nodes.properties.example) appended.
+#      Before the swap, the MCP servers' Python requirements are installed
+#      into ~/.flowtree/venv (again whenever a requirements file changes) for
+#      this account and every account Node, and each declared MCP server is
+#      started with it; one that does not start stops the install, naming the
+#      host, the account and the server (tools/mcp/host_environment.py).
 #   4. Renders the systemd unit into FLOWTREE_AGENT_HOME/conf and checks that
 #      the unit systemd has loaded is byte-for-byte that file, that systemd
 #      is not holding an older definition in memory, and that the unit is
@@ -229,6 +234,9 @@ assemble_runtime
 # ../host/install-lib.sh.
 install_account_worker
 require_account_access "${AGENT_HOME}/lib.staging"
+# Every MCP server must start, for this account and every account Node, with
+# the venv its sessions use; see provision_mcp_environments in ../host/install-lib.sh.
+provision_mcp_environments
 stage_runtime
 install_agent_properties
 # The launcher is replaced the same way: Restart=always may start it at any
