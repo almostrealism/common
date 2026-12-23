@@ -31,6 +31,7 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -59,6 +60,9 @@ public class TaskCloseOutReconcilerTest extends TestSuiteBase {
 
     /** Every close-out the tracker stub received, as {@code workstream_id=outcome}. */
     private final List<String> closeOuts = new ArrayList<>();
+
+    /** The {@code merged_at} of every close-out the tracker stub received, {@code null} when absent. */
+    private final List<Object> mergedAts = new ArrayList<>();
 
     /** The Authorization header of the last request the tracker stub received. */
     private String trackerAuth;
@@ -97,6 +101,25 @@ public class TaskCloseOutReconcilerTest extends TestSuiteBase {
         assertEquals(List.of("ws-1=merged"), closeOuts);
         assertEquals(Map.of("ws-1", List.of("task-of-ws-1")), changed);
         assertEquals("Bearer tok", trackerAuth);
+    }
+
+    /**
+     * A merge is reported with the latest merge time on the branch, so the
+     * tracker can leave open a task someone reopened after that merge; a
+     * decline carries no merge time.
+     */
+    @Test(timeout = 30000)
+    public void closeOutCarriesTheLatestMergeTime() throws IOException {
+        workstream("ws-1", "project/task-1");
+        pullRequests.put("project/task-1", List.of(pr(7, "closed", "2026-10-12T05:00:00Z"),
+                pr(8, "closed", "2026-11-03T09:30:00Z"), pr(9, "closed", null)));
+        workstream("ws-2", "project/task-2");
+        pullRequests.put("project/task-2", List.of(pr(10, "closed", null)));
+
+        reconciler().reconcileOnce();
+
+        assertEquals(List.of("ws-1=merged", "ws-2=closed"), closeOuts);
+        assertEquals(Arrays.asList("2026-11-03T09:30:00Z", null), mergedAts);
     }
 
     /** A pull request closed without merging, with nothing open, declines the tasks. */
@@ -258,6 +281,7 @@ public class TaskCloseOutReconcilerTest extends TestSuiteBase {
         if ("POST".equals(exchange.getRequestMethod())) {
             Map<?, ?> body = MAPPER.readValue(exchange.getRequestBody(), Map.class);
             closeOuts.add(body.get("workstream_id") + "=" + body.get("outcome"));
+            mergedAts.add(body.get("merged_at"));
             reply = "{\"ok\":true,\"task_ids\":[\"task-of-" + body.get("workstream_id") + "\"]}";
         } else {
             reply = "{\"ok\":true,\"workstream_ids\":" + MAPPER.writeValueAsString(awaiting) + "}";

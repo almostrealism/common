@@ -103,6 +103,12 @@ class RepositoryCommitter implements ConsoleFeatures {
     private String commitHash;
 
     /**
+     * The commit message to use instead of the job's own, or {@code null} to
+     * use {@link GitManagedJob#getCommitMessage(String)}.
+     */
+    private String message;
+
+    /**
      * Creates a committer for one repository. The git operations and their
      * {@link FileStager} view are derived from {@code job} and {@code repoPath}
      * rather than passed in, so they cannot be bound to a different repository
@@ -122,6 +128,18 @@ class RepositoryCommitter implements ConsoleFeatures {
         this.stagerOps = job.asGitOperations(repoPath);
         this.config = config;
         this.flowtreeCommitWhitelist = flowtreeCommitWhitelist;
+    }
+
+    /**
+     * Commits with {@code message} rather than the agent's own message — for a
+     * merge the harness started on its own account, such as a push
+     * reconciliation, which is not the agent's work. Grant trailers are still
+     * applied to it.
+     *
+     * @param message the commit message
+     */
+    void setMessage(String message) {
+        this.message = message;
     }
 
     /**
@@ -545,12 +563,12 @@ class RepositoryCommitter implements ConsoleFeatures {
      * @throws RuntimeException if the commit fails or drops a staged file
      */
     private void commit() throws IOException, InterruptedException {
-        String message = job.getCommitMessage(repoPath);
-
         // Strip-then-replace: any agent-supplied copy of a controller-signed
         // trailer is removed before the grants append their own; see
         // OperatorGrants#applyToMessage and SensitiveFileBypassTrailer.
-        message = job.operatorGrants().applyToMessage(message, job.getTaskId(), acceptedResolutions);
+        String message = job.operatorGrants().applyToMessage(
+                this.message != null ? this.message : job.getCommitMessage(repoPath),
+                job.getTaskId(), acceptedResolutions);
 
         if (job.isDryRun()) {
             log("DRY RUN: Would commit with message: " + message);

@@ -101,6 +101,10 @@ public class SyndicationListener implements JobCompletionListener, ConsoleFeatur
     /** The {@code outcome} field of a {@code job_syndicate} result, quoted or escaped. */
     private static final Pattern OUTCOME = Pattern.compile("outcome\\\\?\"\\s*:\\s*\\\\?\"([a-z-]+)");
 
+    /** The {@code cost_usd} field of a {@code job_syndicate} result, quoted or escaped. */
+    private static final Pattern COST = Pattern.compile(
+            "cost_usd\\\\?\"\\s*:\\s*(null|[0-9]+(?:\\.[0-9]+)?(?:[eE][-+]?[0-9]+)?)");
+
     /** Deadline of one ar-manager call; a synthesis takes a while. */
     private static final Duration CALL_TIMEOUT = Duration.ofMinutes(5);
 
@@ -130,8 +134,34 @@ public class SyndicationListener implements JobCompletionListener, ConsoleFeatur
      * @param outcome {@code stored}, {@code nothing}, {@code already-stored} or
      *                {@code failed}
      * @param reason  a short reason for a failure, or {@code null}
+     * @param costUsd what the call spent on synthesis, in USD: {@code 0.0} when
+     *                it made no synthesis, {@code null} when unknown (ar-manager
+     *                did not say, or the call failed without an answer)
      */
-    public record Result(String outcome, String reason) {
+    public record Result(String outcome, String reason, Double costUsd) {
+
+        /**
+         * Creates a result whose cost is unknown.
+         *
+         * @param outcome the outcome
+         * @param reason  a short reason for a failure, or {@code null}
+         */
+        public Result(String outcome, String reason) {
+            this(outcome, reason, null);
+        }
+
+        /**
+         * Returns the cost of this call and {@code earlier} together, for a
+         * retried call: {@code null} when either is unknown, since a sum
+         * missing one attempt would understate the spend.
+         *
+         * @param earlier the result of the earlier attempt
+         * @return the combined cost, or {@code null} when unknown
+         */
+        public Double costWith(Result earlier) {
+            if (costUsd == null || earlier.costUsd() == null) return null;
+            return costUsd + earlier.costUsd();
+        }
 
         /** Returns whether the call reached ar-manager and got a final answer. */
         public boolean completed() {
@@ -151,7 +181,11 @@ public class SyndicationListener implements JobCompletionListener, ConsoleFeatur
                 return new Result("failed", "no outcome in the ar-manager response");
             }
             String outcome = matcher.group(1);
-            return new Result(outcome, "failed".equals(outcome) ? "job_syndicate reported failure" : null);
+            Matcher cost = COST.matcher(body);
+            Double costUsd = cost.find() && !"null".equals(cost.group(1))
+                    ? Double.valueOf(cost.group(1)) : null;
+            return new Result(outcome, "failed".equals(outcome) ? "job_syndicate reported failure" : null,
+                    costUsd);
         }
     }
 
@@ -291,11 +325,14 @@ public class SyndicationListener implements JobCompletionListener, ConsoleFeatur
     void run(String workstreamId, String jobId, String workspaceId) {
         try {
             Result result = callSafely(workstreamId, jobId);
+            Double cost = result.costUsd();
             if (!result.completed()) {
                 pause(retryDelay);
+                Result first = result;
                 result = callSafely(workstreamId, jobId);
+                cost = result.costWith(first);
             }
-            ledger.record(jobId, PROMPT_VERSION, result.outcome(), result.reason(), null);
+            ledger.record(jobId, PROMPT_VERSION, result.outcome(), result.reason(), cost);
             if (result.completed()) {
                 failures.remove(workspaceId);
             } else if (failures.merge(workspaceId, 1, Integer::sum) == FAILURE_ALERT_THRESHOLD) {
@@ -338,7 +375,7 @@ public class SyndicationListener implements JobCompletionListener, ConsoleFeatur
     protected Result syndicate(String workstreamId, String jobId)
             throws IOException, InterruptedException {
         if (managerUrl == null || token == null) {
-            return new Result("failed", "AR_MANAGER_URL or AR_MANAGER_SYNDICATION_TOKEN is not set");
+            return new Result("failed", "AR_MANAGER_URL or AR_MANAGER_SYNDICATION_TOKEN is not set", 0.0);
         }
         String body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":"
                 + "{\"name\":\"job_syndicate\",\"arguments\":{\"workstream_id\":\""
