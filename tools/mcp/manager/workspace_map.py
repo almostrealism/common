@@ -388,9 +388,10 @@ def _require_branch_in_scope(repo_url: str, branch: str) -> None:
     the branch resolves through the fallback to a workstream that names no
     repository while the caller passes ``repo_url``: the controller checks
     the job out in that repository, and owning a repo-less workstream on a
-    branch name must not authorize an unrelated repository. A branch without a repository that
-    resolves to nothing (no workstream, or several in different repositories)
-    cannot be placed and is refused. Unscoped callers always pass.
+    branch name must not authorize an unrelated repository. A branch without
+    a repository that resolves to nothing (no workstream, or several in
+    different repositories) cannot be placed and is refused. Unscoped callers
+    always pass.
 
     Args:
         repo_url: The repository the caller named, or empty.
