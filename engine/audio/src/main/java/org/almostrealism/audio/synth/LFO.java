@@ -16,6 +16,7 @@
 
 package org.almostrealism.audio.synth;
 
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Lifecycle;
 import io.almostrealism.relation.Producer;
@@ -362,7 +363,7 @@ public class LFO implements ModulationSource, Lifecycle, Destroyable, CodeFeatur
 	 */
 	@Override
 	public void destroy() {
-		Destroyable.releaseAll(List.of(
+		Try.runAll(List.of(
 				() -> Destroyable.destroy(redraw),
 				phase::destroy, hold::destroy, previousPhase::destroy, previousHold::destroy,
 				increment::destroy, shapeIndex::destroy, output::destroy, noise::destroy));
