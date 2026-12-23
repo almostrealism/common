@@ -297,6 +297,37 @@ public class JobCustodyTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A peer's diagnostics say how current its status is: before it reports, the status age is
+	 * absent ({@code reportedAt} is null and the description says it never reported); once it
+	 * reports, the time is recorded and the description gives the report's age.
+	 */
+	@Test(timeout = 30000)
+	public void peerStatusDiagnosticsCarryReportAge() throws Exception {
+		NodeGroup group = newGroup();
+		try {
+			NodeProxy peer = connectPeer(group, 1001, null);
+			Assert.assertNull(peer.getStatusReportedAt());
+			Assert.assertTrue(peer.toJson().get("reportedAt").isNull());
+			Assert.assertTrue(peer.toJson().get("connected").asBoolean());
+			Assert.assertTrue(peer.describeStatus(Instant.now()).endsWith(" (never reported)"));
+
+			Instant before = Instant.now();
+			peer.setStatus(linuxWorker(false, Set.of("job-held")));
+			Instant reportedAt = peer.getStatusReportedAt();
+			Assert.assertNotNull(reportedAt);
+			Assert.assertFalse(reportedAt.isBefore(before));
+			Assert.assertEquals(reportedAt.toString(), peer.toJson().get("reportedAt").asText());
+
+			String described = peer.describeStatus(reportedAt.plusSeconds(40));
+			Assert.assertTrue(described, described.startsWith(peer.toString() + " "));
+			Assert.assertTrue(described, described.contains(peer.getStatus().describe()));
+			Assert.assertTrue(described, described.endsWith(" reported 40s ago"));
+		} finally {
+			group.stop();
+		}
+	}
+
+	/**
 	 * Relays {@code taskId} from {@code group}'s relay node to {@code peer} through
 	 * {@link Node#relayJobToPeer(Connection)}, with a connection whose send succeeds.
 	 *

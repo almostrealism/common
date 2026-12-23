@@ -187,6 +187,7 @@ public final class JobCustody {
 		if (handOff != null) {
 			NodeProxy peer = handOff.peer();
 			if (peers.stream().noneMatch(connected -> connected == peer)) {
+				// TODO(review): a reconnected worker with no report yet may still hold it; consider UNKNOWN here
 				return new JobCustody(Place.NOWHERE, Capacity.UNKNOWN, "it was handed to " + peer
 						+ " at " + handOff.at() + ", which has since disconnected, and no queue on"
 						+ " the controller or on a connected worker holds it", workers);
