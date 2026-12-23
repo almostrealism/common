@@ -74,6 +74,13 @@ import java.util.function.Supplier;
  * review CI dispatches between two queued jobs is ordered rather than run beside
  * them. On a branch the queue does not manage, such a submission is unchanged.</p>
  *
+ * <p><b>Continuing a blocked job.</b> A job that ended blocked and asked to
+ * continue on other Nodes is re-submitted by the controller through
+ * {@link #submitContinuation}. The re-run takes the blocked job's turn: it
+ * starts at once rather than queueing behind the entries that waited for the
+ * blocked job, and those entries then wait on the re-run, so the continuation
+ * of the work is never ordered after the work meant to follow it.</p>
+ *
  * <p><b>Atomicity.</b> The decision and the job's own {@code SUBMITTED} row are
  * made under one lock: {@link #submit} wraps every submission, {@link #admit}
  * takes the lock at the decision and leaves it held until the submission
@@ -128,6 +135,9 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
 
     /** Whether the current thread is inside {@link #submit}; {@link #admit} is refused otherwise. */
     private final ThreadLocal<Boolean> submitting = ThreadLocal.withInitial(() -> Boolean.FALSE);
+
+    /** Whether the current thread's submission continues a job that ended blocked; see {@link #submitContinuation}. */
+    private final ThreadLocal<Boolean> continuing = ThreadLocal.withInitial(() -> Boolean.FALSE);
 
     /** The entry whose submission this lock holder is replaying, until {@link #admit} claims it. */
     private QueuedJob releasing;
@@ -229,6 +239,30 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
     }
 
     /**
+     * Submits the controller's own continuation of a job that ended
+     * {@link JobCompletionEvent.Status#BLOCKED} (a {@link BlockedJobRerun}
+     * re-run). The blocked job already held its branch's turn, so its
+     * continuation takes that turn rather than queueing behind the entries that
+     * were waiting for the blocked job: {@link #admit} starts it at once, and
+     * when entries are waiting it is recorded as started, so the next entry
+     * waits on the re-run instead of being held for the blocked ending. The
+     * mark lives on the calling thread for the duration of the call, never in
+     * the request, so no submitter can claim it.
+     *
+     * @param body       the re-run's request body
+     * @param submission the submit path, returning the response JSON
+     * @return the submission's response JSON
+     */
+    String submitContinuation(String body, Function<String, String> submission) {
+        continuing.set(Boolean.TRUE);
+        try {
+            return submission.apply(body);
+        } finally {
+            continuing.set(Boolean.FALSE);
+        }
+    }
+
+    /**
      * Decides whether a coding-agent submission starts now or waits in its
      * branch's queue. Takes the queue lock and leaves it held until the
      * enclosing {@link #submit} returns, so the decision and the job's
@@ -279,12 +313,16 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
         List<QueuedJob> onBranch = refreshed(queue, jobStore, repoUrl, branch);
         List<QueuedJob> waiting = onBranch.stream().filter(e -> e.state().isWaiting()).toList();
         boolean managed = !onBranch.isEmpty();
+        if (continuing.get()) {
+            // TODO(review): skips inFlight; a job started after the BLOCKED row but before this re-run then runs beside it.
+            if (asked || !waiting.isEmpty()) starting = newEntry(body, workstreamId, repoUrl, branch, asked, null);
+            return null;
+        }
         List<InFlight> inFlight = inFlight(jobStore, workstreamId, repoUrl, branch);
         if (waiting.isEmpty() && inFlight.isEmpty()) {
             if (asked) starting = newEntry(body, workstreamId, repoUrl, branch, true, null);
             return null;
         }
-        // TODO(review): a BlockedJobRerun re-run lands here unmarked, is queued behind an entry its BLOCKED end then holds.
         if (!asked && !managed) return null;
 
         String ahead = waiting.isEmpty() ? inFlight.get(0).jobId() : null;

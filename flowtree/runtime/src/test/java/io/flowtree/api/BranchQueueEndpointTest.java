@@ -253,6 +253,54 @@ public class BranchQueueEndpointTest extends FlowTreeApiSubmitTestBase {
     }
 
     /**
+     * A queue-started job that ends blocked and asked to continue on other Nodes
+     * is re-run at once in its own turn, not queued behind the entry that waited
+     * for it; that entry is not held for the blocked ending but waits on the
+     * re-run, and starts when the re-run succeeds.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 60000)
+    public void blockedJobReRunTakesItsTurnAheadOfTheQueue() throws IOException {
+        submit("first", queue());
+        String second = queueId(submit("second", queue()));
+        String first = server.queued.get(0).getTaskId();
+        HttpURLConnection report = openPost("/api/workstreams/" + WORKSTREAM_ID + "/jobs/" + first + "/blocked",
+                "{\"category\":\"missing_resource\",\"detail\":\"no Metal device\","
+                        + "\"rerunRequiredLabels\":{\"platform\":\"macos\"}}");
+        Assert.assertEquals(200, report.getResponseCode());
+
+        String rerun = finish(first, JobCompletionEvent.Status.BLOCKED);
+        Assert.assertNotNull("the blocked job is re-run at once", rerun);
+        Assert.assertEquals(List.of("first", "first"), prompts());
+        Assert.assertEquals(Map.of("platform", "macos"),
+                ((CodingAgentJobFactory) server.queued.get(1)).getRequiredLabels());
+        assertEntry(second, "QUEUED", 1);
+        Assert.assertEquals("the waiting entry now waits on the re-run", rerun, field(entry(second), "behindJobId"));
+
+        String secondJob = finish(rerun, JobCompletionEvent.Status.SUCCESS);
+        Assert.assertNotNull("the waiting entry starts after the re-run", secondJob);
+        Assert.assertEquals(List.of("first", "first", "second"), prompts());
+        Assert.assertEquals(secondJob, field(entry(second), "startedJobId"));
+    }
+
+    /**
+     * A submission cannot claim a blocked job's turn by naming the job it
+     * continues: on a branch the queue manages it is queued like any other.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 60000)
+    public void namingARerunInTheRequestDoesNotSkipTheQueue() throws IOException {
+        submit("first", queue());
+        submit("second", queue());
+        String claimed = submit("claims-a-rerun", ",\"rerunOf\":\"" + server.queued.get(0).getTaskId() + "\"");
+        Assert.assertTrue(claimed, claimed.contains("\"queued\":true"));
+        Assert.assertEquals(List.of("first"), prompts());
+        assertEntry(queueId(claimed), "QUEUED", 2);
+    }
+
+    /**
      * A job ahead that is lost (pending past the lost threshold) holds the
      * queued job even when it chose to run anyway, because the lost job can
      * still start, and the hold names the lost job.

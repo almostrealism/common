@@ -380,16 +380,18 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         this.secretsHandler = new SecretsRequestHandler(notifiers, bodyReader, badRequest);
         this.jobQueryHandler = new JobQueryHandler(this.notifiers, () -> statsQueryHandler);
         this.githubWebhook = new GitHubWebhookHandler(notifiers, bodyReader);
-        this.blockedRerun = new BlockedJobRerun(
-                jobId -> pendingJobRecovery == null ? null : pendingJobRecovery.submission(jobId),
-                body -> submitRequest(body, false), automatedJobs::isAccepting,
-                (jobId, reason) -> statsQueryHandler.recordTriggerReason(jobId, reason),
-                notifiers::postWorkstreamNotice);
-        notifiers.addCompletionListener(blockedRerun);
         this.branchQueue = new BranchQueue(() -> statsQueryHandler.store(), notifiers,
                 body -> submitRequest(body, false),
                 () -> server != null && server.getNodeGroup().getServers().length > 0,
                 PendingJob.DEFAULT_LOST_THRESHOLD);
+        this.blockedRerun = new BlockedJobRerun(
+                jobId -> pendingJobRecovery == null ? null : pendingJobRecovery.submission(jobId),
+                body -> branchQueue.submitContinuation(body, b -> submitRequest(b, false)),
+                automatedJobs::isAccepting,
+                (jobId, reason) -> statsQueryHandler.recordTriggerReason(jobId, reason),
+                notifiers::postWorkstreamNotice);
+        // The re-run must be submitted before the queue advances past the blocked job.
+        notifiers.addCompletionListener(blockedRerun);
         notifiers.addCompletionListener(branchQueue);
     }
 
