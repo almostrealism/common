@@ -30,6 +30,7 @@ import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.scope.ScopeSettings;
 import org.almostrealism.algebra.MatrixFeatures;
 import org.almostrealism.collect.computations.CollectionConcatenateComputation;
+import org.almostrealism.collect.computations.CollectionRowGatherComputation;
 import org.almostrealism.collect.computations.CollectionErfComputation;
 import org.almostrealism.collect.computations.CollectionProducerComputationBase;
 import org.almostrealism.collect.computations.DefaultTraversableExpressionComputation;
@@ -419,8 +420,9 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * zero-padded to the output shape and summed.</p>
 	 *
 	 * <p>Inputs too many for one kernel of the context the concatenation compiles for to
-	 * take as arguments are concatenated in groups, each computed by a kernel of its own (see
-	 * {@link CollectionConcatenateComputation#create(TraversalPolicy, int, Producer[])}).</p>
+	 * take as arguments are concatenated in groups, each computed by a kernel of its own, when
+	 * the concatenation is optimized for that context (see
+	 * {@link CollectionConcatenateComputation#optimize(io.almostrealism.compute.ProcessContext)}).</p>
 	 *
 	 * <p>An input with fewer dimensions than {@code shape} is a single item, repeated over
 	 * the leading dimensions of {@code shape} it lacks (see
@@ -485,7 +487,7 @@ public interface CollectionFeatures extends GradientFeatures {
 			// index-select computation applies. (A shorter total leaves an implicit
 			// zero tail that the select form does not represent; only the padded
 			// sum below preserves that.)
-			return CollectionConcatenateComputation.create(shape, axis, producers);
+			return new CollectionConcatenateComputation(shape, axis, producers);
 		}
 
 		return add(IntStream.range(0, shapes.size())
@@ -604,6 +606,10 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * {@link Integer#MAX_VALUE} elements cannot be addressed exactly and is rejected here,
 	 * rather than read at a wrapped offset.</p>
 	 *
+	 * <p>A gather from a concatenation of more large inputs than one kernel can read reads only
+	 * the groups of inputs holding the chosen rows, without materializing the concatenation (see
+	 * {@link CollectionRowGatherComputation}).</p>
+	 *
 	 * @param shape the output shape, whose last axis is the row length
 	 * @param collection the collection to read rows from, laid out as consecutive rows
 	 * @param rowIndex the producer of one row position per output row
@@ -616,14 +622,7 @@ public interface CollectionFeatures extends GradientFeatures {
 											   Producer<PackedCollection> rowIndex) {
 		shape(collection).requireIntegerAddressable("rows");
 
-		long rowLength = shape.length(shape.getDimensions() - 1);
-		return new DefaultTraversableExpressionComputation("rowAtIndex", shape,
-				true,
-				args -> CollectionExpression.create(shape, idx -> {
-					Expression<Integer> row = args[2].getValueAt(idx.divide(rowLength)).toInt();
-					return args[1].getValueAt(row.multiply(rowLength).add(idx.imod(rowLength)));
-				}),
-				collection, rowIndex);
+		return new CollectionRowGatherComputation(shape, collection, rowIndex);
 	}
 
 	/**

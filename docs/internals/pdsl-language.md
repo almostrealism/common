@@ -805,14 +805,15 @@ Each limit below is recorded with its evidence. Fixing any of them changes this 
 - **A `mixture` routes one row per run.** The routing stage makes one decision for its whole input,
   which is right for a model that processes one position at a time (as the decoders in this module
   do) and wrong for a batch of positions, each of which should be routed on its own.
-- **A `mixture` over many large separate tensors copies them on every run where kernel arguments
+- **A `mixture` over many large separate tensors runs a few extra kernels where kernel arguments
   are limited.** Each weight the body reads is [stacked](#statements-and-their-block-semantics),
   and the chosen member's row is gathered. When the members' tensors are separate collections, the
   stack is a `concat` producer over them. Where a kernel can take them all as arguments, the gather
-  reads the chosen rows in place. Metal accepts 29 arguments, so `concat` divides 128 experts into
-  groups that one kernel can read each, and every group is computed by a kernel of its own
-  (`CollectionConcatenateComputation.create`). The gather then reads the groups, but the groups
-  copy every expert's tensor each time the mixture runs.
+  reads the chosen rows in place. Metal accepts 29 arguments, so when the graph is optimized the
+  gather divides 128 experts into groups that one kernel can read each
+  (`CollectionRowGatherComputation`): a kernel per group copies only the row that group would
+  supply, and one more kernel picks the row of the group holding the chosen member. The full stack
+  is never copied, but every run pays those extra kernel launches and copies one row per group.
 - **A checkpoint path cannot name a numeric segment.** After a `.` the parser accepts an
   identifier or a keyword, and `0` lexes as a number, so `weights.ff.0.proj.weight` (the index of a
   module in a PyTorch `nn.Sequential`) is a parse error. Only `stack` reaches numbered members, and

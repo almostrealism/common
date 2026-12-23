@@ -16,6 +16,9 @@
 
 package io.almostrealism.compute;
 
+import java.util.OptionalInt;
+import java.util.function.Function;
+
 /**
  * Base implementation of {@link ProcessContext} providing default optimization behavior.
  *
@@ -30,6 +33,12 @@ package io.almostrealism.compute;
  * This can be changed globally via
  * {@link #setDefaultOptimizationStrategy(ProcessOptimizationStrategy)} to affect all
  * subsequently created contexts.</p>
+ *
+ * <h2>Argument Limits</h2>
+ * <p>The {@link #getArgumentLimit(Process) argument limit} of the context each process compiles
+ * for is resolved through the function given when the root context of a pass is created, or the
+ * {@link #setDefaultArgumentLimits(Function) default} installed by the layer that selects compute
+ * contexts. Without one, no process has a limit.</p>
  *
  * <h2>Inheritance</h2>
  * <p>This class is designed for extension. {@link ParallelProcessContext} extends it
@@ -62,6 +71,13 @@ public class ProcessContextBase implements ProcessContext {
 	/** The application-wide default strategy applied when no per-context strategy has been set. */
 	private static ProcessOptimizationStrategy defaultOptimizationStrategy;
 
+	/**
+	 * The application-wide default resolution of the argument limit of the context each process
+	 * compiles for, applied when a pass is not given one. Reports no limit until the layer that
+	 * selects compute contexts installs one.
+	 */
+	private static Function<Process<?, ?>, OptionalInt> defaultArgumentLimits = process -> OptionalInt.empty();
+
 	static {
 		defaultOptimizationStrategy = new CascadingOptimizationStrategy(
 			new ReplicationMismatchOptimization(),
@@ -75,6 +91,8 @@ public class ProcessContextBase implements ProcessContext {
 	private int depth;
 	/** The reader counts of the graph being optimized, shared by every context of a pass. */
 	private ProcessReaders readers;
+	/** The argument limit of the context each process compiles for, shared by every context of a pass. */
+	private Function<Process<?, ?>, OptionalInt> argumentLimits;
 
 	/**
 	 * Constructs a new context with the specified depth.
@@ -98,9 +116,23 @@ public class ProcessContextBase implements ProcessContext {
 	 * @param readers the reader counts of the graph being optimized
 	 */
 	protected ProcessContextBase(int depth, ProcessReaders readers) {
+		this(depth, readers, defaultArgumentLimits);
+	}
+
+	/**
+	 * Constructs a new context with the specified depth, the reader counts of the graph being
+	 * optimized, and the argument limit of the context each process compiles for.
+	 *
+	 * @param depth          the depth in the process tree hierarchy, starting from 0
+	 * @param readers        the reader counts of the graph being optimized
+	 * @param argumentLimits the argument limit of the context each process compiles for
+	 */
+	protected ProcessContextBase(int depth, ProcessReaders readers,
+								 Function<Process<?, ?>, OptionalInt> argumentLimits) {
 		this.optimizationStrategy = defaultOptimizationStrategy;
 		this.depth = depth;
 		this.readers = readers == null ? ProcessReaders.unknown() : readers;
+		this.argumentLimits = argumentLimits == null ? defaultArgumentLimits : argumentLimits;
 	}
 
 	/**
@@ -124,13 +156,24 @@ public class ProcessContextBase implements ProcessContext {
 	public ProcessReaders getReaders() { return readers; }
 
 	/**
-	 * Shares the reader counts of the given context, the context this one was derived from,
-	 * so that every context of an optimization pass reports the same counts.
+	 * {@inheritDoc}
+	 */
+	@Override
+	public OptionalInt getArgumentLimit(Process<?, ?> process) { return argumentLimits.apply(process); }
+
+	/**
+	 * Shares the state every context of an optimization pass shares with the context this one
+	 * was derived from: the reader counts of the graph and the argument limits of the target it
+	 * compiles for.
 	 *
 	 * @param parent the context this one was derived from, which may be {@code null}
 	 */
-	protected void inheritReaders(ProcessContext parent) {
-		if (parent != null) this.readers = parent.getReaders();
+	protected void inheritPass(ProcessContext parent) {
+		if (parent == null) return;
+
+		this.readers = parent.getReaders();
+		// TODO(review): reuse the parent's function when it is a ProcessContextBase, so lookups do not chain per depth
+		this.argumentLimits = parent::getArgumentLimit;
 	}
 
 	/**
@@ -151,5 +194,17 @@ public class ProcessContextBase implements ProcessContext {
 	 */
 	public static void setDefaultOptimizationStrategy(ProcessOptimizationStrategy strategy) {
 		defaultOptimizationStrategy = strategy;
+	}
+
+	/**
+	 * Sets how passes that are not given argument limits resolve the
+	 * {@link #getArgumentLimit(Process) argument limit} of the context each process compiles for.
+	 * The layer that selects compute contexts installs this, so that optimization decides kernel
+	 * boundaries for the context that will compile each kernel.
+	 *
+	 * @param argumentLimits the argument limit of the context each process compiles for
+	 */
+	public static void setDefaultArgumentLimits(Function<Process<?, ?>, OptionalInt> argumentLimits) {
+		defaultArgumentLimits = argumentLimits;
 	}
 }
