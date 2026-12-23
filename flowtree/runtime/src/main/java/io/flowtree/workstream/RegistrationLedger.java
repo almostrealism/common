@@ -289,6 +289,7 @@ public final class RegistrationLedger implements ConsoleFeatures {
      */
     public synchronized Entry unusedOverride(String repoUrl, String branch) {
         Entry found = null;
+        // TODO(review): repoUrl is compared as an exact string; an SSH vs HTTPS form of one repo misses the override.
         for (Entry e : entries) {
             if (e.kind() == Kind.OVERRIDE && same(repoUrl, e.repoUrl()) && same(branch, e.branch())) {
                 found = e;

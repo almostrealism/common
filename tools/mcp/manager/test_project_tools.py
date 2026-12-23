@@ -85,6 +85,23 @@ class TestProjectCreateBranch(unittest.TestCase):
         self.assertTrue(body["registrationCaller"].startswith("ar-manager:"))
 
     @patch.object(server, "_github_request")
+    def test_gate_branch_for_titles_without_slug_characters(self, mock_gh):
+        """A title with no letters or digits, or none at all, is judged as
+        ``project/plan-untitled``; punctuation runs collapse to one hyphen and
+        never lead or trail, so the first and second gate calls agree."""
+        _grant_all_scopes()
+        mock_gh.return_value = {"ok": True, "status": 204}
+        expected = {
+            "": "project/plan-untitled",
+            "!!! ???": "project/plan-untitled",
+            "  --Data / Loader v2!! ": "project/plan-data-loader-v2",
+        }
+        for title, branch in expected.items():
+            server.project_create_branch(plan_title=title, justification="j" * 50)
+            body = self.mock_gate.call_args[0][1]
+            self.assertEqual(branch, body["defaultBranch"], title)
+
+    @patch.object(server, "_github_request")
     def test_dispatch_default_repo(self, mock_gh):
         _grant_all_scopes()
         mock_gh.return_value = {"ok": True, "status": 204}

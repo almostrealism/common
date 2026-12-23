@@ -876,6 +876,7 @@ final class WorkstreamRegistrationHandler {
         // A registration from the agent-facing token boundary must pass the
         // registration gate, which records it, before anything is created.
         RegistrationGate.Decision decision = null;
+        // TODO(review): the token is consumed here, before the plan/phase/cycle/channel refusals below; a later 400 wastes it.
         if (gated) {
             decision = gate.evaluate(RegistrationGate.Request.from(body, defaultBranch, targetWorkspaceId));
             if (!decision.proceeds() || decision.dispatchOnly()) return Registration.failed(decision.response());
