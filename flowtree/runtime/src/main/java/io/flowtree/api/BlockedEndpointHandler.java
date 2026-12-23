@@ -22,10 +22,10 @@ import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.JsonFieldExtractor;
 import io.flowtree.jobs.BlockReport;
 import io.flowtree.jobs.BlockReportRegistry;
+import io.flowtree.github.GitHubProxyHandler;
+import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.Map;
-import java.util.function.Consumer;
-import java.util.function.Function;
 
 /**
  * Handles the job "blocked" endpoint
@@ -57,7 +57,7 @@ import java.util.function.Function;
  * @see FlowTreeApiEndpoint
  * @see BlockReportRegistry
  */
-public final class BlockedEndpointHandler {
+public final class BlockedEndpointHandler implements ConsoleFeatures {
 
     /** The request field naming the labels a blocked job's work should continue on. */
     static final String RERUN_LABELS_FIELD = "rerunRequiredLabels";
@@ -66,49 +66,39 @@ public final class BlockedEndpointHandler {
     private final BlockReportRegistry registry;
     /** Re-runs a blocked job on the labels it named, or {@code null} when re-runs are unavailable. */
     private final BlockedJobRerun rerun;
-    /** Reads the POST body from a NanoHTTPD session; reused from the parent endpoint. */
-    private final Function<IHTTPSession, String> readBody;
-    /** Builds a 400 error response with the given message. */
-    private final Function<String, Response> errorResponse;
-    /** Emits a log line via the parent endpoint's logger. */
-    private final Consumer<String> log;
+    /** Reads the request body of a NanoHTTPD session. */
+    private final GitHubProxyHandler.BodyReader bodyReader;
+    /** Builds the 400 response for a rejected request. */
+    private final GitHubProxyHandler.ErrorResponder badRequest;
 
     /**
      * Constructs a handler bound to the given registry, which refuses every
      * request to re-run a blocked job.
      *
-     * @param registry      the registry reports are recorded in and read from
-     * @param readBody      body reader supplied by the parent endpoint
-     * @param errorResponse 400-error response factory
-     * @param log           log line consumer
+     * @param registry   the registry reports are recorded in and read from
+     * @param bodyReader reads the request body of a session
+     * @param badRequest builds the 400 response for a rejected request
      */
-    BlockedEndpointHandler(BlockReportRegistry registry,
-                           Function<IHTTPSession, String> readBody,
-                           Function<String, Response> errorResponse,
-                           Consumer<String> log) {
-        this(registry, null, readBody, errorResponse, log);
+    BlockedEndpointHandler(BlockReportRegistry registry, GitHubProxyHandler.BodyReader bodyReader,
+                           GitHubProxyHandler.ErrorResponder badRequest) {
+        this(registry, null, bodyReader, badRequest);
     }
 
     /**
      * Constructs a handler bound to the given registry and re-run collaborator.
      *
-     * @param registry      the registry reports are recorded in and read from
-     * @param rerun         re-runs a blocked job on the labels it named, or
-     *                      {@code null} to refuse every such request
-     * @param readBody      body reader supplied by the parent endpoint
-     * @param errorResponse 400-error response factory
-     * @param log           log line consumer
+     * @param registry   the registry reports are recorded in and read from
+     * @param rerun      re-runs a blocked job on the labels it named, or
+     *                   {@code null} to refuse every such request
+     * @param bodyReader reads the request body of a session
+     * @param badRequest builds the 400 response for a rejected request
      */
-    BlockedEndpointHandler(BlockReportRegistry registry,
-                           BlockedJobRerun rerun,
-                           Function<IHTTPSession, String> readBody,
-                           Function<String, Response> errorResponse,
-                           Consumer<String> log) {
+    BlockedEndpointHandler(BlockReportRegistry registry, BlockedJobRerun rerun,
+                           GitHubProxyHandler.BodyReader bodyReader, GitHubProxyHandler.ErrorResponder badRequest) {
         this.registry = registry;
         this.rerun = rerun;
-        this.readBody = readBody;
-        this.errorResponse = errorResponse;
-        this.log = log;
+        this.bodyReader = bodyReader;
+        this.badRequest = badRequest;
     }
 
     /**
@@ -124,15 +114,15 @@ public final class BlockedEndpointHandler {
      */
     public Response handlePost(IHTTPSession session, String jobId) {
         if (jobId == null || jobId.isEmpty()) {
-            return errorResponse.apply("A block can only be reported for a job");
+            return badRequest.respond("A block can only be reported for a job");
         }
-        String body = readBody.apply(session);
+        String body = bodyReader.read(session);
         if (body == null) {
-            return errorResponse.apply("Failed to read request body");
+            return badRequest.respond("Failed to read request body");
         }
         String category = JsonFieldExtractor.extractString(body, "category");
         if (!BlockReport.isValidCategory(category)) {
-            return errorResponse.apply("Unknown block category: " + category
+            return badRequest.respond("Unknown block category: " + category
                     + "; expected one of " + BlockReport.CATEGORIES);
         }
         // Non-string label values are dropped; rejecting them is the tracker follow-up
@@ -140,13 +130,13 @@ public final class BlockedEndpointHandler {
         Map<String, String> rerunLabels = JsonFieldExtractor.extractStringObject(body, RERUN_LABELS_FIELD);
         if (JsonFieldExtractor.hasField(body, RERUN_LABELS_FIELD)) {
             String refusal = requestRerun(jobId, category, rerunLabels);
-            if (refusal != null) return errorResponse.apply(refusal);
+            if (refusal != null) return badRequest.respond(refusal);
         } else if (rerun != null) {
             rerun.withdraw(jobId);
         }
         String detail = JsonFieldExtractor.extractString(body, "detail");
         registry.record(jobId, new BlockReport(category, detail, false));
-        log.accept("Job " + jobId + " reported blocked (" + category + ")");
+        log("Job " + jobId + " reported blocked (" + category + ")");
         String rerunJson = rerunLabels.isEmpty() ? ""
                 : ",\"rerunRequested\":true,\"" + RERUN_LABELS_FIELD + "\":"
                         + JsonFieldExtractor.toJsonObject(rerunLabels);

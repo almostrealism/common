@@ -27,6 +27,7 @@ import io.almostrealism.expression.Conditional;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.relation.Computable;
 import io.almostrealism.relation.Producer;
+import org.almostrealism.calculus.ReduceAxis;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.CollectionProducerParallelProcess;
@@ -420,6 +421,43 @@ public class CollectionConcatenateComputation extends TransitiveDeltaExpressionC
 		}
 
 		return concat(axis, inputDeltas).reshape(fullShape);
+	}
+
+	/**
+	 * Returns the {@link ReduceAxis#OUT output-reduced} delta of this concatenation: each input
+	 * receives the part of the weight that lies over it along the concatenation axis, and the
+	 * inputs' own output-reduced deltas carry those parts to the target, where they are summed.
+	 * No term is larger than the weight, so the Jacobian is never formed. Every other case,
+	 * including a concatenation whose count is not fixed, is left to the supertype.
+	 *
+	 * @param target the producer with respect to which to differentiate
+	 * @param axis   the axis the delta is reduced along
+	 * @param weight the weight of each output, or null for ones
+	 * @return the reduced delta
+	 */
+	@Override
+	protected CollectionProducer deltaDependent(Producer<?> target, ReduceAxis axis,
+												Producer<PackedCollection> weight) {
+		if (axis != ReduceAxis.OUT || !isFixedCount()) {
+			return super.deltaDependent(target, axis, weight);
+		}
+
+		CollectionProducer outputWeight = weight == null
+				? constant(getShape(), 1.0) : c(weight).reshape(getShape());
+		CollectionProducer total = null;
+
+		for (int i = 0; i < inputShapes.length; i++) {
+			Producer<PackedCollection> input = (Producer<PackedCollection>) getInputs().get(i + 1);
+			if (input.cannotMatch(target)) continue;
+
+			int[] position = new int[inputShapes[i].getDimensions()];
+			position[this.axis] = offsets[i];
+			CollectionProducer part = c(input).delta(target, ReduceAxis.OUT,
+					subset(inputShapes[i].traverseEach(), outputWeight, position));
+			total = total == null ? part : total.add(part);
+		}
+
+		return total == null ? super.deltaDependent(target, axis, weight) : total;
 	}
 
 	/**

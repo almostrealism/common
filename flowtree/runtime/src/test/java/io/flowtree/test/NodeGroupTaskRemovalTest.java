@@ -104,7 +104,7 @@ public class NodeGroupTaskRemovalTest extends TestSuiteBase {
 
 	/**
 	 * Verifies that a job accepted as a {@link JobFactory} but not yet turned
-	 * into a job by the run loop is reported by {@link NodeGroup#hasQueuedJob}
+	 * into a job by the run loop is reported by {@link NodeGroup#holdsJob}
 	 * as still queued on the controller. This is the ownership signal
 	 * {@code LostJobRecovery} uses to tell "still held by the controller" from
 	 * "handed to a peer"; without the task-factory check an accepted-but-undispatched
@@ -122,10 +122,10 @@ public class NodeGroupTaskRemovalTest extends TestSuiteBase {
 			group.addTask(new CompletableJobFactory("pending-task"));
 
 			Assert.assertTrue("an accepted factory the run loop has not dispatched is still queued",
-					group.hasQueuedJob("pending-task"));
+					group.holdsJob("pending-task"));
 			Assert.assertFalse("a task id the group never accepted is not queued",
-					group.hasQueuedJob("never-submitted"));
-			Assert.assertFalse("a null task id is not queued", group.hasQueuedJob(null));
+					group.holdsJob("never-submitted"));
+			Assert.assertFalse("a null task id is not queued", group.holdsJob(null));
 		} finally {
 			group.stop();
 		}

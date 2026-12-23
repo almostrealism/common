@@ -53,6 +53,10 @@
 #                             $RUNNER_TEMP:$TMPDIR:/tmp)
 #   CRASH_HOST_LOG_MINUTES  - look-back window for kernel logs (default 240)
 #   CRASH_HOST_LOG_LINES    - lines kept of each host log capture (default 300)
+#   CRASH_HOST_COMMAND_TIMEOUT
+#                           - seconds a host log or status command may run
+#                             before it is cut off, with or without a timeout
+#                             command on the host (default 120)
 #   CRASH_LOG_MAX_FILES     - files excerpted into the job log (default 5)
 #   CRASH_LOG_MAX_LINES     - lines kept from an excerpt's leading section: a
 #                             dumpstream's cause lines, or an hs_err summary
@@ -426,20 +430,34 @@ if [ "$replay_count" -gt 0 ]; then
 fi
 
 # ── Host evidence for a native driver crash ────────────────────────
-# Run with a time limit when the host has one; macOS ships no timeout.
-TIMEOUT_CMD=""
-if command -v timeout >/dev/null 2>&1; then
-    TIMEOUT_CMD="timeout 120"
-elif command -v gtimeout >/dev/null 2>&1; then
-    TIMEOUT_CMD="gtimeout 120"
-fi
+HOST_COMMAND_TIMEOUT_SECONDS="${CRASH_HOST_COMMAND_TIMEOUT:-120}"
+case "$HOST_COMMAND_TIMEOUT_SECONDS" in
+    ''|*[!0-9]*|0) HOST_COMMAND_TIMEOUT_SECONDS=120 ;;
+esac
+
+# Run a command cut off after HOST_COMMAND_TIMEOUT_SECONDS. Stock macOS ships
+# neither timeout nor gtimeout, so a perl alarm, which survives exec and is
+# delivered to the command itself, bounds it there.
+time_limited() {
+    if command -v timeout >/dev/null 2>&1; then
+        timeout "$HOST_COMMAND_TIMEOUT_SECONDS" "$@"
+    elif command -v gtimeout >/dev/null 2>&1; then
+        gtimeout "$HOST_COMMAND_TIMEOUT_SECONDS" "$@"
+    elif command -v perl >/dev/null 2>&1; then
+        perl -e 'alarm shift @ARGV; exec { $ARGV[0] } @ARGV or die "exec $ARGV[0]: $!\n"' \
+            "$HOST_COMMAND_TIMEOUT_SECONDS" "$@"
+    else
+        echo "(no timeout, gtimeout or perl on this host: running unbounded)"
+        "$@"
+    fi
+}
 
 # Run a command, keeping the last HOST_LOG_LINES lines of its output; a
 # missing or refused command records why instead of failing the step.
 host_command() {
     echo "\$ $*"
     if command -v "$1" >/dev/null 2>&1; then
-        $TIMEOUT_CMD "$@" 2>&1 | tail -n "$HOST_LOG_LINES" | cut -c "1-${LINE_WIDTH}" || true
+        time_limited "$@" 2>&1 | tail -n "$HOST_LOG_LINES" | cut -c "1-${LINE_WIDTH}" || true
     else
         echo "(not available on this host)"
     fi
@@ -472,13 +490,13 @@ write_kernel_log() {
     fi
     if command -v journalctl >/dev/null 2>&1; then
         echo "\$ journalctl -k --since -${HOST_LOG_MINUTES}min | grep -E '${KERNEL_LOG_PATTERN}'"
-        { $TIMEOUT_CMD journalctl -k --no-pager --since "-${HOST_LOG_MINUTES}min" 2>&1 || true; } \
+        { time_limited journalctl -k --no-pager --since "-${HOST_LOG_MINUTES}min" 2>&1 || true; } \
             | grep -E "${KERNEL_LOG_PATTERN}|No journal|ermission|denied" \
             | tail -n "$HOST_LOG_LINES" | cut -c "1-${LINE_WIDTH}" || true
         echo ""
     fi
     echo "\$ dmesg | grep -E '${KERNEL_LOG_PATTERN}'"
-    { $TIMEOUT_CMD dmesg 2>&1 || true; } \
+    { time_limited dmesg 2>&1 || true; } \
         | grep -E "${KERNEL_LOG_PATTERN}|ermission|denied|not found" \
         | tail -n "$HOST_LOG_LINES" | cut -c "1-${LINE_WIDTH}" || true
 }

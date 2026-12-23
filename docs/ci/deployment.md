@@ -100,7 +100,10 @@ job, so the workflow drains first: it closes job intake via
 `POST /api/config/accept-automated-jobs {"accept": false}`, waits with
 `tools/ci/drain-agent-jobs.sh` until the controller's `GET /api/jobs/in-flight`
 reports a `total` of zero (`STARTED` plus `SUBMITTED` jobs across every
-workstream; `tools/tests/test_drain_agent_jobs.py` pins the route), and
+workstream; `tools/tests/test_drain_agent_jobs.py` pins the route). An answer
+it cannot read is not zero: the wait keeps polling and, if the count never
+becomes readable, fails at its timeout. Only an unreachable controller ends the
+wait early, and the guard below refuses that case. The workflow
 **fails rather than forcing** when the wait expires (`skip_drain: true` on a
 manual run overrides this deliberately). Intake is reopened in an `always()`
 step so a failed deploy cannot leave the controller permanently quiesced.
@@ -149,7 +152,7 @@ controller stack alone.
 
 Each drain is followed by `drain-agent-jobs.sh --confirm`, one strict reading
 of `/api/jobs/in-flight` that fails on any in-flight job and on an answer it
-cannot read (which the wait loop counts as zero), and also on an unreachable
+cannot read, and also on an unreachable
 controller, since losing it proves nothing about the host Servers' jobs. In
 `deploy` the guard runs whenever the drain ran: a controller that was already
 unreachable is one the stack deploy may be there to repair. In
@@ -320,7 +323,35 @@ could then land on a host Server moments before it is restarted. Run one at a
 time, intake is closed only while a host is actually being replaced, and a
 listed host whose runner is offline holds up only the legs behind it, never
 job intake. After the install, the leg checks on the host that the build it
-installed is the commit it checked out (`verify-deployed-build.sh`).
+installed is the commit it checked out (`verify-deployed-build.sh`), and that
+every MCP server an agent session starts does start there, for the host
+Server's account and every account Node (`flowtree/runtime/agent/host/check-mcp.sh`).
+
+**MCP servers on agent hosts.** A session starts every stdio server of
+`.mcp.json` with the interpreter of `~/.flowtree/venv` of the account the job
+runs as. The python3 on a native host's PATH has none of those servers'
+requirements, so a venv that was never provisioned leaves every session on
+that host without the test runner, the build validator and the rest. The
+installers therefore provision it: before the runtime swap,
+`provision_mcp_environments` (`flowtree/runtime/agent/host/install-lib.sh`)
+stages `.mcp.json`, `.claude/settings.json`, `tools/mcp` and `docs/mcp` under
+the install directory's `mcp/`, installs every MCP requirements file into the
+venv of the Server's account and, through `account-worker.sh mcp`, of each
+account Node (again whenever a requirements file changes), and starts each
+server with it (`tools/mcp/host_environment.py`). A server that does not
+answer the MCP handshake stops the install, naming the host, the account and
+the server. Container Nodes are not affected: the worker image installs the
+requirements into its own python3.
+
+**Checking the whole fleet.** The `Agent Host MCP Check` workflow
+(`agent-host-mcp-check.yaml`, dispatched by hand) runs the same check on
+every host listed for `deploy-agent` (the hosts are gathered by
+`tools/ci/agent_hosts.py`, shared with `deploy`) without installing or
+restarting anything, and writes a per-server table to each host's job summary:
+
+```bash
+gh workflow run agent-host-mcp-check.yaml --ref master
+```
 
 The leg asks for `ar-deploy-agent-<server>` — **not** `ar-deploy` — because
 the agent runs as the host's service account (`flowtree` on hosts set up by

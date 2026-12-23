@@ -13,7 +13,6 @@ moving the code that depends on it.
 
 import base64
 import binascii
-import re
 from typing import Optional
 from urllib.parse import quote
 
@@ -21,53 +20,11 @@ import github_api
 import github_check_status
 import merge_readiness
 import companion_prs
+import pr_reviews
 import private_link_incident
 import review_threads
 import server
 from server import mcp
-
-# GitHub renders a light/dark badge image via a <picture> element with
-# <source> variants in Copilot's PR overview review bodies. It carries no
-# information for an agent reading the body, only markup noise. The badge's
-# shape is exactly two prefers-color-scheme <source> variants plus a
-# fallback <img>, nothing else — a <picture> wrapping anything more (a
-# reviewer's screenshot, descriptive text, extra images) is real content and
-# must survive verbatim.
-_PICTURE_RE = re.compile(r"<picture>(.*?)</picture>", re.DOTALL | re.IGNORECASE)
-_SOURCE_DARK_RE = re.compile(
-    r"<source\b[^>]*media=[\"']\(prefers-color-scheme:\s*dark\)[\"'][^>]*/?>",
-    re.IGNORECASE)
-_SOURCE_LIGHT_RE = re.compile(
-    r"<source\b[^>]*media=[\"']\(prefers-color-scheme:\s*light\)[\"'][^>]*/?>",
-    re.IGNORECASE)
-_IMG_RE = re.compile(r"<img\b[^>]*/?>", re.IGNORECASE)
-_ANY_TAG_RE = re.compile(r"<[^>]+>")
-
-
-def _is_picture_badge(inner: str) -> bool:
-    """True when a <picture> element's content is exactly the light/dark
-    badge shape GitHub embeds: a dark and a light source variant plus a
-    single fallback img, with no other tags or text.
-    """
-    if not _SOURCE_DARK_RE.search(inner) or not _SOURCE_LIGHT_RE.search(inner):
-        return False
-    if _ANY_TAG_RE.sub("", inner).strip():
-        return False
-    return (len(_ANY_TAG_RE.findall(inner)) == 3
-            and len(_IMG_RE.findall(inner)) == 1)
-
-
-def _strip_picture_badges(body: str) -> str:
-    """Remove ``<picture>...</picture>`` badge markup from a review body.
-
-    Only the specific light/dark badge shape is removed (see
-    ``_is_picture_badge``); a ``<picture>`` block carrying a screenshot or
-    other meaningful content is left untouched.
-    """
-    if not isinstance(body, str):
-        return body
-    return _PICTURE_RE.sub(
-        lambda m: "" if _is_picture_badge(m.group(1)) else m.group(0), body)
 
 
 def _resolve_pr_listing(tool: str, pr_number: int, workstream_id: str,
@@ -222,6 +179,7 @@ def github_pr_review_comments(
     full_history: bool = False,
     offset: int = 0,
     limit: int = 0,
+    listing_version: str = "",
 ) -> dict:
     """Get code review comments on a pull request.
 
@@ -264,6 +222,11 @@ def github_pr_review_comments(
         limit: With ``full_history``, how many comments to return, up to
             200; ``0`` (the default) means 100. Must be 0 without
             ``full_history``.
+        listing_version: With ``full_history``, the ``listing_version`` of
+            the first page (offset 0), passed on every later page so the
+            last one can report ``listing_complete``; with companion PRs,
+            each repository's version, comma-separated. Must be empty
+            without ``full_history``.
 
     Each comment carries ``in_reply_to_id``: the id of the comment it replies
     to, or ``None`` for a thread's root comment, and ``thread_root_id``: the
@@ -290,14 +253,21 @@ def github_pr_review_comments(
         changed between them, and must be read again from offset 0), and on
         a truncated page
         ``omitted_before``/``omitted_after``; ``complete`` is True only when
-        the page is the whole history. With companion PRs, each ``prs``
-        entry carries its repository's ``agent_login`` and paging fields,
-        the top-level ``agent_login`` is omitted when they differ, and the
-        top-level ``truncated`` is True when any repository's is.
+        the page is the whole history. ``listing_complete`` is True when the
+        pages read from offset 0 by following ``next_offset`` hold the whole
+        history: on a ``complete`` page, or on the last page when the
+        ``listing_version`` passed is still the listing's (see
+        :func:`review_threads.apply_listing_version`); a version that is no
+        longer current gives ``listing_changed``. With companion PRs, each
+        ``prs`` entry carries its repository's ``agent_login`` and paging
+        fields, the top-level ``agent_login`` is omitted when they differ,
+        the top-level ``truncated`` is True when any repository's is, and
+        the top-level ``listing_complete`` only when every repository's is.
     """
-    if not full_history and (offset or limit):
+    if not full_history and (offset or limit or listing_version):
         return {"ok": False,
-                "error": "offset and limit apply only with full_history=True"}
+                "error": "offset, limit and listing_version apply only with "
+                         "full_history=True"}
     bad_page = review_threads.check_page_request(
         offset, limit, review_threads.HISTORY_MAX_LIMIT)
     if bad_page:
@@ -309,8 +279,9 @@ def github_pr_review_comments(
         return err
     if full_history:
         def fetch(o, r, n):
-            return review_threads.fetch_review_history(
-                o, r, n, include_resolved, offset, limit)
+            return review_threads.apply_listing_version(
+                review_threads.fetch_review_history(
+                    o, r, n, include_resolved, offset, limit), listing_version)
     else:
         def fetch(o, r, n):
             return review_threads.fetch_review_comments(o, r, n, include_resolved)
@@ -330,6 +301,7 @@ def github_pr_reviews(
     offset: int = 0,
     limit: int = 0,
     author: str = "",
+    listing_version: str = "",
 ) -> dict:
     """Get the reviews submitted on a pull request, including their bodies.
 
@@ -374,6 +346,10 @@ def github_pr_reviews(
             returns every review from ``offset`` on, as before.
         author: When set, only reviews by this login (case-insensitive)
             are listed, and ``total`` counts only those.
+        listing_version: The ``listing_version`` of the first page (offset
+            0), passed on every later page so the last one can report
+            ``listing_complete``; with companion PRs, each repository's
+            version, comma-separated.
 
     Returns:
         dict with ok=True, a ``reviews`` list (newest first, each with
@@ -383,9 +359,12 @@ def github_pr_reviews(
         (the page size asked for; ``0`` means every review from ``offset``),
         ``next_offset`` (``None`` on the last page), ``complete`` and
         ``truncated``; a truncated page also carries ``omitted_before`` and
-        ``omitted_after``. Or ok=False with error details.
+        ``omitted_after``. ``listing_version`` digests the filtered listing,
+        and ``listing_complete`` and ``listing_changed`` mean what they mean
+        for ``github_pr_review_comments(full_history=True)``. Or ok=False
+        with error details.
     """
-    bad_page = review_threads.check_page_request(offset, limit, REVIEWS_MAX_LIMIT)
+    bad_page = review_threads.check_page_request(offset, limit, pr_reviews.REVIEWS_MAX_LIMIT)
     if bad_page:
         return bad_page
     owner, repo_name, pr_number, effective_branch, companions, primary_error, err = (
@@ -395,69 +374,11 @@ def github_pr_reviews(
         return err
     return companion_prs.combine(
         "reviews", owner, repo_name, pr_number, effective_branch, companions,
-        lambda o, r, n: _fetch_reviews(o, r, n, head_only, offset, limit, author),
+        lambda o, r, n: review_threads.apply_listing_version(
+            pr_reviews.fetch_reviews(o, r, n, head_only, offset, limit, author),
+            listing_version),
         primary_error=primary_error)
 
-
-REVIEWS_MAX_LIMIT = 100
-"""The largest ``limit`` ``github_pr_reviews`` accepts in one call."""
-
-
-def _fetch_reviews(owner: str, repo: str, pr_number: int, head_only: bool,
-                   offset: int = 0, limit: int = 0, author: str = "") -> dict:
-    """Read one page of the reviews submitted on one pull request.
-
-    Args:
-        owner: Repository owner.
-        repo: Repository name.
-        pr_number: The PR number.
-        head_only: Keep only reviews of the PR's current head commit.
-        offset: Position of the first review of the page.
-        limit: Size of the page; ``0`` means every review from ``offset``.
-        author: Keep only reviews by this login (case-insensitive) when set.
-
-    Returns:
-        ``{"ok": True, "reviews": [...], "count": n, "limit": limit}``
-        (newest first) plus
-        :func:`review_threads.page_fields`, or an error dict.
-    """
-    head_sha = ""
-    if head_only:
-        pr_data = server._github_request("GET", f"/repos/{owner}/{repo}/pulls/{pr_number}")
-        if isinstance(pr_data, dict) and pr_data.get("ok") is False:
-            return pr_data
-        if not isinstance(pr_data, dict):
-            return {"ok": False, "error": "Unexpected response fetching PR"}
-        head_sha = pr_data.get("head", {}).get("sha", "")
-
-    all_reviews = server._list_pr_reviews(owner, repo, pr_number)
-    if not isinstance(all_reviews, list):
-        return all_reviews
-
-    reviews = []
-    for r in all_reviews:
-        commit_id = r.get("commit_id")
-        if head_only and commit_id != head_sha:
-            continue
-        login = (r.get("user") or {}).get("login")
-        if author and (login or "").lower() != author.lower():
-            continue
-        reviews.append({
-            "id": r.get("id"),
-            "user": (r.get("user") or {}).get("login"),
-            "state": r.get("state"),
-            "submitted_at": r.get("submitted_at"),
-            "commit_id": commit_id,
-            "body": _strip_picture_badges(r.get("body", "")),
-        })
-
-    reviews.sort(key=lambda r: r.get("submitted_at") or "", reverse=True)
-    page = reviews[offset:offset + limit] if limit else reviews[offset:]
-    result = {"ok": True, "reviews": page, "count": len(page), "limit": limit,
-              **review_threads.page_fields(len(reviews), offset, len(page))}
-    if author:
-        result["author"] = author
-    return result
 
 @mcp.tool()
 def github_pr_conversation(
@@ -582,6 +503,83 @@ def github_pr_reply(
     server._audit("github_pr_reply", comment_id=comment_id, pr_number=pr_number)
 
     return review_threads.reply_in_thread(owner, repo, pr_number, comment_id, body)
+
+@mcp.tool()
+def github_pr_comment(
+    pr_number: int,
+    body: str,
+    workstream_id: str = "",
+    branch: str = "",
+    org: str = "",
+    repo: str = "",
+) -> dict:
+    """Post a top-level comment on a pull request's conversation.
+
+    The write counterpart of ``github_pr_conversation``: the comment lands in
+    the issue-style conversation thread, not in a review thread (answer a
+    review thread with ``github_pr_reply``) and not in the description (that
+    is ``github_update_pr``). Use it to leave a note for the people and the
+    review rounds on a PR when there is no thread to reply to.
+
+    The body is screened before anything reaches GitHub: a private link
+    (a claude.ai page, a session id) or an attribution credit is refused, as
+    for the other ``github_*`` write tools. The comment is refused when the
+    workstream (or the round owning an explicit ``branch``) is archived: an
+    archived round is read-only, as for ``github_update_pr``. Direct
+    ``org``/``repo`` addressing is checked against the caller's workspace
+    scope and carries no workstream to guard.
+
+    Args:
+        pr_number: The PR number. Must be a positive integer.
+        body: The comment text. Must not be empty or only whitespace.
+        workstream_id: Workstream to resolve repo from. Defaults to token context.
+        branch: Branch hint used to resolve the repo.
+        org: GitHub org (owner) to address directly. Must be passed together
+            with ``repo``. Bypasses workstream resolution; scoped tokens are
+            checked against this org via the workspace scope gate.
+        repo: GitHub repository name. Must be passed together with ``org``.
+
+    Returns:
+        ``{"ok": True, "id": ..., "url": ..., "pr_number": ...}``, or ok=False
+        with error details. Posting needs the org token's
+        ``Pull requests: Read and write`` (or ``Issues: Read and write``)
+        permission; a refusal names it.
+    """
+    server._require_scope("github")
+    direct_addressing = bool(org and repo)
+    if direct_addressing:
+        server._require_org_in_scope(org)
+    if isinstance(pr_number, bool) or not isinstance(pr_number, int) or pr_number <= 0:
+        return {"ok": False, "error": "pr_number must be a positive integer"}
+    if not isinstance(body, str) or not body.strip():
+        return {"ok": False, "error": "body must not be empty or only whitespace"}
+
+    blocked = private_link_incident.guard(
+        server, "github_pr_comment", f"{org or ''}/{repo or ''} PR comment".strip("/"),
+        body=body)
+    if blocked:
+        return blocked
+
+    if not direct_addressing:
+        archived_err = server._archived_round_error(
+            "comment on a pull request", workstream_id, branch)
+        if archived_err:
+            return archived_err
+
+    owner, repo, _, err = server._resolve_github_repo(
+        workstream_id=workstream_id, branch=branch, owner=org, repo=repo)
+    if err:
+        return err
+
+    server._audit("github_pr_comment", pr_number=pr_number)
+    result = server._github_request(
+        "POST", f"/repos/{owner}/{repo}/issues/{pr_number}/comments", {"body": body})
+    if isinstance(result, dict) and result.get("id"):
+        return {"ok": True, "id": result["id"], "url": result.get("html_url"),
+                "pr_number": pr_number}
+    if isinstance(result, dict) and result.get("ok") is False:
+        return result
+    return {"ok": False, "error": "GitHub did not return the posted comment"}
 
 @mcp.tool()
 def github_list_open_prs(
@@ -847,19 +845,10 @@ def github_update_pr(
     # github_create_pr apply. Direct org/repo addressing carries no
     # workstream and is scoped only by the org gate above.
     if not direct_addressing:
-        effective_ws = workstream_id or server._get_token_workstream_id() or ""
-        ws = server._find_workstream(effective_ws) if effective_ws else None
-        archived_err = server._archived_workstream_error(
-            "update a pull request", effective_ws, ws=ws)
+        archived_err = server._archived_round_error(
+            "update a pull request", workstream_id, branch)
         if archived_err:
             return archived_err
-        # An explicit branch names the PR being edited, so a live workstream
-        # must not reach another round's archived branch through it.
-        if branch and branch != (ws or {}).get("defaultBranch"):
-            archived_err = server._archived_branch_error(
-                "update a pull request", (ws or {}).get("repoUrl", ""), branch)
-            if archived_err:
-                return archived_err
 
     owner, repo, effective_pr, err = server._resolve_effective_pr(
         pr_number=pr_number, workstream_id=workstream_id, branch=branch,
@@ -1175,14 +1164,27 @@ def github_pr_check_status(
         companion_prs. Failed check runs include html_url and details_url for
         log access.
 
-        A sub-request that fails (for example, a token with Actions:read but
-        not Checks:read on a repository, where the check-runs endpoint 403s)
-        does not fail the whole call: the result still answers ok=True with
-        the signals that were readable, carries ``partial: true`` and an
-        ``errors`` dict naming the failed request(s), and ``overall_status``
-        is derived from the workflow runs and, where available, the combined
-        commit status. ``overall_status`` is ``unknown`` only when no signal
-        at all could be read.
+        Settled, do not re-derive: check runs cannot be read on a private
+        repository with the org's fine-grained personal access token.
+        GitHub serves that endpoint only to GitHub App tokens (or to anyone
+        for public resources), and that token type has no "Checks"
+        permission, so this is expected and is not a token setting. Never
+        advise granting a "Checks" permission. There, ``overall_status`` is
+        judged from the head's workflow runs and the jobs of each (listed
+        under ``workflow_jobs``) and, where readable, the combined commit
+        status; ``ci_source`` says which signal was used (``check_runs``,
+        ``workflow_jobs``, ``workflow_runs``, ``commit_status`` or ``none``)
+        and ``ci_source_note`` why. The unavailable check runs are not an
+        error and do not make the result partial. A skipped or missing
+        required check of the base branch, or a pass with no workflow run on
+        the head commit, is ``unconfirmed``, and ``unconfirmed`` lists why.
+
+        Any other sub-request that fails does not fail the whole call: the
+        result answers ok=True with what was readable, ``partial: true`` and
+        an ``errors`` dict; a refusal for lack of a token permission names
+        the permission (only one that exists for the token type, see
+        ``github_permissions``), the endpoint and the repository.
+        ``overall_status`` is ``unknown`` only when no signal could be read.
     """
     server._require_scope("github")
     if org and repo:
@@ -1228,7 +1230,8 @@ def github_pr_check_status(
     if not head_sha:
         return {"ok": False, "error": "Could not determine PR head commit SHA"}
 
-    head = github_check_status.read_head(owner, repo, head_sha)
+    head = github_check_status.read_head(
+        owner, repo, head_sha, merge_readiness.base_ref(pr_data))
     overall = head["overall_status"]
     partial_errors = head["errors"]
     readiness = merge_readiness.assess(
@@ -1260,6 +1263,14 @@ def github_pr_check_status(
             "CI status could not be read; see 'errors' for the failed "
             "request(s) and confirm the token's permissions on this repository",
         ]
+    elif overall == github_check_status.UNCONFIRMED:
+        next_steps = ["No job failed, but a pass cannot be confirmed: "
+                      + "; ".join(head["unconfirmed"])]
+    next_steps += [f"Grant the org's GitHub token '{e['missing_permission']}' on "
+                   f"{e['repository']} (needed by {e['endpoint']}); this is a "
+                   "token setting, retrying will not help"
+                   for e in partial_errors.values()
+                   if isinstance(e, dict) and e.get("permission_error")]
 
     result = {
         "ok": True,
@@ -1271,12 +1282,18 @@ def github_pr_check_status(
         "overall_status": overall,
         "workflow_runs": head["workflow_runs"],
         "check_runs": head["check_runs"],
+        "ci_source": head["ci_source"],
         "next_steps": next_steps,
+        **({"ci_source_note": head["ci_source_note"]} if head["ci_source_note"] else {}),
         **readiness,
     }
     # A partial result still answers ok=True (the workflow runs and/or commit
     # status were read); the failed sub-requests are surfaced under 'errors'
     # so the caller sees the status is incomplete and why.
+    if "workflow_jobs" in head:
+        result["workflow_jobs"] = head["workflow_jobs"]
+    if head["unconfirmed"]:
+        result["unconfirmed"] = head["unconfirmed"]
     if partial_errors:
         result["partial"] = True
         result["errors"] = partial_errors
@@ -1354,6 +1371,13 @@ def github_pr_labels(
 
     ``merge_blockers`` gives the reasons in words. Strictly read-only: it
     reports labels and never adds, removes, or edits them.
+
+    Settled, do not re-derive: on a private repository check runs cannot be
+    read with the org's fine-grained personal access token (GitHub serves
+    them only to GitHub App tokens; that token type has no "Checks"
+    permission). This is expected, not a token setting; never advise granting
+    a "Checks" permission. CI there is judged from the head commit's workflow
+    runs and their jobs, as ``github_pr_check_status`` describes.
 
     Because the PR is fetched by number, this is also the exact lookup for
     whether a given pull request was merged, into which branch and when.

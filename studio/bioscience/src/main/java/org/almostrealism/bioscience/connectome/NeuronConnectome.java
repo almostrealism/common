@@ -16,6 +16,7 @@
 
 package org.almostrealism.bioscience.connectome;
 
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionFeatures;
@@ -26,12 +27,18 @@ import org.almostrealism.ml.StateDictionary;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.security.DigestInputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Predicate;
@@ -114,17 +121,22 @@ public class NeuronConnectome implements CollectionFeatures, Destroyable {
 	/** The sign of each neuron, {@code [N]}. */
 	private final PackedCollection signs;
 
+	/** The SHA-256 digest of the loaded {@value #TENSORS_FILE}, in hexadecimal. */
+	private final String checksum;
+
 	/**
 	 * Creates a connectome over loaded tensors and the neuron table, checking that they agree.
 	 *
 	 * @param tensors     the loaded tensors, owned from now on
 	 * @param bodyIds     the body id of each neuron in index order
 	 * @param annotations the type, superclass, class, transmitter and side of each neuron in index order
+	 * @param checksum    the SHA-256 digest of the tensors file the tensors were loaded from
 	 * @throws IllegalArgumentException if a tensor is missing, the compressed rows are invalid, the
 	 *                                  shapes disagree with the number of neurons, or a body id is
 	 *                                  listed twice
 	 */
-	protected NeuronConnectome(StateDictionary tensors, long[] bodyIds, List<String[]> annotations) {
+	protected NeuronConnectome(StateDictionary tensors, long[] bodyIds, List<String[]> annotations,
+							   String checksum) {
 		int n = bodyIds.length;
 		if (annotations.size() != n) {
 			throw new IllegalArgumentException("There are " + n + " body ids but "
@@ -144,6 +156,7 @@ public class NeuronConnectome implements CollectionFeatures, Destroyable {
 		}
 
 		this.tensors = tensors;
+		this.checksum = checksum;
 		this.bodyIds = bodyIds;
 		this.annotations = Collections.unmodifiableList(annotations);
 
@@ -194,14 +207,46 @@ public class NeuronConnectome implements CollectionFeatures, Destroyable {
 			annotations.add(annotation);
 		}
 
+		String checksum = sha256(new File(directory, TENSORS_FILE));
 		StateDictionary tensors = new StateDictionary(directory.getPath());
 		try {
-			return new NeuronConnectome(tensors, bodyIds, annotations);
+			return new NeuronConnectome(tensors, bodyIds, annotations, checksum);
 		} catch (RuntimeException e) {
 			tensors.destroy();
 			throw e;
 		}
 	}
+
+	/**
+	 * Returns the SHA-256 digest of a file in hexadecimal, the form {@code sha256sum} prints and the
+	 * conversion script writes into {@code SHA256SUMS}.
+	 *
+	 * @param file the file
+	 * @return the digest
+	 * @throws IOException if the file cannot be read
+	 */
+	private static String sha256(File file) throws IOException {
+		MessageDigest digest;
+		try {
+			digest = MessageDigest.getInstance("SHA-256");
+		} catch (NoSuchAlgorithmException e) {
+			throw new IllegalStateException("SHA-256 is not available", e);
+		}
+
+		try (InputStream in = new DigestInputStream(Files.newInputStream(file.toPath()), digest)) {
+			in.transferTo(OutputStream.nullOutputStream());
+		}
+
+		return HexFormat.of().formatHex(digest.digest());
+	}
+
+	/**
+	 * Returns the SHA-256 digest of the {@value #TENSORS_FILE} this connectome was loaded from, in
+	 * hexadecimal, which identifies the connectome in anything derived from it.
+	 *
+	 * @return the digest
+	 */
+	public String getChecksum() { return checksum; }
 
 	/** Returns the number of neurons. */
 	public int getNeuronCount() { return bodyIds.length; }
@@ -356,6 +401,6 @@ public class NeuronConnectome implements CollectionFeatures, Destroyable {
 		releases.add(tensors::destroy);
 		releases.add(ordering.getRowOffsets()::destroy);
 		releases.add(ordering.getColumns()::destroy);
-		Destroyable.releaseAll(releases);
+		Try.runAll(releases);
 	}
 }

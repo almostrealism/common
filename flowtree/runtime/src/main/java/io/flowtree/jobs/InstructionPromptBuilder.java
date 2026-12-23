@@ -123,6 +123,13 @@ public class InstructionPromptBuilder {
      */
     private List<DependentMergeConflict> dependentMergeConflicts;
 
+    /**
+     * Dependent repositories whose branch still carries an earlier round's
+     * commits that the base does not have; rendered so the agent knows, before
+     * it starts, that those commits are published with its work.
+     */
+    private List<DependentLeftoverWork> dependentLeftovers;
+
     /** Maximum cost budget in USD (0 or negative to omit the budget instruction). */
     private double maxBudgetUsd;
 
@@ -368,13 +375,46 @@ public class InstructionPromptBuilder {
      */
     public InstructionPromptBuilder setMergeConflicts(MergeConflictSummary summary) {
         if (summary == null) {
+            dependentLeftovers = null;
             return setHasMergeConflicts(false)
                     .setMergeConflictFiles(null)
                     .setDependentMergeConflicts(null);
         }
+        dependentLeftovers = summary.dependentLeftovers();
         return setHasMergeConflicts(summary.primaryConflict())
                 .setMergeConflictFiles(summary.primaryConflictFiles())
                 .setDependentMergeConflicts(summary.dependentConflicts());
+    }
+
+    /**
+     * Appends the Earlier Work in Dependent Repositories section when a
+     * dependent branch carries commits from an earlier round that the base
+     * does not have: each repository, what became of the earlier pull request,
+     * and the commits, which the harness keeps and publishes with this job's
+     * work. Nothing is appended when there are none.
+     *
+     * @param sb the prompt being built
+     */
+    private void appendDependentLeftovers(StringBuilder sb) {
+        if (dependentLeftovers == null || dependentLeftovers.isEmpty()) return;
+        sb.append("## Earlier Work in Dependent Repositories\n");
+        sb.append("The branch `").append(targetBranch).append("` already existed in the ");
+        sb.append("following dependent repositories, from an earlier round of work, and carries ");
+        sb.append("commits that origin/").append(baseBranch).append(" does not have. The harness ");
+        sb.append("kept them and merged origin/").append(baseBranch).append(" in; they will be ");
+        sb.append("published together with your work:\n");
+        for (DependentLeftoverWork leftover : dependentLeftovers) {
+            sb.append("   - `").append(leftover.repoPath()).append("` (earlier pull request: ");
+            sb.append(leftover.pullRequestState().toLowerCase()).append(")\n");
+            for (String commit : leftover.commits()) {
+                sb.append("      - ").append(commit).append('\n');
+            }
+        }
+        sb.append("If origin/").append(baseBranch).append(" has since made the same change ");
+        sb.append("differently, or the earlier work no longer belongs, edit the affected files ");
+        sb.append("so they match origin/").append(baseBranch).append(" (for example with ");
+        sb.append("`git show origin/").append(baseBranch).append(":<path>`); do not reset, ");
+        sb.append("rebase or rewrite the branch.\n\n");
     }
 
     /**
@@ -917,7 +957,8 @@ public class InstructionPromptBuilder {
         if (workstreamUrl != null && !workstreamUrl.isEmpty()) {
             sb.append("You can read and respond to GitHub PR review comments using ");
             sb.append("github_pr_find, github_pr_review_comments, github_pr_reviews, ");
-            sb.append("github_pr_conversation, and github_pr_reply. ");
+            sb.append("github_pr_conversation, and github_pr_reply; github_pr_comment posts a ");
+            sb.append("top-level comment on a PR's conversation when there is no thread to reply to. ");
             sb.append("Use these to check for code review feedback and address it. ");
             sb.append("Pass include_resolved=true to github_pr_review_comments to also see ");
             sb.append("comments on threads that have already been marked resolved -- the default ");
@@ -1037,6 +1078,8 @@ public class InstructionPromptBuilder {
             sb.append("Do NOT run `git commit`. Each merge must be completed by resolving ");
             sb.append("all conflict markers and staging the files.\n\n");
         }
+
+        appendDependentLeftovers(sb);
 
         // Remote branch context -- user instructions always refer to remote branches
         sb.append("## Branch Context\n");

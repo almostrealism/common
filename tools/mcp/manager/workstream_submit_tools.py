@@ -166,7 +166,10 @@ def workstream_submit_task(
             workstream_id). Must be paired with ``repo_url`` when more than
             one registered workstream uses the same default branch on
             different repositories — otherwise the controller rejects the
-            submission as ambiguous.
+            submission as ambiguous. A workspace-scoped token may submit by
+            branch when the workstream it resolves to is in its scope, or,
+            for a new branch, when ``repo_url`` names a repository its
+            workspace covers.
         repo_url: Repository URL used to disambiguate ``target_branch`` when
             several workstreams share the same branch name across different
             repositories. Optional when ``workstream_id`` is given or when
@@ -368,7 +371,11 @@ def workstream_submit_task(
             changed, the failure names the paths and pushes the agent's whole
             resolution to a ``rescue/<jobId>`` branch. Re-submitting with
             those paths here makes the harness commit the agent's resolution
-            of exactly those paths instead of failing. The controller signs
+            of exactly those paths instead of failing. A path in a
+            dependent repository is named ``<repository>:<path>``, where
+            ``<repository>`` is the dependent checkout's directory name (the
+            failure prints this form); a plain path names the primary
+            repository only. The controller signs
             the grant with ``AR_AGENT_BYPASS_SECRET`` (a grant it cannot sign
             is dropped) and the commit records it in a
             ``Merge-Resolution-Accepted`` trailer. CI's own locks still apply.
@@ -927,17 +934,22 @@ def workstream_submit_task(
         "submit a task", archived_target, ws=archived_ws)
     if archived_err:
         return archived_err
-    # The controller selects the workstream by a resolved id but still checks
-    # the job out on targetBranch (Workstream.newJobFactory), so a live id
-    # must not carry a submission onto another round's archived branch.
-    if (archived_ws and archived_target == workstream_id and target_branch
-            and target_branch != archived_ws.get("defaultBranch")):
+    # The controller selects the workstream by a resolved id but checks the job
+    # out on targetBranch in the request's repoUrl, so a live id must not carry
+    # a submission onto another round's archived branch, in any repository.
+    if (archived_ws and archived_target == workstream_id
+            and not _is_own_branch(archived_ws, repo_url, target_branch)):
         archived_err = server._archived_branch_error(
             "submit a task", repo_url or archived_ws.get("repoUrl", "") or "",
-            target_branch)
+            target_branch or archived_ws.get("defaultBranch", "") or "")
         if archived_err:
             return archived_err
-    server._require_workstream_in_scope(workstream_id)
+    # Authorize the address the controller will resolve: the workstream id,
+    # or, without one, the workstream or new branch target_branch names.
+    if workstream_id or not target_branch:
+        server._require_workstream_in_scope(workstream_id)
+    else:
+        server._require_branch_in_scope(repo_url, target_branch)
     # Submit-time collision guard. Before the job is irreversibly submitted,
     # refuse (by default) when the target workstream already has work in
     # flight that this job would collide with: an active or pending job, or an
@@ -1351,6 +1363,36 @@ def _is_workstream_repo(owner_repo: tuple, ws_repo_url: str) -> bool:
             == tuple(part.lower() for part in owner_repo))
 
 
+def _is_own_branch(ws: dict, repo_url: str, branch: str) -> bool:
+    """Report whether a submission addressed through ``ws`` lands on that
+    workstream's own branch in its own repository.
+
+    The controller applies a request ``repoUrl`` to the job factory and checks
+    the job out on ``targetBranch``, or on the workstream's ``defaultBranch``
+    when none is given (``Workstream.newJobFactory``). The job stays on the
+    workstream's own branch only when both match: the branch name alone is
+    not enough when ``repo_url`` names another repository.
+
+    Args:
+        ws: The workstream the submission resolved to.
+        repo_url: The submission's ``repo_url``, or ``""`` for the
+            workstream's own repository.
+        branch: The submission's ``target_branch``, or ``""`` for the
+            workstream's ``defaultBranch``.
+
+    Returns:
+        ``True`` when the job is checked out on ``ws``'s default branch in
+        ``ws``'s repository (SSH and HTTPS spellings of one repository match).
+    """
+    if (branch or ws.get("defaultBranch")) != ws.get("defaultBranch"):
+        return False
+    ws_repo_url = ws.get("repoUrl", "") or ""
+    if not repo_url or repo_url == ws_repo_url:
+        return True
+    owner_repo = server._extract_owner_repo(repo_url)
+    return owner_repo is not None and _is_workstream_repo(owner_repo, ws_repo_url)
+
+
 def _target_branch_owner_id(resolved_ws_id: str, resolved_ws, repo_url: str,
                             branch: str) -> str:
     """Find another workstream that owns the branch the job will check out.
@@ -1389,16 +1431,9 @@ def _target_branch_owner_id(resolved_ws_id: str, resolved_ws, repo_url: str,
     if not resolved_ws_id or not resolved_ws:
         return ""
     branch = branch or resolved_ws.get("defaultBranch", "") or ""
-    if not branch:
+    if not branch or _is_own_branch(resolved_ws, repo_url, branch):
         return ""
-    ws_repo_url = resolved_ws.get("repoUrl", "") or ""
-    effective_repo_url = repo_url or ws_repo_url
-    submitted_owner_repo = server._extract_owner_repo(repo_url)
-    same_repo = (not repo_url or repo_url == ws_repo_url
-                 or (submitted_owner_repo is not None
-                     and _is_workstream_repo(submitted_owner_repo, ws_repo_url)))
-    if branch == resolved_ws.get("defaultBranch") and same_repo:
-        return ""
+    effective_repo_url = repo_url or resolved_ws.get("repoUrl", "") or ""
     owner = server._find_workstream_by_branch(effective_repo_url, branch)
     owner_id = (owner.get("workstreamId", "") if owner else "") or ""
     if not owner_id or owner_id == resolved_ws_id:

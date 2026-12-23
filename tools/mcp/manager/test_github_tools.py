@@ -406,8 +406,8 @@ class TestGithubPrCheckStatus(unittest.TestCase):
                   return_value=("owner", "repo", "feature/x", None))
     @patch.object(server, "_github_request")
     def test_check_runs_forbidden_degrades_to_workflow_runs(self, mock_gh, mock_repo):
-        # A token with Actions:read but not Checks:read on this repo: check-runs
-        # 403s while workflow runs succeed. The call degrades rather than failing.
+        # A check-runs error the proxy did not classify, while workflow runs
+        # succeed: the call degrades rather than failing.
         mock_gh.side_effect = [
             self._make_pr(42, sha="abc123"),
             self._make_runs("abc123", [

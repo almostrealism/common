@@ -384,6 +384,7 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 			"github_pr_reviews",
 			"github_pr_conversation",
 			"github_pr_reply",
+			"github_pr_comment",
 			"github_list_open_prs",
 			"github_create_pr",
 			"github_update_pr",
@@ -482,6 +483,13 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 			updatePrParams.contains("workstream_id"));
 		assertTrue("github_update_pr must declare branch in signature",
 			updatePrParams.contains("branch"));
+
+		List<String> commentParams =
+			McpToolDiscovery.discoverToolParameters(managerSources, "github_pr_comment");
+		for (String param : List.of("pr_number", "body", "workstream_id", "branch", "org", "repo")) {
+			assertTrue("github_pr_comment must declare " + param + " in signature",
+				commentParams.contains(param));
+		}
 
 		List<String> setStateParams =
 			McpToolDiscovery.discoverToolParameters(managerSources, "github_set_pr_state");
@@ -904,7 +912,11 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 	 * <p>The tool side is the source of truth (what the client can send). The
 	 * controller side is scanned for genuine consumption: {@code (body, "key")}
 	 * extraction calls in {@code FlowTreeApiEndpoint} and {@code .get("key")} /
-	 * {@code .has("key")} reads in {@code PhaseConfigResolver}. The check is
+	 * {@code .has("key")} reads in {@code PhaseConfigResolver}, plus the body
+	 * reads of the collaborators {@code handleSubmit} delegates to
+	 * ({@code WorkstreamRegistrationHandler}, {@code ResourceLimitOverrides}
+	 * and {@code JobOptionOverrides}, which reads the per-job behaviour
+	 * switches such as {@code protectTestFiles} and {@code useTmux}). The check is
 	 * one-directional on purpose — the controller may read keys no MCP tool
 	 * sends (Slack, CI, and other clients post the same endpoint), but a tool
 	 * key the controller drops is always a bug.</p>
@@ -941,12 +953,17 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 			"src/main/java/io/flowtree/submission/ResourceLimitOverrides.java");
 		assertNotNull("ResourceLimitOverrides.java must be locatable for the"
 			+ " submit parity guard", limits);
+		Path options = locateModuleSource(
+			"src/main/java/io/flowtree/submission/JobOptionOverrides.java");
+		assertNotNull("JobOptionOverrides.java must be locatable for the"
+			+ " submit parity guard", options);
 
 		Set<String> consumed = new HashSet<>();
 		consumed.addAll(controllerConsumedKeys(endpoint));
 		consumed.addAll(controllerConsumedKeys(resolver));
 		consumed.addAll(controllerConsumedKeys(registration));
 		consumed.addAll(controllerConsumedKeys(limits));
+		consumed.addAll(controllerConsumedKeys(options));
 
 		List<String> missing = new ArrayList<>();
 		for (String key : toolKeys) {

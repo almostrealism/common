@@ -372,6 +372,53 @@ def _require_workstream_in_scope(workstream_id: str) -> None:
     _require_workspace(ws_id)
 
 
+def _require_branch_in_scope(repo_url: str, branch: str) -> None:
+    """Raise :class:`PermissionError` unless the current request's workspace
+    scope covers the workstream a ``(repo_url, branch)`` address resolves to.
+
+    For a caller that names its target by branch rather than by workstream
+    id. The address is resolved without the scope filter, the way the
+    controller resolves it (:func:`_find_workstream_by_branch`, including its
+    fallback to a workstream that names no repository), so the workstream
+    the controller would select is the one authorized, whichever workspace
+    owns it. When no workstream resolves, the branch is new: the caller must
+    name its repository, whose GitHub org must pass
+    :func:`_require_org_in_scope` and whose repository and branch must pass
+    :func:`_require_repo_in_scope`. The same repository checks apply when
+    the branch resolves through the fallback to a workstream that names no
+    repository while the caller passes ``repo_url``: the controller checks
+    the job out in that repository, and owning a repo-less workstream on a
+    branch name must not authorize an unrelated repository. A branch without
+    a repository that resolves to nothing (no workstream, or several in
+    different repositories) cannot be placed and is refused. Unscoped callers
+    always pass.
+
+    Args:
+        repo_url: The repository the caller named, or empty.
+        branch: The branch the caller named; empty is refused.
+
+    Raises:
+        PermissionError: When the caller is scoped and the address resolves
+            to a workstream, or a repository, outside its scope, or cannot be
+            resolved.
+    """
+    if not _get_workspace_scopes():
+        return
+    owner = _find_workstream_by_branch(repo_url, branch, enforce_scope=False)
+    if owner:
+        _require_workspace(owner.get("workspaceId") or owner.get("slackWorkspaceId"))
+        if not repo_url or owner.get("repoUrl"):
+            return
+    owner_repo = _extract_owner_repo(repo_url) if repo_url else None
+    if not branch or not owner_repo:
+        raise PermissionError(
+            f"Branch '{branch}' resolves to no workstream that names its repository, "
+            "so a scoped token must also pass that repository as a GitHub repo_url "
+            "(or pass a workstream_id).")
+    _require_org_in_scope(owner_repo[0])
+    _require_repo_in_scope(repo_url, branch)
+
+
 # ---------------------------------------------------------------------------
 # Dispatch-capable cache
 # ---------------------------------------------------------------------------
@@ -877,3 +924,41 @@ def _archived_branch_error(
     ws = _by_branch(repo_url, branch, enforce_scope=False)
     target = (ws.get("workstreamId", "") or "") if ws else ""
     return _archived_workstream_error(operation, target, ws=ws)
+
+
+def _archived_round_error(operation: str, workstream_id: str,
+                          branch: str) -> Optional[dict]:
+    """Return an error dict when a pull-request write would land on an
+    archived round, or ``None`` when it would not.
+
+    The pull-request write tools (``github_update_pr``,
+    ``github_set_pr_state``, ``github_pr_comment``) resolve their target
+    through a workstream (``workstream_id``, else the one bound to the
+    request's token) and optionally an explicit ``branch``. Both are guarded:
+    the workstream by :func:`_archived_workstream_error`, and a branch other
+    than that workstream's own default branch by
+    :func:`_archived_branch_error`, so a live workstream cannot reach another
+    round's archived branch through it. Direct ``org``/``repo`` addressing
+    carries no workstream and is not passed here.
+
+    Args:
+        operation: What the caller was attempting, phrased to complete
+            "Cannot <operation>:" — e.g. ``"comment on a pull request"``.
+        workstream_id: The workstream the caller named; empty for the one
+            bound to the request's token.
+        branch: The explicit branch the caller named; empty for none.
+
+    Returns:
+        An ``{"ok": False, ...}`` dict naming archiving as the reason, or
+        ``None``.
+    """
+    import sys as _sys
+    srv = _sys.modules.get('server')
+    token_ws = getattr(srv, '_get_token_workstream_id', None) or _get_token_workstream_id
+    find = getattr(srv, '_find_workstream', None) or _find_workstream
+    effective_ws = workstream_id or token_ws() or ""
+    ws = find(effective_ws) if effective_ws else None
+    archived_err = _archived_workstream_error(operation, effective_ws, ws=ws)
+    if archived_err or not branch or branch == (ws or {}).get("defaultBranch"):
+        return archived_err
+    return _archived_branch_error(operation, (ws or {}).get("repoUrl", ""), branch)

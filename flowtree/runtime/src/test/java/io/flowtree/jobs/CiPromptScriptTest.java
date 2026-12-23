@@ -158,6 +158,38 @@ public class CiPromptScriptTest extends TestSuiteBase {
     }
 
     /**
+     * A builder that starts a background writer and exits 0 has that writer
+     * killed by the time render returns: the orphaned child is no longer
+     * reachable as a descendant once the builder has exited, so it is found
+     * through the builder's process group. No child survives and no
+     * temporary file is recreated after render deletes them.
+     */
+    @Test(timeout = 30000)
+    public void exitedBuilderLeavesNoRunningChildOrTemporaryFile() throws Exception {
+        Path pidFile = directory.resolve("orphan.pid");
+        Files.writeString(directory.resolve("orphaning-builder.sh"),
+                "( while true; do echo partial > \"$1\"; sleep 0.05; done ) &\n"
+                        + "echo $! > \"$PID_FILE\"\n"
+                        + "printf 'prompt' > \"$1\"\n"
+                        + "exit 0\n",
+                StandardCharsets.UTF_8);
+        Path temporary = Files.createDirectory(directory.resolve("tmp"));
+        CiPromptScript script = new CiPromptScript(directory, "orphaning-builder.sh", temporary);
+
+        script.render(Map.of("PID_FILE", pidFile.toString()));
+
+        long childPid = Long.parseLong(Files.readString(pidFile, StandardCharsets.UTF_8).trim());
+        builderPid = childPid;
+        Optional<ProcessHandle> child = ProcessHandle.of(childPid);
+        assertFalse("the builder's background child has exited when render returns",
+                child.isPresent() && child.get().isAlive());
+
+        Thread.sleep(300);
+        Set<Path> left = filesIn(temporary);
+        assertTrue("no temporary file is left behind: " + left, left.isEmpty());
+    }
+
+    /**
      * A builder that succeeds has its prompt returned, and its output and
      * transcript files are created in the temporary directory the script was
      * given and removed from it afterwards.
