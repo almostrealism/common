@@ -94,6 +94,16 @@ public record PullRequest(JsonNode json) {
     }
 
     /**
+     * Returns when the pull request was merged.
+     *
+     * @return the {@code merged_at} time, or {@code null} when it is not
+     *         merged or the time is not an ISO-8601 instant
+     */
+    public Instant mergedAt() {
+        return instant("merged_at");
+    }
+
+    /**
      * Reports whether the pull request is still open.
      *
      * @return {@code true} when GitHub reports the state {@code open}
@@ -128,7 +138,19 @@ public record PullRequest(JsonNode json) {
      *         omits it or it is not an ISO-8601 instant
      */
     public Instant updatedAt() {
-        String text = json.path("updated_at").asText("");
+        return instant("updated_at");
+    }
+
+    /**
+     * Reads a time field of the listing.
+     *
+     * @param field the field name, such as {@code updated_at}
+     * @return the time, or {@code null} when the field is absent, null, or
+     *         not an ISO-8601 instant
+     */
+    private Instant instant(String field) {
+        JsonNode node = json.path(field);
+        String text = node.isNull() ? "" : node.asText("");
         if (text.isEmpty()) return null;
         try {
             return Instant.parse(text);
