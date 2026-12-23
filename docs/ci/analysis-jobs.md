@@ -305,6 +305,35 @@ checks finish rather than after a further serial step.
 group must stay free of Java; one that needs the project's classes restores the
 artifacts and lists `build` in `needs`, as above.
 
+## What the `private-reference-check` job covers
+
+A public repository's pull request is public text, so its title, description
+and commit messages must not name or link a private repository or product. In
+particular a dependent repository's pull request never points back at the
+private main repository's; only the main repository's pull request may mention
+the dependent ones. The controller already refuses such a write when it makes it
+(see "Private repositories and products" in
+`flowtree/runtime/docs/git-operations.md`); this job catches the text however it
+got there. It runs `tools/ci/check_private_references.py PR_NUMBER`, which reads
+the pull request live through the API and:
+
+- passes at once when the repository is itself private;
+- finds a configured private product name (`AR_PRIVATE_PRODUCT_NAMES`) or a
+  configured private repository (`AR_PRIVATE_REPOSITORIES`, as a slug or in any
+  GitHub URL), read from the repository or organization variables of those
+  names, which are never written into this repository;
+- asks GitHub about every other repository the text links or cross-references
+  (`owner/repo#N`), and finds each one GitHub does not show to be public;
+- fails, rather than passes, text it could not fully check: more than 20
+  repositories to look up, or a lookup that GitHub did not answer.
+
+It prints the place (title, description line, commit and line) and kind of a
+finding, never the matched text or the configuration, since the job log is as
+public as the pull request. It runs on every pull request with no path gate,
+needs only `changes`, and is in `all-checks`. The script comes from the default
+branch when it is there, so a branch cannot change the check that judges it.
+`tools/tests/test_check_private_references.py` pins it.
+
 ## Every module with tests must be named by some job
 
 A Maven module whose tests no job runs is worse than one with no tests: new
