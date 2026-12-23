@@ -34,10 +34,10 @@ import org.almostrealism.ml.StateDictionary;
 StateDictionary stateDict = new StateDictionary("/path/to/weights");
 
 // Access weights by HuggingFace-style keys
-PackedCollection<?> embeddings = stateDict.get("model.embed_tokens.weight");
-PackedCollection<?> wq = stateDict.get("model.layers.0.self_attn.q_proj.weight");
-PackedCollection<?> wk = stateDict.get("model.layers.0.self_attn.k_proj.weight");
-PackedCollection<?> wv = stateDict.get("model.layers.0.self_attn.v_proj.weight");
+PackedCollection embeddings = stateDict.get("model.embed_tokens.weight");
+PackedCollection wq = stateDict.get("model.layers.0.self_attn.q_proj.weight");
+PackedCollection wk = stateDict.get("model.layers.0.self_attn.k_proj.weight");
+PackedCollection wv = stateDict.get("model.layers.0.self_attn.v_proj.weight");
 ```
 
 **Loading from different sources:**
@@ -280,9 +280,9 @@ For describing a whole sample library, see `SampleCaptions` in `studio/compose`.
 
 ```java
 // WeightGroup (org.almostrealism.model, ar-graph) is the contract PDSL models read weights through
-public class StateDictionary implements WeightGroup, Destroyable {
-    public StateDictionary(String directory);
-    public PackedCollection<?> get(String key);
+public class StateDictionary extends AssetGroup implements WeightGroup, Destroyable, ConsoleFeatures {
+    public StateDictionary(String weightsDirectory) throws IOException;
+    public PackedCollection get(String key);
     public PackedCollection require(String key);   // fails, naming the closest keys
     public StateDictionary group(String name);     // non-owning view of the keys under name
     public List<String> members();                 // first segments of the keys (layers numerically)
@@ -568,33 +568,47 @@ model.run(
 
 ### Pattern 2: Custom Model with Attention
 
+`attention` and `feedForward` are default methods of `AttentionFeatures` (package
+`org.almostrealism.ml`), so the builder implements that interface. Each block applies its own
+RMSNorm first; the residual connection around it is added with `residual(...)`.
+
 ```java
-import static org.almostrealism.layers.AttentionFeatures.*;
+public class CustomDecoder implements AttentionFeatures {
+    public CompiledModel build(StateDictionary stateDict, PackedCollection position,
+                               int dim, int nLayers, int nHeads, int kvHeads,
+                               int seqLen, double ropeTheta) {
+        CollectionProducer freqCis = RotationFeatures.computeRopeFreqs(ropeTheta, dim / nHeads, seqLen);
+        Model model = new Model(shape(1, dim));
 
-Model customModel = new Model(shape(dim));
+        for (int layer = 0; layer < nLayers; layer++) {
+            String prefix = "model.layers." + layer + ".";
 
-for (int layer = 0; layer < nLayers; layer++) {
-    // Load weights for this layer
-    PackedCollection<?> wq = stateDict.get("layer." + layer + ".attn.wq");
-    PackedCollection<?> wk = stateDict.get("layer." + layer + ".attn.wk");
-    PackedCollection<?> wv = stateDict.get("layer." + layer + ".attn.wv");
-    PackedCollection<?> wo = stateDict.get("layer." + layer + ".attn.wo");
+            // Self-attention: pre-attention RMSNorm weights, then wk, wv, wq, wo
+            model.add(residual(attention(nHeads, kvHeads,
+                    stateDict.get(prefix + "input_layernorm.weight"),
+                    stateDict.get(prefix + "self_attn.k_proj.weight"),
+                    stateDict.get(prefix + "self_attn.v_proj.weight"),
+                    stateDict.get(prefix + "self_attn.q_proj.weight"),
+                    stateDict.get(prefix + "self_attn.o_proj.weight"),
+                    null, null, null,  // no projection biases (bk, bv, bq)
+                    null, null,        // no QK-Norm
+                    freqCis, p(position))));
 
-    // Add attention block
-    customModel.add(attention(
-        nHeads, kvHeads, headDim,
-        wq, wk, wv, wo,
-        null, null,  // No QK-Norm
-        freqCis,
-        ComputeRequirement.ACROSS_CELLS
-    ));
+            // SwiGLU feed-forward: RMSNorm weights, then w1 (gate), w2 (down), w3 (up)
+            model.add(residual(feedForward(
+                    stateDict.get(prefix + "post_attention_layernorm.weight"),
+                    stateDict.get(prefix + "mlp.gate_proj.weight"),
+                    stateDict.get(prefix + "mlp.down_proj.weight"),
+                    stateDict.get(prefix + "mlp.up_proj.weight"))));
+        }
 
-    // Add FFN
-    customModel.add(feedForward(wGate, wUp, wDown));
+        // Final RMSNorm and projection to vocabulary logits
+        model.add(norm(NormalizationType.RMS, stateDict.get("model.norm.weight"), null));
+        model.add(dense(stateDict.get("lm_head.weight")));
+
+        return model.compile();
+    }
 }
-
-// Compile model
-CompiledModel compiled = customModel.compile();
 ```
 
 ### Pattern 3: Temperature-Based Sampling
@@ -637,32 +651,39 @@ public class MyTokenizer extends ByteLevelBPETokenizer {
 
 ### Pattern 5: Manual Token Loop
 
-```java
-// Encode prompt (addBos, addEos)
-int[] promptTokens = tokenizer.encode("Hello, world!", false, false);
+`AutoregressiveModel` performs each step: `next()` feeds one token's embedding at the current
+position, runs the compiled model and returns the token for that step (a prompt token while the
+prompt lasts, a sampled one afterwards). `compiled` and `position` are the model and position
+collection from Pattern 2.
 
-// Initialize model state
-PackedCollection<?> input = tokenEmbeddings.get(promptTokens[0]);
+```java
+// Look up each token's row of the embedding table as the model input
+PackedCollection embeddings = stateDict.get("model.embed_tokens.weight");
+AutoregressiveModel<Integer> generator = AutoregressiveModel.of(compiled, position,
+        token -> embeddings.range(shape(1, dim), token * dim));
+generator.setTemperature(0.7);
+
+// Encode prompt (addBos, addEos)
+int[] promptIds = tokenizer.encode("Hello, world!", false, false);
+Integer[] prompt = Arrays.stream(promptIds).boxed().toArray(Integer[]::new);
+
+// Feed the prompt, one token per position
+generator.reset();
+generator.setPrompt(prompt, prompt.length);
+for (int i = 0; i < prompt.length; i++) {
+    generator.next();
+}
 
 // Generation loop
 for (int step = 0; step < maxTokens; step++) {
-    // Forward pass
-    PackedCollection<?> logits = model.forward(input);
-
-    // Sample next token
-    int nextToken = sampleFromLogits(logits, temperature);
-
-    // Decode and print
-    String tokenText = tokenizer.decode(new int[]{nextToken});
-    System.out.print(tokenText);
-
-    // Check for EOS
+    int nextToken = generator.next();
+    System.out.print(tokenizer.decode(new int[] { nextToken }));
     if (nextToken == Qwen3Tokenizer.EOS_TOKEN) break;
-
-    // Update input for next iteration
-    input = tokenEmbeddings.get(nextToken);
 }
 ```
+
+`generator.generate(prompt, maxTokens, token -> token == Qwen3Tokenizer.EOS_TOKEN)` performs
+the same prompt feeding and loop and returns the generated tokens.
 
 ## Audio Diffusion Models
 
