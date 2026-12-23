@@ -47,6 +47,13 @@ def _getter(queue_view, active=None):
     return _get
 
 
+def _labelled_pr():
+    """An open-PR lookup answer whose PR carries the ``ci: auto-review`` label."""
+    return {"ok": True, "found": True,
+            "pr": {"number": 7, "html_url": "https://github.com/org/repo/pull/7",
+                   "labels": [{"name": "ci: auto-review"}]}}
+
+
 class TestQueueOptionRefusal(unittest.TestCase):
 
     def test_valid_combinations_pass(self):
@@ -86,6 +93,7 @@ class TestQueuedSubmission(unittest.TestCase):
         mock_find.return_value = dict(_WS)
         mock_get.side_effect = _getter(
             _QUEUE_VIEW, active=[{"jobId": "job-running", "state": "STARTED"}])
+        mock_pr.return_value = _labelled_pr()
         mock_post.return_value = {"ok": True, "queued": True, "queueId": "q-1",
                                   "position": 1, "behindJobId": "job-running"}
         result = server.workstream_submit_task(
@@ -98,7 +106,35 @@ class TestQueuedSubmission(unittest.TestCase):
         self.assertTrue(payload["queueOnBranch"])
         self.assertEqual("hold", payload["onAheadFailure"])
         self.assertNotIn("concurrentOnBranch", payload)
-        mock_pr.assert_not_called()
+        mock_pr.assert_called_once()
+
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream")
+    @patch.object(server, "_controller_post")
+    def test_label_without_job_is_refused(self, mock_post, mock_find, mock_get, mock_pr):
+        """The queue cannot wait on a PR label, so a label-only collision is refused."""
+        mock_find.return_value = dict(_WS)
+        mock_get.side_effect = _getter(_QUEUE_VIEW)
+        mock_pr.return_value = _labelled_pr()
+        result = server.workstream_submit_task(
+            prompt="Fix the bug", workstream_id="ws-x", queue_on_branch=True)
+        self.assertFalse(result["ok"])
+        self.assertEqual("collision", result["refusal"])
+        self.assertIn("ci: auto-review", result["error"])
+        self.assertIn("#7", result["error"])
+        mock_post.assert_not_called()
+
+    def test_label_refusal_needs_label_and_no_job(self):
+        self.assertIsNone(submit_preflight.queued_label_refusal(None))
+        self.assertIsNone(submit_preflight.queued_label_refusal(
+            {"jobs": [{"jobId": "job-running"}], "labels": ["ci: auto-fix"], "pr": {"number": 7}}))
+        self.assertIsNone(submit_preflight.queued_label_refusal(
+            {"jobs": [{"jobId": "job-running"}], "labels": [], "pr": None}))
+        refusal = submit_preflight.queued_label_refusal(
+            {"jobs": [], "labels": ["ci: auto-fix"], "pr": {"number": 7, "url": "u"}})
+        self.assertEqual("collision", refusal["refusal"])
+        self.assertIn("ci: auto-fix", refusal["error"])
 
     @patch.object(server, "_find_open_pr_by_branch")
     @patch.object(server, "_controller_get")

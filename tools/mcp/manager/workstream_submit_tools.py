@@ -600,7 +600,9 @@ def workstream_submit_task(
             with the ``queueId`` and ``workstream_get_status`` (``queued_jobs``)
             show it, and once started the entry names the job as
             ``startedJobId``. Cannot be combined with ``concurrent_on_branch``.
-            Not for shell-command jobs, which never commit.
+            Not for shell-command jobs, which never commit. Refused, as without
+            it, when the branch's open pull request carries an agent-dispatched
+            label but no job is in flight for the queue to wait on.
         run_if_ahead_fails: With ``queue_on_branch``, start the job even when
             the job ahead of it ended without success (``FAILED``,
             ``BLOCKED``, ``CANCELLED``, ``DEGRADED``). By default (``False``)
@@ -981,9 +983,12 @@ def workstream_submit_task(
     # ``queue_on_branch`` hands the decision to the controller, which holds
     # the queue and decides atomically with recording the job; it is refused
     # when the controller has no queue, so it can never start a job beside
-    # in-flight work the way the removed queue_behind_inflight flag did.
+    # in-flight work the way the removed queue_behind_inflight flag did. The
+    # queue sees jobs, not PR labels, so a label-only collision is still refused.
     if queue_on_branch:
-        err = submit_preflight.queue_support_refusal()
+        err = (submit_preflight.queue_support_refusal()
+               or submit_preflight.queued_label_refusal(_detect_submit_collision(
+                   archived_target, archived_ws, repo_url, target_branch)))
         if err:
             return err
     elif not concurrent_on_branch:

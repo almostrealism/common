@@ -97,8 +97,11 @@ def workstream_release_held_job(queue_id: str, reason: str) -> dict:
     blocked or was lost, when it could not be submitted when its turn came, or
     when the controller stopped while starting it; everything behind it waits
     with it. Releasing accepts whatever held it: the entry starts when the
-    branch is next free, whatever the job ahead did. To drop it instead, use
-    ``workstream_withdraw_queued_job``.
+    branch is next free, whatever the job ahead did. A lost job ahead is
+    still pending, so the branch is not free: the entry is held again while
+    that job stays pending. To run the work beside a lost job, withdraw the
+    entry with ``workstream_withdraw_queued_job`` and submit the work again
+    with ``concurrent_on_branch=true``. To drop it instead, withdraw it.
 
     Args:
         queue_id: The held entry's ``queueId``.

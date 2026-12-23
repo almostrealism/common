@@ -173,6 +173,45 @@ def queue_support_refusal() -> Optional[dict]:
     }
 
 
+def queued_label_refusal(collision: Optional[dict]) -> Optional[dict]:
+    """Refuse ``queue_on_branch`` when only a pull-request label shows the branch is worked.
+
+    The controller's queue orders a job behind the running and pending jobs
+    that commit to its branch; it cannot see the agent-dispatched label on the
+    branch's open pull request. When the collision guard finds such a label
+    and no in-flight job, the queue would start the job at once, beside the
+    agent the label reports, where a submission without the option is refused.
+    The queued submission is refused in that case too, so asking to queue
+    never lets a job through that the collision guard would stop.
+
+    Args:
+        collision: The descriptor from the collision guard
+            (``_detect_submit_collision``), or ``None`` when nothing collides.
+
+    Returns:
+        A failure dict, or None when the queue can order the job: nothing
+        collides, or in-flight jobs exist for it to wait on.
+    """
+    if not collision or collision.get("jobs") or not collision.get("labels"):
+        return None
+    pr = collision.get("pr") or {}
+    return {
+        "ok": False,
+        "refusal": "collision",
+        "error": (
+            f"Submission refused: pull request #{pr.get('number')} ({pr.get('url')}) "
+            f"carries agent-dispatched label(s) {', '.join(collision['labels'])}, so "
+            "CI has sent an agent to this branch, but the controller has no job in "
+            "flight on it for queue_on_branch to wait on: the job would start at "
+            "once, beside that agent. Wait until the label clears "
+            "(workstream_context reports the pull request's agent_dispatched_labels) "
+            "and submit then. Only if the two jobs touch disjoint files and may run "
+            "at the same time, resubmit with concurrent_on_branch=true instead of "
+            "queue_on_branch."
+        ),
+    }
+
+
 def _merged_lookup_refusal(task: dict, detail: str) -> dict:
     """Build the refusal for a task whose merged-PR check could not be made."""
     return {"ok": False, "refusal": "preflight:unverifiable", "task_id": task.get("id"),

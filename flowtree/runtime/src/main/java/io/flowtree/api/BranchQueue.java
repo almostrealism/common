@@ -46,7 +46,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -161,9 +160,6 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
     /** Submits a request body by the ordinary submit path and returns the response JSON. */
     private final Function<String, String> submitter;
 
-    /** Records a trigger reason for a job: {@code (jobId, reason)}. */
-    private final BiConsumer<String, String> triggerReasons;
-
     /** Whether any worker is connected; an entry is not started while none is. */
     private final BooleanSupplier canDispatch;
 
@@ -179,16 +175,14 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
      * @param jobs           supplies the job store
      * @param notifiers      the workstreams, and their notice channels
      * @param submitter      submits a body by the ordinary path and returns the response JSON
-     * @param triggerReasons records the trigger reason of a job an entry starts as, given {@code (jobId, reason)}
      * @param canDispatch    whether a worker is connected
      * @param lostThreshold  the wait after which a pending job counts as lost
      */
     BranchQueue(Supplier<JobStatsStore> jobs, NotifierRegistry notifiers, Function<String, String> submitter,
-                BiConsumer<String, String> triggerReasons, BooleanSupplier canDispatch, Duration lostThreshold) {
+                BooleanSupplier canDispatch, Duration lostThreshold) {
         this.jobs = jobs;
         this.notifiers = notifiers;
         this.submitter = submitter;
-        this.triggerReasons = triggerReasons;
         this.canDispatch = canDispatch;
         this.lostThreshold = lostThreshold;
     }
@@ -481,8 +475,9 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
                 if (!job.lost()) continue;
                 hold(queue, head, "Job " + job.jobId() + " ahead of it on " + branch + " is lost: it was accepted "
                         + job.since() + " and has not started. A lost job can still start, so this entry does not"
-                        + " start beside it, even with " + ON_AHEAD_FAILURE + "=" + RUN_ANYWAY + ". Withdraw or"
-                        + " cancel the lost job, then release this entry, or withdraw it.");
+                        + " start beside it, even with " + ON_AHEAD_FAILURE + "=" + RUN_ANYWAY + ", and releasing"
+                        + " it holds it again while that job is pending. To run the work beside the lost job,"
+                        + " withdraw this entry and submit the work again with " + CONCURRENT_ON_BRANCH + ".");
                 return false;
             }
             return false;
@@ -519,7 +514,8 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
         if (jobId != null && !jobId.isEmpty()) {
             QueuedJob now = queue.find(entry.queueId());
             if (now != null && now.state() != State.STARTED) queue.save(now.startedAs(jobId, Instant.now()));
-            if (entry.triggerReason() != null) triggerReasons.accept(jobId, entry.triggerReason());
+            JobStatsStore jobStore = jobs.get();
+            if (entry.triggerReason() != null && jobStore != null) jobStore.setTriggerReason(jobId, entry.triggerReason());
             log("Started queue entry " + entry.queueId() + " on " + entry.branch() + " as job " + jobId);
             notifiers.postWorkstreamNotice(entry.workstreamId(), "Queued job " + entry.queueId() + " on " + entry.branch()
                     + " reached the front of the queue and started as job " + jobId + ".");
@@ -555,7 +551,10 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
     /**
      * Releases a held entry back into its place in the queue, accepting
      * whatever held it: it starts when the branch is free, whatever the job
-     * ahead of it did.
+     * ahead of it did. A job that is still pending is not over, so an entry
+     * held behind a lost job is held again while that job stays pending; the
+     * way past a lost job is to withdraw the entry and submit the work with
+     * {@value #CONCURRENT_ON_BRANCH}.
      *
      * @param queueId     the entry
      * @param requestedBy the owner or orchestrator asking

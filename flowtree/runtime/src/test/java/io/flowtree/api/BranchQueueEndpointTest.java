@@ -476,6 +476,34 @@ public class BranchQueueEndpointTest extends FlowTreeApiSubmitTestBase {
     }
 
     /**
+     * Releasing an entry held behind a lost job holds it again while that job
+     * is pending, so nothing starts beside it; the operator's way past a
+     * dropped job, withdrawing the entry and submitting the work with
+     * {@code concurrentOnBranch}, still starts it at once.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 60000)
+    public void concurrentSubmissionRunsPastALostJob() throws IOException {
+        Instant longAgo = Instant.now().minus(PendingJob.DEFAULT_LOST_THRESHOLD.plus(Duration.ofHours(1)));
+        stats.recordJobSubmitted("lost-job", WORKSTREAM_ID, "never started", "ci", Map.of(), longAgo);
+        String queued = queueId(submit("after-lost", queue()));
+        endpoint.completeJob(WORKSTREAM_ID, JobCompletionEvent.success("unrelated", "unrelated"));
+        Assert.assertEquals("HELD", field(entry(queued), "state"));
+
+        post("/api/queue/" + queued + "/release", "{\"requestedBy\":\"owner\",\"reason\":\"try again\"}", 200);
+        String held = entry(queued);
+        Assert.assertEquals("HELD", field(held, "state"));
+        Assert.assertTrue(held, field(held, "reason").contains("concurrentOnBranch"));
+        Assert.assertTrue("nothing started beside the lost job", server.queued.isEmpty());
+
+        post("/api/queue/" + queued + "/withdraw", "{\"requestedBy\":\"owner\",\"reason\":\"run beside it\"}", 200);
+        String beside = submit("after-lost", ",\"concurrentOnBranch\":true");
+        Assert.assertFalse(beside, beside.contains("\"queued\""));
+        Assert.assertEquals(List.of("after-lost"), prompts());
+    }
+
+    /**
      * A queued job is neither pending nor lost: it has no job row, so the
      * pending listing and the lost-job escalation never see it, while the queue
      * and a job lookup by its queue id report it as queued with its position and
