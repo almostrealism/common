@@ -34,9 +34,11 @@ import io.flowtree.node.StartClaim;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Predicate;
@@ -49,9 +51,11 @@ import java.util.function.Supplier;
  * <ul>
  *   <li>{@code POST /api/jobs/{jobId}/claim} with {@code {"worker":"..."}} — a
  *       worker asks to start a job it holds. The first claim moves the job from
- *       {@code SUBMITTED} to {@code STARTED} and is answered {@code 200}; every
- *       later claim, and a claim for a job that was withdrawn or has ended, is
- *       answered {@code 409} and the worker drops the job. A store failure is
+ *       {@code SUBMITTED} to {@code STARTED} and is answered {@code 200}; a
+ *       repeated claim by that same worker (whose answer was lost) is answered
+ *       {@code 200} again; a claim by any other worker, and a claim for a job
+ *       that was withdrawn or has ended, is answered {@code 409} and the worker
+ *       drops the job. A store failure is
  *       answered {@code 503} and the worker asks again. This single decision is
  *       what makes it safe to offer a job to a second worker: only one of them
  *       can start it. See {@link StartClaim}.</li>
@@ -102,8 +106,8 @@ final class JobDispatchHandler implements ConsoleFeatures {
 	/** Reads request bodies. */
 	private final GitHubProxyHandler.BodyReader bodies;
 
-	/** The jobs granted a start while no store is attached; see {@link #claim}. */
-	private final Set<String> claimedWithoutStore = new HashSet<>();
+	/** The worker granted each job's start while no store is attached; see {@link #claim}. */
+	private final Map<String, String> claimedWithoutStore = new HashMap<>();
 
 	/**
 	 * Creates a handler over the controller's collaborators, each supplied
@@ -159,7 +163,9 @@ final class JobDispatchHandler implements ConsoleFeatures {
 	/**
 	 * Decides a worker's claim to start a job; see the class documentation.
 	 * Without a store the controller cannot see the job's state, so it grants
-	 * each job once and refuses every later claim for it.
+	 * each job to the first worker that claims it and refuses every other
+	 * worker. As with the store, a repeated claim by the worker already granted
+	 * (whose first answer was lost) is granted again.
 	 *
 	 * @param jobId  the job
 	 * @param worker the claiming worker, for the record
@@ -173,7 +179,9 @@ final class JobDispatchHandler implements ConsoleFeatures {
 			verdict = jobs.claimStart(jobId, worker, now);
 		} else {
 			synchronized (claimedWithoutStore) {
-				verdict = claimedWithoutStore.add(jobId)
+				boolean first = !claimedWithoutStore.containsKey(jobId);
+				if (first) claimedWithoutStore.put(jobId, worker);
+				verdict = first || (worker != null && worker.equals(claimedWithoutStore.get(jobId)))
 						? StartClaim.Verdict.GRANTED : StartClaim.Verdict.REFUSED;
 			}
 		}

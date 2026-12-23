@@ -87,6 +87,63 @@ public class JobStatsStoreStartClaimTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A worker whose granted claim never got its answer claims again: the repeated claim is
+	 * granted, without moving the recorded start, while a different worker and a claim naming no
+	 * worker are still refused. A worker claiming a job it was granted after the job ended is
+	 * refused too.
+	 *
+	 * @throws Exception if the temporary directory cannot be created
+	 */
+	@Test(timeout = 30000)
+	public void sameWorkerReclaimingAfterLostAnswerIsGranted() throws Exception {
+		File dir = Files.createTempDirectory("start-claim-retry").toFile();
+		dir.deleteOnExit();
+		JobStatsStore store = open(dir);
+		try {
+			store.recordJobSubmitted("job-1", "ws-1", "work", null, null, SUBMITTED_AT);
+			Instant granted = SUBMITTED_AT.plusSeconds(60);
+
+			Assert.assertEquals(StartClaim.Verdict.GRANTED, store.claimStart("job-1", "host/42/Node 0", granted));
+			Assert.assertEquals(StartClaim.Verdict.GRANTED,
+					store.claimStart("job-1", "host/42/Node 0", granted.plusSeconds(15)));
+			Assert.assertEquals(StartClaim.Verdict.REFUSED,
+					store.claimStart("job-1", "host/43/Node 0", granted.plusSeconds(30)));
+			Assert.assertEquals(StartClaim.Verdict.REFUSED, store.claimStart("job-1", null, granted.plusSeconds(45)));
+
+			List<ActiveJob> active = store.getActiveJobs("ws-1");
+			Assert.assertEquals(1, active.size());
+			Assert.assertEquals("host/42/Node 0", active.get(0).node());
+			Assert.assertEquals(granted, active.get(0).startedAt());
+
+			Assert.assertTrue(store.cancelIfInFlight("job-1", granted.plusSeconds(90), "stopped"));
+			Assert.assertEquals(StartClaim.Verdict.REFUSED,
+					store.claimStart("job-1", "host/42/Node 0", granted.plusSeconds(120)));
+		} finally {
+			store.close();
+		}
+	}
+
+	/**
+	 * A claim with no worker is granted once, for a waiting job, and a second claim with no
+	 * worker is refused: an unnamed claimant is never taken for the worker already granted.
+	 *
+	 * @throws Exception if the temporary directory cannot be created
+	 */
+	@Test(timeout = 30000)
+	public void unnamedClaimsAreNeverTakenForTheGrantedWorker() throws Exception {
+		File dir = Files.createTempDirectory("start-claim-unnamed").toFile();
+		dir.deleteOnExit();
+		JobStatsStore store = open(dir);
+		try {
+			store.recordJobSubmitted("job-1", "ws-1", "work", null, null, SUBMITTED_AT);
+			Assert.assertEquals(StartClaim.Verdict.GRANTED, store.claimStart("job-1", null, SUBMITTED_AT.plusSeconds(60)));
+			Assert.assertEquals(StartClaim.Verdict.REFUSED, store.claimStart("job-1", null, SUBMITTED_AT.plusSeconds(75)));
+		} finally {
+			store.close();
+		}
+	}
+
+	/**
 	 * Claims racing from many workers at once grant exactly one start.
 	 *
 	 * @throws Exception if the temporary directory cannot be created or a claim fails

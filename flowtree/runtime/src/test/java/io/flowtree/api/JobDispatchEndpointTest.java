@@ -35,6 +35,7 @@ import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.file.Files;
+import java.time.Instant;
 import java.util.concurrent.CompletableFuture;
 
 /**
@@ -102,6 +103,43 @@ public class JobDispatchEndpointTest extends FlowTreeApiSubmitTestBase {
 		Assert.assertEquals(StartClaim.Verdict.REFUSED, new StartClaim(job(jobId), "worker-a").request());
 		Assert.assertEquals(1, stats.getActiveJobs(WORKSTREAM_ID).size());
 		Assert.assertEquals("worker-b", stats.getActiveJobs(WORKSTREAM_ID).get(0).node());
+	}
+
+	/**
+	 * A worker whose granted claim lost its answer asks again and is granted again, through the
+	 * worker's own client, while another worker is still refused and the job stays started on
+	 * the first.
+	 *
+	 * @throws IOException if the submission fails
+	 */
+	@Test(timeout = 30000)
+	public void repeatedClaimBySameWorkerIsGranted() throws IOException {
+		String jobId = submit();
+
+		Assert.assertEquals(StartClaim.Verdict.GRANTED, new StartClaim(job(jobId), "host/7/Node 0").request());
+		Assert.assertEquals(StartClaim.Verdict.GRANTED, new StartClaim(job(jobId), "host/7/Node 0").request());
+		Assert.assertEquals(StartClaim.Verdict.REFUSED, new StartClaim(job(jobId), "host/8/Node 0").request());
+		Assert.assertEquals(1, stats.getActiveJobs(WORKSTREAM_ID).size());
+		Assert.assertEquals("host/7/Node 0", stats.getActiveJobs(WORKSTREAM_ID).get(0).node());
+	}
+
+	/**
+	 * Without a job store the controller grants each job to the first worker that claims it,
+	 * grants that worker's repeated claim, and refuses any other worker and an unnamed claimant.
+	 */
+	@Test(timeout = 30000)
+	public void claimWithoutStoreIsIdempotentForGrantedWorker() {
+		JobDispatchHandler handler = new JobDispatchHandler(() -> null, () -> null, () -> null,
+				() -> null, (ws, event) -> { }, id -> false, session -> "");
+		Instant now = Instant.now();
+
+		Assert.assertEquals(NanoHTTPD.Response.Status.OK, handler.claim("job-1", "worker-a", now).getStatus());
+		Assert.assertEquals(NanoHTTPD.Response.Status.OK, handler.claim("job-1", "worker-a", now).getStatus());
+		Assert.assertEquals(NanoHTTPD.Response.Status.CONFLICT, handler.claim("job-1", "worker-b", now).getStatus());
+		Assert.assertEquals(NanoHTTPD.Response.Status.CONFLICT, handler.claim("job-1", null, now).getStatus());
+
+		Assert.assertEquals(NanoHTTPD.Response.Status.OK, handler.claim("job-2", null, now).getStatus());
+		Assert.assertEquals(NanoHTTPD.Response.Status.CONFLICT, handler.claim("job-2", null, now).getStatus());
 	}
 
 	/**

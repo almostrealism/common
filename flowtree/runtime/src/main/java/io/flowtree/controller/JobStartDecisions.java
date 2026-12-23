@@ -85,8 +85,16 @@ class JobStartDecisions implements ConsoleFeatures {
 	}
 
 	/**
-	 * Grants the first worker's claim to start a job and refuses every later one; see
+	 * Grants the first worker's claim to start a job and refuses every other worker's; see
 	 * {@link JobStatsStore#claimStart}.
+	 *
+	 * <p>The claim is idempotent for the worker it was granted to. When the controller grants a
+	 * claim but the answer never reaches the worker (a read timeout, a dropped connection), the
+	 * worker keeps the job and claims again; that repeated claim names the same worker as the
+	 * job's recorded node, and is granted again without moving the recorded start. Refusing it
+	 * would make the worker drop a job the controller already records as started there, leaving
+	 * it {@code STARTED} with nothing running it. A claim naming any other worker, or no worker,
+	 * is still refused once the job has started.</p>
 	 *
 	 * @param jobId      the job identifier
 	 * @param worker     the claiming worker, recorded as the job's node
@@ -94,11 +102,13 @@ class JobStartDecisions implements ConsoleFeatures {
 	 * @return the verdict
 	 */
 	StartClaim.Verdict claimStart(String jobId, String worker, Instant claimedAt) {
-		// TODO(review): a retried claim by the worker already granted (lost 200) is refused, stranding the job as STARTED.
-		String sql = "MERGE INTO job_timing USING (VALUES(?, ?, ?)) AS vals(jid, sta, nd) "
+		String sql = "MERGE INTO job_timing USING (VALUES(CAST(? AS VARCHAR(255)), CAST(? AS TIMESTAMP), "
+			+ "CAST(? AS VARCHAR(255)))) AS vals(jid, sta, nd) "
 			+ "ON job_timing.job_id = vals.jid "
-			+ "WHEN MATCHED AND job_timing.status = 'SUBMITTED' AND job_timing.completed_at IS NULL "
-			+ "THEN UPDATE SET status = 'STARTED', started_at = vals.sta, node = vals.nd "
+			+ "WHEN MATCHED AND job_timing.completed_at IS NULL AND (job_timing.status = 'SUBMITTED' "
+			+ "OR (job_timing.status = 'STARTED' AND job_timing.node = vals.nd)) "
+			+ "THEN UPDATE SET started_at = CASE WHEN job_timing.status = 'SUBMITTED' "
+			+ "THEN vals.sta ELSE job_timing.started_at END, status = 'STARTED', node = vals.nd "
 			+ "WHEN NOT MATCHED THEN INSERT (job_id, workstream_id, status, started_at, "
 			+ "trigger_reason, node) VALUES (vals.jid, 'unknown', 'STARTED', vals.sta, 'manual', vals.nd)";
 		try (PreparedStatement ps = connection.prepareStatement(sql)) {

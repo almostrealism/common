@@ -464,11 +464,17 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	 * again after {@link StartClaim#RETRY_INTERVAL_MILLIS}, so it is neither started without
 	 * permission nor lost.
 	 *
+	 * <p>The controller grants a repeated claim by the worker it already granted, so a claim whose
+	 * answer was lost is not refused on the retry. The worker named in the claim therefore
+	 * includes the process id, so that two worker processes on one host, whose nodes share a
+	 * name, are never mistaken for one another.</p>
+	 *
 	 * @param j  the job about to start
 	 * @return  {@code true} when the job may start now
 	 */
 	private boolean claimStart(Job j) {
-		String worker = labels.getOrDefault(AutomaticLabel.HOSTNAME.key(), "") + "/" + getName();
+		String worker = labels.getOrDefault(AutomaticLabel.HOSTNAME.key(), "") + "/"
+				+ ProcessHandle.current().pid() + "/" + getName();
 		StartClaim.Verdict verdict = new StartClaim(j, worker).request();
 		if (verdict == StartClaim.Verdict.GRANTED) return true;
 

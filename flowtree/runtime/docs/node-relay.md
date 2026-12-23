@@ -275,8 +275,13 @@ Just before a worker Node runs a job, it posts
 `POST /api/jobs/{jobId}/claim` to the controller that accepted the job
 (`StartClaim`). The controller moves the job from `SUBMITTED` to `STARTED` in
 one conditional write (`JobStatsStore.claimStart`), so it grants the first
-claim and answers `409` to every later one, and to a job that was withdrawn or
-has ended; the worker then drops its copy. A `404` comes from a controller that
+claim and answers `409` to a claim by any other worker, and to a job that was
+withdrawn or has ended; the worker then drops its copy. A repeated claim by the
+worker already granted — its first answer was lost, so it asked again — is
+granted again without moving the recorded start, so the job is not left
+`STARTED` with nothing running it. The worker names itself by host, process id
+and Node name, so two worker processes on one host are never taken for the same
+worker. A `404` comes from a controller that
 predates claims and is read as leave to start; any other failure leaves the job
 at the head of the worker's queue to be claimed again. Because the decision is
 in the database, it holds across a controller restart.

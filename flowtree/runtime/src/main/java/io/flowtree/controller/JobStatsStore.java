@@ -999,12 +999,12 @@ public class JobStatsStore extends ControllerDatabase {
     }
 
     /**
-     * Grants the first worker's claim to start a job and refuses every later
-     * one: moves a {@code SUBMITTED} row to {@code STARTED}, recording the
-     * worker, in one conditional merge. A job with no row (accepted by a
-     * controller without this store, or before its row was written) is
-     * granted once, by inserting it as {@code STARTED}. A job that has
-     * started, ended or been {@linkplain #withdrawIfPending withdrawn} is
+     * Grants the first worker's claim to start a job and refuses every other
+     * worker's: moves a {@code SUBMITTED} row to {@code STARTED}, recording the
+     * worker, in one conditional merge. A job with no row is granted once, by
+     * inserting it as {@code STARTED}. A repeated claim by the worker already
+     * granted (whose answer was lost) is granted again. A job that started on
+     * another worker, ended or was {@linkplain #withdrawIfPending withdrawn} is
      * refused. The decision lives in the database, so it holds across a
      * controller restart.
      *
