@@ -142,8 +142,8 @@ public record MergeArchiveOffer(String workstreamId, Disposition disposition, St
                     inFlightJobIds.size() + " job(s) still running or pending",
                     List.copyOf(inFlightJobIds), List.of(), List.of(), 0, null);
         }
-        // TODO(review): the merged PR itself is not excluded; a lagging
-        // GitHub listing that still shows it open defers the offer.
+        // Known limitation, filed in the tracker: the merged PR itself is not
+        // excluded, so a lagging GitHub listing that still shows it open defers the offer.
         List<PullRequest> open = openPullRequests.get();
         if (open == null) {
             return new MergeArchiveOffer(id, Disposition.DEFERRED, UNCHECKED_PULL_REQUESTS,
