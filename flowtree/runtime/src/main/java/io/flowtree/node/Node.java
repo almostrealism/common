@@ -220,9 +220,11 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 
 	/**
 	 * {@code stop} signals the activity thread to exit its loop on the next iteration.
-	 * {@code working} is {@code true} while the worker thread is executing a job.
+	 * {@code working} is {@code true} while the worker thread is claiming or executing a job: a
+	 * job whose {@link #claimStart start claim} is being retried occupies the worker as fully as
+	 * a running one, so the node must not report a free slot for it.
 	 */
-	private boolean stop, working;
+	private volatile boolean stop, working;
 
 	/** Current sleep interval (milliseconds) used between activity-thread iterations. */
 	private int sleep;
@@ -390,17 +392,18 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 							continue;
 						}
 
-						// TODO(review): while claimStart retries, working is false, so this node reports a free slot and load 0
-						if (!Node.this.claimStart(j)) continue;
+						// The claim holds this worker's slot, so the node is not offered another job meanwhile.
+						Node.this.working = true;
+						if (!Node.this.claimStart(j)) {
+							Node.this.working = false;
+							continue;
+						}
 
 						long start = System.currentTimeMillis();
 
 						synchronized (Node.this.listeners) {
-							Node.this.working = true;
 							Node.this.startedWorking();
 						}
-
-						Node.this.working = true;
 
 						boolean complete = false;
 
@@ -822,8 +825,8 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	}
 	
 	/**
-	 * Returns how many jobs this node holds: those queued, plus one while its worker is running a
-	 * job. A group places a job on the eligible node with the least load.
+	 * Returns how many jobs this node holds: those queued, plus one while its worker is claiming
+	 * or running a job. A group places a job on the eligible node with the least load.
 	 *
 	 * @return  the load
 	 */
@@ -884,7 +887,8 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 	}
 
 	/**
-	 * Returns true if this node is currently working on a job.
+	 * Returns true if this node is currently working on a job, which includes waiting for
+	 * permission to start one (see {@link #claimStart(Job)}).
 	 *
 	 * @return  True if this node is currently working on a job, false otherwise.
 	 */

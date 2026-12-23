@@ -27,6 +27,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Properties;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -172,6 +173,100 @@ public class NodeStartClaimTest extends TestSuiteBase {
 		Assert.assertSame("the job is back at the head of the queue", job, node.nextJob());
 		Assert.assertSame("the job queued behind it is untouched", behind, node.nextJob());
 		Assert.assertNull(node.nextJob());
+	}
+
+	/**
+	 * A worker whose claim is being retried is busy: it reports a load of one and its group no
+	 * free slot, so neither the group nor the controller offers it a job that would wait behind
+	 * the claim. Once the claim is granted the job runs, and afterwards the worker is free again.
+	 *
+	 * @throws Exception if the stub controller cannot start or the test thread is interrupted
+	 */
+	@Test(timeout = 60000)
+	public void retryingClaimOccupiesWorkerSlot() throws Exception {
+		AtomicInteger requests = new AtomicInteger();
+		CountDownLatch firstAsked = new CountDownLatch(1);
+		startController(() -> {
+			firstAsked.countDown();
+			return requests.incrementAndGet() == 1
+					? NanoHTTPD.Response.Status.SERVICE_UNAVAILABLE : NanoHTTPD.Response.Status.OK;
+		});
+
+		NodeGroup group = offlineGroup();
+		Node worker = group.getNodes()[0];
+		Assert.assertEquals("an idle worker is a free slot", 1, group.getFreeSlotCount());
+
+		Job job = job("job-slot");
+		worker.addJob(job);
+		Assert.assertTrue("the controller was asked", firstAsked.await(10, TimeUnit.SECONDS));
+		Thread.sleep(500);
+
+		Assert.assertFalse("the job is held by the worker, not queued", worker.hasJob("job-slot"));
+		Assert.assertTrue("a worker retrying a claim is working", worker.isWorking());
+		Assert.assertEquals("the claimed job counts toward the worker's load", 1, worker.getLoad());
+		Assert.assertEquals("a worker retrying a claim is not a free slot", 0, group.getFreeSlotCount());
+
+		job.getCompletableFuture().get(StartClaim.RETRY_INTERVAL_MILLIS + 20000, TimeUnit.MILLISECONDS);
+		Assert.assertEquals("asked once, then once more after the retry interval", 2, requests.get());
+		awaitIdle(worker);
+		Assert.assertEquals("a worker whose job finished holds nothing", 0, worker.getLoad());
+		Assert.assertEquals("a worker whose job finished is a free slot again", 1, group.getFreeSlotCount());
+	}
+
+	/**
+	 * A worker whose claim is refused drops the job without running it and is free again at
+	 * once: the slot the claim held is released.
+	 *
+	 * @throws Exception if the stub controller cannot start or the test thread is interrupted
+	 */
+	@Test(timeout = 30000)
+	public void refusedClaimReleasesWorkerSlot() throws Exception {
+		CountDownLatch asked = new CountDownLatch(1);
+		startController(() -> {
+			asked.countDown();
+			return NanoHTTPD.Response.Status.CONFLICT;
+		});
+
+		NodeGroup group = offlineGroup();
+		Node worker = group.getNodes()[0];
+		Job job = job("job-refused-slot");
+		worker.addJob(job);
+
+		Assert.assertTrue("the controller was asked", asked.await(10, TimeUnit.SECONDS));
+		awaitIdle(worker);
+		Assert.assertFalse("a refused job does not run", job.getCompletableFuture().isDone());
+		Assert.assertFalse("a refused job is not kept", worker.hasJob("job-refused-slot"));
+		Assert.assertEquals("a worker whose claim was refused holds nothing", 0, worker.getLoad());
+		Assert.assertEquals("a worker whose claim was refused is a free slot", 1, group.getFreeSlotCount());
+	}
+
+	/**
+	 * Waits until {@code worker} stops working, failing the test after ten seconds.
+	 *
+	 * @param worker  the node to wait for
+	 * @throws InterruptedException if the wait is interrupted
+	 */
+	private static void awaitIdle(Node worker) throws InterruptedException {
+		long deadline = System.currentTimeMillis() + 10000;
+		while (worker.isWorking() && System.currentTimeMillis() < deadline) Thread.sleep(50);
+		Assert.assertFalse("the worker becomes idle", worker.isWorking());
+	}
+
+	/**
+	 * Returns a group of one worker node with no servers, whose worker thread starts when a job
+	 * is added to it.
+	 *
+	 * @return the group
+	 */
+	private static NodeGroup offlineGroup() {
+		// TODO(review): callers never stop the group; wrap their bodies in try/finally group.stop() as JobCustodyTest does
+		Properties p = new Properties();
+		p.setProperty("server.port", "0");
+		p.setProperty("group.thread.sleep", "10000");
+		p.setProperty("nodes.initial", "1");
+		p.setProperty("nodes.jobs.max", "4");
+		p.setProperty("servers.total", "0");
+		return new NodeGroup(p, null);
 	}
 
 	/**
