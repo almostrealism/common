@@ -179,6 +179,21 @@ public class ModelBundle implements Destroyable {
 	}
 
 	/**
+	 * Refuses this bundle for a model it was not made for: one whose value of a configuration entry,
+	 * such as the rank of its adapters, differs from the bundle's.
+	 *
+	 * @param key      the configuration entry
+	 * @param expected the model's value of the entry
+	 * @throws IllegalArgumentException if the bundle records another value, or none
+	 */
+	public void requireConfig(String key, String expected) {
+		String actual = config.get(key);
+		if (!expected.equals(actual)) {
+			throw new IllegalArgumentException("The bundle's " + key + " is " + actual + ", not " + expected);
+		}
+	}
+
+	/**
 	 * Returns the human-readable description of this bundle.
 	 *
 	 * @return the description, or null if none was set

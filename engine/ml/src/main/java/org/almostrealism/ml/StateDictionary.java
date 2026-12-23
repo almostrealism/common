@@ -538,6 +538,24 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	}
 
 	/**
+	 * Returns the name under which this dictionary holds a tensor: the key whose weight is that very
+	 * collection, compared by identity, not by value. A layer built over a checkpoint's tensors can so
+	 * be traced back to the names the checkpoint gives them.
+	 *
+	 * @param weight a tensor of this dictionary
+	 * @return the tensor's name
+	 * @throws IllegalArgumentException if this dictionary does not hold {@code weight}
+	 */
+	public String keyOf(PackedCollection weight) {
+		return weights.entrySet().stream()
+				.filter(entry -> entry.getValue() == weight)
+				.map(Map.Entry::getKey)
+				.findFirst()
+				.orElseThrow(() -> new IllegalArgumentException("The dictionary does not hold the tensor "
+						+ weight.getShape()));
+	}
+
+	/**
 	 * Get the number of loaded weights.
 	 *
 	 * @return Number of weights
