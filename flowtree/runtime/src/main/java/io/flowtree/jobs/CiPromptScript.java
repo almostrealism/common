@@ -58,6 +58,35 @@ public final class CiPromptScript {
     /** How long an abandoned builder is given to exit once it has been killed. */
     private static final long TERMINATION_WAIT_SECONDS = 5;
 
+    /**
+     * The shell that runs a builder, given the builder as {@code $1} and the
+     * output file as {@code $2}. Job control ({@code set -m}) starts the
+     * builder as the leader of its own process group, whose id is its process
+     * id. Once the builder exits, every process still in that group (a
+     * background child the builder left behind, which the operating system
+     * has reparented away from it, so {@link Process#descendants()} no longer
+     * reaches it) is killed by that recorded group id, and the shell waits
+     * up to {@link #TERMINATION_WAIT_SECONDS} for the group to empty before
+     * exiting with the builder's status. Only the group of the builder this
+     * shell started is signalled; no process is selected by name. The
+     * {@code kill -0} probe uses POSIX semantics available in the bash shipped
+     * by both Linux and macOS, which have no common {@code setsid} command.
+     */
+    private static final String GROUP_RUNNER =
+            "set -m\n"
+                    + "bash \"$1\" \"$2\" &\n"
+                    + "builder=$!\n"
+                    + "wait \"$builder\"\n"
+                    + "status=$?\n"
+                    + "kill -KILL -- \"-$builder\" 2>/dev/null\n"
+                    + "tries=0\n"
+                    + "while kill -0 -- \"-$builder\" 2>/dev/null && [ \"$tries\" -lt "
+                    + (TERMINATION_WAIT_SECONDS * 20) + " ]; do\n"
+                    + "  sleep 0.05\n"
+                    + "  tries=$((tries + 1))\n"
+                    + "done\n"
+                    + "exit \"$status\"\n";
+
     /** The builder script. */
     private final Path script;
 
@@ -115,7 +144,8 @@ public final class CiPromptScript {
         Path transcript = Files.createTempFile(temporaryDirectory, "ci-prompt-log-", ".txt");
         Process process = null;
         try {
-            ProcessBuilder builder = new ProcessBuilder("bash", script.toString(), output.toString());
+            ProcessBuilder builder = new ProcessBuilder("bash", "-c", GROUP_RUNNER,
+                    "ci-prompt-builder", script.toString(), output.toString());
             builder.environment().putAll(environment);
             builder.redirectErrorStream(true);
             builder.redirectOutput(transcript.toFile());
@@ -146,7 +176,9 @@ public final class CiPromptScript {
      * destruction is asynchronous, so the descendants are awaited as well as
      * the builder; all of them share one {@link #TERMINATION_WAIT_SECONDS}
      * deadline. A pending interrupt of the calling thread does not cut the
-     * wait short and is preserved.
+     * wait short and is preserved. A process that has already exited needs
+     * nothing here: {@link #GROUP_RUNNER} kills what its builder left running
+     * before it exits.
      *
      * @param process the builder process
      */
