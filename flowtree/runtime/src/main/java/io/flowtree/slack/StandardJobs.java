@@ -42,7 +42,9 @@ import java.util.concurrent.Executors;
  * <ul>
  *   <li>{@value #REVIEW} — CI's general review ({@code build-review-prompt.sh}),
  *       extended to cover the review threads on the branch's pull request and on
- *       its companion pull requests in dependent repositories.</li>
+ *       its companion pull requests in dependent repositories. It is recorded as a
+ *       remediation pass, but being a person's request it is never refused by the
+ *       per-PR remediation cap: it resets the count, so auto-dispatch resumes.</li>
  * </ul>
  *
  * <p>Submissions are handed to an {@link Executor} ({@link #submit}) rather
@@ -153,7 +155,8 @@ public final class StandardJobs implements ConsoleFeatures {
         StandardJobs registry = new StandardJobs(submitter);
         registry.register(new StandardJob(REVIEW,
                 "Submit CI's review of this branch, covering every unresolved review thread on its "
-                        + "pull requests; extra text is appended to the prompt",
+                        + "pull requests; extra text is appended to the prompt. Works even when the "
+                        + "remediation cap has paused auto-dispatch, and resumes it",
                 REVIEW_DESCRIPTION, new CiPromptScript(promptDirectory, "build-review-prompt.sh"),
                 true, REVIEW_PREFACE, REVIEW_THREADS));
         return registry;
