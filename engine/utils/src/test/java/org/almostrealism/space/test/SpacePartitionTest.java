@@ -17,6 +17,7 @@
 package org.almostrealism.space.test;
 
 import org.almostrealism.algebra.Vector;
+import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.geometry.ContinuousField;
 import org.almostrealism.space.SpacePartition;
 import org.almostrealism.space.Triangle;
@@ -68,15 +69,55 @@ public class SpacePartitionTest extends TestSuiteBase {
 	}
 
 	/**
-	 * After the tree is loaded, intersectAt traverses the (currently unimplemented)
-	 * node structure and returns null.
+	 * After the tree is loaded, a ray that hits the triangle stored at the root
+	 * (it touches the root YZ plane) and a ray that hits the triangle routed to a
+	 * child node both report the hit point on that triangle.
 	 */
 	@Test(timeout = 30000)
-	public void intersectAtAfterLoadReturnsNull() {
+	public void intersectAtAfterLoadFindsHit() {
 		SpacePartition<Triangle> partition = twoTriangles();
 		partition.loadTree();
-		ContinuousField field = partition.intersectAt(ray(0.0, 0.0, 5.0, 0.0, 0.0, -1.0));
-		Assert.assertNull(field);
+
+		assertHit(partition, 0.2, 0.2);
+		assertHit(partition, 2.2, 0.2);
+	}
+
+	/**
+	 * A triangle that straddles the root YZ plane is stored at the root; once the
+	 * tree is loaded it must be found by rays on the negative side of the plane
+	 * and by rays on the positive side.
+	 */
+	@Test(timeout = 30000)
+	public void spanningTriangleFoundFromBothSides() {
+		SpacePartition<Triangle> partition = new SpacePartition<>();
+		partition.addSurface(new Triangle(new Vector(-1.0, 0.0, 0.0),
+				new Vector(1.0, 0.0, 0.0), new Vector(1.0, 1.0, 0.0)));
+		partition.addSurface(new Triangle(new Vector(2.0, 0.0, 0.0),
+				new Vector(3.0, 0.0, 0.0), new Vector(2.0, 1.0, 0.0)));
+		partition.loadTree();
+		Assert.assertArrayEquals(new int[] {0}, partition.getRootSurfaceIndices());
+
+		assertHit(partition, -0.5, 0.1);
+		assertHit(partition, 0.5, 0.1);
+	}
+
+	/**
+	 * Casts a ray straight down the Z axis from {@code (x, y, 5)} and asserts that
+	 * the partition reports the hit at {@code (x, y, 0)}, the plane of every test triangle.
+	 *
+	 * @param partition the partition to intersect
+	 * @param x         the X coordinate of the ray
+	 * @param y         the Y coordinate of the ray
+	 */
+	private void assertHit(SpacePartition<Triangle> partition, double x, double y) {
+		ContinuousField field = partition.intersectAt(ray(x, y, 5.0, 0.0, 0.0, -1.0));
+		Assert.assertNotNull(field);
+
+		PackedCollection hit = field.get(0).get().evaluate();
+		Assert.assertNotNull(hit);
+		Assert.assertEquals(x, hit.toDouble(0), 1e-5);
+		Assert.assertEquals(y, hit.toDouble(1), 1e-5);
+		Assert.assertEquals(0.0, hit.toDouble(2), 1e-5);
 	}
 
 	/**

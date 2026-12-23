@@ -19,20 +19,25 @@ package org.almostrealism.space;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Vector;
 import org.almostrealism.color.ShadableSurface;
+import org.almostrealism.geometry.ClosestIntersection;
 import org.almostrealism.geometry.ContinuousField;
+import org.almostrealism.geometry.Intersectable;
 import org.almostrealism.geometry.Intersection;
 import org.almostrealism.geometry.Ray;
-import org.almostrealism.geometry.ShadableIntersection;
 import org.almostrealism.geometry.TransformMatrix;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * {@link SpacePartition} implements a Binary Space Partitioning (BSP) tree for accelerating
  * ray-surface intersection tests on collections of {@link ShadableSurface} objects.
  *
  * <p>BSP trees recursively subdivide 3D space along axis-aligned planes (XY, XZ, YZ),
- * organizing surfaces into a hierarchical structure. During ray intersection tests,
- * the tree is traversed to quickly eliminate large groups of surfaces that cannot
- * possibly intersect with the ray, significantly improving performance for complex scenes.
+ * organizing surfaces into a hierarchical structure. Intersection queries on a loaded
+ * tree currently test every surface the tree holds; culling subtrees by the side of
+ * the splitting plane a ray lies on is not yet expressed in the computation graph
+ * (see {@link #intersectAt(Producer)}).
  *
  * <p>The partitioning algorithm classifies each triangle based on which side of the
  * splitting plane its vertices fall:
@@ -374,81 +379,22 @@ public class SpacePartition<T extends ShadableSurface> extends SurfaceGroup<T> {
 		public boolean isLeft(Vector v) { return this.isLeft(v, this.offset); }
 
 		/**
-		 * Returns the closest ray-surface intersection in this subtree, or {@code null} if none.
-		 * Currently unimplemented.
+		 * Appends every surface held by this subtree to the given list: the surfaces
+		 * stored at this node (those spanning its plane), then those of the left and
+		 * right children. A surface is stored at exactly one node, so none is appended twice.
 		 *
-		 * @return a {@link ShadableIntersection} or {@code null} (currently unimplemented)
+		 * @param target the list to append the surfaces to
 		 */
-		public ShadableIntersection intersectAt() {
-			return null; // TODO
-			/*
-			List<ShadableIntersection> l = new ArrayList<ShadableIntersection>();
-			
+		public void appendSurfaces(List<Intersectable> target) {
 			if (this.surfaces != null) {
-				for (int i = 0; i < this.surfaces.length; i++) {
-					if (this.scache[i] == null)
-						this.scache[i] = SpacePartition.this.getSurface(surfaces[i]);
-					
-					ShadableIntersection inter = this.scache[i].intersectAt(r);
-					if (inter != null) l.add(inter);
+				for (int index : this.surfaces) {
+					// TODO(review): deprecated getSurface logs once per surface on every intersectAt call; use a non-logging accessor
+					target.add(SpacePartition.this.getSurface(index));
 				}
 			}
-			
-			if (this.left != null || this.right != null) {
-				int side = this.checkSide(r.getOrigin());
-				
-				if (side == Node.SPANNING) {
-					if (this.right != null) {
-						ShadableIntersection inter = this.right.intersectAt(r);
-						if (inter != null) l.add(inter);
-					}
-					
-					if (this.left != null) {
-						ShadableIntersection inter = this.left.intersectAt(r);
-						if (inter != null) l.add(inter);
-					}
-				} else if (this.left != null && side == Node.LEFT) {
-					ShadableIntersection inter = this.left.intersectAt(r);
-					
-					if (inter != null) {
-						l.add(inter);
-					} else if (this.right != null) {
-						inter = this.right.intersectAt(r);
-						if (inter != null) l.add(inter);
-					}
-				} else if (this.right != null && side == Node.RIGHT) {
-					ShadableIntersection inter = this.right.intersectAt(r);
-					
-					if (inter != null) {
-						l.add(inter);
-					} else if (this.left != null) {
-						inter = this.left.intersectAt(r);
-						if (inter != null) l.add(inter);
-					}
-				}
-			}
-			
-			double closestIntersection = -1.0;
-			int closestIntersectionIndex = -1;
-			
-			i: for (int i = 0; i < l.size(); i++) {
-				double intersect[] = ((Intersection)l.get(i)).getIntersections();
-				
-				for (int j = 0; j < intersect.length; j++) {
-					if (intersect[j] >= Intersection.e) {
-						if (closestIntersectionIndex == -1 || intersect[j] < closestIntersection) {
-							closestIntersection = intersect[j];
-							closestIntersectionIndex = i;
-						}
-					}
-				}
-			}
-			
-			if (closestIntersectionIndex < 0)
-				return null;
-			else
-				return l.get(closestIntersectionIndex);
-			*/
+
+			if (this.left != null) this.left.appendSurfaces(target);
+			if (this.right != null) this.right.appendSurfaces(target);
 		}
 
 		@Override
@@ -512,22 +458,24 @@ public class SpacePartition<T extends ShadableSurface> extends SurfaceGroup<T> {
 	 * for this partition.
 	 *
 	 * <p>If the BSP tree has not been loaded, this method uses the linear search
-	 * from {@link SurfaceGroup}. Traversal of a loaded tree is not implemented:
-	 * once {@link #loadTree(int)} has run, this method returns {@code null} for
-	 * every ray, including one that hits a surface of the partition.
+	 * from {@link SurfaceGroup}. Once {@link #loadTree(int)} has run, the closest
+	 * intersection is taken over every surface the tree holds, in this partition's
+	 * local space. The ray is a {@link Producer} whose value is not known while the
+	 * graph is built, so the tree cannot cull subtrees by the side of the splitting
+	 * plane the ray lies on; doing that requires a traversal expressed in the graph.
 	 *
 	 * @param ray the ray producer to test for intersection
-	 * @return a continuous field representing the intersection, or {@code null} if no
-	 *         intersection or if the BSP tree has been loaded
+	 * @return a continuous field representing the closest intersection
 	 */
 	@Override
 	public ContinuousField intersectAt(Producer ray) {
 		if (this.root == null) return super.intersectAt(ray);
 
 		TransformMatrix t = getTransform(true);
-		boolean ut = t != null;
-		Producer<Ray> r = ray;
-		if (ut) r = (Producer) t.getInverse().transform(r);
-		return this.root.intersectAt();
+		if (t != null) ray = t.getInverse().transform(ray);
+
+		List<Intersectable> surfaces = new ArrayList<>();
+		this.root.appendSurfaces(surfaces);
+		return new ClosestIntersection(ray, surfaces);
 	}
 }
