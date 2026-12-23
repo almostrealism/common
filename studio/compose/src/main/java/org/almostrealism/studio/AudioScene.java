@@ -22,6 +22,7 @@ import org.almostrealism.audio.AudioLibrary;
 import org.almostrealism.audio.CellFeatures;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Setup;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Evaluable;
@@ -1332,7 +1333,7 @@ public class AudioScene<T extends ShadableSurface> implements Setup, Destroyable
 	 *
 	 * <p>The runner and the output are reset and destroyed before returning, whether or not the
 	 * render succeeded, so the output's timeline buffer is released rather than left reachable
-	 * through the compiled-kernel caches. The releases run through {@link Destroyable#releaseAll},
+	 * through the compiled-kernel caches. The releases run through {@link Try#runAll},
 	 * so one failing reset or destroy does not skip the rest.</p>
 	 *
 	 * @param channel    the channel index to render
@@ -1363,7 +1364,7 @@ public class AudioScene<T extends ShadableSurface> implements Setup, Destroyable
 				releases.add(cells::destroy);
 			}
 			releases.add(out::destroy);
-			Destroyable.releaseAll(releases);
+			Try.runAll(releases);
 		}
 		return outputPath;
 	}
@@ -1436,7 +1437,7 @@ public class AudioScene<T extends ShadableSurface> implements Setup, Destroyable
 	 * active cell graph, consolidated render buffers, and effects buffers.
 	 *
 	 * <p>These are independent resources, so they are released through
-	 * {@link Destroyable#releaseAll(Iterable)}: a teardown failure in one (for example a
+	 * {@link Try#runAll(Iterable)}: a teardown failure in one (for example a
 	 * pattern cache entry whose {@code destroy()} throws) does not leave the others
 	 * allocated, and the scene is still deregistered from {@link #activeInstances}. The
 	 * first failure is rethrown with any later ones attached as suppressed.</p>
@@ -1453,7 +1454,7 @@ public class AudioScene<T extends ShadableSurface> implements Setup, Destroyable
 	public void destroy() {
 		Destroyable.super.destroy();
 		renderBuffers.stopStreams();
-		Destroyable.releaseAll(List.of(
+		Try.runAll(List.of(
 				() -> getSectionManager().destroy(),
 				patterns::destroy,
 				() -> {

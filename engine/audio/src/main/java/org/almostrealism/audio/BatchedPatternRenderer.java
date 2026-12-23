@@ -18,6 +18,7 @@ package org.almostrealism.audio;
 
 import io.almostrealism.compute.Process;
 import io.almostrealism.concurrent.Delivery;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
@@ -137,7 +138,7 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	 * last submission it was requested for, including one requested into a destination other than
 	 * the window, so its stages have finished reading the bound inputs before those are released.</p>
 	 *
-	 * <p>The remaining releases are independent, so they are run through {@link Destroyable#releaseAll} to
+	 * <p>The remaining releases are independent, so they are run through {@link Try#runAll} to
 	 * attempt every one even when a native release fails: one buffer failing to release does not
 	 * strand the rest. The dispatch references are cleared whether or not a release failed.</p>
 	 */
@@ -159,7 +160,7 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 		releases.add(() -> Destroyable.destroy(percDispatchWet));
 
 		try {
-			Destroyable.releaseAll(releases);
+			Try.runAll(releases);
 		} finally {
 			sssSources = null;
 			sssScalars = null;
