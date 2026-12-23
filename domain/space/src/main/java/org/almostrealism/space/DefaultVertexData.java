@@ -35,8 +35,8 @@ import org.almostrealism.graph.mesh.TriangleFeatures;
  *   <li><b>Texture Coordinates</b>: UV pairs for texture mapping</li>
  * </ul>
  *
- * <p>Triangle connectivity is stored as an array of integer triplets, where each
- * triplet contains indices into the vertex arrays defining a single triangle.
+ * <p>Triangle connectivity is stored as a packed collection of index triplets, where each
+ * row contains indices into the vertex collections defining a single triangle.
  *
  * <p>This implementation is designed to work efficiently with hardware-accelerated
  * rendering pipelines by keeping data in a format suitable for GPU operations.
@@ -74,7 +74,8 @@ public class DefaultVertexData implements Mesh.VertexData, CodeFeatures {
 	/**
 	 * Triangle connectivity (shape: {@code triangleCount × 3}): row {@code i} holds the indices
 	 * of the three vertices of triangle {@code i}, so the corners can be gathered from
-	 * {@link #vertices} by one kernel.
+	 * {@link #vertices} by one kernel. {@code null} when there are no triangles (for example
+	 * a point cloud), since a collection of zero rows cannot be allocated.
 	 */
 	private final PackedCollection triangles;
 
@@ -82,15 +83,22 @@ public class DefaultVertexData implements Mesh.VertexData, CodeFeatures {
 	 * Constructs a new {@link DefaultVertexData} with the specified capacity for
 	 * vertices and triangles.
 	 *
+	 * <p>A triangle count of zero is accepted and describes vertex data without
+	 * connectivity, such as a point cloud read from a PLY file with no faces.</p>
+	 *
 	 * @param points    the number of vertices to allocate space for
-	 * @param triangles the number of triangles to allocate space for
+	 * @param triangles the number of triangles to allocate space for; may be zero
+	 * @throws IllegalArgumentException if {@code triangles} is negative
 	 */
 	public DefaultVertexData(int points, int triangles) {
+		if (triangles < 0) {
+			throw new IllegalArgumentException("Triangle count must not be negative: " + triangles);
+		}
+
 		this.vertices = Vector.bank(points);
 		this.colors = RGB.bank(points);
 		this.texCoords = Pair.bank(points);
-		// TODO(review): zero triangles (e.g. a PLY point cloud) now fails here; the int[0][3] it replaced did not
-		this.triangles = new PackedCollection(shape(triangles, 3));
+		this.triangles = triangles == 0 ? null : new PackedCollection(shape(triangles, 3));
 	}
 
 	/**
@@ -190,7 +198,7 @@ public class DefaultVertexData implements Mesh.VertexData, CodeFeatures {
 
 	/** {@inheritDoc} */
 	@Override
-	public int getTriangleCount() { return triangles.getShape().length(0); }
+	public int getTriangleCount() { return triangles == null ? 0 : triangles.getShape().length(0); }
 
 	/** {@inheritDoc} */
 	@Override
@@ -203,9 +211,16 @@ public class DefaultVertexData implements Mesh.VertexData, CodeFeatures {
 	 * connectivity in a single kernel (see {@link TriangleFeatures#corners(Producer, Producer)}).</p>
 	 *
 	 * <p>Returns shape (N, 3, 3) where N is the triangle count - 3 vertices with 3 components each.
+	 *
+	 * @throws IllegalStateException if there are no triangles, since a collection of zero
+	 *                               corners cannot be allocated
 	 */
 	@Override
 	public PackedCollection getMeshPointData() {
+		if (triangles == null) {
+			throw new IllegalStateException("Vertex data has no triangles to gather corners for");
+		}
+
 		PackedCollection corners = TriangleFeatures.getInstance()
 				.corners(cp(vertices), cp(triangles)).evaluate();
 		return Vector.table(3, getTriangleCount(), corners, 0);

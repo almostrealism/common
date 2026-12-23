@@ -169,6 +169,37 @@ public class MeshCornerGatherTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Vertex data with vertices but no triangles, as a PLY point cloud with no faces produces,
+	 * can be constructed and read, reports zero triangles, and rejects the corner gather both
+	 * directly and through a mesh that wraps it. A negative triangle count is rejected.
+	 */
+	@Test(timeout = 60000)
+	public void vertexDataWithoutTrianglesHoldsPoints() {
+		DefaultVertexData data = new DefaultVertexData(4, 0);
+		for (int i = 0; i < 4; i++) data.getVertices().set(i, position(i));
+
+		Assert.assertEquals(0, data.getTriangleCount());
+		Assert.assertEquals(4, data.getVertexCount());
+		assertEquals(position(3), data.getPosition(3));
+
+		try {
+			data.getMeshPointData();
+			Assert.fail("Expected IllegalStateException for vertex data without triangles");
+		} catch (IllegalStateException expected) {
+			Assert.assertTrue(expected.getMessage().contains("no triangles"));
+		}
+
+		assertGatherRejected(new Mesh(data));
+
+		try {
+			new DefaultVertexData(4, -1);
+			Assert.fail("Expected IllegalArgumentException for a negative triangle count");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertTrue(expected.getMessage().contains("-1"));
+		}
+	}
+
+	/**
 	 * Asserts that gathering the corners of a mesh fails with {@link IllegalStateException}.
 	 *
 	 * @param m the mesh, which has no triangles
