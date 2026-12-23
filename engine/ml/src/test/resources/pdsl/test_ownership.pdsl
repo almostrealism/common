@@ -1,0 +1,15 @@
+// Test fixture for PdslOwnershipTest.
+//
+// Destroying a block built from these layers must leave alive the weight and
+// block arguments the caller supplied.
+
+// A single dense projection over a caller's weight.
+layer project(w: weight) {
+    dense(w)
+}
+
+// A caller's block placed as a stage, followed by a dense projection.
+layer staged(features: block, w: weight) {
+    features
+    dense(w)
+}

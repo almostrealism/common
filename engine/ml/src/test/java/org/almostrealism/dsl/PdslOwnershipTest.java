@@ -35,16 +35,8 @@ public class PdslOwnershipTest extends TestSuiteBase {
 	/** The width of every layer. */
 	private static final int SIZE = 4;
 
-	/** A program whose layer places a caller's block as a stage and then a dense projection. */
-	private static final String SOURCE = String.join("\n",
-			"layer project(w: weight) {",
-			"    dense(w)",
-			"}",
-			"layer staged(features: block, w: weight) {",
-			"    features",
-			"    dense(w)",
-			"}",
-			"");
+	/** The program whose layers take a caller's weight and a caller's block as arguments. */
+	private static final String FIXTURE = "/pdsl/test_ownership.pdsl";
 
 	/**
 	 * A weight passed to a PDSL program belongs to the caller: destroying the built block leaves
@@ -87,7 +79,7 @@ public class PdslOwnershipTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Builds a layer of {@link #SOURCE}.
+	 * Builds a layer of the {@link #FIXTURE} program.
 	 *
 	 * @param layer the layer name
 	 * @param args  the arguments of the layer
@@ -95,7 +87,7 @@ public class PdslOwnershipTest extends TestSuiteBase {
 	 */
 	private Block build(String layer, Map<String, Object> args) {
 		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parse(SOURCE), layer, shape(SIZE), args);
+		return loader.buildLayer(loader.parseResource(FIXTURE), layer, shape(SIZE), args);
 	}
 
 	/**
