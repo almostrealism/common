@@ -64,6 +64,25 @@ because the deploy host builds `linux/arm64` images. It is skipped only in a
 `analysis.needs`; it **is** in `all-checks`.
 `tools/tests/test_deploy_rehearsal.py` and `test-rebuild.sh` pin it.
 
+**In master's push run it also publishes what it tested.** After the rehearsal
+passes, the `Publish the rehearsed images` step pushes the four controller-stack
+images the job just built and preflighted (`ar-memory`, `ar-tracker`,
+`flowtree-controller`, `ar-manager`) to GHCR as
+`ghcr.io/<owner>/flowtree-<service>:<commit>` (`rebuild.sh --publish=PREFIX`),
+and the job uploads their content digests as the `rehearsed-images` artifact:
+a manifest whose first line is `commit <sha>` and whose other lines are
+`<service> <repository>@sha256:<digest>`, one per service. That is what a deploy
+ships. Only master's push run publishes (a pull request run builds and
+preflights the same way but pushes nothing); the job asks for
+`packages: write` for it. The registry login uses the run's `GITHUB_TOKEN`,
+read from stdin into a throwaway `DOCKER_CONFIG` directory that is deleted when
+the step ends; the token is never printed and is stored nowhere else. The deploy
+host pulls anonymously, so the four GHCR packages must be **public** (a
+package's visibility is set once, under the package's settings); a private
+package makes the pull fail, which fails the deploy before anything running is
+touched. The agent worker image is built and proven by the rehearsal but not
+published: each host install builds it into the daemons its Nodes use.
+
 **What it cannot prove.** It runs against an empty workstream list and empty
 data, so a failure that needs the deploy host's real configuration, data or
 secrets, or the host itself (a full disk, a drain that times out because jobs
@@ -111,16 +130,62 @@ step so a failed deploy cannot leave the controller permanently quiesced.
 `concurrency` does **not** cancel in progress: interrupting a half-finished
 container rebuild is worse than queueing behind it.
 
-**It deploys only a rehearsed commit.** Its first step after checkout,
-`tools/ci/require_rehearsed_commit.py`, looks up the `Build and Test` push runs
-of the master commit it checked out and fails unless the latest attempt of one
-of them has a successful `Deploy rehearsal` job. It runs before intake is
-closed, has no override, and needs `actions: read`. A commit that has not
-passed the rehearsal — still running, failed, or never run — is not deployed.
+**It deploys only a rehearsed commit, and only the images that rehearsal
+tested.** Its first step after checkout,
+`tools/ci/require_rehearsed_commit.py SHA OUTPUT`, looks up the `Build and Test`
+push runs of the master commit it checked out and fails unless the latest
+attempt of one of them has a successful `Deploy rehearsal` job. From that same
+run it downloads the `rehearsed-images` manifest and refuses it unless it names
+exactly the commit being deployed and pins each of the four controller-stack
+services to one `sha256` digest; it then writes the manifest to `OUTPUT`. It
+runs before intake is closed, has no override, and needs `actions: read`. A
+commit that has not passed the rehearsal — still running, failed, or never run
+— or whose run recorded no manifest (an artifact past its retention, or a run
+from before publishing) is not deployed.
 
-**A deploy never takes the stack down on a guess.** `rebuild.sh` builds every
-image — controller stack and agent worker image — before it stops any container, so a
-failed build changes nothing. It then starts the new controller-stack images
+**A deploy builds nothing.** `rebuild.sh --images=<manifest>` runs no Maven
+build and no `docker build`: it pulls each image by its digest and refuses one
+that does not carry exactly the digest the manifest records. Before the change
+that introduced this, the deploy rebuilt every image on the deploy host
+(`--no-cache --pull`), re-pulling base images and re-resolving unpinned Python
+dependencies, so what it shipped was not what the rehearsal tested. Every
+image is transferred and checked before any is renamed to the name the compose
+project runs it under, so a failed or partial transfer stops the deploy with
+the running stack untouched (a running container references its image by id).
+After the swap `rebuild.sh` requires every service to run the image the
+manifest names and rolls back if one does not; the workflow's
+`Verify the running images are the rehearsed digests` step then checks it again
+on its own, against each running container's image digests.
+
+**Rolling back to the previous digests is one step.** A successful `--images`
+deploy keeps its manifest on the host as
+`${FLOWTREE_HOST_DIR}/deploy/current.manifest` (default
+`/Users/Shared/flowtree/deploy/`) and the manifest it replaced as
+`previous.manifest`. To return to the images that ran before, run on the
+deploy host, after draining as the workflow does:
+
+```bash
+flowtree/runtime/rebuild.sh --images=/Users/Shared/flowtree/deploy/previous.manifest
+```
+
+It goes through the same transfer check, preflight, swap and automatic
+rollback, and the manifests swap places, so running it again returns to the
+newer images. The images stay in GHCR, so a rollback does not depend on the
+host still holding them.
+
+**What a deploy restarts is unchanged.** The deploy adds no step that stops or
+restarts anything: it drains, swaps the controller stack, retires leftover
+`flowtree-agent-N` containers and then reinstalls the host Servers in
+`deploy-agent`, exactly as before. What changes is when the controller stack
+restarts: with no build between the drain and the swap, the swap follows the
+drain within minutes instead of after the full build, so job intake is closed
+for less time. When the host Servers (the workers) restart does not change; it
+is still each `deploy-agent` leg, after `deploy` succeeds.
+
+**A deploy never takes the stack down on a guess.** `rebuild.sh` builds or
+transfers every image — controller stack and agent worker image — before it
+stops any container, so a failed build or transfer changes nothing. It then
+starts the new controller-stack images
 (`ar-memory`, `ar-tracker`, `flowtree-controller`, `ar-manager`) in an isolated
 compose project, `<project>-preflight`, with no published ports, throwaway
 state and an empty workstream list (so no Slack connection, no agent
@@ -139,8 +204,9 @@ the preflight and the rollback.
 Server per machine, installed on the host, whose container Nodes start one
 container per job from the agent worker image; no agent runs as a container
 holding a Server. With `redeploy_agents` (the default) the `deploy` job invokes
-`rebuild.sh --agents`, which builds the worker image (proving it builds) and
-retires any `flowtree-agent-N` Server container an older deploy left behind,
+`rebuild.sh --images=<manifest> --agents`, which retires any
+`flowtree-agent-N` Server container an older deploy left behind (it builds no
+worker image: the rehearsal proved it builds, and each host install builds it),
 and then asserts that none remains (`docker ps -aq --filter
 'name=^/?flowtree-agent-'` must print nothing). `rebuild.sh --agents` starts no
 agent and reads no agent credentials. A running agent changes only when
@@ -165,8 +231,8 @@ zero-count confirmation and still be killed by the restart.
 `tools/tests/test_drain_agent_jobs.py` pins the guard, both gates and the
 fail-closed quiesce.
 
-**Each deploy prunes what it superseded.** Because every build is
-`--no-cache --pull`, a deploy leaves the previous images untagged and writes a
+**Each deploy prunes what it superseded.** A deploy leaves the previous images
+untagged, and a hand-run build deploy (`--no-cache --pull`) also writes a
 fresh set of BuildKit cache records; on the Docker Desktop host these share one
 fixed-size VM disk with the agents' writable layers, and unpruned they filled
 it until agents failed with "No space left on device". After the restart
