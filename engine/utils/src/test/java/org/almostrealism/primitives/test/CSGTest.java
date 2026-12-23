@@ -118,14 +118,14 @@ public class CSGTest extends TestSuiteBase {
 	}
 
 	/** The difference operation is declared but not yet implemented. */
-	@Test(timeout = 30000, expected = RuntimeException.class)
+	@Test(timeout = 30000, expected = UnsupportedOperationException.class)
 	public void differenceIsNotImplemented() {
 		CSG csg = new CSG(new Sphere(), new Sphere(), CSG.DIFFERENCE);
 		csg.intersectAt(ray(0.0, 0.0, 3.0, 0.0, 0.0, -1.0));
 	}
 
 	/** The intersection operation is declared but not yet implemented. */
-	@Test(timeout = 30000, expected = RuntimeException.class)
+	@Test(timeout = 30000, expected = UnsupportedOperationException.class)
 	public void intersectionIsNotImplemented() {
 		CSG csg = new CSG(new Sphere(), new Sphere(), CSG.INTERSECTION);
 		csg.intersectAt(ray(0.0, 0.0, 3.0, 0.0, 0.0, -1.0));
