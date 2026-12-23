@@ -18,7 +18,7 @@ package io.flowtree.github;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import io.flowtree.git.RepositoryUrl;
-import io.flowtree.slack.SlackNotifier;
+import io.flowtree.slack.SlackText;
 
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
@@ -180,7 +180,7 @@ public record PullRequest(JsonNode json) {
         String label = "PR #" + number();
         String url = htmlUrl();
         String link = url == null || url.isEmpty() ? label : "<" + url + "|" + label + ">";
-        return title().isEmpty() ? link : link + " (" + SlackNotifier.escapeText(title()) + ")";
+        return title().isEmpty() ? link : link + " (" + new SlackText(title()).escaped() + ")";
     }
 
     /**

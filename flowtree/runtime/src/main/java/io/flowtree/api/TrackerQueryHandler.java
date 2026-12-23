@@ -30,6 +30,7 @@ import io.flowtree.github.GitHubProxyHandler;
 import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import org.almostrealism.io.JsonString;
 
 /**
  * Handles the controller's tracker endpoints for CI:
@@ -178,6 +179,6 @@ class TrackerQueryHandler {
      */
     private static Response failure(Response.IStatus status, String message) {
         return NanoHTTPD.newFixedLengthResponse(status, "application/json",
-                "{\"ok\":false,\"error\":" + FlowTreeApiEndpoint.escapeJsonValue(message) + "}");
+                "{\"ok\":false,\"error\":" + new JsonString(message) + "}");
     }
 }
