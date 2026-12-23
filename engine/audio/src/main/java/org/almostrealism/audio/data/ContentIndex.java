@@ -23,6 +23,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
@@ -39,14 +40,22 @@ import java.util.stream.Collectors;
  * the same content (see {@link ContentGroups}). The primary is always the first
  * path recorded for its identifier that is still there.</p>
  *
- * <p>It also counts how many times the primary resolution has changed. Anything
+ * <p>It also counts how many times what a lookup returns has changed. Anything
  * worked out from an index — which files a set of records names, what is known
  * about each of them — is only as current as the index it was worked out from,
  * and the deriver has no other way to find out that the index moved on. Being
  * told would mean whatever changed the library having to know what had been
  * derived from it, which it has no reason to. Recording a further copy of content
  * that is already indexed does not change what a lookup returns, so it does not
- * count.</p>
+ * count. A file deleted (or restored) on disk without the index being told does
+ * change what a lookup returns, because a lookup skips a recorded file that is
+ * gone; the index notices this for every identifier looked up since the count
+ * last moved, as described on {@link #getGeneration()}.</p>
+ *
+ * <p>A file is recorded once however it is spelled: a path that is not in
+ * canonical form remembers its canonical form when it is recorded, so another
+ * spelling of the same file is recognised as that file without resolving any
+ * recorded path again.</p>
  *
  * <p>Replaced wholesale rather than mutated, so a reader either sees the index
  * as it was or as it is.</p>
@@ -55,8 +64,17 @@ public class ContentIndex implements ContentGroups {
 	/** The current entries, or {@code null} when unindexed. */
 	private volatile Snapshot snapshot;
 
-	/** How many times the primary resolution has changed. */
+	/** How many times what a lookup returns has changed. */
 	private volatile long generation;
+
+	/**
+	 * What {@link #fileFor} last returned for each identifier looked up since the
+	 * entries last changed, {@link #UNRESOLVED} standing for {@code null}.
+	 */
+	private final Map<String, File> resolved = new ConcurrentHashMap<>();
+
+	/** Stands for a lookup that returned {@code null} in {@link #resolved}. */
+	private static final File UNRESOLVED = new File("");
 
 	/**
 	 * Returns the file holding the given content, from the index alone.
@@ -67,10 +85,10 @@ public class ContentIndex implements ContentGroups {
 	 *
 	 * <p>Returns the first recorded path for the identifier that still exists, so a
 	 * deleted primary resolves to the next recorded copy of the same content rather
-	 * than to nothing. This is a read: resolving around a deleted primary does not
-	 * advance {@link #getGeneration()}, which tracks only changes to the recorded
-	 * state, so a derivation keyed on the generation must re-derive when a file it
-	 * cached no longer exists rather than relying on the generation alone.</p>
+	 * than to nothing. The recorded paths are left as they are. What is returned is
+	 * remembered, and a lookup that returns something different from the previous
+	 * lookup of the same identifier advances {@link #getGeneration()}, as does a
+	 * read of the generation that finds a remembered answer no longer holds.</p>
 	 *
 	 * @param identifier the content identifier
 	 * @return the file, or {@code null} if the index cannot say
@@ -79,11 +97,10 @@ public class ContentIndex implements ContentGroups {
 		if (identifier == null || identifier.isBlank()) return null;
 
 		Snapshot current = snapshot;
-		if (current == null) return null;
-
-		return current.paths().getOrDefault(identifier, List.of()).stream()
-				.filter(File::isFile)
-				.findFirst().orElse(null);
+		File file = current == null ? null : current.resolve(identifier);
+		File previous = resolved.put(identifier, file == null ? UNRESOLVED : file);
+		if (previous != null && !previous.equals(file == null ? UNRESOLVED : file)) advance();
+		return file;
 	}
 
 	/**
@@ -93,10 +110,9 @@ public class ContentIndex implements ContentGroups {
 	 * @param entries where each identifier's content is
 	 */
 	public synchronized void replace(Map<String, File> entries) {
-		this.snapshot = entries == null ? null : new Snapshot(Map.copyOf(entries),
+		publish(entries == null ? null : new Snapshot(Map.copyOf(entries),
 				entries.entrySet().stream().collect(Collectors.toUnmodifiableMap(
-						Map.Entry::getKey, e -> List.of(e.getValue()))));
-		this.generation++;
+						Map.Entry::getKey, e -> List.of(e.getValue()))), Map.of()), true);
 	}
 
 	/**
@@ -151,7 +167,7 @@ public class ContentIndex implements ContentGroups {
 		if (file == null || snapshot == null) return;
 
 		Builder updated = new Builder(snapshot);
-		boolean changed = updated.detach(sameFile(file), null);
+		boolean changed = updated.detach(updated.sameFile(file), null);
 		publish(updated.snapshot(), changed);
 	}
 
@@ -188,27 +204,55 @@ public class ContentIndex implements ContentGroups {
 				.toList();
 	}
 
-	/** Publishes a snapshot, advancing the generation when the primary resolution changed. */
+	/**
+	 * Publishes a snapshot, advancing the generation when the primary resolution
+	 * changed. Lookups remembered before an advance are forgotten: whatever was
+	 * derived from them is out of date anyway.
+	 */
 	private synchronized void publish(Snapshot updated, boolean advance) {
 		this.snapshot = updated;
-		if (advance) this.generation++;
+		if (advance) {
+			resolved.clear();
+			this.generation++;
+		}
+	}
+
+	/** Advances the generation because what a lookup returns has changed. */
+	private synchronized void advance() {
+		this.generation++;
 	}
 
 	/**
-	 * Returns a test for whether a recorded path names the given file, either as
-	 * given or in the canonical form a library walk records, so a file named both
-	 * ways is never recorded as two copies of itself.
+	 * Advances the generation once if any lookup remembered since the entries last
+	 * changed would now return something else, and remembers the new answers. Only those
+	 * identifiers are checked, one existence check each for an identifier whose
+	 * primary is still there, and no lock is held while they are checked.
 	 */
-	private static Predicate<File> sameFile(File file) {
-		File canonical;
-		try {
-			canonical = file.getCanonicalFile();
-		} catch (IOException e) {
-			canonical = file;
+	private void noticeResolutionChanges() {
+		Snapshot current = snapshot;
+		boolean changed = false;
+
+		for (Map.Entry<String, File> entry : resolved.entrySet()) {
+			File now = current == null ? null : current.resolve(entry.getKey());
+			File seen = now == null ? UNRESOLVED : now;
+			if (!seen.equals(entry.getValue()) && resolved.replace(entry.getKey(), entry.getValue(), seen)) {
+				changed = true;
+			}
 		}
 
-		File resolved = canonical;
-		return recorded -> recorded.equals(file) || recorded.equals(resolved);
+		if (changed) advance();
+	}
+
+	/**
+	 * Returns the canonical form of a file, or the file itself when it cannot be
+	 * resolved.
+	 */
+	private static File canonicalForm(File file) {
+		try {
+			return file.getCanonicalFile();
+		} catch (IOException e) {
+			return file;
+		}
 	}
 
 	/** Returns whether the given identifier names content at an existing file. */
@@ -223,11 +267,25 @@ public class ContentIndex implements ContentGroups {
 	public boolean isPresent() { return snapshot != null; }
 
 	/**
-	 * Returns how many times the primary resolution of this index has changed.
+	 * Returns how many times what a lookup of this index returns has changed:
+	 * by recording, forgetting or replacing entries, and by a recorded file being
+	 * deleted or restored on disk while the index was not told.
+	 *
+	 * <p>A change on disk is noticed for the identifiers looked up with
+	 * {@link #fileFor} since the entries last changed, which are the only
+	 * ones anything still current can have been derived from: reading the
+	 * generation checks that each of them would still resolve as it last did, and
+	 * advances the generation once if any would not. A derivation that reads the
+	 * generation, looks identifiers up, and compares the generation later is
+	 * therefore told when a file it was given has since gone.</p>
 	 *
 	 * @return the current generation
 	 */
-	public long getGeneration() { return generation; }
+	public long getGeneration() {
+		// TODO(review): each read stats every identifier looked up since the last advance; measure cost on a large library
+		if (!resolved.isEmpty()) noticeResolutionChanges();
+		return generation;
+	}
 
 	/**
 	 * Returns how many identifiers are indexed, or {@code -1} when there is no
@@ -246,10 +304,25 @@ public class ContentIndex implements ContentGroups {
 	 * unmodifiable, and they are published together so a reader never sees one
 	 * updated without the other.
 	 *
-	 * @param primary the file each identifier resolves to
-	 * @param paths   every file recorded for each identifier, primary first
+	 * @param primary   the file each identifier resolves to
+	 * @param paths     every file recorded for each identifier, primary first
+	 * @param canonical the canonical form of each recorded path that was recorded
+	 *                  in another form
 	 */
-	private record Snapshot(Map<String, File> primary, Map<String, List<File>> paths) { }
+	private record Snapshot(Map<String, File> primary, Map<String, List<File>> paths,
+							Map<File, File> canonical) {
+		/**
+		 * Returns the first path recorded for the identifier that still exists.
+		 *
+		 * @param identifier the content identifier
+		 * @return the file, or {@code null} if none is recorded or none exists
+		 */
+		private File resolve(String identifier) {
+			return paths.getOrDefault(identifier, List.of()).stream()
+					.filter(File::isFile)
+					.findFirst().orElse(null);
+		}
+	}
 
 	/**
 	 * An index under construction, which replaces the index it was obtained from
@@ -262,6 +335,9 @@ public class ContentIndex implements ContentGroups {
 		/** Every path recorded for each identifier, primary first. */
 		private final Map<String, List<File>> paths;
 
+		/** The canonical form of each recorded path that was recorded in another form. */
+		private final Map<File, File> canonical;
+
 		/**
 		 * Creates a builder holding a copy of the given snapshot.
 		 *
@@ -270,7 +346,34 @@ public class ContentIndex implements ContentGroups {
 		private Builder(Snapshot from) {
 			this.primary = from == null ? new HashMap<>() : new HashMap<>(from.primary());
 			this.paths = new HashMap<>();
+			this.canonical = from == null ? new HashMap<>() : new HashMap<>(from.canonical());
 			if (from != null) from.paths().forEach((id, files) -> paths.put(id, new ArrayList<>(files)));
+		}
+
+		/**
+		 * Returns a test for whether a recorded path names the given file: as given,
+		 * in canonical form (the form a library walk records), or through the
+		 * canonical form remembered for a path recorded in another form. So a file
+		 * is never recorded as two copies of itself, however each was spelled, and
+		 * no recorded path is resolved again to find out.
+		 *
+		 * @param file the file
+		 * @return the test
+		 */
+		private Predicate<File> sameFile(File file) {
+			return sameFile(file, canonicalForm(file));
+		}
+
+		/**
+		 * Returns {@link #sameFile(File)} for a file whose canonical form is already known.
+		 *
+		 * @param file     the file
+		 * @param resolved its canonical form
+		 * @return the test
+		 */
+		private Predicate<File> sameFile(File file, File resolved) {
+			return recorded -> recorded.equals(file) || recorded.equals(resolved)
+					|| resolved.equals(canonical.get(recorded));
 		}
 
 		/**
@@ -318,8 +421,10 @@ public class ContentIndex implements ContentGroups {
 		 * @return whether what any identifier resolves to changed
 		 */
 		private boolean place(String identifier, File file) {
-			Predicate<File> same = sameFile(file);
+			File resolved = canonicalForm(file);
+			Predicate<File> same = sameFile(file, resolved);
 			boolean moved = detach(same, identifier);
+			if (!resolved.equals(file)) canonical.put(file, resolved);
 
 			File existing = primary.get(identifier);
 			boolean replaced = existing == null || !existing.isFile();
@@ -376,10 +481,20 @@ public class ContentIndex implements ContentGroups {
 			return changed;
 		}
 
-		/** Returns an unmodifiable copy of what has been recorded. */
+		/**
+		 * Returns an unmodifiable copy of what has been recorded, remembering
+		 * canonical forms only for paths that are still recorded.
+		 */
 		private Snapshot snapshot() {
+			Map<File, File> kept = new HashMap<>();
+			paths.values().forEach(files -> files.forEach(file -> {
+				File resolved = canonical.get(file);
+				if (resolved != null) kept.put(file, resolved);
+			}));
+
 			return new Snapshot(Map.copyOf(primary), paths.entrySet().stream()
-					.collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, e -> List.copyOf(e.getValue()))));
+					.collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, e -> List.copyOf(e.getValue()))),
+					Map.copyOf(kept));
 		}
 	}
 }

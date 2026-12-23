@@ -42,8 +42,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.logging.Logger;
 
 /**
@@ -66,12 +68,18 @@ import java.util.logging.Logger;
  * (the pending batch, the record index and the batch cache) holds this
  * store's monitor. The vector index is guarded by a separate lock. The
  * lock-order rule is monitor-then-vector-lock: an operation that needs both —
- * a record stored together with its vector, and {@link #close()} — acquires the
- * store's monitor first and then the vector-index lock, never the reverse, so
- * the record and its vector are replaced atomically and persisted together.
- * Vector-only operations ({@link #setIndexModel}, {@link #insertEmbedding},
- * search, and the vector-index save on {@link #flush()}) take the vector-index
- * lock alone, without the store's monitor, and so do not block record access.
+ * a record stored together with its vector, {@link #flush()} and
+ * {@link #close()} — acquires the store's monitor first and then the
+ * vector-index lock, never the reverse, so the record and its vector are
+ * replaced atomically and persisted together. {@link #flush()} acquires the
+ * vector-index lock before it releases the monitor, so the records it commits
+ * and the vector index it saves are one snapshot, and then writes the vector
+ * index holding only the vector-index lock, so record reads are not blocked by
+ * that write. Flushes and {@link #close()} are serialized by a further lock
+ * taken before the monitor, so a flush waiting for another does not hold the
+ * monitor. Vector-only operations ({@link #setIndexModel},
+ * {@link #insertEmbedding} and search) take the vector-index lock alone,
+ * without the store's monitor, and so do not block record access.
  * {@link #scan} and {@link #pairwiseScan} hold the monitor only while they
  * load each batch, not while the visitor runs.</p>
  *
@@ -173,7 +181,15 @@ public class ProtobufDiskStore<T extends Message> implements DiskStore<T> {
 	 * a different thread than the one inserting or searching) from racing an
 	 * in-flight operation into a use-after-destroy or a lost update.
 	 */
-	private final Object hnswLock = new Object();
+	private final ReentrantLock hnswLock = new ReentrantLock();
+
+	/**
+	 * Serializes {@link #flush()} and {@link #close()}, and is taken before this
+	 * store's monitor. A flush holds the monitor while it waits for
+	 * {@link #hnswLock}; without this lock, a second flush would wait there for
+	 * the first one's vector-index write, and every record read would wait with it.
+	 */
+	private final Object flushLock = new Object();
 
 	/**
 	 * The model whose vectors {@link #hnswIndex} holds, as recorded beside it on
@@ -288,7 +304,7 @@ public class ProtobufDiskStore<T extends Message> implements DiskStore<T> {
 	 *         loaded), {@code false} if the call was a no-op
 	 */
 	public boolean setIndexModel(String model) {
-		synchronized (hnswLock) {
+		return withVectorIndex(() -> {
 			if (closed) {
 				throw new IllegalStateException("Cannot change the index model of a closed store");
 			}
@@ -318,7 +334,7 @@ public class ProtobufDiskStore<T extends Message> implements DiskStore<T> {
 
 			indexModel = model;
 			return true;
-		}
+		});
 	}
 
 	/**
@@ -349,11 +365,11 @@ public class ProtobufDiskStore<T extends Message> implements DiskStore<T> {
 		pendingBatchBytes += record.getSerializedSize() + computeVarintSize(record.getSerializedSize());
 		index.put(id, new RecordPointer(pendingBatchId, -1));
 
-		synchronized (hnswLock) {
+		withVectorIndex(() -> {
 			if (hnswIndex != null && hnswIndex.contains(id)) {
 				hnswIndex.remove(id);
 			}
-		}
+		});
 
 		if (pendingBatchBytes >= targetBatchSize) {
 			flushPendingBatch();
@@ -371,10 +387,10 @@ public class ProtobufDiskStore<T extends Message> implements DiskStore<T> {
 	@Override
 	public synchronized void put(String id, T record, PackedCollection vector) {
 		put(id, record);
-		synchronized (hnswLock) {
+		withVectorIndex(() -> {
 			ensureHnswIndex(vector.getMemLength());
 			hnswIndex.insert(id, vector);
-		}
+		});
 	}
 
 	/**
@@ -388,7 +404,7 @@ public class ProtobufDiskStore<T extends Message> implements DiskStore<T> {
 	 * @throws IllegalStateException if the store has been closed
 	 */
 	public void insertEmbedding(String id, PackedCollection vector) {
-		synchronized (hnswLock) {
+		withVectorIndex(() -> {
 			if (closed) {
 				throw new IllegalStateException("Cannot insert an embedding into a closed store");
 			}
@@ -398,7 +414,7 @@ public class ProtobufDiskStore<T extends Message> implements DiskStore<T> {
 				hnswIndex.remove(id);
 			}
 			hnswIndex.insert(id, vector);
-		}
+		});
 	}
 
 	/**
@@ -409,9 +425,7 @@ public class ProtobufDiskStore<T extends Message> implements DiskStore<T> {
 	 * @return {@code true} if a vector entry is indexed for this identifier
 	 */
 	public boolean hasIndexedEmbedding(String id) {
-		synchronized (hnswLock) {
-			return hnswIndex != null && hnswIndex.contains(id);
-		}
+		return withVectorIndex(() -> hnswIndex != null && hnswIndex.contains(id));
 	}
 
 	/**
@@ -421,9 +435,7 @@ public class ProtobufDiskStore<T extends Message> implements DiskStore<T> {
 	 * @return the number of indexed embeddings
 	 */
 	public int indexedEmbeddingCount() {
-		synchronized (hnswLock) {
-			return hnswIndex == null ? 0 : hnswIndex.size();
-		}
+		return withVectorIndex(() -> hnswIndex == null ? 0 : hnswIndex.size());
 	}
 
 	@Override
@@ -462,18 +474,17 @@ public class ProtobufDiskStore<T extends Message> implements DiskStore<T> {
 	 *         descending similarity
 	 */
 	public List<HnswIndex.IdScore> searchIdentifiers(PackedCollection queryVector, int topK) {
-		List<HnswIndex.IdScore> candidates;
-		synchronized (hnswLock) {
+		List<HnswIndex.IdScore> candidates = withVectorIndex(() -> {
 			// A query of another dimensionality comes from another model than the
 			// indexed vectors, so nothing in the index is comparable to it (the
 			// empty-result-on-width-mismatch contract is documented on DiskStore.search).
 			if (hnswIndex == null || hnswIndex.size() == 0
 					|| hnswIndex.getDimension() != queryVector.getMemLength()) {
-				return new ArrayList<>();
+				return new ArrayList<HnswIndex.IdScore>();
 			}
 
-			candidates = hnswIndex.search(queryVector, topK);
-		}
+			return hnswIndex.search(queryVector, topK);
+		});
 
 		List<HnswIndex.IdScore> stored = new ArrayList<>(candidates.size());
 		for (HnswIndex.IdScore candidate : candidates) {
@@ -544,11 +555,11 @@ public class ProtobufDiskStore<T extends Message> implements DiskStore<T> {
 			removePendingRecord(id);
 		}
 
-		synchronized (hnswLock) {
+		withVectorIndex(() -> {
 			if (hnswIndex != null) {
 				hnswIndex.remove(id);
 			}
-		}
+		});
 	}
 
 	@Override
@@ -602,34 +613,39 @@ public class ProtobufDiskStore<T extends Message> implements DiskStore<T> {
 	 * <p>Both the records and the vector index are persisted before the store
 	 * is marked closed, holding this store's monitor and the vector-index lock
 	 * throughout, so no record or vector can be added between the save and the
-	 * release of the in-memory state. If persisting fails, the store remains
-	 * open and the close can be retried.</p>
+	 * release of the in-memory state. A {@link #flush()} in progress on another
+	 * thread completes first. If persisting fails, the store remains open and
+	 * the close can be retried.</p>
 	 */
 	@Override
-	public synchronized void close() {
-		if (closed) {
-			return;
-		}
+	public void close() {
+		synchronized (flushLock) {
+			synchronized (this) {
+				if (closed) {
+					return;
+				}
 
-		flushOrSaveIndex();
+				flushOrSaveIndex();
 
-		synchronized (hnswLock) {
-			saveHnswIndex();
-			closed = true;
+				withVectorIndex(() -> {
+					saveHnswIndex();
+					closed = true;
 
-			if (hnswIndex != null) {
-				hnswIndex.destroy();
-				hnswIndex = null;
+					if (hnswIndex != null) {
+						hnswIndex.destroy();
+						hnswIndex = null;
+					}
+				});
+
+				List<Integer> cachedIds = new ArrayList<>();
+				batchCache.forEach((k, v) -> cachedIds.add(k));
+				for (Integer id : cachedIds) {
+					batchCache.evict(id);
+				}
+				index.clear();
+				missCounts.clear();
 			}
 		}
-
-		List<Integer> cachedIds = new ArrayList<>();
-		batchCache.forEach((k, v) -> cachedIds.add(k));
-		for (Integer id : cachedIds) {
-			batchCache.evict(id);
-		}
-		index.clear();
-		missCounts.clear();
 	}
 
 	/**
@@ -639,17 +655,33 @@ public class ProtobufDiskStore<T extends Message> implements DiskStore<T> {
 	 * only the index is saved (to persist any deletions since the last flush).
 	 *
 	 * <p>Has no effect if the store has been {@linkplain #close() closed}.</p>
+	 *
+	 * <p>The records and the vector index are saved as one snapshot: the
+	 * vector-index lock is acquired while this store's monitor is still held,
+	 * after the records are committed, so no record can be stored or deleted
+	 * between the commit and the vector-index save. The monitor is released
+	 * before the vector index is written, so record reads (and record writes
+	 * that do not reach the vector index) are not held up by that write.
+	 * Flushes run one at a time, and a flush waiting for another does not hold
+	 * the monitor.</p>
 	 */
 	public void flush() {
-		synchronized (this) {
-			if (closed) {
-				return;
+		synchronized (flushLock) {
+			synchronized (this) {
+				if (closed) {
+					return;
+				}
+
+				flushOrSaveIndex();
+				hnswLock.lock();
 			}
 
-			flushOrSaveIndex();
+			try {
+				saveHnswIndex();
+			} finally {
+				hnswLock.unlock();
+			}
 		}
-
-		saveHnswIndex();
 	}
 
 	/**
@@ -680,10 +712,38 @@ public class ProtobufDiskStore<T extends Message> implements DiskStore<T> {
 	 * Save the HNSW index to disk if it exists.
 	 */
 	private void saveHnswIndex() {
-		synchronized (hnswLock) {
+		withVectorIndex(() -> {
 			if (hnswIndex != null) {
 				replaceAtomically(new File(rootDir, HNSW_FILE_NAME), hnswIndex::save);
 			}
+		});
+	}
+
+	/**
+	 * Runs an action holding the vector-index lock, which is reentrant.
+	 *
+	 * @param action the action
+	 */
+	private void withVectorIndex(Runnable action) {
+		withVectorIndex(() -> {
+			action.run();
+			return null;
+		});
+	}
+
+	/**
+	 * Computes a value holding the vector-index lock, which is reentrant.
+	 *
+	 * @param action computes the value
+	 * @param <R>    the value type
+	 * @return the value
+	 */
+	private <R> R withVectorIndex(Supplier<R> action) {
+		hnswLock.lock();
+		try {
+			return action.get();
+		} finally {
+			hnswLock.unlock();
 		}
 	}
 

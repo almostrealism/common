@@ -22,6 +22,9 @@ import org.almostrealism.io.ConsoleFeatures;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.function.Supplier;
@@ -34,6 +37,9 @@ import java.util.stream.Stream;
  * <p>FileWaveDataProviderNode represents either a directory or a WAV file in the
  * file system. For directories, it provides child nodes; for WAV files, it supplies
  * a {@link FileWaveDataProvider} for accessing the audio data.</p>
+ *
+ * <p>A walk of the tree never follows a symbolic link (see {@link #getChildren()}),
+ * so it stays under the root it starts from and cannot loop.</p>
  *
  * <h2>Usage</h2>
  * <pre>{@code
@@ -82,10 +88,46 @@ public class FileWaveDataProviderNode implements FileWaveDataProviderTree<FileWa
 		return FileWaveDataProviderTree.getRelativePath(file, path);
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Entries that are symbolic links (or other entries that are neither a
+	 * plain file nor a plain directory, such as a junction) are left out, whether
+	 * they lead to a directory or a file and wherever they point. Following one
+	 * could take the walk outside the root, indexing files that are not in the
+	 * library, or back to a directory it is already in, looping until the stack
+	 * is exhausted. Whatever a link inside the root points to that is also inside
+	 * the root is reached through its own path. Nothing found is changed: an
+	 * entry is only examined. A directory that cannot be listed has no children.</p>
+	 */
 	@Override
 	public Collection<FileWaveDataProviderNode> getChildren() {
 		if (isLeaf()) return Collections.emptyList();
-		return Stream.of(file.listFiles()).map(FileWaveDataProviderNode::new).collect(Collectors.toList());
+
+		File[] entries = file.listFiles();
+		if (entries == null) return Collections.emptyList();
+
+		return Stream.of(entries)
+				.map(FileWaveDataProviderNode::new)
+				.filter(FileWaveDataProviderNode::isPlainEntry)
+				.collect(Collectors.toList());
+	}
+
+	/**
+	 * Returns whether the entry this node represents is itself a regular file or a
+	 * directory, rather than a symbolic link or another kind of entry, without
+	 * following it.
+	 *
+	 * @return {@code true} if a walk of the tree may visit this node
+	 */
+	private boolean isPlainEntry() {
+		try {
+			BasicFileAttributes attributes = Files.readAttributes(file.toPath(),
+					BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+			return attributes.isRegularFile() || attributes.isDirectory();
+		} catch (IOException e) {
+			return false;
+		}
 	}
 
 	@Override

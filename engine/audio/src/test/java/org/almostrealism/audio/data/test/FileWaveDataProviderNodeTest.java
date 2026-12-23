@@ -29,6 +29,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 
@@ -100,6 +101,50 @@ public class FileWaveDataProviderNodeTest extends TestSuiteBase {
 		for (Map.Entry<String, FileWaveDataProvider> entry : providers.entrySet()) {
 			Assert.assertTrue(entry.getKey(), entry.getValue().isReadable());
 			Assert.assertTrue(entry.getKey(), entry.getValue().getCountLong() > 0);
+		}
+	}
+
+	/**
+	 * A walk of a library root never leaves it through a symbolic link and never
+	 * loops on one: a link to a directory outside the root, a link to a file outside
+	 * it, a link back to the root and a link from a subdirectory to its parent are
+	 * all left alone. The walk finds exactly the audio files that lie under the root,
+	 * once each, and nothing it passes is deleted or changed.
+	 *
+	 * @throws IOException if the fixtures or links cannot be created
+	 */
+	@Test(timeout = 60000)
+	public void walkDoesNotFollowSymbolicLinks() throws IOException {
+		Path base = Files.createTempDirectory("symlink-walk");
+		Path root = Files.createDirectories(base.resolve("library"));
+		Path sub = Files.createDirectories(root.resolve("sub"));
+		Path outside = Files.createDirectories(base.resolve("outside"));
+
+		AudioFormatFixtures.copy(AudioFormatFixtures.STEREO_WAV, root, "in-root.wav");
+		AudioFormatFixtures.copy(AudioFormatFixtures.STEREO_WAV, sub, "in-sub.wav");
+		AudioFormatFixtures.copy(AudioFormatFixtures.MONO_FLAC, outside, "outside.flac");
+		byte[] outsideBytes = Files.readAllBytes(outside.resolve("outside.flac"));
+
+		Files.createSymbolicLink(root.resolve("outside-dir"), outside);
+		Files.createSymbolicLink(root.resolve("outside-file.flac"), outside.resolve("outside.flac"));
+		Files.createSymbolicLink(root.resolve("loop"), root);
+		Files.createSymbolicLink(sub.resolve("up"), sub.getParent());
+
+		List<String> found = new FileWaveDataProviderNode(root.toFile()).children()
+				.map(FileWaveDataProviderNode::get)
+				.filter(Objects::nonNull)
+				.map(FileWaveDataProvider::getKey)
+				.sorted().toList();
+
+		Assert.assertEquals(List.of(
+				root.resolve("in-root.wav").toFile().getCanonicalPath(),
+				sub.resolve("in-sub.wav").toFile().getCanonicalPath()), found);
+
+		Assert.assertArrayEquals("a file reached through a link is left unchanged",
+				outsideBytes, Files.readAllBytes(outside.resolve("outside.flac")));
+		for (Path link : List.of(root.resolve("outside-dir"), root.resolve("outside-file.flac"),
+				root.resolve("loop"), sub.resolve("up"))) {
+			Assert.assertTrue("link left in place: " + link, Files.isSymbolicLink(link));
 		}
 	}
 }

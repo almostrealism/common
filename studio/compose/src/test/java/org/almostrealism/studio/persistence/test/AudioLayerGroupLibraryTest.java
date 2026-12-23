@@ -781,6 +781,40 @@ public class AudioLayerGroupLibraryTest extends TestSuiteBase {
 	}
 
 	/**
+	 * When the file a claimed member resolves to is deleted on disk without the
+	 * library being told, the claims follow the member to the copy of its content
+	 * that remains, rather than going on naming the deleted file. The claims were
+	 * worked out (and cached) while the deleted file was still there, and nothing
+	 * re-indexes the library in between.
+	 */
+	@Test(timeout = 180000)
+	public void claimsFollowAMemberWhoseFileIsDeleted() throws Exception {
+		Ctx ctx = open();
+
+		try {
+			ctx.rescan();
+			saveCapture(ctx, captureSources("Synth", "C3", 130.8));
+			File member = libraryRoot.resolve("Synth C3.wav").toFile();
+			Assert.assertTrue("The capture member is written to the library", member.isFile());
+
+			File copy = libraryRoot.resolve("Synth C3 copy.wav").toFile();
+			Files.copy(member.toPath(), copy.toPath());
+			Assert.assertEquals(identifier(member), ctx.library.indexFile(copy));
+
+			Assert.assertEquals("The member resolves to the file the capture wrote",
+					Set.of(member.getCanonicalPath()), ctx.coordinator.claimedPaths());
+
+			String copyPath = copy.getCanonicalPath();
+			Assert.assertTrue(member.delete());
+
+			Assert.assertEquals("The claims follow the member to its remaining copy",
+					Set.of(copyPath), ctx.coordinator.claimedPaths());
+		} finally {
+			ctx.close();
+		}
+	}
+
+	/**
 	 * Writes one staged WAV per note of a capture and returns them by member
 	 * name ({@code "<instrument> <note>"}), the way Rings names capture members.
 	 *
