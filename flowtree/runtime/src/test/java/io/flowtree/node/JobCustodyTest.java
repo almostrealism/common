@@ -228,6 +228,43 @@ public class JobCustodyTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A job relayed to a worker whose connection drops and comes back without a restart: the old
+	 * proxy reads as disconnected, but the new proxy has not reported yet and may still hold the
+	 * job, so its custody is unknown. Once the reconnected worker reports, its list decides.
+	 */
+	@Test(timeout = 30000)
+	public void jobHandedToReconnectedWorkerWithoutReportIsUnknown() throws Exception {
+		NodeGroup group = newGroup();
+		try {
+			NodeProxy peer = connectPeer(group, 1001, linuxWorker(false, Set.of("job-c")));
+			relay(group, peer, "job-c");
+			group.removeServer(peer);
+
+			NodeProxy reconnected = connectPeer(group, 1002, null);
+			Assert.assertNull(reconnected.getStatus().heldJobs());
+			JobCustody unreported = JobCustody.of(group, "job-c", LINUX, Instant.now());
+			Assert.assertEquals(JobCustody.Place.UNKNOWN, unreported.place());
+			Assert.assertEquals(JobCustody.Capacity.UNKNOWN, unreported.capacity());
+			Assert.assertTrue(unreported.reason(), unreported.reason().contains("since disconnected"));
+			Assert.assertTrue(unreported.reason(),
+					unreported.reason().contains(reconnected + " does not report the jobs it holds"));
+			Assert.assertFalse(unreported.isWaitingItsTurn());
+
+			reconnected.setStatus(linuxWorker(false, Set.of("job-c")));
+			JobCustody kept = JobCustody.of(group, "job-c", LINUX, Instant.now());
+			Assert.assertEquals(JobCustody.Place.PEER, kept.place());
+			Assert.assertTrue(kept.isWaitingItsTurn());
+
+			reconnected.setStatus(linuxWorker(true, Set.of()));
+			JobCustody dropped = JobCustody.of(group, "job-c", LINUX, Instant.now());
+			Assert.assertEquals(JobCustody.Place.NOWHERE, dropped.place());
+			Assert.assertTrue(dropped.describe().contains("since disconnected"));
+		} finally {
+			group.stop();
+		}
+	}
+
+	/**
 	 * A worker that reports, well after accepting a job, that it no longer holds it has dropped
 	 * it; a report sent too soon after the hand-off to reflect it does not count.
 	 */

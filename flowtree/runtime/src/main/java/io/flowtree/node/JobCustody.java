@@ -37,9 +37,10 @@ import java.util.Set;
  * has since disconnected or that no longer lists it, or it never reached any queue after the
  * controller restarted. {@link #of} decides which from the group's queues, its record of
  * {@link RelayHandOffs relay hand-offs}, and the {@link NodeStatusReport status} each connected
- * peer last reported, including the task ids it holds. A peer running a build that does not
- * report its held jobs leaves the answer {@link Place#UNKNOWN} where that matters, rather than
- * a guess.</p>
+ * peer last reported, including the task ids it holds. A connected peer whose status does not
+ * list its held jobs — a build that does not report them, or a worker that has just reconnected
+ * and not reported yet (its earlier proxy reads as disconnected, while it may still hold the job)
+ * — leaves the answer {@link Place#UNKNOWN} for a job no other queue holds, rather than a guess.</p>
  *
  * <p>For a job that is still held somewhere, {@link #capacity()} says whether it is only waiting
  * its turn ({@link Capacity#ALL_BUSY}: every worker that could take it is running other work) or
@@ -183,11 +184,17 @@ public final class JobCustody {
 			}
 		}
 
+		NodeProxy unreporting = peers.stream()
+				.filter(peer -> peer.getStatus().heldJobs() == null).findFirst().orElse(null);
 		RelayHandOffs.HandOff handOff = group.getHandOffs().get(taskId);
 		if (handOff != null) {
 			NodeProxy peer = handOff.peer();
 			if (peers.stream().noneMatch(connected -> connected == peer)) {
-				// TODO(review): a reconnected worker with no report yet may still hold it; consider UNKNOWN here
+				if (unreporting != null) {
+					return new JobCustody(Place.UNKNOWN, Capacity.UNKNOWN, "it was handed to " + peer
+							+ " at " + handOff.at() + ", which has since disconnected, and "
+							+ unreporting + " does not report the jobs it holds", workers);
+				}
 				return new JobCustody(Place.NOWHERE, Capacity.UNKNOWN, "it was handed to " + peer
 						+ " at " + handOff.at() + ", which has since disconnected, and no queue on"
 						+ " the controller or on a connected worker holds it", workers);
@@ -205,11 +212,9 @@ public final class JobCustody {
 					+ handOff.at() + " and that worker has not reported since", workers);
 		}
 
-		for (NodeProxy peer : peers) {
-			if (peer.getStatus().heldJobs() == null) {
-				return new JobCustody(Place.UNKNOWN, Capacity.UNKNOWN, "it is not on the controller,"
-						+ " and " + peer + " does not report the jobs it holds", workers);
-			}
+		if (unreporting != null) {
+			return new JobCustody(Place.UNKNOWN, Capacity.UNKNOWN, "it is not on the controller,"
+					+ " and " + unreporting + " does not report the jobs it holds", workers);
 		}
 		return new JobCustody(Place.NOWHERE, Capacity.UNKNOWN, "no queue on the controller or on"
 				+ " any of the " + peers.size() + " connected workers holds it", workers);
