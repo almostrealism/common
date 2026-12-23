@@ -10,8 +10,9 @@ The degradation path exists because a fine-grained personal access token can
 be granted ``Actions: read`` but not ``Checks: read`` on a given repository,
 so the commit check-runs endpoint answers ``403`` while workflow runs succeed.
 When that happens the tool records the error as partial and derives the
-overall status from the workflow runs and the combined commit status instead
-of failing the whole call — see :func:`overall_status`.
+overall status from the workflow runs, their jobs and the combined commit
+status instead of failing the whole call — see :func:`read_head`, whose
+``ci_source`` says which signal was used.
 """
 
 from urllib.parse import quote
@@ -23,6 +24,21 @@ _PASSING = ("success", "skipped", "neutral")
 # to a page, over at most this many pages, so a surprising total cannot loop.
 _PAGE_SIZE = 100
 _MAX_PAGES = 20
+
+# What ``read_head`` derived the overall status from (its ``ci_source``):
+# the check runs, the workflow runs and their jobs (when the check runs could
+# not be read), the workflow runs alone, the combined commit status alone, or
+# nothing at all.
+SOURCE_CHECK_RUNS = "check_runs"
+SOURCE_WORKFLOW_JOBS = "workflow_jobs"
+SOURCE_WORKFLOW_RUNS = "workflow_runs"
+SOURCE_COMMIT_STATUS = "commit_status"
+SOURCE_NONE = "none"
+
+# The overall status of a head whose jobs all completed without failing, but
+# whose pass is still not confirmed: a required check was skipped or missing,
+# or a job was skipped while the required checks could not be read.
+UNCONFIRMED = "unconfirmed"
 
 # The values GitHub's combined commit status reports as its ``state``.
 COMMIT_STATUS_STATES = frozenset({"success", "pending", "failure", "error"})
@@ -166,17 +182,8 @@ def overall_status(workflow_runs: list, check_runs: list,
         return "unknown" if had_errors else "no_runs"
     if workflow_runs and not pipeline_current and not commit_status_state:
         return "stale"
-    signals = _signals(workflow_runs, check_runs, commit_status_state)
-    if any(status != "completed" for status, _ in signals):
-        return "pending"
-    conclusions = [c for _, c in signals if c]
-    if not conclusions:
-        return "pending"
-    if any(c == "failure" for c in conclusions):
-        return "failure"
-    if all(c in _PASSING for c in conclusions):
-        return "success"
-    return "mixed"
+    return _derive_from_signals(
+        _signals(workflow_runs, check_runs, commit_status_state))
 
 
 def _read_listing(path: str, key: str, label: str) -> dict:
@@ -353,7 +360,7 @@ def read_workflow_runs(owner: str, repo: str, head_sha: str) -> dict:
         "workflow_runs", "workflow-run")
 
 
-def read_head(owner: str, repo: str, head_sha: str) -> dict:
+def read_head(owner: str, repo: str, head_sha: str, base: str = "") -> dict:
     """Read every CI signal GitHub holds for one head commit.
 
     The workflow runs, the check runs and, when those could not be read, the
@@ -362,16 +369,28 @@ def read_head(owner: str, repo: str, head_sha: str) -> dict:
     them, and the merge-readiness derivation (``merge_readiness``), which reads
     a PR's own head and each companion PR's head through it.
 
+    When the check runs are refused (on a private repository, a token
+    without ``Checks: Read-only`` is refused them) but the workflow runs can
+    be read,
+    the jobs of each workflow run on the head are read instead and the
+    status is derived from them (see :func:`_workflow_job_fallback`).
+
     Args:
         owner: Repository owner.
         repo: Repository name.
         head_sha: The commit whose CI is read.
+        base: The pull request's base branch, whose required checks the job
+            fallback reads. Empty leaves them unknown.
 
     Returns:
         dict with ``workflow_runs`` and ``check_runs`` (shaped lists),
         ``pipeline_current`` (whether a signal targets ``head_sha``),
-        ``overall_status`` and ``errors`` (the failed sub-requests, empty when
-        every request succeeded).
+        ``overall_status``, ``ci_source`` (one of the ``SOURCE_*`` values:
+        what the status was derived from), ``unconfirmed`` (why a pass could
+        not be confirmed; empty unless ``overall_status`` is
+        :data:`UNCONFIRMED`), ``workflow_jobs`` when the job fallback read
+        them, and ``errors`` (the failed sub-requests, empty when every
+        request succeeded).
     """
     # Sub-request failures are collected here rather than failing the whole
     # call: a token may be able to read one endpoint but not another on the
@@ -439,16 +458,13 @@ def read_head(owner: str, repo: str, head_sha: str) -> dict:
             check_runs.append(check_info)
 
     # When the primary signals could not be read, the combined commit status
-    # is a second, independently-permissioned signal (Commit statuses: read),
-    # so try it as a fallback rather than returning a status derived from
-    # nothing. This covers a forbidden check-runs request and equally a
-    # forbidden workflow-runs request that left no check runs to fall back on.
+    # is a second, independently-permissioned signal (Commit statuses: read).
     commit_status_state = ""
+    passed_statuses: list = []
     if partial_errors and not check_runs:
+        status_path = f"/repos/{owner}/{repo}/commits/{head_sha}/status"
         status_result = server._github_request(
-            "GET",
-            f"/repos/{owner}/{repo}/commits/{head_sha}/status",
-        )
+            "GET", f"{status_path}?per_page={_PAGE_SIZE}&page=1")
         if isinstance(status_result, dict) and status_result.get("ok") is False:
             partial_errors["commit_status_error"] = status_result
         else:
@@ -456,20 +472,278 @@ def read_head(owner: str, repo: str, head_sha: str) -> dict:
             if status_error:
                 partial_errors["commit_status_error"] = {"ok": False,
                                                          "error": status_error}
+            else:
+                passed_statuses = _passed_status_contexts(
+                    read_commit_statuses(status_path, status_result))
             pipeline_current = pipeline_current or bool(commit_status_state)
 
     overall = overall_status(
         workflow_runs, check_runs, commit_status_state, pipeline_current,
         bool(partial_errors),
     )
-
-    return {
+    source = _primary_source(check_runs, partial_errors, commit_status_state)
+    result = {
         "workflow_runs": workflow_runs,
         "check_runs": check_runs,
         "pipeline_current": pipeline_current,
         "overall_status": overall,
+        "ci_source": source,
+        "unconfirmed": [],
         "errors": partial_errors,
     }
+    refused = partial_errors.get("check_runs_error", {}).get("permission_error") is True
+    if source == SOURCE_WORKFLOW_RUNS and refused:
+        result.update(_workflow_job_fallback(
+            owner, repo, head_sha, base, workflow_runs, commit_status_state,
+            passed_statuses, overall, partial_errors))
+    return result
+
+
+def _primary_source(check_runs: list, errors: dict, commit_status_state: str) -> str:
+    """The signal ``overall_status`` was derived from, before the job fallback.
+
+    Args:
+        check_runs: the shaped check runs (empty when unreadable or absent).
+        errors: the failed sub-requests so far.
+        commit_status_state: the combined commit-status state, if read.
+
+    Returns:
+        one of the ``SOURCE_*`` values.
+    """
+    if check_runs:
+        return SOURCE_CHECK_RUNS
+    if "workflow_runs_error" not in errors:
+        return SOURCE_WORKFLOW_RUNS
+    if commit_status_state:
+        return SOURCE_COMMIT_STATUS
+    return SOURCE_NONE
+
+
+def read_commit_statuses(path: str, first_page: dict) -> list:
+    """Every status of a combined commit-status answer, following its pages.
+
+    The combined-status endpoint pages its ``statuses`` array like any other
+    listing (:data:`_PAGE_SIZE` per page here, as the first page was asked
+    for), while its ``total_count`` counts them all, so a head carrying more
+    statuses than one page holds keeps the rest on later pages. Pages are read
+    until ``total_count`` statuses are collected, a page comes back short, or
+    :data:`_MAX_PAGES` is reached. A page that fails or is malformed ends the
+    reading with what was collected: the result is only ever used to confirm
+    a required check, so a status left unread fails closed (the check reads
+    as not observed) and never reads as a pass.
+
+    Args:
+        path: the ``/repos/{owner}/{repo}/commits/{sha}/status`` path, without
+            a query string.
+        first_page: the already-read first page, whose ``total_count`` has
+            been validated by :func:`combined_commit_state`.
+
+    Returns:
+        the status objects read, in page order.
+    """
+    listed = first_page.get("statuses")
+    statuses = list(listed) if isinstance(listed, list) else []
+    total = first_page.get("total_count")
+    page = 1
+    while (isinstance(listed, list) and len(listed) >= _PAGE_SIZE
+           and len(statuses) < total and page < _MAX_PAGES):
+        page += 1
+        result = server._github_request(
+            "GET", f"{path}?per_page={_PAGE_SIZE}&page={page}")
+        listed = result.get("statuses") if isinstance(result, dict) else None
+        if isinstance(listed, list):
+            statuses.extend(listed)
+    return statuses
+
+
+def _passed_status_contexts(statuses: list) -> list:
+    """The contexts of the commit statuses that report ``success``, so a
+    required check posted as a status is seen."""
+    return [s.get("context") for s in statuses
+            if isinstance(s, dict) and s.get("state") == "success"
+            and isinstance(s.get("context"), str)]
+
+
+def read_workflow_jobs(owner: str, repo: str, run_id: int) -> dict:
+    """Read every job of the latest attempt of one workflow run.
+
+    Args:
+        owner: Repository owner.
+        repo: Repository name.
+        run_id: The workflow run whose jobs are read.
+
+    Returns:
+        ``{"jobs": [...], "total_count": n}``, or an error dict when the
+        listing could not be read in full or a job's outcome is unreadable.
+    """
+    return _require_readable_runs(
+        _read_listing(f"/repos/{owner}/{repo}/actions/runs/{run_id}/jobs?filter=latest",
+                      "jobs", "workflow-job"),
+        "jobs", "workflow job")
+
+
+def required_checks(owner: str, repo: str, base: str) -> tuple:
+    """The status-check names the base branch requires before a merge.
+
+    Both places GitHub keeps them are read: classic branch protection, which
+    ``GET /branches/{branch}`` reports under ``protection``, and repository
+    rulesets, which ``GET /rules/branches/{branch}`` reports as
+    ``required_status_checks`` rules. Both need only ``Metadata: Read-only``.
+
+    Args:
+        owner: Repository owner.
+        repo: Repository name.
+        base: The pull request's base branch.
+
+    Returns:
+        ``(names, error)``: the required check names (a set, possibly empty)
+        and ``None``, or ``None`` and an error dict when either could not be
+        read, in which case the required checks are unknown.
+    """
+    if not base:
+        return None, {"ok": False, "error": "the pull request's base branch is unknown"}
+    branch = quote(base, safe="")
+    names: set = set()
+    detail = server._github_request("GET", f"/repos/{owner}/{repo}/branches/{branch}")
+    if not isinstance(detail, dict) or detail.get("ok") is False:
+        return None, detail if isinstance(detail, dict) else {
+            "ok": False, "error": f"the branch {base} could not be read"}
+    if detail.get("protected") is True:
+        protection = detail.get("protection")
+        if not isinstance(protection, dict):
+            return None, {"ok": False,
+                          "error": f"{base} is protected but its protection "
+                                   "was not reported"}
+        checks = protection.get("required_status_checks")
+        if isinstance(checks, dict):
+            names.update(c for c in checks.get("contexts") or []
+                         if isinstance(c, str))
+            names.update(c.get("context") for c in checks.get("checks") or []
+                         if isinstance(c, dict) and isinstance(c.get("context"), str))
+    rules = server._github_request("GET", f"/repos/{owner}/{repo}/rules/branches/{branch}")
+    if not isinstance(rules, list):
+        return None, rules if isinstance(rules, dict) and rules.get("ok") is False \
+            else {"ok": False, "error": f"the rules of {base} could not be read"}
+    for rule in rules:
+        if isinstance(rule, dict) and rule.get("type") == "required_status_checks":
+            listed = (rule.get("parameters") or {}).get("required_status_checks") or []
+            names.update(c.get("context") for c in listed
+                         if isinstance(c, dict) and isinstance(c.get("context"), str))
+    return names, None
+
+
+def _workflow_job_fallback(owner: str, repo: str, head_sha: str, base: str,
+                           workflow_runs: list, commit_status_state: str,
+                           passed_statuses: list, overall: str,
+                           errors: dict) -> dict:
+    """Derive the head's CI from its workflow runs and their jobs.
+
+    Used when GitHub refused the check runs for lack of a token permission
+    (``permission_error`` on the error, see ``github_api.permission_error``)
+    but the workflow runs could be read. A check-run listing that was read
+    but is incomplete or malformed is not refused: it may be hiding a
+    failure, so it never falls back.
+    Only runs whose ``head_sha`` is the head commit count. When those runs
+    already show a result that is not a pass (one still running, failed or
+    cancelled, or no run on the head at all), that result stands, and no job
+    is read. Otherwise every job of every such run is read, and the status is
+    ``success`` only when every job completed without failing and no required
+    check (see :func:`required_checks`) was skipped or missing. When the
+    required checks cannot be read there is no pass either, even with every
+    job passing: a required check that never ran (another workflow not yet
+    created, an external status) cannot be ruled out. A pass that cannot be
+    confirmed is reported as :data:`UNCONFIRMED`, with the reasons.
+
+    Args:
+        owner: Repository owner.
+        repo: Repository name.
+        head_sha: The head commit.
+        base: The pull request's base branch; empty when unknown.
+        workflow_runs: the shaped workflow runs of the head.
+        commit_status_state: the combined commit-status state, if read.
+        passed_statuses: the contexts of commit statuses that passed.
+        overall: the status already derived from the workflow runs.
+        errors: the failed sub-requests; a failed job or required-check read
+            is added to it.
+
+    Returns:
+        the fields of ``read_head``'s result to replace: ``ci_source`` and,
+        when jobs were read, ``workflow_jobs``, ``overall_status`` and
+        ``unconfirmed`` (the reasons a pass could not be confirmed).
+    """
+    head_runs = [run for run in workflow_runs if run.get("head_sha") == head_sha]
+    if overall != "success" or not head_runs:
+        return {}
+    jobs: list = []
+    for run in head_runs:
+        listed = read_workflow_jobs(owner, repo, run["run_id"])
+        if listed.get("ok") is False:
+            errors["workflow_jobs_error"] = listed
+            return {}
+        jobs.extend(dict(_shape_job_signal(job), run_id=run["run_id"])
+                    for job in listed.get("jobs", []))
+    required, required_error = required_checks(owner, repo, base)
+    if required_error:
+        errors["required_checks_error"] = required_error
+    reasons = _unconfirmed_reasons(jobs, required, passed_statuses, base)
+    signals = [(job["status"], job["conclusion"]) for job in jobs]
+    signals += [(run.get("status"), run.get("conclusion")) for run in head_runs]
+    if commit_status_state:
+        signals.append(commit_status_signal(commit_status_state))
+    derived = _derive_from_signals(signals)
+    if derived == "success" and reasons:
+        derived = UNCONFIRMED
+    return {"ci_source": SOURCE_WORKFLOW_JOBS, "workflow_jobs": jobs,
+            "overall_status": derived, "unconfirmed": reasons}
+
+
+def _shape_job_signal(job: dict) -> dict:
+    """The fields of one workflow job the derivation and the caller read."""
+    return {"job_id": job.get("id"), "name": job.get("name", ""),
+            "status": job.get("status", ""), "conclusion": job.get("conclusion"),
+            "html_url": job.get("html_url", "")}
+
+
+def _unconfirmed_reasons(jobs: list, required, passed_statuses: list,
+                         base: str) -> list:
+    """Why the jobs of the head, all completed, still do not confirm a pass.
+
+    Args:
+        jobs: the shaped jobs of every workflow run on the head.
+        required: the required check names, or ``None`` when unknown.
+        passed_statuses: the contexts of commit statuses that passed.
+        base: the base branch, for the messages.
+
+    Returns:
+        the reasons, empty when the jobs confirm a pass.
+    """
+    if required is None:
+        return [f"the required checks of {base or 'the base branch'} could not "
+                "be read, so a required check that was skipped or never ran "
+                "cannot be ruled out"]
+    reasons = [f"required job '{job['name']}' was skipped" for job in jobs
+               if job["conclusion"] == "skipped" and job["name"] in required]
+    for name in sorted(required):
+        ran = any(job["name"] == name for job in jobs) or name in passed_statuses
+        if not ran:
+            reasons.append(f"required check '{name}' was not observed on the "
+                           "head commit")
+    return reasons
+
+
+def _derive_from_signals(signals: list) -> str:
+    """Fold ``(status, conclusion)`` pairs into one overall-status word, as
+    :func:`overall_status` does for its signals."""
+    if not signals or any(status != "completed" for status, _ in signals):
+        return "pending"
+    conclusions = [c for _, c in signals if c]
+    if not conclusions:
+        return "pending"
+    if any(c == "failure" for c in conclusions):
+        return "failure"
+    if all(c in _PASSING for c in conclusions):
+        return "success"
+    return "mixed"
 
 
 # Bound last: ``read_head`` needs ``server`` only when called, and ``server``

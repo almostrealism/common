@@ -303,10 +303,9 @@ class RepositoryCommitter implements ConsoleFeatures {
                 FileStager.trustedMergeParent(config, stagerOps) != null);
         boolean trusted = sides.isTrusted();
         OperatorGrants grants = job.operatorGrants();
-        boolean grantsApply = isPrimaryRepository();
         List<String> refusals = new ArrayList<>();
         for (String file : rejected) {
-            if (grantsApply && grants.acceptsMergeResolution(file)) {
+            if (grants.acceptsMergeResolution(grantedPath(file))) {
                 if (config.isCiLocked(file)) {
                     refusals.add(file + ": the owner accepted its resolution, but it is a CI/workflow"
                             + " file under the CI-file lock, which the merge-resolution grant does not"
@@ -318,7 +317,7 @@ class RepositoryCommitter implements ConsoleFeatures {
                             + " committed regardless of phase; the merge-resolution grant does not lift"
                             + " that exclusion.");
                 } else {
-                    acceptResolution(file, refusals);
+                    acceptResolution(file, grantedPath(file), refusals);
                 }
                 continue;
             }
@@ -365,23 +364,20 @@ class RepositoryCommitter implements ConsoleFeatures {
                         : " Because this merge is not the one the harness started, no resolution is"
                                 + " accepted automatically, not even one equal to the base branch's"
                                 + " version; restart the merge from the harness to recover that.")
-                + (grantsApply
+                + (isPrimaryRepository()
                         ? " Once the owner has reviewed them, re-submitting the job with the"
                                 + " operator-only acceptedMergeResolutions option naming these paths"
                                 + " commits the agent's resolution of them."
-                        : " The operator-only acceptedMergeResolutions option names paths in the job's"
-                                + " primary repository only, so it cannot accept a resolution in "
-                                + repoPath + "."));
+                        : " A plain path in the operator-only acceptedMergeResolutions option names"
+                                + " the job's primary repository only, so it cannot accept a resolution"
+                                + " in " + repoPath + ". Once the owner has reviewed them, re-submitting"
+                                + " the job with acceptedMergeResolutions naming these paths as "
+                                + grantedPath("<path>") + " commits the agent's resolution of them."));
     }
 
     /**
      * Returns whether this committer is committing the job's own working
-     * directory rather than one of its dependent repositories. An owner's
-     * {@code accepted_merge_resolutions} grant names repository-relative paths
-     * without naming a repository, and its {@code Merge-Resolution-Accepted}
-     * trailer cannot say which repository was reviewed, so the grant is honoured
-     * only in the primary repository: a grant for {@code src/Config.java} must
-     * not also accept the same relative path in every dependent checkout.
+     * directory rather than one of its dependent repositories.
      *
      * @return {@code true} when {@link #repoPath} is the job's working directory
      */
@@ -390,17 +386,38 @@ class RepositoryCommitter implements ConsoleFeatures {
     }
 
     /**
+     * Returns the name under which an owner's {@code accepted_merge_resolutions}
+     * grant must list {@code file} for it to be accepted in this repository.
+     * In the primary repository that is the repository-relative path itself. In
+     * a dependent repository it is the path qualified by the dependent checkout's
+     * directory name, {@code <repository>:<path>}, so a grant naming
+     * {@code src/Config.java} never also accepts the same relative path in every
+     * dependent checkout, and the {@code Merge-Resolution-Accepted} trailer says
+     * which repository's resolution the owner reviewed.
+     *
+     * @param file a path relative to {@link #repoPath}
+     * @return the grant entry that accepts the agent's resolution of {@code file} here
+     */
+    String grantedPath(String file) {
+        if (isPrimaryRepository() || repoPath == null) {
+            return file;
+        }
+        return new File(repoPath).getName() + ":" + file;
+    }
+
+    /**
      * Stages the agent's resolution of {@code file} under the owner's
      * {@link OperatorGrants} acceptance, bypassing the guardrail that rejected
      * it, and records the path for the commit's {@code Merge-Resolution-Accepted}
      * trailer.
      *
-     * @param file     the accepted path
+     * @param file     the accepted path, relative to {@link #repoPath}
+     * @param granted  the grant entry that accepted it (see {@link #grantedPath})
      * @param refusals receives a refusal when the resolution cannot be staged
      * @throws IOException if git cannot be started
      * @throws InterruptedException if the command is interrupted
      */
-    private void acceptResolution(String file, List<String> refusals)
+    private void acceptResolution(String file, String granted, List<String> refusals)
             throws IOException, InterruptedException {
         String failure = job.isDryRun() ? null : stage(file);
         if (failure != null) {
@@ -410,8 +427,8 @@ class RepositoryCommitter implements ConsoleFeatures {
         }
         skippedFiles.removeIf(entry -> entry.startsWith(file + " ("));
         stagedFiles.add(file);
-        acceptedResolutions.add(file);
-        log("Staged owner-accepted merge resolution: " + file);
+        acceptedResolutions.add(granted);
+        log("Staged owner-accepted merge resolution: " + granted);
     }
 
     /**

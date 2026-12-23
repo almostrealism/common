@@ -272,6 +272,11 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 		this.excludedIdentifiers = excludedIdentifiers;
 	}
 
+	/**
+	 * Returns the details of the sample this node represents.
+	 *
+	 * @return the details
+	 */
 	public WaveDetails getDetails() { return details; }
 
 	/**

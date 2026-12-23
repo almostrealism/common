@@ -30,6 +30,13 @@ if _COMMON_DIR not in sys.path:
 
 from memory_text import decode_dual_source
 
+# The memory-channel naming rule is owned in Python by
+# tools/mcp/common/channel_name.py, shared with ar-manager; re-exported here
+# for http_api and the store's callers.
+from channel_name import (  # noqa: F401
+    CHANNEL_NAME_RE, RESERVED_CHANNEL_PREFIXES, normalize_channel_name,
+)
+
 log = logging.getLogger(__name__)
 
 # A namespace becomes a filename component ("<ns>.index", "<ns>.ids.json").
@@ -129,15 +136,6 @@ def _parse_merge_near_duplicates() -> bool:
 
 MERGE_NEAR_DUPLICATES = _parse_merge_near_duplicates()
 
-# A memory channel name: lower case, digits and hyphens, 2 to 63 characters.
-# The controller's ChannelName value type owns the rule; ar-manager and this
-# store repeat it so a malformed name is refused before it reaches a row.
-CHANNEL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,62}$")
-
-# Prefixes reserved for workstream and job handles, so a channel name is never
-# mistaken for one in a mixed list.
-RESERVED_CHANNEL_PREFIXES = ("ws-", "job-")
-
 # What kind of writer produced a memory. ``NULL`` on rows written before the
 # origin columns existed.
 ORIGIN_KINDS = frozenset({"agent", "message", "syndication", "import"})
@@ -155,35 +153,6 @@ _ENTRY_COLUMNS = (
     "merged_count, workspace_id, channel, origin_workstream_id, origin_job_id, "
     "origin_kind"
 )
-
-
-def normalize_channel_name(name: Optional[str]) -> str:
-    """Case-fold and trim a channel name, then check it against the rule.
-
-    Input is folded and trimmed and nothing else: a name that still fails the
-    rule is rejected, never rewritten into a different name.
-
-    Args:
-        name: The channel name as the caller supplied it.
-
-    Returns:
-        The normalized name.
-
-    Raises:
-        ValueError: If the name does not match :data:`CHANNEL_NAME_RE` or
-            begins with a reserved prefix.
-    """
-    normalized = (name or "").strip().lower()
-    if not CHANNEL_NAME_RE.match(normalized):
-        raise ValueError(
-            f"invalid channel name: must match {CHANNEL_NAME_RE.pattern} "
-            f"(got {name!r})")
-    for prefix in RESERVED_CHANNEL_PREFIXES:
-        if normalized.startswith(prefix):
-            raise ValueError(
-                f"invalid channel name: the prefix {prefix!r} is reserved "
-                f"(got {name!r})")
-    return normalized
 
 
 class UnknownWorkspaceError(ValueError):

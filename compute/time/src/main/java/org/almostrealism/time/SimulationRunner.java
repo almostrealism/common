@@ -18,6 +18,7 @@ package org.almostrealism.time;
 
 import io.almostrealism.concurrent.Submittable;
 import io.almostrealism.compute.Process;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Lifecycle;
 import io.almostrealism.lifecycle.Setup;
@@ -558,7 +559,7 @@ public class SimulationRunner extends TemporalRunner {
 		releases.add(super::destroy);
 		if (ownsStep) releases.add(step::destroy);
 
-		Destroyable.releaseAll(releases);
+		Try.runAll(releases);
 		inputs.clear();
 		recordings.clear();
 		listeners.clear();
@@ -749,7 +750,7 @@ public class SimulationRunner extends TemporalRunner {
 		/** Releases the compiled operations and the buffers. */
 		@Override
 		public void destroy() {
-			Destroyable.releaseAll(List.of(
+			Try.runAll(List.of(
 					() -> Destroyable.destroy(write),
 					() -> Destroyable.destroy(resetIndex),
 					buffer::destroy,

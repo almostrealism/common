@@ -76,6 +76,34 @@ public class ContainerWorkerResultTest extends TestSuiteBase {
 		Assert.assertEquals(4, output.getExitCode());
 	}
 
+	/**
+	 * Pins the exact bytes a worker writes for a coding-agent output, both its
+	 * {@link JobOutput#encode() encoding} and the framed line, so any change to the wire
+	 * format that a host already deployed would not read fails here.
+	 */
+	@Test(timeout = 10000)
+	public void codingAgentWireEncodingIsPinned() {
+		CodingAgentJobOutput emitted = new CodingAgentJobOutput("task-1", null, "done", "s1", 4);
+		emitted.setTime(1234L);
+
+		Assert.assertEquals("io.flowtree.jobs.CodingAgentJobOutput::task-1::::::1234::4,czE=,-::done",
+				emitted.encode());
+		Assert.assertEquals("\u0001flowtree-worker-result "
+						+ "aW8uZmxvd3RyZWUuam9icy5Db2RpbmdBZ2VudEpvYk91dHB1dDo6dGFzay0xOjo6Ojo6MTIzNDo6NCxjekU9LC06OmRvbmU=",
+				new ContainerWorkerResult(emitted).encodeLine());
+	}
+
+	/** Pins the exact framed line a worker writes for a plain job output. */
+	@Test(timeout = 10000)
+	public void plainWireEncodingIsPinned() {
+		JobOutput emitted = new JobOutput("task-7", "user-a", "secret", "text");
+		emitted.setTime(1234L);
+
+		Assert.assertEquals("\u0001flowtree-worker-result "
+						+ "b3JnLmFsbW9zdHJlYWxpc20uaW8uSm9iT3V0cHV0Ojp0YXNrLTc6OnVzZXItYTo6c2VjcmV0OjoxMjM0Ojp0ZXh0",
+				new ContainerWorkerResult(emitted).encodeLine());
+	}
+
 	/** A coding-agent output with no session id or prompt restores them as absent. */
 	@Test(timeout = 10000)
 	public void absentCodingAgentFieldsRemainAbsent() {

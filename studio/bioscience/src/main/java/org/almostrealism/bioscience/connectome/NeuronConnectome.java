@@ -16,6 +16,7 @@
 
 package org.almostrealism.bioscience.connectome;
 
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionFeatures;
@@ -356,6 +357,6 @@ public class NeuronConnectome implements CollectionFeatures, Destroyable {
 		releases.add(tensors::destroy);
 		releases.add(ordering.getRowOffsets()::destroy);
 		releases.add(ordering.getColumns()::destroy);
-		Destroyable.releaseAll(releases);
+		Try.runAll(releases);
 	}
 }

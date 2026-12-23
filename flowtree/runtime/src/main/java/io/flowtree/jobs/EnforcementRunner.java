@@ -62,16 +62,24 @@ class EnforcementRunner implements ConsoleFeatures {
     static final int MAX_NO_PROGRESS_ATTEMPTS = 2;
 
     /**
-     * The rules that review what the primary phase changed in the primary
-     * checkout: the second-pass review, deduplication, organizational placement
-     * and the object-oriented design review. Each works the primary checkout's
-     * diff and may commit to it, so none runs when the primary phase left that
-     * tree unchanged ({@link #primaryLeftTreeUnchanged()}): a job whose work was
-     * only in a dependent repository, or that changed nothing, must not have a
-     * later phase commit to the primary checkout on its behalf.
+     * The rule that reviews what the pass changed, wherever it changed it: the
+     * second-pass review. It does not run when the pass left every repository
+     * as it found it ({@link #passLeftEveryTreeUnchanged()}), and it does run
+     * for a pass whose only change was in a dependent repository, since that
+     * pass did change something.
+     */
+    static final Set<String> PASS_CHANGE_RULES = Set.of("review");
+
+    /**
+     * The rules that work the primary checkout's own diff and may commit to it:
+     * deduplication, organizational placement and the object-oriented design
+     * review. None runs when the pass left the primary checkout as it found it
+     * ({@link #primaryLeftTreeUnchanged()}): a job whose work was only in a
+     * dependent repository, or that changed nothing, must not have a later
+     * phase commit to the primary checkout on its behalf.
      */
     static final Set<String> PRIMARY_CHANGE_RULES = Set.of(
-            "review", "deduplication", "organizational-placement", "object-oriented-design");
+            "deduplication", "organizational-placement", "object-oriented-design");
 
     /** The job whose configuration and run primitives this runner drives. */
     private final CodingAgentJob job;
@@ -86,22 +94,61 @@ class EnforcementRunner implements ConsoleFeatures {
     }
 
     /**
-     * Returns whether the primary phase left the working tree exactly as it
-     * found it — no agent commit, no new files, no uncommitted changes.
+     * Returns whether this pass left the primary checkout exactly as the
+     * primary phase found it: no agent commit, and the same {@code HEAD} and
+     * uncommitted changes as when the work started
+     * ({@link JobWorkOutcome#changedByWork(String)}).
      *
-     * <p>A second-pass review of such a tree reviews nothing: the no-op review
-     * passes a clean branch kept drawing were each a full review session run
-     * against a tree the primary had not touched.
-     * {@link #run()} skips the {@link #PRIMARY_CHANGE_RULES} and records the skip
-     * in the job's phase messages when this holds. The review of a tree the
-     * primary <em>did</em> change is unaffected.</p>
+     * <p>The comparison is with the tree the work started from, not with the
+     * base branch. A branch that already adds files differs from its base
+     * whether or not this pass touched it, so a base-branch comparison skipped
+     * only on branches that added nothing at all.</p>
      *
-     * @return {@code true} when the primary produced nothing to review
+     * @return {@code true} when the pass changed nothing in the primary checkout
      */
     boolean primaryLeftTreeUnchanged() {
         return !job.hasAgentCommitted()
-                && job.extractNewFilePaths().isEmpty()
-                && !job.hasUncommittedChanges();
+                && !job.workOutcome().changedByWork(job.getWorkingDirectory());
+    }
+
+    /**
+     * Returns whether this pass left every repository — the primary checkout
+     * and each dependent repository of the workstream — exactly as the primary
+     * phase found it.
+     *
+     * <p>A second-pass review of such a pass reviews nothing: each no-op review
+     * was a full session run against trees the pass had not touched.
+     * {@link #run()} skips the {@link #PASS_CHANGE_RULES} and records the skip
+     * in the job's phase messages when this holds. A pass that changed only a
+     * dependent repository still changed something, and is reviewed.</p>
+     *
+     * @return {@code true} when the pass produced nothing to review anywhere
+     */
+    boolean passLeftEveryTreeUnchanged() {
+        if (!primaryLeftTreeUnchanged()) return false;
+        for (String dependent : job.getDependentRepoPaths()) {
+            if (job.workOutcome().changedByWork(dependent)) return false;
+        }
+        return true;
+    }
+
+    /**
+     * Returns why {@code ruleName} has nothing to act on in this pass, or
+     * {@code null} when it should be evaluated.
+     *
+     * @param ruleName the rule about to be evaluated
+     * @return the skip reason, or {@code null}
+     */
+    private String unchangedPassSkipReason(String ruleName) {
+        if (PASS_CHANGE_RULES.contains(ruleName) && passLeftEveryTreeUnchanged()) {
+            return "the primary phase made no changes to the primary checkout or any dependent"
+                    + " repository, so there is nothing new to review";
+        }
+        if (PRIMARY_CHANGE_RULES.contains(ruleName) && primaryLeftTreeUnchanged()) {
+            return "the primary phase made no changes to the primary checkout, so there is"
+                    + " nothing new to review";
+        }
+        return null;
     }
 
     /**
@@ -228,12 +275,12 @@ class EnforcementRunner implements ConsoleFeatures {
                         && stalledRules.get(ruleName).equals(workingTreeFingerprint(rule))) {
                     continue;
                 }
-                // Nothing to review when the primary changed nothing; see primaryLeftTreeUnchanged.
-                if (PRIMARY_CHANGE_RULES.contains(ruleName) && primaryLeftTreeUnchanged()) {
+                // Nothing to review when the pass changed nothing; see unchangedPassSkipReason.
+                String skipReason = unchangedPassSkipReason(ruleName);
+                if (skipReason != null) {
                     if (skipNoted.add(ruleName)) {
                         log("Enforcement rule '" + ruleName + "': skipped — primary phase made no changes");
-                        job.harnessStatus().unusual("Phase '" + ruleName + "' skipped: the primary phase "
-                                + "made no changes to the primary checkout, so there is nothing new to review");
+                        job.harnessStatus().unusual("Phase '" + ruleName + "' skipped: " + skipReason);
                     }
                     continue;
                 }

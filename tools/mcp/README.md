@@ -68,6 +68,7 @@ The controller generates a temporary HMAC token at job submission time:
 | `github_pr_review_comments` | Get code review comments on a PR |
 | `github_pr_conversation` | Get PR conversation (issue comments) |
 | `github_pr_reply` | Reply to a review comment |
+| `github_pr_comment` | Post a top-level comment on a PR conversation |
 | `github_list_open_prs` | List open pull requests |
 | `github_pr_labels` | Read a PR's labels, draft status, merge state (merged, merged_at, base_branch) and derived `merge_readiness` by number; read `merge_readiness`, not a `ci:` label alone, to decide whether a PR can merge |
 | `github_create_pr` | Create a pull request |
