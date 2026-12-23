@@ -67,8 +67,76 @@ class DrainAgentJobsTest(unittest.TestCase):
         self.assertIn("No in-flight agent jobs", r.stdout)
 
     def test_unparseable_body_counts_as_zero(self):
+        """An unreadable answer is never zero: the wait blocks and times out.
+
+        The name predates this behaviour and is kept so the test stays tracked.
+        """
         r = self._drain("<html>not json</html>")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("still unreadable", r.stdout)
+
+    def test_malformed_total_blocks_the_drain(self):
+        r = self._drain('{"total":"0"}')
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("still unreadable", r.stdout)
+
+    def test_unreachable_controller_ends_the_wait(self):
+        # No body file: the stub curl fails. The wait keeps its conservative
+        # reading of zero; the --confirm guard is what refuses to proceed.
+        r = self._drain(None)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+
+_SEQUENCE_CURL = """#!/usr/bin/env bash
+n=$(cat "$STUB_DIR/calls" 2>/dev/null || echo 0)
+n=$((n + 1))
+echo "$n" > "$STUB_DIR/calls"
+body="$STUB_DIR/body.$n"
+[ -f "$body" ] || body="$STUB_DIR/body.last"
+cat "$body"
+"""
+
+
+class DrainWaitSequenceTest(unittest.TestCase):
+    """The wait polls until a readable zero, then lets the deploy proceed."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        curl = os.path.join(self.tmp, "curl")
+        with open(curl, "w") as f:
+            f.write(_SEQUENCE_CURL)
+        os.chmod(curl, 0o755)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def _drain(self, bodies, last):
+        for i, body in enumerate(bodies, start=1):
+            with open(os.path.join(self.tmp, "body.%d" % i), "w") as f:
+                f.write(body)
+        with open(os.path.join(self.tmp, "body.last"), "w") as f:
+            f.write(last)
+        env = dict(os.environ,
+                   PATH=self.tmp + os.pathsep + os.environ["PATH"],
+                   STUB_DIR=self.tmp,
+                   CONTROLLER_URL="http://controller.invalid",
+                   DRAIN_TIMEOUT_SECONDS="60",
+                   DRAIN_POLL_SECONDS="0")
+        r = subprocess.run(["bash", _SCRIPT], env=env,
+                           capture_output=True, text=True, timeout=30)
+        with open(os.path.join(self.tmp, "calls")) as f:
+            return r, int(f.read())
+
+    def test_the_wait_blocks_until_the_count_reaches_zero(self):
+        r, calls = self._drain(['{"active":2,"pending":1,"total":3}',
+                                "<html>not json</html>",
+                                '{"active":1,"pending":0,"total":1}'],
+                               '{"active":0,"pending":0,"total":0}')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(calls, 4)
+        self.assertIn("Waiting for 3 in-flight job(s)", r.stdout)
+        self.assertIn("in-flight count is unreadable; waiting", r.stdout)
+        self.assertIn("No in-flight agent jobs", r.stdout)
 
 
 class ConfirmTest(DrainAgentJobsTest):
@@ -108,7 +176,7 @@ class ConfirmTest(DrainAgentJobsTest):
         self.assertIn("Confirmed no in-flight agent jobs", r.stdout)
 
     def test_confirm_fails_on_an_unreadable_body(self):
-        # The wait loop reads this as zero; the guard must not.
+        # Neither the wait loop nor the guard reads this as zero.
         r = self._drain("<html>not json</html>", "--confirm")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("unreadable", r.stdout)

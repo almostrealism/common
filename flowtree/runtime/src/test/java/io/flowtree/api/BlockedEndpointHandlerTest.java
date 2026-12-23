@@ -16,8 +16,6 @@
 
 package io.flowtree.api;
 
-import fi.iki.elonen.NanoHTTPD;
-import fi.iki.elonen.NanoHTTPD.IHTTPSession;
 import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.jobs.BlockReport;
 import io.flowtree.jobs.BlockReportRegistry;
@@ -30,7 +28,6 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.function.Function;
 
 /**
  * Tests for {@link BlockedEndpointHandler}: a POST records a well-formed block
@@ -38,11 +35,6 @@ import java.util.function.Function;
  * exactly once, consuming it as it is read.
  */
 public class BlockedEndpointHandlerTest extends TestSuiteBase {
-
-	/** Builds a 400 response whose body carries the message, mirroring the parent endpoint. */
-	private static final Function<String, Response> ERROR = message ->
-			NanoHTTPD.newFixedLengthResponse(Response.Status.BAD_REQUEST, "application/json",
-					"{\"error\":\"" + message + "\"}");
 
 	/**
 	 * Builds a handler over the given registry whose body reader returns a fixed
@@ -53,8 +45,7 @@ public class BlockedEndpointHandlerTest extends TestSuiteBase {
 	 * @return a handler bound to the registry
 	 */
 	private BlockedEndpointHandler handler(BlockReportRegistry registry, String body) {
-		Function<IHTTPSession, String> readBody = session -> body;
-		return new BlockedEndpointHandler(registry, readBody, ERROR, message -> { });
+		return new BlockedEndpointHandler(registry, new FixedBodyReader(body), new BadRequestResponder());
 	}
 
 	/**
@@ -202,8 +193,7 @@ public class BlockedEndpointHandlerTest extends TestSuiteBase {
 	 * @return a handler bound to the registry and collaborator
 	 */
 	private BlockedEndpointHandler handler(BlockReportRegistry registry, BlockedJobRerun rerun, String body) {
-		Function<IHTTPSession, String> readBody = session -> body;
-		return new BlockedEndpointHandler(registry, rerun, readBody, ERROR, message -> { });
+		return new BlockedEndpointHandler(registry, rerun, new FixedBodyReader(body), new BadRequestResponder());
 	}
 
 	/**

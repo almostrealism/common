@@ -57,6 +57,7 @@ GRANTED_TOOLS = (
     "github_pr_reviews",
     "github_pr_conversation",
     "github_pr_reply",
+    "github_pr_comment",
     "github_list_open_prs",
     "github_create_pr",
     "github_update_pr",

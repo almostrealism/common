@@ -509,6 +509,7 @@ Content-Type: application/json
 | `inactivityTimeoutSeconds` | `integer` | No | This job's silence budget: how long an agent session may produce no output before the inactivity watchdog destroys it. Must be a positive whole number. It can only shorten the runner's own budget; a longer value is held to the runner's when the job launches (`RestartGovernor.inactivityTimeoutMillis`). Echoed in the response when set |
 | `maxWallClockHours` | `integer` | No | Wall-clock ceiling in hours for this job. Overrides the workstream default when present (`0` disables the ceiling); omitted lets the workstream default or `RestartGovernor.DEFAULT_MAX_WALL_CLOCK` apply |
 | `allowedTools` | `string` | No | Comma-separated allowed tools override |
+| `deliverable` | `string` | No | What the job must publish (`JobDeliverable`): `commit` (a commit pushed to the target branch), `commit:<path-glob>` (a pushed commit touching a matching file) or `report` (nothing is checked). A job that ends without its declared deliverable is `FAILED` with an error beginning `deliverableMissing=`; any other value is refused with a 400 |
 
 **Response:**
 
@@ -987,7 +988,7 @@ While a merge of the base branch is in progress, `RepositoryCommitter.restoreRej
 
 Any other rejected path fails the commit. For each one, the failure names the guardrail or failed git command that rejected it, says whether the resolution keeps the target branch's version (reverting the base branch's change), equals the base version, or matches neither, and explains why neither side can stand in for it.
 
-Once the owner has reviewed such a resolution, re-submitting the job with the operator-only `accepted_merge_resolutions` option (`acceptedMergeResolutions` on `/api/submit`) naming the paths commits the agent's resolution of them. The controller signs the grant with `AR_AGENT_BYPASS_SECRET`, exactly as it signs the sensitive-file bypass (`OperatorGrants`), drops a grant it cannot sign, and never takes a signature from the request. The commit records the grant in a `Merge-Resolution-Accepted: <jobId>=<signature>; paths=...` trailer, after stripping any copy the agent wrote. CI's own locks still apply to the result.
+Once the owner has reviewed such a resolution, re-submitting the job with the operator-only `accepted_merge_resolutions` option (`acceptedMergeResolutions` on `/api/submit`) naming the paths commits the agent's resolution of them. A path in a dependent repository is named `<repository>:<path>`, `<repository>` being the dependent checkout's directory name; a plain path names the primary repository only. The controller signs the grant with `AR_AGENT_BYPASS_SECRET`, exactly as it signs the sensitive-file bypass (`OperatorGrants`), drops a grant it cannot sign, and never takes a signature from the request. The commit records the grant in a `Merge-Resolution-Accepted: <jobId>=<signature>; paths=...` trailer, after stripping any copy the agent wrote. CI's own locks still apply to the result.
 
 #### Rescue of a failed job's work
 

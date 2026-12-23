@@ -240,7 +240,7 @@ the part of the rank file that encodes them exactly as the whole file does.
 ## The exporter and the `ARTK` format
 
 `SentencePieceBPETokenizer` does not read `tokenizer.json`. A 256k-token vocabulary is tens of
-megabytes of JSON, and `engine/ml` has no JSON parser on its classpath, so the conversion happens
+megabytes of JSON that would be parsed again on every load, so the conversion happens
 once, in Python, through `engine/ml/scripts/export_tokenizer.py`, into a compact length-prefixed
 binary a `DataInputStream` can read with nothing else. Length prefixes rather than delimiters are
 required because the vocabulary contains tokens that are runs of newlines and runs of `U+2581`,

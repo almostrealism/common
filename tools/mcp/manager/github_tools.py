@@ -584,6 +584,83 @@ def github_pr_reply(
     return review_threads.reply_in_thread(owner, repo, pr_number, comment_id, body)
 
 @mcp.tool()
+def github_pr_comment(
+    pr_number: int,
+    body: str,
+    workstream_id: str = "",
+    branch: str = "",
+    org: str = "",
+    repo: str = "",
+) -> dict:
+    """Post a top-level comment on a pull request's conversation.
+
+    The write counterpart of ``github_pr_conversation``: the comment lands in
+    the issue-style conversation thread, not in a review thread (answer a
+    review thread with ``github_pr_reply``) and not in the description (that
+    is ``github_update_pr``). Use it to leave a note for the people and the
+    review rounds on a PR when there is no thread to reply to.
+
+    The body is screened before anything reaches GitHub: a private link
+    (a claude.ai page, a session id) or an attribution credit is refused, as
+    for the other ``github_*`` write tools. The comment is refused when the
+    workstream (or the round owning an explicit ``branch``) is archived: an
+    archived round is read-only, as for ``github_update_pr``. Direct
+    ``org``/``repo`` addressing is checked against the caller's workspace
+    scope and carries no workstream to guard.
+
+    Args:
+        pr_number: The PR number. Must be a positive integer.
+        body: The comment text. Must not be empty or only whitespace.
+        workstream_id: Workstream to resolve repo from. Defaults to token context.
+        branch: Branch hint used to resolve the repo.
+        org: GitHub org (owner) to address directly. Must be passed together
+            with ``repo``. Bypasses workstream resolution; scoped tokens are
+            checked against this org via the workspace scope gate.
+        repo: GitHub repository name. Must be passed together with ``org``.
+
+    Returns:
+        ``{"ok": True, "id": ..., "url": ..., "pr_number": ...}``, or ok=False
+        with error details. Posting needs the org token's
+        ``Pull requests: Read and write`` (or ``Issues: Read and write``)
+        permission; a refusal names it.
+    """
+    server._require_scope("github")
+    direct_addressing = bool(org and repo)
+    if direct_addressing:
+        server._require_org_in_scope(org)
+    if isinstance(pr_number, bool) or not isinstance(pr_number, int) or pr_number <= 0:
+        return {"ok": False, "error": "pr_number must be a positive integer"}
+    if not isinstance(body, str) or not body.strip():
+        return {"ok": False, "error": "body must not be empty or only whitespace"}
+
+    blocked = private_link_incident.guard(
+        server, "github_pr_comment", f"{org or ''}/{repo or ''} PR comment".strip("/"),
+        body=body)
+    if blocked:
+        return blocked
+
+    if not direct_addressing:
+        archived_err = server._archived_round_error(
+            "comment on a pull request", workstream_id, branch)
+        if archived_err:
+            return archived_err
+
+    owner, repo, _, err = server._resolve_github_repo(
+        workstream_id=workstream_id, branch=branch, owner=org, repo=repo)
+    if err:
+        return err
+
+    server._audit("github_pr_comment", pr_number=pr_number)
+    result = server._github_request(
+        "POST", f"/repos/{owner}/{repo}/issues/{pr_number}/comments", {"body": body})
+    if isinstance(result, dict) and result.get("id"):
+        return {"ok": True, "id": result["id"], "url": result.get("html_url"),
+                "pr_number": pr_number}
+    if isinstance(result, dict) and result.get("ok") is False:
+        return result
+    return {"ok": False, "error": "GitHub did not return the posted comment"}
+
+@mcp.tool()
 def github_list_open_prs(
     workstream_id: str = "",
     base: str = "",
@@ -847,19 +924,10 @@ def github_update_pr(
     # github_create_pr apply. Direct org/repo addressing carries no
     # workstream and is scoped only by the org gate above.
     if not direct_addressing:
-        effective_ws = workstream_id or server._get_token_workstream_id() or ""
-        ws = server._find_workstream(effective_ws) if effective_ws else None
-        archived_err = server._archived_workstream_error(
-            "update a pull request", effective_ws, ws=ws)
+        archived_err = server._archived_round_error(
+            "update a pull request", workstream_id, branch)
         if archived_err:
             return archived_err
-        # An explicit branch names the PR being edited, so a live workstream
-        # must not reach another round's archived branch through it.
-        if branch and branch != (ws or {}).get("defaultBranch"):
-            archived_err = server._archived_branch_error(
-                "update a pull request", (ws or {}).get("repoUrl", ""), branch)
-            if archived_err:
-                return archived_err
 
     owner, repo, effective_pr, err = server._resolve_effective_pr(
         pr_number=pr_number, workstream_id=workstream_id, branch=branch,
@@ -1176,13 +1244,21 @@ def github_pr_check_status(
         log access.
 
         A sub-request that fails (for example, a token with Actions:read but
-        not Checks:read on a repository, where the check-runs endpoint 403s)
-        does not fail the whole call: the result still answers ok=True with
-        the signals that were readable, carries ``partial: true`` and an
-        ``errors`` dict naming the failed request(s), and ``overall_status``
-        is derived from the workflow runs and, where available, the combined
-        commit status. ``overall_status`` is ``unknown`` only when no signal
-        at all could be read.
+        not Checks:read on a private repository, where the check-runs
+        endpoint 403s) does not fail the whole call: the result still
+        answers ok=True with the signals that were readable, carries
+        ``partial: true`` and an ``errors`` dict naming the failed
+        request(s); a refusal for lack of a token permission names the
+        permission, the endpoint and the repository. When the check runs
+        cannot be read, ``overall_status`` is derived from the head's
+        workflow runs and the jobs of each (listed under ``workflow_jobs``)
+        and, where available, the combined commit status. ``ci_source``
+        says which signal was used: ``check_runs``, ``workflow_jobs``,
+        ``workflow_runs``, ``commit_status`` or ``none``. On the job
+        fallback a skipped or missing required check of the base branch is
+        not a pass: the status is ``unconfirmed`` and ``unconfirmed`` lists
+        why. ``overall_status`` is ``unknown`` only when no signal at all
+        could be read.
     """
     server._require_scope("github")
     if org and repo:
@@ -1228,7 +1304,8 @@ def github_pr_check_status(
     if not head_sha:
         return {"ok": False, "error": "Could not determine PR head commit SHA"}
 
-    head = github_check_status.read_head(owner, repo, head_sha)
+    head = github_check_status.read_head(
+        owner, repo, head_sha, merge_readiness.base_ref(pr_data))
     overall = head["overall_status"]
     partial_errors = head["errors"]
     readiness = merge_readiness.assess(
@@ -1260,6 +1337,14 @@ def github_pr_check_status(
             "CI status could not be read; see 'errors' for the failed "
             "request(s) and confirm the token's permissions on this repository",
         ]
+    elif overall == github_check_status.UNCONFIRMED:
+        next_steps = ["No job failed, but a pass cannot be confirmed: "
+                      + "; ".join(head["unconfirmed"])]
+    next_steps += [f"Grant the org's GitHub token '{e['missing_permission']}' on "
+                   f"{e['repository']} (needed by {e['endpoint']}); this is a "
+                   "token setting, retrying will not help"
+                   for e in partial_errors.values()
+                   if isinstance(e, dict) and e.get("permission_error")]
 
     result = {
         "ok": True,
@@ -1271,12 +1356,17 @@ def github_pr_check_status(
         "overall_status": overall,
         "workflow_runs": head["workflow_runs"],
         "check_runs": head["check_runs"],
+        "ci_source": head["ci_source"],
         "next_steps": next_steps,
         **readiness,
     }
     # A partial result still answers ok=True (the workflow runs and/or commit
     # status were read); the failed sub-requests are surfaced under 'errors'
     # so the caller sees the status is incomplete and why.
+    if "workflow_jobs" in head:
+        result["workflow_jobs"] = head["workflow_jobs"]
+    if head["unconfirmed"]:
+        result["unconfirmed"] = head["unconfirmed"]
     if partial_errors:
         result["partial"] = True
         result["errors"] = partial_errors

@@ -29,7 +29,9 @@ The values of ``merge_readiness``:
   merges cleanly.
 - ``blocked`` — not a draft, and something a person or agent must act on
   stops the merge: a payload that does not say whether the PR is open or a
-  draft, or whose labels cannot be read, failing, stale, missing or only partly readable CI, an
+  draft, or whose labels cannot be read, failing, stale, missing or only partly readable CI,
+  CI whose pass cannot be confirmed (a skipped or missing required check when
+  only the workflow jobs could be read), an
   unresolved review thread, a merge conflict, GitHub's ``blocked`` mergeable
   state (an unmet branch-protection requirement) or ``mergeable: false``
   in any other computed state, the labeller's ``ci: needs
@@ -137,7 +139,7 @@ def label_names(pr: dict) -> Optional[list]:
 
 
 def derive(pr: dict, ci_status: Optional[str], unresolved: Optional[int],
-           companions: list) -> dict:
+           companions: list, ci_details: Optional[list] = None) -> dict:
     """The merge readiness of one pull request from facts already read.
 
     Args:
@@ -159,8 +161,10 @@ def derive(pr: dict, ci_status: Optional[str], unresolved: Optional[int],
             either ``error`` (``number`` too when the PR was found) or
             ``number``, ``draft``, ``labels`` (names; ``None`` when
             unreadable, which blocks),
-            ``mergeable``, ``mergeable_state``, ``ci_status`` and
-            ``unresolved``.
+            ``mergeable``, ``mergeable_state``, ``ci_status``,
+            ``ci_details`` (optional) and ``unresolved``.
+        ci_details: The head commit's :func:`head_ci_reasons`, carried into
+            a CI blocker so it names its cause.
 
     Returns:
         dict with ``merge_readiness`` (one of the module's values) and
@@ -188,7 +192,7 @@ def derive(pr: dict, ci_status: Optional[str], unresolved: Optional[int],
     blockers: list = []
     waiting: list = []
     _draft_reason(pr.get("draft"), "this PR", blockers)
-    _ci_reason(ci_status, "the head commit", blockers, waiting)
+    _ci_reason(ci_status, "the head commit", blockers, waiting, ci_details)
     _stage_reasons(labels, "this PR", blockers, waiting)
     _thread_reason(unresolved, "this PR", blockers)
     _mergeability_reason(pr, "this PR", blockers, waiting)
@@ -200,7 +204,8 @@ def derive(pr: dict, ci_status: Optional[str], unresolved: Optional[int],
             blockers.append(f"{name} could not be read: {companion['error']}")
             continue
         _draft_reason(companion.get("draft"), name, blockers)
-        _ci_reason(companion.get("ci_status"), name, blockers, waiting)
+        _ci_reason(companion.get("ci_status"), name, blockers, waiting,
+                   companion.get("ci_details"))
         _stage_reasons(companion.get("labels"), name, blockers, waiting)
         _thread_reason(companion.get("unresolved"), name, blockers)
         _mergeability_reason(companion, name, blockers, waiting)
@@ -211,14 +216,29 @@ def derive(pr: dict, ci_status: Optional[str], unresolved: Optional[int],
     return _result(READY_TO_MERGE, [])
 
 
+# The ``ci_source`` values that observe every job of the head commit, so the
+# status derived from them stands even when another sub-request failed.
+CONFIRMING_SOURCES = frozenset({github_check_status.SOURCE_CHECK_RUNS,
+                                github_check_status.SOURCE_WORKFLOW_JOBS})
+
+
 def head_ci_status(head: dict) -> str:
     """The CI status readiness reads from ``github_check_status.read_head``.
 
-    ``read_head`` folds whatever it could read into ``overall_status`` and
-    lists the sub-requests that failed under ``errors``. A pass derived from
-    only part of the signals cannot be trusted, so readiness fails closed: any
-    failed sub-request makes the status :data:`INCOMPLETE`, unless what was
-    read already shows a failure.
+    ``read_head`` folds whatever it could read into ``overall_status``, says
+    which signal that was under ``ci_source`` and lists the sub-requests that
+    failed under ``errors``. The status stands when every request succeeded,
+    or when it was derived from a source that observes every job of the head
+    (the check runs, or the workflow runs and their jobs) and every other
+    failure was GitHub refusing a request for lack of a token permission: a
+    refused endpoint hides nothing the confirming source did not see, while
+    a listing that was read but came back incomplete or malformed may be
+    hiding a failure. A failed read of the base branch's required checks is
+    not counted here: the job fallback, the only reader of them, reports
+    :data:`github_check_status.UNCONFIRMED` rather than a pass whenever the
+    required checks are unknown. Otherwise a pass derived from only part of the signals cannot
+    be trusted, so readiness fails closed: the status is :data:`INCOMPLETE`,
+    unless what was read already shows a failure.
 
     Args:
         head: The ``read_head`` result for one head commit.
@@ -227,9 +247,37 @@ def head_ci_status(head: dict) -> str:
         ``overall_status``, or :data:`INCOMPLETE`.
     """
     overall = head.get("overall_status")
-    if head.get("errors") and overall != "failure":
-        return INCOMPLETE
-    return overall
+    errors = head.get("errors") or {}
+    if not errors or overall == "failure":
+        return overall
+    unexplained = [key for key, error in errors.items()
+                   if key != "required_checks_error"
+                   and not (isinstance(error, dict) and error.get("permission_error"))]
+    if head.get("ci_source") in CONFIRMING_SOURCES and not unexplained:
+        return overall
+    return INCOMPLETE
+
+
+def head_ci_reasons(head: dict) -> list:
+    """The details behind a head's CI status that a blocker should carry.
+
+    The reasons a pass could not be confirmed (``unconfirmed``) and every
+    failed sub-request that was refused for lack of a token permission, which
+    names the permission, the endpoint and the repository: that is a setting
+    to change once, not a failure to retry.
+
+    Args:
+        head: The ``read_head`` result for one head commit.
+
+    Returns:
+        the detail strings, possibly empty.
+    """
+    reasons = list(head.get("unconfirmed") or [])
+    for error in (head.get("errors") or {}).values():
+        if isinstance(error, dict) and error.get("permission_error"):
+            reasons.append(f"the token lacks '{error.get('missing_permission')}' "
+                           f"for {error.get('endpoint')} on {error.get('repository')}")
+    return reasons
 
 
 def mergeability_unknown(pr: dict) -> bool:
@@ -351,16 +399,22 @@ def _draft_reason(draft, subject: str, blockers: list) -> None:
 
 
 def _ci_reason(ci_status: Optional[str], subject: str, blockers: list,
-               waiting: list) -> None:
+               waiting: list, details: Optional[list] = None) -> None:
     """Append why ``subject``'s CI status keeps the PR from merging, if it
-    does: still running is waiting, anything but success is a blocker."""
+    does: still running is waiting, anything but success is a blocker.
+    ``details`` (from :func:`head_ci_reasons`) are appended to an incomplete
+    or unconfirmed blocker so it names its cause."""
     if ci_status == "success":
         return
+    suffix = f": {'; '.join(details)}" if details else ""
     if ci_status == "pending":
         waiting.append(f"CI is still running on {subject}")
     elif ci_status == INCOMPLETE:
         blockers.append(f"CI on {subject} could only be partly read (a GitHub "
-                        "request failed), so a pass cannot be confirmed")
+                        f"request failed), so a pass cannot be confirmed{suffix}")
+    elif ci_status == github_check_status.UNCONFIRMED:
+        blockers.append(f"CI on {subject} did not fail, but a pass cannot be "
+                        f"confirmed{suffix}")
     else:
         blockers.append(f"CI on {subject} is '{ci_status or 'unknown'}', "
                         "not passing")
@@ -435,11 +489,13 @@ def _companion_facts(owner: str, repo: str, number: int) -> dict:
         error = pr.get("error") if isinstance(pr, dict) else None
         return {"error": error or "the PR could not be fetched"}
     sha = (pr.get("head") or {}).get("sha", "")
+    head = github_check_status.read_head(owner, repo, sha, base_ref(pr)) \
+        if sha else None
     facts = {
         "draft": pr.get("draft"),
         "labels": label_names(pr),
-        "ci_status": head_ci_status(github_check_status.read_head(owner, repo, sha))
-        if sha else None,
+        "ci_status": head_ci_status(head) if head is not None else None,
+        "ci_details": head_ci_reasons(head) if head is not None else [],
         "unresolved": unresolved_thread_count(owner, repo, number),
     }
     for field in ("mergeable", "mergeable_state"):
@@ -489,8 +545,9 @@ def assess(owner: str, repo: str, pr: dict, workstream_id: str = "",
     head = pr.get("head") or {}
     sha = head.get("sha", "")
     if head_ci is None and sha:
-        head_ci = github_check_status.read_head(owner, repo, sha)
+        head_ci = github_check_status.read_head(owner, repo, sha, base_ref(pr))
     ci_status = head_ci_status(head_ci) if head_ci is not None else None
+    ci_details = head_ci_reasons(head_ci) if head_ci is not None else []
     unresolved = unresolved_thread_count(owner, repo, pr.get("number"))
     # The pair is explicit when org is: a caller passes org and repo together.
     repos, unconfirmed, unread = companion_prs.dependent_repos(
@@ -508,8 +565,15 @@ def assess(owner: str, repo: str, pr: dict, workstream_id: str = "",
                 c_owner, lambda o=c_owner, n=c_name, num=entry["number"]:
                 _companion_facts(o, n, num))
             companions.append(dict(facts, repo=entry["repo"], number=entry["number"]))
-    result = derive(pr, ci_status, unresolved, companions)
+    result = derive(pr, ci_status, unresolved, companions, ci_details)
     return dict(result, unresolved_threads=unresolved, companion_prs=companions)
+
+
+def base_ref(pr: dict) -> str:
+    """The base branch a GitHub PR payload names, or ``""`` when it names none."""
+    base = pr.get("base")
+    ref = base.get("ref") if isinstance(base, dict) else None
+    return ref if isinstance(ref, str) else ""
 
 
 # Bound last: the helpers above need ``server`` only when called, and
