@@ -35,15 +35,11 @@ import java.util.List;
  * <p>For each scope reached by walking {@link Scope#getChildren()} the collector
  * pulls expressions from:</p>
  * <ul>
- *   <li>{@link Scope#getVariables()} — both the destination and expression of
- *       every {@link ExpressionAssignment}.</li>
- *   <li>{@link Scope#getStatements()} — same for any statement that is an
- *       {@link ExpressionAssignment}. Other statement types are deliberately
- *       skipped; if a workload exposes them and they matter, this is the place
- *       to extend.</li>
- *   <li>{@link Scope#getMethods()} — every {@link Method}, since
+ *   <li>{@link Scope#getStatements()} — both the destination and expression of
+ *       every {@link ExpressionAssignment}, and every {@link Scope#getCalls() call}, since
  *       {@link Method} {@code extends Expression} and its arguments are children
- *       of that expression.</li>
+ *       of that expression. Other statement types are deliberately skipped; if a
+ *       workload exposes them and they matter, this is the place to extend.</li>
  *   <li>{@link Cases#getConditions()} — every boolean condition expression
  *       attached to a {@link Cases} scope.</li>
  *   <li>{@link Repeated#getCondition()} and {@link Repeated#getInterval()} — the
@@ -67,7 +63,7 @@ public class ScopeExpressionCollector {
 
 	/**
 	 * Walks the given scope tree and returns every {@link Expression} root reachable
-	 * from variables, statements (when {@link ExpressionAssignment}), methods,
+	 * from statements (when {@link ExpressionAssignment}), {@link Scope#getCalls() calls},
 	 * {@link Cases} conditions and {@link Repeated} bounds.
 	 *
 	 * <p>Scope-tree traversal is iterative and identity-deduplicated so that DAG-shared
@@ -88,9 +84,7 @@ public class ScopeExpressionCollector {
 			Scope<?> s = stack.pop();
 			if (visited.put(s, Boolean.TRUE) != null) continue;
 
-			collectFromVariables(s, roots);
 			collectFromStatements(s, roots);
-			collectFromMethods(s, roots);
 			collectFromCases(s, roots);
 			collectFromRepeated(s, roots);
 
@@ -103,49 +97,23 @@ public class ScopeExpressionCollector {
 	}
 
 	/**
-	 * Appends the destination and expression of every variable assignment in the
-	 * scope to the given root list.
-	 *
-	 * @param s     the scope to read
-	 * @param roots the list to append into
-	 */
-	private static void collectFromVariables(Scope<?> s, List<Expression<?>> roots) {
-		for (ExpressionAssignment<?> a : s.getVariables()) {
-			if (a == null) continue;
-			if (a.getDestination() != null) roots.add(a.getDestination());
-			if (a.getExpression() != null) roots.add(a.getExpression());
-		}
-	}
-
-	/**
 	 * Appends the destination and expression of every {@link ExpressionAssignment}
-	 * statement in the scope to the given root list. Other statement types are
-	 * deliberately skipped.
+	 * statement, and every one of the {@link Scope#getCalls() calls}, in the scope to the given root list.
+	 * Method arguments are reached as Expression children of the Method during the
+	 * downstream scan. Other statement types are deliberately skipped.
 	 *
 	 * @param s     the scope to read
 	 * @param roots the list to append into
 	 */
 	private static void collectFromStatements(Scope<?> s, List<Expression<?>> roots) {
-		for (Statement<?> stmt : s.getStatements()) {
+		roots.addAll(s.getCalls());
+
+		for (Statement<?> stmt : s.getStatementsAfterCalls()) {
 			if (stmt instanceof ExpressionAssignment) {
 				ExpressionAssignment<?> a = (ExpressionAssignment<?>) stmt;
 				if (a.getDestination() != null) roots.add(a.getDestination());
 				if (a.getExpression() != null) roots.add(a.getExpression());
 			}
-		}
-	}
-
-	/**
-	 * Appends every {@link Method} in the scope to the given root list. Method
-	 * arguments are reached as Expression children of the Method during the
-	 * downstream scan.
-	 *
-	 * @param s     the scope to read
-	 * @param roots the list to append into
-	 */
-	private static void collectFromMethods(Scope<?> s, List<Expression<?>> roots) {
-		for (Method<?> m : s.getMethods()) {
-			if (m != null) roots.add(m);
 		}
 	}
 

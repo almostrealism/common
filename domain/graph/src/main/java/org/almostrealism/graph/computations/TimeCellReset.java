@@ -159,7 +159,7 @@ public class TimeCellReset extends OperationComputationAdapter<PackedCollection>
 		// the native backend hoists declared variables to function scope, so a hardcoded name
 		// collides ("redefinition") when multiple TimeCellReset ops inline into one kernel.
 		Expression done = new StaticReference(Integer.class, getVariableName(0));
-		scope.getVariables().add(new ExpressionAssignment(true, done, e(0)));
+		scope.getStatements().add(new ExpressionAssignment(true, done, e(0)));
 
 		Repeated loop = new Repeated<>();
 		InstanceReference j = Variable.integer("_reset_j").ref();

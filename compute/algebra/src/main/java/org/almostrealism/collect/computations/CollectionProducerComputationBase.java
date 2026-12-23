@@ -945,7 +945,7 @@ public abstract class CollectionProducerComputationBase
 		LaneIndex lane = new LaneIndex(lanes);
 		Scope<PackedCollection> kernel = new Scope<>(scope.getName(), scope.getMetadata());
 		kernel.setComputeRequirements(scope.getComputeRequirements());
-		kernel.getVariables().addAll(scope.getVariables());
+		kernel.getStatements().addAll(scope.getStatements());
 		kernel.setLaneCount(lanes);
 
 		OperationMetadata loopMetadata = new OperationMetadata(getFunctionName() + "_lanes", "Accumulation (Lanes)");

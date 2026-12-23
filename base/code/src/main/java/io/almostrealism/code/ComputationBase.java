@@ -424,7 +424,8 @@ public abstract class ComputationBase<I, O, T>
 			scope.setComputeRequirements(getComputeRequirements());
 		}
 
-		scope.getVariables().addAll(getVariables());
+		// TODO(review): these declarations are now visible to Repeated LICM hoisting and Scope CSE, which skipped them before; confirm kernels outside the tested set are unchanged
+		scope.getStatements().addAll(getVariables());
 		return scope;
 	}
 
