@@ -86,10 +86,12 @@ public class ForwardOnlyBlock implements Block {
 	 *
 	 * <p>Destroys the wrapped block, which this adapter owns: without this, releasing a pipeline
 	 * that holds a forward-only stage would leave the wrapped layer's buffers allocated until
-	 * they were collected.</p>
+	 * they were collected. As the {@link io.almostrealism.lifecycle.Destroyable} contract
+	 * requires, the inherited {@code destroy()} runs as well.</p>
 	 */
 	@Override
 	public void destroy() {
 		block.destroy();
+		Block.super.destroy();
 	}
 }

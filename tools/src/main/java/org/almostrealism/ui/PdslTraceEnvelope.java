@@ -157,7 +157,7 @@ public class PdslTraceEnvelope {
 	/**
 	 * Attributes compiled operations to built records by walking the leaf operations of the compiled
 	 * stage in pre-order alongside the leaf built records in build order, assigning each operation to
-	 * the record at the same position (V7, A6). Order-preserving rather than name-based, because layer
+	 * the record at the same position. Order-preserving rather than name-based, because layer
 	 * names repeat and no interface exposes a block-to-operation mapping; an operation past the last
 	 * built record is left unattributed. Returns an empty map when the trace carries no compiled stage.
 	 *
@@ -170,9 +170,9 @@ public class PdslTraceEnvelope {
 		for (Object stageObj : (List<Object>) payload.getOrDefault("stages", List.of())) {
 			Map<String, Object> stage = (Map<String, Object>) stageObj;
 			if ("compiled".equals(stage.get("id"))) {
-				collectLeafIds((List<Object>) stage.getOrDefault("items", List.of()), operations);
+				appendLeafIds((List<Object>) stage.getOrDefault("items", List.of()), operations);
 			} else if ("built".equals(stage.get("id"))) {
-				collectLeafIds((List<Object>) stage.getOrDefault("items", List.of()), built);
+				appendLeafIds((List<Object>) stage.getOrDefault("items", List.of()), built);
 			}
 		}
 		Map<String, String> attribution = new LinkedHashMap<>();
@@ -182,15 +182,15 @@ public class PdslTraceEnvelope {
 		return attribution;
 	}
 
-	/** Collects the ids of the leaf items (those with no children) of a stage, in pre-order. */
-	private static void collectLeafIds(List<Object> items, List<String> leaves) {
+	/** Appends the ids of the leaf items (those with no children) of a stage to {@code leaves}, in pre-order. */
+	private static void appendLeafIds(List<Object> items, List<String> leaves) {
 		for (Object itemObj : items) {
 			Map<String, Object> item = (Map<String, Object>) itemObj;
 			List<Object> children = (List<Object>) item.getOrDefault("children", List.of());
 			if (children.isEmpty()) {
 				leaves.add((String) item.get("id"));
 			} else {
-				collectLeafIds(children, leaves);
+				appendLeafIds(children, leaves);
 			}
 		}
 	}
