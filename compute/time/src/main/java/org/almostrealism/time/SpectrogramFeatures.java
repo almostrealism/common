@@ -372,6 +372,19 @@ public interface SpectrogramFeatures extends SpectralFeatures {
 		return new PhaseUnwrapComputation(shape(size).traverseEach(), wrappedPhase);
 	}
 
+	/**
+	 * Wraps each angle to the principal interval {@code [-pi, pi)}, the element-wise counterpart of
+	 * {@link #unwrapPhase}: the result differs from the input by a whole number of turns and is the
+	 * smallest such angle in magnitude.
+	 *
+	 * @param angle the angles, in radians
+	 * @return a producer for {@code angle - 2*pi*floor(angle/(2*pi) + 1/2)}
+	 */
+	default CollectionProducer wrapPhase(Producer<PackedCollection> angle) {
+		CollectionProducer twoPi = c(2.0 * Math.PI);
+		return c(angle).subtract(twoPi.multiply(floor(c(angle).divide(twoPi).add(c(0.5)))));
+	}
+
 	// ==================== Short-Time Fourier Transform (STFT) ====================
 
 	/**

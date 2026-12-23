@@ -16,11 +16,16 @@
 
 package org.almostrealism.time;
 
+import io.almostrealism.collect.CollectionExpression;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.expression.DoubleConstant;
+import io.almostrealism.expression.Expression;
+import io.almostrealism.expression.IntegerConstant;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.MatrixFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.collect.computations.DefaultTraversableExpressionComputation;
 import org.almostrealism.time.computations.WindowComputation;
 
 /**
@@ -43,10 +48,11 @@ import org.almostrealism.time.computations.WindowComputation;
  * synthesis windows at that sample. Unless the hop {@code H} divides the window length so that
  * this sum is exactly constant, the reconstructed amplitude ripples across each overlap. The
  * inverse STFT here divides the overlap-add accumulator by that window sum (computed from the
- * squared synthesis window, which equals {@code w_a * w_s} when analysis and synthesis use the
- * same window), so the reconstruction is flat for any window and hop rather than only for a
- * COLA-exact pair. The denominator is floored by a small epsilon at the signal ends, where only
- * part of a window covers a sample, so the division never produces a {@code NaN}.</p>
+ * product of the analysis and synthesis windows, which is the squared window when both are the
+ * same, and the synthesis window alone for directly synthesised spectra), so the reconstruction
+ * is flat for any window and hop rather than only for a COLA-exact pair. The denominator is
+ * floored by a small epsilon at the signal ends, where only part of a window covers a sample, so
+ * the division never produces a {@code NaN}.</p>
  *
  * @author Michael Murray
  */
@@ -99,6 +105,33 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 	default CollectionProducer istft(Producer<PackedCollection> frames,
 													   WindowComputation.Type windowType,
 													   int hopSize) {
+		return istft(frames, windowType, windowType, hopSize);
+	}
+
+	/**
+	 * Computes the inverse Short-Time Fourier Transform of frames whose analysis window differs from
+	 * the synthesis window, with an overlap-add normalised by the overlap-added product of the two.
+	 *
+	 * <p>A frame analysed with window {@code w_a} and resynthesised with window {@code w_s}
+	 * contributes {@code signal[n] * w_a * w_s} to each sample it covers, so dividing the
+	 * accumulator by {@code sum_t w_a[n - t*H] * w_s[n - t*H]} reconstructs the signal for any
+	 * hop. Spectra that were synthesised directly, rather than analysed from a signal, carry no
+	 * analysis window: pass {@link WindowComputation.Type#RECTANGULAR} as the analysis window and
+	 * the overlap-add is normalised by the overlap-added synthesis window alone. With matching
+	 * windows this is exactly {@link #istft(Producer, WindowComputation.Type, int)}.</p>
+	 *
+	 * @param frames          the synthesis spectra, shaped {@code [numFrames, fftSize, 2]}
+	 * @param analysisWindow  the window the frames already carry
+	 * @param synthesisWindow the window applied to each inverse-transformed frame before overlap-add
+	 * @param hopSize         the synthesis hop, in samples
+	 * @return a producer for the reconstructed real signal, shaped {@code [(numFrames-1)*hopSize + fftSize]}
+	 * @throws IllegalArgumentException if {@code frames} is not shaped {@code [numFrames, fftSize, 2]}
+	 *                                  or {@code hopSize} is not positive
+	 */
+	default CollectionProducer istft(Producer<PackedCollection> frames,
+													   WindowComputation.Type analysisWindow,
+													   WindowComputation.Type synthesisWindow,
+													   int hopSize) {
 		TraversalPolicy shape = shape(frames);
 		if (shape.getDimensions() != 3 || shape.length(2) != 2) {
 			throw new IllegalArgumentException(
@@ -115,13 +148,13 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 
 		CollectionProducer timeFrames =
 				realPart(ifft(fftSize, frames).reshape(shape(numFrames, fftSize, 2)));
-		CollectionProducer win = window(windowType, fftSize);
+		CollectionProducer win = window(synthesisWindow, fftSize);
 		CollectionProducer windowed =
 				multiply(timeFrames, repeat(0, numFrames, win)).reshape(shape(numFrames * fftSize));
-		CollectionProducer winSq =
-				win.multiply(win).reshape(shape(fftSize));
+		CollectionProducer windowProduct =
+				win.multiply(window(analysisWindow, fftSize)).reshape(shape(fftSize));
 
-		return overlapAdd(windowed, winSq, numFrames, fftSize, hopSize, overlaps, outputLength);
+		return overlapAdd(windowed, windowProduct, numFrames, fftSize, hopSize, overlaps, outputLength);
 	}
 
 	/**
@@ -133,12 +166,25 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 	 *
 	 * <p>For each bin the phase advance between consecutive frames is compared with the advance a
 	 * bin-centre frequency would produce over the analysis hop; the difference, wrapped to the
-	 * principal interval, is the bin's instantaneous-frequency deviation. The true per-hop phase
-	 * increment (deviation plus the bin-centre advance) is accumulated along the frame axis with a
-	 * per-bin {@link MatrixFeatures#cumulativeRowSum cumulative sum} and scaled by the hop ratio to
-	 * give the synthesis phase, starting from the first frame's measured phase. The magnitudes are
-	 * carried over unchanged. Everything is one computation graph — magnitude, phase, principal-value
+	 * principal interval, is the bin's instantaneous-frequency deviation. The synthesis phase is the
+	 * first frame's measured phase advanced, at every later frame, by the true per-hop increment
+	 * (deviation plus the bin-centre advance) scaled by the hop ratio. The magnitudes are carried
+	 * over unchanged. Everything is one computation graph — magnitude, phase, principal-value
 	 * wrapping, the frame-axis scan and the complex reconstruction — with no host loop.</p>
+	 *
+	 * <h3>Bounded phase</h3>
+	 * <p>The bin-centre part of the phase advance, which is hundreds of radians per hop in the upper
+	 * bins, is never accumulated or formed unreduced. The bin-centre advance over the analysis hop,
+	 * subtracted to measure the deviation, is {@code 2*pi/fftSize} times the integer
+	 * {@code (k * analysisHop) mod fftSize}, and the advance since the last onset, added to the
+	 * synthesis phase, is {@code 2*pi/fftSize} times {@code (k * synthesisHop * m) mod fftSize}
+	 * after {@code m} frames; both integers are formed with {@link #multiplyMod}, so they are exact in
+	 * single precision. Only the wrapped deviation, at most {@code pi} times the hop ratio per frame
+	 * and usually much less, is summed along the frame axis with a per-bin
+	 * {@link MatrixFeatures#cumulativeRowSum cumulative sum}. Forming or accumulating the unreduced
+	 * advance instead would carry phases of up to millions of radians on a long input, where a
+	 * single-precision backend rounds each value by an amount that is the same every frame and so
+	 * builds up into an audible frequency and phase error.</p>
 	 *
 	 * <p>Transients are handled with a hop reset: a spectral-flux onset detector marks the frames
 	 * whose magnitude rises sharply, and at each such frame the synthesis phase is reset to the
@@ -183,32 +229,58 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 		CollectionProducer previousIndex = previousFrame.multiply(c((double) fftSize)).add(binIndex);
 		CollectionProducer previousPhase = c(shape(numFrames * fftSize), framePhase, previousIndex);
 
-		CollectionProducer binAdvance = binIndex.multiply(c(2.0 * Math.PI / fftSize * analysisHop));
+		CollectionProducer binAdvance = binCentreAdvance(analysisHop, numFrames, fftSize);
 		CollectionProducer deviation = framePhase.subtract(previousPhase).subtract(binAdvance);
-		CollectionProducer twoPi = c(2.0 * Math.PI);
-		CollectionProducer wrapped =
-				deviation.subtract(twoPi.multiply(floor(deviation.divide(twoPi).add(c(0.5)))));
 		CollectionProducer firstFrameMask = greaterThan(frameIndex, c(0.5), c(1.0), c(0.0));
-		CollectionProducer increment = wrapped.add(binAdvance).multiply(firstFrameMask);
+		CollectionProducer deviationIncrement = wrapPhase(deviation).multiply(firstFrameMask).multiply(c(ratio));
 
-		CollectionProducer cumulative = c(cumulativeRowSum(increment.reshape(shape(numFrames, fftSize))))
+		CollectionProducer cumulative = c(cumulativeRowSum(deviationIncrement.reshape(shape(numFrames, fftSize))))
 				.reshape(shape(numFrames * fftSize));
 		CollectionProducer segmentStart = onsetSegmentStart(mag, previousIndex, numFrames, fftSize);
 
-		// hold the analysis phase and the accumulated phase at the most recent onset frame, so the
-		// synthesis phase restarts from the measured phase at each transient and accumulates only
-		// within the current segment
+		// hold the analysis phase and the accumulated deviation at the most recent onset frame, so
+		// the synthesis phase restarts from the measured phase at each transient
 		CollectionProducer segmentStartPerElement = c(shape(numFrames * fftSize), segmentStart, frameIndex);
 		CollectionProducer heldIndex = segmentStartPerElement.multiply(c((double) fftSize)).add(binIndex);
 		CollectionProducer heldPhase = c(shape(numFrames * fftSize), framePhase, heldIndex);
 		CollectionProducer heldCumulative = c(shape(numFrames * fftSize), cumulative, heldIndex);
-		CollectionProducer synthesisPhase =
-				heldPhase.add(cumulative.subtract(heldCumulative).multiply(c(ratio)));
+
+		// the bin-centre advance since the onset, 2*pi*k*Hs*(n-h)/N, reduced modulo 2*pi exactly
+		CollectionProducer framesSinceOnset = frameIndex.subtract(segmentStartPerElement).mod((double) fftSize);
+		CollectionProducer binStep = multiplyMod(binIndex, c((double) (synthesisHop % fftSize)), fftSize);
+		CollectionProducer centreAdvance = multiplyMod(binStep, framesSinceOnset, fftSize)
+				.multiply(c(2.0 * Math.PI / fftSize));
+		CollectionProducer synthesisPhase = heldPhase
+				.add(wrapPhase(cumulative.subtract(heldCumulative)))
+				.add(centreAdvance);
 
 		CollectionProducer magnitudes = c(mag).reshape(shape(numFrames * fftSize));
 		CollectionProducer re = magnitudes.multiply(cos(synthesisPhase));
 		CollectionProducer im = magnitudes.multiply(sin(synthesisPhase));
 		return complexFromParts(re, im).reshape(shape(numFrames, fftSize, 2));
+	}
+
+	/**
+	 * Computes the phase advance of each bin's centre frequency over one hop, reduced modulo
+	 * {@code 2*pi}: {@code 2*pi/fftSize} times the integer {@code (k * hop) mod fftSize}. Forming the
+	 * product of integers exactly with {@link #multiplyMod} keeps the result accurate in single
+	 * precision; the unreduced {@code 2*pi*k*hop/fftSize} reaches thousands of radians in the upper
+	 * bins, where single precision rounds it by about {@code 1e-4} radians, an error that is the same
+	 * every frame and so accumulates linearly along the frame axis.
+	 *
+	 * <p>The advance depends only on the bin, so it is computed once per bin and repeated across
+	 * the frames.</p>
+	 *
+	 * @param hop       the hop, in samples
+	 * @param numFrames the number of frames
+	 * @param fftSize   the transform size
+	 * @return the reduced bin-centre advance, in radians in {@code [0, 2*pi)}, flattened from
+	 *         {@code [numFrames, fftSize]}
+	 */
+	private CollectionProducer binCentreAdvance(int hop, int numFrames, int fftSize) {
+		CollectionProducer perBin = multiplyMod(integers(0, fftSize), c((double) (hop % fftSize)), fftSize)
+				.multiply(c(2.0 * Math.PI / fftSize));
+		return repeat(0, numFrames, perBin).reshape(shape(numFrames * fftSize));
 	}
 
 	/**
@@ -220,8 +292,7 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 	 * indices, computed per frame with a triangular selection so the whole step stays in the graph.
 	 *
 	 * <p>The triangular selection materialises a {@code numFrames * numFrames} candidate matrix, so
-	 * this scan is quadratic in the frame count in both time and memory, like the
-	 * {@link MatrixFeatures#cumulativeRowSum cumulativeRowSum} phase propagation it accompanies. For
+	 * this scan is quadratic in the frame count in both time and memory. For
 	 * the few hundred frames of a few seconds of audio this is inexpensive, but very long inputs need
 	 * a segmented running-maximum scan (a tracked follow-up).</p>
 	 *
@@ -262,10 +333,10 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 	/**
 	 * Performs the COLA-normalised overlap-add that both {@link #istft} forms share: each of the
 	 * {@code outputLength} output samples sums the windowed contributions of the frames that cover
-	 * it and divides by the overlap-added squared window.
+	 * it and divides by the overlap-added product of the analysis and synthesis windows.
 	 *
 	 * @param windowed     the windowed time-domain frames, flattened to {@code [numFrames*fftSize]}
-	 * @param winSq        the squared synthesis window, shaped {@code [fftSize]}
+	 * @param windowProduct the product of the analysis and synthesis windows, shaped {@code [fftSize]}
 	 * @param numFrames    the number of frames
 	 * @param fftSize      the frame length
 	 * @param hopSize      the synthesis hop
@@ -274,35 +345,63 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 	 * @return a producer for the reconstructed signal, shaped {@code [outputLength]}
 	 */
 	private CollectionProducer overlapAdd(CollectionProducer windowed,
-															CollectionProducer winSq,
+															CollectionProducer windowProduct,
 															int numFrames, int fftSize, int hopSize,
 															int overlaps, int outputLength) {
-		CollectionProducer position = integers(0, outputLength * overlaps);
-		CollectionProducer sample = floor(position.divide(c((double) overlaps)));
-		CollectionProducer overlap = position.subtract(sample.multiply(c((double) overlaps)));
-
-		CollectionProducer frameFloor = floor(sample.divide(c((double) hopSize)));
-		CollectionProducer frame = frameFloor.subtract(overlap);
-		CollectionProducer offset =
-				sample.subtract(frameFloor.multiply(c((double) hopSize))).add(overlap.multiply(c((double) hopSize)));
-
-		CollectionProducer valid = greaterThan(frame, c(-0.5), c(1.0), c(0.0))
-				.multiply(greaterThan(c(numFrames - 0.5), frame, c(1.0), c(0.0)))
-				.multiply(greaterThan(c(fftSize - 0.5), offset, c(1.0), c(0.0)));
-
-		CollectionProducer sourceIndex =
-				frame.multiply(c((double) fftSize)).add(offset).multiply(valid);
-		CollectionProducer offsetIndex = offset.multiply(valid);
-
 		TraversalPolicy groups = shape(outputLength, overlaps).traverse(1);
 		CollectionProducer numerator =
-				c(shape(outputLength * overlaps), windowed, sourceIndex).multiply(valid);
+				overlapGather(windowed, true, numFrames, fftSize, hopSize, overlaps, outputLength);
 		CollectionProducer denominator =
-				c(shape(outputLength * overlaps), winSq, offsetIndex).multiply(valid);
+				overlapGather(windowProduct, false, numFrames, fftSize, hopSize, overlaps, outputLength);
 
 		CollectionProducer num = sum(numerator.reshape(groups)).reshape(shape(outputLength));
 		CollectionProducer den = sum(denominator.reshape(groups)).reshape(shape(outputLength));
 		CollectionProducer safeDen = greaterThan(den, c(COLA_EPSILON), den, c(COLA_EPSILON));
 		return num.divide(safeDen);
+	}
+
+	/**
+	 * Gathers, for every output sample and every frame that may cover it, the value that frame
+	 * contributes: the result is shaped {@code [outputLength, overlaps]}, and entry {@code (n, j)}
+	 * is read from frame {@code t = floor(n/hop) - j} at offset {@code n - t*hop}, or is zero when
+	 * that frame does not exist or does not reach sample {@code n}.
+	 *
+	 * <p>The frame, the offset and the validity test are integer arithmetic on the kernel index,
+	 * inside this one computation. Built instead from index sequences, floors and comparisons,
+	 * each of those steps is a separate computation of {@code outputLength * overlaps} elements
+	 * that the optimizer may realise in its own buffer, which multiplies the memory an inverse
+	 * STFT needs by the number of steps.</p>
+	 *
+	 * @param source       the values to gather: the windowed frames, flattened to
+	 *                     {@code [numFrames*fftSize]}, when {@code framed}; otherwise one
+	 *                     {@code [fftSize]} window that every frame shares
+	 * @param framed       whether {@code source} holds every frame or a single shared window
+	 * @param numFrames    the number of frames
+	 * @param fftSize      the frame length
+	 * @param hopSize      the synthesis hop
+	 * @param overlaps     the maximum number of frames covering any sample
+	 * @param outputLength the reconstructed signal length
+	 * @return a producer of the contributions, shaped {@code [outputLength, overlaps]}
+	 */
+	private CollectionProducer overlapGather(Producer<PackedCollection> source, boolean framed,
+											 int numFrames, int fftSize, int hopSize,
+											 int overlaps, int outputLength) {
+		TraversalPolicy shape = shape(outputLength, overlaps);
+		String name = "overlapGather_" + (framed ? "frames_" : "window_") +
+				numFrames + "_" + fftSize + "_" + hopSize;
+		return new DefaultTraversableExpressionComputation(name, shape, true,
+				args -> CollectionExpression.create(shape, idx -> {
+					Expression<? extends Number> sample = idx.divide(overlaps);
+					Expression<Integer> overlap = idx.imod(overlaps);
+					Expression<? extends Number> frame = sample.divide(hopSize).subtract(overlap);
+					Expression<? extends Number> offset = sample.imod(hopSize).add(overlap.multiply(hopSize));
+					Expression<?> valid = frame.greaterThanOrEqual(0)
+							.and(frame.lessThan(numFrames))
+							.and(offset.lessThan(fftSize));
+					Expression<? extends Number> address = framed ? frame.multiply(fftSize).add(offset) : offset;
+					Expression safeAddress = valid.conditional(address, new IntegerConstant(0));
+					return valid.conditional(args[1].getValueAt(safeAddress), new DoubleConstant(0.0));
+				}),
+				source);
 	}
 }

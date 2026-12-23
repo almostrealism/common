@@ -128,6 +128,57 @@ public class ResynthesisFeaturesTest extends TestSuiteBase implements Resynthesi
 	}
 
 	/**
+	 * A high-frequency sine passed through a unity-ratio phase vocoder over many frames still
+	 * reconstructs to its input. Each frame advances an upper bin's phase by hundreds of radians, so
+	 * a synthesis phase accumulated from those raw advances grows linearly with the input length,
+	 * and on a single-precision backend its absolute rounding error grows with it until the
+	 * reconstruction is dominated by phase noise. The phase must stay bounded instead, so the
+	 * signal-to-noise ratio of the reconstruction, measured in the interior, must not depend on how
+	 * long the input is. Run with {@code AR_HARDWARE_PRECISION=FP32} to exercise the single-precision
+	 * path on a CPU backend.
+	 */
+	@Test(timeout = 600000)
+	public void testPhaseVocoderLongInputKeepsAccuracy() {
+		int fftSize = 256;
+		int hopSize = 64;
+		int numFrames = 1500;
+		int signalLength = (numFrames - 1) * hopSize + fftSize;
+
+		PackedCollection signal = new PackedCollection(shape(signalLength));
+		sin(integers(0, signalLength).multiply(2.0 * Math.PI * 100.3 / fftSize))
+				.into(signal.traverseEach()).evaluate();
+
+		CollectionProducer frames = stft(fftSize, hopSize, WindowComputation.Type.HANN, cp(signal));
+		CollectionProducer synth = phaseVocoder(frames, hopSize, hopSize);
+		PackedCollection recon = istft(synth, WindowComputation.Type.HANN, hopSize).evaluate();
+
+		double[] input = signal.toArray(0, signalLength);
+		double[] output = recon.toArray(0, signalLength);
+		double signalEnergy = 0.0;
+		double noiseEnergy = 0.0;
+		double lateNoiseEnergy = 0.0;
+		double lateSignalEnergy = 0.0;
+		int lateStart = signalLength / 2;
+		for (int i = fftSize; i < signalLength - fftSize; i++) {
+			assertTrue("NaN/Inf at " + i, Double.isFinite(output[i]));
+			double error = output[i] - input[i];
+			signalEnergy += input[i] * input[i];
+			noiseEnergy += error * error;
+			if (i >= lateStart) {
+				lateSignalEnergy += input[i] * input[i];
+				lateNoiseEnergy += error * error;
+			}
+		}
+
+		double snr = 10 * Math.log10(signalEnergy / noiseEnergy);
+		double lateSnr = 10 * Math.log10(lateSignalEnergy / lateNoiseEnergy);
+		log("precision=" + Hardware.getLocalHardware().getPrecision() + ", frames=" + numFrames +
+				", snr=" + snr + " dB, second-half snr=" + lateSnr + " dB");
+		assertTrue("SNR " + snr + " dB", snr > 40.0);
+		assertTrue("second-half SNR " + lateSnr + " dB", lateSnr > 40.0);
+	}
+
+	/**
 	 * Spectral bins that are exactly zero have a phase of {@code atan2(0, 0)}, which must be finite
 	 * (zero) on every backend: a single non-finite phase is carried by the frame-axis cumulative sum
 	 * into every frame of its bin and from there into the whole overlap-added output. A silent
@@ -227,6 +278,45 @@ public class ResynthesisFeaturesTest extends TestSuiteBase implements Resynthesi
 			previous = value;
 		}
 		return crossings / (double) (end - start);
+	}
+
+	/**
+	 * Synthesis-only spectra, whose frames carry no analysis window, reconstruct exactly through the
+	 * inverse STFT when it is told the analysis window was rectangular: the overlap-add is then
+	 * normalised by the overlap-added synthesis window rather than its square. The hop is not
+	 * COLA-exact for the periodic Hann synthesis window, so an un-normalised overlap-add, or one
+	 * normalised by the squared window, ripples across each overlap. The squared-window path is
+	 * measured and logged alongside for comparison.
+	 */
+	@Test(timeout = 120000)
+	public void testSynthesisOnlyFramesReconstructFlat() {
+		int fftSize = 512;
+		int hopSize = 441;
+		int numFrames = 12;
+		int signalLength = (numFrames - 1) * hopSize + fftSize;
+
+		PackedCollection signal = new PackedCollection(shape(signalLength));
+		sin(integers(0, signalLength).multiply(2.0 * Math.PI * 0.0371))
+				.into(signal.traverseEach()).evaluate();
+
+		CollectionProducer frames = stft(fftSize, hopSize, WindowComputation.Type.RECTANGULAR, cp(signal));
+		PackedCollection recon = istft(frames, WindowComputation.Type.RECTANGULAR,
+				WindowComputation.Type.HANN_PERIODIC, hopSize).evaluate();
+		PackedCollection matched = istft(frames, WindowComputation.Type.HANN_PERIODIC, hopSize).evaluate();
+
+		assertEquals(signalLength, recon.getShape().getTotalSize());
+
+		double maxError = 0.0;
+		double matchedError = 0.0;
+		for (int i = fftSize; i < signalLength - fftSize; i++) {
+			double value = recon.toDouble(i);
+			assertTrue("NaN/Inf at " + i, Double.isFinite(value));
+			maxError = Math.max(maxError, Math.abs(value - signal.toDouble(i)));
+			matchedError = Math.max(matchedError, Math.abs(matched.toDouble(i) - signal.toDouble(i)));
+		}
+
+		log("synthesisOnlyMaxError=" + maxError + " squaredWindowMaxError=" + matchedError);
+		assertTrue("Synthesis-only reconstruction error " + maxError, maxError < 1e-3);
 	}
 
 	/**

@@ -188,7 +188,13 @@ public class WindowComputation extends CollectionProducerComputationBase {
 		/**
 		 * Flat-top window for amplitude-accurate spectral analysis.
 		 */
-		FLATTOP
+		FLATTOP,
+
+		/**
+		 * Rectangular window: w[n] = 1. Describes frames that carry no window at all, such as
+		 * spectra synthesised directly rather than analysed from a signal.
+		 */
+		RECTANGULAR
 	}
 
 	/** The window function applied to the output samples. */
@@ -289,6 +295,10 @@ public class WindowComputation extends CollectionProducerComputationBase {
 						.add(e(a2).multiply(angle4.cos()))
 						.subtract(e(a3).multiply(angle6.cos()))
 						.add(e(a4).multiply(angle8.cos()));
+				break;
+
+			case RECTANGULAR:
+				windowValue = e(1.0);
 				break;
 
 			default:

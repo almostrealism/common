@@ -666,6 +666,40 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	}
 
 	/**
+	 * Describes {@code (a * b) mod n} for non-negative integers {@code a, b < n} without forming
+	 * the full product, which for {@code n} beyond {@code 2^12} can exceed the {@code 2^24}
+	 * exact-integer range of single-precision kernels and be rounded before the modulo.
+	 *
+	 * <p>When {@code (n - 1)^2} is below {@code 2^24} the plain product is already exact, and it is
+	 * used directly. Otherwise {@code b} is split at the radix {@code r = ceil(sqrt(n))} into
+	 * {@code b = high * r + low}, with {@code high, low < r}, and the result is
+	 * {@code (((a * high) mod n) * r mod n + (a * low) mod n) mod n}. Every intermediate is then
+	 * below {@code n * r}, which stays exact in single precision for every {@code n} up to
+	 * {@code 2^16}. The split itself is exact too: {@code b - low} is a multiple of {@code r}, so
+	 * dividing it by {@code r} leaves no remainder to round.</p>
+	 *
+	 * @param a the first factor, integers in {@code [0, n)}
+	 * @param b the second factor, integers in {@code [0, n)}
+	 * @param n the modulus
+	 * @return the producer of {@code (a * b) mod n}
+	 */
+	default CollectionProducer multiplyMod(CollectionProducer a, CollectionProducer b, int n) {
+		double modulus = n;
+		if ((long) (n - 1) * (n - 1) < (1L << 24)) {
+			return a.multiply(b).mod(modulus);
+		}
+
+		double radix = Math.ceil(Math.sqrt(n));
+
+		CollectionProducer low = b.mod(radix);
+		CollectionProducer high = b.subtract(low).divide(radix);
+
+		CollectionProducer highPart = a.multiply(high).mod(modulus).multiply(radix).mod(modulus);
+		CollectionProducer lowPart = a.multiply(low).mod(modulus);
+		return highPart.add(lowPart).mod(modulus);
+	}
+
+	/**
 	 * Clamps each element of a collection producer to the closed interval [{@code min}, {@code max}].
 	 * Values below {@code min} are raised to {@code min} and values above {@code max} are
 	 * lowered to {@code max}.

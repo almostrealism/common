@@ -11,8 +11,8 @@ import io.almostrealism.relation.Evaluable;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.ConsoleFeatures;
-import org.almostrealism.time.TemporalFeatures;
-import org.almostrealism.time.computations.FourierTransform;
+import org.almostrealism.time.ResynthesisFeatures;
+import org.almostrealism.time.computations.WindowComputation;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -34,8 +34,9 @@ import java.util.Random;
  *   <li>Give each bin one phase, continued coherently from frame to frame, to
  *       create the complex spectrum</li>
  *   <li>Ensure conjugate symmetry for real-valued output</li>
- *   <li>Apply IFFT to get time-domain frame</li>
- *   <li>Apply a Hann window and overlap-add the frames into the output</li>
+ *   <li>Resynthesise every frame through the shared inverse STFT of
+ *       {@link ResynthesisFeatures}: inverse transform, Hann synthesis window and
+ *       overlap-add</li>
  *   <li>Divide the overlap-added output by the overlap-added window (weighted
  *       overlap-add), so the synthesis window leaves no envelope ripple</li>
  * </ol>
@@ -48,17 +49,9 @@ import java.util.Random;
  * tone rather than a train of windowed grains.</p>
  *
  * @see WaveDetails
- * @see FourierTransform
+ * @see ResynthesisFeatures
  */
-public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatures {
-
-	/**
-	 * Floor applied to the overlap-added window before dividing by it, so a sample
-	 * no synthesis window covers comes out as {@code 0 / COLA_EPSILON = 0} rather
-	 * than a division by zero. Matches the constant of the same name in Common's
-	 * {@code ResynthesisFeatures}.
-	 */
-	private static final double COLA_EPSILON = 1e-6;
+public class FrequencyToAudioConverter implements ResynthesisFeatures, ConsoleFeatures {
 
 	/**
 	 * Seed used by the no-argument constructor. With coherent synthesis the output
@@ -136,24 +129,20 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 	 * single channel. The reconstruction is always mono, with each bin's magnitude
 	 * averaged across the channels.</p>
 	 *
-	 * <p>Every frame's spectrum is built by one computation, but the inverse
-	 * transform runs a frame at a time and reads from a buffer that stays in the
-	 * same place. An operation compiled against a particular offset into a larger
-	 * buffer is not the operation the next frame needs, so handing the transform a
-	 * moving view of the spectra would compile one program per frame. The overlap-add
-	 * follows the same rule: each frame is copied into a fixed segment buffer, windowed
-	 * and accumulated there by a single compiled operation, and copied back to its
-	 * position in an accumulator padded so that every frame contributes a full window.
-	 * Accumulating directly into a view at each frame's start sample would compile and
-	 * load a separate native program for every frame.</p>
+	 * <p>Every frame's spectrum is built by one computation, and all of the frames are
+	 * resynthesised together by the shared inverse STFT
+	 * ({@link #istft(io.almostrealism.relation.Producer, WindowComputation.Type, WindowComputation.Type, int)}):
+	 * one batched inverse transform, a periodic Hann synthesis window and one weighted
+	 * overlap-add, with no per-frame kernel or host loop.</p>
 	 *
-	 * <p>Overlap-add is weighted: alongside the windowed frames, the window itself is
-	 * overlap-added into a second accumulator, and the output is the frame accumulator
-	 * divided by the window accumulator (floored at {@link #COLA_EPSILON}). With
-	 * coherent phase every overlapping frame is the same periodic signal, so this
-	 * division reconstructs a held band exactly and the Hann window leaves no envelope
-	 * ripple. A synthesis-only {@code sum(w)} denominator is used, not {@code sum(w^2)},
-	 * because no analysis window was ever applied.</p>
+	 * <p>Overlap-add is weighted: the overlap-added frames are divided by the overlap-added
+	 * window (floored at {@link #COLA_EPSILON}). With coherent phase every overlapping frame
+	 * is the same periodic signal, so this division reconstructs a held band exactly and the
+	 * Hann window leaves no envelope ripple, at any hop. The analysis window is given as
+	 * {@link WindowComputation.Type#RECTANGULAR rectangular}, so the denominator is the
+	 * synthesis-only {@code sum(w)}, not {@code sum(w^2)}, because no analysis window was
+	 * ever applied to these spectra. The reconstruction is then cut, or padded with silence,
+	 * to the output length.</p>
 	 *
 	 * <p>The transform is twice the bin count, enlarged by {@link #synthesisSize(int, int)}
 	 * when the hop is not smaller than that, so in the normal case {@code hop < fftSize}
@@ -228,60 +217,21 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 			details.setFrameCount(outputLength);
 		}
 
-		// Accumulator long enough that every frame contributes a full window
-		int accumulatedLength = Math.max(outputLength, (freqFrames - 1) * hopSize + fftSize);
-
-		PackedCollection accumulated = null;
-		PackedCollection windowSum = null;
-		PackedCollection window = null;
 		PackedCollection spectra = null;
-		PackedCollection frameSpectrum = null;
-		PackedCollection transformed = null;
-		PackedCollection frameSamples = null;
-		PackedCollection segment = null;
-		PackedCollection windowSegment = null;
 		PackedCollection output = null;
 
 		try {
-			accumulated = new PackedCollection(accumulatedLength);
-			windowSum = new PackedCollection(accumulatedLength);
-			window = createHannWindow(fftSize);
 			spectra = createComplexSpectra(freqData, freqChannels, freqFrames, freqBins,
 					fftSize, hopSize, phaseRandom());
-			frameSpectrum = new PackedCollection(shape(fftSize, 2));
 
-			// Fixed-position buffers for the inverse transform, so one compiled operation serves every frame
-			transformed = new PackedCollection(shape(fftSize, 2));
-			frameSamples = new PackedCollection(fftSize);
-			Evaluable inverse = new FourierTransform(1, fftSize, true, cp(frameSpectrum)).get().into(transformed);
-			Evaluable realPart = realPart(transformed, fftSize).into(frameSamples.traverseEach());
-
-			// Fixed-position buffers for the overlap-add, for the same reason: one for the
-			// windowed frames and one for the window itself (weighted overlap-add).
-			segment = new PackedCollection(fftSize);
-			windowSegment = new PackedCollection(fftSize);
-			Evaluable windowedAdd = cp(segment)
-					.add(cp(frameSamples).multiply(cp(window)))
-					.into(segment.traverseEach());
-			Evaluable windowAdd = cp(windowSegment)
-					.add(cp(window))
-					.into(windowSegment.traverseEach());
-
-			for (int frame = 0; frame < freqFrames; frame++) {
-				frameSpectrum.setFrom(0, spectra.range(shape(fftSize * 2), frame * fftSize * 2));
-				inverse.evaluate();
-				realPart.evaluate();
-
-				int startSample = frame * hopSize;
-				overlapAdd(accumulated, segment, windowedAdd, startSample, fftSize);
-				overlapAdd(windowSum, windowSegment, windowAdd, startSample, fftSize);
-			}
-
-			output = new PackedCollection(outputLength);
-			PackedCollection numerator = accumulated.range(shape(outputLength));
-			PackedCollection denominator = windowSum.range(shape(outputLength));
-			cp(numerator).divide(max(cp(denominator), c(COLA_EPSILON)))
-					.into(output.traverseEach()).evaluate();
+			// No analysis window was ever applied, so the overlap-add is normalised by sum(w), not sum(w^2)
+			CollectionProducer reconstructed = istft(cp(spectra),
+					WindowComputation.Type.RECTANGULAR, WindowComputation.Type.HANN_PERIODIC, hopSize);
+			int reconstructedLength = (freqFrames - 1) * hopSize + fftSize;
+			CollectionProducer fitted = outputLength <= reconstructedLength
+					? subset(shape(outputLength), reconstructed, 0)
+					: pad(shape(outputLength), reconstructed, 0);
+			output = fitted.evaluate();
 
 			normalizeAudio(output);
 
@@ -293,8 +243,7 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 
 			log("Converted " + freqFrames + " frames to " + outputLength + " samples");
 		} finally {
-			release(accumulated, windowSum, window, spectra, frameSpectrum, transformed,
-					frameSamples, segment, windowSegment, output);
+			release(spectra, output);
 		}
 	}
 
@@ -321,26 +270,6 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 		}
 
 		return size;
-	}
-
-	/**
-	 * Overlap-adds one frame's {@code fftSize}-length contribution into a padded
-	 * accumulator at {@code startSample}, through a fixed-position segment buffer so
-	 * that a single compiled operation serves every frame. The accumulator's current
-	 * contents at that position are gathered into the segment, {@code add} combines the
-	 * frame's contribution in place, and the segment is scattered back.
-	 *
-	 * @param accumulator the padded accumulator to add into
-	 * @param segment     the fixed-position segment buffer the {@code add} operation reads and writes
-	 * @param add         the compiled operation that adds the frame's contribution into {@code segment}
-	 * @param startSample the accumulator offset at which this frame begins
-	 * @param fftSize     the length of a frame
-	 */
-	private void overlapAdd(PackedCollection accumulator, PackedCollection segment,
-							Evaluable add, int startSample, int fftSize) {
-		segment.setFrom(accumulator, startSample, fftSize);
-		add.evaluate();
-		accumulator.setFrom(startSample, segment);
 	}
 
 	/**
@@ -501,56 +430,6 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 			if (buffer != null) releases.add(buffer::destroy);
 		}
 		Try.runAll(releases);
-	}
-
-	/**
-	 * Describes {@code (a * b) mod n} for non-negative integers {@code a, b < n} without
-	 * forming the full product, which for {@code n} beyond {@code 2^12} can exceed the
-	 * {@code 2^24} exact-integer range of single-precision kernels and be rounded before
-	 * the modulo.
-	 *
-	 * <p>{@code b} is split at the radix {@code r = ceil(sqrt(n))} into
-	 * {@code b = high * r + low}, with {@code high, low < r}, and the result is
-	 * {@code (((a * high) mod n) * r mod n + (a * low) mod n) mod n}. Every intermediate
-	 * is then below {@code n * r}, which stays exact for every {@code n} up to
-	 * {@link #MAX_FFT_SIZE}. The split itself is exact too: {@code b - low} is a multiple
-	 * of {@code r}, so dividing it by {@code r} leaves no remainder to round.</p>
-	 *
-	 * @param a the first factor, an integer in {@code [0, n)}
-	 * @param b the second factor, an integer in {@code [0, n)}
-	 * @param n the modulus
-	 * @return the producer of {@code (a * b) mod n}
-	 */
-	private CollectionProducer multiplyMod(CollectionProducer a, CollectionProducer b, int n) {
-		double radix = Math.ceil(Math.sqrt(n));
-		double modulus = n;
-
-		CollectionProducer low = b.mod(radix);
-		CollectionProducer high = b.subtract(low).divide(radix);
-
-		CollectionProducer highPart = a.multiply(high).mod(modulus).multiply(radix).mod(modulus);
-		CollectionProducer lowPart = a.multiply(low).mod(modulus);
-		return highPart.add(lowPart).mod(modulus);
-	}
-
-	/**
-	 * Describes the real part of the inverse transform's output.
-	 *
-	 * @param transformed the inverse transform's output, as interleaved (real, imaginary) pairs
-	 * @param fftSize     number of samples in the transform
-	 * @return the real part of each sample, column 0 of the interleaved pairs
-	 */
-	private CollectionProducer realPart(PackedCollection transformed, int fftSize) {
-		return subset(shape(fftSize, 1), cp(transformed.reshape(shape(fftSize, 2))), 0, 0)
-				.reshape(shape(fftSize));
-	}
-
-	/**
-	 * Creates a Hann window of the specified size.
-	 */
-	private PackedCollection createHannWindow(int size) {
-		return c(1.0).subtract(cos(integers(0, size).multiply(2 * Math.PI / size)))
-				.multiply(0.5).evaluate();
 	}
 
 	/**
