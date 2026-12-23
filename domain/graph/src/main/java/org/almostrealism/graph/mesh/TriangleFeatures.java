@@ -777,6 +777,25 @@ public interface TriangleFeatures extends VectorFeatures {
 	}
 
 	/**
+	 * Gathers the corners of every triangle of an indexed mesh: row {@code i} of
+	 * {@code triangles} names three rows of {@code vertices}, and the result holds the positions
+	 * of those three vertices as triangle {@code i}, in the layout {@link #triangle(Producer)},
+	 * {@link #perimeter(Producer)} and the mesh intersection operations read.
+	 *
+	 * <p>Every corner is read through its vertex index inside a single kernel, so the
+	 * connectivity never passes through the host.</p>
+	 *
+	 * @param vertices  the vertex positions, shaped {@code (V, 3)}
+	 * @param triangles the vertex indices of each triangle, shaped {@code (N, 3)}
+	 * @return producer for the triangle corners, shaped {@code (N, 3, 3)}
+	 */
+	default CollectionProducer corners(Producer<PackedCollection> vertices,
+									   Producer<PackedCollection> triangles) {
+		int count = shape(triangles).length(0);
+		return rows(shape(count, 3, 3), vertices, triangles);
+	}
+
+	/**
 	 * Packs three vertex producers into a single 3x3 collection.
 	 *
 	 * @param p1 producer for the first vertex

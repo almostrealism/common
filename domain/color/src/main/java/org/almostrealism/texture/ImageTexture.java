@@ -250,11 +250,35 @@ public class ImageTexture implements Texture, ConsoleFeatures {
   	 */
   	public RGB getColorAt(double u, double v) {
   	    if (this.pixels == null) return new RGB(0.0, 0.0, 0.0);
-  	    
-  		return GraphicsConverter.convertToRGB(new Color(this.pixels[
-											(int)((((u + this.xOff)* this.xScale) % 1) * (this.width - 1) +
-  											(int)((((v + this.yOff)* this.yScale) % 1) * (this.height - 1)) * width)]));
+
+  	    return pixelAt(u, v, this.xScale, this.yScale, this.xOff, this.yOff);
   	}
+
+	/**
+	 * Returns the color of the pixel that the scaled and offset {@code (u, v)} coordinates
+	 * fall on. Each coordinate is offset, then scaled, then wrapped into {@code [0, 1)} with
+	 * floor-mod semantics, so the texture repeats in both directions: {@code -0.25} wraps to
+	 * {@code 0.75}, as {@code 1.75} does, rather than to {@code -0.25} as Java's remainder
+	 * would give, which would address a pixel before the start of the row or image.
+	 *
+	 * @param u      u coordinate
+	 * @param v      v coordinate
+	 * @param xScale X scale factor
+	 * @param yScale Y scale factor
+	 * @param xOff   X offset
+	 * @param yOff   Y offset
+	 * @return the color of the pixel
+	 */
+	private RGB pixelAt(double u, double v, double xScale, double yScale, double xOff, double yOff) {
+		double wu = (u + xOff) * xScale;
+		double wv = (v + yOff) * yScale;
+		wu -= Math.floor(wu);
+		wv -= Math.floor(wv);
+
+		int column = (int) (wu * (this.width - 1));
+		int row = (int) (wv * (this.height - 1));
+		return GraphicsConverter.convertToRGB(new Color(this.pixels[column + row * this.width]));
+	}
   	
   	/**
   	 * Returns the an RGB object representing the color of this ImageTexture object
@@ -271,10 +295,8 @@ public class ImageTexture implements Texture, ConsoleFeatures {
   	 */
   	public RGB getColorAt(double u, double v, double xScale, double yScale, double xOff, double yOff) {
   	    if (this.pixels == null) throw new NullPointerException("ImageTexture: Pixel data not loaded.");
-  	    
-  	    return GraphicsConverter.convertToRGB(new Color(this.pixels[
-  	        									(int)((((u + xOff) * xScale) % 1) * (this.width - 1) +
-  	          								(int)((((v + yOff) * yScale) % 1) * (this.height - 1)) * width)]));
+
+  	    return pixelAt(u, v, xScale, yScale, xOff, yOff);
   	}
   	
 	/**

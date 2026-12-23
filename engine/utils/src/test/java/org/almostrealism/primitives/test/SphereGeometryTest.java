@@ -17,6 +17,8 @@
 package org.almostrealism.primitives.test;
 
 import org.almostrealism.algebra.Vector;
+import org.almostrealism.collect.CollectionProducer;
+import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.geometry.BoundingSolid;
 import org.almostrealism.geometry.Ray;
 import org.almostrealism.space.Mesh;
@@ -72,6 +74,61 @@ public class SphereGeometryTest extends TestSuiteBase {
 		Ray r = new Ray(new Vector(2.5, 1.0, -1.5), new Vector(1.0, 0.0, 0.0));
 
 		assertEquals(Math.sqrt(15.25) - 0.75, s.estimateDistance(r), TOLERANCE);
+	}
+
+	/**
+	 * The producer form of the distance estimate gives the same value as the host formula the
+	 * estimate replaced (distance from the ray origin to the centre, less the radius) for rays
+	 * inside, outside and on the surface of the sphere.
+	 */
+	@Test(timeout = 30000)
+	public void distanceEstimateProducerMatchesHostFormula() {
+		Sphere s = new Sphere(new Vector(1.0, -2.0, 0.5), 0.75);
+		double[][] origins = {{2.5, 1.0, -1.5}, {1.2, -1.9, 0.4}, {1.75, -2.0, 0.5}, {-4.0, 3.0, 8.0}};
+
+		for (double[] o : origins) {
+			Ray r = new Ray(new Vector(o[0], o[1], o[2]), new Vector(0.0, 1.0, 0.0));
+			double dx = o[0] - 1.0;
+			double dy = o[1] + 2.0;
+			double dz = o[2] - 0.5;
+			double expected = Math.sqrt(dx * dx + dy * dy + dz * dz) - 0.75;
+
+			assertEquals(expected, s.estimateDistance(cp(r)).evaluate().toDouble(), TOLERANCE);
+			assertEquals(expected, s.estimateDistance(r), TOLERANCE);
+		}
+	}
+
+	/**
+	 * A march that advances the ray origin by each distance estimate composes into one graph,
+	 * evaluated once, and reaches the same origin as stepping the host estimate one ray at a time.
+	 */
+	@Test(timeout = 60000)
+	public void marchComposesIntoOneGraph() {
+		Sphere s = new Sphere(new Vector(0.5, 0.25, -6.0), 1.5);
+		Vector start = new Vector(0.0, 0.0, 2.0);
+		Vector direction = new Vector(0.0, 0.0, -1.0);
+		int steps = 4;
+
+		double x = start.getX();
+		double y = start.getY();
+		double z = start.getZ();
+		for (int i = 0; i < steps; i++) {
+			double d = s.estimateDistance(new Ray(new Vector(x, y, z), direction));
+			x += direction.getX() * d;
+			y += direction.getY() * d;
+			z += direction.getZ() * d;
+		}
+
+		CollectionProducer origin = cp(start);
+		for (int i = 0; i < steps; i++) {
+			CollectionProducer d = s.estimateDistance(ray(origin, cp(direction)));
+			origin = origin.add(scale(cp(direction), d));
+		}
+
+		PackedCollection marched = origin.evaluate();
+		assertEquals(x, marched.toDouble(0), TOLERANCE);
+		assertEquals(y, marched.toDouble(1), TOLERANCE);
+		assertEquals(z, marched.toDouble(2), TOLERANCE);
 	}
 
 	/**

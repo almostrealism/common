@@ -283,11 +283,15 @@ public class Sphere extends AbstractSurface implements DistanceEstimator, CodeFe
 		}
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The estimate is the distance from the ray origin to the centre of this sphere less its
+	 * radius, whatever the ray direction.</p>
+	 */
 	@Override
-	public double estimateDistance(Ray r) {
-		// Evaluates per call; tracked as "Give DistanceEstimator a producer form so Sphere.estimateDistance is not evaluated per call"
-		return length(subtract(cp(r.getOrigin()), cp(getLocation())))
-				.subtract(c(getSize())).evaluate().toDouble();
+	public CollectionProducer estimateDistance(Producer<PackedCollection> ray) {
+		return length(subtract(origin(ray), cp(getLocation()))).subtract(c(getSize()));
 	}
 
 	@Override

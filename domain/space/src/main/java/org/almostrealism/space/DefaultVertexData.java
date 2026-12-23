@@ -16,13 +16,13 @@
 
 package org.almostrealism.space;
 
-import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.algebra.Pair;
 import org.almostrealism.algebra.Vector;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.RGB;
+import org.almostrealism.graph.mesh.TriangleFeatures;
 
 /**
  * Default implementation of {@link Mesh.VertexData} that provides storage for
@@ -71,9 +71,12 @@ public class DefaultVertexData implements Mesh.VertexData, CodeFeatures {
 	/** Packed collection of per-vertex texture coordinates UV pairs (shape: {@code vertexCount × 2}). */
 	private final PackedCollection texCoords;
 
-	// TODO Convert to a vertex bank so that conversion to PackedCollection can be kernelized
-	/** Triangle connectivity: each entry is an {@code int[3]} of vertex indices. */
-	private final int[][] triangles;
+	/**
+	 * Triangle connectivity (shape: {@code triangleCount × 3}): row {@code i} holds the indices
+	 * of the three vertices of triangle {@code i}, so the corners can be gathered from
+	 * {@link #vertices} by one kernel.
+	 */
+	private final PackedCollection triangles;
 
 	/**
 	 * Constructs a new {@link DefaultVertexData} with the specified capacity for
@@ -86,7 +89,7 @@ public class DefaultVertexData implements Mesh.VertexData, CodeFeatures {
 		this.vertices = Vector.bank(points);
 		this.colors = RGB.bank(points);
 		this.texCoords = Pair.bank(points);
-		this.triangles = new int[triangles][3];
+		this.triangles = new PackedCollection(shape(triangles, 3));
 	}
 
 	/**
@@ -169,18 +172,24 @@ public class DefaultVertexData implements Mesh.VertexData, CodeFeatures {
 	 * @param p3    the index of the third vertex
 	 */
 	public void setTriangle(int index, int p1, int p2, int p3) {
-		this.triangles[index][0] = p1;
-		this.triangles[index][1] = p2;
-		this.triangles[index][2] = p3;
+		this.triangles.range(shape(3), index * 3).set(0, p1, p2, p3);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The indices are read from the packed connectivity, so the returned array is a copy:
+	 * changing it does not change the triangle; use {@link #setTriangle} for that.</p>
+	 */
+	@Override
+	public int[] getTriangle(int index) {
+		double[] t = triangles.toArray(index * 3, 3);
+		return new int[] { (int) t[0], (int) t[1], (int) t[2] };
 	}
 
 	/** {@inheritDoc} */
 	@Override
-	public int[] getTriangle(int index) { return triangles[index]; }
-
-	/** {@inheritDoc} */
-	@Override
-	public int getTriangleCount() { return triangles.length; }
+	public int getTriangleCount() { return triangles.getShape().length(0); }
 
 	/** {@inheritDoc} */
 	@Override
@@ -189,30 +198,15 @@ public class DefaultVertexData implements Mesh.VertexData, CodeFeatures {
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>This implementation iterates over all triangles and builds a packed collection
-	 * of vertex position data suitable for hardware-accelerated processing.
+	 * <p>The corners of every triangle are gathered from the vertex positions by the
+	 * connectivity in a single kernel (see {@link TriangleFeatures#corners(Producer, Producer)}).</p>
 	 *
 	 * <p>Returns shape (N, 3, 3) where N is the triangle count - 3 vertices with 3 components each.
 	 */
-	// TODO Kernelize
 	@Override
 	public PackedCollection getMeshPointData() {
-		PackedCollection points = Vector.table(3, getTriangleCount());
-
-		Producer<PackedCollection> producer =
-				points(
-						func(shape(1, 3),
-								args -> vertices.range(shape(3), ((int[]) args[0])[0] * 3)),
-						func(shape(1, 3),
-								args -> vertices.range(shape(3), ((int[]) args[0])[1] * 3)),
-						func(shape(1, 3),
-								args -> vertices.range(shape(3), ((int[]) args[0])[2] * 3)));
-		Evaluable<PackedCollection> ev = producer.get();
-
-		for (int i = 0; i < triangles.length; i++) {
-			points.setFrom(i * 9, ev.evaluate(triangles[i]), 0, 9);
-		}
-
-		return points;
+		PackedCollection corners = TriangleFeatures.getInstance()
+				.corners(cp(vertices), cp(triangles)).evaluate();
+		return Vector.table(3, getTriangleCount(), corners, 0);
 	}
 }

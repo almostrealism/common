@@ -19,6 +19,7 @@ package org.almostrealism.space;
 import org.almostrealism.algebra.Vector;
 import org.almostrealism.algebra.ZeroVector;
 import org.almostrealism.color.RGB;
+import org.almostrealism.hardware.MemoryData;
 
 /**
  * A {@link Vertex} represents a vertex in 3D space that extends {@link Vector} with
@@ -67,6 +68,19 @@ public class Vertex extends Vector {
 	public Vertex(Vector p) {
 		super(p.getX(), p.getY(), p.getZ());
 		this.setNormal(new Vector(ZeroVector.getEvaluable().evaluate(), 0));
+	}
+
+	/**
+	 * Constructs a new {@link Vertex} whose position is not storage of its own but the three
+	 * elements of {@code delegate} starting at {@code delegateOffset}, so that the positions of
+	 * many vertices can be held, and read by a kernel, as one collection. The normal is zero
+	 * and the color black.
+	 *
+	 * @param delegate       the memory holding the position
+	 * @param delegateOffset the offset of the position within {@code delegate}
+	 */
+	public Vertex(MemoryData delegate, int delegateOffset) {
+		super(delegate, delegateOffset);
 	}
 
 	/**
