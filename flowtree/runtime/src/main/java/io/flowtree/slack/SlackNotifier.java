@@ -73,12 +73,8 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
      * change it from different threads.
      */
     private final Map<String, Workstream> workstreams;
-    /**
-     * Maps job ID to the Slack thread timestamp of its notification thread.
-     * Concurrent because submissions and completions of different jobs are
-     * reported on different request threads.
-     */
-    private final Map<String, String> jobThreadTs;
+    /** The Slack notification thread of each open job, handed from its submission to its completion. */
+    private final JobThreads jobThreads;
     /** The latest event of each of the last {@link #MAX_JOB_HISTORY} jobs per workstream. */
     private final JobHistory jobHistory;
     /** Records the most recent job start time (epoch ms) for each workstream, used for rate-limiting. */
@@ -104,7 +100,7 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
      */
     public SlackNotifier(String botToken) {
         this.workstreams = new ConcurrentHashMap<>();
-        this.jobThreadTs = new ConcurrentHashMap<>();
+        this.jobThreads = new JobThreads();
         this.jobHistory = new JobHistory(MAX_JOB_HISTORY);
         this.lastJobStartTime = new ConcurrentHashMap<>();
 
@@ -652,19 +648,23 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
         lastJobStartTime.put(workstreamId, System.currentTimeMillis());
 
         String message = formatSubmittedMessage(event, workstream);
-        String threadTs;
+        String threadTs = null;
 
-        if (replyTo != null && !replyTo.isEmpty()) {
-            // Post as a thread reply under the user's message, and keep the
-            // user's message as the thread parent so later messages share it
-            postMessageInThread(workstream.getChannelId(), message, replyTo);
-            threadTs = replyTo;
-        } else {
-            threadTs = postMessage(workstream.getChannelId(), message);
+        jobThreads.begin(event.getJobId());
+        try {
+            if (replyTo != null && !replyTo.isEmpty()) {
+                // Post as a thread reply under the user's message, and keep the
+                // user's message as the thread parent so later messages share it
+                postMessageInThread(workstream.getChannelId(), message, replyTo);
+                threadTs = replyTo;
+            } else {
+                threadTs = postMessage(workstream.getChannelId(), message);
+            }
+        } finally {
+            jobThreads.record(event.getJobId(), threadTs);
         }
 
         if (threadTs != null && event.getJobId() != null) {
-            jobThreadTs.put(event.getJobId(), threadTs);
             // Persist the thread ts now, not only at completion, so progress and
             // completion messages still land in this thread if the controller
             // restarts while the job is running (getThreadTs then recovers it).
@@ -719,7 +719,7 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
 
         // Take and drop the finished job's in-memory entry in one step; fall back
         // to the store-backed lookup so a restart still threads the completion.
-        String threadTs = event.getJobId() == null ? null : jobThreadTs.remove(event.getJobId());
+        String threadTs = jobThreads.take(event.getJobId());
         if (threadTs == null) threadTs = getThreadTs(event.getJobId());
         String summary = formatCompletedSummary(event, threadTs != null);
         String details = formatCompletedDetails(event);
@@ -785,7 +785,7 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
             log("No bot token - message would be posted to " + effectiveChannel + ":");
             log(text);
             // Return a synthetic ts when a test callback is registered so that
-            // callers (e.g. onJobSubmitted) can store it in jobThreadTs and the
+            // callers (e.g. onJobSubmitted) can record it in jobThreads and the
             // threading path is exercised in unit tests.
             return messageCallback != null ? "test-ts-" + System.nanoTime() : null;
         }
@@ -979,7 +979,7 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
      * Returns the Slack thread timestamp for a job, if one has been established.
      * This is the timestamp of the submission message posted when the job was queued.
      *
-     * <p>The in-memory {@code jobThreadTs} map is the fast path; it is
+     * <p>The in-memory {@link JobThreads} is the fast path; it is
      * populated by {@link #onJobSubmitted(String, JobCompletionEvent, String)}
      * (or its single-argument overload) and removed by
      * {@link #onJobCompleted(String, JobCompletionEvent)} once the
@@ -996,7 +996,7 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
      */
     public String getThreadTs(String jobId) {
         if (jobId == null) return null;
-        String ts = jobThreadTs.get(jobId);
+        String ts = jobThreads.get(jobId);
         if (ts != null) return ts;
         if (statsStore != null) {
             return statsStore.getJobSlackTs(jobId);

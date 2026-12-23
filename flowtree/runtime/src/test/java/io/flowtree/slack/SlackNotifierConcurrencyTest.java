@@ -30,6 +30,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -191,6 +193,43 @@ public class SlackNotifierConcurrencyTest extends TestSuiteBase {
     }
 
     /**
+     * A job that completes on another thread while its submission message is
+     * still being posted must not keep a Slack thread afterwards: the
+     * completion found nothing to take, so a thread recorded after it would
+     * never be removed.
+     *
+     * @throws Exception when the completing thread fails
+     */
+    @Test(timeout = 30000)
+    public void completionDuringSubmissionPostLeavesNoThread() throws Exception {
+        SlackNotifier notifier = new SlackNotifier(null);
+        notifier.registerWorkstream(new Workstream("ws", "C1", "#ws"));
+        AtomicBoolean completing = new AtomicBoolean();
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        notifier.setMessageCallback(json -> {
+            if (!completing.compareAndSet(false, true)) return;
+            Thread completion = new Thread(() ->
+                    notifier.onJobCompleted("ws", JobCompletionEvent.success("racing-job", "task")));
+            completion.setUncaughtExceptionHandler((t, e) -> failure.set(e));
+            completion.start();
+            try {
+                completion.join(10000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+
+        notifier.onJobSubmitted("ws", JobCompletionEvent.started("racing-job", "task"));
+
+        assertTrue("The completion ran during the submission post", completing.get());
+        assertNull(failure.get());
+        assertNull("Completed job kept its thread", notifier.getThreadTs("racing-job"));
+
+        notifier.onJobSubmitted("ws", JobCompletionEvent.started("next-job", "task"));
+        assertNotNull("A later job still records its thread", notifier.getThreadTs("next-job"));
+    }
+
+    /**
      * A completion of a job whose thread was never recorded (as after a
      * restart without a stats store) is still reported, and a completion
      * with no job ID does not fail.
@@ -207,5 +246,20 @@ public class SlackNotifierConcurrencyTest extends TestSuiteBase {
 
         assertNull(notifier.getThreadTs("unseen-job"));
         assertFalse(posted.isEmpty());
+    }
+
+    /**
+     * A second completion reported while the submission is still being posted
+     * keeps the completion noted, so the thread recorded afterwards is still
+     * forgotten rather than kept for a finished job.
+     */
+    @Test(timeout = 10000)
+    public void repeatedCompletionDuringPostLeavesNoThread() {
+        JobThreads threads = new JobThreads();
+        threads.begin("job");
+        assertNull(threads.take("job"));
+        assertNull(threads.take("job"));
+        assertFalse("A completed job must not record its thread", threads.record("job", "ts-1"));
+        assertNull(threads.get("job"));
     }
 }
