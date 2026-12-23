@@ -212,6 +212,29 @@ public class ChannelRegistry extends ControllerDatabase {
     }
 
     /**
+     * Lists the names of a workspace's archived channels, which ar-memory
+     * refuses writes into.
+     *
+     * @param workspaceId the workspace
+     * @return the archived channel names in name order; empty when there are none
+     * @throws IOException when the database cannot be read
+     */
+    public synchronized List<String> archivedNames(String workspaceId) throws IOException {
+        requireOpen();
+        List<String> result = new ArrayList<>();
+        try (PreparedStatement ps = connection().prepareStatement(
+                "SELECT name FROM channels WHERE workspace_id = ? AND archived = TRUE ORDER BY name")) {
+            ps.setString(1, workspaceId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) result.add(rs.getString(1));
+            }
+        } catch (SQLException e) {
+            throw new IOException("Failed to list archived channels of " + workspaceId, e);
+        }
+        return result;
+    }
+
+    /**
      * Changes a channel's description or archived flag.
      *
      * @param workspaceId the workspace
