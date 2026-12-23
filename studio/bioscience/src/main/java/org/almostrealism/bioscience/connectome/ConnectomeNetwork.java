@@ -41,6 +41,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BinaryOperator;
 import java.util.function.Supplier;
 import java.util.function.ToDoubleFunction;
 import java.util.stream.Stream;
@@ -501,13 +502,13 @@ public class ConnectomeNetwork implements Temporal, Setup, Destroyable, Collecti
 		built = true;
 		OperationList setup = new OperationList("connectome-network-setup");
 		if (replicaRates == null) {
-			setup.add(perNeuron(targets, set -> 1.0, null));
-			setup.add(perNeuron(rates, set -> set.rate() * 1e-3, null));
+			setup.add(perNeuron(targets, set -> 1.0, null, null));
+			setup.add(perNeuron(rates, set -> set.rate() * 1e-3, null, null));
 		} else {
 			CollectionProducer driven = greaterThan(c(replicaRates), c(0.0));
-			// TODO(review): a stimulated-set neuron with a positive replica rate gets target 2, so period * (1 - exempt) is negative
-			setup.add(perNeuron(targets, set -> 1.0, driven));
-			setup.add(perNeuron(rates, set -> set.rate() * 1e-3, c(replicaRates).multiply(c(1e-3))));
+			setup.add(perNeuron(targets, set -> 1.0, driven, this::max));
+			setup.add(perNeuron(rates, set -> set.rate() * 1e-3, c(replicaRates).multiply(c(1e-3)),
+					CollectionProducer::add));
 			setup.add(a(cp(onsets), c(replicaOnsets).reshape(shape(onsets))));
 		}
 
@@ -522,16 +523,22 @@ public class ConnectomeNetwork implements Temporal, Setup, Destroyable, Collecti
 
 	/**
 	 * Returns the assignment of a value to every stimulated neuron of every replica, and of zero
-	 * to every other neuron, plus a value of each neuron of each replica when one is given.
+	 * to every other neuron, combined with a value of each neuron of each replica when one is
+	 * given. The combination is chosen by what the destination holds: Poisson rates add, while
+	 * the refractory-exemption mask takes the maximum so that a neuron driven both ways is still
+	 * exempt exactly once (a mask value of 2 would make its refractory period negative).
 	 *
 	 * @param destination the {@code [replicas * N]} collection to write
 	 * @param value       the value of the neurons of a stimulated set
-	 * @param perReplica  producer of the {@code [replicas * N]} values added to every neuron of
-	 *                    every replica, or {@code null} for none
+	 * @param perReplica  producer of the {@code [replicas * N]} values of every neuron of every
+	 *                    replica, or {@code null} for none
+	 * @param combine     how a stimulated-set value and a per-replica value of one neuron combine,
+	 *                    or {@code null} when there are no per-replica values
 	 * @return the assignment
 	 */
 	private Supplier<Runnable> perNeuron(PackedCollection destination, ToDoubleFunction<StimulatedSet> value,
-										 CollectionProducer perReplica) {
+										 CollectionProducer perReplica,
+										 BinaryOperator<CollectionProducer> combine) {
 		CollectionProducer values = null;
 		for (StimulatedSet set : stimulated) {
 			if (set.neurons().length == 0) continue;
@@ -543,7 +550,7 @@ public class ConnectomeNetwork implements Temporal, Setup, Destroyable, Collecti
 
 		CollectionProducer own = perReplica.reshape(shape(destination));
 		return a(cp(destination), values == null ? own
-				: values.traverse(0).repeat(replicas).reshape(shape(destination)).add(own));
+				: combine.apply(values.traverse(0).repeat(replicas).reshape(shape(destination)), own));
 	}
 
 	/**

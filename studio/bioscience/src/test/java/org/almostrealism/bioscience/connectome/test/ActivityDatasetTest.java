@@ -415,6 +415,64 @@ public class ActivityDatasetTest extends NeuronConnectomeChecks {
 	}
 
 	/**
+	 * A neuron that is both in a stimulated set and driven by a positive per-replica rate is
+	 * exempt from its refractory period exactly once: after it spikes its refractory countdown is
+	 * zero, never the negative period a doubled exemption mask would give it, while a neuron
+	 * that is driven neither way keeps the full refractory period.
+	 */
+	@Test(timeout = 600000)
+	public void stimulatedSetOverlappingReplicaRatesStaysExempt() throws IOException {
+		try (NeuronConnectome connectome = NeuronConnectome.load(sugarCircuit())) {
+			int n = connectome.getNeuronCount();
+			int replicas = 2;
+			int steps = 400;
+			int[] sugar = connectome.indicesOf(ConnectomeNetworkDatasetTest.SUGAR);
+			ConnectomeNetwork network = new ConnectomeNetwork(connectome, replicas, MAX_RATE, 3, sugar);
+
+			CollectionProducer neuronRates = connectome.mask(sugar).multiply(c(MAX_RATE))
+					.traverse(0).repeat(replicas).reshape(shape(replicas * n));
+			PackedCollection neuronOnsets = new PackedCollection(shape(replicas * n));
+			neuronOnsets.clear();
+
+			network.stimulateReplicas(neuronRates, cp(neuronOnsets));
+			SimulationRunner runner = network.getRunner();
+			SimulationRunner.Recording refractory = runner.record(cp(network.getNeurons().getRefractory()), 1, steps);
+			SimulationRunner.Recording spikes = runner.record(cp(network.getNeurons().getSpikes()), 1, steps);
+			runner.run(steps);
+			double[] countdowns = refractory.getBuffer().toArray();
+			double[] fired = spikes.getBuffer().toArray();
+
+			int exemptSpikes = 0;
+			int heldSpikes = 0;
+			for (int k = 0; k < steps; k++) {
+				for (int j = 0; j < replicas * n; j++) {
+					int index = k * replicas * n + j;
+					Assert.assertTrue("step " + k + " neuron " + j + " countdown " + countdowns[index],
+							countdowns[index] >= 0.0);
+					if (fired[index] < 0.5) continue;
+
+					int neuron = j % n;
+					boolean driven = Arrays.stream(sugar).anyMatch(i -> i == neuron);
+					if (driven) {
+						Assert.assertEquals("driven neuron " + j + " at step " + k, 0.0, countdowns[index], 0.0);
+						exemptSpikes++;
+					} else {
+						Assert.assertEquals("undriven neuron " + j + " at step " + k,
+								network.getNeurons().getRefractorySteps(), countdowns[index], 0.0);
+						heldSpikes++;
+					}
+				}
+			}
+
+			log("exemptSpikes=" + exemptSpikes + " heldSpikes=" + heldSpikes);
+			Assert.assertTrue("no driven neuron fired", exemptSpikes > 0);
+			Assert.assertTrue("no undriven neuron fired", heldSpikes > 0);
+			neuronOnsets.destroy();
+			network.destroy();
+		}
+	}
+
+	/**
 	 * A protocol rejects overlapping groups and rates above one kick per step, and a network
 	 * rejects per-replica stimulation once it has been built.
 	 */
