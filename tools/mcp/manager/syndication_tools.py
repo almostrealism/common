@@ -227,8 +227,11 @@ def job_syndicate(workstream_id: str, job_id: str) -> dict:
         ``already-stored`` or ``failed``; ``failed`` when any pending
         channel's store failed, so the controller's retry stores the summary
         in the channels still missing it), ``channels`` (each channel's
-        result), ``backend`` and ``prompt_version``; ``degraded=true`` when
-        the inference backend was unavailable.
+        result), ``backend``, ``prompt_version`` and ``cost_usd``;
+        ``degraded=true`` when the inference backend was unavailable.
+        ``cost_usd`` is the synthesis cost the backend reported, ``null`` when
+        a synthesis ran but the backend states no cost (unknown, not free), and
+        ``0.0`` when the call ended before any synthesis was requested.
     """
     server._require_scope("syndicate")
     server._require_person("job_syndicate", "syndication is run by the controller when a job ends")
@@ -236,6 +239,20 @@ def job_syndicate(workstream_id: str, job_id: str) -> dict:
     if err:
         return err
     server._audit("job_syndicate", workstream_id=workstream_id, job_id=job_id)
+    result = _summarise(workstream_id, job_id)
+    # Only a synthesis spends anything; every path that made one sets cost_usd itself.
+    result.setdefault("cost_usd", 0.0)
+    return result
+
+
+def _summarise(workstream_id: str, job_id: str) -> dict:
+    """Run one job's syndication once the caller has been authorised.
+
+    Returns:
+        The ``job_syndicate`` result. Every result produced after a synthesis
+        carries that synthesis's ``cost_usd`` (possibly ``None``); a result
+        produced before one carries no ``cost_usd`` at all.
+    """
     from inference_prompts import (
         NOTHING_TO_REPORT, SYNDICATION_PROMPT_VERSION, SYNDICATION_QUESTION,
         SYSTEM_PROMPT, build_consult_prompt,
@@ -288,21 +305,22 @@ def job_syndicate(workstream_id: str, job_id: str) -> dict:
         instructions="## Task\n\nAnswer the question above from the evidence only, "
                      "citing items by ID.")
     synthesis = llm.synthesize(prompt, system=SYSTEM_PROMPT, max_tokens=SUMMARY_MAX_TOKENS)
+    cost = synthesis.cost_usd
     if synthesis.degraded:
         return {"ok": False, "degraded": True, "outcome": "failed",
-                "error": synthesis.reason, "backend": synthesis.backend}
+                "error": synthesis.reason, "backend": synthesis.backend, "cost_usd": cost}
 
     body = (synthesis.text or "").strip()
     if NOTHING_TO_REPORT in body:
         return {"ok": True, "outcome": "nothing", "channels": {},
-                "backend": synthesis.backend, "prompt_version": version}
+                "backend": synthesis.backend, "prompt_version": version, "cost_usd": cost}
     import consult_engine
     body, _, _, _, _ = consult_engine.parse_trailer(body)
     summary = supported_summary(body, evidence)
     if not summary:
         return {"ok": True, "outcome": "nothing", "channels": {},
                 "note": "no sentence of the answer was supported by the evidence",
-                "backend": synthesis.backend, "prompt_version": version}
+                "backend": synthesis.backend, "prompt_version": version, "cost_usd": cost}
     content = evidence.expand(summary) + footer(ws, job)
 
     results = {}
@@ -322,4 +340,4 @@ def job_syndicate(workstream_id: str, job_id: str) -> dict:
     stored = all(r["ok"] for r in results.values())
     return {"ok": stored, "outcome": "stored" if stored else "failed",
             "channels": results, "backend": synthesis.backend,
-            "prompt_version": version}
+            "prompt_version": version, "cost_usd": cost}
