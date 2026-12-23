@@ -568,8 +568,9 @@ model.run(
 
 ### Pattern 2: Custom Model with Attention
 
-`attention` and `feedForward` are default methods of `AttentionFeatures` (package
-`org.almostrealism.ml`), so the builder implements that interface. Each block applies its own
+`attention` and `feedForward` are default methods available on `AttentionFeatures` (package
+`org.almostrealism.ml`; `feedForward` is inherited from `FeedForwardFeatures`), so the builder
+implements that interface. Each block applies its own
 RMSNorm first; the residual connection around it is added with `residual(...)`.
 
 ```java
