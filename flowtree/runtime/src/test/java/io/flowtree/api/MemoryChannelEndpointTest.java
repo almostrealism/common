@@ -47,6 +47,7 @@ import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -90,6 +91,9 @@ public class MemoryChannelEndpointTest extends TestSuiteBase {
     /** Requests the ar-memory stub received, in order. */
     private final List<Received> received = Collections.synchronizedList(new ArrayList<>());
 
+    /** Milliseconds the ar-memory stub waits before answering a request it has recorded. */
+    private volatile long stubDelayMillis;
+
     /** The ar-memory stub. */
     private HttpServer memoryStub;
     /** The endpoint under test. */
@@ -119,6 +123,7 @@ public class MemoryChannelEndpointTest extends TestSuiteBase {
             received.add(new Received(exchange.getRequestMethod(), exchange.getRequestURI().getPath(),
                     exchange.getRequestHeaders().getFirst("Authorization"),
                     exchange.getRequestHeaders().getFirst(MemoryService.SCOPE_HEADER), body));
+            pause(stubDelayMillis);
             byte[] reply = "{\"ok\":true}".getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(200, reply.length);
             try (OutputStream out = exchange.getResponseBody()) {
@@ -223,18 +228,21 @@ public class MemoryChannelEndpointTest extends TestSuiteBase {
         post("/api/channels/" + WORKSPACE_ID + "/releases/use", "{}");
         post("/api/channels/" + WORKSPACE_ID + "/design/use", "{}");
         assertEquals(200, post("/api/channels/" + WORKSPACE_ID + "/releases", "{\"archived\":true}").status());
+        awaitPushes();
         JsonNode pushed = MAPPER.readTree(last("PUT", "/api/workspaces").body()).get("workspaces").get(0);
         assertEquals(WORKSPACE_ID, pushed.get("id").asText());
         assertEquals(1, pushed.get("archivedChannels").size());
         assertEquals("releases", pushed.get("archivedChannels").get(0).asText());
 
         assertEquals(200, post("/api/channels/" + WORKSPACE_ID + "/releases", "{\"archived\":false}").status());
+        awaitPushes();
         pushed = MAPPER.readTree(last("PUT", "/api/workspaces").body()).get("workspaces").get(0);
         assertEquals(0, pushed.get("archivedChannels").size());
 
         int pushes = count("PUT", "/api/workspaces");
         assertEquals(200, post("/api/channels/" + WORKSPACE_ID + "/design",
                 "{\"description\":\"no archive change\"}").status());
+        awaitPushes();
         assertEquals("a description change pushes nothing", pushes, count("PUT", "/api/workspaces"));
     }
 
@@ -248,16 +256,51 @@ public class MemoryChannelEndpointTest extends TestSuiteBase {
     public void settingTheArchivedFlagAlwaysPushesCurrentState() throws Exception {
         post("/api/channels/" + WORKSPACE_ID + "/notes/use", "{}");
         assertEquals(200, post("/api/channels/" + WORKSPACE_ID + "/notes", "{\"archived\":true}").status());
+        awaitPushes();
         int pushes = count("PUT", "/api/workspaces");
 
         assertEquals(200, post("/api/channels/" + WORKSPACE_ID + "/notes", "{\"archived\":true}").status());
+        awaitPushes();
         assertEquals(pushes + 1, count("PUT", "/api/workspaces"));
         JsonNode pushed = MAPPER.readTree(last("PUT", "/api/workspaces").body()).get("workspaces").get(0);
         assertEquals(1, pushed.get("archivedChannels").size());
         assertEquals("notes", pushed.get("archivedChannels").get(0).asText());
 
         assertEquals(404, post("/api/channels/" + WORKSPACE_ID + "/never-made", "{\"archived\":true}").status());
+        awaitPushes();
         assertEquals("an unknown channel pushes nothing", pushes + 1, count("PUT", "/api/workspaces"));
+    }
+
+    /**
+     * Setting the archived flag answers without waiting on ar-memory: the push
+     * runs on the integration's push thread. Requests made while a push is
+     * queued coalesce into it, and the last push carries the final state.
+     */
+    @Test(timeout = 30000)
+    public void archivingAnswersWithoutWaitingOnMemory() throws Exception {
+        post("/api/channels/" + WORKSPACE_ID + "/slow/use", "{}");
+        awaitPushes();
+        int before = count("PUT", "/api/workspaces");
+        stubDelayMillis = 3000;
+
+        long start = System.nanoTime();
+        assertEquals(200, post("/api/channels/" + WORKSPACE_ID + "/slow", "{\"archived\":true}").status());
+        long elapsedMillis = (System.nanoTime() - start) / 1_000_000;
+        assertTrue("the response waited " + elapsedMillis + "ms on ar-memory", elapsedMillis < 2000);
+
+        int requests = 5;
+        for (int i = 1; i < requests; i++) {
+            boolean archived = i % 2 == 0;
+            assertEquals(200, post("/api/channels/" + WORKSPACE_ID + "/slow",
+                    "{\"archived\":" + archived + "}").status());
+        }
+        awaitPushes();
+        int pushes = count("PUT", "/api/workspaces") - before;
+        assertTrue("at least one push follows the requests, got " + pushes, pushes >= 1);
+        assertTrue("requests made while a push was queued coalesce, got " + pushes, pushes < requests);
+        JsonNode pushed = MAPPER.readTree(last("PUT", "/api/workspaces").body()).get("workspaces").get(0);
+        assertEquals(1, pushed.get("archivedChannels").size());
+        assertEquals("slow", pushed.get("archivedChannels").get(0).asText());
     }
 
     /**
@@ -637,6 +680,22 @@ public class MemoryChannelEndpointTest extends TestSuiteBase {
             }
         }
         throw new AssertionError("ar-memory received no " + method + " " + path + "; got " + received);
+    }
+
+    /** Waits until every ar-memory push the endpoint has requested so far has finished. */
+    private void awaitPushes() throws InterruptedException {
+        assertTrue("requested ar-memory pushes did not finish",
+                endpoint.getMemoryIntegration().awaitRequestedPushes(15, TimeUnit.SECONDS));
+    }
+
+    /** Sleeps for the given time, restoring the interrupt flag when interrupted. */
+    private static void pause(long millis) {
+        if (millis <= 0) return;
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     /** Returns how many stub requests had the given method and path. */

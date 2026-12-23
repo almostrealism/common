@@ -213,7 +213,10 @@ final class ChannelEndpointHandler {
      * ar-memory, which refuses writes into an archived channel itself. The
      * push follows each such update rather than only an observed change, so
      * two concurrent updates of one channel cannot leave ar-memory holding
-     * the state of the update that finished first.
+     * the state of the update that finished first. The controller wires the
+     * push to {@link io.flowtree.channel.MemoryIntegration#requestPush()},
+     * which schedules it off the request thread, so the response never waits
+     * on ar-memory.
      */
     private Response update(String workspaceId, ChannelName name, String body) throws IOException {
         String description = JsonFieldExtractor.hasField(body, "description")
@@ -226,7 +229,6 @@ final class ChannelEndpointHandler {
                     + FlowTreeApiEndpoint.escapeJsonValue("Unknown channel '" + name + "' in workspace '"
                     + workspaceId + "'") + "}");
         }
-        // TODO(review): this push blocks the HTTP response on ar-memory (up to ~15s) under a synchronized lock.
         if (archived != null) archivedChanged.run();
         int subscribers = notifiers.subscribersOf(workspaceId, channel.name()).size();
         return json(Response.Status.OK, "{\"ok\":true,\"channel\":" + channel.toJson(subscribers) + "}");

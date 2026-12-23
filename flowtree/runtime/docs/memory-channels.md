@@ -140,7 +140,9 @@ only with a signed `X-AR-Workspace-Delegation` keyed by `AR_MEMORY_DELEGATION_SE
 gives every unverifiable request an empty scope. See `tools/mcp/memory/README.md`.
 The controller pushes the set of known workspaces, with each workspace's archived channel
 names, at startup, after every workspace change and after every change to a channel's
-archived flag (`MemoryIntegration.pushWorkspaces`). ar-memory refuses a store into an
+archived flag (`MemoryIntegration.pushWorkspaces`). The archived-flag push runs off the
+request thread (`MemoryIntegration.requestPush`), coalescing requests made while one is
+queued, so the channel update answers without waiting on ar-memory. ar-memory refuses a store into an
 archived channel with 409. A failed push is logged and never fatal.
 
 | Variable | Read by | Purpose |
