@@ -793,6 +793,8 @@ def tracker_update_task(
     source: str = "",
     blocked_by: str = "",
     allow_merged_branch: bool = False,
+    expected_status: str = "",
+    expected_revision: int = -1,
 ) -> dict:
     """Update an existing tracker task.
 
@@ -815,6 +817,16 @@ def tracker_update_task(
     earlier phase. Placing a task in the ready slot of a workstream whose branch
     already has a merged pull request is refused too, unless
     ``allow_merged_branch`` is set.
+
+    The update can be made conditional on the task being as you read it:
+    pass the ``status`` and/or ``revision`` of the record ``tracker_get_task``
+    returned as ``expected_status`` / ``expected_revision``. The tracker
+    checks them and writes in one atomic step; when the task has changed since
+    (a person reopened or edited it), nothing is written and the answer is
+    ``ok=False`` with ``precondition_failed`` and the task as it is now. Read it
+    again and decide on its current state. An agent that closes a task always
+    writes conditionally: when it passes no precondition, the status and
+    ``revision`` of the record this call reads first are used.
 
     Args:
         task_id: UUID of the task to update.
@@ -843,10 +855,16 @@ def tracker_update_task(
             though that workstream's branch already has a merged pull request,
             accepting that the next close-out closes the task. Defaults to
             False, which refuses it.
+        expected_status: Write only if the task's status is still this
+            ("open" or "closed"). Omit for no status condition.
+        expected_revision: Write only if the task's ``revision`` is still this
+            number, as ``tracker_get_task`` returned it; every update of the
+            task increments it. Defaults to -1, meaning no revision condition.
 
     Returns:
         dict with ok=True and the updated task record, or ok=False with an
-        ``error`` saying what to do instead.
+        ``error`` saying what to do instead (with ``precondition_failed`` and
+        the current ``task`` when a condition no longer holds).
     """
     server._require_scope("write")
     task, error = _fetch(f"/v1/tasks/{task_id}", "task", "task")
@@ -909,7 +927,27 @@ def tracker_update_task(
         payload["blocked_by"] = []
     elif blocked_by:
         payload["blocked_by"] = _id_list(blocked_by)
+    payload.update(_close_preconditions(task, status, caller_ws,
+                                        expected_status, expected_revision))
     return server._tracker_put(f"/v1/tasks/{task_id}", payload)
+
+
+def _close_preconditions(task: dict, status: str, caller_ws: object,
+                         expected_status: str, expected_revision: int) -> dict:
+    """Return the precondition fields of a ``tracker_update_task`` payload.
+
+    Explicit preconditions are passed through. An agent (a caller with a
+    workstream) that closes a task without naming one is held to the record
+    the tool read just before writing, so its close is conditional too and can
+    never overwrite a reopen that lands after that read. A person's update, and
+    any update that does not close, stays unconditional unless it asks.
+    """
+    expected = {"expected_status": expected_status.strip() or None,
+                "expected_revision": expected_revision if expected_revision >= 0 else None}
+    if caller_ws and status == "closed" and all(v is None for v in expected.values()):
+        expected = {"expected_status": task.get("status"),
+                    "expected_revision": task.get("revision")}
+    return {field: value for field, value in expected.items() if value is not None}
 
 
 @mcp.tool()

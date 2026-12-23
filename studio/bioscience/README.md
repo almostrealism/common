@@ -42,6 +42,11 @@ This module exists to:
   walks the whole pipeline — from a dataset through `connectome_csr.py` to a `NeuronConnectome`, the
   sparse synaptic product, the `connectome_step` PDSL layer, and a `SimulationRunner` run
   cross-validated against Brian2.
+- `org.almostrealism.bioscience.connectome.StimulusProtocol` and `ActivityDataset`: seeded,
+  randomised stimulus protocols over named neuron groups (`stimulateReplicas` gives every replica
+  its own rates and onsets), and the generator that runs them through a `ConnectomeNetwork` and
+  saves binned firing rates, with the per-bin stimulus and a manifest, as a dataset that is a pure
+  function of its seed.
 - `scripts/`: Python scripts that convert third-party biological datasets into the formats the
   Java loaders read. `male_cns.py` reads and filters the MaleCNS tables and holds the shared
   safetensors and checksum helpers; `flywire.py` reads the FlyWire tables distributed with the

@@ -31,6 +31,12 @@
 #                readable, the workspace creatable. Exits non-zero if not.
 #                The installer runs it for every account Node against the
 #                staged JARs, before swapping them in.
+#   mcp install-and-check | mcp check
+#                Install the MCP servers' Python requirements into this
+#                account's ~/.flowtree/venv (install-and-check only), then
+#                start each declared MCP server with it and exit non-zero,
+#                naming the host, account and server, if one does not start.
+#                Reads the MCP sources the installer staged in ../mcp.
 #
 # Environment (kept by sudo from the Server's environment):
 #   CLAUDE_CODE_OAUTH_TOKEN / ANTHROPIC_API_KEY, FLOWTREE_ROOT_HOST/PORT,
@@ -51,7 +57,7 @@ KILL_GRACE_SECONDS=10
 export PATH="/opt/homebrew/bin:/opt/homebrew/opt/openjdk@17/bin:/usr/local/bin:${HOME}/.local/bin:${HOME}/.npm-global/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 usage() {
-    echo "Usage: $0 run <name> | kill <name> | check [<lib>]" >&2
+    echo "Usage: $0 run <name> | kill <name> | check [<lib>] | mcp <install-and-check|check>" >&2
     exit 2
 }
 
@@ -156,6 +162,32 @@ check_account() {
     echo "$(id -un): ready (java $(command -v java), workspace $(workspace))"
 }
 
+# Provisions (install-and-check) or only checks (check) this account's MCP
+# server environment, ~/.flowtree/venv, from the MCP sources the installer
+# staged beside bin/; see tools/mcp/host_environment.py. Jobs of this account
+# start their MCP servers with that venv's interpreter.
+mcp_environment() {
+    local mode="$1" mcp_dir script
+    mcp_dir="$(cd "${SCRIPT_DIR}/.." && pwd)/mcp"
+    script="${mcp_dir}/tools/mcp/host_environment.py"
+    if [ ! -r "${script}" ]; then
+        echo "ERROR: $(id -un) cannot read ${script}; the installer stages it." >&2
+        exit 1
+    fi
+    case "${mode}" in
+        install-and-check)
+            python3 "${script}" install --source "${mcp_dir}"
+            python3 "${script}" check --source "${mcp_dir}"
+            ;;
+        check)
+            python3 "${script}" check --source "${mcp_dir}"
+            ;;
+        *)
+            usage
+            ;;
+    esac
+}
+
 case "${1:-}" in
     run)
         require_name "${2:-}"
@@ -167,6 +199,9 @@ case "${1:-}" in
         ;;
     check)
         check_account "${2:-}"
+        ;;
+    mcp)
+        mcp_environment "${2:-}"
         ;;
     *)
         usage

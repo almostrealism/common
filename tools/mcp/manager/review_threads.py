@@ -380,6 +380,51 @@ def page_fields(total: int, offset: int, count: int) -> dict:
     return fields
 
 
+def apply_listing_version(result: dict, expected: str) -> dict:
+    """Mark whether the pages read so far hold the whole listing.
+
+    ``complete`` describes one page, and a page has a size limit, so a long
+    listing is never ``complete`` on any page. A caller that pages it from
+    offset 0, following ``next_offset`` and passing the first page's
+    ``listing_version`` on every later page, learns from the last page
+    whether it has seen every item: ``listing_complete`` is True when that
+    page ends the listing, read no changed thread and was cut from a listing
+    with the version passed, so every page was cut from the same listing.
+    A page whose listing no longer has the version passed reports
+    ``listing_changed`` and a ``note`` to read again from offset 0.
+
+    Args:
+        result: One page as a fetch produced it, with :func:`page_fields`
+            and ``listing_version``; updated in place.
+        expected: The ``listing_version`` the caller's earlier pages carried,
+            or several, comma-separated, when one call reads companion pull
+            requests; empty on the first page.
+
+    Returns:
+        ``result``, with ``listing_complete`` and, when the version passed
+        is no longer current, ``listing_changed`` and ``note``.
+    """
+    if not result.get("ok", True) or "listing_version" not in result:
+        return result
+    versions = {v.strip() for v in expected.split(",") if v.strip()}
+    changed = bool(versions) and result["listing_version"] not in versions
+    ends = result.get("next_offset") is None and not result.get("changed_threads")
+    result["listing_complete"] = bool(
+        result.get("complete") or (versions and not changed and ends))
+    if changed:
+        note = ("The listing changed since the listing_version passed was read, so "
+                "these pages must not be joined; read again from offset 0.")
+        result["listing_changed"] = True
+        result["note"] = f"{result['note']} {note}" if result.get("note") else note
+    return result
+
+
+def digest(shape) -> str:
+    """Short hexadecimal digest of a JSON-serialisable listing shape, used
+    as a ``listing_version``."""
+    return hashlib.sha256(json.dumps(shape).encode("utf-8")).hexdigest()[:16]
+
+
 def check_page_request(offset: int, limit: int, max_limit: int) -> Optional[dict]:
     """Validate a caller's ``offset``/``limit``: ``None`` when they are
     usable, otherwise an error dict naming the bad value."""
@@ -497,7 +542,7 @@ def listing_version(threads: list) -> str:
     shape = [[t.get("id"), (t.get("comments") or {}).get("totalCount", 0),
               (((t.get("newest") or {}).get("nodes") or [{}])[-1] or {}).get("databaseId")]
              for t in threads]
-    return hashlib.sha256(json.dumps(shape).encode("utf-8")).hexdigest()[:16]
+    return digest(shape)
 
 
 def _thread_age(thread: dict) -> tuple:
