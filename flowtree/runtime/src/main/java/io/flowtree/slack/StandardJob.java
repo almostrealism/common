@@ -18,6 +18,7 @@ package io.flowtree.slack;
 
 import io.flowtree.JsonFieldExtractor;
 import io.flowtree.controller.ActiveJob;
+import io.flowtree.controller.JobStateUnavailableException;
 import io.flowtree.controller.JobStatsStore;
 import io.flowtree.controller.PendingJob;
 import io.flowtree.jobs.CiPromptScript;
@@ -220,14 +221,12 @@ public final class StandardJob implements ConsoleFeatures {
      * Submits this job for a workstream and returns the reply for the channel:
      * the job and a link to its thread, or why it was not submitted.
      *
-     * <p>The in-flight check and the submission are one critical section only
-     * when no other call for the same workstream runs concurrently;
-     * {@link StandardJobs#submit} guarantees that by reserving the workstream
-     * for the duration of the call, while calls for different workstreams may
-     * run in parallel. That excludes other standard-job requests only:
-     * {@code /api/submit} itself does not refuse a job because another is in
-     * flight, so a submission from another source (CI, ar-manager) that lands
-     * between the check and the submit is not excluded by this check. A
+     * <p>The in-flight check here is an early, friendlier refusal; the
+     * authoritative one is the submission path's own branch gate
+     * ({@code io.flowtree.api.BranchSubmissionGate}), which refuses atomically
+     * whatever the source, and whose refusal is relayed as a skip. When the
+     * job record cannot be read the request is refused, since whether a job is
+     * in flight is then unknown. A
      * remediation pass is refused when its branch has no resolvable open pull
      * request, since it could not be recorded against its head commit;
      * a workstream with no repository URL (one set up from a local working
@@ -250,7 +249,14 @@ public final class StandardJob implements ConsoleFeatures {
             return ":x: " + command + " is not available: no job submission path is configured.";
         }
 
-        List<String> inFlight = inFlightJobs(workstream, stats);
+        List<String> inFlight;
+        try {
+            inFlight = inFlightJobs(workstream, stats);
+        } catch (JobStateUnavailableException e) {
+            return ":x: " + command + " was not submitted: whether a job is in flight on this workstream "
+                    + "cannot be determined (" + e.getMessage() + "). Run the command again once the "
+                    + "controller's job record can be read.";
+        }
         if (!inFlight.isEmpty()) {
             return ":hourglass_flowing_sand: " + command + " was not submitted: this workstream already has "
                     + "a job in flight (" + String.join(", ", inFlight) + "). Only one job runs on a "
@@ -313,6 +319,7 @@ public final class StandardJob implements ConsoleFeatures {
      * @param workstream the workstream
      * @param stats      the job statistics, or {@code null} when none are kept
      * @return the in-flight jobs, empty when there are none
+     * @throws JobStateUnavailableException when the job record cannot be read
      */
     private static List<String> inFlightJobs(Workstream workstream, JobStatsStore stats) {
         List<String> jobs = new ArrayList<>();

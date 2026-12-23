@@ -570,6 +570,10 @@ def workstream_submit_task(
             it. Setting this does not wait or order anything: the new job
             starts now, beside the other one. Set it only for jobs known to
             touch disjoint files; the choice is recorded in the action log.
+            The controller enforces the same rule atomically for every
+            submission source (``concurrentOnBranch`` in the request), so a
+            job submitted between this tool's check and its own is refused
+            there; this flag is the only way past either check.
         task_id: The complete id of the tracker task this job serves, copied
             from a tool result. When given, the submission is refused if the
             task does not exist, is closed or declined, or if the workstream
@@ -948,8 +952,9 @@ def workstream_submit_task(
     # open pull request labelled to say CI already dispatched an agent to the
     # branch. ``concurrent_on_branch`` is the caller's explicit decision to
     # run beside that work; when set, the guard makes none of its controller or
-    # GitHub reads. CI's own automated dispatch POSTs to /api/submit directly
-    # and never reaches this tool, so it is unaffected.
+    # GitHub reads. This is the early, friendlier refusal: the controller's own
+    # submit path refuses a second job on the branch atomically for every
+    # source, CI included, and is told of this choice as concurrentOnBranch.
     if not concurrent_on_branch:
         collision = _detect_submit_collision(
             archived_target, archived_ws, repo_url, target_branch)
@@ -975,6 +980,8 @@ def workstream_submit_task(
         payload["repoUrl"] = repo_url
     if create_workstream_if_missing:
         payload["createWorkstreamIfMissing"] = True
+    if concurrent_on_branch:
+        payload["concurrentOnBranch"] = True
     # The controller records this on the job (JobStatsStore submitted_by), so
     # an orchestrator's jobs can be told apart from CI's.
     payload["submittedBy"] = submit_preflight.submitter_identity()
@@ -1069,6 +1076,11 @@ def workstream_submit_task(
         payload["fallbackPhaseConfigs"] = parsed_fallback_phase_configs
 
     result = server._controller_post("/api/submit", payload)
+
+    # The controller's branch gate answers a refusal as a skip, the shape every
+    # submit-time guard uses; nothing was submitted, so it is reported as one.
+    if result.get("refusal") == "collision":
+        return _controller_collision_rejection(result)
 
     if result.get("ok"):
         job_id = result.get("jobId", "")
@@ -1463,6 +1475,35 @@ def _detect_submit_collision(resolved_ws_id: str, resolved_ws, repo_url: str,
     if not blocking_jobs and not labels:
         return None
     return {"jobs": blocking_jobs, "labels": labels, "pr": pr}
+
+
+def _controller_collision_rejection(result: dict) -> dict:
+    """Report the controller's own refusal of a second job on the branch.
+
+    The controller checks and reserves the branch atomically, so it catches a
+    submission that landed between this tool's check and its own. Its reason
+    names each blocking job and where to look it up.
+
+    Args:
+        result: The controller's ``/api/submit`` response, carrying
+            ``refusal: "collision"``, ``reason`` and ``blockingJobs``.
+
+    Returns:
+        dict with ok=False, the controller's reason, the blocking jobs and
+        next_steps.
+    """
+    return {
+        "ok": False,
+        "refusal": "collision",
+        "error": result.get("reason") or "The controller refused the submission: "
+                 "the branch already has a job in flight.",
+        "blocking_jobs": result.get("blockingJobs") or [],
+        "next_steps": [
+            "Wait for the blocking job to finish (workstream_get_job), then resubmit.",
+            "Only if the jobs may run at the same time on this branch, resubmit "
+            "with concurrent_on_branch=true.",
+        ],
+    }
 
 
 def _collision_rejection(descriptor: dict) -> dict:

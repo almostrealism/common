@@ -1117,6 +1117,9 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
      *
      * @param workstreamId the workstream identifier
      * @return a (possibly empty) list of distinct running or pending job IDs
+     * @throws io.flowtree.controller.JobStateUnavailableException when the
+     *         store cannot list the workstream's jobs: a caller deciding on the
+     *         answer (the submission gate, the archive offer) must fail closed
      */
     public List<String> getInFlightJobIds(String workstreamId) {
         Set<JobCompletionEvent.Status> inFlight = EnumSet.of(

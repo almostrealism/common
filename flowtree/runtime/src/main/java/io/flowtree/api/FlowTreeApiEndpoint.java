@@ -30,7 +30,6 @@ import io.flowtree.jobs.JobDeliverable;
 import io.flowtree.jobs.CompletionListenerFanout;
 import io.flowtree.jobs.JobCompletionEvent;
 import io.flowtree.jobs.McpConfigBuilder;
-import io.flowtree.jobs.PostCompletionCommandValidator;
 import io.flowtree.jobs.agent.PhaseConfigBundle;
 import io.flowtree.msg.NodeProxy;
 import org.almostrealism.io.ConsoleFeatures;
@@ -53,6 +52,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import io.flowtree.controller.FlowTreeController;
 import io.flowtree.controller.JobLifecycleRecorder;
+import io.flowtree.controller.JobStateUnavailableException;
 import io.flowtree.github.GitHubProxyHandler;
 import io.flowtree.github.PullRequest;
 import io.flowtree.github.RunnerMonitor;
@@ -210,6 +210,9 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
     /** Starts a workstream's settled CI on job completion and on demand. */
     private final SettledCiHandler settledCiHandler;
 
+    /** Admits at most one job in flight per repository branch; see {@link BranchSubmissionGate}. */
+    private final BranchSubmissionGate branchGate;
+
     /** Answers {@code GET /api/runners/select} and {@code GET /api/runners} for CI. */
     private final RunnerQueryHandler runnerQueryHandler;
 
@@ -363,6 +366,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
             Map<String, SlackNotifier> notifiersByWorkspace) {
         super(port);
         this.notifiers = new NotifierRegistry(primaryNotifier, notifiersByWorkspace);
+        this.branchGate = new BranchSubmissionGate(notifiers);
         this.memory = new MemoryIntegration(notifiers);
         notifiers.addCompletionListener(memory);
         this.githubProxyHandler = new GitHubProxyHandler(githubOrgTokens);
@@ -606,8 +610,13 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         if (store == null) return;
 
         Set<String> pendingIds = new HashSet<>();
-        for (PendingJob job : store.getPendingJobs(null)) {
-            pendingIds.add(job.jobId());
+        try {
+            for (PendingJob job : store.getPendingJobs(null)) {
+                pendingIds.add(job.jobId());
+            }
+        } catch (JobStateUnavailableException e) {
+            warn("Pending jobs were not re-dispatched: " + e.getMessage());
+            return;
         }
         int recovered = pendingJobRecovery.recover(pendingIds,
                 factory -> delayedJobs.submit(factory, 0));
@@ -920,6 +929,13 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      * {@code settledCi} — see {@link SettledCiHandler}. The branch's work is coordinated on that
      * workstream and the companion-PR mechanism.</p>
      *
+     * <p>A coding-agent job is refused while another job on the same repository
+     * branch is active or pending, whatever workstream holds it, unless the body
+     * sets {@code concurrentOnBranch}; the refusal is a skip with
+     * {@code refusal: "collision"} naming the blocking jobs. The check and the
+     * reservation are atomic, and the reservation is held for the whole of this
+     * call; see {@link BranchSubmissionGate}.</p>
+     *
      * @param body             the request body, or {@code null} when it could not be read
      * @param pathWorkstreamId the workstream identifier from the URL path (fallback)
      * @param byPerson         whether a person's Slack command submitted the job in-process
@@ -927,6 +943,23 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      * @return JSON response with {@code ok}, {@code jobId}, and {@code workstreamId}
      */
     private Response handleSubmit(String body, String pathWorkstreamId, boolean byPerson) {
+        try (BranchSubmissionGate.Claim claim = branchGate.claim()) {
+            return handleSubmit(body, pathWorkstreamId, byPerson, claim);
+        }
+    }
+
+    /**
+     * Handles a submission while holding a claim on the branch gate; see
+     * {@link #handleSubmit(String, String, boolean)}.
+     *
+     * @param body             the request body, or {@code null} when it could not be read
+     * @param pathWorkstreamId the workstream identifier from the URL path (fallback)
+     * @param byPerson         whether a person's Slack command submitted the job in-process
+     * @param claim            the claim that reserves the job's branch, released by the caller
+     * @return JSON response with {@code ok}, {@code jobId}, and {@code workstreamId}
+     */
+    private Response handleSubmit(String body, String pathWorkstreamId, boolean byPerson,
+                                  BranchSubmissionGate.Claim claim) {
         if (body == null) {
             return errorResponse("Failed to read request body");
         }
@@ -1063,6 +1096,16 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
                     "application/json", json);
         }
 
+        // One job in flight per branch, decided before any guard below records anything.
+        if (!shellJob) {
+            BranchSubmissionGate.Refusal refusal = claim.reserve(workstream, bodyRepoUrl, targetBranch,
+                    JsonFieldExtractor.extractBoolean(body, "concurrentOnBranch"));
+            if (refusal != null) {
+                log("Refused job submission on workstream " + workstreamId + ": " + refusal.reason());
+                return newFixedLengthResponse(Response.Status.OK, "application/json", refusal.toJson());
+            }
+        }
+
         // Remediation passes are gated per PR, after the no-server/no-agents
         // rejections above: the gate counts the pass and records it as dispatched,
         // so a pass recorded but never queued would make a retry look like a repeat.
@@ -1080,15 +1123,9 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         String repoUrl = bodyRepoUrl;
         String baseBranch = JsonFieldExtractor.extractString(body, "baseBranch");
         String jobDescription = JsonFieldExtractor.extractString(body, "description");
-        boolean protectTestFiles = JsonFieldExtractor.extractBoolean(body, "protectTestFiles");
-        boolean enforceChanges = JsonFieldExtractor.extractBoolean(body, "enforceChanges");
-        int maxDeduplicationPasses = JsonFieldExtractor.extractInt(body, "maxDeduplicationPasses");
         boolean autoCreatePr = JsonFieldExtractor.extractBoolean(body, "autoCreatePr");
         boolean createPrAsDraft = JsonFieldExtractor.extractBoolean(body, "createPrAsDraft");
         String postCompletionCommand = JsonFieldExtractor.extractString(body, "postCompletionCommand");
-        String postCompletionWorkingDir = JsonFieldExtractor.extractString(body, "postCompletionWorkingDir");
-        int postCompletionTimeoutSeconds = JsonFieldExtractor.extractInt(body, "postCompletionTimeoutSeconds");
-        int maxPostCompletionPasses = JsonFieldExtractor.extractInt(body, "maxPostCompletionPasses");
         int delaySeconds = JsonFieldExtractor.extractInt(body, "delaySeconds");
 
         // No bypass exists for any of these checks; see TestExecutionLimitsSubmissionValidator.
@@ -1097,14 +1134,6 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         if (testLimitsRejection != null) {
             return testLimitsRejection;
         }
-        int clampedTimeoutSeconds =
-                PostCompletionCommandValidator.clampTimeoutSeconds(postCompletionTimeoutSeconds);
-        if (clampedTimeoutSeconds != postCompletionTimeoutSeconds) {
-            log("Clamping postCompletionTimeoutSeconds from " + postCompletionTimeoutSeconds
-                    + " to " + clampedTimeoutSeconds + " for workstream " + workstreamId);
-            postCompletionTimeoutSeconds = clampedTimeoutSeconds;
-        }
-
         if (shellJob) {
             return shellCommandSubmissionHandler().handle(workstream, command, targetBranch, repoUrl,
                     requiredLabels, delaySeconds, selfNotify);
@@ -1128,98 +1157,8 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
             factory.setDefaultWorkspacePath(listener.getDefaultWorkspacePath());
         }
 
-        // Test file protection
-        if (protectTestFiles) factory.setProtectTestFiles(true);
-
-        // Enforcement mode (require code changes or loop)
-        if (enforceChanges) factory.setEnforceChanges(true);
-
-        // Cap on enforce-changes re-runs; 0 is meaningful (report an empty
-        // result DEGRADED without re-running), so presence decides, not value.
-        if (JsonFieldExtractor.hasField(body, "maxEnforceChangesRetries")) {
-            int maxEnforceChangesRetries = JsonFieldExtractor.extractInt(body, "maxEnforceChangesRetries");
-            if (maxEnforceChangesRetries < 0) {
-                return errorResponse("maxEnforceChangesRetries must not be negative");
-            }
-            factory.setMaxEnforceChangesRetries(maxEnforceChangesRetries);
-        }
-
-        String deliverable = JsonFieldExtractor.extractString(body, "deliverable");
-        if (deliverable != null && !deliverable.isEmpty()) {
-            try {
-                factory.setDeliverable(JobDeliverable.parse(deliverable));
-            } catch (IllegalArgumentException e) {
-                return errorResponse(e.getMessage());
-            }
-        }
-
-        // Deduplication mode (local inline session or spawn follow-up job)
-        if (deduplicationMode != null && !deduplicationMode.isEmpty()) {
-            factory.setDeduplicationMode(deduplicationMode);
-        }
-        if (maxDeduplicationPasses > 0) {
-            factory.setMaxDeduplicationPasses(maxDeduplicationPasses);
-        }
-        // Organizational placement — disabled by default; opt in explicitly
-        if (JsonFieldExtractor.hasField(body, "enforceOrganizationalPlacement"))
-            factory.setEnforceOrganizationalPlacement(
-                    JsonFieldExtractor.extractBoolean(body, "enforceOrganizationalPlacement"));
-        // Object-oriented and HPC design reviews — enabled by default; false switches one off
-        if (JsonFieldExtractor.hasField(body, "objectOrientedReviewEnabled"))
-            factory.setObjectOrientedReviewEnabled(
-                    JsonFieldExtractor.extractBoolean(body, "objectOrientedReviewEnabled"));
-        if (JsonFieldExtractor.hasField(body, "hpcDesignReviewEnabled"))
-            factory.setHpcDesignReviewEnabled(
-                    JsonFieldExtractor.extractBoolean(body, "hpcDesignReviewEnabled"));
-        // Retrospective phase — disabled by default; opt in explicitly
-        if (JsonFieldExtractor.hasField(body, "retrospectiveEnabled"))
-            factory.setRetrospectiveEnabled(
-                    JsonFieldExtractor.extractBoolean(body, "retrospectiveEnabled"));
-        // Falsification phase — disabled by default; opt in explicitly
-        if (JsonFieldExtractor.hasField(body, "falsificationEnabled"))
-            factory.setFalsificationEnabled(
-                    JsonFieldExtractor.extractBoolean(body, "falsificationEnabled"));
-        // Collaboration with a peer agent — disabled by default; opt in explicitly
-        if (JsonFieldExtractor.hasField(body, "collaborative"))
-            factory.setCollaborative(JsonFieldExtractor.extractBoolean(body, "collaborative"));
-        // Per-job values override the workstream defaults already on the factory;
-        // zero wall-clock hours is meaningful, so presence marks the override.
-        if (JsonFieldExtractor.hasField(body, "useTmux"))
-            factory.setUseTmux(JsonFieldExtractor.extractBoolean(body, "useTmux"));
-        if (JsonFieldExtractor.hasField(body, "maxWallClockHours"))
-            factory.setMaxWallClockHours(JsonFieldExtractor.extractInt(body, "maxWallClockHours"));
-        // Operator grants: the controller reads them off the request body here
-        // and signs each with a secret the agent never sees; see OperatorGrants.
-        if (JsonFieldExtractor.hasField(body, "sensitiveFileProtectionEnabled"))
-            factory.setSensitiveFileProtectionEnabled(
-                    JsonFieldExtractor.extractBoolean(body, "sensitiveFileProtectionEnabled"));
-        List<String> acceptedResolutions = List.of();
-        if (JsonFieldExtractor.hasField(body, "acceptedMergeResolutions")) {
-            try {
-                acceptedResolutions =
-                        JsonFieldExtractor.extractStrictStringArray(body, "acceptedMergeResolutions");
-            } catch (IllegalArgumentException e) {
-                log("acceptedMergeResolutions ignored, so no merge resolution"
-                        + " will be accepted: " + e.getMessage());
-            }
-        }
-        factory.applyOperatorGrants(acceptedResolutions, System.getenv("AR_AGENT_BYPASS_SECRET"));
-        if (JsonFieldExtractor.hasField(body, "reviewEnabled"))
-            factory.setReviewEnabled(JsonFieldExtractor.extractBoolean(body, "reviewEnabled"));
-        int maxReviewPasses = JsonFieldExtractor.extractInt(body, "maxReviewPasses");
-        if (maxReviewPasses > 0) factory.setMaxReviewPasses(maxReviewPasses);
-        if (postCompletionCommand != null && !postCompletionCommand.isEmpty()) {
-            factory.setPostCompletionCommand(postCompletionCommand);
-            if (postCompletionWorkingDir != null && !postCompletionWorkingDir.isEmpty()) {
-                factory.setPostCompletionWorkingDir(postCompletionWorkingDir);
-            }
-            if (postCompletionTimeoutSeconds > 0) {
-                factory.setPostCompletionTimeoutSeconds(postCompletionTimeoutSeconds);
-            }
-            if (maxPostCompletionPasses > 0) {
-                factory.setMaxPostCompletionPasses(maxPostCompletionPasses);
-            }
-        }
+        String overrideError = new JobRequestOverrides(body, workstreamId).applyTo(factory);
+        if (overrideError != null) return errorResponse(overrideError);
 
         // Required labels for Node routing (e.g., {"platform": "macos"}), resolved and checked above.
         for (Map.Entry<String, String> entry : requiredLabels.entrySet()) {

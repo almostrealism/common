@@ -20,6 +20,7 @@ import io.flowtree.controller.JobStatsStore;
 import io.flowtree.controller.RemediationBudgetGuard;
 import io.flowtree.controller.RemediationStateStore;
 import io.flowtree.jobs.CodingAgentJobFactory;
+import io.flowtree.jobs.JobCompletionEvent;
 import io.flowtree.workstream.Workstream;
 import org.junit.After;
 import org.junit.Assert;
@@ -181,6 +182,7 @@ public class RemediationGateSubmitTest extends FlowTreeApiSubmitTestBase {
 
         String personJob = ((CodingAgentJobFactory) server.queued.get(0)).getTaskId();
         remediationStore.completeJob(personJob, WORKSTREAM_ID, "fix/some-branch", "c-person", true);
+        endpoint.completeJob(WORKSTREAM_ID, JobCompletionEvent.success(personJob, "review"));
         HttpURLConnection next = postRemediationPassFor("c-person");
         assertEquals(200, next.getResponseCode());
         String nextResponse = readBody(next);

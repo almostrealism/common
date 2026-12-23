@@ -34,6 +34,7 @@ import io.flowtree.controller.ActiveJob;
 import io.flowtree.controller.DailyAgentTime;
 import io.flowtree.controller.JobInterval;
 import io.flowtree.controller.JobRecord;
+import io.flowtree.controller.JobStateUnavailableException;
 import io.flowtree.controller.JobStatsStore;
 import io.flowtree.controller.PendingJob;
 import io.flowtree.controller.WeeklyStats;
@@ -306,17 +307,25 @@ class StatsQueryHandler {
      * @param workstreamId the workstream whose active jobs to list, or
      *                     {@code null} for every workstream
      * @return an HTTP response carrying a JSON array, empty when nothing is
-     *         running or no store is configured
+     *         running or no store is configured; a 503 carrying
+     *         {@code {"ok":false,"error":...}} when the store cannot be read,
+     *         so a failed query is never read as "no jobs"
      */
     Response handleActiveJobs(String workstreamId) {
         if (statsStore == null) {
             return NanoHTTPD.newFixedLengthResponse(Response.Status.OK,
                 "application/json", "[]");
         }
+        List<ActiveJob> active;
+        try {
+            active = statsStore.getActiveJobs(workstreamId);
+        } catch (JobStateUnavailableException e) {
+            return unavailable(e);
+        }
         Instant now = Instant.now();
         StringBuilder json = new StringBuilder("[");
         boolean first = true;
-        for (ActiveJob job : statsStore.getActiveJobs(workstreamId)) {
+        for (ActiveJob job : active) {
             if (!first) json.append(",");
             first = false;
             json.append(job.toJson(now, silentThreshold));
@@ -340,17 +349,24 @@ class StatsQueryHandler {
      * @param workstreamId the workstream whose pending jobs to list, or
      *                     {@code null} for every workstream
      * @return an HTTP response carrying a JSON array, empty when nothing is
-     *         pending or no store is configured
+     *         pending or no store is configured; a 503 carrying
+     *         {@code {"ok":false,"error":...}} when the store cannot be read
      */
     Response handlePendingJobs(String workstreamId) {
         if (statsStore == null) {
             return NanoHTTPD.newFixedLengthResponse(Response.Status.OK,
                 "application/json", "[]");
         }
+        List<PendingJob> pending;
+        try {
+            pending = statsStore.getPendingJobs(workstreamId);
+        } catch (JobStateUnavailableException e) {
+            return unavailable(e);
+        }
         Instant now = Instant.now();
         StringBuilder json = new StringBuilder("[");
         boolean first = true;
-        for (PendingJob job : statsStore.getPendingJobs(workstreamId)) {
+        for (PendingJob job : pending) {
             if (!first) json.append(",");
             first = false;
             json.append(job.toJson(now, lostThreshold));
@@ -379,11 +395,19 @@ class StatsQueryHandler {
      * is configured, so a controller without job stats reads as "nothing in
      * flight" rather than failing the drain's probe.</p>
      *
-     * @return an HTTP response carrying the in-flight count object
+     * @return an HTTP response carrying the in-flight count object, or a 503
+     *         when the store cannot be read, so a drain never mistakes a failed
+     *         query for "nothing in flight"
      */
     Response handleInFlight() {
-        int active = statsStore == null ? 0 : statsStore.getActiveJobs(null).size();
-        int pending = statsStore == null ? 0 : statsStore.getPendingJobs(null).size();
+        int active;
+        int pending;
+        try {
+            active = statsStore == null ? 0 : statsStore.getActiveJobs(null).size();
+            pending = statsStore == null ? 0 : statsStore.getPendingJobs(null).size();
+        } catch (JobStateUnavailableException e) {
+            return unavailable(e);
+        }
         String json = "{\"active\":" + active
                 + ",\"pending\":" + pending
                 + ",\"total\":" + (active + pending) + "}";
@@ -629,4 +653,15 @@ class StatsQueryHandler {
         JsonFieldExtractor.appendDoubleMapJson(json, keyName, costMap);
     }
 
+
+    /**
+     * Builds the 503 response for a job listing the store could not answer.
+     *
+     * @param e why the jobs could not be listed
+     * @return the response
+     */
+    private static Response unavailable(JobStateUnavailableException e) {
+        return NanoHTTPD.newFixedLengthResponse(Response.Status.SERVICE_UNAVAILABLE, "application/json",
+                "{\"ok\":false,\"error\":\"" + JsonFieldExtractor.escapeJson(e.getMessage()) + "\"}");
+    }
 }

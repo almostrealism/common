@@ -664,24 +664,35 @@ public class GitHubProxyHandler implements ConsoleFeatures {
      * request is {@link PullRequest#isFromOtherRepository left out}. Missing
      * token or transport failure returns {@code null}.
      *
+     * <p>The listing is read page by page until a page comes back short, so a
+     * branch with more than {@link #PULL_REQUEST_PAGE_SIZE} pull requests is
+     * listed whole. A page that cannot be read, or a listing longer than
+     * {@link #MAX_PULL_REQUEST_PAGES} pages, makes the answer {@code null}
+     * rather than a truncated list that would look complete.</p>
+     *
      * @param ownerRepo the {@code owner/repo} path component
      * @param branch    the head branch name
      * @return the branch's pull requests (empty when it has none), or
-     *         {@code null} when GitHub could not be asked
+     *         {@code null} when GitHub could not be asked for all of them
      */
     public List<PullRequest> listPullRequestsForBranch(String ownerRepo, String branch) {
         if (ownerRepo == null || branch == null || branch.isEmpty()) return null;
         String owner = ownerRepo.substring(0, Math.max(0, ownerRepo.indexOf('/')));
-        JsonNode listing = queryPullRequests(ownerRepo, "state=all&per_page=" + PULL_REQUEST_PAGE_SIZE
-                + "&sort=updated&direction=desc&head="
-                + URLEncoder.encode(owner + ":" + branch, StandardCharsets.UTF_8));
-        if (listing == null || !listing.isArray()) return null;
+        String query = "state=all&per_page=" + PULL_REQUEST_PAGE_SIZE + "&sort=updated&direction=desc&head="
+                + URLEncoder.encode(owner + ":" + branch, StandardCharsets.UTF_8);
         List<PullRequest> prs = new ArrayList<>();
-        for (JsonNode node : listing) {
-            PullRequest pr = new PullRequest(node);
-            if (!pr.isFromOtherRepository(ownerRepo)) prs.add(pr);
+        for (int page = 1; page <= MAX_PULL_REQUEST_PAGES; page++) {
+            JsonNode listing = queryPullRequests(ownerRepo, query + "&page=" + page);
+            if (listing == null || !listing.isArray()) return null;
+            for (JsonNode node : listing) {
+                PullRequest pr = new PullRequest(node);
+                if (!pr.isFromOtherRepository(ownerRepo)) prs.add(pr);
+            }
+            if (listing.size() < PULL_REQUEST_PAGE_SIZE) return prs;
         }
-        return prs;
+        log("Pull requests of " + ownerRepo + " branch " + branch + " exceed " + MAX_PULL_REQUEST_PAGES
+                + " pages; treating the listing as unreadable");
+        return null;
     }
 
     /**
@@ -1361,6 +1372,9 @@ public class GitHubProxyHandler implements ConsoleFeatures {
         }
         return RunnerListing.of(runners);
     }
+
+    /** Hard cap on a branch's pull-request listing pages, a safety net against an endless paginator. */
+    private static final int MAX_PULL_REQUEST_PAGES = 10;
 
     /** Hard cap on runner listing pages, a safety net against an endless paginator. */
     private static final int MAX_RUNNER_PAGES = 50;

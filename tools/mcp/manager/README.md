@@ -660,6 +660,15 @@ caller decision, not a capability escalation, so an in-flight agent may set it. 
 removed `queue_behind_inflight` flag, whose name promised the queueing it never did, is
 refused by name.
 
+This guard is the early, readable refusal. The controller enforces the same rule itself,
+atomically, for every submission source (this tool, CI, schedules, Slack commands): its
+`BranchSubmissionGate` refuses a coding-agent job while another job on the same repository
+branch is active or pending — a `LOST` or `UNRESPONSIVE` job included — whichever workstream
+holds that branch, as its own branch or as a dependent repository's. The tool forwards
+`concurrent_on_branch` as `concurrentOnBranch`, the only way past the controller's check,
+and reports the controller's refusal as `ok=False` with `refusal: "collision"` and the
+`blocking_jobs`.
+
 ### Submission preflight
 
 Before anything is sent to the controller, `workstream_submit_task` also refuses a job

@@ -783,50 +783,20 @@ public class JobStatsStore extends ControllerDatabase {
     }
 
     /**
-     * Returns every job still recorded as running, newest first.
-     *
-     * <p>A job qualifies when its status is {@code STARTED} and it has no
-     * completion timestamp. Both conditions are checked rather than just the
-     * status so a row left inconsistent by a crash mid-write is still
-     * reported.</p>
+     * Returns every job still recorded as running, newest first: status
+     * {@code STARTED} and no completion timestamp.
      *
      * @param workstreamId restrict to one workstream, or {@code null} for all
-     * @return the active jobs, or an empty list when none or the store is
-     *         unavailable
+     * @return the active jobs, empty only when none is running
+     * @throws JobStateUnavailableException when the store is not open or the
+     *         query fails; a failed query is never reported as "no jobs"
      */
     public synchronized List<ActiveJob> getActiveJobs(String workstreamId) {
-        if (!isOpen()) return Collections.emptyList();
-
-        String sql = "SELECT job_id, workstream_id, started_at, heartbeat_at, description, node "
-            + "FROM job_timing WHERE status = 'STARTED' AND completed_at IS NULL"
-            + (workstreamId == null ? "" : " AND workstream_id = ?")
-            + " ORDER BY started_at DESC";
-
-        List<ActiveJob> result = new ArrayList<>();
-        try (PreparedStatement ps = connection().prepareStatement(sql)) {
-            if (workstreamId != null) ps.setString(1, workstreamId);
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    result.add(rowToActiveJob(rs));
-                }
-            }
+        try {
+            return inFlightQueries("active").active(workstreamId);
         } catch (SQLException e) {
-            warn("Failed to query active jobs: " + e.getMessage());
+            throw new JobStateUnavailableException("the active-job query failed: " + e.getMessage(), e);
         }
-        return result;
-    }
-
-    /** Constructs an {@link ActiveJob} from the current row of a result set. */
-    private static ActiveJob rowToActiveJob(ResultSet rs) throws SQLException {
-        Timestamp started = rs.getTimestamp("started_at");
-        Timestamp beat = rs.getTimestamp("heartbeat_at");
-        return new ActiveJob(
-                rs.getString("job_id"),
-                rs.getString("workstream_id"),
-                started == null ? null : started.toInstant(),
-                beat == null ? null : beat.toInstant(),
-                rs.getString("description"),
-                rs.getString("node"));
     }
 
     /**
@@ -869,50 +839,37 @@ public class JobStatsStore extends ControllerDatabase {
 
     /**
      * Returns every job the controller accepted but which has not yet started
-     * on any worker, newest submission first.
-     *
-     * <p>A job qualifies when its status is {@code SUBMITTED} and it has no
+     * on any worker, newest submission first: status {@code SUBMITTED} and no
      * completion timestamp. This is the query behind the pending/lost surface:
      * a {@link PendingJob} whose {@link PendingJob#isLost(Duration, Instant)}
-     * holds is a job that was accepted and never picked up.</p>
+     * holds is a job that was accepted and never picked up.
      *
      * @param workstreamId restrict to one workstream, or {@code null} for all
-     * @return the pending jobs, or an empty list when none or the store is
-     *         unavailable
+     * @return the pending jobs, empty only when none is waiting
+     * @throws JobStateUnavailableException when the store is not open or the
+     *         query fails; a failed query is never reported as "no jobs"
      */
     public synchronized List<PendingJob> getPendingJobs(String workstreamId) {
-        if (!isOpen()) return Collections.emptyList();
-
-        String sql = "SELECT job_id, workstream_id, submitted_at, submitted_by, "
-            + "required_labels, description "
-            + "FROM job_timing WHERE status = 'SUBMITTED' AND completed_at IS NULL"
-            + (workstreamId == null ? "" : " AND workstream_id = ?")
-            + " ORDER BY submitted_at DESC";
-
-        List<PendingJob> result = new ArrayList<>();
-        try (PreparedStatement ps = connection().prepareStatement(sql)) {
-            if (workstreamId != null) ps.setString(1, workstreamId);
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    result.add(rowToPendingJob(rs));
-                }
-            }
+        try {
+            return inFlightQueries("pending").pending(workstreamId);
         } catch (SQLException e) {
-            warn("Failed to query pending jobs: " + e.getMessage());
+            throw new JobStateUnavailableException("the pending-job query failed: " + e.getMessage(), e);
         }
-        return result;
     }
 
-    /** Constructs a {@link PendingJob} from the current row of a result set. */
-    private static PendingJob rowToPendingJob(ResultSet rs) throws SQLException {
-        Timestamp submitted = rs.getTimestamp("submitted_at");
-        return new PendingJob(
-                rs.getString("job_id"),
-                rs.getString("workstream_id"),
-                submitted == null ? null : submitted.toInstant(),
-                rs.getString("submitted_by"),
-                rs.getString("required_labels"),
-                rs.getString("description"));
+    /**
+     * Returns the in-flight job queries over the open connection.
+     *
+     * @param which which jobs are being listed, for the failure message
+     * @return the queries
+     * @throws JobStateUnavailableException when the store is not open
+     */
+    private InFlightJobQueries inFlightQueries(String which) {
+        if (!isOpen()) {
+            throw new JobStateUnavailableException("the job store is not open, so its " + which
+                    + " jobs cannot be listed", null);
+        }
+        return new InFlightJobQueries(connection());
     }
 
     /**
@@ -1091,9 +1048,9 @@ public class JobStatsStore extends ControllerDatabase {
     private JobRecord rowToJobRecord(ResultSet rs) throws SQLException {
         JobCompletionEvent.Status status = parseStatus(rs.getString("status"));
         PendingJob pending = status == JobCompletionEvent.Status.SUBMITTED
-                ? rowToPendingJob(rs) : null;
+                ? InFlightJobQueries.pendingJob(rs) : null;
         ActiveJob active = status == JobCompletionEvent.Status.STARTED
-                ? rowToActiveJob(rs) : null;
+                ? InFlightJobQueries.activeJob(rs) : null;
         Timestamp submitted = rs.getTimestamp("submitted_at");
         Instant submittedAt = submitted == null ? null : submitted.toInstant();
         String phase = rs.getString("phase");

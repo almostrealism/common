@@ -232,22 +232,8 @@ public class Workstream {
     /** Every canonical value {@link #setTrackerCapabilities(List)} stores. */
     public static final Set<String> TRACKER_CAPABILITIES = TrackerRoles.KNOWN;
 
-    /**
-     * Branch-name prefixes whose jobs may bypass the agent runtime's
-     * interactive permission prompts. Empty or unset means no branch may —
-     * which is the default, because the grant lets a session write the
-     * guardrails it runs under.
-     *
-     * <p>This exists so the policy is the workstream's own. Repositories have
-     * their own conventions for which branches are allowed to change their
-     * tooling — one names them {@code ci/}, another {@code infra/}, another
-     * has no such branch at all — and a platform that hard-coded any one of
-     * them would force every repository onto it. FlowTree supplies the
-     * mechanism and each workstream states the policy here.</p>
-     *
-     * @see #permitsAgentPermissionBypass(String)
-     */
-    private List<String> agentPermissionBypassBranches;
+    /** The branches whose jobs may bypass the agent runtime's permission prompts. */
+    private final PermissionBypassPolicy permissionBypass = new PermissionBypassPolicy();
 
     /**
      * Workstream-level default for {@code useTmux}: when {@code true},
@@ -513,6 +499,21 @@ public class Workstream {
     }
 
     /**
+     * Determines whether this workstream's jobs commit to {@code branch} of
+     * {@code repoUrl}: the branch is this workstream's default branch, and the
+     * repository is its own or one of its {@link #getDependentRepos()
+     * dependent repositories}, which are checked out on the same branch.
+     *
+     * @param repoUrl the repository URL to test; may be {@code null}
+     * @param branch  the branch name to test; may be {@code null}
+     * @return {@code true} when a job on this workstream commits to that branch
+     */
+    public boolean commitsTo(String repoUrl, String branch) {
+        if (branch == null || !branch.equals(defaultBranch)) return false;
+        return matchesRepo(repoUrl) || dependsOnRepo(repoUrl);
+    }
+
+    /**
      * Sets the git repository URL for automatic checkout.
      *
      * @param repoUrl the git clone URL (e.g., "https://github.com/owner/repo.git")
@@ -771,60 +772,35 @@ public class Workstream {
 
     /**
      * Returns the branch-name prefixes whose jobs may bypass the agent
-     * runtime's permission prompts.
+     * runtime's permission prompts; see {@link PermissionBypassPolicy}.
      *
      * @return the prefixes; empty when no branch is permitted
-     * @see #agentPermissionBypassBranches
      */
     public List<String> getAgentPermissionBypassBranches() {
-        if (agentPermissionBypassBranches == null) {
-            return Collections.emptyList();
-        }
-        return Collections.unmodifiableList(agentPermissionBypassBranches);
+        return permissionBypass.getPrefixes();
     }
 
     /**
      * Sets the branch-name prefixes whose jobs may bypass the agent runtime's
-     * permission prompts.
-     *
-     * <p>Blank entries are dropped rather than stored. An empty prefix is a
-     * prefix of every branch name, so keeping one would turn a typo or a
-     * trailing comma into a silent grant for the whole workstream — the one
-     * mistake this list must not be able to make.</p>
+     * permission prompts. Blank entries are dropped; see
+     * {@link PermissionBypassPolicy#setPrefixes(List)}.
      *
      * @param agentPermissionBypassBranches the prefixes, or {@code null} for none
      */
     public void setAgentPermissionBypassBranches(List<String> agentPermissionBypassBranches) {
-        List<String> copy = new ArrayList<>();
-        if (agentPermissionBypassBranches != null) {
-            for (String prefix : agentPermissionBypassBranches) {
-                if (prefix == null) continue;
-                String trimmed = prefix.trim();
-                if (trimmed.isEmpty()) continue;
-                copy.add(trimmed);
-            }
-        }
-        this.agentPermissionBypassBranches = copy;
+        permissionBypass.setPrefixes(agentPermissionBypassBranches);
     }
 
     /**
      * Returns whether a job targeting {@code branch} may bypass the agent
-     * runtime's interactive permission prompts.
-     *
-     * <p>True when {@code branch} starts with any configured prefix. A job
-     * with no target branch is never permitted: the grant is scoped to work
-     * that lands somewhere reviewable, and a branchless job has nowhere for
-     * the change to be reviewed.</p>
+     * runtime's interactive permission prompts; see
+     * {@link PermissionBypassPolicy#permits(String)}.
      *
      * @param branch the job's target branch; may be {@code null}
      * @return {@code true} when the bypass applies to this branch
      */
     public boolean permitsAgentPermissionBypass(String branch) {
-        if (branch == null || branch.isEmpty()) return false;
-        for (String prefix : getAgentPermissionBypassBranches()) {
-            if (branch.startsWith(prefix)) return true;
-        }
-        return false;
+        return permissionBypass.permits(branch);
     }
 
     /**

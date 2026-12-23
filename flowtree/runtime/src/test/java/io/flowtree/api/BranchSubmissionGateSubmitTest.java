@@ -1,0 +1,320 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package io.flowtree.api;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.flowtree.controller.JobStatsStore;
+import io.flowtree.jobs.JobCompletionEvent;
+import io.flowtree.workstream.Workstream;
+import org.junit.After;
+import org.junit.Assert;
+import org.junit.Before;
+import org.junit.Test;
+
+import java.io.File;
+import java.io.IOException;
+import java.net.HttpURLConnection;
+import java.nio.file.Files;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * Tests that {@code POST /api/submit} admits at most one job in flight per
+ * repository branch, atomically, whichever workstream the submission names.
+ *
+ * <p>Every submission source — a person's tool, CI, a schedule — reaches the
+ * controller through this one path, so these tests drive it over HTTP rather
+ * than a client-side pre-check that reads the job list and then submits.</p>
+ */
+public class BranchSubmissionGateSubmitTest extends FlowTreeApiSubmitTestBase {
+
+    /** Parses submission responses. */
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    /** The repository every workstream in this class commits to. */
+    private static final String REPO = "https://github.com/example-org/example-repo.git";
+
+    /** The branch the primary workstream works. */
+    private static final String BRANCH = "feature/one-at-a-time";
+
+    /** The primary workstream's identifier. */
+    private static final String WORKSTREAM_ID = "ws-gate";
+
+    /** The job statistics store wired into the endpoint. */
+    private JobStatsStore store;
+
+    /** The dispatch queue standing in for the FlowTree server. */
+    private QueueCapturingServer server;
+
+    /**
+     * Wires a job store and a server with one connected agent, and registers
+     * the primary workstream.
+     *
+     * @throws IOException if the store directory cannot be created
+     */
+    @Before
+    public void wire() throws IOException {
+        File dir = Files.createTempDirectory("branch-gate").toFile();
+        store = new JobStatsStore(new File(dir, "stats").getAbsolutePath());
+        store.initialize();
+        endpoint.setStatsStore(store);
+        notifier.setStatsStore(store);
+        server = new QueueCapturingServer();
+        endpoint.setServer(server);
+        register(WORKSTREAM_ID, REPO, BRANCH, null);
+    }
+
+    /** Closes the job store. */
+    @After
+    public void closeStore() {
+        if (store != null) store.close();
+    }
+
+    /**
+     * Many submissions for one workstream, released at the same instant from
+     * separate threads, enqueue exactly one job: the in-flight check and the
+     * reservation are one atomic step, so no two submissions both pass it.
+     *
+     * @throws Exception if a submission thread fails
+     */
+    @Test(timeout = 60000)
+    public void concurrentSubmissionsAcceptExactlyOne() throws Exception {
+        int submitters = 8;
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(submitters);
+        try {
+            List<Future<JsonNode>> results = new ArrayList<>();
+            for (int i = 0; i < submitters; i++) {
+                int n = i;
+                Callable<JsonNode> submit = () -> {
+                    start.await();
+                    return submit("{\"prompt\":\"work " + n + "\",\"workstreamId\":\"" + WORKSTREAM_ID + "\"}");
+                };
+                results.add(pool.submit(submit));
+            }
+            start.countDown();
+
+            int accepted = 0;
+            int refused = 0;
+            for (Future<JsonNode> result : results) {
+                JsonNode response = result.get(30, TimeUnit.SECONDS);
+                if (response.hasNonNull("jobId")) accepted++;
+                if ("collision".equals(response.path("refusal").asText())) refused++;
+            }
+            assertEquals("exactly one concurrent submission is accepted", 1, accepted);
+            assertEquals("every other one is refused as a collision", submitters - 1, refused);
+            assertEquals("exactly one job is enqueued", 1, server.queued.size());
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    /**
+     * A submission while a job is pending is refused, and the refusal names
+     * the blocking job and where to look it up.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 30000)
+    public void submissionWhileAJobIsPendingNamesTheBlockingJob() throws IOException {
+        String first = submit(body(WORKSTREAM_ID)).path("jobId").asText();
+        assertFalse(first.isEmpty());
+
+        JsonNode second = submit(body(WORKSTREAM_ID));
+        assertFalse("the second job is not accepted", second.hasNonNull("jobId"));
+        assertEquals("collision", second.path("refusal").asText());
+        String reason = second.path("reason").asText();
+        assertTrue(reason, reason.contains(first));
+        assertTrue(reason, reason.contains(WORKSTREAM_ID));
+        assertTrue(reason, reason.contains("/api/jobs/" + first));
+        assertEquals(first, second.path("blockingJobs").get(0).path("jobId").asText());
+        assertEquals(1, server.queued.size());
+    }
+
+    /**
+     * The explicit concurrent-on-branch choice admits a second job beside the
+     * one in flight.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 30000)
+    public void concurrentOnBranchAdmitsASecondJob() throws IOException {
+        assertTrue(submit(body(WORKSTREAM_ID)).hasNonNull("jobId"));
+        JsonNode second = submit("{\"prompt\":\"beside it\",\"workstreamId\":\"" + WORKSTREAM_ID
+                + "\",\"concurrentOnBranch\":true}");
+        assertTrue(second.toString(), second.hasNonNull("jobId"));
+        assertEquals(2, server.queued.size());
+    }
+
+    /**
+     * A job running on a workstream whose dependent repository is checked out
+     * on the same branch blocks a submission to the repository's own
+     * workstream, and the reverse: both commit to the same repository branch.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 30000)
+    public void dependentRepositoryWorkstreamSharesTheBranch() throws IOException {
+        register("ws-downstream", "https://github.com/example-org/downstream.git", BRANCH, REPO);
+        store.recordJobStarted("job-downstream", "ws-downstream", "downstream work", Instant.now());
+
+        JsonNode refused = submit(body(WORKSTREAM_ID));
+        Assert.assertEquals(refused.toString(), "collision", refused.path("refusal").asText());
+        assertTrue(refused.path("reason").asText().contains("job-downstream"));
+
+        store.recordJobCompleted("ws-downstream", JobCompletionEvent.success("job-downstream", "done"));
+        String upstreamJob = submit(body(WORKSTREAM_ID)).path("jobId").asText();
+        assertFalse(upstreamJob.isEmpty());
+
+        JsonNode reverse = submit(body("ws-downstream"));
+        Assert.assertEquals(reverse.toString(), "collision", reverse.path("refusal").asText());
+        assertTrue(reverse.path("reason").asText().contains(upstreamJob));
+    }
+
+    /**
+     * A second workstream registered on the same repository branch counts as
+     * the same branch.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 30000)
+    public void anotherWorkstreamOnTheSameBranchBlocks() throws IOException {
+        register("ws-twin", "git@github.com:example-org/example-repo.git", BRANCH, null);
+        store.recordJobStarted("job-twin", "ws-twin", "twin work", Instant.now());
+
+        JsonNode refused = submit(body(WORKSTREAM_ID));
+        Assert.assertEquals(refused.toString(), "collision", refused.path("refusal").asText());
+        assertTrue(refused.path("reason").asText().contains("job-twin"));
+    }
+
+    /**
+     * A job on another branch of the repository does not block.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 30000)
+    public void anotherBranchDoesNotBlock() throws IOException {
+        register("ws-other", REPO, "feature/elsewhere", null);
+        store.recordJobStarted("job-other", "ws-other", "other work", Instant.now());
+
+        assertTrue(submit(body(WORKSTREAM_ID)).hasNonNull("jobId"));
+    }
+
+    /**
+     * A job accepted long ago and never started (reported as {@code LOST})
+     * and a running job that has stopped heartbeating (reported as
+     * {@code UNRESPONSIVE}) still block: either can still take the branch.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 30000)
+    public void lostAndUnresponsiveJobsStillBlock() throws IOException {
+        Instant longAgo = Instant.now().minusSeconds(48 * 3600);
+        store.recordJobSubmitted("job-lost", WORKSTREAM_ID, "lost work", null, null, longAgo);
+        JsonNode refused = submit(body(WORKSTREAM_ID));
+        assertEquals("collision", refused.path("refusal").asText());
+        assertTrue(refused.path("reason").asText().contains("job-lost"));
+
+        store.recordJobCompleted(WORKSTREAM_ID, JobCompletionEvent.failed("job-lost", "lost work", "gone", null));
+        store.recordJobStarted("job-silent", WORKSTREAM_ID, "silent work", longAgo);
+        JsonNode silent = submit(body(WORKSTREAM_ID));
+        assertEquals("collision", silent.path("refusal").asText());
+        assertTrue(silent.path("reason").asText().contains("job-silent"));
+    }
+
+    /**
+     * A finished job does not block the next one.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 30000)
+    public void finishedJobDoesNotBlock() throws IOException {
+        store.recordJobStarted("job-done", WORKSTREAM_ID, "work", Instant.now().minusSeconds(60));
+        store.recordJobCompleted(WORKSTREAM_ID, JobCompletionEvent.success("job-done", "work"));
+
+        assertTrue(submit(body(WORKSTREAM_ID)).hasNonNull("jobId"));
+    }
+
+    /**
+     * When the job store cannot answer, whether a job is in flight is
+     * unknown, so the submission is refused rather than read as "no jobs".
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 30000)
+    public void unreadableJobStoreRefusesTheSubmission() throws IOException {
+        store.close();
+
+        JsonNode response = submit(body(WORKSTREAM_ID));
+        assertFalse(response.toString(), response.hasNonNull("jobId"));
+        assertEquals("collision", response.path("refusal").asText());
+        assertTrue(server.queued.isEmpty());
+    }
+
+    /**
+     * Registers a workstream with a git identity.
+     *
+     * @param id        the workstream identifier
+     * @param repoUrl   the repository it commits to
+     * @param branch    its branch
+     * @param dependent a dependent repository checked out on the same branch, or {@code null}
+     */
+    private void register(String id, String repoUrl, String branch, String dependent) {
+        Workstream ws = new Workstream(id, "C_" + id, "#" + id);
+        ws.setRepoUrl(repoUrl);
+        ws.setDefaultBranch(branch);
+        ws.setGitUserName("Test User");
+        ws.setGitUserEmail("test@example.com");
+        if (dependent != null) ws.setDependentRepos(List.of(dependent));
+        notifier.registerWorkstream(ws);
+    }
+
+    /**
+     * Returns a minimal submission body for a workstream.
+     *
+     * @param workstreamId the workstream
+     * @return the JSON body
+     */
+    private static String body(String workstreamId) {
+        return "{\"prompt\":\"work\",\"workstreamId\":\"" + workstreamId + "\"}";
+    }
+
+    /**
+     * Posts a submission and parses the response.
+     *
+     * @param json the request body
+     * @return the parsed response
+     * @throws IOException if the request fails
+     */
+    private JsonNode submit(String json) throws IOException {
+        HttpURLConnection conn = openPost("/api/submit", json);
+        String response = conn.getResponseCode() < 400 ? readBody(conn) : readErrorBody(conn);
+        return MAPPER.readTree(response);
+    }
+}

@@ -131,7 +131,14 @@ class TrackerQueryHandler {
      * Errors are {@code {"ok":false,"error":"..."}} with status 400 when a
      * field is missing or blank, 404 when {@code workstreamId} names no
      * registered workstream, and 502 when the tracker cannot be reached or
-     * refuses the claim.</p>
+     * fails the claim.</p>
+     *
+     * <p>The tracker refuses a claim with 409 when the workstream already holds
+     * an open, ready linked task: a workstream may hold one, because merging its
+     * pull request closes every such task. That refusal is a conflict the caller
+     * made, not a gateway failure, so it is passed through as 409
+     * {@code {"ok":false,"error":"...","workstream_id":"...","ready_task_id":"..."}},
+     * naming the task that holds the slot.</p>
      *
      * @param body          the request body, or {@code null} when there was none
      * @return the claimed task, or an error response
@@ -154,6 +161,9 @@ class TrackerQueryHandler {
         }
         try {
             TrackerService.Reply reply = tracker.claim(project, release, workstreamId);
+            if (reply.status() == Response.Status.CONFLICT.getRequestStatus()) {
+                return readySlotConflict(reply.body(), workstreamId);
+            }
             if (reply.status() >= 400) {
                 return failure(BAD_GATEWAY,
                         "tracker returned HTTP " + reply.status() + ": " + reply.body());
@@ -167,6 +177,34 @@ class TrackerQueryHandler {
         } catch (IOException e) {
             return failure(BAD_GATEWAY, "tracker claim failed: " + e.getMessage());
         }
+    }
+
+    /**
+     * Builds the 409 response for the tracker's ready-slot refusal, carrying its
+     * message, the workstream and the task holding the slot.
+     *
+     * @param trackerBody  the tracker's refusal body
+     * @param workstreamId the claiming workstream, used when the body does not name it
+     * @return the response
+     * @throws IOException when the response cannot be serialized
+     */
+    private static Response readySlotConflict(String trackerBody, String workstreamId) throws IOException {
+        JsonNode refusal;
+        try {
+            refusal = MAPPER.readTree(trackerBody == null ? "" : trackerBody);
+        } catch (IOException e) {
+            refusal = MAPPER.createObjectNode();
+        }
+        if (refusal == null) refusal = MAPPER.createObjectNode();
+        ObjectNode result = MAPPER.createObjectNode();
+        result.put("ok", false);
+        result.put("error", refusal.path("error").asText("tracker refused the claim: the workstream"
+                + " already holds an open, ready task"));
+        result.put("workstream_id", refusal.path("workstream_id").asText(workstreamId));
+        result.set("ready_task_id", refusal.hasNonNull("ready_task_id")
+                ? refusal.get("ready_task_id") : NullNode.getInstance());
+        return NanoHTTPD.newFixedLengthResponse(Response.Status.CONFLICT, "application/json",
+                MAPPER.writeValueAsString(result));
     }
 
     /**

@@ -63,8 +63,9 @@ import java.util.concurrent.Executors;
  * arrive. Requests for different workstreams need no ordering between them, so
  * the production executor ({@link #daemonSubmitter()}) runs them in parallel and
  * a slow prompt build for one workstream never delays another's reply.
- * Submissions from other sources reach {@code /api/submit} directly and are not
- * serialized with standard-job requests.</p>
+ * Submissions from every source, standard-job requests included, also pass the
+ * submission path's own branch gate, which refuses a second job on a branch
+ * atomically whatever its source.</p>
  *
  * @author Michael Murray
  * @see StandardJob

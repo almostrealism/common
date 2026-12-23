@@ -700,6 +700,25 @@ public class MergeArchiveOfferTest extends TestSuiteBase {
         assertEquals(Outcome.DUPLICATE, deliverClosed("d-store-fails", true).outcome());
     }
 
+    /**
+     * A job store that cannot answer (closed here, as after a failed open)
+     * leaves the job state unknown, so archiving is not offered: a failed
+     * query is never read as a workstream with no job running.
+     *
+     * @throws IOException if the store directory cannot be created
+     */
+    @Test(timeout = 30000)
+    public void unreadableJobStoreDoesNotOfferArchive() throws IOException {
+        attachStore(new JobStatsStore(storePath())).close();
+
+        Delivery delivery = deliverClosed("d-store-closed", true);
+
+        assertEquals(Outcome.POSTED, delivery.outcome());
+        MergeArchiveOffer offer = delivery.archiveOffer();
+        assertTrue(String.valueOf(offer), offer == null || offer.disposition() != Disposition.OFFERED);
+        assertFalse(posted.get(0), posted.get(0).contains("Archive it with"));
+    }
+
     /** A store whose pending-job query always fails. */
     private static final class FailsPendingQuery extends JobStatsStore {
         /**
