@@ -461,9 +461,9 @@ public class IndexProjectionProducerComputation
 	 *   <li>{@link ReduceAxis#IN}: the tangent of the output is the same projection of the
 	 *       input's tangent, which holds for every index projection.</li>
 	 *   <li>{@link ReduceAxis#OUT}: the weight is carried back to the input by the transpose
-	 *       of the projection, which for a projection that is a permutation is its inverse
-	 *       ({@link #inverseProjection}), and the input's own reduced delta takes it from
-	 *       there.</li>
+	 *       of the projection ({@link #transposeProjection}), which for a permutation is its
+	 *       inverse and for a subset places the weight at the subset's position among zeros,
+	 *       and the input's own reduced delta takes it from there.</li>
 	 * </ul>
 	 *
 	 * <p>The inputs after the projected collection only choose which position is read
@@ -489,7 +489,7 @@ public class IndexProjectionProducerComputation
 			return projectionOf(tangent);
 		}
 
-		CollectionProducer back = inverseProjection(weight == null
+		CollectionProducer back = transposeProjection(weight == null
 				? constant(getShape(), 1.0) : c(weight).reshape(getShape()));
 		if (back == null) return null;
 
@@ -510,17 +510,20 @@ public class IndexProjectionProducerComputation
 	}
 
 	/**
-	 * Returns the inverse of this projection applied to {@code values}, which have the
-	 * shape of this projection's output: the collection, in the shape of its input, that
-	 * this projection maps to {@code values}. Only a projection that is a permutation of
-	 * its input has an inverse, and only one that knows its inverse returns it; any other
-	 * returns {@code null}, and its {@link ReduceAxis#OUT} delta contracts the Jacobian.
+	 * Returns the transpose of this projection applied to {@code values}, which have the
+	 * shape of this projection's output: the collection, in the shape of its input, whose
+	 * element {@code i} is the sum of the values of every output that reads input element
+	 * {@code i}. For a projection that reads each input element once (a permutation) this is
+	 * the inverse; for one that reads some elements once and skips the rest (a subset) it is
+	 * the values at the positions they were read from, with zero everywhere else. Only a
+	 * projection that knows its transpose returns it; any other returns {@code null}, and
+	 * its {@link ReduceAxis#OUT} delta contracts the Jacobian.
 	 *
 	 * @param values a producer with the shape of this projection's output
-	 * @return the inverse projection of {@code values}, or {@code null} when this
-	 *         projection has no inverse it can express
+	 * @return the transpose of this projection applied to {@code values}, or {@code null}
+	 *         when this projection has no transpose it can express
 	 */
-	protected CollectionProducer inverseProjection(Producer<PackedCollection> values) {
+	protected CollectionProducer transposeProjection(Producer<PackedCollection> values) {
 		return null;
 	}
 }

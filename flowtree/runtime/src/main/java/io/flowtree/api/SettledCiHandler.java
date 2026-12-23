@@ -28,6 +28,7 @@ import io.flowtree.workstream.Workstream;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.function.Function;
+import org.almostrealism.io.JsonString;
 
 /**
  * Starts a workstream's settled CI — the merge-gating test run named by its
@@ -186,7 +187,7 @@ final class SettledCiHandler implements ConsoleFeatures {
                 log("No workstream for branch " + branch + "; its test run was not started");
             } else if (resolved.matchedAsDependentRepo()) {
                 json.append(",\"matchedAsDependentRepo\":true,\"workstreamId\":")
-                        .append(FlowTreeApiEndpoint.escapeJsonValue(resolved.workstream().getWorkstreamId()));
+                        .append(new JsonString(resolved.workstream().getWorkstreamId()));
             } else {
                 json.append(startWithoutReview(resolved.workstream(), branch));
             }
@@ -258,7 +259,7 @@ final class SettledCiHandler implements ConsoleFeatures {
         if (outcome == CiTrigger.Outcome.FAILED) {
             return NanoHTTPD.newFixedLengthResponse(Response.Status.INTERNAL_ERROR, "application/json",
                     "{\"ok\":false,\"started\":false,\"outcome\":\"FAILED\",\"error\":"
-                    + FlowTreeApiEndpoint.escapeJsonValue("Settled CI for workstream " + workstreamId
+                    + new JsonString("Settled CI for workstream " + workstreamId
                         + " branch " + branch + " could not be started: the branch head could not be"
                         + " read or GitHub refused the request")
                     + "}");
@@ -278,6 +279,6 @@ final class SettledCiHandler implements ConsoleFeatures {
      */
     private static Response error(Response.Status status, String message) {
         return NanoHTTPD.newFixedLengthResponse(status, "application/json",
-                "{\"ok\":false,\"error\":" + FlowTreeApiEndpoint.escapeJsonValue(message) + "}");
+                "{\"ok\":false,\"error\":" + new JsonString(message) + "}");
     }
 }
