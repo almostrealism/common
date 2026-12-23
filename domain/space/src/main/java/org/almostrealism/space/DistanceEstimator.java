@@ -50,12 +50,11 @@ public interface DistanceEstimator {
 	/**
 	 * Evaluates {@link #estimateDistance(Producer)} for a single ray. This is a convenience for
 	 * callers at a host boundary; code that estimates distances repeatedly, such as a march,
-	 * composes the producer form instead.
+	 * composes the producer form instead: each call builds and evaluates a new graph.
 	 *
 	 * @param r the ray to estimate against
 	 * @return an estimated distance value (may be an underestimate; negative values indicate no intersection)
 	 */
-	// TODO(review): DistanceEstimationLightingEngine still calls this per march step, building and evaluating a graph each time
 	default double estimateDistance(Ray r) {
 		return estimateDistance(CollectionFeatures.getInstance().cp(r)).evaluate().toDouble();
 	}

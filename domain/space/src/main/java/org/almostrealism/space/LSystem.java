@@ -189,6 +189,14 @@ public class LSystem implements CodeFeatures, ConsoleFeatures {
 	 * a length reduction into the path at every step, and each reduction becomes a separate
 	 * argument of the kernel that gathers the locations.</p>
 	 *
+	 * <p>Each turn still contributes computations that {@code Process.optimize} isolates, and
+	 * the concatenation that gathers the locations takes one kernel argument per isolated
+	 * computation. On a backend with a small argument limit (Metal) a long sequence therefore
+	 * exceeds the limit. Concatenation grouping is chosen when the graph is built,
+	 * in {@code CollectionConcatenateComputation.create}, rather than by the optimizer with the
+	 * compile context, and that framework defect is what this needs fixed; the graph here must
+	 * not be split by hand to work around it.</p>
+	 *
 	 * @param data the symbol sequence to interpret
 	 * @param d    the initial movement direction vector, whose length is the step length
 	 * @return the array of surfaces placed during interpretation
@@ -231,7 +239,6 @@ public class LSystem implements CodeFeatures, ConsoleFeatures {
 		}
 
 		if (!s.isEmpty()) {
-			// TODO(review): fails past the kernel argument limit for long sequences; each turn adds new rotation matrices as arguments
 			PackedCollection placed = concat(shape(s.size(), 3),
 					locations.toArray(new Producer[0])).evaluate();
 

@@ -504,12 +504,13 @@ for (RigidBody body : bodies) {
 ```java
 // Sphere implements DistanceEstimator
 public interface DistanceEstimator {
-    double estimateDistance(Ray r);
+    CollectionProducer estimateDistance(Producer<PackedCollection> ray);
+    default double estimateDistance(Ray r);  // evaluates the producer form once
 }
 
-// Used for ray marching algorithms
+// Ray marching composes the producer form, so a whole march is one graph
 Sphere sphere = new Sphere(...);
-double distance = sphere.estimateDistance(ray);
+CollectionProducer distance = sphere.estimateDistance(cp(ray));
 
 // Volume interface for solid regions
 public interface Volume<T> {

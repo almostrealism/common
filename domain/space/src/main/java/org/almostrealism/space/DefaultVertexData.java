@@ -89,6 +89,7 @@ public class DefaultVertexData implements Mesh.VertexData, CodeFeatures {
 		this.vertices = Vector.bank(points);
 		this.colors = RGB.bank(points);
 		this.texCoords = Pair.bank(points);
+		// TODO(review): zero triangles (e.g. a PLY point cloud) now fails here; the int[0][3] it replaced did not
 		this.triangles = new PackedCollection(shape(triangles, 3));
 	}
 

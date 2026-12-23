@@ -153,8 +153,9 @@ Notes on the declarations:
 
 Testing a ray against a surface, and the set of points-with-directions that results. The
 core intersection operation (`Intersectable.intersectAt`, returning a `ContinuousField`) is
-producer-valued; the host-valued members are `DistanceEstimator` in full (`estimateDistance`
-returns a `double`) and, on `ShadableSurface`, the `getShadeFront`/`getShadeBack` flags
+producer-valued, and so is `DistanceEstimator.estimateDistance(Producer)` (with a host
+`estimateDistance(Ray) : double` convenience that evaluates it); the host-valued members are,
+on `ShadableSurface`, the `getShadeFront`/`getShadeBack` flags
 (`boolean`) and `calculateBoundingSolid` (which returns a `BoundingSolid`).
 
 | Type | Declared as | Module (package) | Members |
@@ -163,7 +164,7 @@ returns a `double`) and, on `ShadableSurface`, the `getShadeFront`/`getShadeBack
 | `DiscreteField` | `extends NodeList<Producer<PackedCollection>>` | `compute/geometry` (`org.almostrealism.geometry`) | none of its own — a list of `Ray` producers |
 | `ContinuousField` | `extends DiscreteField, Gradient<PackedCollection>` | `compute/geometry` (`org.almostrealism.geometry`) | none of its own |
 | `ShadableSurface` | `extends ShadableCurve, Intersectable<PackedCollection>` | `domain/color` (`org.almostrealism.color`) | `getShadeFront`, `getShadeBack`, `calculateBoundingSolid` |
-| `DistanceEstimator` | interface (no supertype) | `domain/space` (`org.almostrealism.space`) | `estimateDistance(Ray) : double` |
+| `DistanceEstimator` | interface (no supertype) | `domain/space` (`org.almostrealism.space`) | `estimateDistance(Producer) : CollectionProducer`, `estimateDistance(Ray) : double` (default, evaluates the producer form) |
 
 Notes and the cross-links this family already carries:
 
@@ -177,16 +178,14 @@ Notes and the cross-links this family already carries:
 
 ### Gaps
 
-- **`DistanceEstimator` is "Similar to `Intersectable`" (its own javadoc) but stands alone and
-  is host-valued.** It returns a host `double estimateDistance(Ray r)` from a host `Ray`, while
-  `Intersectable.intersectAt` is producer-valued. Conceptually its "distance that could lead to
-  an intersection" is also what an `ImplicitSurface` yields (family 1), though neither of its
-  methods provides it alone: `getValueAt` is not in general a distance and `lipschitzBound()` is
-  a rate-of-change bound, and the conservative marching distance is the value divided by the
-  bound. `DistanceEstimator` is in `domain/space`, which
-  reaches `compute/geometry` transitively, so neither link would need a new dependency; the gap
-  is the host-valued signature (`double` + host `Ray`), which must be moved onto producers
-  before it can align with either `Intersectable` or `ImplicitSurface`.
+- **`DistanceEstimator` is "Similar to `Intersectable`" (its own javadoc) but stands alone.**
+  Its estimate is producer-valued (`estimateDistance(Producer)`), like `Intersectable.intersectAt`,
+  but it shares no supertype with `Intersectable` or `ImplicitSurface` (family 1). Conceptually
+  its "distance that could lead to an intersection" is also what an `ImplicitSurface` yields,
+  though neither of its methods provides it alone: `getValueAt` is not in general a distance and
+  `lipschitzBound()` is a rate-of-change bound, and the conservative marching distance is the
+  value divided by the bound. `DistanceEstimator` is in `domain/space`, which reaches
+  `compute/geometry` transitively, so neither link would need a new dependency.
 - **The position-function family (1) and the ray-intersection family (2) are parallel surface
   descriptions that do not meet.** An `ImplicitSurface` can be ray-marched, but it does not
   implement `Intersectable`. The blocker is contract, not module: `Intersectable.intersectAt`
