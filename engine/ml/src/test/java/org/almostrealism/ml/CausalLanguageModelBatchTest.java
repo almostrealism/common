@@ -20,6 +20,7 @@ import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.optimize.AdamOptimizer;
+import org.almostrealism.optimize.Dataset;
 import org.almostrealism.optimize.ModelOptimizer;
 import org.almostrealism.optimize.NegativeLogLikelihood;
 import org.almostrealism.optimize.TrainingResult;
@@ -216,6 +217,62 @@ public class CausalLanguageModelBatchTest extends TestSuiteBase
 		} finally {
 			Destroyable.destroy(List.of(emptyView, noBatches, few, view, batches, windows));
 		}
+	}
+
+	/**
+	 * Choosing explicitly what happens to the windows that do not fill a batch, through
+	 * {@link NextTokenDataset#batch(int, boolean)}, keeps the layout {@link NextTokenDataset#batch(int)}
+	 * yields: inputs of {@code (windows, seqLen)} token ids and targets of
+	 * {@code (windows * seqLen, vocab)} rows, one per position. Dropping the remainder yields only
+	 * whole batches; keeping it yields a smaller final sample in the same layout.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void dropLastChoiceKeepsModelLayout() {
+		int cap = 2 * BATCH + 1;
+		int[] tokens = tokens(new Random(23));
+		NextTokenDataset windows = new NextTokenDataset(tokens, 0, tokens.length, VOCAB, SEQ_LEN, STRIDE, cap);
+		Dataset<PackedCollection> whole = windows.batch(BATCH, true);
+		Dataset<PackedCollection> kept = windows.batch(BATCH, false);
+		try {
+			List<double[]> windowInputs = new ArrayList<>();
+			List<double[]> windowTargets = new ArrayList<>();
+			for (ValueTarget<PackedCollection> window : windows) {
+				windowInputs.add(window.getInput().toArray(0, SEQ_LEN));
+				windowTargets.add(window.getExpectedOutput().toArray(0, SEQ_LEN * VOCAB));
+			}
+
+			Assert.assertEquals(cap, windowInputs.size());
+			assertBatchSizes(whole, new int[] { BATCH, BATCH }, windowInputs, windowTargets);
+			assertBatchSizes(kept, new int[] { BATCH, BATCH, 1 }, windowInputs, windowTargets);
+		} finally {
+			Destroyable.destroy(List.of(kept, whole, windows));
+		}
+	}
+
+	/**
+	 * Requires a dataset to yield samples of the given numbers of consecutive windows, from the
+	 * first window on, each in the layout of a {@link CausalLanguageModel} of that many windows.
+	 *
+	 * @param batches       the batched dataset
+	 * @param sizes         the number of windows of every sample, in order
+	 * @param windowInputs  the input of every window, in order
+	 * @param windowTargets the target of every window, in order
+	 */
+	private void assertBatchSizes(Dataset<PackedCollection> batches, int[] sizes,
+								  List<double[]> windowInputs, List<double[]> windowTargets) {
+		int sample = 0;
+		int first = 0;
+		for (ValueTarget<PackedCollection> batch : batches) {
+			int size = sizes[sample];
+			Assert.assertArrayEquals(new int[] { size, SEQ_LEN }, batch.getInput().getShape().extent());
+			Assert.assertArrayEquals(new int[] { size * SEQ_LEN, VOCAB },
+					batch.getExpectedOutput().getShape().extent());
+			assertHoldsWindows(batch, first, size, windowInputs, windowTargets);
+			first += size;
+			sample++;
+		}
+
+		Assert.assertEquals(sizes.length, sample);
 	}
 
 	/**
@@ -452,9 +509,24 @@ public class CausalLanguageModelBatchTest extends TestSuiteBase
 	 */
 	private void assertHoldsWindows(ValueTarget<PackedCollection> batch, int first,
 									List<double[]> windowInputs, List<double[]> windowTargets) {
-		double[] input = batch.getInput().toArray(0, BATCH * SEQ_LEN);
-		double[] target = batch.getExpectedOutput().toArray(0, BATCH * SEQ_LEN * VOCAB);
-		for (int w = 0; w < BATCH; w++) {
+		assertHoldsWindows(batch, first, BATCH, windowInputs, windowTargets);
+	}
+
+	/**
+	 * Requires a batched sample to hold {@code size} consecutive windows from the given one,
+	 * wrapping after the last window.
+	 *
+	 * @param batch         the batched sample
+	 * @param first         the index of its first window
+	 * @param size          the number of windows the sample holds
+	 * @param windowInputs  the input of every window, in order
+	 * @param windowTargets the target of every window, in order
+	 */
+	private void assertHoldsWindows(ValueTarget<PackedCollection> batch, int first, int size,
+									List<double[]> windowInputs, List<double[]> windowTargets) {
+		double[] input = batch.getInput().toArray(0, size * SEQ_LEN);
+		double[] target = batch.getExpectedOutput().toArray(0, size * SEQ_LEN * VOCAB);
+		for (int w = 0; w < size; w++) {
 			int window = (first + w) % windowInputs.size();
 			for (int i = 0; i < SEQ_LEN; i++) {
 				Assert.assertEquals("window " + window + " input " + i,
