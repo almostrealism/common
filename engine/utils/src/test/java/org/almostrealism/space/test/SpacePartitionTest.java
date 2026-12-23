@@ -102,6 +102,33 @@ public class SpacePartitionTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A partition moved away from the origin intersects a loaded tree in its local space,
+	 * exactly as the linear search does: for a ray over the moved triangle, the loaded
+	 * tree and the unloaded partition must report the same hit point.
+	 */
+	@Test(timeout = 30000)
+	public void translatedLoadedTreeMatchesLinearSearch() {
+		SpacePartition<Triangle> linear = twoTriangles();
+		linear.setLocation(new Vector(10.0, 0.0, 0.0));
+
+		SpacePartition<Triangle> loaded = twoTriangles();
+		loaded.setLocation(new Vector(10.0, 0.0, 0.0));
+		loaded.loadTree();
+		Assert.assertNotNull(loaded.getTransform(true));
+
+		PackedCollection expected = linear.intersectAt(ray(10.2, 0.2, 5.0, 0.0, 0.0, -1.0))
+				.get(0).get().evaluate();
+		PackedCollection actual = loaded.intersectAt(ray(10.2, 0.2, 5.0, 0.0, 0.0, -1.0))
+				.get(0).get().evaluate();
+
+		Assert.assertNotNull(expected);
+		Assert.assertNotNull(actual);
+		for (int i = 0; i < 3; i++) {
+			Assert.assertEquals(expected.toDouble(i), actual.toDouble(i), 1e-5);
+		}
+	}
+
+	/**
 	 * Casts a ray straight down the Z axis from {@code (x, y, 5)} and asserts that
 	 * the partition reports the hit at {@code (x, y, 0)}, the plane of every test triangle.
 	 *
