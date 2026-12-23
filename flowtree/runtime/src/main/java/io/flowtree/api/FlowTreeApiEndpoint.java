@@ -79,6 +79,7 @@ import org.almostrealism.util.SmsOptOutRegistry;
 import io.flowtree.workstream.WorkspaceEntry;
 import io.flowtree.workstream.WorkspaceSecretEntry;
 import io.flowtree.submission.PhaseConfigResolver;
+import org.almostrealism.io.JsonString;
 
 /**
  * HTTP API endpoint for FlowTree orchestration.
@@ -271,7 +272,8 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      * picked up without reconstructing the handler.
      */
     private final ThroughputQueryHandler throughputQueryHandler =
-            new ThroughputQueryHandler(() -> statsQueryHandler.store(), badRequest);
+            new ThroughputQueryHandler(() -> statsQueryHandler.store(), () -> getMemoryIntegration().getLedger(),
+                    badRequest);
 
     /** The kill switch for automated submissions and its config endpoint. */
     private final AutomatedJobsSwitch automatedJobs = new AutomatedJobsSwitch();
@@ -370,6 +372,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
     public FlowTreeApiEndpoint(int port, SlackNotifier primaryNotifier,
             Map<String, SlackNotifier> notifiersByWorkspace) {
         super(port);
+        setTempFileManagerFactory(RequestSpool::new);
         this.notifiers = new NotifierRegistry(primaryNotifier, notifiersByWorkspace);
         this.memory = new MemoryIntegration(notifiers);
         this.registrations = new RegistrationEndpoints(notifiers, () -> tracker, bodyReader);
@@ -1412,23 +1415,10 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
     static Response persistFailureResponse(String operation) {
         return newFixedLengthResponse(Response.Status.INTERNAL_ERROR,
                 "application/json",
-                "{\"ok\":false,\"error\":" + escapeJsonValue(operation
+                "{\"ok\":false,\"error\":" + new JsonString(operation
                     + " applied in memory but the workstreams config could not be written to"
                     + " disk; the change is not durable and would be lost on restart. Retry.")
                 + "}");
-    }
-
-    /**
-     * Escapes a string as a JSON string value (with surrounding quotes).
-     * Shared by every handler in this package so the JSON shape produced by
-     * one endpoint is identical to the next; the escaping itself is
-     * {@link JsonFieldExtractor#escapeJson(String)}.
-     *
-     * @param s the string to escape
-     * @return the JSON-escaped quoted string
-     */
-    static String escapeJsonValue(String s) {
-        return "\"" + JsonFieldExtractor.escapeJson(s) + "\"";
     }
 
     /**

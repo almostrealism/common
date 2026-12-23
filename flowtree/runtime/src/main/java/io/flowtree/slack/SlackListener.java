@@ -1061,7 +1061,7 @@ public class SlackListener implements ConsoleFeatures {
 
         boolean submitted = submitJob(ws, args.trim(), null, null);
         if (submitted) {
-            ctx.respond(":arrow_forward: Task submitted: " + SlackNotifier.truncate(args.trim(), 100));
+            ctx.respond(":arrow_forward: Task submitted: " + new SlackText(args.trim()).truncated(100));
         }
     }
 
@@ -1201,7 +1201,7 @@ public class SlackListener implements ConsoleFeatures {
                     emoji = ":grey_question:";
                     statusText = "";
             }
-            sb.append("   ").append(emoji).append(" `").append(SlackNotifier.truncate(entry.getKey(), 8)).append("` - ");
+            sb.append("   ").append(emoji).append(" `").append(new SlackText(entry.getKey()).truncated(8)).append("` - ");
             sb.append(event.shortDescription(60)).append(statusText).append("\n");
             count++;
         }
