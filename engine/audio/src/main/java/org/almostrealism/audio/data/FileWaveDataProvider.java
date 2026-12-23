@@ -225,7 +225,8 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	 * @return the version
 	 */
 	private static Object headerVersion(String key) {
-		// TODO(review): past HEADER_VERSIONS paths, arbitrary eviction makes repeated sweeps re-probe headers never forgotten
+		// Past HEADER_VERSIONS paths, eviction makes repeated sweeps re-probe unforgotten headers;
+		// tracked by the tracker task to replace the static path caches with a library-owned cache
 		Object version = headerVersions.get(key);
 		if (version != null) return version;
 

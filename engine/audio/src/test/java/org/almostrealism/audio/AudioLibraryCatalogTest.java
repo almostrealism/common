@@ -29,7 +29,9 @@ import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -349,27 +351,19 @@ public class AudioLibraryCatalogTest extends TestSuiteBase {
 			}
 		};
 
-		AtomicReference<Throwable> failure = new AtomicReference<>();
-		AtomicReference<Object> submitted = new AtomicReference<>();
-		Thread first = new Thread(() -> {
-			try {
-				submitted.set(library.getDetails(held, false, AudioLibrary.BACKGROUND_PRIORITY));
-			} catch (Throwable e) {
-				failure.set(e);
-			}
-		}, "first-request");
+		FutureTask<CompletableFuture<WaveDetails>> first = new FutureTask<>(
+				() -> library.getDetails(held, false, AudioLibrary.BACKGROUND_PRIORITY));
 
 		try {
-			first.start();
+			new Thread(first, "first-request").start();
 			// A submission that does not read the identifier again never reaches the hold
 			holding.await(5, TimeUnit.SECONDS);
 			Assert.assertNotNull(library.getDetails(
 					new DynamicWaveDataProvider("other", SAMPLE_RATE), false, AudioLibrary.BACKGROUND_PRIORITY));
 			release.countDown();
-			first.join();
 
-			Assert.assertNull("a concurrent submission made the first request fail: " + failure.get(), failure.get());
-			Assert.assertNotNull("the first request was not submitted", submitted.get());
+			// get() rethrows, as an ExecutionException, any failure of the first request
+			Assert.assertNotNull("the first request was not submitted", first.get(30, TimeUnit.SECONDS));
 		} finally {
 			release.countDown();
 			library.stop(5);
