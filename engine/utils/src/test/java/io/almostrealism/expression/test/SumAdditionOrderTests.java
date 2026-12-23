@@ -152,4 +152,29 @@ public class SumAdditionOrderTests extends TestSuiteBase implements ExpressionFe
 		Assert.assertEquals(List.of("a", "b", "c", "d"), names(sum.flatten()));
 		Assert.assertEquals(List.of("a", "b", "c", "d"), names(sum.simplify().flatten()));
 	}
+
+	/**
+	 * Builds a sum node directly, bypassing the creation-time merge of nested sums, so that
+	 * {@link Sum#flatten()} is handed a sum that still holds another sum as a term.
+	 */
+	@SafeVarargs
+	private Sum<?> nested(Expression<? extends Number>... terms) {
+		return new Sum<Double>(terms) { };
+	}
+
+	/**
+	 * A floating-point sum holding a nested sum splices the nested terms in at the position
+	 * the nested sum occupied, recursively, while an integer sum lists the nested terms first.
+	 */
+	@Test(timeout = 30000)
+	public void nestedSumNodeFlattensByArithmetic() {
+		Sum<?> fpSum = nested(fp("a"), nested(fp("b"), nested(fp("c"), fp("d"))), fp("e"));
+		Assert.assertEquals(List.of("a", "b", "c", "d", "e"), names(fpSum.flatten()));
+
+		Sum<?> intSum = nested(integer("a"), nested(integer("b"), integer("c")), integer("d"));
+		Assert.assertEquals(List.of("b", "c", "a", "d"), names(intSum.flatten()));
+
+		Sum<?> flat = nested(fp("a"), fp("b"));
+		Assert.assertEquals(List.of("a", "b"), names(flat.flatten()));
+	}
 }
