@@ -277,10 +277,12 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 
 			for (EncodedMessage entry : entries) {
 				String key = entry.stringOf(ENTRY_KEY_FIELD);
-				CollectionDataReference reference =
-						CollectionDataReference.within(entry, ENTRY_COLLECTION_FIELD);
+				if (key == null) continue;
 
-				if (key != null && reference != null) {
+				CollectionDataReference reference =
+						CollectionDataReference.within(key, entry, ENTRY_COLLECTION_FIELD);
+
+				if (reference != null) {
 					weights.put(key, CollectionEncoder.decode(reference, weightFile, false));
 					recordEncoding(key, reference.getEncoding());
 				}
@@ -355,7 +357,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 
 			for (Collections.CollectionLibraryEntry entry : libraryData.getCollectionsList()) {
 				PackedCollection collection =
-						CollectionEncoder.decode(entry.getCollection(), true);
+						CollectionEncoder.decode(entry.getKey(), entry.getCollection(), true);
 
 				if (collection != null) {
 					weights.put(entry.getKey(), collection);
