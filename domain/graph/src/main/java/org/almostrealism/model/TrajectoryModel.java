@@ -304,6 +304,7 @@ public class TrajectoryModel implements TrainableModel, Learning, CodeFeatures {
 		List<String> trainable = new ArrayList<>();
 		List<Producer<PackedCollection>> targets = new ArrayList<>();
 		updates.forEach((name, update) -> {
+			// TODO(review): also skip a parameter the update is not isAppliedTo (master's freeze mechanism).
 			if (update.isEnabled()) {
 				trainable.add(name);
 				targets.add(cp(parameters.get(name)));

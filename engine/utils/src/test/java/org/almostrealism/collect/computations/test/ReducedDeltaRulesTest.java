@@ -528,6 +528,78 @@ public class ReducedDeltaRulesTest extends TestSuiteBase implements GradientTest
 	}
 
 	/**
+	 * A window of each row, {@code x[r, 1..2]}, carries the weight back to the elements it reads,
+	 * with zero for the elements it skips, and its input-reduced delta reads the tangent at the
+	 * same window; the output-reduced delta pads the weight rather than contracting the Jacobian
+	 * of the subset, so neither delta forms a computation larger than the input.
+	 */
+	@Test(timeout = 60000)
+	public void subsetWindow() {
+		int width = 2;
+		int start = 1;
+		PackedCollection input = new PackedCollection(shape(ROWS, ROW_SIZE)).randnFill();
+		PackedCollection gradient = new PackedCollection(shape(ROWS, width)).randnFill();
+		PackedCollection tangent = new PackedCollection(shape(ROWS, ROW_SIZE)).randnFill();
+		double[] g = gradient.toArray();
+		double[] t = tangent.toArray();
+
+		double[] out = new double[ROWS * ROW_SIZE];
+		double[] in = new double[ROWS * width];
+		for (int r = 0; r < ROWS; r++) {
+			for (int j = 0; j < width; j++) {
+				out[r * ROW_SIZE + start + j] = g[r * width + j];
+				in[r * width + j] = t[r * ROW_SIZE + start + j];
+			}
+		}
+
+		CollectionProducer target = cp(input);
+		CollectionProducer window = target.subset(shape(ROWS, width), 0, start);
+		assertMatches("out", out, evaluate(window.delta(target, ReduceAxis.OUT, cp(gradient))));
+		assertMatches("jacobian", out, evaluate(jacobianGradient(window, target, cp(gradient))));
+		assertMatches("in", in, evaluate(window.delta(target, ReduceAxis.IN, cp(tangent))));
+
+		long bound = target.getShape().getTotalSizeLong();
+		long outLargest = largestComputation(window.delta(target, ReduceAxis.OUT, cp(gradient)));
+		long inLargest = largestComputation(window.delta(target, ReduceAxis.IN, cp(tangent)));
+		Assert.assertTrue("out largest=" + outLargest + " bound=" + bound, outLargest <= bound);
+		Assert.assertTrue("in largest=" + inLargest + " bound=" + bound, inLargest <= bound);
+	}
+
+	/**
+	 * The rotation of each row by half its width, {@code [-x₂, x₁]} (the {@code rotate_half} of
+	 * rotary position embedding), concatenates two subsets of the same target. Each half of the
+	 * weight is carried back to the half of the row it was read from, negated for the half that
+	 * was negated, without the Jacobian of the concatenation or of either subset being formed.
+	 */
+	@Test(timeout = 60000)
+	public void concatenatedHalves() {
+		int half = ROW_SIZE / 2;
+		PackedCollection input = new PackedCollection(shape(ROWS, ROW_SIZE)).randnFill();
+		PackedCollection vector = new PackedCollection(shape(ROWS, ROW_SIZE)).randnFill();
+		double[] v = vector.toArray();
+
+		double[] out = new double[v.length];
+		double[] in = new double[v.length];
+		for (int r = 0; r < ROWS; r++) {
+			for (int i = 0; i < half; i++) {
+				out[r * ROW_SIZE + i] = v[r * ROW_SIZE + half + i];
+				out[r * ROW_SIZE + half + i] = -v[r * ROW_SIZE + i];
+				in[r * ROW_SIZE + i] = -v[r * ROW_SIZE + half + i];
+				in[r * ROW_SIZE + half + i] = v[r * ROW_SIZE + i];
+			}
+		}
+
+		CollectionProducer target = cp(input);
+		CollectionProducer first = target.subset(shape(ROWS, half), 0, 0);
+		CollectionProducer second = target.subset(shape(ROWS, half), 0, half);
+		CollectionProducer rotated = concat(1, second.minus(), first);
+		assertMatches("out", out, evaluate(rotated.delta(target, ReduceAxis.OUT, cp(vector))));
+		assertMatches("jacobian", out, evaluate(jacobianGradient(rotated, target, cp(vector))));
+		assertMatches("in", in, evaluate(rotated.delta(target, ReduceAxis.IN, cp(vector))));
+		assertReduced(rotated, target, cp(vector));
+	}
+
+	/**
 	 * Asserts that an element-wise function of the target has, on every axis, the derivative
 	 * computed on the host, and that its reduced deltas form no computation larger than the
 	 * function.
