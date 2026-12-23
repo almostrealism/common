@@ -5752,10 +5752,15 @@ jobs:
       needs.auto-review.result == 'success' &&
       needs.auto-review.outputs.staged == 'true'
     runs-on: ubuntu-latest
+    # Room to wait out deploy-rehearsal (its own limit is 90 minutes) when no
+    # review is coming and the settlement waits for it (SETTLE_AFTER_JOB).
+    timeout-minutes: 120
     permissions:
       contents: read
       # The remediation-cap status when the controller refuses the pass.
       statuses: write
+      # Reading this run's jobs, to wait for deploy-rehearsal (SETTLE_AFTER_JOB).
+      actions: read
     steps:
       - name: Checkout trusted scripts
         uses: actions/checkout@v4
@@ -5827,6 +5832,11 @@ jobs:
           # is marked settled-ci (ci: full tests). From the trusted needs
           # outputs, never the staged request; a failed gate in needs blocks it.
           SETTLE_WITHOUT_REVIEW: ${{ needs.auto-review.outputs.gates_passed == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && 'true' || 'false' }}
+          # deploy-rehearsal is not in needs (waiting for it would hold every
+          # review up to 90 minutes), so the settlement waits for it instead:
+          # only when no review is coming, and the test run starts only once it
+          # succeeded. Must equal the deploy-rehearsal job's name.
+          SETTLE_AFTER_JOB: "Deploy rehearsal"
           # Marked with the remediation-cap status when the controller refuses
           # this pass for the per-PR cap, so the pull request's label shows it,
           # and with the dependent-repo status when the controller skips it
