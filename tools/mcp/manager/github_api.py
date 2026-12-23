@@ -152,6 +152,102 @@ def _rate_limited_result(gh_status: int, gh_body, wrapper: dict) -> Optional[dic
     }
 
 
+# The fine-grained token permission each REST endpoint the tools call needs.
+# Each entry is (methods, path pattern, endpoint as GitHub documents it,
+# permission); the first entry whose method and pattern match is used. The
+# path is matched without its query string. On a public repository GitHub
+# answers most reads whatever the token grants, so a missing read permission
+# shows only on a private repository.
+_REPO = r"^/repos/[^/]+/[^/]+"
+ENDPOINT_PERMISSIONS = (
+    (("GET",), _REPO + r"/commits/[^/]+/check-runs$",
+     "GET /repos/{owner}/{repo}/commits/{ref}/check-runs", "Checks: Read-only"),
+    (("GET",), _REPO + r"/commits/[^/]+/status$",
+     "GET /repos/{owner}/{repo}/commits/{ref}/status", "Commit statuses: Read-only"),
+    (("GET",), _REPO + r"/actions/runs/\d+/jobs$",
+     "GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs", "Actions: Read-only"),
+    (("GET",), _REPO + r"/actions/(runs|workflows/[^/]+/runs)$",
+     "GET /repos/{owner}/{repo}/actions/runs", "Actions: Read-only"),
+    (("GET",), _REPO + r"/actions/.+$",
+     "GET /repos/{owner}/{repo}/actions/...", "Actions: Read-only"),
+    (("POST",), _REPO + r"/actions/.+$",
+     "POST /repos/{owner}/{repo}/actions/...", "Actions: Read and write"),
+    (("GET",), _REPO + r"/issues/\d+/comments$",
+     "GET /repos/{owner}/{repo}/issues/{number}/comments",
+     "Pull requests: Read-only (or Issues: Read-only)"),
+    (("POST",), _REPO + r"/issues/\d+/comments$",
+     "POST /repos/{owner}/{repo}/issues/{number}/comments",
+     "Pull requests: Read and write (or Issues: Read and write)"),
+    (("GET",), _REPO + r"/pulls(/.*)?$",
+     "GET /repos/{owner}/{repo}/pulls/...", "Pull requests: Read-only"),
+    (("POST", "PATCH", "PUT"), _REPO + r"/pulls(/.*)?$",
+     "{method} /repos/{owner}/{repo}/pulls/...", "Pull requests: Read and write"),
+    (("GET",), _REPO + r"/(branches/.+|rules/branches/.+)$",
+     "GET /repos/{owner}/{repo}/branches/{branch}", "Metadata: Read-only"),
+    (("GET",), _REPO + r"/contents/.*$",
+     "GET /repos/{owner}/{repo}/contents/{path}", "Contents: Read-only"),
+)
+
+
+def required_permission(method: str, path: str) -> Optional[tuple]:
+    """The endpoint and fine-grained token permission a REST request needs.
+
+    Args:
+        method: The HTTP method.
+        path: The GitHub API path, with or without a query string.
+
+    Returns:
+        ``(endpoint, permission)`` from :data:`ENDPOINT_PERMISSIONS`, or
+        ``None`` for a request the table does not cover.
+    """
+    bare = path.split("?", 1)[0]
+    for methods, pattern, endpoint, permission in ENDPOINT_PERMISSIONS:
+        if method.upper() in methods and re.match(pattern, bare):
+            return endpoint.replace("{method}", method.upper()), permission
+    return None
+
+
+def permission_error(method: str, path: str, error: dict) -> dict:
+    """Name the missing token permission in a GitHub ``403`` refusal.
+
+    GitHub's own message ("Resource not accessible by personal access token")
+    does not say which permission is missing. The proxy authenticates with
+    one token per org (``githubOrgs`` in the controller's
+    ``workstreams.yaml``), so a refusal is a setting of that token that has
+    to be changed once; retrying cannot help. The returned dict keeps the
+    caller's ``error`` text first and adds ``permission_error``,
+    ``endpoint``, ``missing_permission`` and ``repository``.
+
+    Args:
+        method: The HTTP method of the refused request.
+        path: The GitHub API path of the refused request.
+        error: The ``{"ok": False, "error": ...}`` dict for the refusal.
+
+    Returns:
+        ``error`` extended with the permission it lacks, or unchanged when
+        the endpoint is not in :data:`ENDPOINT_PERMISSIONS`.
+    """
+    needed = required_permission(method, path)
+    if needed is None:
+        return error
+    endpoint, permission = needed
+    parts = path.split("?", 1)[0].split("/")
+    repository = "/".join(parts[2:4]) if len(parts) > 3 else ""
+    owner = parts[2] if len(parts) > 2 else ""
+    return dict(
+        error,
+        error=(f"{error['error']}. {endpoint} needs the fine-grained token "
+               f"permission '{permission}' on {repository}; the controller's "
+               f"GitHub token for org '{owner}' (githubOrgs in workstreams.yaml) "
+               "does not grant it there. Grant it on that token once: retrying "
+               "will not help."),
+        permission_error=True,
+        endpoint=endpoint,
+        missing_permission=permission,
+        repository=repository,
+    )
+
+
 def _github_proxy_request(method: str, path: str, payload: dict = None,
                           org: str = None, timeout: int = 15) -> Optional[dict]:
     """Route a GitHub API request through the controller's proxy.
@@ -199,10 +295,12 @@ def _github_proxy_request(method: str, path: str, payload: dict = None,
             # be able to reach.
             if isinstance(gh_body, str):
                 return {"ok": True, "status": gh_status, "text": gh_body}
-        if isinstance(gh_body, dict):
-            msg = gh_body.get("message", "")
-            return {"ok": False, "error": f"GitHub returned HTTP {gh_status}: {msg}"}
-        return {"ok": False, "error": f"GitHub returned HTTP {gh_status}"}
+        msg = gh_body.get("message", "") if isinstance(gh_body, dict) else ""
+        error = {"ok": False,
+                 "error": f"GitHub returned HTTP {gh_status}" + (f": {msg}" if msg else "")}
+        if gh_status == 403:
+            return permission_error(method, path, error)
+        return error
     except HTTPError as e:
         try:
             err_body = e.read().decode("utf-8")

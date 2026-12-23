@@ -20,6 +20,7 @@ import io.flowtree.jobs.RestartGovernor;
 import io.flowtree.Server;
 import io.flowtree.api.FlowTreeApiEndpoint;
 import io.flowtree.jobs.CompletionListenerFanout;
+import io.flowtree.node.JobCustody;
 import io.flowtree.slack.NotifierRegistry;
 import io.flowtree.slack.SlackListener;
 import io.flowtree.slack.SlackNotifier;
@@ -27,6 +28,7 @@ import org.almostrealism.io.Alert;
 import org.almostrealism.io.AlertRecipients;
 import org.almostrealism.io.Console;
 
+import java.time.Instant;
 import java.util.Map;
 
 /**
@@ -61,10 +63,11 @@ public final class CompletionListenerFanoutWiring {
      * <p>Also starts the {@link LostJobRecovery} counterpart, which watches for
      * {@code SUBMITTED} jobs no worker ever started and escalates them (it never
      * blindly re-dispatches) through the same workstream channel plus an
-     * out-of-band alert. Whether a lost job is still queued on the controller or
-     * was already handed to a peer is read from the server's own
-     * {@link io.flowtree.node.NodeGroup}; a job still held by its requested
-     * submission delay is read from the endpoint and is not treated as lost.</p>
+     * out-of-band alert. Where a pending job sits — on the controller, with a
+     * connected worker, or nowhere — and whether a worker able to run it is free
+     * is read from the server's own {@link io.flowtree.node.NodeGroup} ({@link JobCustody});
+     * a job still held by its requested submission delay is read from the
+     * endpoint and is not treated as lost.</p>
      *
      * @param endpoint             the endpoint to attach the fan-out to
      * @param server               the server used to submit wake-up jobs
@@ -102,7 +105,8 @@ public final class CompletionListenerFanoutWiring {
             LostJobRecovery lostJobRecovery = new LostJobRecovery(statsStore,
                     registry::postWorkstreamNotice,
                     alertRecipients == null ? null : alertRecipients.sink(Alert.Severity.WARNING),
-                    taskId -> server.getNodeGroup().hasQueuedJob(taskId),
+                    job -> JobCustody.of(server.getNodeGroup(), job.jobId(),
+                            job.requiredLabelMap(), Instant.now()),
                     endpoint::isDispatchDeferred);
             lostJobRecovery.start();
 

@@ -22,8 +22,8 @@ import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.slack.NotifierRegistry;
 import io.flowtree.workstream.MailboxRegistry;
 import io.flowtree.workstream.WorkstreamMailbox;
+import io.flowtree.github.GitHubProxyHandler;
 
-import java.util.function.Function;
 
 /**
  * Handles {@code GET /api/workstreams/{id}/mailbox} for
@@ -70,8 +70,8 @@ public final class MailboxEndpointHandler {
     /** Holds the conversation being read. */
     private final MailboxRegistry mailboxes;
 
-    /** Builds a 400 error response with the given message. */
-    private final Function<String, Response> errorResponse;
+    /** Builds the 400 response for a rejected request. */
+    private final GitHubProxyHandler.ErrorResponder badRequest;
 
     /**
      * Constructs a handler bound to the given registries.
@@ -79,13 +79,13 @@ public final class MailboxEndpointHandler {
      * @param notifiers     the workspace notifier registry, used to resolve the
      *                      workstream
      * @param mailboxes     the workstream conversation registry
-     * @param errorResponse 400-error response factory
+     * @param badRequest    builds the 400 response for a rejected request
      */
     MailboxEndpointHandler(NotifierRegistry notifiers, MailboxRegistry mailboxes,
-                           Function<String, Response> errorResponse) {
+                           GitHubProxyHandler.ErrorResponder badRequest) {
         this.notifiers = notifiers;
         this.mailboxes = mailboxes;
-        this.errorResponse = errorResponse;
+        this.badRequest = badRequest;
     }
 
     /**
@@ -98,7 +98,7 @@ public final class MailboxEndpointHandler {
      */
     public Response handle(IHTTPSession session, String workstreamId) {
         if (notifiers.workstreamFor(workstreamId) == null) {
-            return errorResponse.apply("Unknown workstream: " + workstreamId);
+            return badRequest.respond("Unknown workstream: " + workstreamId);
         }
 
         return read(session, mailboxes.mailboxFor(workstreamId));

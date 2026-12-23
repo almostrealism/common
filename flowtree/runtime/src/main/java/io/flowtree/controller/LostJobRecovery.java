@@ -27,20 +27,46 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Predicate;
 
+import io.flowtree.node.JobCustody;
 import org.almostrealism.io.ConsoleFeatures;
 
 /**
  * Surfaces jobs the controller accepted but no worker ever started, so such a
- * loss can no longer sit silent for hours.
+ * loss can no longer sit silent for hours, while leaving alone the jobs that are
+ * only waiting their turn.
  *
  * <p>{@link StuckJobScanner} is this scanner's counterpart for jobs that <em>had</em>
  * started and then went silent. This one watches the other end of a job's life:
- * a {@code SUBMITTED} row that never became {@code STARTED}. Once it has waited
- * past {@link #lostThreshold()} — the same point at which the pending-job listing
- * labels it {@link PendingJob#LOST} — it is a job that was accepted and then
- * dropped on the floor, and nothing else in the system will ever say so.</p>
+ * a {@code SUBMITTED} row that never became {@code STARTED}.</p>
+ *
+ * <h2>Lost or waiting</h2>
+ *
+ * <p>The age of a pending job does not say whether it is lost. A job queued behind
+ * long-running work on the only workers that can run it waits for hours and then
+ * runs; a job handed to a worker that restarts a minute later is gone at once.
+ * Deciding by age alone escalates the first and, because the threshold had to be
+ * set long enough to spare it, discovers the second hours late, if anyone is still
+ * looking. So each scan asks the controller's group where every pending job is
+ * ({@link JobCustody}) and decides from that:</p>
+ *
+ * <ul>
+ *   <li>a job <b>no queue holds</b> ({@link JobCustody.Place#NOWHERE}) is lost, and is
+ *       escalated as soon as two consecutive scans find it so, whatever its age. The
+ *       second scan rides out a job that is merely between two queues — taken off one
+ *       and not yet recorded by the next — when a scan happens to look;</li>
+ *   <li>a job <b>held</b> on the controller or by a connected worker is escalated only
+ *       once it has waited past {@link #lostThreshold()} <em>and</em> is not
+ *       {@linkplain JobCustody#isWaitingItsTurn() waiting its turn} — that is, unless
+ *       every worker that could run it reports that it is running other work. A held
+ *       job with an idle eligible worker is not waiting its turn; it is not being
+ *       dispatched, and is escalated as such;</li>
+ *   <li>a job whose whereabouts the controller cannot establish (a worker that does
+ *       not report the jobs it holds, or no view of the peers at all) is escalated
+ *       past {@link #lostThreshold()}, as before.</li>
+ * </ul>
  *
  * <h2>Why it escalates rather than re-dispatches</h2>
  *
@@ -50,23 +76,12 @@ import org.almostrealism.io.ConsoleFeatures;
  * than a job that merely runs late. The controller can make that proof at exactly
  * one moment: a restart, when nothing is in flight — and
  * {@code FlowTreeApiEndpoint.recoverPendingJobs()} already re-dispatches every
- * still-{@code SUBMITTED} job then. In steady state (no restart) a lost job is one
- * of two things, and neither is safe to blindly re-run:</p>
- *
- * <ul>
- *   <li>still queued on the controller, waiting for a worker whose labels match —
- *       re-dispatching would duplicate the queued copy; it does not need
- *       re-dispatch, it needs a worker; and</li>
- *   <li>already handed to a peer that accepted it over the wire and then went
- *       away — the controller cannot tell, without a receipt acknowledgement,
- *       whether that peer ran it, so re-dispatching risks the double run.</li>
- * </ul>
- *
- * <p>So in steady state this scanner does not re-dispatch. It escalates each lost
- * job exactly once — a workstream message and an out-of-band alert, both naming
- * the job and which of the two situations it is in — and leaves the decision to a
- * human. The {@link #queuedLocally} probe is what distinguishes the two cases in
- * the message.</p>
+ * still-{@code SUBMITTED} job then. A job found nowhere in steady state may still
+ * be in a worker the controller has lost sight of, so this scanner does not
+ * re-dispatch either. It escalates each lost job exactly once — a workstream
+ * message and an out-of-band alert, both naming the job, where it was last seen,
+ * and the controller's view of the connected workers — and leaves the decision to
+ * a human.</p>
  */
 public class LostJobRecovery implements ConsoleFeatures {
 
@@ -102,11 +117,11 @@ public class LostJobRecovery implements ConsoleFeatures {
 	private final Consumer<String> alertSink;
 
 	/**
-	 * Tells whether a job is still queued somewhere on the controller (never
-	 * handed to a peer). {@code null} is treated as "unknown", and the message
-	 * omits the distinction rather than guessing.
+	 * Locates a pending job: where it sits and whether a worker able to run it is
+	 * free. Never {@code null}; a scanner without a view of the controller's group
+	 * locates every job as {@link JobCustody#unknown()}.
 	 */
-	private final Predicate<String> queuedLocally;
+	private final Function<PendingJob, JobCustody> custody;
 
 	/**
 	 * Tells whether a job's dispatch is still deferred by the delay its submitter
@@ -114,6 +129,9 @@ public class LostJobRecovery implements ConsoleFeatures {
 	 * escalated. {@code null} treats every job as already dispatched.
 	 */
 	private final Predicate<String> dispatchDeferred;
+
+	/** Job IDs the previous scan found held by no queue; see the class documentation. */
+	private Set<String> foundNowhere = new HashSet<>();
 
 	/**
 	 * Job IDs already escalated, so each lost job raises exactly one notice and
@@ -126,25 +144,26 @@ public class LostJobRecovery implements ConsoleFeatures {
 	private ScheduledExecutorService executor;
 
 	/**
-	 * Creates a scanner.
+	 * Creates a scanner that locates each pending job through {@code custody},
+	 * typically {@link JobCustody#of} over the controller's group.
 	 *
-	 * @param statsStore    the store to query; {@code null} disables scanning
-	 * @param noticeSink    receives the per-job workstream notice, or {@code null}
-	 * @param alertSink     receives the per-job out-of-band alert, or {@code null}
-	 * @param queuedLocally    tells whether a job is still queued on the controller,
-	 *                         or {@code null} when that cannot be determined
+	 * @param statsStore       the store to query; {@code null} disables scanning
+	 * @param noticeSink       receives the per-job workstream notice, or {@code null}
+	 * @param alertSink        receives the per-job out-of-band alert, or {@code null}
+	 * @param custody          locates a pending job; {@code null} locates every job
+	 *                         as unknown
 	 * @param dispatchDeferred tells whether a job is still held by its requested
 	 *                         submission delay, or {@code null} when no job is
 	 */
 	public LostJobRecovery(JobStatsStore statsStore,
 			BiConsumer<String, String> noticeSink,
 			Consumer<String> alertSink,
-			Predicate<String> queuedLocally,
+			Function<PendingJob, JobCustody> custody,
 			Predicate<String> dispatchDeferred) {
 		this.statsStore = statsStore;
 		this.noticeSink = noticeSink;
 		this.alertSink = alertSink;
-		this.queuedLocally = queuedLocally;
+		this.custody = custody == null ? job -> JobCustody.unknown() : custody;
 		this.dispatchDeferred = dispatchDeferred;
 	}
 
@@ -170,10 +189,10 @@ public class LostJobRecovery implements ConsoleFeatures {
 	}
 
 	/**
-	 * Runs one scan: escalates every job that has been pending past the lost
-	 * threshold, is not merely waiting out a requested submission delay, and has
-	 * not already been escalated. A job whose escalation fails is not recorded as
-	 * escalated, so the next scan tries it again.
+	 * Runs one scan: locates every pending job that has not already been escalated
+	 * and is not merely waiting out a requested submission delay, and escalates the
+	 * ones the class documentation calls lost. A job whose location or escalation
+	 * fails is not recorded as escalated, so the next scan tries it again.
 	 *
 	 * <p>Separated from the timer so the escalation decision is testable without
 	 * waiting on a schedule.</p>
@@ -185,14 +204,16 @@ public class LostJobRecovery implements ConsoleFeatures {
 		List<String> raised = new ArrayList<>();
 		if (statsStore == null) return raised;
 
+		Set<String> nowhere = new HashSet<>();
 		for (PendingJob job : statsStore.getPendingJobs(null)) {
 			String jobId = job.jobId();
 			if (jobId == null || escalated.contains(jobId)) continue;
-			if (!job.isLost(lostThreshold, now)) continue;
 			if (dispatchDeferred != null && dispatchDeferred.test(jobId)) continue;
 
 			try {
-				escalate(job, now);
+				JobCustody found = custody.apply(job);
+				if (!isLost(job, found, now, nowhere)) continue;
+				escalate(job, found, now);
 			} catch (RuntimeException e) {
 				warn("Lost-job escalation failed for jobId=" + jobId
 						+ "; it will be retried on the next scan: " + e.getMessage());
@@ -202,7 +223,25 @@ public class LostJobRecovery implements ConsoleFeatures {
 			escalated.add(jobId);
 			raised.add(jobId);
 		}
+		foundNowhere = nowhere;
 		return raised;
+	}
+
+	/**
+	 * Decides whether a pending job is lost; see the class documentation.
+	 *
+	 * @param job     the pending job
+	 * @param found   where it is
+	 * @param now     the reference instant
+	 * @param nowhere receives the job's ID when no queue holds it, for the next scan
+	 * @return {@code true} when the job should be escalated
+	 */
+	private boolean isLost(PendingJob job, JobCustody found, Instant now, Set<String> nowhere) {
+		if (found.place() == JobCustody.Place.NOWHERE) {
+			nowhere.add(job.jobId());
+			return foundNowhere.contains(job.jobId());
+		}
+		return job.isLost(lostThreshold, now) && !found.isWaitingItsTurn();
 	}
 
 	/**
@@ -210,57 +249,32 @@ public class LostJobRecovery implements ConsoleFeatures {
 	 * notice and the out-of-band alert.
 	 *
 	 * <p>The caller records the job as escalated only after this returns, so a
-	 * probe or sink that throws leaves the job to be escalated again on the next
-	 * scan rather than silently suppressing it forever. A sink that succeeded
-	 * before a later one threw may therefore deliver its message twice — the
-	 * deliberate trade for a loss detector, where a repeated notice is harmless
-	 * and a missing one is the failure being guarded against.</p>
+	 * sink that throws leaves the job to be escalated again on the next scan
+	 * rather than silently suppressing it forever. A sink that succeeded before a
+	 * later one threw may therefore deliver its message twice — the deliberate
+	 * trade for a loss detector, where a repeated notice is harmless and a missing
+	 * one is the failure being guarded against.</p>
 	 *
-	 * @param job the lost job
-	 * @param now the reference instant for its age
+	 * @param job   the lost job
+	 * @param found where it is
+	 * @param now   the reference instant for its age
 	 */
-	private void escalate(PendingJob job, Instant now) {
-		String message = describe(job, now);
-		warn(message);
-		if (noticeSink != null && job.workstreamId() != null) {
-			noticeSink.accept(job.workstreamId(), message);
-		}
-		if (alertSink != null) {
-			alertSink.accept(message);
-		}
-	}
-
-	/**
-	 * Builds the human-readable escalation naming the job and which lost situation
-	 * it is in.
-	 *
-	 * @param job the lost job
-	 * @param now the reference instant for its age
-	 * @return the escalation message
-	 */
-	private String describe(PendingJob job, Instant now) {
+	private void escalate(PendingJob job, JobCustody found, Instant now) {
 		StringBuilder message = new StringBuilder("Lost job: accepted by the controller"
 				+ " but no worker started it in " + job.age(now).toMinutes()
 				+ " minutes (jobId=" + job.jobId() + " workstreamId=" + job.workstreamId());
 		if (job.description() != null && !job.description().isEmpty()) {
 			message.append(" description=").append(job.description());
 		}
-		message.append("). ");
+		message.append("). ").append(found.describe());
 
-		if (queuedLocally == null) {
-			message.append("It will not be re-dispatched automatically; a human should decide"
-					+ " whether to resubmit it.");
-		} else if (queuedLocally.test(job.jobId())) {
-			message.append("It is still queued on the controller — no worker with its required"
-					+ " labels has connected. It will run when one does; it is not being"
-					+ " re-dispatched (that would duplicate the queued copy).");
-		} else {
-			message.append("It was handed to a peer that never reported starting it, so a peer"
-					+ " may still have it. It is not being re-dispatched (a second run on the"
-					+ " same branch is worse than a late one); resubmit it manually if the peer"
-					+ " is confirmed gone.");
+		warn(message.toString());
+		if (noticeSink != null && job.workstreamId() != null) {
+			noticeSink.accept(job.workstreamId(), message.toString());
 		}
-		return message.toString();
+		if (alertSink != null) {
+			alertSink.accept(message.toString());
+		}
 	}
 
 	/**

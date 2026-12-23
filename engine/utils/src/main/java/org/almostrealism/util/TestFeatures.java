@@ -21,6 +21,7 @@ import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.compute.ParallelProcess;
 import io.almostrealism.compute.Process;
+import io.almostrealism.error.Try;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.kernel.KernelTraversalProvider;
 import io.almostrealism.lifecycle.Destroyable;
@@ -530,7 +531,7 @@ public interface TestFeatures extends CodeFeatures, TensorTestFeatures, TestSett
 
 			return result;
 		} finally {
-			Destroyable.releaseAll(List.<Runnable>of(
+			Try.runAll(List.<Runnable>of(
 					() -> values.setFrom(0, original),
 					() -> Destroyable.destroy(compiled),
 					original::destroy,

@@ -384,6 +384,7 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 			"github_pr_reviews",
 			"github_pr_conversation",
 			"github_pr_reply",
+			"github_pr_comment",
 			"github_list_open_prs",
 			"github_create_pr",
 			"github_update_pr",
@@ -482,6 +483,13 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 			updatePrParams.contains("workstream_id"));
 		assertTrue("github_update_pr must declare branch in signature",
 			updatePrParams.contains("branch"));
+
+		List<String> commentParams =
+			McpToolDiscovery.discoverToolParameters(managerSources, "github_pr_comment");
+		for (String param : List.of("pr_number", "body", "workstream_id", "branch", "org", "repo")) {
+			assertTrue("github_pr_comment must declare " + param + " in signature",
+				commentParams.contains(param));
+		}
 
 		List<String> setStateParams =
 			McpToolDiscovery.discoverToolParameters(managerSources, "github_set_pr_state");
