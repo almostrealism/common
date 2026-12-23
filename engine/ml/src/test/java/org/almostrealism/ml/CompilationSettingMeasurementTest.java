@@ -17,7 +17,6 @@
 package org.almostrealism.ml;
 
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.ml.RopeCompilationRegressionTest.MoonbeamScaleFixture;
 import org.almostrealism.model.Model;
 import org.almostrealism.util.CompilationMeasurementFeatures;
 import org.almostrealism.util.TestDepth;
@@ -36,7 +35,7 @@ import org.junit.Test;
  * scaled-dot-product attention scores of {@code AttentionTests.attentionKeys}.</p>
  */
 public class CompilationSettingMeasurementTest extends TestSuiteBase
-		implements AttentionFeatures, CompilationMeasurementFeatures {
+		implements MoonbeamRopeFeatures, CompilationMeasurementFeatures {
 
 	// About 30 cold builds per method run in CI; whether they should is the tracker task
 	// "Decide whether compilation-setting measurement harnesses run in routine CI".
@@ -61,10 +60,10 @@ public class CompilationSettingMeasurementTest extends TestSuiteBase
 	@Test(timeout = 20 * 60000)
 	@TestDepth(3)
 	public void mraRopeRotationAtMoonbeamScale() {
-		MoonbeamScaleFixture fixture = RopeCompilationRegressionTest.moonbeamScaleFixture(this);
+		MoonbeamScaleFixture fixture = moonbeamScaleFixture();
 		PackedCollection input = new PackedCollection(shape(fixture.totalHeads, fixture.freqDim, 2)).randFill();
 		verifyCompilationSettings("mraRopeMoonbeam",
-				() -> fixture.rotationModel(this).compile(false).forward(input),
+				() -> mraRopeModel(fixture).compile(false).forward(input),
 				compilationSettings(), ROUNDS);
 	}
 
@@ -75,11 +74,11 @@ public class CompilationSettingMeasurementTest extends TestSuiteBase
 	@Test(timeout = 20 * 60000)
 	@TestDepth(3)
 	public void mraRopeRotationAfterQProjection() {
-		MoonbeamScaleFixture fixture = RopeCompilationRegressionTest.moonbeamScaleFixture(this);
+		MoonbeamScaleFixture fixture = moonbeamScaleFixture();
 		PackedCollection wq = new PackedCollection(shape(fixture.hiddenSize(), fixture.hiddenSize())).randFill();
 		PackedCollection input = new PackedCollection(shape(1, fixture.hiddenSize())).randFill();
 		verifyCompilationSettings("mraRopeAfterQProjection",
-				() -> fixture.projectedRotationModel(this, wq).compile(false).forward(input),
+				() -> projectedMraRopeModel(fixture, wq).compile(false).forward(input),
 				compilationSettings(), ROUNDS);
 	}
 

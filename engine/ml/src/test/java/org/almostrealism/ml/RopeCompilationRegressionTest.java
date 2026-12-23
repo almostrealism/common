@@ -22,7 +22,6 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.midi.HeadGroupConfig;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
-import org.almostrealism.model.SequentialBlock;
 import org.almostrealism.util.CompilationMeasurement;
 import org.almostrealism.util.CompilationMeasurementFeatures;
 import org.almostrealism.util.TestSuiteBase;
@@ -50,7 +49,7 @@ import java.util.function.Supplier;
  * @see RotationFeatures#mraRopeRotation
  */
 public class RopeCompilationRegressionTest extends TestSuiteBase
-		implements AttentionFeatures, CompilationMeasurementFeatures {
+		implements MoonbeamRopeFeatures, CompilationMeasurementFeatures {
 
 	/**
 	 * Largest generated kernel source, in characters, that the Moonbeam-scale RoPE reproducers may
@@ -190,11 +189,11 @@ public class RopeCompilationRegressionTest extends TestSuiteBase
 	 */
 	@Test(timeout = 60000)
 	public void mraRopeRotationAtMoonbeamScale() {
-		MoonbeamScaleFixture fixture = moonbeamScaleFixture(this);
+		MoonbeamScaleFixture fixture = moonbeamScaleFixture();
 		PackedCollection input =
 				new PackedCollection(shape(fixture.totalHeads, fixture.freqDim, 2)).randFill();
 
-		CompiledModel compiled = fixture.rotationModel(this).compile(false);
+		CompiledModel compiled = mraRopeModel(fixture).compile(false);
 		PackedCollection output = compiled.forward(input);
 		assertNotNull("mraRopeRotation forward pass should produce output", output);
 		assertEquals("Output element count", fixture.totalHeads * fixture.freqDim * 2,
@@ -220,7 +219,7 @@ public class RopeCompilationRegressionTest extends TestSuiteBase
 	 */
 	@Test(timeout = 60000)
 	public void mraRopeRotationAfterQProjectionAtMoonbeamScale() {
-		MoonbeamScaleFixture fixture = moonbeamScaleFixture(this);
+		MoonbeamScaleFixture fixture = moonbeamScaleFixture();
 		int hiddenSize = fixture.hiddenSize();
 
 		// Q-projection weights: (hiddenSize, hiddenSize). Single-position input; the
@@ -229,7 +228,7 @@ public class RopeCompilationRegressionTest extends TestSuiteBase
 		PackedCollection wq = new PackedCollection(shape(hiddenSize, hiddenSize)).randFill();
 		PackedCollection input = new PackedCollection(shape(1, hiddenSize)).randFill();
 
-		CompiledModel compiled = fixture.projectedRotationModel(this, wq).compile(false);
+		CompiledModel compiled = projectedMraRopeModel(fixture, wq).compile(false);
 		PackedCollection output = compiled.forward(input);
 		assertNotNull("matmul + mraRopeRotation forward pass should produce output", output);
 		assertEquals("Output element count", fixture.totalHeads * fixture.freqDim * 2,
@@ -244,11 +243,11 @@ public class RopeCompilationRegressionTest extends TestSuiteBase
 	 */
 	@Test(timeout = 120000)
 	public void mraRopeRotationKernelSizeIsBounded() {
-		MoonbeamScaleFixture fixture = moonbeamScaleFixture(this);
+		MoonbeamScaleFixture fixture = moonbeamScaleFixture();
 		PackedCollection input =
 				new PackedCollection(shape(fixture.totalHeads, fixture.freqDim, 2)).randFill();
 		assertKernelsBounded("mraRopeMoonbeam",
-				() -> fixture.rotationModel(this).compile(false).forward(input));
+				() -> mraRopeModel(fixture).compile(false).forward(input));
 	}
 
 	/**
@@ -258,12 +257,12 @@ public class RopeCompilationRegressionTest extends TestSuiteBase
 	 */
 	@Test(timeout = 120000)
 	public void mraRopeRotationAfterQProjectionKernelSizeIsBounded() {
-		MoonbeamScaleFixture fixture = moonbeamScaleFixture(this);
+		MoonbeamScaleFixture fixture = moonbeamScaleFixture();
 		int hiddenSize = fixture.hiddenSize();
 		PackedCollection wq = new PackedCollection(shape(hiddenSize, hiddenSize)).randFill();
 		PackedCollection input = new PackedCollection(shape(1, hiddenSize)).randFill();
 		assertKernelsBounded("mraRopeAfterQProjection",
-				() -> fixture.projectedRotationModel(this, wq).compile(false).forward(input));
+				() -> projectedMraRopeModel(fixture, wq).compile(false).forward(input));
 	}
 
 	/**
@@ -321,108 +320,5 @@ public class RopeCompilationRegressionTest extends TestSuiteBase
 		double diff = compare(outputA, outputB);
 		log("ropeRotation lazy vs evaluated diff: " + diff);
 		assertTrue("Lazy and evaluated freqCis must produce identical results", diff < 1e-5);
-	}
-
-	/**
-	 * Bundle of shape parameters and {@link HeadGroupConfig}s matching
-	 * {@code MoonbeamConfig.testConfig()} &mdash; used by both the standalone
-	 * and Q-projection-composed reproducers so the two tests exercise the exact
-	 * same RoPE shape.
-	 */
-	static final class MoonbeamScaleFixture {
-
-		/** Dimensionality of each attention head. */
-		final int headDim = 8;
-
-		/** Frequency dimension (half of headDim). */
-		final int freqDim = headDim / 2;
-
-		/** Number of heads per group. */
-		final int[] headsPerGroup = { 1, 1, 1, 1, 1, 1 };
-
-		/** Total number of heads across all groups. */
-		final int totalHeads;
-
-		/** Head group configurations with lazy freqCis. */
-		final HeadGroupConfig[] headGroups;
-
-		/**
-		 * Creates a new fixture with the specified head groups and total head count.
-		 *
-		 * @param headGroups the head group configurations
-		 * @param totalHeads the total number of heads
-		 */
-		MoonbeamScaleFixture(HeadGroupConfig[] headGroups, int totalHeads) {
-			this.totalHeads = totalHeads;
-			this.headGroups = headGroups;
-		}
-
-		/**
-		 * Returns the width of a Q-projection feeding the rotation: one feature per head dimension.
-		 *
-		 * @return {@code totalHeads * headDim}
-		 */
-		int hiddenSize() {
-			return totalHeads * headDim;
-		}
-
-		/**
-		 * Builds a model that applies {@link RotationFeatures#mraRopeRotation} with these head
-		 * groups to an input of shape {@code (totalHeads, freqDim, 2)}.
-		 *
-		 * @param features the features that build the layers
-		 * @return the uncompiled model
-		 */
-		Model rotationModel(AttentionFeatures features) {
-			Model model = new Model(features.shape(totalHeads, freqDim, 2));
-			model.sequential().add(features.mraRopeRotation(totalHeads, headDim, headsPerGroup, headGroups));
-			return model;
-		}
-
-		/**
-		 * Builds a model that applies a Q-projection with the given square weights to a single
-		 * position of width {@link #hiddenSize()}, reshapes it into {@code (totalHeads, freqDim, 2)}
-		 * and applies {@link RotationFeatures#mraRopeRotation}, as the production transformer does.
-		 *
-		 * @param features the features that build the layers
-		 * @param wq       Q-projection weights of shape {@code (hiddenSize, hiddenSize)}
-		 * @return the uncompiled model
-		 */
-		Model projectedRotationModel(AttentionFeatures features, PackedCollection wq) {
-			Model model = new Model(features.shape(1, hiddenSize()));
-			SequentialBlock seq = model.sequential();
-			seq.add(features.dense(features.shape(1, hiddenSize()), wq, null, false));
-			seq.add(features.reshape(features.shape(1, hiddenSize()), features.shape(totalHeads, freqDim, 2)));
-			seq.add(features.mraRopeRotation(totalHeads, headDim, headsPerGroup, headGroups));
-			return model;
-		}
-	}
-
-	/**
-	 * Build a {@link MoonbeamScaleFixture} with freshly-allocated attribute
-	 * positions and {@link HeadGroupConfig}s. Allocated per-test so the
-	 * underlying {@link PackedCollection}s are isolated between tests.
-	 *
-	 * @param features the features used to build the position producers
-	 * @return a new fixture configured for Moonbeam-scale testing
-	 */
-	static MoonbeamScaleFixture moonbeamScaleFixture(AttentionFeatures features) {
-		int headDim = 8;
-		int maxSeqLen = 16;
-		int[] headsPerGroup = { 1, 1, 1, 1, 1, 1 };
-		double[] thetas = { 199999, 1031, 19, 20, 199999, 131 };
-		int totalHeads = 0;
-		for (int h : headsPerGroup) totalHeads += h;
-
-		PackedCollection attrPositions = new PackedCollection(thetas.length);
-		Producer<PackedCollection>[] positions = new Producer[thetas.length];
-		for (int g = 0; g < thetas.length; g++) {
-			positions[g] = features.cp(attrPositions).subset(features.shape(1), g);
-		}
-
-		HeadGroupConfig[] headGroups = HeadGroupConfig.fromParams(
-				thetas, headDim, maxSeqLen, headsPerGroup, positions);
-
-		return new MoonbeamScaleFixture(headGroups, totalHeads);
 	}
 }
