@@ -125,6 +125,18 @@ issued; the delivery's `getCompletion()` is what the next step chains on, exactl
 `submit` result is. It requests `evaluable.into(destination)`, never `evaluable` itself, so the
 compiled work is reused rather than built again for the request.
 
+An evaluation that takes no arguments and is already bound to its destination is an operation,
+and is submitted as one: `DestinationEvaluable` and `HardwareEvaluable` implement `Submittable`.
+Their `submit` issues the bound evaluation after `dependsOn` and returns its completion; a host
+evaluation (a short-circuit, or a kernel that cannot be submitted) waits for `dependsOn`,
+evaluates and returns `null`, as `Submittable.of` does. `Assignment.get()` returns such a member
+when it evaluates an isolated value straight into the assignment's destination, so an
+`OperationListRunner` (a compiled model's forward or backward pass, for example) chains it like
+any other member. While `HardwareEvaluable` was only `Runnable`, each of these members was wrapped
+in a host step that waited for everything issued before it and then for its own result; on Metal,
+removing those waits took each training step of `SyntheticDenseTrainingTest.denseClassification`
+from five command-buffer commits to three.
+
 Only a dispatch returns before its work has run. A request that can deliver only after its work has
 finished (an evaluation that runs on the host, or one whose output is monitored and must be read)
 is ordered after `dependsOn` on the host and delivered once that work is done. `Delivery.request`
