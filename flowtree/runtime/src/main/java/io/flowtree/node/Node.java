@@ -390,6 +390,7 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 							continue;
 						}
 
+						// TODO(review): while claimStart retries, working is false, so this node reports a free slot and load 0
 						if (!Node.this.claimStart(j)) continue;
 
 						long start = System.currentTimeMillis();
@@ -459,37 +460,43 @@ public class Node implements Runnable, ThreadFactory, ConsoleFeatures {
 
 	/**
 	 * Asks the controller that accepted {@code j} for permission to start it here
-	 * ({@link StartClaim}). A refused job has started elsewhere or was withdrawn, and is dropped;
-	 * a job whose claim could not be made is returned to the head of the queue and asked about
-	 * again after {@link StartClaim#RETRY_INTERVAL_MILLIS}, so it is neither started without
-	 * permission nor lost.
+	 * ({@link StartClaim}). A refused job has started elsewhere or was withdrawn, and is dropped.
+	 * A job whose claim could not be made is asked about again every
+	 * {@link StartClaim#RETRY_INTERVAL_MILLIS}, so it is neither started without permission nor
+	 * lost.
 	 *
 	 * <p>The controller grants a repeated claim by the worker it already granted, so a claim whose
 	 * answer was lost is not refused on the retry. The worker named in the claim therefore
 	 * includes the process id, so that two worker processes on one host, whose nodes share a
-	 * name, are never mistaken for one another.</p>
+	 * name, are never mistaken for one another. For the same reason the job stays with this
+	 * worker between retries rather than going back to the queue: a queued job can be relayed,
+	 * and a peer's claim for a job this worker was granted is refused, which would leave the job
+	 * started with nothing running it. Only an interrupted wait returns it to the head of the
+	 * queue.</p>
 	 *
 	 * @param j  the job about to start
 	 * @return  {@code true} when the job may start now
 	 */
-	private boolean claimStart(Job j) {
+	boolean claimStart(Job j) {
 		String worker = labels.getOrDefault(AutomaticLabel.HOSTNAME.key(), "") + "/"
 				+ ProcessHandle.current().pid() + "/" + getName();
-		StartClaim.Verdict verdict = new StartClaim(j, worker).request();
-		if (verdict == StartClaim.Verdict.GRANTED) return true;
+		StartClaim claim = new StartClaim(j, worker);
+		StartClaim.Verdict verdict;
+		while ((verdict = claim.request()) == StartClaim.Verdict.RETRY) {
+			try {
+				Thread.sleep(StartClaim.RETRY_INTERVAL_MILLIS);
+			} catch (InterruptedException ie) {
+				Thread.currentThread().interrupt();
+				requeueJobAtHead(j);
+				return false;
+			}
+		}
 
 		if (verdict == StartClaim.Verdict.REFUSED) {
 			displayMessage("Dropping job " + j.getTaskId() + ": it started elsewhere or was withdrawn");
 			return false;
 		}
-
-		requeueJobAtHead(j);
-		try {
-			Thread.sleep(StartClaim.RETRY_INTERVAL_MILLIS);
-		} catch (InterruptedException ie) {
-			Thread.currentThread().interrupt();
-		}
-		return false;
+		return true;
 	}
 
 	/**

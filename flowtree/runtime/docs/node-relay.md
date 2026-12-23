@@ -282,8 +282,11 @@ granted again without moving the recorded start, so the job is not left
 `STARTED` with nothing running it. The worker names itself by host, process id
 and Node name, so two worker processes on one host are never taken for the same
 worker. A `404` comes from a controller that
-predates claims and is read as leave to start; any other failure leaves the job
-at the head of the worker's queue to be claimed again. Because the decision is
+predates claims and is read as leave to start; any other failure keeps the job
+on the worker that dequeued it, which claims it again every 15 seconds. The job
+does not go back to the queue meanwhile: a queued job can be relayed, and a
+peer's claim for a job whose first answer was lost would be refused, leaving it
+`STARTED` with nothing running it. Because the decision is
 in the database, it holds across a controller restart.
 
 That single decision is what makes it safe to offer a job to a second worker. A
