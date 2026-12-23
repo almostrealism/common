@@ -70,11 +70,14 @@ import java.util.Set;
  * independently, each to {@code rescue/<jobId>} in its own {@code origin}, so a
  * dependent repository's commit that could not be published is never left only
  * in a checkout the next job will reset. The failure message then names, for
- * each repository, where its work is, the state of its working branch, and the
- * next step — which never includes a git command a person must run for the
- * workstream to continue: the next job starts from each repository's
+ * each repository, where its work is and how to accept it, and for each
+ * dependent repository also the state of its working branch and the next step
+ * — which never includes a git command a person must run for the workstream to
+ * continue: the next job starts from each dependent repository's
  * {@code origin} branch and keeps any local commit it moves past under
- * {@code refs/flowtree/replaced/} (see {@link GitRepositorySetup}).</p>
+ * {@code refs/flowtree/replaced/} (see {@link GitRepositorySetup}). The
+ * primary repository's working branch is not described that way, because the
+ * next job does not keep its local tip under that ref.</p>
  *
  * <h2>When it runs</h2>
  * <p>Only for a job whose work changed something: the working-tree fingerprint
@@ -457,13 +460,16 @@ class WorkingTreeRescue implements ConsoleFeatures {
      *
      * <p>Only the primary repository's patch travels to the controller; a
      * dependent repository's stays on the agent host, named after the job and
-     * the repository.</p>
+     * the repository. Only a dependent repository's description carries its
+     * working branch's state and next step ({@link #branchState}); see the
+     * class documentation.</p>
      *
      * @param workDir the repository's working directory
      * @param git     git operations for the working tree
      * @param commit  the rescue commit
      * @param isMerge whether the commit records a merge
-     * @return where the repository's work is, its working branch's state, and the next step
+     * @return where the repository's work is, and for a dependent repository its working
+     *         branch's state and the next step
      * @throws IOException if the patch cannot be written
      * @throws InterruptedException if a git command is interrupted
      */
@@ -473,8 +479,7 @@ class WorkingTreeRescue implements ConsoleFeatures {
         String target = job.getTargetBranch();
         String branch = BRANCH_PREFIX + job.getTaskId();
         String sha = TestMethodProtection.shortSha(commit);
-        // TODO(review): state is computed for the primary too but only dependents report it; docs say every repository's state is named
-        String state = branchState(git, commit);
+        String state = primary ? "" : " " + branchState(git, commit);
         String prefix = primary ? "" : workDir + ": ";
         if (job.isPushToOrigin()) {
             GitOperations.Result push = git.executeForResult(
@@ -487,7 +492,7 @@ class WorkingTreeRescue implements ConsoleFeatures {
                 return prefix + "The job's work" + (isMerge ? ", merge resolution included," : "")
                         + " was pushed to " + branch + " (commit " + sha + ") in "
                         + (primary ? "the repository's origin" : "that repository's origin") + "."
-                        + (primary ? "" : " " + state) + " Inspect it with `git fetch origin " + branch
+                        + state + " Inspect it with `git fetch origin " + branch
                         + "`; accept it with " + accept + ", a fast-forward while " + target
                         + " has not moved. Its commit message lists what was withheld and what the"
                         + " job's guardrails would reject.";
@@ -518,7 +523,7 @@ class WorkingTreeRescue implements ConsoleFeatures {
         return prefix + "The job's work could not be pushed, so it was saved on the agent host as "
                 + patch.getAbsolutePath() + " (a patch against " + target + ") and as the local ref"
                 + " refs/rescue/" + job.getTaskId() + " (commit " + sha + ") in " + workDir + "."
-                + (primary ? transported : " " + state);
+                + (primary ? transported : state);
     }
 
     /**

@@ -626,6 +626,10 @@ the agent to resolve, exactly as the primary repository's is.
    the local tip is recorded under `refs/flowtree/replaced/<jobId>/<branch>`.
 4. The branch is then compared with `origin/<baseBranch>` by content:
    - When `HEAD` is an ancestor of the base, the branch fast-forwards to it.
+   - When `HEAD` already contains the base and has exactly the base's tree
+     (`LeftoverBranch.continuesBase`), as after an earlier job's restart that was
+     never published because that job changed nothing, the branch is kept as it
+     is, so restart commits are never stacked one on another.
    - When every change on the branch is already in the base (`LeftoverBranch`:
      the branch's whole diff from its fork point applies in reverse to the base,
      or to a later base commit touching the same paths, as after a squash merge),
@@ -695,12 +699,14 @@ When a job fails after its work changed a repository, `WorkingTreeRescue`
 preserves that work in every repository it changed, the primary and each
 dependent one, at `rescue/<jobId>` in that repository's own `origin` (or as a
 patch beside the working directory). The failure message names, per repository,
-the rescue branch, the working branch's state (where `origin` has it, the local
-`HEAD`, how many local commits `origin` lacks, whether a merge is in progress, and
-whether accepting the rescue is a fast-forward) and the next step. No git step by
-a person is needed for the workstream's next job: it starts from each repository's
-`origin` branch and keeps any local tip it moves past under
-`refs/flowtree/replaced/`.
+the rescue branch and how to accept it, and for each dependent repository also the
+working branch's state (where `origin` has it, the local `HEAD`, how many local
+commits `origin` lacks, whether a merge is in progress, and whether accepting the
+rescue is a fast-forward) and the next step. No git step by a person is needed for
+the workstream's next job: it starts from each dependent repository's `origin`
+branch and keeps any local tip it moves past under `refs/flowtree/replaced/`. The
+primary repository's state is not described, because the next job does not keep
+its local tip under that ref.
 
 #### Dependent branches inherit the primary branch name
 

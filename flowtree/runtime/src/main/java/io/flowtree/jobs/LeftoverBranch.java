@@ -107,6 +107,27 @@ class LeftoverBranch {
     }
 
     /**
+     * Returns whether the branch already continues from the base: {@code HEAD}
+     * contains the base and has exactly the base's tree. Such a branch is
+     * neither behind its base nor carrying anything the base lacks — the shape
+     * a branch has right after {@link GitRepositorySetup} continued it from the
+     * base, including when that continuation was never published because the
+     * job changed nothing — so continuing it from the base again would only
+     * stack another commit with the same content on top of it.
+     *
+     * @return {@code true} when {@code HEAD} contains the base and has its tree
+     * @throws IOException if git cannot be run
+     * @throws InterruptedException if a git command is interrupted
+     */
+    boolean continuesBase() throws IOException, InterruptedException {
+        if (!git.executeForResult("merge-base", "--is-ancestor", base, "HEAD").succeeded()) return false;
+        GitOperations.Result head = git.executeForStdout("rev-parse", "HEAD^{tree}");
+        GitOperations.Result baseTree = git.executeForStdout("rev-parse", base + "^{tree}");
+        return head.succeeded() && baseTree.succeeded()
+                && head.output().trim().equals(baseTree.output().trim());
+    }
+
+    /**
      * Returns the branch's own commits that are not in the base, newest first,
      * each as its abbreviated hash and subject, at most
      * {@link #MAX_LISTED_COMMITS} of them.

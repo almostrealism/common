@@ -144,6 +144,48 @@ public class DependentLeftoverBranchTest extends TestSuiteBase {
     }
 
     /**
+     * A restart from the base is not published on its own, so a job that
+     * changes nothing in the dependent repository leaves the restart commit
+     * local. The next job finds the branch already continuing from the base and
+     * keeps it exactly as it is: no second restart commit is stacked on the
+     * first, and that job still publishes its work as a fast-forward.
+     */
+    @Test(timeout = 120000)
+    public void unpublishedRestartIsNotRestartedAgain() throws IOException, InterruptedException {
+        repos.git(repos.depClone, "checkout", "-q", "-b", DependentRepoFixture.TARGET, "origin/master");
+        repos.commitFile(repos.depClone, "a.txt", "first\n", "add a");
+        repos.git(repos.depClone, "push", "-q", "origin", DependentRepoFixture.TARGET);
+        String oldTip = repos.head(repos.depClone);
+        repos.git(repos.depPublisher, "fetch", "-q", "origin");
+        repos.git(repos.depPublisher, "merge", "-q", "--squash", "origin/" + DependentRepoFixture.TARGET);
+        repos.git(repos.depPublisher, "commit", "-q", "-m", "squash of the earlier round");
+        repos.git(repos.depPublisher, "push", "-q", "origin", "master");
+
+        repos.preparedSetup(PullRequestDetector.BranchPullRequestState.MERGED).prepareDependentReposBranches();
+        String restart = repos.head(repos.depClone);
+        Assert.assertNotEquals("the first job must continue the branch from the base", oldTip, restart);
+        Assert.assertEquals("the restart must not be published on its own", oldTip,
+                repos.git(repos.depBare, "rev-parse", DependentRepoFixture.TARGET).trim());
+
+        GitRepositorySetup next = repos.preparedSetup(PullRequestDetector.BranchPullRequestState.MERGED);
+        next.prepareDependentReposBranches();
+
+        Assert.assertEquals("the unpublished restart must be kept, not restarted again",
+                restart, repos.head(repos.depClone));
+        Assert.assertNull("nothing was synchronized into the branch by the second job",
+                next.syncedBaseCommit(repos.depClone.toString()));
+        Assert.assertTrue("a branch already at the base's content needs no resolution",
+                next.getDependentMergeConflicts().isEmpty());
+
+        DependentRepoFixture.ScriptedAgentJob job = playAgentAndPublish(next);
+
+        assertPublishedWithWork(job, oldTip);
+        Assert.assertEquals("exactly one restart commit may be published", "1",
+                repos.git(repos.depBare, "rev-list", "--count", "--grep=^Continue ",
+                        oldTip + ".." + DependentRepoFixture.TARGET).trim());
+    }
+
+    /**
      * An earlier round whose branch holds one commit the base does not have is
      * never restarted: the commit is kept, the base is merged in, and the job
      * publishes its work on top of both.

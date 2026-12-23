@@ -946,6 +946,11 @@ class GitRepositorySetup implements ConsoleFeatures {
         }
 
         LeftoverBranch leftover = new LeftoverBranch(gitOps, depPath, remoteBase);
+        if (leftover.continuesBase()) {
+            log("Dependent repo branch " + targetBranch + " in " + depPath + " already contains "
+                    + remoteBase + " and has its content; nothing to synchronize");
+            return;
+        }
         if (leftover.isContainedInBase()) {
             restartFromBase(gitOps, depPath, targetBranch, remoteBase);
             return;
@@ -971,7 +976,9 @@ class GitRepositorySetup implements ConsoleFeatures {
      * and one which commits on top of it is refused too
      * ({@link #isDependentCleanSyncCommittedByAgent}). It is not published on
      * its own: a job that changes nothing in the repository leaves the remote
-     * as it was, and the next job makes the same decision again.</p>
+     * as it was. The next job finds the branch already continuing from the base
+     * ({@link LeftoverBranch#continuesBase}) and keeps it as it is, so no second
+     * restart commit is stacked on the first.</p>
      *
      * @param gitOps       git operations bound to the dependent repo
      * @param depPath      the dependent repo's working directory
@@ -989,7 +996,6 @@ class GitRepositorySetup implements ConsoleFeatures {
                 + "Every change on " + targetBranch + " at " + oldTip + " is already in "
                 + remoteBase + " at " + baseHead + ", so the branch continues from the base's"
                 + " content. The earlier tip is this commit's first parent.\n";
-        // TODO(review): an unpublished restart (no-op job) is restarted again by every later job, stacking restart commits; skip when HEAD already has the base's tree and contains it
         String restart = gitOps.executeForResult("commit-tree", remoteBase + "^{tree}",
                 "-p", oldTip, "-p", baseHead, "-m", message).requireSuccess().output().trim();
         if (gitOps.execute("merge", "--ff-only", restart) != 0) {

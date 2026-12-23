@@ -232,6 +232,29 @@ public class WorkingTreeRescueTest extends TestSuiteBase {
     }
 
     /**
+     * A failed job with only a primary repository is told how to inspect and
+     * accept its rescue branch, and is not told the dependent-repository story:
+     * the next job does not keep the primary checkout's local tip under
+     * {@code refs/flowtree/replaced/}, so no working-branch state or "no next
+     * step needed" sentence may be claimed for it.
+     */
+    @Test(timeout = 120000)
+    public void primaryRescueMessageOmitsDependentBranchState() throws Exception {
+        ScriptedJob job = run("job-primary-only", repo -> {
+            repo.write("work.txt", "finished work\n");
+            throw new IllegalStateException("harness failure after the work was done");
+        });
+
+        String message = job.completion().get("errorMessage").asText();
+        String rescue = WorkingTreeRescue.BRANCH_PREFIX + "job-primary-only";
+        assertTrue(message, message.contains("was pushed to " + rescue));
+        assertTrue(message, message.contains("`git push origin " + rescue + ":" + TARGET + "`"));
+        assertFalse(message, message.contains("Working branch"));
+        assertFalse(message, message.contains("Next step: none is needed"));
+        assertFalse(message, message.contains("refs/flowtree/replaced/"));
+    }
+
+    /**
      * A job that commits its work locally and then cannot push — the origin is
      * unreachable by the time the push runs — has the lost local commit
      * rescued even though the working tree is clean before and after the job,
