@@ -35,17 +35,8 @@ import java.util.Map;
  * {@link RotationFeatures#computeYarnInvFreq}).
  */
 public class ClampSubscriptYarnPrimitivesTest extends TestSuiteBase implements RotationFeatures {
-	/** Layers over one input row of four values. */
-	private static final String SOURCE = String.join("\n",
-			"layer both() { clamp(-1.0, 2.0) }",
-			"layer above() { clamp(null, 1.0) }",
-			"layer below() { clamp(0.5, null) }",
-			"layer pick(weights: checkpoint, i: int) { dense(weights.layers[i].w) }",
-			"layer last(weights: checkpoint) { dense(weights.layers[2 * 1].w) }",
-			"layer yarn(seq_len: int, position: scalar) {",
-			"    let table = yarn_rope_freqs(150000.0, 8, seq_len, 32.0, 4096, 32.0, 1.0)",
-			"    rope_rotation(1, 8, table, position)",
-			"}");
+	/** Fixture whose layers each run over one input row. */
+	private static final String FIXTURE = "/pdsl/test_clamp_subscript_yarn_primitives.pdsl";
 
 	/** clamp bounds every value on both sides, or one side when the other bound is null. */
 	@Test(timeout = 120000)
@@ -86,7 +77,8 @@ public class ClampSubscriptYarnPrimitivesTest extends TestSuiteBase implements R
 
 			args.put("i", 3);
 			try {
-				new PdslLoader().buildLayer(new PdslLoader().parse(SOURCE), "pick", shape(1, 4), args);
+				PdslLoader loader = new PdslLoader();
+				loader.buildLayer(loader.parseResource(FIXTURE), "pick", shape(1, 4), args);
 				Assert.fail("member 3 of a three-member group was accepted");
 			} catch (PdslParseException expected) {
 				Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("No member 3"));
@@ -158,7 +150,7 @@ public class ClampSubscriptYarnPrimitivesTest extends TestSuiteBase implements R
 	}
 
 	/**
-	 * Builds a layer of {@link #SOURCE}, runs it on one row and compares its output.
+	 * Builds a layer of {@link #FIXTURE}, runs it on one row and compares its output.
 	 *
 	 * @param name     the layer
 	 * @param args     its arguments
@@ -169,7 +161,7 @@ public class ClampSubscriptYarnPrimitivesTest extends TestSuiteBase implements R
 		PdslLoader loader = new PdslLoader();
 		TraversalPolicy row = shape(1, input.getShape().getTotalSize());
 		Model model = new Model(row);
-		model.add(loader.buildLayer(loader.parse(SOURCE), name, row, args));
+		model.add(loader.buildLayer(loader.parseResource(FIXTURE), name, row, args));
 		CompiledModel compiled = model.compile(false);
 		try {
 			double[] output = compiled.forward(input.reshape(row)).toArray();
