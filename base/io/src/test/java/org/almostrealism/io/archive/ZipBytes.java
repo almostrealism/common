@@ -122,6 +122,42 @@ final class ZipBytes {
 	}
 
 	/**
+	 * Overwrites the signature of the named entry's local file header, so the
+	 * central record points at bytes that are not a local header.
+	 *
+	 * @param name the entry name
+	 * @return this
+	 */
+	ZipBytes clearLocalSignature(String name) {
+		int local = buffer.getInt(centralHeader(name) + 42);
+		buffer.putInt(local, 0);
+		return this;
+	}
+
+	/**
+	 * Points the named entry's central record at the given local-header offset,
+	 * leaving the local header itself unchanged.
+	 *
+	 * @param name   the entry name
+	 * @param offset the offset to record
+	 * @return this
+	 */
+	ZipBytes setLocalHeaderOffset(String name, int offset) {
+		buffer.putInt(centralHeader(name) + 42, offset);
+		return this;
+	}
+
+	/**
+	 * Returns the offset of the first central-directory record, which is where the
+	 * entry data of the archive ends.
+	 *
+	 * @return the offset of the central directory
+	 */
+	int centralDirectoryOffset() {
+		return buffer.getInt(endOfCentralDirectory() + 16);
+	}
+
+	/**
 	 * Writes the edited bytes to a file.
 	 *
 	 * @param archive the file to write

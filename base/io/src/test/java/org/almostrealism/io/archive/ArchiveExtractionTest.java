@@ -265,6 +265,81 @@ public class ArchiveExtractionTest {
 	}
 
 	/**
+	 * A central record whose local-header offset points at bytes without the local
+	 * header signature is rejected on its own as
+	 * {@link ArchiveReport.Reason#CORRUPT_ENTRY}; the other entries are extracted.
+	 *
+	 * @throws Exception if the fixture or extraction fails
+	 */
+	@Test(timeout = 60000)
+	public void missingLocalHeaderRejectedPerEntry() throws Exception {
+		Path work = Files.createTempDirectory("archive-extract-no-local").toRealPath();
+		Map<String, byte[]> entries = new LinkedHashMap<>();
+		entries.put("Pack/a.txt", "alpha".getBytes(StandardCharsets.UTF_8));
+		entries.put("Pack/broken.txt", "broken".getBytes(StandardCharsets.UTF_8));
+		entries.put("Pack/b.txt", "bravo".getBytes(StandardCharsets.UTF_8));
+
+		Path archive = writeArchive(work, "pack.zip", entries);
+		ZipBytes.of(archive).clearLocalSignature("Pack/broken.txt").write(archive);
+		Path dest = work.resolve("out");
+
+		ArchiveReport report = new Archive(archive).extractInto(dest);
+
+		assertOnlyRejected(report, dest, entries, "Pack/broken.txt");
+	}
+
+	/**
+	 * A central record whose local-header offset lies in the central directory
+	 * rather than the entry data is rejected on its own as
+	 * {@link ArchiveReport.Reason#CORRUPT_ENTRY}, so a record can never be read
+	 * from the directory bytes; the other entries are extracted.
+	 *
+	 * @throws Exception if the fixture or extraction fails
+	 */
+	@Test(timeout = 60000)
+	public void localHeaderInCentralDirectoryRejectedPerEntry() throws Exception {
+		Path work = Files.createTempDirectory("archive-extract-local-in-central").toRealPath();
+		Map<String, byte[]> entries = new LinkedHashMap<>();
+		entries.put("Pack/a.txt", "alpha".getBytes(StandardCharsets.UTF_8));
+		entries.put("Pack/stray.txt", "stray".getBytes(StandardCharsets.UTF_8));
+		entries.put("Pack/b.txt", "bravo".getBytes(StandardCharsets.UTF_8));
+
+		Path archive = writeArchive(work, "pack.zip", entries);
+		ZipBytes bytes = ZipBytes.of(archive);
+		bytes.setLocalHeaderOffset("Pack/stray.txt", bytes.centralDirectoryOffset()).write(archive);
+		Path dest = work.resolve("out");
+
+		ArchiveReport report = new Archive(archive).extractInto(dest);
+
+		assertOnlyRejected(report, dest, entries, "Pack/stray.txt");
+	}
+
+	/**
+	 * Asserts that an extraction completed with exactly one entry rejected as
+	 * {@link ArchiveReport.Reason#CORRUPT_ENTRY} and not written, and that every
+	 * other entry was placed with its exact content.
+	 *
+	 * @param report   the extraction report
+	 * @param dest     the extraction destination
+	 * @param entries  the archive's entry names and bytes
+	 * @param rejected the name of the entry expected to be rejected
+	 * @throws IOException if an extracted file cannot be read
+	 */
+	private void assertOnlyRejected(ArchiveReport report, Path dest, Map<String, byte[]> entries,
+									String rejected) throws IOException {
+		Assert.assertEquals(ArchiveReport.Outcome.COMPLETED, report.outcome());
+		Assert.assertEquals(1, report.rejected().size());
+		Assert.assertEquals(rejected, report.rejected().get(0).name());
+		Assert.assertEquals(ArchiveReport.Reason.CORRUPT_ENTRY, report.rejected().get(0).reason());
+		Assert.assertEquals(entries.size() - 1, report.extracted().size());
+		Assert.assertFalse(Files.exists(dest.resolve(rejected)));
+		for (Map.Entry<String, byte[]> entry : entries.entrySet()) {
+			if (entry.getKey().equals(rejected)) continue;
+			Assert.assertArrayEquals(entry.getValue(), Files.readAllBytes(dest.resolve(entry.getKey())));
+		}
+	}
+
+	/**
 	 * When an entry's parent path runs through a pre-existing regular file, that one
 	 * entry is reported as {@link ArchiveReport.Reason#PATH_CONFLICT} and the
 	 * extraction continues: it does not fail the {@link Files#move} as an I/O error
