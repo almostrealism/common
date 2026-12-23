@@ -58,6 +58,26 @@ class TestChannelNames(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 channel_tools.normalize_channel_name(name)
 
+    def test_refusals_name_the_input_and_the_broken_rule(self):
+        """A malformed name cites the pattern; a reserved one cites its prefix."""
+        with self.assertRaises(ValueError) as malformed:
+            channel_tools.normalize_channel_name("Has Space")
+        self.assertIn("invalid channel name", str(malformed.exception))
+        self.assertIn(repr("Has Space"), str(malformed.exception))
+        self.assertIn(channel_tools.CHANNEL_NAME_RE.pattern, str(malformed.exception))
+        with self.assertRaises(ValueError) as reserved:
+            channel_tools.normalize_channel_name("WS-Mine")
+        self.assertIn(repr("WS-Mine"), str(reserved.exception))
+        self.assertIn(repr("ws-"), str(reserved.exception))
+        self.assertIn("reserved", str(reserved.exception))
+
+    def test_none_is_refused_and_two_character_names_accepted(self):
+        """The rule's boundaries: no name at all, and the shortest legal name."""
+        with self.assertRaises(ValueError):
+            channel_tools.normalize_channel_name(None)
+        self.assertEqual("a1", channel_tools.normalize_channel_name("A1"))
+        self.assertEqual("x" * 63, channel_tools.normalize_channel_name("x" * 63))
+
     def test_list_formats_and_presence(self):
         self.assertIsNone(channel_tools.parse_channel_list(""))
         self.assertEqual([], channel_tools.parse_channel_list("[]"))
@@ -501,6 +521,29 @@ class TestJobSyndicate(_ChannelTestBase):
         with self.assertRaises(PermissionError):
             server.job_syndicate(workstream_id="w1", job_id="j1")
         self.client.store.assert_not_called()
+
+    def test_reports_the_synthesis_cost_on_every_outcome_after_a_synthesis(self):
+        self.llm.synthesize.return_value = Synthesis(
+            "The job changed src/WidgetParser.java [I4].", "fake", cost_usd=0.0042)
+        self.assertEqual(0.0042, server.job_syndicate(workstream_id="w1", job_id="j1")["cost_usd"])
+        self.llm.synthesize.return_value = Synthesis("NOTHING-TO-REPORT", "fake", cost_usd=0.001)
+        nothing = server.job_syndicate(workstream_id="w1", job_id="j1")
+        self.assertEqual(("nothing", 0.001), (nothing["outcome"], nothing["cost_usd"]))
+
+    def test_an_unreported_synthesis_cost_is_null_not_zero(self):
+        result = server.job_syndicate(workstream_id="w1", job_id="j1")
+        self.assertEqual("stored", result["outcome"])
+        self.assertIn("cost_usd", result)
+        self.assertIsNone(result["cost_usd"])
+
+    def test_a_call_that_made_no_synthesis_costs_zero(self):
+        self.client.search_by_origin_job.return_value = [
+            {"channel": c, "tags": ["syndicated", "prompt:1"]} for c in ("digest", "ops")]
+        already = server.job_syndicate(workstream_id="w1", job_id="j1")
+        self.assertEqual(("already-stored", 0.0), (already["outcome"], already["cost_usd"]))
+        self.job["status"] = "STARTED"
+        self.assertEqual(0.0, server.job_syndicate(workstream_id="w1", job_id="j1")["cost_usd"])
+        self.llm.synthesize.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -383,6 +383,37 @@ public class PackedCollectionSubset
 	}
 
 	/**
+	 * Returns the transpose of this subset applied to {@code values}: the values placed at the
+	 * position of the subset within a collection the shape of the input, with zero everywhere the
+	 * subset does not read. Each input element is read at most once, so this is exactly what the
+	 * output-reduced delta carries back to the input, and it is no larger than the input.
+	 *
+	 * <p>Only a subset at a position known when the graph is built, taken once from an input with
+	 * as many dimensions as the subset, has this form; a subset at a position computed at run time,
+	 * or one that repeats over several blocks, returns {@code null} and contracts the Jacobian.</p>
+	 *
+	 * @param values a producer in the shape of this subset
+	 * @return the values padded with zeros to the shape of the input, or {@code null}
+	 */
+	@Override
+	protected CollectionProducer transposeProjection(Producer<PackedCollection> values) {
+		if (pos == null || !isFixedCount()) return null;
+
+		TraversalPolicy inputShape = ((Shape) getInputs().get(1)).getShape();
+		if (inputShape.getDimensions() != getShape().getDimensions() || pos.length != inputShape.getDimensions()) {
+			return null;
+		}
+
+		int[] position = new int[pos.length];
+		for (int i = 0; i < pos.length; i++) {
+			if (pos[i].intValue().isEmpty()) return null;
+			position[i] = pos[i].intValue().getAsInt();
+		}
+
+		return pad(inputShape.traverseEach(), values, position);
+	}
+
+	/**
 	 * Generates a new instance of this computation with different child processes.
 	 * This method is used internally by the computation graph system for optimization
 	 * and transformation purposes.

@@ -17,6 +17,7 @@
 package org.almostrealism.graph;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
@@ -222,6 +223,6 @@ public class RatePopulation implements Temporal, LayerFeatures, Destroyable {
 	/** Releases the rates, next-state and input collections. */
 	@Override
 	public void destroy() {
-		Destroyable.releaseAll(List.of(rates::destroy, next::destroy, input::destroy));
+		Try.runAll(List.of(rates::destroy, next::destroy, input::destroy));
 	}
 }

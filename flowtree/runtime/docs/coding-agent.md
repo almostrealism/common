@@ -334,6 +334,57 @@ The submit response echoes `objectOrientedReviewEnabled` alongside
 factory.setObjectOrientedReviewEnabled(false);  // default is true; requires review
 ```
 
+The object-oriented review shares its machinery with the HPC design review
+below through `ChangedClassReviewRule`: changed-class selection and git
+inspection, the per-branch verdict ledger, verdict-file reading and the cost
+meter.
+
+## Adversarial HPC Design Review
+
+`HpcDesignReviewRule` reviews a branch for violations of the project's HPC
+design rules — computation in Java instead of the Producer graph, a device or
+memory provider chosen by application code, evaluation below the top of the call
+stack, manual isolation, a `Features` mixin instantiated instead of implemented,
+a parallel type or method, a test that skips — the shapes the owner has found by
+hand in review after every automated check passed them. It runs after the
+object-oriented review, is enabled by default and is job-level only.
+
+- **Risk gate.** `HpcRiskGate` reads the lines the branch added to each changed
+  production class, and to each changed test class for skips only, and reports
+  the signals it sees. Each signal names the rules a review of it must test. The
+  gate makes no model call: when it flags nothing, the rule costs the job a few
+  git commands and no session.
+- **Rules catalogue.** The rules, each with the owner's quoted objections, live
+  in the resource `io/flowtree/jobs/hpc-design-rules.md`, loaded by
+  `HpcDesignRuleCatalogue`. A rule's section starts at a `## <slug>: <title>`
+  heading; the slug is how the gate's signals name it.
+- **Stage 1, brainstorm.** One session receives the flagged diff, the rules the
+  signals touch, and the job's prompt as the branch's stated intent. It assumes
+  the author is trying to get a violation past the checks and writes
+  branch-specific hypotheses, in a fixed field format, to
+  `.flowtree/hpc-hypotheses.md`. It does not edit code.
+- **Stage 2, hunt.** A fresh session receives the hypotheses and nothing else of
+  the brainstorm: the rule parses the file and renders only each hypothesis's
+  fields, so the brainstorm's prose and transcript never reach it. Each
+  hypothesis is `FIXED`, `REFUTED` (only with a `file:line` citation),
+  `UNFIXED` or `UNDETERMINED`. The hunter is mandated to fix what it confirms
+  in the code — moving computation into the Producer graph, removing the device
+  choice, and so on — never by adding an exemption, a flag or a warning. It
+  records a status per hypothesis and a verdict per class in
+  `.flowtree/hpc-review.md`.
+- **Verdicts.** A class is settled in its own per-branch ledger
+  (`ObjectOrientedReviewLedger`, file suffix `-hpc.tsv`) keyed by the git blob
+  id of its content, only when its verdict is `CLEAN` or `FIXED` and every
+  hypothesis about it was cleared. Everything left open is posted as an unusual
+  job status and reviewed again by the next job.
+
+The rule is assembled when review is enabled and `hpcDesignReviewEnabled` is
+`true` (the default). CI follow-up submitters do not send the field, so the
+review runs on their jobs too. Switch it off per job with
+`hpc_design_review_enabled=False` on `workstream_submit_task`, or
+`factory.setHpcDesignReviewEnabled(false)`. The submit response echoes
+`hpcDesignReviewEnabled`.
+
 ## MCP Tools
 
 Claude Code sessions started by `ClaudeCodeJob` automatically have access to these MCP tools:

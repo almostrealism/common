@@ -21,6 +21,7 @@ import io.almostrealism.collect.TraversalOrdering;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.util.NumberFormats;
+import org.almostrealism.collect.DelegateSpec;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.DynamicCollectionProducer;
 import org.almostrealism.hardware.MemoryData;
@@ -804,8 +805,20 @@ public class RGB extends PackedCollection implements Externalizable, Cloneable {
 	public int getDelegateOffset() { return data == null ? 0 : data.getDelegateOffset(); }
 
 	@Override
-	public TraversalOrdering getDelegateOrdering() {
-		return data == null ? null : data.getDelegateOrdering();
+	public TraversalOrdering getMemOrdering() {
+		return data == null ? null : data.getMemOrdering();
+	}
+
+	/**
+	 * Returns the delegated length of the {@link #data} this color reads, which an inherited
+	 * {@link #getMemOrdering() memory ordering} can make longer than the three channels, so that
+	 * the layout memory of this color spans every position that ordering reads.
+	 *
+	 * @return the delegated length of the backing data
+	 */
+	@Override
+	public int getDelegatedLength() {
+		return data == null ? super.getDelegatedLength() : data.getDelegatedLength();
 	}
 
 	@Override
@@ -834,7 +847,7 @@ public class RGB extends PackedCollection implements Externalizable, Cloneable {
 	 */
 	public static PackedCollection bank(int count) {
 		return new PackedCollection(new TraversalPolicy(count, 3), 1, delegateSpec -> {
-				PackedCollection.DelegateSpec spec = (PackedCollection.DelegateSpec) delegateSpec;
+				DelegateSpec spec = delegateSpec;
 				return new RGB(spec.getDelegate(), spec.getOffset());
 		});
 	}
@@ -852,7 +865,7 @@ public class RGB extends PackedCollection implements Externalizable, Cloneable {
 	 */
 	public static PackedCollection bank(int count, MemoryData delegate, int delegateOffset) {
 		return new PackedCollection(new TraversalPolicy(count, 3), 1, delegateSpec -> {
-				PackedCollection.DelegateSpec spec = (PackedCollection.DelegateSpec) delegateSpec;
+				DelegateSpec spec = delegateSpec;
 				return new RGB(spec.getDelegate(), spec.getOffset());
 		}, delegate, delegateOffset);
 	}

@@ -50,6 +50,12 @@ import java.util.function.Supplier;
  *   <li>rank is the low-rank dimension (e.g., 4, 8, 16)</li>
  * </ul>
  *
+ * <p>This layer never trains its base: only A and B are among its {@link #getWeights() weights},
+ * so its own backward pass forms no gradient for the base weight or bias. It does not freeze
+ * them either, because they belong to the caller and may be shared with other layers; a model
+ * that adapts a base it owns, and wants every layer sharing that base to leave it unchanged,
+ * {@link org.almostrealism.model.Model#freeze(java.util.Collection) freezes} the base itself.</p>
+ *
  * <p>The key benefits of LoRA:</p>
  * <ul>
  *   <li>Only ~0.1-1% of base parameters need to be trained</li>

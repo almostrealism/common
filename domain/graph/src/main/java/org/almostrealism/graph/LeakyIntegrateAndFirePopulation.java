@@ -17,6 +17,7 @@
 package org.almostrealism.graph;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
@@ -436,6 +437,6 @@ public class LeakyIntegrateAndFirePopulation implements LayerFeatures, Destroyab
 		if (poisson != null) {
 			releases.add(poisson::destroy);
 		}
-		Destroyable.releaseAll(releases);
+		Try.runAll(releases);
 	}
 }

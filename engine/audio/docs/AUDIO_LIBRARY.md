@@ -59,9 +59,9 @@ File file = library.fileFor(identifier);
 
 **Internal data structures:**
 - `identifiers` map: key (file path) → identifier (MD5 hash)
-- `detailsCache`: a `FrequencyCache<String, WaveDetails>` keyed by identifier (bounded, LFU/LRU eviction)
+- `records` (`LibraryRecords`): the stored `WaveDetails` (the backing store, or a bounded `DetailsCache` keyed by identifier), the persistence index, and every write to them, each made under its record's lock
 - `completeIdentifiers`: a `CompleteIdentifierSet` (an `AbstractSet<String>`) that is the authoritative record of which identifiers have complete data (freqData + featureData) for the current embedding model; it is thread-safe so the analysis worker can add entries while callers scan it. Multi-channel frequency data stored in an older layout (`WaveDetails.isFrequencyLayoutCurrent()` is false, see `WaveDetails.FREQUENCY_LAYOUT_VERSION`) is treated as incomplete and recomputed from the file.
-- `fileIndex`: a `ContentIndex` mapping each identifier to every recorded path for that content (see [Resolving Identifiers to Files](#resolving-identifiers-to-files))
+- `files`: a `LibraryFiles`, holding the file tree the library is rooted in and the `ContentIndex` mapping each identifier to every recorded path for that content; `refresh()` rebuilds the index during its tree walk via `LibraryFiles.rescan` (see [Resolving Identifiers to Files](#resolving-identifiers-to-files))
 - `jobs`: a `WaveDetailsJobQueue`, the single background worker that runs analysis jobs highest priority first and backs `getProgress()` and `stop(timeout)`
 
 **Stopping:** `library.stop(timeout)` clears the queue, resumes a paused worker, shuts the
@@ -178,21 +178,25 @@ including when tagging is first enabled over a library that predates it.
 #### Instrument/type, key, tempo and origin
 
 Besides tags, a `WaveDetails` carries optional descriptive metadata, each piece absent
-(`null`) until something writes it:
+(`null`, or for origins an empty list) until something writes it:
 
 | Attribute | Java value type | Written by |
 |---|---|---|
 | Instrument/type | `InstrumentClassification(label, confidence, classifierIdentifier)` | a classifier, or a user correction |
 | Musical key | `MusicalKey(system, tonicClass, scaleShape, confidence)` — a pitch system, a tonic pitch class, and a scale shape | a key estimator, or a user correction |
 | Tempo | `Tempo(bpm, confidence)` | a tempo estimator, or a user correction |
-| Origin | `SampleOrigin(sourceName, packName, sourceUrl)` | the importer |
+| Origins | `SampleOrigins` (`getOrigins()`): every `SampleOrigin(sourceName, packName, sourceUrl)` the content was obtained from, first recorded first | the importer, through `AudioLibrary.getOrigins()` (`LibraryOrigins.record`) |
 
 **Computed versus user values.** Instrument, key and tempo each hold two independent
 slots in an `OverridableValue`: a *computed* slot that background analysis writes
-(`setComputedKey`, `setComputedTempo`, `setComputedInstrument`) and a *user override*
-slot that only an explicit correction writes (`setKeyOverride`, ...). The resolved
-accessors (`getKey()`, `getTempo()`, `getInstrument()`) return the override when present,
-otherwise the computed value, and `isKeyUserSet()` etc. report which slot won. Analysis
+(`setComputedKey`, `setComputedTempo`, `setComputedInstrument`) and a *user correction*
+slot that only an explicit correction writes (`setKeyCorrection`, `setKeyOverride`,
+`setKeyOverrideNone`, ...). The correction is a `ValueOption`: a value, or none when the
+person states there is no key, tempo or type (see
+[Corrections](KEY_TEMPO_ESTIMATION.md#corrections)). The resolved
+accessors (`getKey()`, `getTempo()`, `getInstrument()`) return the correction when present
+(`null` for a correction to none), otherwise the computed value, and `isKeyUserSet()` etc.
+report which slot won. Analysis
 has no way to reach the override slot, so re-analysis can never overwrite a person's
 correction, and the machine estimate is kept beside the correction for re-estimation or
 comparison.
@@ -209,7 +213,11 @@ this build decodes to no key. The computed key and tempo come from the estimator
 `WaveDetailsFactory.setKeyEstimator`/`setTempoEstimator`; their method, abstention rules and
 versioning are described in [Key and Tempo Estimation](KEY_TEMPO_ESTIMATION.md). Instrument/type is a single, correctable label and is a separate
 concept from the multi-label, scored tag sets above. An origin is recorded exactly as the
-importer supplied it, with no licence assertion, validation or normalisation.
+importer supplied it, with no licence assertion, validation or normalisation. Because records
+are keyed by content, the same sound obtained from two packs is one record with two origins;
+an equal origin is never held twice. An origin recorded for content that has no record yet is
+held pending and written into the record when analysis first creates it (durably, when the
+store `persistsPendingOrigins()`).
 
 ### AudioLibraryPersistence
 
@@ -345,6 +353,24 @@ SimilarityNode node = graph.nodeAt(index);
 String identifier = node.getIdentifier();
 ```
 
+### Building a Similarity Map
+
+```java
+// Place every complete sample in 3D so that similar samples sit near each other
+SimilarityLayout layout = library.toSimilarityLayout(3);
+int row = layout.indexOf(identifier);         // -1 when the sample was not placed
+double x = layout.coordinate(row, 0);         // every axis lies in [-1, 1]
+List<String> unplaced = layout.getUnplaced(); // embeddings of another width
+layout.destroy();
+```
+
+`SimilarityLayout` (`org.almostrealism.audio.similarity`) scales each sample's mean-pooled
+embedding to unit length and projects it onto its leading principal components
+(`PrincipalComponents` in `ar-stats`). Samples with no features for the current model are left
+out. The projection keeps only the directions of greatest variation, so nearness on the map
+suggests similarity without proving it, and the axes have no fixed meaning; see the class
+Javadoc for the distortions.
+
 ## Protobuf Schema
 
 The library data is stored in `AudioLibraryData` protobuf messages:
@@ -368,14 +394,25 @@ message WaveDetailData {
   optional InstrumentEstimate instrument = 24; // computed + user InstrumentClassification
   optional KeyEstimate key = 25;         // computed + user MusicalKey
   optional TempoEstimate tempo = 26;     // computed + user TempoValue
-  optional SampleOrigin origin = 27;     // source_name, pack_name, source_url
+  repeated SampleOrigin origins = 27;    // source_name, pack_name, source_url; first recorded first
   string key_estimator_version = 28;     // KeyEstimator version the computed key came from
   string tempo_estimator_version = 29;   // TempoEstimator version the computed tempo came from
+  int64 history = 30;                    // changes when the record is replaced wholesale; 0 = never
 }
 
-message KeyEstimate {                    // InstrumentEstimate and TempoEstimate have the same shape
+message KeyEstimate {                    // InstrumentEstimate has the same oneof, without a revision
   optional MusicalKey computed = 1;      // written by analysis
-  optional MusicalKey user = 2;          // written only by a user correction
+  oneof correction {                     // written only by a user correction
+    MusicalKey user = 2;                 //   a key
+    NoValue none = 3;                    //   the person stated there is no key
+  }
+  int32 correction_revision = 4;         // advances on every change to the correction
+}
+
+message TempoEstimate {
+  optional TempoValue computed = 1;
+  optional TempoValue user = 2;          // TempoValue holds oneof measure { bpm, none }
+  int32 correction_revision = 3;
 }
 
 message MusicalKey {
@@ -430,7 +467,7 @@ The instrument, key, tempo and origin fields (24–27) are additive in the same 
 record written before they existed decodes with all four absent, and an earlier release
 reads a record carrying them without error. The re-save caveat above applies with a
 harder consequence, however. The computed slots are recomputable, but a **user
-override** and an **origin** are not: if an earlier release re-saves a record (for
+correction** and the **origins** are not: if an earlier release re-saves a record (for
 example after its own background analysis touches it), it drops those fields for good.
 This loss on a downgrade-and-resave is accepted; within a release that knows the fields,
 every write goes through `AudioLibraryPersistence.encode`, so nothing is lost.
@@ -463,6 +500,14 @@ used as given, and in both cases it must lie inside the library root or the call
 throws `IllegalArgumentException`. The archive's own folder structure is kept
 exactly — no level is added or stripped.
 
+`importInto(library, destination, source, limits)` also records where every imported and
+already-present sample came from, through `LibraryOrigins.record`: the given
+`SampleOrigin`, with its pack name taken from the archive when the source leaves it `null`
+(`originFor`). Origins are recorded before analysis is queued, so a sample with no record yet
+receives its origin when analysis creates the record. A sample already present from another
+pack keeps its earlier origin first and gains this one. The overloads without a source record
+no origin.
+
 ### The report
 
 `PackImportReport` records the fate of every entry, split into three lists, plus
@@ -479,6 +524,11 @@ have been analysed:
   `PATH_CONFLICT`, `INVALID_CONTENT` (for a sample pack, a `.wav` whose bytes are
   not a readable WAV), `CORRUPT_ENTRY`, and on an abort the entry at which it
   stopped.
+
+`unrecorded` lists the imported and already-present entries whose origin could not be
+recorded (`originsRecorded()` is `false` when any is). Their files are in the library but they
+are not queued for analysis; the import should be reported as failed, and importing the
+archive again records the origin.
 
 The `outcome` is `COMPLETED` when every entry was examined on its own merits, or
 `ABORTED` when an archive-level problem (a limit, a destination I/O failure, or
@@ -528,6 +578,7 @@ audio/
 │   │   └── ContentIndex.java          # Identifier → recorded paths (ContentGroups)
 │   └── similarity/
 │       ├── AudioSimilarityGraph.java  # Graph adapter (IndexedGraph<SimilarityNode>)
+│       ├── SimilarityLayout.java      # Low-dimensional similarity map (PCA of embeddings)
 │       ├── SimilarityNode.java        # Lightweight node: identifier + similarities only
 │       └── SimilaritySearch.java      # Scores an item against all / the nearest items
 

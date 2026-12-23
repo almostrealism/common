@@ -154,6 +154,17 @@ public class KernelTraversalOperation<T extends MemoryData> extends ProducerComp
 	public boolean isKernelStructureSupported() { return false; }
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The elements of the output are {@link Double} values, so the output variable is
+	 * declared with that element type and generated code addresses it without a cast.</p>
+	 *
+	 * @return the output variable
+	 */
+	@Override
+	public ArrayVariable<Double> getOutputVariable() { return getArgument(0); }
+
+	/**
 	 * Generates the computation scope that assigns precomputed expression values.
 	 *
 	 * <p>Creates a scope that assigns each expression result to the corresponding
@@ -165,7 +176,7 @@ public class KernelTraversalOperation<T extends MemoryData> extends ProducerComp
 	@Override
 	public Scope<T> getScope(KernelStructureContext context) {
 		Scope<T> scope = super.getScope(context);
-		ArrayVariable<Double> output = (ArrayVariable<Double>) getOutputVariable();
+		ArrayVariable<Double> output = getOutputVariable();
 
 		for (int i = 0; i < getMemLength(); i++) {
 			scope.getVariables().add(output.reference(e(i)).assign(expressions.get(i)));

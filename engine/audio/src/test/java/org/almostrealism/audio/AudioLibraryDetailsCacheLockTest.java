@@ -59,9 +59,11 @@ public class AudioLibraryDetailsCacheLockTest extends TestSuiteBase {
 		library = new AudioLibrary(root, 44100);
 		library.include(new WaveDetails("a"));
 
-		Field field = AudioLibrary.class.getDeclaredField("detailsCache");
+		Field records = AudioLibrary.class.getDeclaredField("records");
+		records.setAccessible(true);
+		Field field = LibraryRecords.class.getDeclaredField("detailsCache");
 		field.setAccessible(true);
-		cacheLock = ((DetailsCache) field.get(library)).lock();
+		cacheLock = ((DetailsCache) field.get(records.get(library))).lock();
 	}
 
 	/** Stops the library's analysis worker. */

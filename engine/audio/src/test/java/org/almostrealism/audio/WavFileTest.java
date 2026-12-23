@@ -254,11 +254,10 @@ public class WavFileTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A collection whose outer shape is regular but which reads its memory through a
+	 * A view created with no ordering of its own, which reads its memory through a
 	 * {@link org.almostrealism.hardware.MemoryData#getMemOrdering() memory ordering} inherited from a
-	 * delegate is rejected, just as an irregularly shaped view is. Checking only
-	 * {@link TraversalPolicy#isRegular()} would admit it and then fall back to one device read per
-	 * sample while writing backing-memory order, so the memory ordering is inspected as well.
+	 * delegate, is rejected, just as an irregularly shaped view is: the view's shape carries the
+	 * ordering it inherits, so it is not {@link TraversalPolicy#isRegular() regular}.
 	 *
 	 * @throws IOException if the file cannot be created
 	 */
@@ -273,7 +272,7 @@ public class WavFileTest extends TestSuiteBase {
 			PackedCollection ordered = new PackedCollection(shape(4), 0, values, 0, order);
 			PackedCollection view = new PackedCollection(shape(4), 0, ordered, 0);
 
-			Assert.assertTrue("the view's outer shape should be regular", view.getShape().isRegular());
+			Assert.assertFalse("the view's shape should carry the ordering it inherits", view.getShape().isRegular());
 			Assert.assertNotNull("the view should inherit the delegate's memory ordering",
 					view.getMemOrdering());
 

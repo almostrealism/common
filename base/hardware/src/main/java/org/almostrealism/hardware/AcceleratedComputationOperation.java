@@ -37,7 +37,6 @@ import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.scope.ExpressionCache;
 import io.almostrealism.scope.Scope;
 import io.almostrealism.scope.ScopeSettings;
-import io.almostrealism.scope.Variable;
 import io.almostrealism.uml.Named;
 import io.almostrealism.uml.Signature;
 import org.almostrealism.hardware.arguments.ProcessArgumentMap;
@@ -587,8 +586,21 @@ public class AcceleratedComputationOperation<T> extends AcceleratedOperation<Mem
 	 * throws {@link InstructionCacheCollisionException}. A collision must never be absorbed by
 	 * recompiling quietly or otherwise routing around the cache, because that hides the fact that
 	 * the cache matched two distinct kernels to one signature. Verification is unconditional: when aggregation is
-	 * disabled, or when neither party folds anything, the replay simply confirms that both
-	 * position sequences are empty.</p>
+	 * disabled, or when neither party folds anything, it confirms that both position sequences
+	 * are empty.</p>
+	 *
+	 * <p>The fold is replayed only when this operation's argument map
+	 * {@link MemoryDataArgumentMap#isAggregationEnabled() performs aggregation}. A map without
+	 * aggregation describes no positions whatever scope is prepared against it, so the
+	 * verification is then that the compiled kernel reads no aggregate either. Preparing a scope
+	 * walks the whole computation and repeats analysis that only compilation needs, so a kernel
+	 * within its context's argument limit, which never aggregates, is reused by every new
+	 * operation without its computation ever being prepared. Nothing the reused kernel reads
+	 * depends on that preparation: every argument with a process tree position is bound to the
+	 * reusing computation's own producer by substitution, and an argument without one is bound
+	 * to the producer the shared scope was compiled with. A replay against a map without
+	 * aggregation changed neither binding; it only left argument variables on the computation,
+	 * which only compilation reads.</p>
 	 *
 	 * @param manager The shared instruction set manager whose scope is being reused
 	 * @param map     The per-operation argument map for this reused operation
@@ -617,8 +629,10 @@ public class AcceleratedComputationOperation<T> extends AcceleratedOperation<Mem
 		}
 
 		MemoryDataArgumentMap perOperation = createArgumentMap();
-		getCompiler().prepareScope(perOperation,
-				manager.getKernelStructureContext(getComputation()));
+		if (perOperation.isAggregationEnabled()) {
+			getCompiler().prepareScope(perOperation,
+					manager.getKernelStructureContext(getComputation()));
+		}
 
 		if (!perOperation.reproduces(compiled)) {
 			throw new InstructionCacheCollisionException(InstructionCacheCollisionException.Kind.AGGREGATE_LAYOUT,
@@ -839,7 +853,7 @@ public class AcceleratedComputationOperation<T> extends AcceleratedOperation<Mem
 	 *
 	 * @return The output variable
 	 */
-	public Variable getOutputVariable() {
+	public ArrayVariable<?> getOutputVariable() {
 		return getComputation().getOutputVariable();
 	}
 

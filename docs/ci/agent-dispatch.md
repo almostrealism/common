@@ -12,7 +12,7 @@ once an hour (`schedule`), so a round that is due, or a tracker task marked
 ready, does not wait for the next merge. The jobs are `plan-next-task` (Project Manager),
 `plan-release-task` (Task Planning), `doc-qa`
 (Quality Assurance), `defect-hunt`, `flaky-qa`, `coverage-qa`, `consolidation-qa`,
-`concept-qa`, `generalization-qa`, `performance-qa`, `pdsl-qa`, `qa-retrospective`, `backlog-triage`, `security-qa` and `autonomy-qa`. The `plan-next-task`, `doc-qa` and `defect-hunt`
+`concept-qa`, `generalization-qa`, `performance-qa`, `pdsl-qa`, `qa-retrospective`, `backlog-triage`, `security-qa`, `autonomy-qa`, `post-merge-sweep` and `stalled-pr`. The `plan-next-task`, `doc-qa` and `defect-hunt`
 jobs were separate workflows with byte-identical triggers; merging them keeps the
 Actions sidebar navigable without changing what any of them does, and each job
 added since — `plan-release-task` among them — lands here for the same reason.
@@ -34,11 +34,11 @@ the window needs a controller-side reservation that the round takes before it
 creates its branch; until one exists, this check removes the common case (a
 round that starts while intake is already closed).
 
-The thirteen QA-style jobs (`doc-qa`, `defect-hunt`, `flaky-qa`, `coverage-qa`,
-`consolidation-qa`, `concept-qa`, `generalization-qa`, `performance-qa`, `pdsl-qa`, `qa-retrospective`, `backlog-triage`, `security-qa`, `autonomy-qa`) share a shape:
+The fifteen QA-style jobs (`doc-qa`, `defect-hunt`, `flaky-qa`, `coverage-qa`,
+`consolidation-qa`, `concept-qa`, `generalization-qa`, `performance-qa`, `pdsl-qa`, `qa-retrospective`, `backlog-triage`, `security-qa`, `autonomy-qa`, `post-merge-sweep`, `stalled-pr`) share a shape:
 `tools/ci/qa-cadence.sh` decides whether to run from the job's own
 `BRANCH_PREFIX` (`qa/docs-`, `qa/defect-`, `qa/flaky-`, `qa/coverage-`, `qa/consolidate-`,
-`qa/concept-`, `qa/generalize-`, `qa/performance-`, `qa/pdsl-`, `qa/retro-`, `qa/backlog-triage-`, `qa/security-`, `qa/autonomy-`), `tools/ci/archive-stale-workstreams.sh` retires
+`qa/concept-`, `qa/generalize-`, `qa/performance-`, `qa/pdsl-`, `qa/retro-`, `qa/backlog-triage-`, `qa/security-`, `qa/autonomy-`, `qa/post-merge-sweep-`, `qa/stalled-pr-`), `tools/ci/archive-stale-workstreams.sh` retires
 the previous rounds, then a branch is created, a prompt built from
 `tools/ci/prompts/`, a workstream registered, and a coding-agent job submitted with
 `AUTO_CREATE_PR`. A new QA job follows that sequence; it does not need new
@@ -114,12 +114,12 @@ coverage-shaped round, a new inline job); either way it still gets its own
 `concurrency` group, its `agent` selector, and its `ignore_interval_*` dispatch
 input.
 
-Each QA job's `MIN_INTERVAL_DAYS` is 1 (`backlog-triage`), 2 (`defect-hunt`,
-`coverage-qa`, `consolidation-qa`, `performance-qa`), 5 (`doc-qa`, `concept-qa`,
+Each QA job's `MIN_INTERVAL_DAYS` is 1 (`backlog-triage`, `stalled-pr`), 2 (`defect-hunt`,
+`coverage-qa`, `consolidation-qa`, `performance-qa`), 3 (`post-merge-sweep`), 5 (`doc-qa`, `concept-qa`,
 `generalization-qa`, `pdsl-qa`), 7 (`flaky-qa`, `qa-retrospective`, `security-qa`) or 8 (`autonomy-qa`). Every one of
 them also has its own boolean `workflow_dispatch` input,
 `ignore_interval_<job>` (`docs`, `defect_hunt`, `flaky`, `coverage`, `consolidation`,
-`concept`, `generalization`, `performance`, `pdsl`, `retrospective`, `backlog_triage`, `security`, `autonomy`), passed to `qa-cadence.sh` as `IGNORE_INTERVAL`. It lifts
+`concept`, `generalization`, `performance`, `pdsl`, `retrospective`, `backlog_triage`, `security`, `autonomy`, `defect_sweep`, `stalled_pr`), passed to `qa-cadence.sh` as `IGNORE_INTERVAL`. It lifts
 only the interval: a round still in progress holds it off either way — a PR from
 the job's previous round is still open, or (via `PR_GRACE_HOURS`, set to 24 on
 every QA gate) its branch is younger than that window and has not opened one yet.
@@ -171,8 +171,8 @@ checks that, and that neither planning job runs `open-pr-backlog.sh`.
 
 `MAX_OPEN_PRS` is the reviewer's capacity, set by the owner. It is **not** a
 count of QA rounds, so adding a round does not raise it. `flaky-qa`,
-`concept-qa`, `generalization-qa`, `backlog-triage`, `security-qa` and `autonomy-qa` are
-**pilots**: each is gated by the shared value like every QA round.
+`concept-qa`, `generalization-qa`, `backlog-triage`, `security-qa`, `autonomy-qa`,
+`post-merge-sweep` and `stalled-pr` are **pilots**: each is gated by the shared value like every QA round.
 `test_the_flaky_pilot_does_not_raise_the_open_pr_limit`,
 `test_the_concept_pilot_does_not_raise_the_open_pr_limit`,
 `test_the_generalization_pilot_does_not_raise_the_open_pr_limit`,
@@ -496,9 +496,12 @@ field, which the tracker sets on a task's first closure and which no tracker cal
 can clear or change (unlike the description, which can be edited, and artifacts,
 which can be deleted); a closing note in the description or artifacts also counts.
 Against a tracker whose task records lack that field, the round closes nothing.
-The tracker has
-no conditional update, so a reopen that lands between that re-read and the close
-is still possible; the window is one tool call. Nothing else is closed: not a
+The close itself is conditional: `tracker_update_task` holds an agent's close to
+the task's `status` and `revision` (every update of a task increments it), and
+the tracker checks them and writes in one atomic step, so a reopen that lands
+after the record was read refuses the close instead of being overwritten. The
+round can pass the `revision` of its own re-read as `expected_revision`; without
+it the tool uses the record it reads at the start of the call. Nothing else is closed: not a
 stale-looking task, not a duplicate. The round never declines a task, never
 promotes a non-blocking one to `ready`, and leaves any candidate it is unsure of
 open and on the shortlist. Its `send_message` summary opens with every closure
@@ -578,17 +581,61 @@ empty result is reported DEGRADED without paying for a re-run. It files
 follow-ups with `tracker_create_task`, which needs no tracker role, and carries no
 `REQUIRED_LABELS`.
 
+`post-merge-sweep` is the pilot post-merge defect sweep (the built-in
+`tools/ci/prompts/post-merge-sweep.txt`, selector
+`post-merge-sweep`). No other round looks for defects in recently merged
+code: the defect hunt is unscoped in time, `doc-qa` reads recent merges only for
+documentation drift, and a master-fix round starts from a test that already
+fails. Every 3 days it takes the merges since the previous sweep (the head the
+previous sweep's memory recorded, or the interval-derived
+`${LOOKBACK_DAYS}`/`${LOOKBACK_SINCE}` window when there is none), splits them
+into areas, verifies each candidate by a failing reproduction or an exact code
+reading, checks the open backlog for an existing task, and files each verified
+defect as a backlog task carrying its evidence and the merge that introduced it.
+Because the backlog already grows faster than it is triaged, its filing is
+bounded: only verified defects, each with a `priority` set from its impact (the
+reason it holds the `planner` role), at most ten a sweep with the rest listed in
+its summary, and a summary that counts the candidates it rejected and why.
+Unverified candidates stay in its memory, never the tracker. It changes no files
+(not even a vendor-promotion log entry, which it reports in its summary instead),
+so a run commits nothing and opens no pull request; it carries no
+`ENFORCE_CHANGES`. It pins `claude/opus` like the defect hunt, and names its
+tracker project through the `TRACKER_PROJECT` template-var, which the built-in
+requires. `tools/tests/test_post_merge_defect_sweep.py` pins it.
+
+`stalled-pr` is the pilot stalled-pull-request round (the built-in
+`tools/ci/prompts/stalled-pr.txt`, selector `stalled-pr`). For every open pull
+request labelled `ci: stalled` for a day, or open for a week, it writes one
+comment: what blocks the merge (a conflict, failing or unreadable checks,
+unanswered review threads, a companion pull request, a pending rescue branch, an
+owner-only remediation verdict), what the last passes changed, and the one
+decision the pull request needs from a person. Everything but that last sentence
+is gathered without an agent by its leads-script, `tools/ci/stalled-pr-digest.py`,
+which also leaves out a pull request whose facts have not changed since its last
+comment (a fingerprint carried in the comment as a hidden marker, and in the
+round's memory). With `require-leads: "true"`, a run whose digest is empty creates
+no workstream and submits no job. The caller grants `checks: read` and
+`statuses: read` for the digest. It changes no files and pushes nothing. Posting
+waits on a tool: ar-manager cannot yet post a top-level pull request comment, so
+until it can, the round delivers each comment's text in its summary message and
+memory, and its prompt forbids every other route (a review-thread reply, the
+description, `gh`). Daily, gated by the shared `MAX_OPEN_PRS` like every round,
+which also means it does not run while the backlog is over the limit, when stalls
+matter most; a consuming repository may pass a higher `max-open-prs` for it.
+`tools/tests/test_stalled_pr_round.py` pins the digest, the `require-leads`
+gating and the caller.
+
 Each job carries its **own** `concurrency` group — except the two planning
 jobs, which share `project-branches` because they share one limit (see above) —
 (`project-branches`, `quality-assurance`, `defect-hunt`, `flaky-qa`, `coverage-qa`, `consolidation-qa`,
-`concept-qa`, `generalization-qa`, `performance-qa`, `pdsl-qa`, `qa-retrospective`, `backlog-triage`, `security-qa`, `autonomy-qa`, none cancelling in progress), so they serialize
+`concept-qa`, `generalization-qa`, `performance-qa`, `pdsl-qa`, `qa-retrospective`, `backlog-triage`, `security-qa`, `autonomy-qa`, `post-merge-sweep`, `stalled-pr`, none cancelling in progress), so they serialize
 independently rather than queueing behind one another. Workflow-level
 concurrency would couple them — do not add one.
 
 A `workflow_dispatch` selects a single job via the `agent` input
 (`all` | `project-manager` | `quality-assurance` | `defect-hunt` | `flaky` | `coverage` |
 `consolidation` | `concept` | `generalization` | `performance` | `pdsl` | `retrospective` |
-`backlog-triage` | `security` | `autonomy`); `force` is passed through to
+`backlog-triage` | `security` | `autonomy` | `defect-sweep` | `stalled-pr`); `force` is passed through to
 whichever job runs, and each `ignore_interval_*` input reaches only its own job. Each job's
 `if` is written as `github.event_name != 'workflow_dispatch' || ...` so a push
 to master runs all of them. Adding a job means adding its selector to that
@@ -645,8 +692,9 @@ linked to no workstream — lifting its priority, moving it to `ready` and
 assigning the active release — and editing a task it does not own needs that
 role, so the grant is what makes the escalation operative rather than refused.
 The grant is scoped to this round; the other QA callers of `qa-round.yaml` pass
-no tracker role (`backlog-triage` is the one exception, for the same escalation
-and its evidence-gated closing of already-fixed tasks).
+no tracker role (`backlog-triage` is one exception, for the same escalation
+and its evidence-gated closing of already-fixed tasks; `post-merge-sweep`
+is the other, because setting a priority on a task it files needs the role).
 
 Where it runs is decided by the gate too: it prints `required_labels`, which is
 `{"platform":"macos"}` when any failing test failed on a Metal lane

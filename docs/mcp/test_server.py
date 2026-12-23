@@ -75,8 +75,10 @@ class TestModulesRegistry(unittest.TestCase):
         # COMMON_DIR/{module_dir}/README.md and COMMON_DIR/{module_dir}/docs/,
         # where module_dir is MODULES['flowtree']['path'] = 'flowtree/runtime'.
         # Without those files this test would pass while the tool fails.
-        self.assertTrue((server.COMMON_DIR / "flowtree" / "core" / "README.md").is_file())
-        self.assertTrue((server.COMMON_DIR / "flowtree" / "core" / "docs").is_dir())
+        module_dir = server.COMMON_DIR / server.MODULES["flowtree"]["path"]
+        self.assertEqual("flowtree/runtime", server.MODULES["flowtree"]["path"])
+        self.assertTrue((module_dir / "README.md").is_file())
+        self.assertTrue((module_dir / "docs").is_dir())
 
 
 if __name__ == "__main__":

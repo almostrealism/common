@@ -385,9 +385,11 @@ on runs that go on to pass.
 
 ## Server Directory Map
 
+Directories are under `tools/mcp/` unless a full path is given.
+
 | Directory | Server name | Tool registration pattern |
 |-----------|-------------|---------------------------|
-| `manager/` | ar-manager | `@mcp.tool()` on a `SchemaBoundMCP` |
+| `manager/` | ar-manager | `@mcp.tool()` on a `SchemaBoundMCP`, in `server.py` and the `*_tools.py` modules beside it |
 | `build-validator/` | ar-build-validator | `@mcp.tool()` on a `SchemaBoundMCP` |
 | `test-runner/` | ar-test-runner | `@mcp.tool()` on a `SchemaBoundMCP` |
 | `jmx/` | ar-jmx | `@mcp.tool()` on a `SchemaBoundMCP` |
@@ -396,8 +398,14 @@ on runs that go on to pass.
 | `transcript-analyzer/` | ar-transcript-analyzer | `@mcp.tool()` on a `SchemaBoundMCP` |
 | `../../docs/mcp/` | ar-docs | `@mcp.tool()` on a `SchemaBoundMCP` |
 | `secrets/` | ar-secrets | plain FastMCP `@mcp.tool()` (not yet migrated; see above) |
-| `memory/` | ar-memory | not an MCP server: an HTTP API used through `common/memory_http_client.py` |
+
+Two directories under `tools/mcp/` are not MCP servers. `memory/` is the ar-memory REST
+service: its MCP transport has been removed, and agents reach memory only through ar-manager's
+memory tools (via `common/memory_http_client.py`). `common/` is a library of modules the
+servers share.
 
 Keep `@mcp.tool()` immediately above the `def` (a `description=` argument must fit on that
 line; put long descriptions in a module constant). `McpToolDiscovery.discoverToolNames()` finds
-tools by that decorator line.
+tools by that decorator line. It also recognises a `@server.list_tools()` handler returning
+`Tool(name=...)` entries and dynamic registration through `.tool()(fn)` calls, which no server
+currently uses.

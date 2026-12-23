@@ -121,10 +121,11 @@ public interface WeightGroup extends CollectionFeatures {
 	 * consecutive rows of one collection, as a checkpoint lays them out to serve this, and each
 	 * reads its row in plain order, with no {@link io.almostrealism.collect.TraversalOrdering}
 	 * of its own or inherited from that collection, the result reads that collection, a single
-	 * kernel argument. Otherwise it is a concatenation of the
-	 * members' tensors along a new leading axis, which makes every member's tensor an argument of
-	 * the kernel that reads it, more than a backend with a small limit on kernel arguments accepts
-	 * for a large group.</p>
+	 * kernel argument. Otherwise it is a {@link #concat(int, Producer[]) concatenation} of the
+	 * members' tensors along a new leading axis. A kernel reading it takes every member's tensor as
+	 * an argument, unless there are more large members than a backend with a small limit on kernel
+	 * arguments accepts. In that case the concatenation computes groups of members with kernels of
+	 * their own, and the kernel reads those groups instead.</p>
 	 *
 	 * @param key the name of the weight within each member, such as {@code gate_proj.weight}
 	 * @return a producer of shape {@code [members, ...]}, where {@code ...} is the shape every

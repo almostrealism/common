@@ -18,6 +18,7 @@ package org.almostrealism.ml;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.relation.Evaluable;
@@ -272,7 +273,7 @@ public class AutoregressiveModel<T> implements Destroyable {
 	 */
 	@Override
 	public void destroy() {
-		Destroyable.releaseAll(List.<Runnable>of(
+		Try.runAll(List.<Runnable>of(
 				() -> Destroyable.destroy(resetPosition),
 				() -> Destroyable.destroy(advancePosition)));
 	}
@@ -613,7 +614,7 @@ public class AutoregressiveModel<T> implements Destroyable {
 
 			@Override
 			public void destroy() {
-				Destroyable.releaseAll(List.<Runnable>of(
+				Try.runAll(List.<Runnable>of(
 						() -> Destroyable.destroy(load),
 						tokenValues::destroy));
 			}
@@ -714,7 +715,7 @@ public class AutoregressiveModel<T> implements Destroyable {
 
 			@Override
 			public void destroy() {
-				Destroyable.releaseAll(List.<Runnable>of(
+				Try.runAll(List.<Runnable>of(
 						super::destroy,
 						() -> Destroyable.destroy(indexOfMax),
 						in::destroy,

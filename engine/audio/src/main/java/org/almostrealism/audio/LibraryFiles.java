@@ -1,0 +1,190 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+package org.almostrealism.audio;
+
+import org.almostrealism.audio.data.ContentIndex;
+import org.almostrealism.audio.data.FileWaveDataProvider;
+import org.almostrealism.audio.data.FileWaveDataProviderTree;
+import org.almostrealism.audio.data.WaveDataProvider;
+
+import java.io.File;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+/**
+ * The audio files of an {@link AudioLibrary}, addressed by content: the file tree the library is
+ * rooted in together with the {@link ContentIndex} that maps each content identifier to the file
+ * holding it.
+ *
+ * <p>Every lookup by identifier goes through here. The index only ever accelerates a hit: a miss,
+ * or an entry naming a file that has since gone, falls through to a search of the tree, so a stale
+ * index costs a lookup its shortcut but never its correctness. The index is rebuilt by
+ * {@link #indexFiles()} or, as a side effect of the walk it already makes, by {@link #rescan}.</p>
+ *
+ * @see AudioLibrary#fileFor(String)
+ * @see AudioLibrary#refresh()
+ */
+class LibraryFiles {
+	/** The file tree providing access to the audio files of the library. */
+	private final FileWaveDataProviderTree<? extends Supplier<FileWaveDataProvider>> root;
+
+	/** Where each identifier's content is, once the tree has been indexed. */
+	private final ContentIndex index = new ContentIndex();
+
+	/**
+	 * Creates the files of a library rooted in the given tree, with no index yet.
+	 *
+	 * @param root the file tree the library is rooted in
+	 */
+	LibraryFiles(FileWaveDataProviderTree<? extends Supplier<FileWaveDataProvider>> root) {
+		this.root = root;
+	}
+
+	/** Returns the file tree the library is rooted in. */
+	FileWaveDataProviderTree<? extends Supplier<FileWaveDataProvider>> getRoot() { return root; }
+
+	/** Returns the content index of the tree. */
+	ContentIndex getIndex() { return index; }
+
+	/**
+	 * Returns the provider of every file currently in the tree.
+	 *
+	 * @return the providers, skipping nodes that supply none
+	 */
+	Stream<FileWaveDataProvider> providers() {
+		return root.children().map(Supplier::get).filter(Objects::nonNull);
+	}
+
+	/**
+	 * Searches the tree for the provider whose content identifier is the given one.
+	 *
+	 * @param identifier the content identifier to search for
+	 * @return the provider, or {@code null} if no file in the tree has that content
+	 */
+	WaveDataProvider find(String identifier) {
+		return providers()
+				.filter(f -> Objects.equals(identifier, f.getIdentifier()))
+				.findFirst()
+				.orElse(null);
+	}
+
+	/**
+	 * Resolves a content identifier to the existing file backing it, from the index when it holds
+	 * the identifier and by searching the tree otherwise.
+	 *
+	 * @param identifier the content identifier to resolve
+	 * @return the file, or {@code null} if the identifier is blank, unknown, or names a file that is gone
+	 */
+	File fileFor(String identifier) {
+		if (identifier == null || identifier.isBlank()) return null;
+
+		File indexed = index.fileFor(identifier);
+		if (indexed != null) return indexed;
+
+		WaveDataProvider provider = find(identifier);
+		if (provider == null) return null;
+
+		File file = new File(provider.getKey());
+		return file.isFile() ? file : null;
+	}
+
+	/**
+	 * Returns the content identifiers of every readable file currently in the tree.
+	 *
+	 * @return the identifiers
+	 */
+	Set<String> identifiers() {
+		return providers().map(WaveDataProvider::getIdentifier)
+				.filter(Objects::nonNull)
+				.collect(Collectors.toSet());
+	}
+
+	/**
+	 * Rebuilds the index from one walk of the tree.
+	 *
+	 * @return the number of identifiers indexed
+	 */
+	int indexFiles() {
+		ContentIndex.Builder builder = index.builder();
+		providers().forEach(builder::record);
+		return builder.install();
+	}
+
+	/**
+	 * Indexes a single file under its content identifier, without walking the tree.
+	 *
+	 * @param file the file to index; {@code null} indexes nothing
+	 * @return the identifier it was indexed under, or {@code null} if none
+	 */
+	String indexFile(File file) {
+		if (file == null) return null;
+		String identifier = new FileWaveDataProvider(file).getIdentifier();
+		index.put(identifier, file);
+		return identifier;
+	}
+
+	/**
+	 * Forgets a file that has been deleted or moved, both from the index and from the content
+	 * identity cached for its path, so a file later written there is identified by its own bytes.
+	 *
+	 * @param file the file to forget; {@code null} forgets nothing
+	 */
+	void forget(File file) {
+		if (file == null) return;
+		FileWaveDataProvider.forgetFile(file);
+		index.forget(file);
+	}
+
+	/**
+	 * Walks the tree once, rebuilding the index and finding the files that still need analysis.
+	 * Content present under several paths is listed once, so a count of the result counts items;
+	 * a file whose identifier cannot be read is always listed.
+	 *
+	 * @param analysed whether the content with a given identifier is already analysed
+	 * @return the installed index builder and the providers whose content is not analysed
+	 */
+	Scan rescan(Predicate<String> analysed) {
+		ContentIndex.Builder builder = index.builder();
+		List<WaveDataProvider> unanalysed = new ArrayList<>();
+		Set<String> queued = new HashSet<>();
+
+		providers().forEach(provider -> {
+			String identifier = builder.record(provider);
+			if (!analysed.test(identifier) && (identifier == null || queued.add(identifier))) {
+				unanalysed.add(provider);
+			}
+		});
+
+		builder.install();
+		return new Scan(builder, unanalysed);
+	}
+
+	/**
+	 * The result of {@link #rescan}.
+	 *
+	 * @param found      the builder the new index was installed from, which reports what the walk found
+	 * @param unanalysed the providers whose content still needs analysis, one per item
+	 */
+	record Scan(ContentIndex.Builder found, List<WaveDataProvider> unanalysed) { }
+}

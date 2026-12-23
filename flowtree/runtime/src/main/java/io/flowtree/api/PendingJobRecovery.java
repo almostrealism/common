@@ -45,6 +45,14 @@ import java.util.function.Consumer;
  * makes re-dispatch idempotent: a job that actually started is no longer
  * {@code SUBMITTED} and {@link #recover} never re-runs it.</p>
  *
+ * <p>Beside the factory the store keeps the submission request that produced
+ * it, when the job came through the submit endpoint, so the controller can
+ * submit the same work again on the job's behalf: a job that reports itself
+ * blocked for want of a resource another kind of Node has is re-run from its
+ * {@link #submission(String) submission} (see {@link BlockedJobRerun}). The
+ * request is the right thing to replay rather than the factory, because
+ * replaying it passes every submit-time check again and mints a new job.</p>
+ *
  * <p>Backed by its own HSQLDB file database under the controller's persistent
  * data directory (the same volume that survives container rebuilds as
  * {@code JobStatsStore}'s database), rather than a column on {@code job_timing},
@@ -60,12 +68,17 @@ public class PendingJobRecovery extends ControllerDatabase {
     /** Name of the recovery database file within the controller's data directory. */
     public static final String DATABASE_NAME = "job-recovery";
 
-    /** DDL creating the single-column-plus-key recovery table if absent. */
+    /** DDL creating the recovery table if absent. */
     private static final String CREATE_TABLE = ""
         + "CREATE TABLE IF NOT EXISTS recoverable_job ("
         + "    job_id       VARCHAR(255) PRIMARY KEY,"
-        + "    factory_blob LONGVARCHAR  NOT NULL"
+        + "    factory_blob LONGVARCHAR  NOT NULL,"
+        + "    submit_body  LONGVARCHAR"
         + ")";
+
+    /** Adds the submission column to a database created before it existed. */
+    private static final String ADD_SUBMIT_BODY =
+        "ALTER TABLE recoverable_job ADD COLUMN submit_body LONGVARCHAR";
 
     /**
      * Job ids this instance has already dispatched: those {@link #persist
@@ -96,31 +109,74 @@ public class PendingJobRecovery extends ControllerDatabase {
         try (Statement stmt = connection().createStatement()) {
             stmt.execute(CREATE_TABLE);
         }
+        addColumns(ADD_SUBMIT_BODY);
     }
 
     /**
      * Persists the encoded factory for a submitted job, replacing any existing
-     * blob for the same job id so a re-submission is idempotent.
+     * blob for the same job id so a re-submission is idempotent. No submission
+     * request is kept, so the job cannot be {@link #submission(String) submitted
+     * again} on its behalf.
      *
      * @param jobId          the job identifier (the factory task id)
      * @param encodedFactory the factory's {@link JobFactory#encode() encoded}
      *                       wire form; ignored when {@code null} or empty
      */
-    public synchronized void persist(String jobId, String encodedFactory) {
+    public void persist(String jobId, String encodedFactory) {
+        persist(jobId, encodedFactory, null);
+    }
+
+    /**
+     * Persists the encoded factory for a submitted job together with the
+     * submission request that produced it, replacing anything stored for the
+     * same job id so a re-submission is idempotent.
+     *
+     * @param jobId          the job identifier (the factory task id)
+     * @param encodedFactory the factory's {@link JobFactory#encode() encoded}
+     *                       wire form; nothing is stored when {@code null} or empty
+     * @param submission     the JSON body the job was submitted with, or
+     *                       {@code null} when it did not come from a request
+     */
+    public synchronized void persist(String jobId, String encodedFactory, String submission) {
         if (!isOpen() || jobId == null || jobId.isEmpty()) return;
         if (encodedFactory == null || encodedFactory.isEmpty()) return;
 
-        String sql = "MERGE INTO recoverable_job USING (VALUES(?, ?)) "
-            + "AS vals(jid, blob) ON recoverable_job.job_id = vals.jid "
-            + "WHEN MATCHED THEN UPDATE SET factory_blob = vals.blob "
-            + "WHEN NOT MATCHED THEN INSERT (job_id, factory_blob) VALUES (vals.jid, vals.blob)";
+        String sql = "MERGE INTO recoverable_job USING (VALUES(?, ?, ?)) "
+            + "AS vals(jid, blob, body) ON recoverable_job.job_id = vals.jid "
+            + "WHEN MATCHED THEN UPDATE SET factory_blob = vals.blob, submit_body = vals.body "
+            + "WHEN NOT MATCHED THEN INSERT (job_id, factory_blob, submit_body) "
+            + "VALUES (vals.jid, vals.blob, vals.body)";
         try (PreparedStatement ps = connection().prepareStatement(sql)) {
             ps.setString(1, jobId);
             ps.setString(2, encodedFactory);
+            ps.setString(3, submission);
             ps.executeUpdate();
             dispatchedThisProcess.add(jobId);
         } catch (SQLException e) {
             warn("Failed to persist recoverable factory for job " + jobId + ": " + e.getMessage());
+        }
+    }
+
+    /**
+     * Returns the submission request a job that has not yet ended was accepted
+     * with, so the controller can submit the same work again on its behalf.
+     *
+     * @param jobId the job identifier
+     * @return the JSON body the job was submitted with, or {@code null} when the
+     *         job has ended, is unknown, did not come from a submit request, or
+     *         the store is unavailable
+     */
+    public synchronized String submission(String jobId) {
+        if (!isOpen() || jobId == null || jobId.isEmpty()) return null;
+        try (PreparedStatement ps = connection().prepareStatement(
+                "SELECT submit_body FROM recoverable_job WHERE job_id = ?")) {
+            ps.setString(1, jobId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getString("submit_body") : null;
+            }
+        } catch (SQLException e) {
+            warn("Failed to read the submission of job " + jobId + ": " + e.getMessage());
+            return null;
         }
     }
 
