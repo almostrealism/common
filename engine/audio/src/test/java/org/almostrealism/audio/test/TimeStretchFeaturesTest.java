@@ -490,6 +490,35 @@ public class TimeStretchFeaturesTest extends TestSuiteBase implements TimeStretc
 	}
 
 	/**
+	 * A clip shorter than one analysis frame is re-timed at a ratio whose synthesis hop rounds
+	 * differently as the frame halves. At 1.3 the requested hops give 666/512 while a 32-sample hop
+	 * gives 42/32, so the output lengths differ by a few samples; the frame must still be halved
+	 * and the tone carried through the stretched tail at its frequency, at the duration the
+	 * requested hops give. The same holds for a compression by 0.7.
+	 */
+	@Test(timeout = 120000)
+	public void shortInputRetimedAtNonDyadicRatio() {
+		int length = 500;
+		double frequency = 2205.0;
+		WaveData source = tone(frequency, length);
+		double inputRms = rms(source.getData(), 0, length);
+
+		WaveData stretched = timeStretch(source, 1.3);
+		int frames = stretched.getFrameCount();
+		Assert.assertEquals(Math.round(length * 666.0 / 512), frames);
+		assertNoNaN(stretched.getData(), frames);
+		double tailRms = rms(stretched.getData(), length, frames);
+		log("sub-frame stretch x1.3: input rms=" + inputRms + ", tail rms=" + tailRms);
+		assertTrue("tail rms " + tailRms + " vs input rms " + inputRms, tailRms > 0.5 * inputRms);
+		assertCents("sub-frame x1.3 tail", frequency / SAMPLE_RATE,
+				measureFrequency(stretched.getData(), length / 2, frames - 50), 50.0);
+
+		WaveData compressed = timeStretch(source, 0.7);
+		Assert.assertEquals(Math.round(length * 358.0 / 512), compressed.getFrameCount());
+		assertNoNaN(compressed.getData(), compressed.getFrameCount());
+	}
+
+	/**
 	 * Stretching a click train places each onset at {@code ratio * t}, not offset by the half-frame
 	 * delay of the analysis window, and pitch-shifting it leaves each onset at {@code t}. The clicks
 	 * sit on the analysis-hop grid, so the frame that resets on an onset is centred on it, and each

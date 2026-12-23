@@ -238,8 +238,9 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 	 * {@code t * synthesisHop / analysisHop} in the result: the half-frame delay of the analysis
 	 * window is compensated, so a transient keeps its stretched position rather than being displaced
 	 * by {@code N/2 * (1 - ratio)}. The result has exactly
-	 * {@code round(frames * synthesisHop / analysisHop)} frames (at least one), which the last frame
-	 * centre always covers.</p>
+	 * {@code round(frames * synthesisHop / analysisHop)} frames (at least one), computed from the
+	 * requested hops {@code fftSize / overlap} and {@code round(fftSize / overlap * ratio)} even when
+	 * a short source is analysed with a smaller frame, so the duration never depends on that choice.</p>
 	 *
 	 * <h3>Short sources</h3>
 	 * <p>A phase vocoder re-times only what changes from one frame to the next: the phase
@@ -277,7 +278,7 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 					synthesized + " x " + channels + " channels exceeds the supported buffer size");
 		}
 
-		int outLength = (int) stretchedLength(sourceFrames, analysisHop, ratio);
+		int outLength = (int) stretchedLength(sourceFrames, fftSize / overlap, ratio);
 		TraversalPolicy channelShape = shape(outLength);
 		PackedCollection output =
 				new PackedCollection(channels == 1 ? channelShape : shape(channels, outLength));
@@ -295,15 +296,20 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 	 * Returns the analysis frame size for a source of {@code sourceFrames} samples: the requested
 	 * {@code fftSize}, halved while the source is shorter than two frames, as long as the halved
 	 * frame still holds at least one sample per overlap and its hop still stretches to a synthesis
-	 * hop of at least one sample that gives the same output length as the requested hops. Sources of
-	 * at least {@code 2 * fftSize} samples keep {@code fftSize}. The overlap, and so the ratio of the
-	 * synthesis hop to the frame, is unchanged, which keeps the halved hop within the
-	 * {@code frameSize / 2} limit that {@link #timeStretch} validated for {@code fftSize}.
+	 * hop of at least one sample. Sources of at least {@code 2 * fftSize} samples keep
+	 * {@code fftSize}. The overlap, and so the ratio of the synthesis hop to the frame, is unchanged,
+	 * which keeps the halved hop within the {@code frameSize / 2} limit that {@link #timeStretch}
+	 * validated for {@code fftSize}.
 	 *
-	 * <p>The output-length condition matters for very short sources: a hop of a few samples rounds
-	 * the synthesis hop so coarsely that the effective ratio drifts from the requested one (an
-	 * analysis hop of 1 stretched by 0.5 rounds to a synthesis hop of 1, a ratio of 1), which would
-	 * change the duration {@link #timeStretch} promises. Halving stops before that happens.</p>
+	 * <p>The output length is always the one the requested hops give (see {@link #stretch}); a
+	 * halved hop only changes how the content inside it is re-timed. Two further conditions stop the
+	 * halving. A hop of a few samples rounds the synthesis hop so coarsely that its ratio drifts
+	 * from the requested one (an analysis hop of 1 stretched by 0.5 rounds to a synthesis hop of 1, a
+	 * ratio of 1), so a halved hop whose ratio differs from the requested hops' ratio by more than
+	 * 2% is not used. Ordinary ratios such as 1.3 or 0.7 move by a fraction of a percent as the hop
+	 * halves and stay well inside that tolerance, which is why it is a tolerance and not exact
+	 * equality of the output lengths. And the halved reconstruction, after the {@code frameSize / 2}
+	 * samples that {@link #stretch} drops, must still hold the requested output length.</p>
 	 *
 	 * @param sourceFrames the number of source samples
 	 * @param ratio        the duration ratio
@@ -312,16 +318,23 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 	 * @return the frame size to analyse the source with, a power of two no larger than {@code fftSize}
 	 */
 	private int analysisFrameSize(int sourceFrames, double ratio, int fftSize, int overlap) {
-		long requestedLength = stretchedLength(sourceFrames, fftSize / overlap, ratio);
+		int requestedHop = fftSize / overlap;
+		double requestedRatio = Math.round(requestedHop * ratio) / (double) requestedHop;
+		long requestedLength = stretchedLength(sourceFrames, requestedHop, ratio);
+		double tolerance = 0.02;
+
 		int frameSize = fftSize;
 		while (2L * frameSize > sourceFrames && frameSize / 2 >= overlap) {
-			int halvedHop = frameSize / 2 / overlap;
-			// TODO(review): exact length equality blocks halving for ratios like 1.3 (500 samples stays at frame 1024)
-			if (Math.round(halvedHop * ratio) < 1
-					|| stretchedLength(sourceFrames, halvedHop, ratio) != requestedLength) {
+			int halvedFrame = frameSize / 2;
+			int halvedHop = halvedFrame / overlap;
+			long halvedSynthesisHop = Math.round(halvedHop * ratio);
+			double drift = Math.abs(halvedSynthesisHop / (double) halvedHop - requestedRatio) / requestedRatio;
+			long halvedSteps = (sourceFrames + (long) halvedHop - 1) / halvedHop;
+			if (halvedSynthesisHop < 1 || drift > tolerance
+					|| halvedSteps * halvedSynthesisHop + halvedFrame / 2 < requestedLength) {
 				break;
 			}
-			frameSize /= 2;
+			frameSize = halvedFrame;
 		}
 		return frameSize;
 	}
