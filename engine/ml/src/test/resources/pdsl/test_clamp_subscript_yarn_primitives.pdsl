@@ -23,3 +23,12 @@ layer yarn(seq_len: int, position: scalar) {
     let table = yarn_rope_freqs(150000.0, 8, seq_len, 32.0, 4096, 32.0, 1.0)
     rope_rotation(1, 8, table, position)
 }
+
+/** clamp with neither bound, which is rejected. */
+layer unbounded() { clamp(null, null) }
+
+/** clamp whose minimum exceeds its maximum, which is rejected. */
+layer inverted() { clamp(2.0, -1.0) }
+
+/** clamp with one argument, which is rejected. */
+layer single() { clamp(1.0) }

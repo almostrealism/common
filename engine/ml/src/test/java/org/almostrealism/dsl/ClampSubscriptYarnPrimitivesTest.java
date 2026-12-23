@@ -48,6 +48,17 @@ public class ClampSubscriptYarnPrimitivesTest extends TestSuiteBase implements R
 	}
 
 	/**
+	 * clamp is rejected when the layer is built if it has neither bound, a minimum above its
+	 * maximum, or other than two arguments.
+	 */
+	@Test(timeout = 120000)
+	public void clampRejectsInvalidBounds() {
+		assertLayerRejected("unbounded", new HashMap<>(), "at least one bound");
+		assertLayerRejected("inverted", new HashMap<>(), "exceeds its maximum");
+		assertLayerRejected("single", new HashMap<>(), "clamp() expects");
+	}
+
+	/**
 	 * A weight group subscripted by an index, or by an expression, is that member: each layer of a
 	 * three-member group is an identity scaled by its index plus one, so the output names the
 	 * member that was read.
@@ -76,13 +87,9 @@ public class ClampSubscriptYarnPrimitivesTest extends TestSuiteBase implements R
 			assertLayer("last", args, input, new double[] {3.0, -6.0, 1.5, 9.0});
 
 			args.put("i", 3);
-			try {
-				PdslLoader loader = new PdslLoader();
-				loader.buildLayer(loader.parseResource(FIXTURE), "pick", shape(1, 4), args);
-				Assert.fail("member 3 of a three-member group was accepted");
-			} catch (PdslParseException expected) {
-				Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("No member 3"));
-			}
+			assertLayerRejected("pick", args, "No member 3");
+			args.put("i", -1);
+			assertLayerRejected("pick", args, "No member -1");
 		}
 	}
 
@@ -147,6 +154,24 @@ public class ClampSubscriptYarnPrimitivesTest extends TestSuiteBase implements R
 		assertLayer("yarn", args, input, expected);
 		Assert.assertEquals("cos at position zero is the concentration", yarnConcentration(32.0), table[0], 1e-6);
 		Assert.assertEquals("sin at position zero is zero", 0.0, table[1], 1e-6);
+	}
+
+	/**
+	 * Requires building a layer of {@link #FIXTURE} over a row of four to fail with a message
+	 * containing the given text.
+	 *
+	 * @param name     the layer
+	 * @param args     its arguments
+	 * @param fragment text the failure's message must contain
+	 */
+	private void assertLayerRejected(String name, Map<String, Object> args, String fragment) {
+		try {
+			PdslLoader loader = new PdslLoader();
+			loader.buildLayer(loader.parseResource(FIXTURE), name, shape(1, 4), args);
+			Assert.fail("layer " + name + " was built, expected a failure on " + fragment);
+		} catch (PdslParseException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains(fragment));
+		}
 	}
 
 	/**

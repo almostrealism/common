@@ -25,6 +25,7 @@ import org.junit.Test;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 /**
  * Tests for {@link CheckpointJson}: each reader returns the value a field is published with and
@@ -116,6 +117,26 @@ public class CheckpointJsonTest extends TestSuiteBase {
 		}
 		for (String field : new String[] { "i", "s", "a", "n", "missing" }) {
 			assertRejected(field, () -> CheckpointJson.object(section, field));
+		}
+	}
+
+	/**
+	 * An array of strings is read in order, and an empty one is an empty list; an array holding
+	 * anything but strings, a single string, any other type and an absent field are rejected.
+	 */
+	@Test(timeout = 5000)
+	public void textsRequiresAnArrayOfStrings() throws IOException {
+		JsonNode section = parse("{\"t\":[\"sliding\",\"full\",\"sliding\"],\"empty\":[],"
+				+ "\"mixed\":[\"full\",1],\"nulls\":[null],\"nested\":[[\"x\"]]}");
+		Assert.assertEquals(List.of("sliding", "full", "sliding"), CheckpointJson.texts(section, "t"));
+		Assert.assertEquals(List.of(), CheckpointJson.texts(section, "empty"));
+		for (String field : new String[] { "mixed", "nulls", "nested", "missing" }) {
+			assertRejected(field, () -> CheckpointJson.texts(section, field));
+		}
+
+		JsonNode scalars = parse(SECTION);
+		for (String field : new String[] { "s", "a", "o", "n", "i" }) {
+			assertRejected(field, () -> CheckpointJson.texts(scalars, field));
 		}
 	}
 
