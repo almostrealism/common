@@ -24,6 +24,7 @@ _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__f
 _BUILDER = os.path.join(_REPO_ROOT, "tools", "ci", "prompts", "build-python-failure-prompt.sh")
 _WORKFLOW = os.path.join(_REPO_ROOT, ".github", "workflows", "analysis.yaml")
 
+# TODO(review): deception-audit is in the job's needs but not pinned here.
 _GATE_JOBS = ("build", "code-policy-check", "test-timeout-check", "duplicate-code-check",
               "test-integrity-check", "agent-commit-validation", "checkstyle")
 
