@@ -211,8 +211,8 @@ public class RopeCompilationRegressionTest extends TestSuiteBase
 	 * reproducer. The actual transformer wraps RoPE after a matmul whose output
 	 * feeds the rotation layer.
 	 *
-	 * <p>This matters for threshold calibration of any {@code ExpansionWidthTargetOptimization}
-	 * or similar isolation strategy: the ew accumulation along the path from the
+	 * <p>This matters for threshold calibration of any width-triggered isolation
+	 * strategy: the expansion-width accumulation along the path from the
 	 * root of the forward pass down to the pad inside {@code freqCis} passes
 	 * through additional non-trivial producers here (the matmul and its downstream
 	 * reshape) that are absent from the standalone test. A threshold that catches

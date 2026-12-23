@@ -30,10 +30,11 @@ import org.junit.Test;
 import java.io.IOException;
 
 /**
- * Measures compile-heavy audio filter workloads under the candidate compilation settings of
- * {@link CompilationMeasurementFeatures#compilationSettings()} against the default. Each test
- * logs one {@code comparison=} line per setting; the decisions these numbers support are
- * recorded in {@code docs/internals/compilation-setting-measurements.md}.
+ * Measures compile-heavy audio filter workloads under the compilation settings of
+ * {@link CompilationMeasurementFeatures#compilationSettings()}: their compile cost, kernels,
+ * and the expression memory a build retains. Each test logs one {@code comparison=} line per
+ * setting; the numbers and the decisions they supported are recorded in
+ * {@code docs/internals/compilation-setting-measurements.md}.
  *
  * <p>The workloads are the optimized order-40 filters of {@link MultiOrderFilterTest} and the
  * production-tap-count response-table gather of {@link BiquadResponseTableTest}.</p>

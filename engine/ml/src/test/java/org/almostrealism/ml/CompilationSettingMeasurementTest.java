@@ -25,14 +25,14 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
 /**
- * Measures compile-heavy ML workloads under candidate compilation settings against the default,
- * so that a decision to enable or remove a setting rests on numbers. Each test logs one
- * {@code comparison=} line per setting (see
- * {@link CompilationMeasurementFeatures#verifyCompilationSettings}); the decisions these numbers
- * support are recorded in {@code docs/internals/compilation-setting-measurements.md}.
+ * Measures compile-heavy ML workloads under the compilation settings of
+ * {@link CompilationMeasurementFeatures#compilationSettings()}, so that a decision to enable or
+ * remove a setting rests on numbers: compile cost, kernels, and the expression memory a build
+ * retains. Each test logs one {@code comparison=} line per setting (see
+ * {@link CompilationMeasurementFeatures#verifyCompilationSettings}); the numbers and the
+ * decisions they supported are recorded in {@code docs/internals/compilation-setting-measurements.md}.
  *
- * <p>The settings are those of {@link CompilationMeasurementFeatures#compilationSettings()}.
- * The workloads are the RoPE reproducers of {@link RopeCompilationRegressionTest} and the
+ * <p>The workloads are the RoPE reproducers of {@link RopeCompilationRegressionTest} and the
  * scaled-dot-product attention scores of {@code AttentionTests.attentionKeys}.</p>
  */
 public class CompilationSettingMeasurementTest extends TestSuiteBase

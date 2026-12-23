@@ -16,10 +16,6 @@
 
 package org.almostrealism.util;
 
-import io.almostrealism.compute.CascadingOptimizationStrategy;
-import io.almostrealism.compute.ExpansionWidthTargetOptimization;
-import io.almostrealism.compute.ProcessContextBase;
-import io.almostrealism.compute.ProcessOptimizationStrategy;
 import io.almostrealism.profile.CompilationTimingListener;
 import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.scope.ArrayVariable;
@@ -29,18 +25,15 @@ import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.ctx.AbstractComputeContext;
 import org.junit.Assert;
 
-import java.io.IOException;
-import java.io.UncheckedIOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.LongSummaryStatistics;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.function.ToLongFunction;
 import java.util.function.UnaryOperator;
 
 /**
@@ -117,68 +110,53 @@ public interface CompilationMeasurementFeatures extends TestFeatures {
 	}
 
 	/**
-	 * Runs an action with a different default {@link ProcessOptimizationStrategy}, restoring the
-	 * previous default afterwards. The replacement is derived from the previous default, so a
-	 * strategy can be measured in front of the cascade that is currently configured.
+	 * Runs a workload like {@link #measureCompilation}, and also measures what it leaves on the
+	 * heap (see {@link CompilationMeasurement#setMemory}). Before the build the instruction cache
+	 * is emptied and a {@link HeapHistogram} of the live heap is taken, so that what an earlier
+	 * build left behind does not count against this one. The build runs inside a
+	 * {@link HeapHighWaterMark} period. A second histogram is taken after the build, while the
+	 * cache still holds its kernels and once the measurement's own references to the compiled
+	 * scopes are gone; a third once the cache has been emptied again. Each histogram runs a full
+	 * collection, so all three count only reachable objects. The workload's output is reachable
+	 * in the second and third: it is a collection, not an expression.
 	 *
-	 * @param strategy derives the strategy to use from the current default
-	 * @param action   the action to run under that strategy
-	 * @param <T>      the result type of the action
-	 * @return the result of the action
+	 * <p>The cache is left empty, so a {@link #measureWarmCompilation} that follows does not see
+	 * the kernels of this build.</p>
+	 *
+	 * @param label    name of the workload and configuration, carried into the measurement
+	 * @param workload builds, compiles and runs the workload, returning its output
+	 * @return the measurement, with its memory figures
 	 */
-	default <T> T withOptimizationStrategy(Function<ProcessOptimizationStrategy, ProcessOptimizationStrategy> strategy,
-										   Supplier<T> action) {
-		ProcessOptimizationStrategy previous = ProcessContextBase.getDefaultOptimizationStrategy();
-		ProcessContextBase.setDefaultOptimizationStrategy(strategy.apply(previous));
+	default CompilationMeasurement measureCompilationMemory(String label, Supplier<PackedCollection> workload) {
+		Hardware.getLocalHardware().getComputer().evictAllInstructions();
+		HeapHistogram before = HeapHistogram.capture();
 
+		CompilationMeasurement measurement;
+		HeapHighWaterMark peak = new HeapHighWaterMark();
 		try {
-			return action.get();
+			measurement = measureWarmCompilation(label, workload);
 		} finally {
-			ProcessContextBase.setDefaultOptimizationStrategy(previous);
+			peak.close();
 		}
+
+		HeapHistogram after = HeapHistogram.capture();
+		Hardware.getLocalHardware().getComputer().evictAllInstructions();
+		HeapHistogram evicted = HeapHistogram.capture();
+		measurement.setMemory(before, after, evicted, peak);
+		return measurement;
 	}
 
 	/**
-	 * The settings measured: the default and the expansion-width strategy in
-	 * front of the default cascade, both as it ships (width threshold 32, depth limit 12) and
-	 * with no depth limit at width thresholds of 4, 32 and 256.
+	 * The settings measured. Only the default remains: the two candidate settings this harness
+	 * was written to decide, expression leaf interning and the expansion-width isolation strategy,
+	 * were both removed on its measurements. A new candidate is added here as a further entry,
+	 * a wrapper that applies the setting around a run and restores the previous state afterwards.
 	 *
 	 * @return each setting by name, as a wrapper that runs a workload under it, the default first
 	 */
 	default Map<String, UnaryOperator<Supplier<PackedCollection>>> compilationSettings() {
 		Map<String, UnaryOperator<Supplier<PackedCollection>>> settings = new LinkedHashMap<>();
 		settings.put("default", run -> run);
-
-		long[][] calibrations = { { 32, 12 }, { 4, 0 }, { 32, 0 }, { 256, 0 } };
-		for (long[] calibration : calibrations) {
-			long threshold = calibration[0];
-			int depthLimit = (int) calibration[1];
-			settings.put("expansionWidth" + threshold + "depth" + depthLimit, run -> () -> {
-				ExpansionWidthTargetOptimization strategy = new ExpansionWidthTargetOptimization(depthLimit);
-				long previous = ExpansionWidthTargetOptimization.EXPANSION_THRESHOLD;
-				boolean previousDiagnostics = ExpansionWidthTargetOptimization.enableDiagnostics;
-				String previousFile = ExpansionWidthTargetOptimization.diagnosticsFile;
-				Path diagnostics = null;
-				ExpansionWidthTargetOptimization.EXPANSION_THRESHOLD = threshold;
-				ExpansionWidthTargetOptimization.enableDiagnostics = true;
-				try {
-					diagnostics = Files.createTempFile("expansion-width", ".log");
-					ExpansionWidthTargetOptimization.diagnosticsFile = diagnostics.toString();
-					PackedCollection result = withOptimizationStrategy(cascade ->
-							new CascadingOptimizationStrategy(strategy, cascade), run);
-					log("expansionWidthDiagnostics " + strategy.diagnosticsSummary(Files.readAllLines(diagnostics)));
-					return result;
-				} catch (IOException e) {
-					throw new UncheckedIOException(e);
-				} finally {
-					ExpansionWidthTargetOptimization.EXPANSION_THRESHOLD = previous;
-					ExpansionWidthTargetOptimization.enableDiagnostics = previousDiagnostics;
-					ExpansionWidthTargetOptimization.diagnosticsFile = previousFile;
-					if (diagnostics != null) diagnostics.toFile().delete();
-				}
-			});
-		}
-
 		return settings;
 	}
 
@@ -213,7 +191,7 @@ public interface CompilationMeasurementFeatures extends TestFeatures {
 
 		for (int r = 0; r < rounds; r++) {
 			for (Map.Entry<String, UnaryOperator<Supplier<PackedCollection>>> s : settings.entrySet()) {
-				CompilationMeasurement m = measureCompilation(
+				CompilationMeasurement m = measureCompilationMemory(
 						workload + "/" + s.getKey() + "/round" + r, s.getValue().apply(run));
 				log(m.summary());
 				results.get(s.getKey()).add(m);
@@ -238,6 +216,14 @@ public interface CompilationMeasurementFeatures extends TestFeatures {
 					+ " sourceChars=" + first.getSourceChars()
 					+ " maxSourceChars=" + first.getMaxSourceChars()
 					+ " treeNodes=" + first.getTreeNodes()
+					+ " distinctExpressions=" + first.getDistinctExpressions()
+					+ range(measured, "retainedExpressions", CompilationMeasurement::getRetainedExpressions)
+					+ range(measured, "retainedExpressionBytes", CompilationMeasurement::getRetainedExpressionBytes)
+					+ range(measured, "retainedBytes", CompilationMeasurement::getRetainedBytes)
+					+ range(measured, "evictedExpressionBytes", CompilationMeasurement::getEvictedExpressionBytes)
+					+ range(measured, "evictedBytes", CompilationMeasurement::getEvictedBytes)
+					+ range(measured, "peakUsedBytes", CompilationMeasurement::getPeakUsedBytes)
+					+ range(measured, "peakLiveBytes", CompilationMeasurement::getPeakLiveBytes)
 					+ " fingerprint=" + first.getFingerprint()
 					+ " distinctFingerprints=" + fingerprints
 					+ " warmRecompiles=" + warm.getKernels()
@@ -247,5 +233,21 @@ public interface CompilationMeasurementFeatures extends TestFeatures {
 		});
 
 		return results;
+	}
+
+	/**
+	 * Formats one quantity over several measurements as its median and its range, for example
+	 * {@code " retainedBytes=1200[1100..1300]"}.
+	 *
+	 * @param measurements the measurements
+	 * @param name         the field name
+	 * @param quantity     the quantity to take from each
+	 * @return the field, preceded by a space
+	 */
+	default String range(List<CompilationMeasurement> measurements, String name,
+						 ToLongFunction<CompilationMeasurement> quantity) {
+		LongSummaryStatistics stats = measurements.stream().mapToLong(quantity).summaryStatistics();
+		return " " + name + "=" + CompilationMeasurement.median(measurements, quantity)
+				+ "[" + stats.getMin() + ".." + stats.getMax() + "]";
 	}
 }

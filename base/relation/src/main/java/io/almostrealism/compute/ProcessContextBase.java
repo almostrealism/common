@@ -152,16 +152,4 @@ public class ProcessContextBase implements ProcessContext {
 	public static void setDefaultOptimizationStrategy(ProcessOptimizationStrategy strategy) {
 		defaultOptimizationStrategy = strategy;
 	}
-
-	/**
-	 * Returns the strategy that newly created {@code ProcessContextBase} instances
-	 * adopt, so that code which temporarily replaces it through
-	 * {@link #setDefaultOptimizationStrategy(ProcessOptimizationStrategy)} can
-	 * restore the previous one afterwards.
-	 *
-	 * @return the current default optimization strategy
-	 */
-	public static ProcessOptimizationStrategy getDefaultOptimizationStrategy() {
-		return defaultOptimizationStrategy;
-	}
 }
