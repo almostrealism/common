@@ -3,7 +3,8 @@
 This directory holds a few tiny clips that the format tests
 (`org.almostrealism.audio.format.test`, `SamplePackFormatsTest`,
 `MixedFormatLibraryTest`) decode to check that AIFF, FLAC and MP3 read into the
-same PCM representation as WAV. `manifest.csv` lists each clip with its format,
+same PCM representation as WAV, and (`Mpeg2Mp3DecodeTest`) that MP3s at the
+lower sample rates of MPEG-2 and MPEG-2.5 read too. `manifest.csv` lists each clip with its format,
 the stream properties a decode must report, its licence and its provenance.
 
 Every clip is a short synthesised tone written by `generate_fixtures.py`, so the
@@ -23,6 +24,7 @@ Keep the set small: it is committed and runs on every build.
 - `rate` — the native sample rate a decode reports, in Hz.
 - `channels` — the native channel count a decode reports.
 - `frames` — the frames a decode produces; for MP3 this is a whole number of
-  1152-sample MPEG frames, including encoder delay and padding.
+  MPEG frames (1152 samples each for MPEG-1, 576 for the MPEG-2 and MPEG-2.5
+  clips at 22.05 and 11.025 kHz), including encoder delay and padding.
 - `license` — the clip's licence.
 - `provenance` — how the clip was made.

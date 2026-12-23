@@ -7,3 +7,5 @@ mono-48k-24.wav,wav,48000,1,2400,CC0,generate_fixtures.py: 1 kHz tone with low n
 mono-48k-24.flac,flac,48000,1,2400,CC0,generate_fixtures.py: mono-48k-24.wav encoded losslessly
 mono-48k-24.aiff,aiff,48000,1,2400,CC0,generate_fixtures.py: mono-48k-24.wav stored as AIFF
 mono-48k.mp3,mp3,48000,1,5760,CC0,generate_fixtures.py: mono master encoded as MPEG-1 layer III
+stereo-22k.mp3,mp3,22050,2,4032,CC0,generate_fixtures.py: stereo master made at 22.05 kHz encoded as MPEG-2 layer III
+mono-11k.mp3,mp3,11025,1,3456,CC0,generate_fixtures.py: mono master made at 11.025 kHz encoded as MPEG-2.5 layer III
