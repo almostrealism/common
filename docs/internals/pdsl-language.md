@@ -312,7 +312,7 @@ output shape. Anything else fails with "Cannot add *type* to block".
 | `concat_blocks(a, b, ...)` | `LayerRoutingFeatures.concatBlocks`: every part receives the same input, and the outputs are concatenated. The backward pass gives each part the slice of the output gradient for its segment and sums the parts' input gradients. | Output: the flat `[sum of the parts' sizes]`. |
 | `for i in a..b { body }` | Interprets `body` once for each integer `i` from `a` (inclusive) to `b` (exclusive), each time in a new scope that binds `i`. Unrolled at build time. | Stages append in sequence. |
 | `stack group as m { body }` | Evaluates `group` to a `WeightGroup` and interprets `body` once per member, in `WeightGroup.members()` order (numeric names sorted numerically), with `m` bound to that member's sub-dictionary. The body has no index to compute with. | Stages append in sequence. |
-| `mixture group as m by router { body }` | A sparse mixture of experts. `router` must evaluate to a router (`top_k_router`) over as many members as `group` has. The router's stage is appended first (`LayerRoutingFeatures.topKRouting`): it passes the input on and records the `k` chosen members and their gates. `body` is then built `k` times, once per slot, with `m` bound to a `PdslRoutedMember`: a field path such as `m.gate_proj.weight` evaluates to a producer that selects the chosen member's tensor, a row of `WeightGroup.stacked(...)` at the recorded position. Each slot's output is multiplied by its gate and the slots are summed, as `accum_blocks` sums its parts. Only the chosen members' weights are read. | The input must have the router's width in total. Every slot starts at the input shape; their outputs must agree. Output: that shape. No gradient reaches the router or the chosen weights. |
+| `mixture group as m by router { body }` | A sparse mixture of experts. `router` must evaluate to a router (`top_k_router`) over as many members as `group` has. The router's stage is appended first (`LayerRoutingFeatures.topKRouting`): it passes the input on and records the `k` chosen members and their gates. `body` is then built `k` times, once per slot, with `m` bound to a `PdslRoutedMember`: a field path such as `m.gate_proj.weight` evaluates to a producer that selects the chosen member's tensor, a row of `WeightGroup.stacked(...)` at the recorded position. Each slot's output is multiplied by its gate and the slots are summed, as `accum_blocks` sums its parts. Only the chosen members' weights are read. When the input holds more than one row of the router's width (a sequence), the lowering is grouped by member instead: the stage is `LayerRoutingFeatures.sequenceTopKRouting`, which records a gate for every member and row (zero for a member a row did not choose), and `body` is built once per member with `m` bound to that member's own `WeightGroup`, so each member's weights are read once and applied to all rows, scaled per row by its gate. Every member is computed for every row, so this costs members/k times the routed work. | The input must have the router's width in total, or a whole number of rows of it. Every slot starts at the input shape; their outputs must agree. Output: that shape. No gradient reaches the router or the chosen weights. |
 | `for each channel { body }` | Needs `channels` in scope and a `PdslMultiChannelDispatcher` installed (the audio registrar installs one). See [pdsl-audio-dsp.md](pdsl-audio-dsp.md#multi-channel-constructs). | `[C, S]` → per-channel body output. |
 
 **Model bodies** accept only expression statements, `let`, `for` and `stack`. Each expression
@@ -771,7 +771,9 @@ normalized with `dynamic_tanh`. `qwen2.pdsl`, `qwen3.pdsl` and `t5gemma_encoder.
 models and encoders. `qwen3_moe.pdsl` is the Qwen3 mixture-of-experts decoder (the text decoder of
 the Qwen3-Omni models). Each of its layers is `transformer_qk_norm_mixture`, which uses `mixture`
 to route each token to the chosen experts' `swiglu` networks, and its attention is wider than its
-residual stream. `causal_lm.pdsl` is the small language model the platform trains from scratch,
+residual stream. `sequence_transformer.pdsl` holds `sequence_transformer_qk_norm_mixture`, the same
+layer over a whole sequence under a causal mask, with its four attention projections passed in as
+`projection`s so that adapters can wrap them (`TransformerBlockFeatures.sequenceMixtureDecoderLayer`). `causal_lm.pdsl` is the small language model the platform trains from scratch,
 in both of its forward passes: the full window it trains with, from token ids through `embedding` to
 `log_softmax` log-probabilities, and the single position it decodes with through key/value caches.
 `midi/` and `audio/` hold the SkyTNT, GRU decoder, Oobleck codec, SAME autoencoder and mixdown
@@ -802,9 +804,12 @@ Each limit below is recorded with its evidence. Fixing any of them changes this 
   `PdslParseException`. `dense` accepts a producer for its weight in the one-argument form (that is
   how a `mixture` body projects through a chosen expert), but its two-argument form still casts.
   A `mixture` body can therefore use only `dense` on the chosen member's weights.
-- **A `mixture` routes one row per run.** The routing stage makes one decision for its whole input,
-  which is right for a model that processes one position at a time (as the decoders in this module
-  do) and wrong for a batch of positions, each of which should be routed on its own.
+- **A `mixture` over a sequence computes every member for every row.** Each row is routed on its
+  own, but a member a row did not choose still runs on that row, multiplied by a zero gate. Applying
+  a member only to the rows routed to it would need a row count known only at run time, or a
+  segmented grouped matrix product, and neither is expressible with the static shapes of the graph.
+  The sequence lowering therefore suits a few members (adapter training on small models); the
+  one-row lowering, which reads only the chosen members, remains the one for decoding.
 - **A `mixture` over many large separate tensors copies them on every run where kernel arguments
   are limited.** Each weight the body reads is [stacked](#statements-and-their-block-semantics),
   and the chosen member's row is gathered. When the members' tensors are separate collections, the
