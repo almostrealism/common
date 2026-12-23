@@ -17,6 +17,7 @@
 package org.almostrealism.hardware.mem;
 
 import io.almostrealism.concurrent.DefaultLatchSemaphore;
+import io.almostrealism.error.Try;
 import io.almostrealism.streams.Semaphore;
 import io.almostrealism.concurrent.Submittable;
 import io.almostrealism.lifecycle.Destroyable;
@@ -545,7 +546,7 @@ public class AcceleratedProcessDetails implements Destroyable, ConsoleFeatures {
 	 * phase is rethrown once both have run, with any later ones attached to it as suppressed.</p>
 	 */
 	public void releaseResources() {
-		Destroyable.releaseAll(List.<Runnable>of(this::releaseDestinationLeases,
+		Try.runAll(List.<Runnable>of(this::releaseDestinationLeases,
 				replacementManager::releaseTemporaries));
 	}
 
@@ -555,7 +556,7 @@ public class AcceleratedProcessDetails implements Destroyable, ConsoleFeatures {
 	 * Call only once the completion from {@link #getSemaphore()} has fired, since nothing may read
 	 * or write that memory after. Destroying an instance that was already destroyed releases
 	 * nothing further. Both are always attempted, with the failure aggregation of
-	 * {@link Destroyable#releaseAll(Iterable)}.
+	 * {@link Try#runAll(Iterable)}.
 	 *
 	 * <p>The owned temporary destinations are detached and destroyed first, before
 	 * {@link #releaseResources()} runs, so a destination recorded while that release is in
@@ -564,7 +565,7 @@ public class AcceleratedProcessDetails implements Destroyable, ConsoleFeatures {
 	 */
 	@Override
 	public void destroy() {
-		Destroyable.releaseAll(List.<Runnable>of(() -> Destroyable.super.destroy(), this::releaseResources));
+		Try.runAll(List.<Runnable>of(() -> Destroyable.super.destroy(), this::releaseResources));
 	}
 
 	/**
@@ -626,7 +627,7 @@ public class AcceleratedProcessDetails implements Destroyable, ConsoleFeatures {
 			destinationLeases = null;
 		}
 
-		Destroyable.releaseAll(leases);
+		Try.runAll(leases);
 	}
 
 	/**

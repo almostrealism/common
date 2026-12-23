@@ -16,6 +16,8 @@
 
 package io.almostrealism.lifecycle;
 
+import io.almostrealism.error.Try;
+
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
@@ -104,7 +106,7 @@ final class OwnedFields {
 	 * <p>The fields are read and cleared while holding the owner's monitor, so a concurrent or
 	 * repeated release finds them already {@code null} and releases nothing twice. The values
 	 * are released after the monitor is released, in field order, with the failure aggregation
-	 * of {@link Destroyable#releaseAll(Iterable)}: every value is attempted, the first failure
+	 * of {@link Try#runAll(Iterable)}: every value is attempted, the first failure
 	 * is rethrown, and later failures are attached to it as suppressed. The value of an
 	 * {@link Iterable} field counts as one release, so a failure while iterating it does not
 	 * prevent the release of the other fields, and the elements reached before that failure
@@ -150,12 +152,12 @@ final class OwnedFields {
 						elementReleases.add(0, () -> { throw e; });
 					}
 
-					Destroyable.releaseAll(elementReleases);
+					Try.runAll(elementReleases);
 				});
 			}
 		}
 
-		Destroyable.releaseAll(releases);
+		Try.runAll(releases);
 	}
 
 	/**
