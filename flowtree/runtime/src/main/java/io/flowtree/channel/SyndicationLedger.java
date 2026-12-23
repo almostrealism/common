@@ -86,13 +86,16 @@ public class SyndicationLedger extends ControllerDatabase {
     /**
      * One recorded outcome.
      *
-     * @param workspaceId the job's workspace
-     * @param outcome     {@code pending}, {@code stored}, {@code nothing},
-     *                    {@code already-stored}, {@code skipped-limit}, {@code dropped} or {@code failed}
-     * @param reason      the short reason recorded with the outcome, or {@code null}
-     * @param recordedAt  when the row was written
+     * @param workspaceId  the job's workspace
+     * @param workstreamId the job's workstream
+     * @param outcome      {@code pending}, {@code stored}, {@code nothing},
+     *                     {@code already-stored}, {@code skipped-limit}, {@code dropped} or {@code failed}
+     * @param reason       the short reason recorded with the outcome, or {@code null}
+     * @param costUsd      the synthesis cost, or {@code null} when unknown
+     * @param recordedAt   when the job was claimed
      */
-    private record Row(String workspaceId, String outcome, String reason, Instant recordedAt) { }
+    private record Row(String workspaceId, String workstreamId, String outcome, String reason,
+                       Double costUsd, Instant recordedAt) { }
 
     /**
      * Creates a ledger backed by the HSQLDB file at {@code dbPath}.
@@ -123,11 +126,27 @@ public class SyndicationLedger extends ControllerDatabase {
      * @return {@code true} when this call claimed the job; {@code false} when
      *         it was already claimed or summarised
      */
-    public synchronized boolean claim(String jobId, String promptVersion,
-                                      String workspaceId, String workstreamId) {
+    public boolean claim(String jobId, String promptVersion, String workspaceId, String workstreamId) {
+        return claim(jobId, promptVersion, workspaceId, workstreamId, Instant.now());
+    }
+
+    /**
+     * Claims a job for summarising at {@code claimedAt}, the time a window
+     * report counts the job's syndication at (see {@link #window}).
+     *
+     * @param jobId         the finished job
+     * @param promptVersion the syndication prompt version
+     * @param workspaceId   the job's workspace
+     * @param workstreamId  the job's workstream
+     * @param claimedAt     when the job is claimed
+     * @return {@code true} when this call claimed the job; {@code false} when
+     *         it was already claimed or summarised
+     */
+    public synchronized boolean claim(String jobId, String promptVersion, String workspaceId,
+                                      String workstreamId, Instant claimedAt) {
         if (!isOpen()) {
             return memoryRows.putIfAbsent(key(jobId, promptVersion),
-                    new Row(workspaceId, PENDING, null, Instant.now())) == null;
+                    new Row(workspaceId, workstreamId, PENDING, null, null, claimedAt)) == null;
         }
         try (PreparedStatement ps = connection().prepareStatement(
                 "INSERT INTO syndication (job_id, prompt_version, workspace_id, workstream_id, "
@@ -137,7 +156,7 @@ public class SyndicationLedger extends ControllerDatabase {
             ps.setString(3, workspaceId);
             ps.setString(4, workstreamId);
             ps.setString(5, PENDING);
-            ps.setTimestamp(6, Timestamp.from(Instant.now()));
+            ps.setTimestamp(6, Timestamp.from(claimedAt));
             ps.executeUpdate();
             return true;
         } catch (SQLException duplicate) {
@@ -158,8 +177,8 @@ public class SyndicationLedger extends ControllerDatabase {
                                     String reason, Double costUsd) {
         if (!isOpen()) {
             memoryRows.computeIfPresent(key(jobId, promptVersion),
-                    (k, row) -> new Row(row.workspaceId(), outcome,
-                            reason == null ? null : truncate(reason), row.recordedAt()));
+                    (k, row) -> new Row(row.workspaceId(), row.workstreamId(), outcome,
+                            reason == null ? null : truncate(reason), costUsd, row.recordedAt()));
             return;
         }
         try (PreparedStatement ps = connection().prepareStatement(
@@ -210,6 +229,49 @@ public class SyndicationLedger extends ControllerDatabase {
         } catch (SQLException e) {
             warn("Failed to count syndication for " + workspaceId + ": " + e.getMessage());
             return 0;
+        }
+    }
+
+    /**
+     * Tallies the jobs claimed in the half-open window {@code [from, to)}, by
+     * outcome and cost, in total and per workspace. A row is counted by its
+     * claim time, which {@link #record} never moves; see
+     * {@link SyndicationWindow} for the counting and cost-coverage rules.
+     *
+     * @param from         inclusive window start
+     * @param to           exclusive window end
+     * @param workstreamId restricts the tally to one workstream, or {@code null}
+     *                     for every workstream
+     * @return the tally, or {@code null} when the ledger could not be read, so
+     *         that an unreadable ledger is never reported as an empty window
+     */
+    public synchronized SyndicationWindow window(Instant from, Instant to, String workstreamId) {
+        SyndicationWindow window = new SyndicationWindow();
+        if (!isOpen()) {
+            memoryRows.values().stream()
+                    .filter(r -> !r.recordedAt().isBefore(from) && r.recordedAt().isBefore(to))
+                    .filter(r -> workstreamId == null || workstreamId.equals(r.workstreamId()))
+                    .forEach(r -> window.add(r.workspaceId(), r.outcome(), r.costUsd()));
+            return window;
+        }
+        try (PreparedStatement ps = connection().prepareStatement(
+                "SELECT workspace_id, outcome, cost_usd FROM syndication "
+                        + "WHERE recorded_at >= ? AND recorded_at < ?"
+                        + (workstreamId == null ? "" : " AND workstream_id = ?"))) {
+            ps.setTimestamp(1, Timestamp.from(from));
+            ps.setTimestamp(2, Timestamp.from(to));
+            if (workstreamId != null) ps.setString(3, workstreamId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    double raw = rs.getDouble("cost_usd");
+                    Double cost = rs.wasNull() ? null : raw;
+                    window.add(rs.getString("workspace_id"), rs.getString("outcome"), cost);
+                }
+            }
+            return window;
+        } catch (SQLException e) {
+            warn("Failed to read the syndication window: " + e.getMessage());
+            return null;
         }
     }
 

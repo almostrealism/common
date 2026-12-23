@@ -55,7 +55,7 @@ is a thin orchestration facade that:
 | `workspace_get_config` | read | Read a workspace's non-credential config (name, slackTeamId, default channel, defaultPhaseConfig, phaseConfigs); never returns credentials |
 | `send_message` | write | Send a Slack message |
 | `mailbox_peek` | read | Show a workstream's conversation without waiting or consuming it |
-| `throughput_window` | read | Retrospective over a time window (`preset` of `1h`/`3h`/`6h`/`24h`/`7d`, or an ISO-8601 `start`/`end` pair): jobs by outcome, spend by runner/model/kind, agentic turns, agent wall-clock and per-node busy time, and token totals with a `coverage` label; a workspace-scoped token must name a `workstream_id` |
+| `throughput_window` | read | Retrospective over a time window (`preset` of `1h`/`3h`/`6h`/`24h`/`7d`, or an ISO-8601 `start`/`end` pair): jobs by outcome, spend by runner/model/kind, agentic turns, agent wall-clock and per-node busy time, token totals with a `coverage` label, `queueWait` (accepted-to-started waits: count, median, p90, max, still-waiting and lost jobs with the longest-waiting ids) and `syndication` (outcomes and summary cost per workspace, with cost coverage); a workspace-scoped token must name a `workstream_id` |
 | `job_report_blocked` | write | Report that the current job cannot proceed; ends it `BLOCKED` |
 
 ### Reporting a block

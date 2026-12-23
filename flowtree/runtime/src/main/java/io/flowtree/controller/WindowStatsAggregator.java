@@ -97,6 +97,7 @@ public class WindowStatsAggregator implements ConsoleFeatures {
         stats.started = countStarted(query);
         foldRunning(query, now, stats);
         foldOverlap(query, now, stats);
+        stats.queueWait = queueWait(query, now, lostThreshold);
         return stats;
     }
 
@@ -325,6 +326,53 @@ public class WindowStatsAggregator implements ConsoleFeatures {
         } catch (SQLException e) {
             warn("Failed to fold overlap: " + e.getMessage());
         }
+    }
+
+    /**
+     * Computes how long jobs waited between acceptance and start, for every
+     * job whose wait overlaps the window (see {@link QueueWaitStats} for the
+     * membership and measurement rules). The query selects rows submitted
+     * before the window end whose wait had not ended by the window start: a
+     * {@link #REAL_START} after it, or no real start and no completion before it.
+     *
+     * @return the tally, marked unavailable when the table cannot be read
+     */
+    private QueueWaitStats queueWait(WindowQuery query, Instant now, Duration lostThreshold) {
+        QueueWaitStats wait = new QueueWaitStats(query.from(), query.to(), now, lostThreshold);
+        String ws = query.workstreamId() == null ? "" : " AND workstream_id = ?";
+        String sql = "SELECT job_id, workstream_id, status, submitted_at, started_at, completed_at "
+            + "FROM job_timing WHERE submitted_at IS NOT NULL AND submitted_at < ? AND ("
+            + "(started_at <> submitted_at AND started_at > ?) OR ((started_at IS NULL "
+            + "OR started_at = submitted_at) AND (completed_at IS NULL OR completed_at > ?)))" + ws;
+        String unknownSql = "SELECT COUNT(*) FROM job_timing WHERE submitted_at IS NULL "
+            + "AND started_at >= ? AND started_at < ?" + ws;
+        try (PreparedStatement ps = connection.prepareStatement(sql);
+             PreparedStatement unknown = connection.prepareStatement(unknownSql)) {
+            ps.setTimestamp(1, Timestamp.from(query.to()));
+            ps.setTimestamp(2, Timestamp.from(query.from()));
+            ps.setTimestamp(3, Timestamp.from(query.from()));
+            if (query.workstreamId() != null) ps.setString(4, query.workstreamId());
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    Instant submitted = rs.getTimestamp("submitted_at").toInstant();
+                    Timestamp startedAt = rs.getTimestamp("started_at");
+                    Timestamp completedAt = rs.getTimestamp("completed_at");
+                    Instant started = startedAt == null ? null : startedAt.toInstant();
+                    wait.add(rs.getString("job_id"), rs.getString("workstream_id"),
+                            rs.getString("status"), submitted,
+                            submitted.equals(started) ? null : started,
+                            completedAt == null ? null : completedAt.toInstant());
+                }
+            }
+            bindWindow(unknown, query);
+            try (ResultSet rs = unknown.executeQuery()) {
+                if (rs.next()) wait.addUnknown(rs.getInt(1));
+            }
+        } catch (SQLException e) {
+            warn("Failed to compute queue wait: " + e.getMessage());
+            wait.markUnavailable();
+        }
+        return wait;
     }
 
     /**
