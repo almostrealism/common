@@ -1354,6 +1354,8 @@ class TestToolRegistration(unittest.TestCase):
             "job_syndicate",
             "workstream_context",
             "throughput_window",
+            "dispatch_view",
+            "workstream_withdraw_job",
             "memory_store",
             "send_message",
             "await_message",

@@ -34,6 +34,7 @@ runtime.
 GRANTED_TOOLS = (
     "controller_health",
     "agent_options",
+    "dispatch_view",
     "send_message",
     "await_message",
     "mailbox_peek",
@@ -116,6 +117,7 @@ EXCLUDED_TOOLS = (
     "action_log_query",
     "channel_update",
     "job_syndicate",
+    "workstream_withdraw_job",
 )
 
 # Restored to a dispatch-capable workstream's allowlist. Mirrors

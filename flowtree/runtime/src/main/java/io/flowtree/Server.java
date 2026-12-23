@@ -59,7 +59,6 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
@@ -1019,15 +1018,7 @@ public class Server implements JobFactory, Runnable, ConsoleFeatures {
 	 * @throws IOException  If an IO error occurs while building the message.
 	 */
 	public Message getStatusMessage() throws IOException {
-		Set<String> held = new LinkedHashSet<>();
-		this.group.appendHeldTaskIds(held);
-		String stat = "jobtime:" + this.group.getAverageJobTime()
-				+ ";activity:" + this.group.getAverageActivityRating()
-				+ ";" + new NodeStatusReport(this.group.isWorking(), this.group.getLabels(),
-						this.group.getFreeSlotCount(), this.group.getNodes().length, held).encode();
-		Message m = new Message(Message.ServerStatus, -1);
-		m.setString(stat);
-		return m;
+		return this.group.getStatusMessage();
 	}
 
 	/**

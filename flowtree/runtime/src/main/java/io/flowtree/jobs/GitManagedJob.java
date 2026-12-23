@@ -1127,6 +1127,7 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
      * POST to the URL itself sends status events, appending
      * {@code /messages} sends messages.
      */
+    @Override
     public String getWorkstreamUrl() {
         return workstreamUrl;
     }

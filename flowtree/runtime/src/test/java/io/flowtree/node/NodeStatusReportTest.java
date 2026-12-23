@@ -59,6 +59,27 @@ public class NodeStatusReportTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Whether a worker claims each start from the controller survives encoding, and a report from
+	 * a build that does not say so reads as unknown, which the controller treats as not claiming.
+	 */
+	@Test(timeout = 10000)
+	public void claimsStartsRoundTrips() {
+		Map<String, String> labels = Map.of("platform", "linux");
+		NodeStatusReport claiming = new NodeStatusReport(false, labels, 1, 1, Set.of("job-1"), Boolean.TRUE);
+		String fields = claiming.encode();
+		Assert.assertTrue(fields, fields.contains("claims:true"));
+		NodeStatusReport parsed = NodeStatusReport.parse("jobtime:0.0;activity:1.0;" + fields);
+		Assert.assertEquals(Boolean.TRUE, parsed.claimsStarts());
+		Assert.assertEquals(Integer.valueOf(1), parsed.freeSlots());
+		Assert.assertEquals(Set.of("job-1"), parsed.heldJobs());
+		Assert.assertTrue(claiming.toJson().get("claimsStarts").asBoolean());
+		Assert.assertTrue(NodeStatusReport.isReportField("claims:true"));
+
+		NodeStatusReport older = NodeStatusReport.parse("busy:false;labels:platform=linux");
+		Assert.assertNull("a build that does not claim says nothing", older.claimsStarts());
+	}
+
+	/**
 	 * A payload carrying only the legacy activity/job-time fields — what a node running an
 	 * older build sends — parses to no report, so the caller leaves the peer's status unknown.
 	 */

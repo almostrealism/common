@@ -108,8 +108,15 @@ public final class JobCustody {
 	/** The controller's view of each connected worker, one line each. */
 	private final List<String> workers;
 
+	/** When the controller last handed the job to a worker, or {@code null} if it has not. */
+	private final Instant offeredAt;
+
+	/** Whether every worker that may hold a copy of the job claims its starts. */
+	private final boolean claimed;
+
 	/**
-	 * Creates a custody finding.
+	 * Creates a custody finding for a job never handed to a worker, or whose copies' claims are
+	 * unknown.
 	 *
 	 * @param place     where the job sits
 	 * @param capacity  whether a worker that could run it is free
@@ -117,10 +124,27 @@ public final class JobCustody {
 	 * @param workers   the controller's view of each connected worker
 	 */
 	private JobCustody(Place place, Capacity capacity, String reason, List<String> workers) {
+		this(place, capacity, reason, workers, null, false);
+	}
+
+	/**
+	 * Creates a custody finding.
+	 *
+	 * @param place      where the job sits
+	 * @param capacity   whether a worker that could run it is free
+	 * @param reason     why the job is judged to be there
+	 * @param workers    the controller's view of each connected worker
+	 * @param offeredAt  when the job was last handed to a worker, or {@code null}
+	 * @param claimed    whether every worker that may hold a copy claims its starts
+	 */
+	private JobCustody(Place place, Capacity capacity, String reason, List<String> workers,
+					   Instant offeredAt, boolean claimed) {
 		this.place = place;
 		this.capacity = capacity;
 		this.reason = reason;
 		this.workers = Collections.unmodifiableList(new ArrayList<>(workers));
+		this.offeredAt = offeredAt;
+		this.claimed = claimed;
 	}
 
 	/**
@@ -176,17 +200,19 @@ public final class JobCustody {
 					"it is still queued on the controller", workers);
 		}
 
+		RelayHandOffs.HandOff handOff = group.getHandOffs().get(taskId);
+		Instant offeredAt = handOff == null ? null : handOff.at();
 		for (NodeProxy peer : peers) {
 			Set<String> jobs = peer.getStatus().heldJobs();
 			if (jobs != null && jobs.contains(taskId)) {
-				return new JobCustody(Place.PEER, Capacity.of(peer.getStatus().hasFreeSlot()),
-						"the connected worker " + peer + " reports holding it", workers);
+				return new JobCustody(Place.PEER, capacityHeldBy(peer, peers, requiredLabels),
+						"the connected worker " + peer + " reports holding it", workers,
+						offeredAt, peer.getStatus().isClaimingStarts());
 			}
 		}
 
 		NodeProxy unreporting = peers.stream()
 				.filter(peer -> peer.getStatus().heldJobs() == null).findFirst().orElse(null);
-		RelayHandOffs.HandOff handOff = group.getHandOffs().get(taskId);
 		if (handOff != null) {
 			NodeProxy peer = handOff.peer();
 			if (peers.stream().noneMatch(connected -> connected == peer)) {
@@ -197,7 +223,8 @@ public final class JobCustody {
 				}
 				return new JobCustody(Place.NOWHERE, Capacity.UNKNOWN, "it was handed to " + peer
 						+ " at " + handOff.at() + ", which has since disconnected, and no queue on"
-						+ " the controller or on a connected worker holds it", workers);
+						+ " the controller or on a connected worker holds it", workers,
+						offeredAt, peer.getStatus().isClaimingStarts());
 			}
 
 			Instant reportedAt = peer.getStatusReportedAt();
@@ -205,11 +232,12 @@ public final class JobCustody {
 					&& reportedAt.isAfter(handOff.at().plus(REPORT_SETTLE))) {
 				return new JobCustody(Place.NOWHERE, Capacity.UNKNOWN, "it was handed to " + peer
 						+ " at " + handOff.at() + ", but that worker's status at " + reportedAt
-						+ " no longer lists it", workers);
+						+ " no longer lists it", workers, offeredAt, peer.getStatus().isClaimingStarts());
 			}
 
-			return new JobCustody(Place.PEER, Capacity.of(peer.getStatus().hasFreeSlot()), "it was handed to " + peer + " at "
-					+ handOff.at() + " and that worker has not reported since", workers);
+			return new JobCustody(Place.PEER, capacityHeldBy(peer, peers, requiredLabels),
+					"it was handed to " + peer + " at " + handOff.at() + " and that worker has not"
+							+ " reported since", workers, offeredAt, peer.getStatus().isClaimingStarts());
 		}
 
 		if (unreporting != null) {
@@ -217,7 +245,27 @@ public final class JobCustody {
 					+ " and " + unreporting + " does not report the jobs it holds", workers);
 		}
 		return new JobCustody(Place.NOWHERE, Capacity.UNKNOWN, "no queue on the controller or on"
-				+ " any of the " + peers.size() + " connected workers holds it", workers);
+				+ " any of the " + peers.size() + " connected workers holds it", workers, null,
+				!peers.isEmpty() && peers.stream().allMatch(peer -> peer.getStatus().isClaimingStarts()));
+	}
+
+	/**
+	 * Returns whether a worker could start a job {@code holder} holds: {@code holder} itself has
+	 * a free slot, or another connected worker able to run the job does. A job held by a busy
+	 * worker while another eligible worker is free is not waiting its turn; it is waiting behind
+	 * work it did not need to wait for.
+	 *
+	 * @param holder          the worker holding the job
+	 * @param peers           the connected peers
+	 * @param requiredLabels  the job's required labels
+	 * @return  the capacity
+	 */
+	private static Capacity capacityHeldBy(NodeProxy holder, List<NodeProxy> peers,
+										   Map<String, String> requiredLabels) {
+		Capacity own = Capacity.of(holder.getStatus().hasFreeSlot());
+		if (own == Capacity.WORKER_FREE) return own;
+		Capacity any = capacityAmong(peers, requiredLabels);
+		return any == Capacity.NO_ELIGIBLE_WORKER ? own : any;
 	}
 
 	/**
@@ -276,6 +324,28 @@ public final class JobCustody {
 	public List<String> workers() { return workers; }
 
 	/**
+	 * Returns when the controller last handed the job to a worker.
+	 *
+	 * @return  the time of the last hand-off, or {@code null} when there was none
+	 */
+	public Instant offeredAt() { return offeredAt; }
+
+	/**
+	 * Returns whether the job can be offered to another worker without risking two starts: it is
+	 * not on the controller (where it is already being offered), and every worker that may hold a
+	 * copy — the worker it was handed to, or, with no record of a hand-off, every connected
+	 * worker — {@linkplain NodeStatusReport#claimsStarts() claims each start}, so whichever copy
+	 * claims second is dropped. A job is worth re-offering when nothing holds it, or when a
+	 * worker that could run it has a free slot and has not started it.
+	 *
+	 * @return  whether the job should be offered again now
+	 */
+	public boolean isReofferable() {
+		if (!claimed) return false;
+		return place == Place.NOWHERE || (place == Place.PEER && capacity == Capacity.WORKER_FREE);
+	}
+
+	/**
 	 * Returns whether the job is only waiting its turn: something holds it and every worker that
 	 * could run it is running other work.
 	 *
@@ -307,14 +377,20 @@ public final class JobCustody {
 				break;
 			case PEER:
 				if (capacity == Capacity.WORKER_FREE) {
-					text.append("That worker reports a free slot, yet has not started it. ");
+					text.append("A worker able to run it reports a free slot, yet it has not started. ");
 				}
-				text.append("A peer may still have it. It is not being re-dispatched (a second run on"
-						+ " the same branch is worse than a late one); resubmit it manually if the"
-						+ " peer is confirmed gone.");
+				text.append(claimed
+						? "The worker holding it claims its starts, so it is offered again to a free"
+								+ " worker and only the first copy to claim its start runs."
+						: "A peer that does not claim its starts may still have it, so it is not"
+								+ " offered again (a second run on the same branch is worse than a late"
+								+ " one); withdraw and resubmit it if the peer is confirmed gone.");
 				break;
 			case NOWHERE:
-				text.append("Nothing will run it; resubmit it.");
+				text.append(claimed
+						? "It is offered again to a free worker."
+						: "Nothing may run it, and a worker that does not claim its starts may still"
+								+ " hold a copy; withdraw and resubmit it if that worker is gone.");
 				break;
 			default:
 				text.append("It will not be re-dispatched automatically; a human should decide"

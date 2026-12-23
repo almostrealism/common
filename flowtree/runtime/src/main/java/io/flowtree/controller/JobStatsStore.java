@@ -20,6 +20,7 @@ import io.flowtree.jobs.BlockReport;
 import io.flowtree.jobs.BranchRefusal;
 import io.flowtree.jobs.CodingAgentJobEvent;
 import io.flowtree.jobs.JobCompletionEvent;
+import io.flowtree.node.StartClaim;
 import org.almostrealism.io.Truncation;
 
 import java.sql.PreparedStatement;
@@ -77,6 +78,10 @@ public class JobStatsStore extends ControllerDatabase {
      * {@link #breakdownRecorder} is.
      */
     private JobOutcomeRecords outcomeRecords;
+
+    /** Decides whether a job not yet finished may start or be cancelled; {@code null} while closed. */
+    private JobStartDecisions startDecisions;
+
     /**
      * Trigger reasons registered before the job_timing row exists, applied
      * on the next {@link #recordJobStarted} call. The completion-listener
@@ -128,6 +133,7 @@ public class JobStatsStore extends ControllerDatabase {
         windowStatsAggregator = new WindowStatsAggregator(connection());
         breakdownRecorder = new JobBreakdownRecorder(connection());
         outcomeRecords = new JobOutcomeRecords(connection());
+        startDecisions = new JobStartDecisions(connection());
     }
 
     /**
@@ -141,6 +147,7 @@ public class JobStatsStore extends ControllerDatabase {
         windowStatsAggregator = null;
         breakdownRecorder = null;
         outcomeRecords = null;
+        startDecisions = null;
     }
 
     /**
@@ -245,8 +252,9 @@ public class JobStatsStore extends ControllerDatabase {
      * clearing it, since a {@code STARTED} status event carries no node of its
      * own. When no row exists yet (a controller restart, or a started event that
      * arrives with no prior submission record) a fresh {@code STARTED} row is
-     * inserted. A second {@code STARTED} for an already-started job is a no-op, so
-     * a re-reported start never moves {@code started_at}.</p>
+     * inserted. A second {@code STARTED} for an already-started job never moves
+     * {@code started_at}; it only fills in the workstream and description of a row
+     * a {@linkplain #claimStart start claim} inserted without them.</p>
      *
      * <p>This remains the path that carries worker node identity for a job that
      * does post a {@code status=STARTED} event. It is no longer the only way a
@@ -293,7 +301,11 @@ public class JobStatsStore extends ControllerDatabase {
         } catch (SQLException e) {
             warn("Failed to record job started: " + e.getMessage());
         }
+        if (workstreamId != null && startDecisions != null) {
+            startDecisions.completeClaimedRow(jobId, workstreamId, description);
+        }
     }
+
 
     /**
      * Records (or updates) the {@code trigger_reason} for a job. Called by
@@ -964,18 +976,48 @@ public class JobStatsStore extends ControllerDatabase {
      *         no row, or the store is unavailable
      */
     public synchronized boolean cancelIfInFlight(String jobId, Instant cancelledAt, String reason) {
-        if (!isOpen() || jobId == null || cancelledAt == null) return false;
-        String sql = "UPDATE job_timing SET status = 'CANCELLED', completed_at = ?, error_message = ? "
-            + "WHERE job_id = ? AND completed_at IS NULL AND status IN ('SUBMITTED', 'STARTED')";
-        try (PreparedStatement ps = connection().prepareStatement(sql)) {
-            ps.setTimestamp(1, Timestamp.from(cancelledAt));
-            ps.setString(2, truncate(reason, 2000));
-            ps.setString(3, jobId);
-            return ps.executeUpdate() > 0;
-        } catch (SQLException e) {
-            warn("Failed to cancel job: " + e.getMessage());
-            return false;
-        }
+        return startDecisions != null
+                && startDecisions.cancelIf(jobId, cancelledAt, reason, JobStartDecisions.IN_FLIGHT);
+    }
+
+    /**
+     * Atomically withdraws a job no worker has started: moves a {@code SUBMITTED}
+     * row with no completion timestamp to {@code CANCELLED}. Because
+     * {@link #claimStart} moves the same row to {@code STARTED} under the same
+     * lock, a withdrawal and a start claim for one job cannot both succeed.
+     *
+     * @param jobId         the job identifier
+     * @param withdrawnAt   the withdrawal instant, recorded as the completion time
+     * @param reason        why the job was withdrawn, recorded as its error message
+     * @return {@code true} when this call withdrew the job; {@code false} when it
+     *         had started, had already ended, has no row, or the store is
+     *         unavailable
+     */
+    public synchronized boolean withdrawIfPending(String jobId, Instant withdrawnAt, String reason) {
+        return startDecisions != null
+                && startDecisions.cancelIf(jobId, withdrawnAt, reason, JobStartDecisions.PENDING);
+    }
+
+    /**
+     * Grants the first worker's claim to start a job and refuses every later
+     * one: moves a {@code SUBMITTED} row to {@code STARTED}, recording the
+     * worker, in one conditional merge. A job with no row (accepted by a
+     * controller without this store, or before its row was written) is
+     * granted once, by inserting it as {@code STARTED}. A job that has
+     * started, ended or been {@linkplain #withdrawIfPending withdrawn} is
+     * refused. The decision lives in the database, so it holds across a
+     * controller restart.
+     *
+     * @param jobId      the job identifier
+     * @param worker     the claiming worker, recorded as the job's node
+     * @param claimedAt  the start time recorded for the job
+     * @return {@link StartClaim.Verdict#GRANTED} when this worker may start the
+     *         job, {@link StartClaim.Verdict#REFUSED} when it must not, and
+     *         {@link StartClaim.Verdict#RETRY} when the store cannot decide
+     */
+    public synchronized StartClaim.Verdict claimStart(String jobId, String worker, Instant claimedAt) {
+        if (startDecisions == null || jobId == null || claimedAt == null) return StartClaim.Verdict.RETRY;
+        return startDecisions.claimStart(jobId, worker, claimedAt);
     }
 
     /**

@@ -42,7 +42,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -63,7 +62,6 @@ import io.flowtree.controller.RemediationBudgetGuard;
 import io.flowtree.controller.RemediationEscalation;
 import io.flowtree.controller.RemediationOutcomeReporter;
 import io.flowtree.controller.RemediationStateStore;
-import io.flowtree.controller.PendingJob;
 import io.flowtree.submission.ResourceLimitOverrides;
 import io.flowtree.submission.SubmissionConfigResolver;
 import io.flowtree.workstream.MailboxRegistry;
@@ -135,6 +133,8 @@ import io.flowtree.submission.PhaseConfigResolver;
  *   <tr><td>GET</td><td>/api/tracker/claimable</td><td>--</td><td>Count the claimable tasks of a tracker release — see {@link TrackerQueryHandler}</td></tr>
  *   <tr><td>POST</td><td>/api/tracker/claim</td><td>{@code {"project","release","workstreamId"}}</td><td>Claim the next ready task of a release for a workstream</td></tr>
  *   <tr><td>GET</td><td>/api/jobs/{jobId}</td><td>--</td><td>Look up a specific job event by ID</td></tr>
+ *   <tr><td>POST</td><td>/api/jobs/{jobId}/claim|/withdraw, GET /api/dispatch</td><td>{@code {"worker"}} or {@code {"reason","requestedBy"}}</td><td>A worker's claim to start a job, the withdrawal
+ *       of a job that has not started, and the dispatch view — see {@link JobDispatchHandler}</td></tr>
  *   <tr><td>GET</td><td>/api/workstreams/{id}/rescues|/refusal, /api/jobs/{jobId}/rescue.patch</td><td>--</td><td>Failed work: rescued jobs, the standing validation refusal, a kept rescue patch — see {@link JobQueryHandler}</td></tr>
  *   <tr><td>GET</td><td>/api/config/accept-automated-jobs</td><td>--</td><td>Check whether automated job submissions are accepted</td></tr>
  *   <tr><td>POST</td><td>/api/config/accept-automated-jobs</td><td>{@code {"accept":true}}</td><td>Enable or disable automated job submissions</td></tr>
@@ -224,6 +224,11 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
 
     /** Builds the {@code 400} response every route returns for a request it rejects. */
     private final BadRequestResponder badRequest = new BadRequestResponder();
+
+    /** Serves start claims, withdrawals and the dispatch view, and offers pending jobs again. */
+    private final JobDispatchHandler jobDispatch = new JobDispatchHandler(() -> this.statsQueryHandler.store(),
+            () -> this.server, () -> this.pendingJobRecovery, () -> this.delayedJobs, this::completeJob,
+            this::isDispatchDeferred, bodyReader);
 
     /**
      * The SMS alerting surface: {@code POST /api/alerts} and the inbound
@@ -587,33 +592,21 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
     }
 
     /**
-     * Re-dispatches every job the stats store still reports as {@code SUBMITTED}
-     * for which a serialized factory was persisted, so work the controller
-     * accepted but had not yet started survives a restart.
-     *
-     * <p>Called once at controller startup, after the endpoint and its dispatch
-     * queue are wired. Each recovered factory is handed to the same dispatch
-     * path a fresh submission uses. Re-dispatch is idempotent: only jobs still
-     * {@code SUBMITTED} are re-run (a job that already started has been promoted
-     * to {@code STARTED} and is skipped), a job this process already dispatched
-     * (submitted after {@link #start} but before this sweep) is skipped, and
-     * the existing {@code job_timing} row is reused rather than duplicated. A
-     * no-op when no recovery store or dispatch queue is configured.</p>
+     * Re-dispatches every accepted job that has not started, so it survives a
+     * controller restart; see {@link JobDispatchHandler#recover()}.
      */
     public void recoverPendingJobs() {
-        if (pendingJobRecovery == null || delayedJobs == null) return;
-        JobStatsStore store = statsQueryHandler.store();
-        if (store == null) return;
+        jobDispatch.recover();
+    }
 
-        Set<String> pendingIds = new HashSet<>();
-        for (PendingJob job : store.getPendingJobs(null)) {
-            pendingIds.add(job.jobId());
-        }
-        int recovered = pendingJobRecovery.recover(pendingIds,
-                factory -> delayedJobs.submit(factory, 0));
-        if (recovered > 0) {
-            log("Re-dispatched " + recovered + " pending job(s) after restart");
-        }
+    /**
+     * Offers a pending job to the workers again; see {@link JobDispatchHandler#reoffer}.
+     *
+     * @param jobId the job
+     * @return whether the job was offered again
+     */
+    public boolean reofferPendingJob(String jobId) {
+        return jobDispatch.reoffer(jobId);
     }
 
     /**
@@ -787,6 +780,8 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
             return mailboxEndpointHandler().handle(session, workstreamId);
         }
 
+        Response dispatchResp = jobDispatch.handleIfMatches(method, uri, session);
+        if (dispatchResp != null) return dispatchResp;
         Response jobResp = jobQueryHandler.handleIfMatches(method, uri, session);
         if (jobResp != null) return jobResp;
 

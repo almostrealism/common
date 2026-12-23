@@ -181,6 +181,32 @@ public class PendingJobRecovery extends ControllerDatabase {
     }
 
     /**
+     * Returns the persisted factory for one job, decoded, so a job that has not
+     * started can be offered to a worker again. Unlike {@link #recover} this does
+     * not consult or record what this process already dispatched: offering a job
+     * again is safe only because a worker must claim the start before it runs a
+     * job (see {@link io.flowtree.node.StartClaim}), and the caller is
+     * responsible for checking that.
+     *
+     * @param jobId the job identifier
+     * @return the decoded factory, or {@code null} when none is persisted, it
+     *         does not decode, or the store is unavailable
+     */
+    public synchronized JobFactory factory(String jobId) {
+        if (!isOpen() || jobId == null || jobId.isEmpty()) return null;
+        try (PreparedStatement ps = connection().prepareStatement(
+                "SELECT factory_blob FROM recoverable_job WHERE job_id = ?")) {
+            ps.setString(1, jobId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? JobFactory.decode(rs.getString("factory_blob")) : null;
+            }
+        } catch (SQLException e) {
+            warn("Failed to read the persisted factory of job " + jobId + ": " + e.getMessage());
+            return null;
+        }
+    }
+
+    /**
      * Removes the persisted factory for a job, called when it reaches a terminal
      * state so the store holds only jobs that could still need re-dispatch. A
      * no-op when no blob exists for the job.

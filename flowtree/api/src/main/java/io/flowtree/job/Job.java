@@ -147,6 +147,22 @@ public interface Job extends Runnable, KeyValueStore {
 	}
 
 	/**
+	 * Returns the controller URL this job reports its status to, of the form
+	 * {@code http://host:port/api/workstreams/{workstreamId}/jobs/{jobId}}, or
+	 * {@code null} when the job was not submitted through a controller.
+	 *
+	 * <p>A Node uses it to ask the controller that accepted the job for permission
+	 * to start it, so a job that was offered to more than one worker starts on
+	 * exactly one of them. A job without a controller (the default) is started
+	 * without asking.</p>
+	 *
+	 * @return the status URL, or {@code null} when the job has no controller
+	 */
+	default String getWorkstreamUrl() {
+		return null;
+	}
+
+	/**
 	 * Returns the id of the wire format this job should be serialized with. The
 	 * default is {@link StringJobCodec#FORMAT_ID}, so every job stays on the
 	 * historic {@code classname::key:=value} format unless it overrides this to

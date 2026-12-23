@@ -21,6 +21,7 @@ import io.flowtree.msg.NodeProxy;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * The most recent relay hand-off of each job a {@link NodeGroup} sent to a peer: which peer
@@ -97,5 +98,51 @@ public final class RelayHandOffs {
 	 */
 	public synchronized HandOff get(String taskId) {
 		return taskId == null ? null : handOffs.get(taskId);
+	}
+
+	/**
+	 * Returns how many jobs were handed to {@code peer} that its latest status report cannot yet
+	 * reflect: hand-offs its report does not list, made too recently before the report for it to
+	 * have included them ({@link JobCustody#REPORT_SETTLE}). Each such job is about to occupy one
+	 * of the free slots the report counts, so the slot is no longer free for another job.
+	 *
+	 * <p>A peer that has never reported has no report to discount, so the answer is 0; a report
+	 * that does not list held jobs counts every hand-off since the settle window before it.</p>
+	 *
+	 * @param peer  the peer
+	 * @return  the number of hand-offs its report does not yet account for
+	 */
+	public synchronized int countAwaitingReport(NodeProxy peer) {
+		Instant reportedAt = peer == null ? null : peer.getStatusReportedAt();
+		if (reportedAt == null) return 0;
+
+		Set<String> held = peer.getStatus().heldJobs();
+		Instant since = reportedAt.minus(JobCustody.REPORT_SETTLE);
+		int count = 0;
+		for (Map.Entry<String, HandOff> entry : handOffs.entrySet()) {
+			HandOff handOff = entry.getValue();
+			if (handOff.peer() != peer || handOff.at().isBefore(since)) continue;
+			if (held == null || !held.contains(entry.getKey())) count++;
+		}
+		return count;
+	}
+
+	/**
+	 * Returns how many of {@code peer}'s execution slots are free for another job: the free slots
+	 * of its latest report, less the hand-offs that report does not yet reflect
+	 * ({@link #countAwaitingReport}).
+	 *
+	 * @param peer  the peer
+	 * @return  the free slots, or {@code null} when the peer's report does not say
+	 */
+	public Integer freeSlotsOf(NodeProxy peer) {
+		NodeStatusReport status = peer.getStatus();
+		Integer free = status.freeSlots();
+		if (free == null) {
+			Boolean idle = status.hasFreeSlot();
+			if (idle == null) return null;
+			free = idle ? 1 : 0;
+		}
+		return free - countAwaitingReport(peer);
 	}
 }

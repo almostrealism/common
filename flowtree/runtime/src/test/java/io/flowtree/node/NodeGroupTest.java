@@ -64,6 +64,29 @@ public class NodeGroupTest extends OfflineNodeTestBase {
 		Assert.assertNotNull("a relay node is always present", group.getRelayNode());
 	}
 
+	/**
+	 * A worker host's group builds its own status report — busy state, labels, slots, the jobs
+	 * it holds, and that it claims each start — without any client being configured. Worker
+	 * hosts have none, and the report used to be sent only when one was, so the controller never
+	 * learned which workers were free.
+	 *
+	 * @throws Exception if the message cannot be built
+	 */
+	@Test(timeout = 20000)
+	public void statusMessageReportsSlotsAndClaimsWithoutClient() throws Exception {
+		NodeGroup group = new NodeGroup(groupProperties(2), null);
+		try {
+			group.addJob(new LabeledTestJob("held-job"));
+			NodeStatusReport report = NodeStatusReport.parse(group.getStatusMessage().getData());
+			Assert.assertNotNull(report);
+			Assert.assertEquals(Boolean.TRUE, report.claimsStarts());
+			Assert.assertEquals(Integer.valueOf(2), report.totalSlots());
+			Assert.assertTrue(report.heldJobs().contains("held-job"));
+		} finally {
+			group.stop();
+		}
+	}
+
 	/** The relay node advertises only its role and may never execute a job. */
 	@Test(timeout = 20000)
 	public void relayNodeCarriesRelayRole() {

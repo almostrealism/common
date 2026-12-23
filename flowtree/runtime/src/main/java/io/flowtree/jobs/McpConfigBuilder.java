@@ -123,6 +123,7 @@ public class McpConfigBuilder implements ConsoleFeatures {
         new LinkedHashSet<>(Arrays.asList(
             "controller_health",
             "agent_options",
+            "dispatch_view",
             "send_message",
             "await_message",
             "mailbox_peek",
@@ -212,6 +213,10 @@ public class McpConfigBuilder implements ConsoleFeatures {
      * workstream of the workspace reads, and syndication publishes a job's
      * summary into shared channels: both are orchestration decisions, not
      * agent work.</p>
+     *
+     * <p>{@code workstream_withdraw_job} ends a job that has not started, which is
+     * the owner's or an orchestrator's decision, never a coding agent's; ar-manager
+     * also refuses it to a job token whose workstream is not dispatch-capable.</p>
      */
     static final Set<String> EXCLUDED_AR_MANAGER_TOOLS = Collections.unmodifiableSet(
         new LinkedHashSet<>(Arrays.asList(
@@ -254,7 +259,8 @@ public class McpConfigBuilder implements ConsoleFeatures {
             "workspace_secret_list_names",
             "workspace_secret_render_file",
             "channel_update",
-            "job_syndicate"
+            "job_syndicate",
+            "workstream_withdraw_job"
         ))
     );
 

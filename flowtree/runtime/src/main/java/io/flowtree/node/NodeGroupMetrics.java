@@ -239,9 +239,11 @@ class NodeGroupMetrics {
 	}
 
 	/**
-	 * Finds the least-active child {@link Node} whose labels satisfy the
-	 * required labels of the given job. Returns {@code null} if no child
-	 * qualifies.
+	 * Finds the least loaded child {@link Node} ({@link Node#getLoad()}) whose
+	 * labels satisfy the required labels of the given job, choosing at random
+	 * among equally loaded ones. An idle Node is therefore always preferred to
+	 * one running a job, so a job does not wait behind another job while a
+	 * sibling able to run it is free. Returns {@code null} if no child qualifies.
 	 *
 	 * @param j  The job whose required labels must be matched.
 	 * @return   The best-matching node, or {@code null}.
@@ -249,17 +251,17 @@ class NodeGroupMetrics {
 	Node findNodeForJob(Job j) {
 		Map<String, String> requirements = j.getRequiredLabels();
 		List<Node> candidates = new ArrayList<>();
-		double rating = -1.0;
+		int least = Integer.MAX_VALUE;
 
 		synchronized (nodes) {
 			for (Node n : nodes) {
 				if (n.satisfies(requirements)) {
-					double a = n.getActivityRating();
-					if (rating == -1.0 || rating > a) {
+					int load = n.getLoad();
+					if (load < least) {
 						candidates.clear();
 						candidates.add(n);
-						rating = a;
-					} else if (a == rating) {
+						least = load;
+					} else if (load == least) {
 						candidates.add(n);
 					}
 				}

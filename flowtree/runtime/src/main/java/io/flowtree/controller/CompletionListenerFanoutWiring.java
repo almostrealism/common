@@ -61,8 +61,9 @@ public final class CompletionListenerFanoutWiring {
      * here, it cannot be wired in the wrong order.</p>
      *
      * <p>Also starts the {@link LostJobRecovery} counterpart, which watches for
-     * {@code SUBMITTED} jobs no worker ever started and escalates them (it never
-     * blindly re-dispatches) through the same workstream channel plus an
+     * {@code SUBMITTED} jobs no worker ever started, offers a job again through
+     * {@link FlowTreeApiEndpoint#reofferPendingJob} only where the start claim makes
+     * that safe, and escalates the rest through the same workstream channel plus an
      * out-of-band alert. Where a pending job sits — on the controller, with a
      * connected worker, or nowhere — and whether a worker able to run it is free
      * is read from the server's own {@link io.flowtree.node.NodeGroup} ({@link JobCustody});
@@ -108,6 +109,7 @@ public final class CompletionListenerFanoutWiring {
                     job -> JobCustody.of(server.getNodeGroup(), job.jobId(),
                             job.requiredLabelMap(), Instant.now()),
                     endpoint::isDispatchDeferred);
+            lostJobRecovery.setReoffer(endpoint::reofferPendingJob);
             lostJobRecovery.start();
 
             return new ControllerScanners(scanner, lostJobRecovery);

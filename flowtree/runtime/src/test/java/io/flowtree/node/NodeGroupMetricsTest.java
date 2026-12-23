@@ -130,6 +130,29 @@ public class NodeGroupMetricsTest extends TestSuiteBase {
 				metrics.findNodeForJob(new LabeledTestJob("job", impossible)));
 	}
 
+	/**
+	 * A node running a job with nothing queued behind it is not chosen while an idle node with the
+	 * same labels is free: the job would wait behind the running one however long it runs. Its
+	 * activity rating, which counts only queued jobs, used to make the two look equally loaded.
+	 */
+	@Test(timeout = 10000)
+	public void findNodeForJobPrefersIdleOverRunningNode() {
+		Node running = new Node(null, 0, 4, 4) {
+			@Override
+			public boolean isWorking() { return true; }
+		};
+		Node idle = new Node(null, 1, 4, 4);
+
+		List<Node> nodes = new ArrayList<>();
+		nodes.add(running);
+		nodes.add(idle);
+		NodeGroupMetrics metrics = new NodeGroupMetrics(nodes);
+
+		for (int i = 0; i < 32; i++) {
+			Assert.assertSame("the idle node is chosen", idle, metrics.findNodeForJob(new LabeledTestJob("job-" + i)));
+		}
+	}
+
 	/** With no peers reporting, the mean peer activity rating is zero rather than NaN. */
 	@Test(timeout = 10000)
 	public void averagePeerActivityIsZeroWithNoPeers() {

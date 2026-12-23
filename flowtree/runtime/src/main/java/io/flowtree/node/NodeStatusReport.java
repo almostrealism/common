@@ -83,6 +83,12 @@ public final class NodeStatusReport {
 	/** Status-payload key carrying the task ids of every job the peer holds. */
 	public static final String JOBS_KEY = "jobs";
 
+	/**
+	 * Status-payload key saying the peer asks the controller before it starts a job
+	 * ({@link StartClaim}), so a job offered to it as well as to another worker starts once.
+	 */
+	public static final String CLAIMS_KEY = "claims";
+
 	/** Separator between the free and total counts within the slots field. */
 	private static final String SLOT_SEPARATOR = "/";
 
@@ -103,6 +109,12 @@ public final class NodeStatusReport {
 	 * report them, possibly empty otherwise.
 	 */
 	private final Set<String> heldJobs;
+
+	/**
+	 * Whether the peer claims each start from the controller before running a job; {@code null}
+	 * when the peer did not say, which is how a build that does not claim reads.
+	 */
+	private final Boolean claimsStarts;
 
 	/**
 	 * Constructs a report of the busy flag and labels alone; the slots and held jobs are unknown.
@@ -128,6 +140,23 @@ public final class NodeStatusReport {
 	 */
 	public NodeStatusReport(Boolean busy, Map<String, String> labels, Integer freeSlots,
 							Integer totalSlots, Collection<String> heldJobs) {
+		this(busy, labels, freeSlots, totalSlots, heldJobs, null);
+	}
+
+	/**
+	 * Constructs a full report, including whether the peer claims its starts.
+	 *
+	 * @param busy          the busy flag, or {@code null} when unknown
+	 * @param labels        the reported labels, or {@code null} when unknown
+	 * @param freeSlots     execution slots not running a job, or {@code null} when unknown
+	 * @param totalSlots    all execution slots, or {@code null} when unknown
+	 * @param heldJobs      task ids of every job the peer holds, or {@code null} when unknown
+	 * @param claimsStarts  {@code true} when the peer claims each start from the controller,
+	 *                      {@code null} when it did not say
+	 */
+	public NodeStatusReport(Boolean busy, Map<String, String> labels, Integer freeSlots,
+							Integer totalSlots, Collection<String> heldJobs, Boolean claimsStarts) {
+		this.claimsStarts = claimsStarts;
 		this.busy = busy;
 		this.labels = labels == null
 				? null
@@ -185,6 +214,22 @@ public final class NodeStatusReport {
 	public Set<String> heldJobs() { return heldJobs; }
 
 	/**
+	 * Returns whether the peer claims each start from the controller before running a job, so a
+	 * job it holds can safely be offered to another worker as well.
+	 *
+	 * @return  {@code true} when it said so, {@code null} when it did not.
+	 */
+	public Boolean claimsStarts() { return claimsStarts; }
+
+	/**
+	 * Returns whether the peer said it claims each start from the controller; a peer that did not
+	 * say is treated as one that does not, so a job it may hold is never offered twice.
+	 *
+	 * @return  {@code true} only when the peer reported that it claims its starts
+	 */
+	public boolean isClaimingStarts() { return Boolean.TRUE.equals(claimsStarts); }
+
+	/**
 	 * Returns whether the peer can start a job now: from its free slot count when it reported one,
 	 * otherwise from its busy flag.
 	 *
@@ -218,7 +263,8 @@ public final class NodeStatusReport {
 				+ " busy=" + (busy == null ? "?" : busy)
 				+ " slots=" + (freeSlots == null || totalSlots == null
 						? "?" : freeSlots + SLOT_SEPARATOR + totalSlots)
-				+ " jobs=" + (heldJobs == null ? "?" : heldJobs);
+				+ " jobs=" + (heldJobs == null ? "?" : heldJobs)
+				+ " claims=" + (claimsStarts == null ? "?" : claimsStarts);
 	}
 
 	/**
@@ -265,6 +311,11 @@ public final class NodeStatusReport {
 		if (encodedJobs != null) {
 			if (out.length() > 0) out.append(FIELD_SEPARATOR);
 			out.append(JOBS_KEY).append(VALUE_SEPARATOR).append(encodedJobs);
+		}
+
+		if (claimsStarts != null) {
+			if (out.length() > 0) out.append(FIELD_SEPARATOR);
+			out.append(CLAIMS_KEY).append(VALUE_SEPARATOR).append(claimsStarts.booleanValue());
 		}
 		return out.toString();
 	}
@@ -375,7 +426,7 @@ public final class NodeStatusReport {
 	 * differs from the one in use. A malformed pair — one without a non-empty key ahead of its
 	 * {@value #LABEL_ASSIGNMENT} — makes the whole field unreliable, so the labels decode to
 	 * {@code null} ("unknown") rather than to a partial or empty set that would read as
-	 * authoritative; this mirrors the strict {@link #parseBusy} contract. Empty pairs, including a
+	 * authoritative; this mirrors the strict {@link #parseFlag} contract. Empty pairs, including a
 	 * trailing one left by a dangling {@value #LABEL_SEPARATOR}, are malformed too, as is a pair
 	 * whose key or value carries a {@link #RESERVED structural delimiter} (for example
 	 * {@code platform=linux:gpu} or {@code os=mac=arm}): {@link #encodeLabels} never emits such a
@@ -414,7 +465,8 @@ public final class NodeStatusReport {
 				&& (field.startsWith(BUSY_KEY + VALUE_SEPARATOR)
 						|| field.startsWith(LABELS_KEY + VALUE_SEPARATOR)
 						|| field.startsWith(SLOTS_KEY + VALUE_SEPARATOR)
-						|| field.startsWith(JOBS_KEY + VALUE_SEPARATOR));
+						|| field.startsWith(JOBS_KEY + VALUE_SEPARATOR)
+						|| field.startsWith(CLAIMS_KEY + VALUE_SEPARATOR));
 	}
 
 	/**
@@ -432,6 +484,7 @@ public final class NodeStatusReport {
 		Map<String, String> labels = null;
 		int[] slots = null;
 		Set<String> jobs = null;
+		Boolean claims = null;
 		boolean present = false;
 
 		for (String field : payload.split(FIELD_SEPARATOR)) {
@@ -442,7 +495,7 @@ public final class NodeStatusReport {
 			String value = field.substring(sep + VALUE_SEPARATOR.length());
 
 			if (BUSY_KEY.equals(key)) {
-				busy = parseBusy(value);
+				busy = parseFlag(value);
 				present = true;
 			} else if (LABELS_KEY.equals(key)) {
 				labels = decodeLabels(value);
@@ -453,26 +506,30 @@ public final class NodeStatusReport {
 			} else if (JOBS_KEY.equals(key)) {
 				jobs = decodeJobs(value);
 				present = true;
+			} else if (CLAIMS_KEY.equals(key)) {
+				claims = parseFlag(value);
+				present = true;
 			}
 		}
 
 		if (!present) return null;
-		return slots == null ? new NodeStatusReport(busy, labels, null, null, jobs)
-				: new NodeStatusReport(busy, labels, slots[0], slots[1], jobs);
+		return slots == null ? new NodeStatusReport(busy, labels, null, null, jobs, claims)
+				: new NodeStatusReport(busy, labels, slots[0], slots[1], jobs, claims);
 	}
 
 	/**
-	 * Decodes a {@code busy} field value into the tri-state busy flag. Only the exact tokens
-	 * {@code true} and {@code false} that {@link #encode()} emits are accepted; any other value —
+	 * Decodes a boolean field value ({@code busy} or {@code claims}) into a tri-state flag. Only
+	 * the exact tokens {@code true} and {@code false} that {@link #encode()} emits are accepted;
+	 * any other value —
 	 * a malformed report from a misbehaving or incompatible peer — decodes to {@code null}
 	 * ("unknown") rather than to {@code false} ("idle"), so a garbled field never makes a peer
 	 * appear idle and mislead a submitter about why a matching job is waiting.
 	 *
-	 * @param value  the raw {@code busy} field value.
+	 * @param value  the raw field value.
 	 * @return  {@link Boolean#TRUE} or {@link Boolean#FALSE} for a recognised token, else
 	 *          {@code null}.
 	 */
-	private static Boolean parseBusy(String value) {
+	private static Boolean parseFlag(String value) {
 		if (Boolean.TRUE.toString().equals(value)) return Boolean.TRUE;
 		if (Boolean.FALSE.toString().equals(value)) return Boolean.FALSE;
 		return null;
@@ -513,6 +570,11 @@ public final class NodeStatusReport {
 			json.putNull("heldJobs");
 		} else {
 			heldJobs.forEach(json.putArray("heldJobs")::add);
+		}
+		if (claimsStarts == null) {
+			json.putNull("claimsStarts");
+		} else {
+			json.put("claimsStarts", claimsStarts.booleanValue());
 		}
 
 		return json;

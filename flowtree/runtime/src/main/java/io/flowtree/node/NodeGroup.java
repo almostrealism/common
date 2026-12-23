@@ -36,6 +36,7 @@ import java.util.Collection;
 import java.util.Date;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -93,6 +94,12 @@ public class NodeGroup extends Node implements Runnable, NodeProxy.EventListener
 	 * more work from peers.
 	 */
 	private double activityO = -0.2;
+
+	/** How often the run loop sends this group's status to the connected servers. */
+	public static final long STATUS_INTERVAL_MILLIS = 30000;
+
+	/** When this group last sent its status, in epoch milliseconds. */
+	private volatile long statusPublishedAt;
 
 	/**
 	 * Legacy single-factory job source. Tasks are now managed via {@link #tasks}
@@ -402,6 +409,57 @@ public class NodeGroup extends Node implements Runnable, NodeProxy.EventListener
 		while (itr.hasNext()) if (((Node)itr.next()).isWorking()) return true;
 		
 		return false;
+	}
+
+	/**
+	 * Returns this group's {@link Message#ServerStatus} message: its average job time and activity
+	 * rating, and its {@link NodeStatusReport routing status} — labels, busy flag, free and total
+	 * execution slots, the task ids of every job it holds, and that it claims each start
+	 * ({@link StartClaim}).
+	 *
+	 * @return  the status message
+	 * @throws IOException  if the message cannot be built
+	 */
+	public Message getStatusMessage() throws IOException {
+		Set<String> held = new LinkedHashSet<>();
+		appendHeldTaskIds(held);
+		Message m = new Message(Message.ServerStatus, -1);
+		m.setString("jobtime:" + getAverageJobTime() + ";activity:" + getAverageActivityRating() + ";"
+				+ new NodeStatusReport(isWorking(), getLabels(), getFreeSlotCount(), this.nodes.size(),
+						held, Boolean.TRUE).encode());
+		return m;
+	}
+
+	/**
+	 * Sends this group's {@link #getStatusMessage() status} to every connected server, so the
+	 * controller always knows which workers have a free slot and which jobs each holds. Called
+	 * every {@link #STATUS_INTERVAL_MILLIS} by the run loop and whenever one of the group's nodes
+	 * starts or finishes a job, so a slot that frees up is offered work at once.
+	 */
+	public synchronized void publishStatus() {
+		this.statusPublishedAt = System.currentTimeMillis();
+		for (NodeProxy server : getServers()) {
+			if (server == null || !server.isConnected()) continue;
+			try {
+				server.writeObject(getStatusMessage(), -1);
+			} catch (IOException ioe) {
+				warn("Could not send status to " + server + ": " + ioe.getMessage());
+			}
+		}
+	}
+
+	/** Publishes this group's status, now that one of its nodes has started a job. */
+	@Override
+	public void startedWorking() {
+		super.startedWorking();
+		publishStatus();
+	}
+
+	/** Publishes this group's status, now that one of its nodes has finished a job. */
+	@Override
+	public void stoppedWorking() {
+		super.stoppedWorking();
+		publishStatus();
 	}
 	
 	/**
@@ -845,6 +903,28 @@ public class NodeGroup extends Node implements Runnable, NodeProxy.EventListener
 		}
 	}
 	
+	/**
+	 * Removes the job {@code taskId} from every queue of this group — its accepted factories, its
+	 * own queue, its relay node and its worker nodes — without sending anything to its peers. A
+	 * copy a peer already holds is left to be refused when that peer claims its start
+	 * ({@link StartClaim}).
+	 *
+	 * @param taskId  the job's task id
+	 * @return  whether any queue held it
+	 */
+	public boolean withdraw(String taskId) {
+		boolean removed;
+		synchronized (this.tasks) {
+			removed = this.tasks.removeIf(f -> taskId.equals(f.getTaskId()));
+		}
+		removed |= this.jobs.removeTask(taskId);
+		removed |= this.relayNode.jobs.removeTask(taskId);
+		synchronized (this.nodes) {
+			for (Node n : this.nodes) removed |= n.jobs.removeTask(taskId);
+		}
+		return removed;
+	}
+
 	/**
 	 * Sends a kill signal for the specified task to 
 	 * 
@@ -1342,6 +1422,10 @@ public class NodeGroup extends Node implements Runnable, NodeProxy.EventListener
 			
 			if (j != null) {
 				routeJob(j);
+			}
+
+			if (System.currentTimeMillis() - this.statusPublishedAt >= STATUS_INTERVAL_MILLIS) {
+				publishStatus();
 			}
 
 			addJobs(defaultFactory);

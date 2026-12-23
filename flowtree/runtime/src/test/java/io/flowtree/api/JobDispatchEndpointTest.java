@@ -1,0 +1,255 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package io.flowtree.api;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import fi.iki.elonen.NanoHTTPD;
+import io.flowtree.JsonFieldExtractor;
+import io.flowtree.controller.JobStatsStore;
+import io.flowtree.job.Job;
+import io.flowtree.jobs.JobCompletionEvent;
+import io.flowtree.node.StartClaim;
+import io.flowtree.slack.SlackNotifier;
+import io.flowtree.workstream.Workstream;
+import org.junit.After;
+import org.junit.Assert;
+import org.junit.Before;
+import org.junit.Test;
+
+import java.io.File;
+import java.io.IOException;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.file.Files;
+import java.util.concurrent.CompletableFuture;
+
+/**
+ * HTTP-level tests for the controller's dispatch routes ({@link JobDispatchHandler}) on a live
+ * {@link FlowTreeApiEndpoint}: a job held by two workers is started by exactly one of them, a job
+ * that has not started can be withdrawn and is then never started, a started job cannot be
+ * withdrawn, a waiting job is offered to the workers again from its persisted factory, and the
+ * dispatch view lists where each pending job sits.
+ *
+ * <p>The claims are made through {@link StartClaim}, the worker's own client, so the test covers
+ * the path a worker takes as well as the controller's answer.</p>
+ *
+ * @author Michael Murray
+ */
+public class JobDispatchEndpointTest extends FlowTreeApiSubmitTestBase {
+
+	/** Workstream every test submits to. */
+	private static final String WORKSTREAM_ID = "ws-dispatch";
+
+	/** Server that captures the factories the endpoint dispatches. */
+	private QueueCapturingServer server;
+
+	/** Stats store backing the endpoint's job records. */
+	private JobStatsStore stats;
+
+	/**
+	 * Wires a capturing server, a stats store and a data directory, and registers the workstream.
+	 *
+	 * @throws IOException if the data directory cannot be created
+	 */
+	@Before
+	public void wire() throws IOException {
+		File dataDir = Files.createTempDirectory("endpoint-dispatch").toFile();
+		dataDir.deleteOnExit();
+		stats = new JobStatsStore(new File(dataDir, "stats").getAbsolutePath());
+		stats.initialize();
+		server = new QueueCapturingServer();
+		endpoint.setServer(server);
+		endpoint.setStatsStore(stats);
+		endpoint.setDataDirectory(dataDir);
+		Workstream ws = new Workstream(WORKSTREAM_ID, "C_dispatch", "#dispatch");
+		ws.setDefaultBranch("project/task-dispatch");
+		ws.setGitUserName("Test User");
+		ws.setGitUserEmail("test@example.com");
+		notifier.registerWorkstream(ws);
+	}
+
+	/** Closes the stats store. */
+	@After
+	public void closeStats() {
+		stats.close();
+	}
+
+	/**
+	 * A job offered to a second worker while the first still holds it is started by exactly one:
+	 * the first worker to claim it is granted, the other is refused and drops its copy.
+	 *
+	 * @throws IOException if the submission fails
+	 */
+	@Test(timeout = 30000)
+	public void jobHeldByTwoWorkersStartsOnce() throws IOException {
+		String jobId = submit();
+
+		Assert.assertEquals(StartClaim.Verdict.GRANTED, new StartClaim(job(jobId), "worker-b").request());
+		Assert.assertEquals(StartClaim.Verdict.REFUSED, new StartClaim(job(jobId), "worker-a").request());
+		Assert.assertEquals(1, stats.getActiveJobs(WORKSTREAM_ID).size());
+		Assert.assertEquals("worker-b", stats.getActiveJobs(WORKSTREAM_ID).get(0).node());
+	}
+
+	/**
+	 * A job that has not started is withdrawn as cancelled, naming who asked and why; a worker
+	 * holding it is then refused its start; and a started job cannot be withdrawn.
+	 *
+	 * @throws IOException if a request fails
+	 */
+	@Test(timeout = 30000)
+	public void withdrawalBeforeStartOnly() throws IOException {
+		String waiting = submit();
+		HttpURLConnection conn = openPost(StartClaim.JOBS_PATH + waiting + "/withdraw",
+				"{\"reason\":\"superseded\",\"requestedBy\":\"orchestrator\"}");
+		Assert.assertEquals(200, conn.getResponseCode());
+		JobCompletionEvent withdrawn = stats.getJob(waiting);
+		Assert.assertEquals(JobCompletionEvent.Status.CANCELLED, withdrawn.getStatus());
+		Assert.assertTrue(withdrawn.getErrorMessage(), withdrawn.getErrorMessage().contains("orchestrator"));
+		Assert.assertTrue(withdrawn.getErrorMessage(), withdrawn.getErrorMessage().contains("superseded"));
+		Assert.assertEquals(StartClaim.Verdict.REFUSED, new StartClaim(job(waiting), "worker-a").request());
+		Assert.assertFalse("a withdrawn job is not offered again", endpoint.reofferPendingJob(waiting));
+
+		String started = submit();
+		Assert.assertEquals(StartClaim.Verdict.GRANTED, new StartClaim(job(started), "worker-a").request());
+		conn = openPost(StartClaim.JOBS_PATH + started + "/withdraw", "{\"requestedBy\":\"orchestrator\"}");
+		Assert.assertEquals(409, conn.getResponseCode());
+		Assert.assertTrue(readErrorBody(conn).contains("\"status\":\"STARTED\""));
+	}
+
+	/**
+	 * A waiting job is offered to the workers again from the factory persisted when it was
+	 * accepted, carrying the same job id, so whichever worker claims it first starts it.
+	 *
+	 * @throws IOException if the submission fails
+	 */
+	@Test(timeout = 30000)
+	public void waitingJobIsOfferedAgainFromItsFactory() throws IOException {
+		String jobId = submit();
+
+		Assert.assertTrue(endpoint.reofferPendingJob(jobId));
+		Assert.assertEquals(2, server.queued.size());
+		Assert.assertEquals(jobId, server.queued.get(1).getTaskId());
+	}
+
+	/**
+	 * The dispatch view lists each pending job with where it sits.
+	 *
+	 * @throws IOException if a request fails
+	 */
+	@Test(timeout = 30000)
+	public void dispatchViewListsPendingJobs() throws IOException {
+		String jobId = submit();
+
+		HttpURLConnection conn = (HttpURLConnection) new URL(
+				"http://localhost:" + port + JobDispatchHandler.DISPATCH_PATH).openConnection();
+		Assert.assertEquals(200, conn.getResponseCode());
+		JsonNode view = JsonFieldExtractor.MAPPER.readTree(readBody(conn));
+		Assert.assertTrue(view.get("workers").isArray());
+		Assert.assertTrue(view.get("controllerQueue").isArray());
+		JsonNode pending = view.get("pending");
+		Assert.assertEquals(1, pending.size());
+		Assert.assertEquals(jobId, pending.get(0).get("jobId").asText());
+		Assert.assertEquals(WORKSTREAM_ID, pending.get(0).get("workstreamId").asText());
+		Assert.assertTrue(pending.get(0).has("place"));
+		Assert.assertTrue(pending.get(0).has("reason"));
+	}
+
+	/**
+	 * A controller from before claims existed answers {@code 404}, which a worker reads as leave
+	 * to start, and a controller that cannot be reached leaves the job to be claimed again.
+	 */
+	@Test(timeout = 30000)
+	public void claimAgainstOlderOrUnreachableController() throws IOException {
+		NanoHTTPD older = new NanoHTTPD(0) {
+			@Override
+			public Response serve(IHTTPSession session) {
+				return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Not found");
+			}
+		};
+		older.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false);
+		try {
+			Job job = job("job-1", "http://localhost:" + older.getListeningPort() + "/api/workstreams/ws/jobs/job-1");
+			Assert.assertEquals(StartClaim.Verdict.GRANTED, new StartClaim(job, "worker-a").request());
+		} finally {
+			older.stop();
+		}
+		stats.close();
+		Assert.assertEquals("a controller whose store is unavailable is asked again",
+				StartClaim.Verdict.RETRY, new StartClaim(job("job-2"), "worker-a").request());
+		endpoint.stop();
+		Assert.assertEquals(StartClaim.Verdict.RETRY, new StartClaim(job("job-3"), "worker-a").request());
+		Assert.assertEquals("a job with no controller starts without asking",
+				StartClaim.Verdict.GRANTED, new StartClaim(job("job-4", null), "worker-a").request());
+	}
+
+	/**
+	 * Submits a job to the test workstream and returns its id.
+	 *
+	 * @return the job id
+	 * @throws IOException if the request fails
+	 */
+	private String submit() throws IOException {
+		int before = server.queued.size();
+		HttpURLConnection conn = openPost("/api/submit",
+				"{\"prompt\":\"Dispatch me.\",\"workstreamId\":\"" + WORKSTREAM_ID + "\"}");
+		Assert.assertEquals(200, conn.getResponseCode());
+		Assert.assertEquals(before + 1, server.queued.size());
+		return server.queued.get(before).getTaskId();
+	}
+
+	/**
+	 * Returns a job whose status URL points at the endpoint under test.
+	 *
+	 * @param jobId the job id
+	 * @return the job
+	 */
+	private Job job(String jobId) {
+		return job(jobId, "http://localhost:" + port + "/api/workstreams/" + WORKSTREAM_ID + "/jobs/" + jobId);
+	}
+
+	/**
+	 * Returns a job with the given id and status URL.
+	 *
+	 * @param jobId          the job id
+	 * @param workstreamUrl  the status URL, or {@code null} for a job with no controller
+	 * @return the job
+	 */
+	private static Job job(String jobId, String workstreamUrl) {
+		return new Job() {
+			@Override
+			public String getTaskId() { return jobId; }
+
+			@Override
+			public String getTaskString() { return jobId; }
+
+			@Override
+			public String getWorkstreamUrl() { return workstreamUrl; }
+
+			@Override
+			public CompletableFuture<Void> getCompletableFuture() { return new CompletableFuture<>(); }
+
+			@Override
+			public void set(String key, String value) { }
+
+			@Override
+			public String encode() { return jobId; }
+
+			@Override
+			public void run() { }
+		};
+	}
+}
