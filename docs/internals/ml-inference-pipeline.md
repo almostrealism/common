@@ -385,11 +385,17 @@ In Qwen3, this is wired as:
 
 ```java
 // Qwen3
-return AutoregressiveModel.of(
-        compiledModel,
-        position,                                                       // shared device-resident step
-        t -> tokenEmbeddings.range(shape(1, config.dim), t * config.dim));
+return AutoregressiveModel.of(compiledModel, position, this::embedding);
+
+// Qwen3.embedding(int): the token's row of model.embed_tokens.weight
+protected PackedCollection embedding(int token) {
+    return stateDict.get("model.embed_tokens.weight").range(shape(1, config.dim), token * config.dim);
+}
 ```
+
+`embedding` is protected so that a model whose prompt carries other inputs in place of some
+tokens can override it: `Qwen3OmniCaptioner` feeds encoded audio rows in place of the
+`<|audio_pad|>` placeholders' embeddings.
 
 `position` is created earlier in the same method of `Qwen3` as a single-element
 `PackedCollection` and passed to attention as `p(position)` so the model reads the
