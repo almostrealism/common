@@ -7,6 +7,7 @@ the job log (stdout), that the excerpt stays bounded, and that the files are
 still collected into the crash-reports directory.
 """
 import os
+import platform
 import shutil
 import subprocess
 import tempfile
@@ -599,14 +600,17 @@ class ExtractCrashReportsTest(unittest.TestCase):
     def test_slow_host_command_is_cut_off_without_timeout_command(self):
         """A hanging host log capture is cut off even where neither timeout
         nor gtimeout exists, as on stock macOS, so the always() extract step
-        cannot stall after a crash."""
+        cannot stall after a crash. The script captures the kernel log with
+        ``log show`` on macOS and ``journalctl``/``dmesg`` elsewhere, so the
+        last capture command the section must reach depends on the host."""
+        last_capture = "$ log show" if platform.system() == "Darwin" else "$ dmesg"
         self.place_dumpstream()
         path = self.path_without_timeout(["dmesg", "journalctl", "log"])
         start = time.monotonic()
         self.run_script(PATH=path, CRASH_HOST_COMMAND_TIMEOUT="2")
         self.assertLess(time.monotonic() - start, 30)
         with open(os.path.join(self.out, "crash-reports", "host", "kernel-log.txt")) as f:
-            self.assertIn("$ dmesg", f.read())
+            self.assertIn(last_capture, f.read())
 
     def test_no_crash_leaves_step_summary_alone(self):
         with open(self.log, "w") as f:
