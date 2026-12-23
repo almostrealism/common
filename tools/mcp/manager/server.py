@@ -269,6 +269,7 @@ from workspace_map import (
     _find_workstream_by_branch,
     _archived_workstream_error,
     _archived_branch_error,
+    _archived_round_error,
 )
 
 # ---------------------------------------------------------------------------
@@ -1549,6 +1550,7 @@ from github_tools import (  # noqa: E402
     github_pr_reviews,
     github_pr_conversation,
     github_pr_reply,
+    github_pr_comment,
     github_list_open_prs,
     github_create_pr,
     github_update_pr,

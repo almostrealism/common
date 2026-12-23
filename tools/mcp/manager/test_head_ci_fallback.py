@@ -1,0 +1,325 @@
+"""Tests for judging a pull request's CI when GitHub refuses part of it.
+
+A token can hold ``Actions: Read-only`` on a private repository but not
+``Checks: Read-only`` or ``Commit statuses: Read-only``: the workflow runs
+list, while the check runs and the combined commit status answer HTTP 403.
+These tests pin what ``github_pr_check_status`` and ``merge_readiness`` make
+of that: the head's CI is derived from its workflow runs and their jobs, the
+source used is named, a refusal names the permission and the endpoint, and a
+pass is reported only when one was observed on the head commit.
+"""
+
+import json
+import os
+import sys
+import unittest
+from unittest.mock import MagicMock, patch
+
+_MANAGER_DIR = os.path.dirname(os.path.abspath(__file__))
+if _MANAGER_DIR not in sys.path:
+    sys.path.insert(0, _MANAGER_DIR)
+
+from manager_test_support import (  # noqa: E402
+    server, _grant_all_scopes, _no_review_threads,
+)
+import github_api  # noqa: E402
+import github_check_status  # noqa: E402
+import merge_readiness  # noqa: E402
+
+READY = "ci: ready for review"
+SHA = "abc123"
+REFUSAL = {"ok": False,
+           "error": "GitHub returned HTTP 403: Resource not accessible by "
+                    "personal access token"}
+
+
+def refused(path):
+    """The error the proxy returns when the token lacks the permission for ``path``."""
+    return github_api.permission_error("GET", path, dict(REFUSAL))
+
+
+def pull():
+    """A green, mergeable PR detail payload on ``master``."""
+    return {"number": 42, "draft": False, "state": "open",
+            "labels": [{"name": READY}], "mergeable": True,
+            "mergeable_state": "clean", "head": {"sha": SHA, "ref": "feature/x"},
+            "base": {"ref": "master"}}
+
+
+def run(conclusion="success", status="completed", sha=SHA, run_id=7):
+    """One workflow run."""
+    return {"id": run_id, "name": "Analysis", "status": status,
+            "conclusion": conclusion, "head_sha": sha}
+
+
+def job(name, conclusion="success", status="completed", job_id=None):
+    """One workflow job."""
+    return {"id": job_id or sum(map(ord, name)), "name": name,
+            "status": status, "conclusion": conclusion}
+
+
+class FakeGitHub:
+    """Answers ``server._github_request`` by path, recording every path asked."""
+
+    def __init__(self, runs=None, checks=None, status=None, jobs=None,
+                 branch=None, rules=None):
+        self.answers = {
+            "/pulls/42": pull(),
+            "/actions/runs?": runs,
+            "/check-runs": checks,
+            "/status": status,
+            "/jobs": jobs,
+            "/branches/master": branch,
+            "/rules/branches/master": rules,
+        }
+        self.paths = []
+
+    def __call__(self, method, path, payload=None, timeout=15):
+        self.paths.append(path)
+        bare = path.split("?", 1)[0]
+        for key in ("/rules/branches/master", "/branches/master", "/jobs",
+                    "/check-runs", "/status", "/pulls/42"):
+            if bare.endswith(key):
+                return self.answers[key]
+        if "/actions/runs?" in path:
+            return self.answers["/actions/runs?"]
+        raise AssertionError(f"unexpected request {path}")
+
+
+def listing(key, entries):
+    """A complete one-page listing of ``entries`` under ``key``."""
+    return {key: entries, "total_count": len(entries)}
+
+
+CHECKS_REFUSED = refused(f"/repos/owner/repo/commits/{SHA}/check-runs")
+STATUS_REFUSED = refused(f"/repos/owner/repo/commits/{SHA}/status")
+RUNS_REFUSED = refused(f"/repos/owner/repo/actions/runs?head_sha={SHA}")
+UNPROTECTED = {"name": "master", "protected": False}
+NO_RULES = []
+
+
+@patch.object(server, "_resolve_github_repo",
+              return_value=("owner", "repo", "feature/x", None))
+class HeadCiFallbackTest(unittest.TestCase):
+    """``github_pr_check_status`` on a head whose check runs may be refused."""
+
+    def setUp(self):
+        _grant_all_scopes()
+        _no_review_threads(self)
+
+    def check(self, fake):
+        """Run the tool against ``fake``."""
+        with patch.object(server, "_github_request", side_effect=fake):
+            return server.github_pr_check_status(pr_number=42)
+
+    def test_a_full_read_uses_the_check_runs(self, _):
+        fake = FakeGitHub(runs=listing("workflow_runs", [run()]),
+                          checks=listing("check_runs", [
+                              {"id": 1, "name": "build", "status": "completed",
+                               "conclusion": "success"}]))
+        result = self.check(fake)
+        self.assertEqual(result["ci_source"], "check_runs")
+        self.assertEqual(result["overall_status"], "success")
+        self.assertNotIn("partial", result)
+        self.assertEqual(result["merge_readiness"], merge_readiness.READY_TO_MERGE)
+        self.assertFalse(any(p.endswith("/status") or "/jobs" in p
+                             for p in fake.paths), fake.paths)
+
+    def test_refused_checks_with_a_passing_run_derive_a_pass_from_its_jobs(self, _):
+        fake = FakeGitHub(runs=listing("workflow_runs", [run()]),
+                          checks=CHECKS_REFUSED, status=STATUS_REFUSED,
+                          jobs=listing("jobs", [job("build"), job("test")]),
+                          branch=UNPROTECTED, rules=NO_RULES)
+        result = self.check(fake)
+        self.assertEqual(result["ci_source"], "workflow_jobs")
+        self.assertEqual(result["overall_status"], "success")
+        self.assertEqual([j["name"] for j in result["workflow_jobs"]],
+                         ["build", "test"])
+        self.assertTrue(result["partial"])
+        self.assertEqual(result["merge_readiness"], merge_readiness.READY_TO_MERGE)
+        self.assertEqual(result["merge_blockers"], [])
+        error = result["errors"]["check_runs_error"]
+        self.assertEqual(error["missing_permission"], "Checks: Read-only")
+        self.assertEqual(error["endpoint"],
+                         "GET /repos/{owner}/{repo}/commits/{ref}/check-runs")
+        self.assertIn("'Checks: Read-only' on owner/repo", error["error"])
+        self.assertIn("Commit statuses: Read-only",
+                      result["errors"]["commit_status_error"]["error"])
+        self.assertTrue(any("Checks: Read-only" in step
+                            for step in result["next_steps"]), result["next_steps"])
+        jobs_paths = [p for p in fake.paths if "/jobs" in p]
+        self.assertEqual(len(jobs_paths), 1)
+        self.assertIn("/actions/runs/7/jobs?filter=latest", jobs_paths[0])
+
+    def test_refused_checks_with_a_failing_run_block(self, _):
+        fake = FakeGitHub(runs=listing("workflow_runs", [run("failure")]),
+                          checks=CHECKS_REFUSED, status=STATUS_REFUSED)
+        result = self.check(fake)
+        self.assertEqual(result["overall_status"], "failure")
+        self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED)
+        self.assertIn("CI on the head commit is 'failure', not passing",
+                      result["merge_blockers"])
+
+    def test_refused_checks_with_a_failing_job_block(self, _):
+        fake = FakeGitHub(runs=listing("workflow_runs", [run()]),
+                          checks=CHECKS_REFUSED, status=STATUS_REFUSED,
+                          jobs=listing("jobs", [job("build"),
+                                                job("test", "failure")]),
+                          branch=UNPROTECTED, rules=NO_RULES)
+        result = self.check(fake)
+        self.assertEqual(result["ci_source"], "workflow_jobs")
+        self.assertEqual(result["overall_status"], "failure")
+        self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED)
+
+    def test_refused_checks_with_an_in_progress_run_wait(self, _):
+        fake = FakeGitHub(runs=listing("workflow_runs",
+                                       [run(None, status="in_progress")]),
+                          checks=CHECKS_REFUSED, status=STATUS_REFUSED)
+        result = self.check(fake)
+        self.assertEqual(result["overall_status"], "pending")
+        self.assertNotEqual(result["merge_readiness"],
+                            merge_readiness.READY_TO_MERGE)
+        self.assertFalse(any("/jobs" in p for p in fake.paths), fake.paths)
+
+    def test_refused_checks_with_an_in_progress_job_wait(self, _):
+        fake = FakeGitHub(runs=listing("workflow_runs", [run()]),
+                          checks=CHECKS_REFUSED, status=STATUS_REFUSED,
+                          jobs=listing("jobs", [job("build", None, "in_progress")]),
+                          branch=UNPROTECTED, rules=NO_RULES)
+        result = self.check(fake)
+        self.assertEqual(result["overall_status"], "pending")
+        self.assertEqual(result["merge_readiness"], merge_readiness.CI_IN_PROGRESS)
+
+    def test_a_run_for_an_older_commit_is_not_a_pass(self, _):
+        fake = FakeGitHub(runs=listing("workflow_runs", [run(sha="older")]),
+                          checks=CHECKS_REFUSED, status=STATUS_REFUSED)
+        result = self.check(fake)
+        self.assertEqual(result["overall_status"], "stale")
+        self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED)
+
+    def test_a_skipped_required_job_is_not_a_pass(self, _):
+        protected = {"name": "master", "protected": True, "protection": {
+            "required_status_checks": {"contexts": ["test"], "checks": []}}}
+        fake = FakeGitHub(runs=listing("workflow_runs", [run()]),
+                          checks=CHECKS_REFUSED, status=STATUS_REFUSED,
+                          jobs=listing("jobs", [job("build"),
+                                                job("test", "skipped")]),
+                          branch=protected, rules=NO_RULES)
+        result = self.check(fake)
+        self.assertEqual(result["overall_status"], github_check_status.UNCONFIRMED)
+        self.assertEqual(result["unconfirmed"], ["required job 'test' was skipped"])
+        self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED)
+        self.assertTrue(any("required job 'test' was skipped" in blocker
+                            for blocker in result["merge_blockers"]))
+
+    def test_a_required_ruleset_check_that_never_ran_is_not_a_pass(self, _):
+        rules = [{"type": "required_status_checks", "parameters": {
+            "required_status_checks": [{"context": "integration"}]}}]
+        fake = FakeGitHub(runs=listing("workflow_runs", [run()]),
+                          checks=CHECKS_REFUSED, status=STATUS_REFUSED,
+                          jobs=listing("jobs", [job("build")]),
+                          branch=UNPROTECTED, rules=rules)
+        result = self.check(fake)
+        self.assertEqual(result["overall_status"], github_check_status.UNCONFIRMED)
+        self.assertEqual(result["unconfirmed"], [
+            "required check 'integration' was not observed on the head commit"])
+        self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED)
+
+    def test_a_skipped_job_with_unreadable_required_checks_is_not_a_pass(self, _):
+        fake = FakeGitHub(runs=listing("workflow_runs", [run()]),
+                          checks=CHECKS_REFUSED, status=STATUS_REFUSED,
+                          jobs=listing("jobs", [job("build"),
+                                                job("deploy", "skipped")]),
+                          branch={"ok": False, "error": "GitHub returned HTTP 500"},
+                          rules=NO_RULES)
+        result = self.check(fake)
+        self.assertEqual(result["overall_status"], github_check_status.UNCONFIRMED)
+        self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED)
+        self.assertIn("required_checks_error", result["errors"])
+
+    def test_unreadable_jobs_cannot_be_confirmed(self, _):
+        fake = FakeGitHub(runs=listing("workflow_runs", [run()]),
+                          checks=CHECKS_REFUSED, status=STATUS_REFUSED,
+                          jobs=refused("/repos/owner/repo/actions/runs/7/jobs"))
+        result = self.check(fake)
+        self.assertEqual(result["ci_source"], "workflow_runs")
+        self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED)
+        self.assertTrue(any("partly read" in blocker
+                            for blocker in result["merge_blockers"]))
+
+    def test_nothing_readable_cannot_be_confirmed(self, _):
+        fake = FakeGitHub(runs=RUNS_REFUSED, checks=CHECKS_REFUSED,
+                          status=STATUS_REFUSED)
+        result = self.check(fake)
+        self.assertEqual(result["ci_source"], "none")
+        self.assertEqual(result["overall_status"], "unknown")
+        self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED)
+        blocker = next(b for b in result["merge_blockers"] if "partly read" in b)
+        for permission in ("Actions: Read-only", "Checks: Read-only",
+                           "Commit statuses: Read-only"):
+            self.assertIn(permission, blocker)
+        self.assertFalse(any("/jobs" in p for p in fake.paths), fake.paths)
+
+    def test_a_malformed_check_run_listing_never_falls_back(self, _):
+        fake = FakeGitHub(runs=listing("workflow_runs", [run()]),
+                          checks={"check_runs": None}, status=STATUS_REFUSED)
+        result = self.check(fake)
+        self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED)
+        self.assertFalse(any("/jobs" in p for p in fake.paths), fake.paths)
+
+
+class PermissionErrorTest(unittest.TestCase):
+    """A ``403`` names the endpoint and the permission it needs."""
+
+    def test_the_tool_endpoints_map_to_their_permissions(self):
+        cases = {
+            ("GET", "/repos/o/r/commits/abc/check-runs?per_page=100&page=1"):
+                "Checks: Read-only",
+            ("GET", "/repos/o/r/commits/abc/status"): "Commit statuses: Read-only",
+            ("GET", "/repos/o/r/actions/runs?head_sha=abc"): "Actions: Read-only",
+            ("GET", "/repos/o/r/actions/runs/7/jobs?filter=latest"):
+                "Actions: Read-only",
+            ("GET", "/repos/o/r/pulls/42"): "Pull requests: Read-only",
+            ("POST", "/repos/o/r/issues/42/comments"):
+                "Pull requests: Read and write (or Issues: Read and write)",
+            ("GET", "/repos/o/r/branches/master"): "Metadata: Read-only",
+        }
+        for (method, path), permission in cases.items():
+            self.assertEqual(github_api.required_permission(method, path)[1],
+                             permission, path)
+        self.assertIsNone(github_api.required_permission("POST", "/graphql"))
+
+    @patch.object(github_api, "urlopen")
+    def test_a_proxied_403_names_the_missing_permission(self, mock_open):
+        body = json.dumps({"status": 403, "body": {
+            "message": "Resource not accessible by personal access token"}})
+        response = MagicMock()
+        response.read.return_value = body.encode("utf-8")
+        mock_open.return_value.__enter__.return_value = response
+        result = github_api._github_proxy_request(
+            "GET", "/repos/o/r/commits/abc/check-runs?per_page=100&page=1", org="o")
+        self.assertFalse(result["ok"])
+        self.assertTrue(result["permission_error"])
+        self.assertEqual(result["missing_permission"], "Checks: Read-only")
+        self.assertEqual(result["repository"], "o/r")
+        self.assertTrue(result["error"].startswith(
+            "GitHub returned HTTP 403: Resource not accessible by personal "
+            "access token. GET /repos/{owner}/{repo}/commits/{ref}/check-runs "
+            "needs the fine-grained token permission 'Checks: Read-only' on o/r"),
+            result["error"])
+
+    @patch.object(github_api, "urlopen")
+    def test_a_rate_limit_403_is_not_a_permission_error(self, mock_open):
+        body = json.dumps({"status": 403, "rateLimitRemaining": "0", "body": {
+            "message": "API rate limit exceeded"}})
+        response = MagicMock()
+        response.read.return_value = body.encode("utf-8")
+        mock_open.return_value.__enter__.return_value = response
+        result = github_api._github_proxy_request(
+            "GET", "/repos/o/r/commits/abc/check-runs")
+        self.assertTrue(result["rate_limited"])
+        self.assertNotIn("permission_error", result)
+
+
+if __name__ == "__main__":
+    unittest.main()
