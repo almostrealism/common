@@ -298,12 +298,15 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	 * through a repeat, for example) would otherwise be sorted differently and could compare
 	 * unequal. Floating-point terms therefore keep the order they were written in.</p>
 	 *
+	 * <p>A consequence is that floating-point sums have no canonical form: {@code a + b} and
+	 * {@code b + a} are different trees, so they are neither shared by the expression cache
+	 * nor rendered as the same kernel source.</p>
+	 *
 	 * @param terms the terms of the sum
 	 * @param fp    whether the sum is computed in floating-point arithmetic
 	 * @return the terms in the order the sum adds them
 	 */
 	private static List<Expression<?>> additionOrder(List<Expression<?>> terms, boolean fp) {
-		// TODO(review): FP sums are no longer canonical, so a+b and b+a differ; check expression cache and kernel reuse
 		if (fp) return terms;
 		return terms.stream().sorted(depthOrder()).collect(Collectors.toList());
 	}

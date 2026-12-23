@@ -288,13 +288,17 @@ public enum NumberSystem implements Precision, BinaryLayout {
 	 * Renders a non-finite value as the floating-point division that yields it under IEEE-754:
 	 * a signed one over zero for an infinity, and zero over zero for {@code NaN}.
 	 *
+	 * <p>A compiler that assumes finite math does not keep such a constant. The native backend
+	 * does, but Metal kernels are compiled with fast math, and there a non-finite constant
+	 * (in this form or as {@code INFINITY}, {@code NAN} or a reinterpreted bit pattern) reads
+	 * as {@code 0.0}.</p>
+	 *
 	 * @param d        the non-finite value
 	 * @param suffixed whether both operands carry this system's {@link #literalSuffix() literal suffix}
 	 * @return the parenthesised division
 	 */
 	private String nonFiniteDivision(double d, boolean suffixed) {
 		String suffix = suffixed ? literalSuffix() : "";
-		// TODO(review): Metal compiles with fast math (MTL.cpp) and LLVM AGGRESSIVE adds -ffast-math; confirm inf/NaN survive there
 		String numerator = Double.isNaN(d) ? "0.0" : (d > 0 ? "1.0" : "-1.0");
 		return "(" + numerator + suffix + " / 0.0" + suffix + ")";
 	}
