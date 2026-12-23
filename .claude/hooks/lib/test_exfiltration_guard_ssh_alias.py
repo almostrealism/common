@@ -813,6 +813,12 @@ class IncludeGlobPoisonTests(SshAliasFixture):
             with self.subTest(target=target):
                 self.assertPoisoned(self._WRITE + target + "; ssh amd-halo")
 
+    def test_case_variant_of_an_absent_included_file_blocks(self):
+        self.user_config("Include ~/.ssh/extra\n")
+        for target in ("~/.ssh/EXTRA", "~/.SSH/Extra"):
+            with self.subTest(target=target):
+                self.assertPoisoned(self._WRITE + target + "; ssh amd-halo")
+
     def test_write_through_a_symlinked_include_directory_blocks(self):
         real = os.path.join(self.root, "real_conf_d")
         os.makedirs(real)

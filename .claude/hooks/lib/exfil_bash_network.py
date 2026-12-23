@@ -1410,14 +1410,16 @@ def _glob_component_matches(name, pattern):
 
 def _write_reaches(target, reached, globs):
     """Whether a write to ``target`` can create or replace a file of the chain:
-    ``target`` (or its ``realpath``) is an ancestor of a chain path, or each of
+    ``target`` (or its ``realpath``) is a chain path in any spelling the
+    filesystem may equate, or an ancestor of one, which catches a case variant
+    of a chain file that does not exist yet; or each of
     its components matches the corresponding component of an Include glob (the
     file the glob will match, a directory on the way to it, or a path below
     one). ``reached`` and ``globs`` are :func:`_path_parts` lists."""
     for spelling in {target, os.path.realpath(target)}:
         parts = _path_parts(spelling)
         for chain in reached:
-            if len(parts) < len(chain) and chain[:len(parts)] == parts:
+            if len(parts) <= len(chain) and chain[:len(parts)] == parts:
                 return True
         for pattern in globs:
             if all(_glob_component_matches(name, part)
