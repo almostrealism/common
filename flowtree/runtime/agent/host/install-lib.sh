@@ -383,6 +383,112 @@ require_account_access() {
     done < <(account_nodes)
 }
 
+# ── MCP server environment ─────────────────────────────────────────
+#
+# An agent session starts every stdio MCP server .mcp.json declares with the
+# interpreter of ~/.flowtree/venv of the account the job runs as
+# (EnvironmentManagedJob.getPythonCommand), and nothing else installs those
+# servers' requirements on a native host: the python3 on its PATH has none of
+# them, so a session whose job did not create the venv itself could start no
+# server at all. tools/mcp/host_environment.py creates or updates the venv
+# from every MCP requirements file (again whenever one changes) and then
+# starts each declared server, failing with the host, account and server
+# names when one does not answer.
+#
+# The files it needs are staged under AGENT_HOME/mcp, because account Nodes
+# run as accounts that can read AGENT_HOME but not this checkout. The stage is
+# swapped in whole, like lib/, so an account never reads half a copy.
+
+# The installed copy of the MCP server sources every account provisions from.
+mcp_source() {
+    printf '%s' "${AGENT_HOME}/mcp"
+}
+
+# Copies .mcp.json, .claude/settings.json, tools/mcp and docs/mcp from the
+# checkout to $(mcp_source), leaving out run records and caches, together with
+# the files ar-commit imports from outside tools/mcp (SUPPORT_PATHS of
+# host_environment.py): the hook checks, their allowlist and the
+# temporary-identifier script.
+stage_mcp_source() {
+    local staging="${AGENT_HOME}/mcp.staging" target
+    target="$(mcp_source)"
+    rm -rf "${staging}"
+    mkdir -p "${staging}"
+    (cd "${PROJECT_ROOT}" && tar --exclude runs --exclude __pycache__ --exclude .pytest_cache \
+        -cf - .mcp.json .claude/settings.json tools/mcp docs/mcp .claude/hooks/lib \
+        .claude/hooks/exfil-allowlist.txt scripts/check-temporary-identifiers.py) | tar -C "${staging}" -xf -
+    rm -rf "${target}.previous"
+    if [ -d "${target}" ]; then
+        mv "${target}" "${target}.previous"
+    fi
+    mv "${staging}" "${target}"
+    rm -rf "${target}.previous"
+}
+
+# Installs the MCP requirements into this account's venv, then checks that
+# each server starts.
+provision_own_mcp_environment() {
+    python3 "$(mcp_source)/tools/mcp/host_environment.py" install --source "$(mcp_source)" \
+        && check_own_mcp_environment ""
+}
+
+# Checks, without installing anything, that each MCP server starts for this
+# account; appends the result to the summary file $1 unless it is empty.
+check_own_mcp_environment() {
+    local script
+    script="$(mcp_source)/tools/mcp/host_environment.py"
+    if [ -n "$1" ]; then
+        python3 "${script}" check --source "$(mcp_source)" --summary "$1"
+    else
+        python3 "${script}" check --source "$(mcp_source)"
+    fi
+}
+
+# Runs the MCP check as every account Node's account, through the installed
+# account worker (`account-worker.sh mcp <mode>`), the way the Server starts
+# its jobs. $1 is install-and-check or check; each account's per-server result
+# lines are appended to the summary file $2 unless it is empty or absent.
+account_mcp_environments() {
+    local mode="$1" summary="${2:-}" index account failed="" output status
+    local script="${AGENT_HOME}/bin/account-worker.sh"
+    while read -r index account; do
+        [ "${account}" = "-" ] && continue
+        status=0
+        # stdin is the node list; a prompting pip or server must not consume the accounts after this one.
+        output="$(sudo -n -H -u "${account}" -- "${script}" mcp "${mode}" 2>&1 < /dev/null)" || status=$?
+        printf '%s\n' "${output}"
+        if [ -n "${summary}" ]; then
+            # The account cannot write the summary file itself; its result lines go in as a code block.
+            {
+                printf '\n#### MCP servers for account %s\n\n' "${account}"
+                printf '%s\n' "${output}" | grep -E '^(host=|ERROR)' | sed 's/^/    /' || true
+            } >> "${summary}"
+        fi
+        if [ "${status}" -ne 0 ]; then
+            failed="${failed} ${account}"
+        fi
+    done < <(account_nodes)
+    if [ -n "${failed}" ]; then
+        echo "ERROR: on host $(hostname), the MCP servers do not start for account(s)${failed}; see above." >&2
+        return 1
+    fi
+}
+
+# The install step: stages the sources, provisions this account's venv and
+# every account Node's, and fails (naming host, account and server) unless
+# every declared MCP server starts for each of them. Run before the runtime is
+# swapped in, so a host that cannot serve its MCP servers is not restarted
+# into accepting jobs it cannot do properly.
+provision_mcp_environments() {
+    echo "Provisioning the MCP server environment for $(id -un) and every account Node..."
+    stage_mcp_source
+    if ! provision_own_mcp_environment; then
+        echo "ERROR: on host $(hostname), the MCP servers do not start for $(id -un); see above." >&2
+        exit 1
+    fi
+    account_mcp_environments install-and-check || exit 1
+}
+
 # Installs the module's agent.properties with the operator's node list
 # appended. Assembled beside its destination and moved over it, so a Server
 # restarting at this moment reads either the old file or the new one. A

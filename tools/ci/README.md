@@ -572,6 +572,16 @@ that then fails has its fix refused like any automated job, so it reads
 running, or that failed, is skipped without starting anything: the review's own
 completion (or a new commit) moves the pull request on.
 
+Two conditions hold every such start back. The controller starts the test runs
+only while the submission's `triggerCommit` is still the branch head: a delayed
+submission for an older commit is answered `settledCi: SUPERSEDED`, and
+`submit-agent-job.sh` records nothing on that commit, since the newer head's own
+gates and review have not run. And a gate the submit step does not wait for —
+`deploy-rehearsal`, named as `SETTLE_AFTER_JOB` — is waited for only when no
+review is coming: the first submission carries no `settleWithoutReview`, and the
+script asks again with it only after that job succeeded. A rehearsal that failed
+leaves the failing `remediation-submitted` status instead of `settled-ci`.
+
 **Every pass ends somewhere.** A review pass ends in a fix commit (a new
 pipeline run), in the test runs starting (`ci: full tests`), or in
 **`ci: needs attention`** with the reason — never in `ci: auto-review` with
