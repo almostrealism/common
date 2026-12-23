@@ -21,6 +21,7 @@ import org.almostrealism.audio.CellFeatures;
 import org.almostrealism.audio.CellList;
 import org.almostrealism.audio.WaveOutput;
 import org.almostrealism.audio.computations.DefaultEnvelopeComputation;
+import org.almostrealism.audio.line.OutputLine;
 import org.almostrealism.audio.sources.SineWaveCell;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.AcceleratedComputationOperation;
@@ -77,7 +78,9 @@ public class CompiledCellLoopTest extends TestSuiteBase implements CellFeatures 
 		/** A sine cell with an envelope, written directly to the output. */
 		ENVELOPED,
 		/** A sine cell without an envelope, passed through a delay cell to the output. */
-		DELAYED
+		DELAYED,
+		/** A sine cell without an envelope, written directly to the output. */
+		PLAIN
 	}
 
 	/** How {@link #render(Mode, Source)} drives the cell. */
@@ -102,7 +105,7 @@ public class CompiledCellLoopTest extends TestSuiteBase implements CellFeatures 
 			return cells(sine(false)).d(i -> c(DELAY)).map(i -> out.getWriterCell(0));
 		}
 
-		SineWaveCell cell = sine(true);
+		SineWaveCell cell = sine(source == Source.ENVELOPED);
 		cell.setReceptor(out.getWriter(0));
 		return cells(cell);
 	}
@@ -172,6 +175,37 @@ public class CompiledCellLoopTest extends TestSuiteBase implements CellFeatures 
 	}
 
 	/**
+	 * Asserts that, driven by the given mode, the delayed source renders silence for the
+	 * frames of the delay and then the undelayed sine rendered in the same mode, shifted by
+	 * the delay.
+	 *
+	 * <p>Both renders accumulate the sine's phase in the same way, so the comparison isolates
+	 * the delay cell from the rounding of that accumulation, which differs between a loop
+	 * compiled into one kernel and one kernel dispatched per frame.</p>
+	 *
+	 * @param mode how to drive the cells
+	 */
+	private void assertDelaysSource(Mode mode) {
+		int delayFrames = (int) Math.round(DELAY * OutputLine.sampleRate);
+		Assert.assertTrue("the delay must leave frames to compare", delayFrames > 0 && delayFrames < FRAMES / 2);
+
+		double[] source = render(mode, Source.PLAIN);
+		double[] delayed = render(mode, Source.DELAYED);
+
+		for (int i = 0; i < delayFrames; i++) {
+			Assert.assertEquals(mode + " frame " + i + " precedes the delay", 0.0, delayed[i], TOLERANCE);
+		}
+
+		double peak = 0.0;
+		for (int i = delayFrames; i < FRAMES; i++) {
+			Assert.assertEquals(mode + " frame " + i, source[i - delayFrames], delayed[i], TOLERANCE);
+			peak = Math.max(peak, Math.abs(delayed[i]));
+		}
+
+		Assert.assertTrue(mode + " delayed render must be audible (peak " + peak + ")", peak > 0.1);
+	}
+
+	/**
 	 * The compiled loop over a sine cell's tick must produce an audible signal that
 	 * matches the frame-by-frame Java render.
 	 */
@@ -181,12 +215,18 @@ public class CompiledCellLoopTest extends TestSuiteBase implements CellFeatures 
 	}
 
 	/**
-	 * The compiled loop over the tick of a sine cell passed through a delay cell must match the
-	 * frame-by-frame Java render.
+	 * The compiled loop over the tick of a sine cell passed through a delay cell must render
+	 * the sine shifted by the delay, exactly as the frame-by-frame Java render does.
+	 *
+	 * <p>The delayed render is compared with the undelayed render in the same mode rather than
+	 * with the Java render: without an envelope, the one-kernel loop and the per-frame kernels
+	 * round the accumulated phase differently in single precision, by more than
+	 * {@link #TOLERANCE} after a few hundred frames, which says nothing about the delay.</p>
 	 */
 	@Test(timeout = 120000)
-	public void compiledDelayLoopMatchesJavaLoop() {
-		assertMatchesJavaRender(Mode.LOOP, Source.DELAYED);
+	public void compiledDelayLoopDelaysItsSource() {
+		assertDelaysSource(Mode.JAVA);
+		assertDelaysSource(Mode.LOOP);
 	}
 
 	/**
