@@ -232,8 +232,9 @@ def head_ci_status(head: dict) -> str:
     refused endpoint hides nothing the confirming source did not see, while
     a listing that was read but came back incomplete or malformed may be
     hiding a failure. A failed read of the base branch's required checks is
-    not counted: the job fallback already treats unknown required checks
-    strictly. Otherwise a pass derived from only part of the signals cannot
+    not counted here: the job fallback, the only reader of them, reports
+    :data:`github_check_status.UNCONFIRMED` rather than a pass whenever the
+    required checks are unknown. Otherwise a pass derived from only part of the signals cannot
     be trusted, so readiness fails closed: the status is :data:`INCOMPLETE`,
     unless what was read already shows a failure.
 
@@ -247,7 +248,6 @@ def head_ci_status(head: dict) -> str:
     errors = head.get("errors") or {}
     if not errors or overall == "failure":
         return overall
-    # TODO(review): ignoring required_checks_error lets a never-run required check pass on the job fallback.
     unexplained = [key for key, error in errors.items()
                    if key != "required_checks_error"
                    and not (isinstance(error, dict) and error.get("permission_error"))]

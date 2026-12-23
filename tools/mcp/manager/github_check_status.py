@@ -614,9 +614,10 @@ def _workflow_job_fallback(owner: str, repo: str, head_sha: str, base: str,
     cancelled, or no run on the head at all), that result stands, and no job
     is read. Otherwise every job of every such run is read, and the status is
     ``success`` only when every job completed without failing and no required
-    check (see :func:`required_checks`) was skipped or missing. A skipped job
-    when the required checks cannot be read is not a pass either: it cannot
-    be told apart from a skipped required check. A pass that cannot be
+    check (see :func:`required_checks`) was skipped or missing. When the
+    required checks cannot be read there is no pass either, even with every
+    job passing: a required check that never ran (another workflow not yet
+    created, an external status) cannot be ruled out. A pass that cannot be
     confirmed is reported as :data:`UNCONFIRMED`, with the reasons.
 
     Args:
@@ -682,17 +683,13 @@ def _unconfirmed_reasons(jobs: list, required, passed_statuses: list,
     Returns:
         the reasons, empty when the jobs confirm a pass.
     """
-    reasons = []
-    for job in jobs:
-        if job["conclusion"] != "skipped":
-            continue
-        if required is None:
-            reasons.append(f"job '{job['name']}' was skipped and the required "
-                           f"checks of {base or 'the base branch'} could not be "
-                           "read, so it may be a skipped required check")
-        elif job["name"] in required:
-            reasons.append(f"required job '{job['name']}' was skipped")
-    for name in sorted(required or ()):
+    if required is None:
+        return [f"the required checks of {base or 'the base branch'} could not "
+                "be read, so a required check that was skipped or never ran "
+                "cannot be ruled out"]
+    reasons = [f"required job '{job['name']}' was skipped" for job in jobs
+               if job["conclusion"] == "skipped" and job["name"] in required]
+    for name in sorted(required):
         ran = any(job["name"] == name for job in jobs) or name in passed_statuses
         if not ran:
             reasons.append(f"required check '{name}' was not observed on the "

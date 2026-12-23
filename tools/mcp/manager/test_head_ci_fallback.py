@@ -237,6 +237,20 @@ class HeadCiFallbackTest(unittest.TestCase):
         self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED)
         self.assertIn("required_checks_error", result["errors"])
 
+    def test_passing_jobs_with_unreadable_required_checks_are_not_a_pass(self, _):
+        fake = FakeGitHub(runs=listing("workflow_runs", [run()]),
+                          checks=CHECKS_REFUSED, status=STATUS_REFUSED,
+                          jobs=listing("jobs", [job("build"), job("test")]),
+                          branch=UNPROTECTED,
+                          rules={"ok": False, "error": "GitHub returned HTTP 500"})
+        result = self.check(fake)
+        self.assertEqual(result["ci_source"], "workflow_jobs")
+        self.assertEqual(result["overall_status"], github_check_status.UNCONFIRMED)
+        self.assertEqual(result["unconfirmed"], [
+            "the required checks of master could not be read, so a required "
+            "check that was skipped or never ran cannot be ruled out"])
+        self.assertEqual(result["merge_readiness"], merge_readiness.BLOCKED)
+
     def test_unreadable_jobs_cannot_be_confirmed(self, _):
         fake = FakeGitHub(runs=listing("workflow_runs", [run()]),
                           checks=CHECKS_REFUSED, status=STATUS_REFUSED,
