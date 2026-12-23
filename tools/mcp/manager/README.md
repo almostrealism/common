@@ -656,7 +656,10 @@ and another workspace may own that one.
 The guard honours the caller's workspace scope. For a brand-new branch, the org parsed
 from `repo_url` must pass `_require_org_in_scope`, the same gate as the direct GitHub
 tools, before any PR lookup is routed to it. A workstream resolved from `target_branch`
-alone is read only when it is in the caller's scope. Anything outside that scope is
+alone is read only when it is in the caller's scope. When `target_branch` resolves
+through the fallback to a workstream that names no repository and `repo_url` is given,
+that `repo_url` must also pass the org and repository scope gates, because the controller
+checks the job out in it. Anything outside that scope is
 neither read nor described in a refusal, and the controller decides the submission.
 
 `concurrent_on_branch=true` submits anyway, for a caller who has decided the new job

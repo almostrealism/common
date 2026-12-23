@@ -46,6 +46,9 @@ WORKSTREAMS = [
      "defaultBranch": "feature/dup"},
     {"workstreamId": "ws-dup-b", "workspaceId": THEIRS, "repoUrl": FOREIGN_REPO,
      "defaultBranch": "feature/dup"},
+    {"workstreamId": "ws-loose", "workspaceId": MINE, "defaultBranch": "feature/loose"},
+    {"workstreamId": "ws-loose-theirs", "workspaceId": THEIRS,
+     "defaultBranch": "feature/loose-theirs"},
 ]
 
 
@@ -177,6 +180,38 @@ class TestScopedTargetBranchSubmission(ScopedSubmitTestBase):
         self.assertFalse(result["ok"])
         self.assertEqual("collision", result["refusal"])
         self.assertIn("job-busy", result["error"])
+        self.post.assert_not_called()
+
+
+class TestRepoLessBranchOwner(ScopedSubmitTestBase):
+    """A branch that resolves through the controller's fallback to a
+    workstream naming no repository. The controller checks the job out in the
+    request's ``repoUrl``, so owning the repo-less workstream authorizes the
+    branch but not an arbitrary repository passed beside it."""
+
+    def test_repo_less_owner_with_foreign_repository_is_refused(self):
+        with self.assertRaises(PermissionError):
+            self.submit(target_branch="feature/loose", repo_url=FOREIGN_REPO)
+        self.post.assert_not_called()
+
+    def test_repo_less_owner_with_unparseable_repository_is_refused(self):
+        with self.assertRaisesRegex(PermissionError, "repo_url"):
+            self.submit(target_branch="feature/loose", repo_url="not-a-repo")
+        self.post.assert_not_called()
+
+    def test_repo_less_owner_with_in_scope_repository_is_submitted(self):
+        result = self.submit(target_branch="feature/loose", repo_url=SOLO_REPO)
+        self.assertTrue(result["ok"], msg=result)
+        self.assertEqual(SOLO_REPO, self.post.call_args[0][1]["repoUrl"])
+
+    def test_repo_less_owner_without_repository_is_submitted(self):
+        result = self.submit(target_branch="feature/loose")
+        self.assertTrue(result["ok"], msg=result)
+        self.assertEqual("feature/loose", self.post.call_args[0][1]["targetBranch"])
+
+    def test_other_workspaces_repo_less_owner_is_refused_even_with_own_repository(self):
+        with self.assertRaisesRegex(PermissionError, THEIRS):
+            self.submit(target_branch="feature/loose-theirs", repo_url=SOLO_REPO)
         self.post.assert_not_called()
 
 

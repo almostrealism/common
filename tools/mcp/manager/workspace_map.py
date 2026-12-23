@@ -384,7 +384,11 @@ def _require_branch_in_scope(repo_url: str, branch: str) -> None:
     owns it. When no workstream resolves, the branch is new: the caller must
     name its repository, whose GitHub org must pass
     :func:`_require_org_in_scope` and whose repository and branch must pass
-    :func:`_require_repo_in_scope`. A branch without a repository that
+    :func:`_require_repo_in_scope`. The same repository checks apply when
+    the branch resolves through the fallback to a workstream that names no
+    repository while the caller passes ``repo_url``: the controller checks
+    the job out in that repository, and owning a repo-less workstream on a
+    branch name must not authorize an unrelated repository. A branch without a repository that
     resolves to nothing (no workstream, or several in different repositories)
     cannot be placed and is refused. Unscoped callers always pass.
 
@@ -400,16 +404,16 @@ def _require_branch_in_scope(repo_url: str, branch: str) -> None:
     if not _get_workspace_scopes():
         return
     owner = _find_workstream_by_branch(repo_url, branch, enforce_scope=False)
-    # TODO(review): a repo-less owner (fallback match) authorizes any repo_url; decide whether repo_url must also pass _require_repo_in_scope.
     if owner:
         _require_workspace(owner.get("workspaceId") or owner.get("slackWorkspaceId"))
-        return
+        if not repo_url or owner.get("repoUrl"):
+            return
     owner_repo = _extract_owner_repo(repo_url) if repo_url else None
     if not branch or not owner_repo:
         raise PermissionError(
-            f"Branch '{branch}' resolves to no single workstream, so a scoped token "
-            "must also pass the repository it belongs to as repo_url (or pass a "
-            "workstream_id).")
+            f"Branch '{branch}' resolves to no workstream that names its repository, "
+            "so a scoped token must also pass that repository as a GitHub repo_url "
+            "(or pass a workstream_id).")
     _require_org_in_scope(owner_repo[0])
     _require_repo_in_scope(repo_url, branch)
 
