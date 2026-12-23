@@ -65,7 +65,7 @@ public class ProtobufDiskStoreFlushAtomicityTest extends TestSuiteBase {
 	 * The resource holds each under a {@code .pb} name in place of {@code .bin},
 	 * since binary files named {@code .bin} are not kept in the repository.
 	 */
-	// TODO(review): hnsw.pb is not committed (the agent staging guardrail refuses binary files); regenerate per the recipe below.
+	// TODO(review): hnsw.pb is not committed (binary staging guardrail); a human must add it, generated per the recipe on storeWrittenBeforeReadsBackIdentically.
 	private static final Map<String, String> LEGACY_FILES = Map.of(
 			"index.bin", "index.pb",
 			"batch_0000.bin", "batch_0000.pb",
