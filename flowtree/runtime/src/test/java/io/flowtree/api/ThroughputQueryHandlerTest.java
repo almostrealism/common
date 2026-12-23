@@ -16,11 +16,9 @@
 
 package io.flowtree.api;
 
-import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoHTTPD.IHTTPSession;
 import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.controller.JobStatsStore;
-import io.flowtree.github.GitHubProxyHandler;
 import io.flowtree.jobs.JobCompletionEvent;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
@@ -43,10 +41,6 @@ import static org.junit.Assert.assertTrue;
  * filter, and the "stats not configured" response.
  */
 public class ThroughputQueryHandlerTest extends TestSuiteBase {
-
-    /** Responds to a rejected request with HTTP 400 carrying the message. */
-    private static final GitHubProxyHandler.ErrorResponder BAD_REQUEST = message ->
-            NanoHTTPD.newFixedLengthResponse(Response.Status.BAD_REQUEST, "text/plain", message);
 
     /** Creates and initialises a store backed by a fresh temp HSQLDB. */
     private static JobStatsStore newStore() throws Exception {
@@ -85,8 +79,8 @@ public class ThroughputQueryHandlerTest extends TestSuiteBase {
     /** With no store configured the handler answers 200 with an explanatory error. */
     @Test(timeout = 30000)
     public void noStoreReportsStatsNotConfigured() throws Exception {
-        ThroughputQueryHandler handler = new ThroughputQueryHandler(() -> null);
-        Response r = handler.handleWindow(session("preset", "3h"), BAD_REQUEST);
+        ThroughputQueryHandler handler = new ThroughputQueryHandler(() -> null, new BadRequestResponder());
+        Response r = handler.handleWindow(session("preset", "3h"));
         assertEquals(Response.Status.OK, r.getStatus());
         assertEquals("{\"error\":\"Stats not configured\"}", body(r));
     }
@@ -97,8 +91,8 @@ public class ThroughputQueryHandlerTest extends TestSuiteBase {
         JobStatsStore store = newStore();
         try {
             seedRecentJob(store, "J1", "ws-1");
-            ThroughputQueryHandler handler = new ThroughputQueryHandler(() -> store);
-            Response r = handler.handleWindow(session("preset", "3h"), BAD_REQUEST);
+            ThroughputQueryHandler handler = new ThroughputQueryHandler(() -> store, new BadRequestResponder());
+            Response r = handler.handleWindow(session("preset", "3h"));
             assertEquals(Response.Status.OK, r.getStatus());
             String json = body(r);
             assertTrue(json, json.contains("\"finished\":1"));
@@ -116,11 +110,11 @@ public class ThroughputQueryHandlerTest extends TestSuiteBase {
             seedRecentJob(store, "J1", "ws-1");
             seedRecentJob(store, "J2", "ws-2");
             Instant now = Instant.now();
-            ThroughputQueryHandler handler = new ThroughputQueryHandler(() -> store);
+            ThroughputQueryHandler handler = new ThroughputQueryHandler(() -> store, new BadRequestResponder());
             Response r = handler.handleWindow(session(
                     "from", now.minus(Duration.ofHours(2)).toString(),
                     "to", now.toString(),
-                    "workstream", "ws-2"), BAD_REQUEST);
+                    "workstream", "ws-2"));
             assertEquals(Response.Status.OK, r.getStatus());
             String json = body(r);
             assertTrue(json, json.contains("\"finished\":1"));
@@ -136,15 +130,15 @@ public class ThroughputQueryHandlerTest extends TestSuiteBase {
     public void presetWithExplicitBoundIsRejected() throws Exception {
         JobStatsStore store = newStore();
         try {
-            ThroughputQueryHandler handler = new ThroughputQueryHandler(() -> store);
+            ThroughputQueryHandler handler = new ThroughputQueryHandler(() -> store, new BadRequestResponder());
             String from = "2026-01-01T00:00:00Z";
             String to = "2026-01-01T06:00:00Z";
             assertEquals(Response.Status.BAD_REQUEST, handler.handleWindow(
-                    session("preset", "3h", "from", from, "to", to), BAD_REQUEST).getStatus());
+                    session("preset", "3h", "from", from, "to", to)).getStatus());
             assertEquals(Response.Status.BAD_REQUEST, handler.handleWindow(
-                    session("preset", "3h", "from", from), BAD_REQUEST).getStatus());
+                    session("preset", "3h", "from", from)).getStatus());
             assertEquals(Response.Status.BAD_REQUEST, handler.handleWindow(
-                    session("preset", "3h", "to", to), BAD_REQUEST).getStatus());
+                    session("preset", "3h", "to", to)).getStatus());
         } finally {
             store.close();
         }
@@ -155,19 +149,17 @@ public class ThroughputQueryHandlerTest extends TestSuiteBase {
     public void malformedWindowsAreRejected() throws Exception {
         JobStatsStore store = newStore();
         try {
-            ThroughputQueryHandler handler = new ThroughputQueryHandler(() -> store);
+            ThroughputQueryHandler handler = new ThroughputQueryHandler(() -> store, new BadRequestResponder());
             assertEquals(Response.Status.BAD_REQUEST,
-                    handler.handleWindow(session(), BAD_REQUEST).getStatus());
+                    handler.handleWindow(session()).getStatus());
             assertEquals(Response.Status.BAD_REQUEST, handler.handleWindow(
-                    session("from", "2026-01-01T00:00:00Z"), BAD_REQUEST).getStatus());
+                    session("from", "2026-01-01T00:00:00Z")).getStatus());
             assertEquals(Response.Status.BAD_REQUEST, handler.handleWindow(
-                    session("from", "yesterday", "to", "2026-01-01T06:00:00Z"),
-                    BAD_REQUEST).getStatus());
+                    session("from", "yesterday", "to", "2026-01-01T06:00:00Z")).getStatus());
             assertEquals(Response.Status.BAD_REQUEST, handler.handleWindow(
-                    session("from", "2026-01-01T06:00:00Z", "to", "2026-01-01T00:00:00Z"),
-                    BAD_REQUEST).getStatus());
+                    session("from", "2026-01-01T06:00:00Z", "to", "2026-01-01T00:00:00Z")).getStatus());
             assertEquals(Response.Status.BAD_REQUEST, handler.handleWindow(
-                    session("preset", "5h"), BAD_REQUEST).getStatus());
+                    session("preset", "5h")).getStatus());
         } finally {
             store.close();
         }

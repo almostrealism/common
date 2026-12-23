@@ -20,6 +20,7 @@ import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoHTTPD.IHTTPSession;
 import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.JsonFieldExtractor;
+import io.flowtree.github.GitHubProxyHandler;
 import org.almostrealism.io.Alert;
 import org.almostrealism.io.AlertRecipients;
 import org.almostrealism.io.ConsoleFeatures;
@@ -29,7 +30,6 @@ import org.almostrealism.util.SmsOptOutRegistry;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Function;
 
 /**
  * Handles {@code POST /api/alerts} for {@link FlowTreeApiEndpoint}, delivering
@@ -78,8 +78,11 @@ public final class AlertRequestHandler implements ConsoleFeatures {
      */
     private final RateLimit callerLimit;
 
-    /** Reads the POST body from a NanoHTTPD session; supplied by the endpoint. */
-    private final Function<IHTTPSession, String> readBody;
+    /** Reads the POST body from a NanoHTTPD session. */
+    private final GitHubProxyHandler.BodyReader bodyReader;
+
+    /** Builds the 400 response for a rejected request. */
+    private final GitHubProxyHandler.ErrorResponder badRequest;
 
     /**
      * Handle → destination number, so an opted-out recipient can be recognised
@@ -101,11 +104,13 @@ public final class AlertRequestHandler implements ConsoleFeatures {
      *
      * @param recipients  the named recipient directory
      * @param callerLimit the per-caller send budget
-     * @param readBody    body reader supplied by the parent endpoint
+     * @param bodyReader  reads the request body of a session
+     * @param badRequest  builds the 400 response for a rejected request
      */
     AlertRequestHandler(AlertRecipients recipients, RateLimit callerLimit,
-                        Function<IHTTPSession, String> readBody) {
-        this(recipients, callerLimit, readBody, Map.of(), null);
+                        GitHubProxyHandler.BodyReader bodyReader,
+                        GitHubProxyHandler.ErrorResponder badRequest) {
+        this(recipients, callerLimit, bodyReader, badRequest, Map.of(), null);
     }
 
     /**
@@ -114,16 +119,19 @@ public final class AlertRequestHandler implements ConsoleFeatures {
      *
      * @param recipients       the named recipient directory
      * @param callerLimit      the per-caller send budget
-     * @param readBody         body reader supplied by the parent endpoint
+     * @param bodyReader       reads the request body of a session
+     * @param badRequest       builds the 400 response for a rejected request
      * @param recipientNumbers handle → destination number, for opt-out lookup
      * @param optOut           the opt-out record, or {@code null} for none
      */
     AlertRequestHandler(AlertRecipients recipients, RateLimit callerLimit,
-                        Function<IHTTPSession, String> readBody,
+                        GitHubProxyHandler.BodyReader bodyReader,
+                        GitHubProxyHandler.ErrorResponder badRequest,
                         Map<String, String> recipientNumbers, SmsOptOutRegistry optOut) {
         this.recipients = recipients;
         this.callerLimit = callerLimit;
-        this.readBody = readBody;
+        this.bodyReader = bodyReader;
+        this.badRequest = badRequest;
         this.recipientNumbers = recipientNumbers == null ? Map.of() : recipientNumbers;
         this.optOut = optOut;
     }
@@ -140,23 +148,23 @@ public final class AlertRequestHandler implements ConsoleFeatures {
      *         could not be resolved
      */
     Response handle(IHTTPSession session) {
-        String body = readBody.apply(session);
+        String body = bodyReader.read(session);
 
         String text = JsonFieldExtractor.extractString(body, "text");
         if (text == null || text.isBlank()) {
-            return error("text is required");
+            return badRequest.respond("text is required");
         }
         if (text.length() > maxTextLength) {
-            return error("text exceeds " + maxTextLength + " characters");
+            return badRequest.respond("text exceeds " + maxTextLength + " characters");
         }
 
         List<String> names = JsonFieldExtractor.extractStringArray(body, "recipients");
         if (names == null || names.isEmpty()) {
-            return error("recipients is required and must name at least one recipient");
+            return badRequest.respond("recipients is required and must name at least one recipient");
         }
 
         if (recipients == null || recipients.size() == 0) {
-            return error("no alert recipients are configured");
+            return badRequest.respond("no alert recipients are configured");
         }
 
         // The caller identity is advisory: it comes from the calling tool
@@ -249,17 +257,5 @@ public final class AlertRequestHandler implements ConsoleFeatures {
         }
 
         return json.append("]").toString();
-    }
-
-    /**
-     * Builds a 400 response carrying the given message.
-     *
-     * @param message the error text
-     * @return the error response
-     */
-    private Response error(String message) {
-        return NanoHTTPD.newFixedLengthResponse(Response.Status.BAD_REQUEST,
-                "application/json",
-                "{\"ok\":false,\"error\":\"" + JsonFieldExtractor.escapeJson(message) + "\"}");
     }
 }

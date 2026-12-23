@@ -814,7 +814,7 @@ cmdBuffer.waitUntilCompleted();</code></pre>
 op.accept(args);
 
 // Thread-safe: Each thread gets its own MetalOperator instance via MetalOperatorMap
-<a href="../apidocs/org/almostrealism/hardware/metal/MetalOperatorMap.html">MetalOperatorMap</a> map = new <a href="../apidocs/org/almostrealism/hardware/metal/MetalOperatorMap.html">MetalOperatorMap</a>(context, metadata, "vectorAdd", mslSource);
+<a href="../apidocs/org/almostrealism/hardware/metal/MetalOperatorMap.html">MetalOperatorMap</a> map = new <a href="../apidocs/org/almostrealism/hardware/metal/MetalOperatorMap.html">MetalOperatorMap</a>(context, metadata, "vectorAdd", mslSource, 1);
 <a href="../apidocs/org/almostrealism/hardware/metal/MetalOperator.html">MetalOperator</a> threadLocalOp = map.get("vectorAdd", 3);
 threadLocalOp.accept(args);</code></pre>
 

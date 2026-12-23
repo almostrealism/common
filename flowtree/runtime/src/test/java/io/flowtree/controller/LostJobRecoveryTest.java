@@ -22,7 +22,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
+import io.flowtree.msg.NodeProxy;
+import io.flowtree.node.JobCustody;
+import io.flowtree.node.JobCustodyTest;
+import io.flowtree.node.NodeGroup;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -31,6 +36,9 @@ import org.junit.Test;
  * Tests for {@link LostJobRecovery}: a job accepted but never started is
  * escalated exactly once past the lost threshold, a still-fresh pending job is
  * left alone, and the escalation names the job and which lost situation it is in.
+ * The scenarios at the end locate jobs in a real controller group: a burst of
+ * submissions waiting on busy workers is not escalated, while a job no queue
+ * holds — dropped from a burst, or by a worker or controller restart — is.
  */
 public class LostJobRecoveryTest extends TestSuiteBase {
 
@@ -68,7 +76,7 @@ public class LostJobRecoveryTest extends TestSuiteBase {
 		return new LostJobRecovery(store,
 				(ws, msg) -> { noticeWorkstreams.add(ws); notices.add(msg); },
 				alerts::add,
-				taskId -> queuedLocally,
+				job -> JobCustody.queuedLocally(queuedLocally),
 				null);
 	}
 
@@ -146,7 +154,7 @@ public class LostJobRecoveryTest extends TestSuiteBase {
 					if (!sinkUp[0]) throw new IllegalStateException("alert service unavailable");
 					alerts.add(msg);
 				},
-				taskId -> false, null);
+				job -> JobCustody.queuedLocally(false), null);
 
 		Assert.assertTrue("a failed delivery is not reported as escalated",
 				scanner.scanOnce(now).isEmpty());
@@ -176,9 +184,9 @@ public class LostJobRecoveryTest extends TestSuiteBase {
 		LostJobRecovery scanner = new LostJobRecovery(store,
 				(ws, msg) -> { noticeWorkstreams.add(ws); notices.add(msg); },
 				alerts::add,
-				taskId -> {
-					if ("job-bad".equals(taskId)) throw new NullPointerException("no node group yet");
-					return false;
+				job -> {
+					if ("job-bad".equals(job.jobId())) throw new NullPointerException("no node group yet");
+					return JobCustody.queuedLocally(false);
 				},
 				null);
 
@@ -203,7 +211,7 @@ public class LostJobRecoveryTest extends TestSuiteBase {
 		LostJobRecovery scanner = new LostJobRecovery(store,
 				(ws, msg) -> { noticeWorkstreams.add(ws); notices.add(msg); },
 				alerts::add,
-				taskId -> true,
+				job -> JobCustody.queuedLocally(true),
 				taskId -> deferred[0] && "job-delayed".equals(taskId));
 
 		Assert.assertTrue(scanner.scanOnce(now).isEmpty());
@@ -241,5 +249,162 @@ public class LostJobRecoveryTest extends TestSuiteBase {
 				"alice", null, now.minus(Duration.ofHours(3).plusMinutes(1)));
 		Assert.assertEquals("a job past three hours is escalated",
 				List.of("job-dropped"), scanner.scanOnce(now));
+	}
+
+	/**
+	 * Creates a scanner that locates jobs in {@code group}, as the controller's does.
+	 *
+	 * @param store the store to scan
+	 * @param group the controller's group
+	 * @return the scanner
+	 */
+	private LostJobRecovery locatingScanner(JobStatsStore store, NodeGroup group) {
+		return new LostJobRecovery(store,
+				(ws, msg) -> { noticeWorkstreams.add(ws); notices.add(msg); },
+				alerts::add,
+				job -> JobCustody.of(group, job.jobId(), job.requiredLabelMap(), Instant.now()),
+				null);
+	}
+
+	/**
+	 * Records {@code count} jobs requiring {@link JobCustodyTest#LINUX}, named
+	 * {@code prefix-0} onwards, all submitted at {@code submittedAt}.
+	 *
+	 * @param store       the store
+	 * @param prefix      the task id prefix
+	 * @param count       how many jobs
+	 * @param submittedAt when they were submitted
+	 */
+	private static void submitBurst(JobStatsStore store, String prefix, int count, Instant submittedAt) {
+		for (int i = 0; i < count; i++) {
+			store.recordJobSubmitted(prefix + "-" + i, "ws-burst", "burst job " + i,
+					"cadence", JobCustodyTest.LINUX, submittedAt);
+		}
+	}
+
+	/**
+	 * A burst of submissions that has waited hours on the controller while every
+	 * worker that can run it is busy is only waiting its turn and is not escalated,
+	 * however old. Once a worker reports a free slot and the jobs still sit there,
+	 * they are not being dispatched, and each is escalated with the controller's
+	 * view of the workers.
+	 */
+	@Test(timeout = 60000)
+	public void burstWaitingOnBusyWorkersIsNotEscalated() throws Exception {
+		JobStatsStore store = newStore();
+		Instant now = Instant.parse("2026-11-05T12:00:00Z");
+		submitBurst(store, "burst", 10, now.minus(Duration.ofHours(5)));
+
+		NodeGroup group = JobCustodyTest.newGroup();
+		try {
+			NodeProxy worker = JobCustodyTest.connectPeer(group, 2001,
+					JobCustodyTest.linuxWorker(false, Set.of("long-running")));
+			for (int i = 0; i < 10; i++) JobCustodyTest.queueJob(group, "burst-" + i);
+
+			LostJobRecovery scanner = locatingScanner(store, group);
+			Assert.assertTrue(scanner.scanOnce(now).isEmpty());
+			Assert.assertTrue(scanner.scanOnce(now.plus(Duration.ofMinutes(5))).isEmpty());
+			Assert.assertTrue("nothing waiting its turn is escalated", alerts.isEmpty());
+
+			worker.setStatus(JobCustodyTest.linuxWorker(true, Set.of()));
+			Assert.assertEquals(10, scanner.scanOnce(now.plus(Duration.ofMinutes(10))).size());
+			Assert.assertTrue(alerts.get(0).contains("not dispatching it"));
+			Assert.assertTrue("the escalation records the controller's view of the workers",
+					alerts.get(0).contains("Connected workers: ") && alerts.get(0).contains("slots=1/1"));
+		} finally {
+			group.stop();
+		}
+	}
+
+	/**
+	 * A job dropped during a burst — held by no queue on the controller or any
+	 * worker — is escalated on the second scan that finds it so, well inside the
+	 * lost threshold, while the rest of the burst, still queued behind busy
+	 * workers, is not.
+	 */
+	@Test(timeout = 60000)
+	public void jobDroppedFromBurstIsEscalatedWhileTheRestWait() throws Exception {
+		JobStatsStore store = newStore();
+		Instant now = Instant.parse("2026-11-05T12:00:00Z");
+		submitBurst(store, "burst", 8, now.minus(Duration.ofMinutes(20)));
+
+		NodeGroup group = JobCustodyTest.newGroup();
+		try {
+			JobCustodyTest.connectPeer(group, 2001, JobCustodyTest.linuxWorker(false, Set.of("other")));
+			for (int i = 0; i < 7; i++) JobCustodyTest.queueJob(group, "burst-" + i);
+
+			LostJobRecovery scanner = locatingScanner(store, group);
+			Assert.assertTrue("one sighting is not enough: the job may be between queues",
+					scanner.scanOnce(now).isEmpty());
+			Assert.assertEquals(List.of("burst-7"), scanner.scanOnce(now.plus(Duration.ofMinutes(5))));
+			Assert.assertEquals(1, alerts.size());
+			Assert.assertTrue(alerts.get(0).contains("no queue on the controller or on any"));
+			Assert.assertTrue(scanner.scanOnce(now.plus(Duration.ofMinutes(10))).isEmpty());
+		} finally {
+			group.stop();
+		}
+	}
+
+	/**
+	 * A job relayed to a worker that then restarts is gone with the worker's
+	 * queue, and is escalated within two scans; a job that was only found nowhere
+	 * once, and then turned up in a queue, is not.
+	 */
+	@Test(timeout = 60000)
+	public void jobLostToWorkerRestartIsEscalated() throws Exception {
+		JobStatsStore store = newStore();
+		Instant now = Instant.parse("2026-11-05T12:00:00Z");
+		store.recordJobSubmitted("job-relayed", "ws-1", "relayed", "alice",
+				JobCustodyTest.LINUX, now.minus(Duration.ofMinutes(15)));
+		store.recordJobSubmitted("job-between", "ws-2", "between queues", "alice",
+				JobCustodyTest.LINUX, now.minus(Duration.ofMinutes(15)));
+
+		NodeGroup group = JobCustodyTest.newGroup();
+		try {
+			NodeProxy worker = JobCustodyTest.connectPeer(group, 2001,
+					JobCustodyTest.linuxWorker(false, Set.of("job-relayed")));
+			group.getHandOffs().record("job-relayed", worker, Instant.now());
+
+			LostJobRecovery scanner = locatingScanner(store, group);
+			Assert.assertTrue(scanner.scanOnce(now).isEmpty());
+
+			group.removeServer(worker);
+			JobCustodyTest.connectPeer(group, 2002, JobCustodyTest.linuxWorker(false, Set.of()));
+			JobCustodyTest.queueJob(group, "job-between");
+			Assert.assertTrue(scanner.scanOnce(now.plus(Duration.ofMinutes(5))).isEmpty());
+			Assert.assertEquals(List.of("job-relayed"),
+					scanner.scanOnce(now.plus(Duration.ofMinutes(10))));
+			Assert.assertTrue(alerts.get(0).contains("since disconnected"));
+		} finally {
+			group.stop();
+		}
+	}
+
+	/**
+	 * After a controller restart the group starts empty. A pending job no
+	 * connected worker reports holding — one the restart did not re-dispatch — is
+	 * escalated; one a worker still holds while busy is not.
+	 */
+	@Test(timeout = 60000)
+	public void jobLostAcrossControllerRestartIsEscalated() throws Exception {
+		JobStatsStore store = newStore();
+		Instant now = Instant.parse("2026-11-05T12:00:00Z");
+		store.recordJobSubmitted("job-kept", "ws-1", "still with a worker", "alice",
+				JobCustodyTest.LINUX, now.minus(Duration.ofHours(6)));
+		store.recordJobSubmitted("job-gone", "ws-2", "not re-dispatched", "alice",
+				JobCustodyTest.LINUX, now.minus(Duration.ofMinutes(30)));
+
+		NodeGroup restarted = JobCustodyTest.newGroup();
+		try {
+			JobCustodyTest.connectPeer(restarted, 2001,
+					JobCustodyTest.linuxWorker(false, Set.of("job-kept")));
+
+			LostJobRecovery scanner = locatingScanner(store, restarted);
+			Assert.assertTrue(scanner.scanOnce(now).isEmpty());
+			Assert.assertEquals(List.of("job-gone"), scanner.scanOnce(now.plus(Duration.ofMinutes(5))));
+			Assert.assertTrue(scanner.scanOnce(now.plus(Duration.ofMinutes(10))).isEmpty());
+		} finally {
+			restarted.stop();
+		}
 	}
 }

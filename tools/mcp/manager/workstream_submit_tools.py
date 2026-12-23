@@ -366,7 +366,11 @@ def workstream_submit_task(
             changed, the failure names the paths and pushes the agent's whole
             resolution to a ``rescue/<jobId>`` branch. Re-submitting with
             those paths here makes the harness commit the agent's resolution
-            of exactly those paths instead of failing. The controller signs
+            of exactly those paths instead of failing. A path in a
+            dependent repository is named ``<repository>:<path>``, where
+            ``<repository>`` is the dependent checkout's directory name (the
+            failure prints this form); a plain path names the primary
+            repository only. The controller signs
             the grant with ``AR_AGENT_BYPASS_SECRET`` (a grant it cannot sign
             is dropped) and the commit records it in a
             ``Merge-Resolution-Accepted`` trailer. CI's own locks still apply.
