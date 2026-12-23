@@ -46,17 +46,12 @@ public class PdslTraceForEachFallbackTest extends TestSuiteBase {
 	private static final int SIGNAL = 16;
 
 	/**
-	 * A layer whose {@code for each channel} body starts with a bank-aware {@code scale} and
-	 * continues with a {@code highpass} whose subscripted cutoff cannot take the bank form, so the
-	 * vectorized attempt is rejected after the {@code scale} stage was built.
+	 * The classpath resource holding a layer whose {@code for each channel} body starts with a
+	 * bank-aware {@code scale} and continues with a {@code highpass} whose subscripted cutoff
+	 * cannot take the bank form, so the vectorized attempt is rejected after the {@code scale}
+	 * stage was built.
 	 */
-	private static final String SOURCE =
-			"layer rejected_bank(channels: int, gains: weight, cutoffs: weight) {\n"
-					+ "    for each channel {\n"
-					+ "        scale(gains[channel])\n"
-					+ "        highpass(cutoffs[channel], 44100.0, 4)\n"
-					+ "    }\n"
-					+ "}\n";
+	private static final String SOURCE = "/pdsl/audio/test_rejected_bank.pdsl";
 
 	/**
 	 * With vectorization on, the rejected whole-bank {@code scale} leaves no record: every record
@@ -91,7 +86,7 @@ public class PdslTraceForEachFallbackTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Builds {@link #SOURCE} through a traced audio loader and releases the built block and its
+	 * Builds the layer in {@link #SOURCE} through a traced audio loader and releases the built block and its
 	 * arguments; the trace keeps the shapes and structure it recorded.
 	 *
 	 * @return the trace
@@ -104,7 +99,7 @@ public class PdslTraceForEachFallbackTest extends TestSuiteBase {
 		args.put("gains", new PackedCollection(CHANNELS).fill(0.5));
 		args.put("cutoffs", new PackedCollection(CHANNELS).fill(200.0));
 		try {
-			Block block = loader.buildLayer(loader.parse(SOURCE), "rejected_bank",
+			Block block = loader.buildLayer(loader.parseResource(SOURCE), "rejected_bank",
 					new TraversalPolicy(CHANNELS, SIGNAL), args);
 			Destroyable.destroy(block);
 		} finally {

@@ -1,0 +1,10 @@
+// A layer whose `for each channel` body starts with a bank-aware `scale` and continues
+// with a `highpass` whose subscripted cutoff cannot take the bank form, so the vectorized
+// attempt is rejected after the `scale` stage was built. Used to verify that the traced
+// build of the abandoned whole-bank attempt leaves no records.
+layer rejected_bank(channels: int, gains: weight, cutoffs: weight) {
+    for each channel {
+        scale(gains[channel])
+        highpass(cutoffs[channel], 44100.0, 4)
+    }
+}
