@@ -30,11 +30,14 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -84,11 +87,34 @@ public class RegistrationGateTest extends TestSuiteBase {
     private final Map<String, List<String>> tasks = new HashMap<>();
     /** Every notice posted to the owner. */
     private final List<String> notices = new ArrayList<>();
+    /** The clock the gate reads; starts at {@link #NOW} and is advanced by tests. */
+    private final AdjustableClock clock = new AdjustableClock(NOW);
     /** The gate under test. */
     private final RegistrationGate gate = new RegistrationGate(ledger,
             () -> registry.allWorkstreams().values(), registry::workspaceOf, lastJobs::get,
             id -> tasks.getOrDefault(id, List.of()), (workspace, text) -> notices.add(text),
-            Clock.fixed(NOW, ZoneOffset.UTC));
+            clock);
+
+    /** A UTC clock whose instant a test sets. */
+    private static final class AdjustableClock extends Clock {
+        /** The current instant. */
+        private Instant now;
+
+        /** Creates a clock reading {@code start}. */
+        AdjustableClock(Instant start) { this.now = start; }
+
+        /** Moves the clock forward by {@code amount}. */
+        void advance(Duration amount) { now = now.plus(amount); }
+
+        @Override
+        public ZoneId getZone() { return ZoneOffset.UTC; }
+
+        @Override
+        public Clock withZone(ZoneId zone) { return this; }
+
+        @Override
+        public Instant instant() { return now; }
+    }
 
     /** Builds a handler over the registry, gated by {@link #gate}. */
     private WorkstreamRegistrationHandler handler() {
@@ -372,6 +398,94 @@ public class RegistrationGateTest extends TestSuiteBase {
         assertTrue(notifier.getWorkstreams().isEmpty());
         assertEquals(1, ledger.entries(Kind.CLEARED).size());
         assertNull(ledger.pendingAttempt(token));
+    }
+
+    /** Issues a confirmation token for {@code branch} with {@link #JUSTIFICATION}. */
+    private String tokenFor(String branch) {
+        return json(handler().register(body(branch, JUSTIFICATION, null, null), branch).failure())
+                .path("confirmationToken").asText();
+    }
+
+    /** A statement long enough to confirm when no workstream was listed. */
+    private static final String EMPTY_STATEMENT =
+            "No other workstream exists on this repository, so none could be the home.";
+
+    /**
+     * Gate entries are stamped with the gate's clock, and a token is valid for
+     * exactly {@link RegistrationGate#TOKEN_LIFETIME} of that clock: at the
+     * boundary it still confirms; one second past it, it is refused.
+     */
+    @Test(timeout = 10000)
+    public void tokenExpiresByTheGateClock() {
+        String token = tokenFor("feature/audio-codec");
+        Entry attempt = ledger.entries(Kind.ATTEMPT).get(0);
+        assertEquals(NOW, attempt.time());
+
+        clock.advance(RegistrationGate.TOKEN_LIFETIME.plusSeconds(1));
+        JsonNode expired = json(handler().register(body("feature/audio-codec", JUSTIFICATION, token,
+                EMPTY_STATEMENT), "feature/audio-codec").failure());
+        assertEquals("invalid-confirmation", expired.path("refusal").asText());
+        assertTrue(expired.path("error").asText().contains("expired"));
+        assertEquals(NOW.plus(RegistrationGate.TOKEN_LIFETIME).plusSeconds(1),
+                ledger.entries(Kind.REFUSED).get(0).time());
+        assertTrue(notifier.getWorkstreams().isEmpty());
+
+        String fresh = tokenFor("feature/audio-codec");
+        clock.advance(RegistrationGate.TOKEN_LIFETIME);
+        WorkstreamRegistrationHandler.Registration created = handler().register(
+                body("feature/audio-codec", JUSTIFICATION, fresh, EMPTY_STATEMENT), "feature/audio-codec");
+        assertNotNull(created.workstream());
+        assertEquals(clock.instant(), ledger.creationOf(created.workstream().getWorkstreamId()).time());
+    }
+
+    /**
+     * The token is bound to the verified label of the caller, not to the
+     * client-sent session id after {@code #}: another session of the same
+     * label may confirm, another label may not.
+     */
+    @Test(timeout = 10000)
+    public void tokenIsBoundToTheVerifiedCallerLabel() {
+        String token = tokenFor("feature/audio-codec");
+        String otherLabel = body("feature/audio-codec", JUSTIFICATION, token, EMPTY_STATEMENT)
+                .replace(CALLER, "ar-manager:someone-else#session-1");
+        JsonNode refused = json(handler().register(otherLabel, "feature/audio-codec").failure());
+        assertEquals("invalid-confirmation", refused.path("refusal").asText());
+        assertTrue(refused.path("error").asText().contains("different caller"));
+
+        String otherSession = body("feature/audio-codec", JUSTIFICATION, token, EMPTY_STATEMENT)
+                .replace(CALLER, "ar-manager:orchestrator#session-2");
+        WorkstreamRegistrationHandler.Registration created = handler().register(otherSession, "feature/audio-codec");
+        assertNull(created.failure());
+        assertNotNull(created.workstream());
+
+        String statement = created.workstream().getWorkstreamId()
+                + " carries the first codec; this second codec shares no code or plan with it.";
+        String noSession = body("feature/second-codec", JUSTIFICATION, tokenFor("feature/second-codec"),
+                statement).replace(CALLER, "ar-manager:orchestrator");
+        assertNotNull(handler().register(noSession, "feature/second-codec").workstream());
+    }
+
+    /**
+     * A ledger that cannot be written after the workstream is created does
+     * not fail the registration: the workstream exists and is returned, and
+     * only its creation entry is missing.
+     */
+    @Test(timeout = 10000)
+    public void ledgerWriteFailureAfterCreationDoesNotFailRegistration() throws IOException {
+        File dataDirectory = Files.createTempDirectory("registration-gate").toFile();
+        File blocked = new File(dataDirectory, RegistrationLedger.FILE_NAME);
+        dataDirectory.deleteOnExit();
+        assertTrue(blocked.mkdir());
+        blocked.deleteOnExit();
+        gate.openLedger(dataDirectory);
+
+        String ci = "{\"defaultBranch\":\"ci/qa-round\",\"repoUrl\":\"" + REPO + "\"}";
+        WorkstreamRegistrationHandler.Registration pr = handler().register(ci, "ci/qa-round");
+        assertNull(pr.failure());
+        assertNotNull(pr.workstream());
+        assertNotNull(notifier.findWorkstreamByBranchAndRepo("ci/qa-round", REPO));
+        assertTrue(gate.ledger().entries(Kind.CREATED).isEmpty());
+        assertFalse(gate.recordCreated(ci, pr.workstream(), null));
     }
 
     /** The project tag ignores the branch prefix, numbers and generic words. */

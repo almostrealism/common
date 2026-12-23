@@ -133,6 +133,9 @@ final class RegistrationGate {
     /** The owner's own estimate of how many orchestrator registrations split existing work. */
     private static final String OWNER_ESTIMATE = "about 90%";
 
+    /** The problem reported for a token that was never issued or has already been consumed. */
+    private static final String USED_TOKEN = "The confirmation token is unknown or has already been used.";
+
     /** Source of confirmation tokens. */
     private static final SecureRandom RANDOM = new SecureRandom();
 
@@ -292,9 +295,15 @@ final class RegistrationGate {
                     + orEmpty(planningDocument)).toLowerCase();
         }
 
-        /** Returns a ledger entry of {@code kind} describing this request. */
-        Entry entry(Kind kind) {
-            return Entry.of(kind).withCaller(caller).withTarget(workspaceId, repoUrl, branch)
+        /**
+         * Returns a ledger entry of {@code kind} describing this request.
+         *
+         * @param kind the kind of entry
+         * @param time when the entry is recorded, read from the gate's clock
+         * @return the entry
+         */
+        Entry entry(Kind kind, Instant time) {
+            return Entry.of(kind).withTime(time).withCaller(caller).withTarget(workspaceId, repoUrl, branch)
                     .withText(justification, statement);
         }
     }
@@ -364,7 +373,7 @@ final class RegistrationGate {
         }
         if (override != null) {
             Entry entry = request.dispatchOnly()
-                    ? ledger().append(request.entry(Kind.CLEARED).withOverride(override.id())
+                    ? ledger().append(request.entry(Kind.CLEARED, clock.instant()).withOverride(override.id())
                         .withOverlaps(ids(duplicates)))
                     : null;
             ObjectNode body = baseBody(request, true, null, null, duplicates);
@@ -385,12 +394,21 @@ final class RegistrationGate {
      * Records the creation of a workstream. Called for every registration that
      * creates one, gated or not, so the ledger holds the full set.
      *
+     * <p>The workstream already exists and is persisted when this is called,
+     * and for a gated registration the decision that let it through is
+     * already in the ledger. A failure to write the creation entry therefore
+     * does not undo or fail the registration: it is reported to the caller,
+     * which logs it, and the workstream is audited as one that predates the
+     * record.</p>
+     *
      * @param body       the registration body
      * @param workstream the workstream created
      * @param decision   the gate's decision, or {@code null} for an ungated registration
+     * @return {@code true} when the creation was recorded; {@code false} when
+     *         the ledger could not be written
      */
-    void recordCreated(String body, Workstream workstream, Decision decision) {
-        Entry entry = Entry.of(Kind.CREATED)
+    boolean recordCreated(String body, Workstream workstream, Decision decision) {
+        Entry entry = Entry.of(Kind.CREATED).withTime(clock.instant())
                 .withCaller(JsonFieldExtractor.extractString(body, CALLER_FIELD))
                 .withTarget(workstream.getWorkspaceId(), workstream.getRepoUrl(), workstream.getDefaultBranch())
                 .withText(trimmed(JsonFieldExtractor.extractString(body, "justification")),
@@ -401,8 +419,13 @@ final class RegistrationGate {
                     ? List.of() : decision.entry().overlaps());
             if (decision.entry() != null) entry = entry.withTokenHash(decision.entry().tokenHash());
         }
-        // TODO(review): a failed write throws here after the workstream already exists; the caller gets a 500.
-        ledger().append(entry);
+        try {
+            ledger().append(entry);
+            return true;
+        } catch (IllegalStateException e) {
+            // TODO(review): the I/O cause is discarded; the caller's log line cannot say why the write failed.
+            return false;
+        }
     }
 
     /**
@@ -413,7 +436,7 @@ final class RegistrationGate {
      * @param existing the existing workstream
      */
     void recordExisting(Request request, Workstream existing) {
-        ledger().append(request.entry(Kind.EXISTING).withWorkstream(existing.getWorkstreamId()));
+        ledger().append(request.entry(Kind.EXISTING, clock.instant()).withWorkstream(existing.getWorkstreamId()));
     }
 
     /**
@@ -423,7 +446,7 @@ final class RegistrationGate {
         byte[] bytes = new byte[24];
         RANDOM.nextBytes(bytes);
         String token = HexFormat.of().formatHex(bytes);
-        Entry entry = ledger().append(request.entry(Kind.ATTEMPT)
+        Entry entry = ledger().append(request.entry(Kind.ATTEMPT, clock.instant())
                 .withToken(token).withOverlaps(ids(candidates))
                 .withRefusal("confirmation-required", null));
         ObjectNode body = baseBody(request, false, "confirmation-required", warning(candidates), candidates);
@@ -440,12 +463,11 @@ final class RegistrationGate {
      * Checks a second call's token and statement.
      */
     private Decision confirm(Request request, List<Overlap> candidates) {
-        // TODO(review): token lookup and consumption are not atomic, and the caller check keys on the client-sent session id.
         Entry attempt = ledger().pendingAttempt(request.token());
         String problem = null;
         if (attempt == null) {
-            problem = "The confirmation token is unknown or has already been used.";
-        } else if (!attempt.caller().equals(request.caller())) {
+            problem = USED_TOKEN;
+        } else if (!attempt.sameCaller(request.caller())) {
             problem = "The confirmation token was issued to a different caller.";
         } else if (!same(attempt.repoUrl(), request.repoUrl()) || !same(attempt.branch(), request.branch())) {
             problem = "The confirmation token was issued for a different branch or repository.";
@@ -453,13 +475,9 @@ final class RegistrationGate {
             problem = "The justification differs from the one the token was issued for;"
                     + " a changed justification is a new registration and starts again.";
         } else if (attempt.time().plus(TOKEN_LIFETIME).isBefore(clock.instant())) {
-            // TODO(review): attempt.time() comes from Instant.now() in Entry.of, not this gate's clock; expiry is untested.
             problem = "The confirmation token has expired.";
         }
-        if (problem != null) {
-            return refuse(request, "invalid-confirmation", problem
-                    + " Call workstream_register again without a token to start over.", candidates);
-        }
+        if (problem != null) return invalidConfirmation(request, problem, candidates);
 
         List<String> missing = new ArrayList<>();
         String statement = request.statement() == null ? "" : request.statement().toLowerCase();
@@ -479,8 +497,9 @@ final class RegistrationGate {
         }
 
         Kind kind = request.dispatchOnly() ? Kind.CLEARED : Kind.CONFIRMED;
-        Entry entry = ledger().append(request.entry(kind).withToken(request.token())
-                .withOverlaps(attempt.overlaps()));
+        Entry entry = ledger().consume(request.token(),
+                request.entry(kind, clock.instant()).withOverlaps(attempt.overlaps()));
+        if (entry == null) return invalidConfirmation(request, USED_TOKEN, candidates);
         ObjectNode body = baseBody(request, true, null, null, candidates);
         body.put("registrationRecordId", entry.id());
         if (request.dispatchOnly()) body.put("cleared", true);
@@ -490,10 +509,18 @@ final class RegistrationGate {
     }
 
     /**
+     * Refuses a second call whose token cannot confirm the registration.
+     */
+    private Decision invalidConfirmation(Request request, String problem, List<Overlap> candidates) {
+        return refuse(request, "invalid-confirmation", problem
+                + " Call workstream_register again without a token to start over.", candidates);
+    }
+
+    /**
      * Records and announces a refusal.
      */
     private Decision refuse(Request request, String code, String message, List<Overlap> overlaps) {
-        Entry entry = ledger().append(request.entry(Kind.REFUSED).withRefusal(code, message)
+        Entry entry = ledger().append(request.entry(Kind.REFUSED, clock.instant()).withRefusal(code, message)
                 .withOverlaps(ids(overlaps)).withToken(request.token()));
         ObjectNode body = baseBody(request, false, code, message, overlaps);
         body.put("registrationRecordId", entry.id());

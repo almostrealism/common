@@ -700,7 +700,7 @@ channel). The gate then answers, in order:
 | `justification-too-short` | The justification has fewer than 40 characters |
 | `workstream-cap` | The workspace already has 20 non-archived workstreams. The refusal lists the oldest and idlest, and nothing the caller sends lifts it |
 | `duplicate-work` | Any of the following holds, and no owner override exists for exactly this repository and branch:<br>- the justification, plan instructions or planning document names a non-archived feature workstream (its id, an 8-character prefix of the id, or its branch) or a tracker task linked to one<br>- the planning document belongs to another non-archived workstream on the repository<br>- a feature workstream on the repository shares two words of the branch's project tag and ran a job in the last 14 days |
-| `confirmation-required` | A first call with none of the above. The answer carries `confirmationToken` (valid for one hour, once, for the same caller, branch, repository and justification) and `mustAccountFor` |
+| `confirmation-required` | A first call with none of the above. The answer carries `confirmationToken` (valid for one hour, once — two concurrent calls with one token cannot both succeed — for the same caller, branch, repository and justification; the caller is compared by its token label, ignoring the client-sent session id) and `mustAccountFor` |
 | `invalid-confirmation`, `statement-incomplete` | The token does not match, or the statement does not name every workstream in `mustAccountFor` |
 
 Every refusal is a `409` that carries the following, and a confirmed

@@ -1056,7 +1056,10 @@ final class WorkstreamRegistrationHandler {
         log.accept("Registered workstream via API: " + workstream.getWorkstreamId()
             + " (branch=" + defaultBranch + ", channel=" + channelName + ")");
 
-        if (gate != null) gate.recordCreated(body, workstream, decision);
+        if (gate != null && !gate.recordCreated(body, workstream, decision)) {
+            log.accept("Registration ledger write failed for " + workstream.getWorkstreamId()
+                + "; the workstream is registered but its creation is not in the ledger");
+        }
         Registration created = Registration.created(workstream, channelId, channelName);
         return decision == null ? created : created.withGateAnswer(decision.body());
     }

@@ -258,6 +258,26 @@ public final class RegistrationLedger implements ConsoleFeatures {
     }
 
     /**
+     * Consumes the confirmation token {@code token}: when an
+     * {@link Kind#ATTEMPT} issued it and nothing has consumed it yet, appends
+     * {@code consumption} carrying the token's hash, in one step with the
+     * check, so two concurrent calls presenting one token cannot both succeed.
+     *
+     * @param token       the confirmation token presented
+     * @param consumption the {@link Kind#CONFIRMED} or {@link Kind#CLEARED} entry to record
+     * @return the recorded entry, or {@code null} when the token was not pending
+     * @throws IllegalArgumentException when {@code consumption} is not a consuming kind
+     * @throws IllegalStateException    when the entry could not be written
+     */
+    public synchronized Entry consume(String token, Entry consumption) {
+        if (consumption.kind() != Kind.CONFIRMED && consumption.kind() != Kind.CLEARED) {
+            throw new IllegalArgumentException("A token is consumed only by a confirmed or cleared entry");
+        }
+        if (pendingAttempt(token) == null) return null;
+        return append(consumption.withToken(token));
+    }
+
+    /**
      * Returns the owner override for {@code (repoUrl, branch)} that no
      * registration has used yet, or {@code null}. An override is used by the
      * {@link Kind#CREATED} or {@link Kind#CLEARED} entry that names its id in
@@ -371,6 +391,25 @@ public final class RegistrationLedger implements ConsoleFeatures {
         public static Entry of(Kind kind) {
             return new Entry(UUID.randomUUID().toString(), Instant.now(), kind, UNATTRIBUTED,
                     null, null, null, null, null, null, null, List.of(), null, null, null, null);
+        }
+
+        /**
+         * Returns whether {@code otherCaller} is the caller this entry was
+         * recorded for, comparing only the verified token label. ar-manager
+         * appends the client-sent MCP session id after a {@code #}; that part
+         * is not authenticated, so no check may key on it.
+         *
+         * @param otherCaller the caller identity to compare, or {@code null}
+         * @return {@code true} when both carry the same verified label
+         */
+        public boolean sameCaller(String otherCaller) {
+            return caller != null && otherCaller != null && verifiedLabel(caller).equals(verifiedLabel(otherCaller));
+        }
+
+        /** Returns {@code identity} without its unauthenticated {@code #<session>} suffix. */
+        private static String verifiedLabel(String identity) {
+            int hash = identity.indexOf('#');
+            return hash < 0 ? identity : identity.substring(0, hash);
         }
 
         /** Returns a copy recorded at {@code value}. */
