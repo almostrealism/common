@@ -29,8 +29,9 @@ import java.util.Locale;
  * a constant here (returning a {@code Node} subtype that overrides the launch seam)
  * rather than threading a type switch through {@link NodeGroup}.</p>
  *
- * <p>The native kind runs jobs in-process on the host the Server runs on, so the
- * host's {@link AutomaticLabel} values (platform, hostname) describe it. A container
+ * <p>The native kind runs jobs in-process on the host the Server runs on, and the
+ * account kind runs them as another account of that host, so the host's
+ * {@link AutomaticLabel} values (platform, hostname, gpu) describe both. A container
  * kind runs jobs in an image whose platform is a property of that image rather than
  * of the host, so {@link #describesHost()} returns {@code false} for it and the
  * host's automatic labels are not copied onto it.</p>

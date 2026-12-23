@@ -179,8 +179,10 @@ int nextToken = generator.next();
 ```java
 import org.almostrealism.ml.qwen3.Qwen3Tokenizer;
 
-// Load tokenizer
+// Load tokenizer from an exported tokenizer.bin (merges.txt beside it)...
 Qwen3Tokenizer tokenizer = new Qwen3Tokenizer("/path/to/tokenizer.bin");
+// ...or from a Hugging Face checkpoint directory (vocab.json, merges.txt, tokenizer_config.json)
+Qwen3Tokenizer fromCheckpoint = Qwen3Tokenizer.fromCheckpoint("/path/to/checkpoint");
 
 // Encode text to token IDs (addBos, addEos)
 String text = "Hello, world!";
@@ -284,6 +286,7 @@ public class StateDictionary implements WeightGroup, Destroyable {
     public PackedCollection require(String key);   // fails, naming the closest keys
     public StateDictionary group(String name);     // non-owning view of the keys under name
     public List<String> members();                 // first segments of the keys (layers numerically)
+    public CollectionProducer stacked(String key); // (WeightGroup) each member's weight key as rows of one producer
 
     @Override
     public void destroy();  // Cleanup resources
@@ -353,6 +356,16 @@ public interface AttentionFeatures extends SequenceAttentionFeatures {  // -> Ro
 }
 ```
 
+`linearAttention(batchSize, dim, heads, dimHead, inputChannels, rows, cols)`, the attention a U-Net
+applies to a `[batch, dim, rows, cols]` feature map, is the `linear_attention` layer of
+`/pdsl/linear_attention.pdsl`. A 1x1 convolution projects the map to queries, keys and values;
+each query is a softmax over its head's features, scaled by `1 / sqrt(dimHead)`, and each key
+feature a softmax over the positions; the keys and values meet in a `[dimHead, dimHead]` context
+per head, which every position reads through its query; a 1x1 convolution with bias projects the
+heads back to `dim` channels, and each sample's whole map is normalized on its own. The method
+creates the convolutions' random weights and the normalization's ones and zeros, and rejects an
+`inputChannels` other than `dim`. The shorter overloads default to four heads of 32 features.
+
 ### TransformerBlockFeatures
 
 `TransformerBlockFeatures` (extends `AttentionFeatures`) assembles complete pre-norm
@@ -417,6 +430,8 @@ public class AutoregressiveModel<T> implements Destroyable {
     public void setTemperature(double temperature);
     public void setTopP(double topP);  // nucleus sampling threshold in (0, 1]; default 1.0
     public T next();  // Generate next token
+    // reset, feed the prompt, then generate until limit tokens or one that stop accepts (included)
+    public List<T> generate(T[] prompt, int limit, Predicate<T> stop);
 }
 ```
 

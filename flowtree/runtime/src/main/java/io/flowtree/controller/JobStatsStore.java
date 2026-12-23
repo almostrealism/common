@@ -17,6 +17,7 @@
 package io.flowtree.controller;
 
 import io.flowtree.jobs.BlockReport;
+import io.flowtree.jobs.BranchRefusal;
 import io.flowtree.jobs.CodingAgentJobEvent;
 import io.flowtree.jobs.JobCompletionEvent;
 import org.almostrealism.io.Truncation;
@@ -71,6 +72,12 @@ public class JobStatsStore extends ControllerDatabase {
      */
     private JobBreakdownRecorder breakdownRecorder;
     /**
+     * Records and reads terminal jobs' structured outcomes (block reports,
+     * rescues, validation refusals). Recreated with the connection, as
+     * {@link #breakdownRecorder} is.
+     */
+    private JobOutcomeRecords outcomeRecords;
+    /**
      * Trigger reasons registered before the job_timing row exists, applied
      * on the next {@link #recordJobStarted} call. The completion-listener
      * fan-out calls {@link #setTriggerReason(String, String)} immediately
@@ -103,6 +110,7 @@ public class JobStatsStore extends ControllerDatabase {
             stmt.execute(JobTimingSchema.CREATE_RUNNER_COST_TABLE);
             stmt.execute(JobTimingSchema.CREATE_MODEL_COST_TABLE);
             stmt.execute(JobTimingSchema.CREATE_TOKEN_TABLE);
+            stmt.execute(JobTimingSchema.CREATE_RESCUE_PATCH_TABLE);
         }
         addColumns(JobTimingSchema.MIGRATIONS);
 
@@ -119,6 +127,7 @@ public class JobStatsStore extends ControllerDatabase {
         weeklyStatsAggregator = new WeeklyStatsAggregator(connection());
         windowStatsAggregator = new WindowStatsAggregator(connection());
         breakdownRecorder = new JobBreakdownRecorder(connection());
+        outcomeRecords = new JobOutcomeRecords(connection());
     }
 
     /**
@@ -131,6 +140,7 @@ public class JobStatsStore extends ControllerDatabase {
         weeklyStatsAggregator = null;
         windowStatsAggregator = null;
         breakdownRecorder = null;
+        outcomeRecords = null;
     }
 
     /**
@@ -297,7 +307,8 @@ public class JobStatsStore extends ControllerDatabase {
      *
      * @param jobId          the job identifier (the factory task ID)
      * @param triggerReason  one of {@code "manual"}, {@code "auto_resolve"},
-     *                        or {@code "completion_listener"}; {@code null} or
+     *                        {@code "completion_listener"}, or
+     *                        {@code "blocked_rerun"}; {@code null} or
      *                        empty clears any pending reason
      */
     public synchronized void setTriggerReason(String jobId, String triggerReason) {
@@ -483,9 +494,7 @@ public class JobStatsStore extends ControllerDatabase {
             event.getPermissionDenials(),
             event.getTargetBranch(), event.getCommitHash(),
             event.getPullRequestUrl(), event.getErrorMessage());
-        if (event.getBlockedCategory() != null) {
-            recordBlockedFields(event);
-        }
+        if (outcomeRecords != null) outcomeRecords.record(event);
         recordRunnerCosts(event.getJobId(), event.getCostByRunner());
         recordModelCosts(event.getJobId(), event.getCostByModel());
         recordTokens(event.getJobId(), event.getInputTokens(), event.getOutputTokens(),
@@ -493,26 +502,36 @@ public class JobStatsStore extends ControllerDatabase {
     }
 
     /**
-     * Persists the structured block fields of a {@link Status#BLOCKED} event so
-     * {@code getJob}/{@code getRecentJobs} can report its category and detail
-     * after the in-memory event has aged out or the controller has restarted.
-     * The base row (status, {@code error_message} carrying the human summary)
-     * is written by {@link #recordJobCompleted}; this refines it.
+     * Returns the rescue patch the controller keeps for a job whose rescue
+     * could not be pushed; see {@link JobOutcomeRecords}.
      *
-     * @param event the blocked completion event
+     * @param jobId the job identifier
+     * @return the patch bytes, or {@code null} when none is kept or the store is closed
      */
-    private void recordBlockedFields(JobCompletionEvent event) {
-        try (PreparedStatement ps = connection().prepareStatement(
-                "UPDATE job_timing SET blocked_category = ?, blocked_detail = ?, "
-                + "blocked_verified = ? WHERE job_id = ?")) {
-            ps.setString(1, truncate(event.getBlockedCategory(), 32));
-            ps.setString(2, truncate(event.getBlockedDetail(), 2000));
-            ps.setBoolean(3, event.isBlockedVerified());
-            ps.setString(4, event.getJobId());
-            ps.executeUpdate();
-        } catch (SQLException e) {
-            warn("Failed to record blocked fields: " + e.getMessage());
-        }
+    public synchronized byte[] getRescuePatch(String jobId) {
+        return outcomeRecords == null ? null : outcomeRecords.rescuePatch(jobId);
+    }
+
+    /**
+     * Returns the change-validation refusal standing on a workstream's branch:
+     * the latest refused job's, unless a job succeeded after it.
+     *
+     * @param workstreamId the workstream identifier
+     * @return the standing refusal, or {@code null} when none stands or the store is closed
+     */
+    public synchronized BranchRefusal getStandingRefusal(String workstreamId) {
+        return outcomeRecords == null ? null : outcomeRecords.standingRefusal(workstreamId);
+    }
+
+    /**
+     * Returns a workstream's rescued jobs, newest first; see
+     * {@link JobOutcomeRecords#rescues(String)}.
+     *
+     * @param workstreamId the workstream identifier
+     * @return the rescues; empty when none or the store is closed
+     */
+    public synchronized List<RescuedJob> getRescues(String workstreamId) {
+        return outcomeRecords == null ? List.of() : outcomeRecords.rescues(workstreamId);
     }
 
     /**
@@ -1171,6 +1190,7 @@ public class JobStatsStore extends ControllerDatabase {
         if (pullRequestUrl != null) {
             event.withPullRequestUrl(pullRequestUrl);
         }
+        if (outcomeRecords != null) outcomeRecords.restore(rs, event);
 
         event.setTotalCostUsd(rs.getDouble("cost_usd"));
         event.setCostByRunner(queryCostForJob(jobId, "job_runner_cost", "runner"));

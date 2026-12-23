@@ -26,6 +26,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -66,7 +67,7 @@ import java.util.Set;
  *
  * <h2>When it runs</h2>
  * <p>Only for a job whose work changed something: the working-tree fingerprint
- * after the job differs from the one {@link #recordPreWorkState()} took
+ * after the job differs from the one {@link #recordPreWorkState(WorkingTreeBaseline)} took
  * before {@link GitManagedJob#doWork()}, or {@code HEAD} moved because the job
  * committed locally and then failed to publish that commit. A job that fails
  * before its work starts, or whose work changed nothing, creates nothing. The one excluded
@@ -88,23 +89,27 @@ class WorkingTreeRescue implements ConsoleFeatures {
     /** Directory, beside the working directory, that holds rescue patches. */
     static final String PATCH_DIRECTORY = "flowtree-rescue";
 
+    /**
+     * The largest rescue patch sent to the controller on the completion event.
+     * A larger one stays on the agent host only, so a pathological tree cannot
+     * turn a status post into a bulk upload.
+     */
+    static final long MAX_TRANSPORTED_PATCH_BYTES = 4L * 1024 * 1024;
+
     /** The job whose work this preserves. */
     private final GitManagedJob job;
 
-    /** Whether {@link #recordPreWorkState()} ran, meaning the job's work started. */
-    private boolean workStarted;
-
-    /** The working-tree fingerprint before the work, or {@code null} if it could not be taken. */
-    private String preWorkFingerprint;
-
-    /** The commit {@code HEAD} named before the work, or {@code null} if it could not be read. */
-    private String preWorkHead;
+    /** The repositories' state when the job's work started, or {@code null} until it starts. */
+    private WorkingTreeBaseline preWork;
 
     /** Where the work was preserved, or {@code null} when nothing was rescued. */
     private String location;
 
     /** How a person retrieves and accepts the rescued work, or {@code null}. */
     private String instructions;
+
+    /** The rescue patch, Base64-encoded, when the work was saved as one small enough to send; else {@code null}. */
+    private String patchContent;
 
     /**
      * Creates the rescue for {@code job}.
@@ -116,39 +121,14 @@ class WorkingTreeRescue implements ConsoleFeatures {
     }
 
     /**
-     * Records the working tree's state before the job's work starts, so that
+     * Records the state the job's work starts from, so that
      * {@link #preserve(String)} can tell work the job produced from state the
      * harness set up (an in-progress merge, for instance).
-     */
-    void recordPreWorkState() {
-        workStarted = true;
-        try {
-            preWorkFingerprint = GitOperations.fingerprintUncommittedState(job.getWorkingDirectory());
-        } catch (IOException e) {
-            warn("Could not fingerprint the working tree before the job's work: " + e.getMessage());
-            preWorkFingerprint = null;
-        }
-        preWorkHead = currentHead();
-    }
-
-    /**
-     * Returns the commit {@code HEAD} names in the job's working tree, or
-     * {@code null} when it cannot be read (an unborn branch, an unreadable
-     * repository, an interrupted query).
      *
-     * @return the {@code HEAD} commit hash, or {@code null}
+     * @param baseline the job's repositories as the work found them
      */
-    private String currentHead() {
-        try {
-            GitOperations.Result head = job.gitOperations(job.getWorkingDirectory())
-                    .executeForResult("rev-parse", "--verify", "HEAD");
-            return head.succeeded() ? head.output().trim() : null;
-        } catch (IOException e) {
-            return null;
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return null;
-        }
+    void recordPreWorkState(WorkingTreeBaseline baseline) {
+        preWork = baseline;
     }
 
     /**
@@ -169,6 +149,7 @@ class WorkingTreeRescue implements ConsoleFeatures {
     void describe(JobCompletionEvent event) {
         if (location != null) {
             event.withRescue(location, instructions);
+            event.withRescuePatch(patchContent);
         }
     }
 
@@ -198,10 +179,9 @@ class WorkingTreeRescue implements ConsoleFeatures {
      * harness did not revert that work as tampering.
      *
      * @return {@code true} when the working tree should be rescued
-     * @throws IOException if the working tree cannot be read
      */
-    private boolean shouldRescue() throws IOException {
-        if (!workStarted || job.getTargetBranch() == null || job.getTargetBranch().isEmpty()
+    private boolean shouldRescue() {
+        if (preWork == null || job.getTargetBranch() == null || job.getTargetBranch().isEmpty()
                 || job.getWorkingDirectory() == null || job.getTaskId() == null
                 || !job.performsGitOperations() || job.isDryRun()) {
             return false;
@@ -210,13 +190,8 @@ class WorkingTreeRescue implements ConsoleFeatures {
             log("Not rescuing: the job's changes were reverted as git tampering");
             return false;
         }
-        String now = GitOperations.fingerprintUncommittedState(job.getWorkingDirectory());
-        if (preWorkFingerprint == null || !preWorkFingerprint.equals(now)) {
-            return true;
-        }
         // A moved HEAD is an unpublished local commit; see the class javadoc.
-        String head = currentHead();
-        return preWorkHead != null && head != null && !preWorkHead.equals(head);
+        return preWork.changed(job.getWorkingDirectory());
     }
 
     /**
@@ -366,7 +341,9 @@ class WorkingTreeRescue implements ConsoleFeatures {
 
     /**
      * Builds the rescue commit's message: the agent's own message, when it
-     * can be read, followed by the failure and the findings.
+     * can be read, followed by the failure, the validation refusal that failed
+     * the job (its rule, refused paths and message) when there was one, and the
+     * findings.
      *
      * @param failure   how the job failed
      * @param mergeHead the commit being merged, or {@code null}
@@ -391,6 +368,10 @@ class WorkingTreeRescue implements ConsoleFeatures {
                     .append(TestMethodProtection.shortSha(mergeHead));
         }
         text.append(". Nothing reviewed or committed it.");
+        ValidationRefusal refusal = job.workOutcome().refusal();
+        if (refusal != null) {
+            text.append("\n\nChange validation refused this work. ").append(refusal.describe());
+        }
         for (String note : notes) {
             text.append("\n- ").append(note);
         }
@@ -409,7 +390,7 @@ class WorkingTreeRescue implements ConsoleFeatures {
      * either of which can leave a patch that does not apply.</p>
      *
      * <p>The patch is a diff from the pre-work {@code HEAD} (see
-     * {@link #recordPreWorkState()}), not the current one. When the job
+     * {@link #recordPreWorkState(WorkingTreeBaseline)}), not the current one. When the job
      * committed its work locally and only the push failed, {@code HEAD} is
      * already that unpublished commit and the rescue commit shares its tree, so
      * a diff against the current {@code HEAD} would be empty and recover
@@ -447,14 +428,22 @@ class WorkingTreeRescue implements ConsoleFeatures {
                 PATCH_DIRECTORY + File.separator + job.getTaskId() + ".patch");
         Files.createDirectories(patch.getParentFile().toPath());
         // git writes the file itself so its exact bytes survive; see the javadoc.
+        String preWorkHead = preWork.headOf(job.getWorkingDirectory());
         String patchBase = preWorkHead != null ? preWorkHead : "HEAD";
         git.executeForResult("diff", "--binary", "--output=" + patch.getAbsolutePath(),
                 patchBase, commit).requireSuccess();
         location = patch.getAbsolutePath();
+        long size = Files.size(patch.toPath());
+        patchContent = size <= MAX_TRANSPORTED_PATCH_BYTES
+                ? Base64.getEncoder().encodeToString(Files.readAllBytes(patch.toPath())) : null;
         instructions = "The job's work could not be pushed, so it was saved on the agent host as "
                 + location + " (a patch against " + job.getTargetBranch() + ") and as the local ref"
                 + " refs/rescue/" + job.getTaskId() + " (commit " + sha + ") in "
-                + job.getWorkingDirectory() + ".";
+                + job.getWorkingDirectory() + "."
+                + (patchContent != null
+                        ? " A copy travels with this job's record; the controller serves it at "
+                                + JobCompletionEvent.rescuePatchPath(job.getTaskId()) + "."
+                        : " The patch is " + size + " bytes, too large to send to the controller.");
         log("Rescued the working tree to " + location);
     }
 

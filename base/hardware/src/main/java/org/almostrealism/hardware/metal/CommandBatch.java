@@ -16,7 +16,7 @@
 
 package org.almostrealism.hardware.metal;
 
-import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.error.Try;
 import io.almostrealism.streams.LatchSemaphore;
 import io.almostrealism.streams.Semaphore;
 
@@ -380,12 +380,12 @@ final class CommandBatch {
 	/**
 	 * Drops, and then notifies, every listener registered with {@link #whenFinished(Runnable)}.
 	 * Every listener is notified even if an earlier one fails, since a dropped listener is never
-	 * notified again; the first failure is rethrown afterwards (see {@link Destroyable#releaseAll}).
+	 * notified again; the first failure is rethrown afterwards (see {@link Try#runAll}).
 	 */
 	private void notifyFinished() {
 		List<Runnable> listeners = new ArrayList<>(onFinishedListeners);
 		onFinishedListeners.clear();
-		Destroyable.releaseAll(listeners);
+		Try.runAll(listeners);
 	}
 
 	/**
@@ -394,7 +394,7 @@ final class CommandBatch {
 	 * releasing its command buffer unless a thread still waits on it. Every listener and callback
 	 * runs and the buffer is released even if one of them fails; the first failure is rethrown
 	 * afterwards (see
-	 * {@link Destroyable#releaseAll}). The callbacks are dropped once they have run, so that
+	 * {@link Try#runAll}). The callbacks are dropped once they have run, so that
 	 * whatever they refer to is not kept reachable by something that outlives the drain, such as
 	 * the callback of a bridge whose foreign work settles only after the batch failed.
 	 * Executor-thread only.
@@ -405,7 +405,7 @@ final class CommandBatch {
 		drains.addAll(onComplete);
 
 		try {
-			Destroyable.releaseAll(drains, this::drained);
+			Try.runAll(drains, this::drained);
 		} finally {
 			onComplete.clear();
 		}
