@@ -559,8 +559,7 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
      * dependent, rather than to a duplicate registered for {@code repoUrl}
      * itself. The repository comparison is by identity (see
      * {@link Workstream#dependsOnRepo(String)}), so SSH/HTTPS/{@code .git}
-     * spellings match. Archived workstreams are skipped so an archived
-     * downstream workstream never suppresses a fresh registration.</p>
+     * spellings match. Archived workstreams are skipped.</p>
      *
      * @param branch  the branch name to match
      * @param repoUrl the repository URL to find among dependent repos
@@ -579,9 +578,7 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
      * <p>Where {@link #findWorkstreamByBranchAndDependentRepo} yields only the
      * first such workstream, this yields all of them so a caller can choose
      * among several downstream workstreams that depend on {@code repoUrl} and
-     * share the branch — the registration path reuses whichever still carries a
-     * live companion pull request rather than being bound to the first match.
-     * The matching rules are identical: identity-based repository comparison
+     * share the branch. The matching rules are identical: identity-based repository comparison
      * (see {@link Workstream#dependsOnRepo(String)}) and archived workstreams
      * skipped.</p>
      *

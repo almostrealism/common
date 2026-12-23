@@ -526,10 +526,10 @@ public final class NotifierRegistry {
      * <p>This is the first-match convenience over
      * {@link #findAllByBranchAndDependentRepo(String, String)}: it recognises
      * that the branch is already covered by a workstream whose primary repo is
-     * a downstream repository depending on {@code repoUrl}. Registration uses
-     * the plural variant instead, because when several downstream workstreams
-     * share the branch it must examine all of them rather than only the first.
-     * Archived candidates are excluded here, in the lookup, so the existing
+     * a downstream repository depending on {@code repoUrl}. Registration does
+     * not use it: it decides a companion branch's owner with
+     * {@link #findAllCommittingToBranch(String, String)}, which also reports
+     * archived owners. Archived candidates are excluded here, in the lookup, so the existing
      * {@link #findByBranchAndRepo(String, String)} contract is unchanged.</p>
      *
      * @param branch  the branch name to match
@@ -537,6 +537,7 @@ public final class NotifierRegistry {
      * @return the first matching workstream, or {@code null} if none matches
      */
     public Workstream findByBranchAndDependentRepo(String branch, String repoUrl) {
+        // TODO(review): no production caller remains; this and findAllByBranchAndDependentRepo are test-only now.
         if (!byWorkspace.isEmpty()) {
             for (SlackNotifier n : byWorkspace.values()) {
                 Workstream w = n.findWorkstreamByBranchAndDependentRepo(branch, repoUrl);
@@ -554,11 +555,11 @@ public final class NotifierRegistry {
      * among its dependent repositories.
      *
      * <p>Where {@link #findByBranchAndDependentRepo(String, String)} returns
-     * only the first match, this returns all of them. Registration uses it so
-     * that when several downstream workstreams depend on {@code repoUrl} and
-     * share the branch, it can reuse whichever still carries a live companion
-     * pull request rather than being bound to whichever happens to be found
-     * first. Archived candidates are excluded in the per-notifier lookup.</p>
+     * only the first match, this returns all of them. Archived candidates are
+     * excluded in the per-notifier lookup. Registration decides a companion
+     * branch's owner with {@link #findAllCommittingToBranch(String, String)}
+     * instead, which keeps archived owners so it can refuse rather than
+     * register a second workstream beside them.</p>
      *
      * @param branch  the branch name to match
      * @param repoUrl the repository URL to find among dependent repos

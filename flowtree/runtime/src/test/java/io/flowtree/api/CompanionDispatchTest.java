@@ -221,6 +221,45 @@ public class CompanionDispatchTest extends FlowTreeApiSubmitTestBase {
     }
 
     /**
+     * Explicit-owner path: a submission that names the stray by
+     * {@code workstreamId} is not refused as ambiguous, but while the owner,
+     * which commits to the same branch, has a job in flight it is skipped,
+     * naming that job and not reporting a companion match.
+     */
+    @Test(timeout = 15000)
+    public void explicitSubmissionIsSkippedWhileAPeerHasAJobInFlight() throws IOException {
+        notifier.registerWorkstream(workstream("ws-stray", COMPANION_REPO));
+        inFlight.put("ws-owner", List.of("job-owner"));
+
+        JsonNode response = ok(submitCompanion(",\"workstreamId\":\"ws-stray\""));
+
+        assertTrue(response.toString(), response.get("skipped").asBoolean());
+        assertTrue(response.get("inFlight").asBoolean());
+        Assert.assertEquals(List.of("job-owner"),
+                MAPPER.convertValue(response.get("inFlightJobIds"), List.class));
+        assertFalse("the stray is not a companion match", response.has("matchedAsDependentRepo"));
+        assertTrue(server.queued.isEmpty());
+    }
+
+    /**
+     * Explicit-owner path with nothing in flight: a submission that names the
+     * stray by {@code workstreamId} is dispatched on it as an ordinary job, in
+     * the stray's own checkout, and is not reported as companion work.
+     */
+    @Test(timeout = 15000)
+    public void explicitSubmissionBesideAnIdlePeerIsDispatchedAsAnOrdinaryJob() throws IOException {
+        notifier.registerWorkstream(workstream("ws-stray", COMPANION_REPO));
+
+        JsonNode response = ok(submitCompanion(",\"workstreamId\":\"ws-stray\""));
+
+        assertFalse(response.toString(), response.has("skipped"));
+        Assert.assertEquals("ws-stray", response.get("workstreamId").asText());
+        assertFalse(response.has("companionDispatch"));
+        Assert.assertEquals(1, server.queued.size());
+        Assert.assertEquals(COMPANION_REPO, ((CodingAgentJobFactory) server.queued.get(0)).getRepoUrl());
+    }
+
+    /**
      * Plan-implementation path: registering the companion branch with a
      * planning document resolves to the owner and neither creates a workstream
      * nor changes the owner.
