@@ -22,6 +22,7 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.Console;
 import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.dsl.PdslNode;
+import org.almostrealism.dsl.PdslTrace;
 import org.almostrealism.model.Block;
 import org.almostrealism.studio.arrange.MixdownManager;
 import org.almostrealism.studio.arrange.MixdownManagerPdslAdapter;
@@ -120,7 +121,18 @@ public final class MixdownRoutingResolver {
 	 * @return a new loader
 	 */
 	public static PdslLoader newLoader() {
-		return new PdslLoader(AudioDspPrimitives::registerWith);
+		return newLoader(null);
+	}
+
+	/**
+	 * Creates a loader with the audio primitives registered that records one processing run into
+	 * {@code trace}. A traced loader builds exactly what an untraced one does; it is single-run.
+	 *
+	 * @param trace the trace to record into, or {@code null} for an ordinary loader
+	 * @return a new loader
+	 */
+	public static PdslLoader newLoader(PdslTrace trace) {
+		return new PdslLoader(AudioDspPrimitives::registerWith, trace);
 	}
 
 	/**

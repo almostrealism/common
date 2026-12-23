@@ -16,6 +16,9 @@
 
 package org.almostrealism.ui;
 
+import org.almostrealism.dsl.PdslTrace;
+
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -62,6 +65,12 @@ public class PdslTraceEnvelope {
 	/** Depth step pushing a deeper parse item further back behind the text it came from. */
 	public static final double PARSE_DEPTH_STEP = 3.0;
 
+	/** The format marker every shared-visualisation envelope carries in its {@code schema} field. */
+	public static final String SCHEMA = "almostrealism-visualise";
+
+	/** The envelope {@code kind} of a PDSL trace. */
+	public static final String KIND = "pdsl-trace";
+
 	/** The stage ids, in pipeline order; the plane index of a stage is its position here, capped. */
 	private static final List<String> STAGE_PLANES =
 			List.of("source", "tokens", "parse", "interpreted", "built", "compiled");
@@ -103,6 +112,87 @@ public class PdslTraceEnvelope {
 		this.sourcePath = sourcePath;
 		this.attribution = attribution == null ? Map.of() : attribution;
 		build();
+	}
+
+	/**
+	 * Wraps a recorded trace in the complete shared-visualisation envelope a visualiser consumes:
+	 * the {@link #SCHEMA} format marker, the {@link #KIND} kind, the {@code generated} provenance
+	 * stamp ({@code commit}, {@code at}, {@code by}), the groups, nodes and typed edges with their
+	 * deterministic positions, and the trace's payload. Compiled operations are attributed to the
+	 * built records that produced them (see {@link #attribution(Map)}).
+	 *
+	 * <p>This is the in-process entry point for any caller that made a trace itself — a command
+	 * line tool or an application that embeds the visualiser — so that every producer emits the
+	 * same envelope. Only {@code generated.at} (the wall-clock time of the call) differs between
+	 * two envelopes of the same trace.</p>
+	 *
+	 * @param trace       the recorded trace
+	 * @param sourcePath  the traced document's repository-relative path for node source links, or
+	 *                    {@code null} for none
+	 * @param commit      the source commit of the export, or {@code null} for {@code "unknown"}
+	 * @param producer    the name of the producer, stamped into {@code generated.by}
+	 * @return the envelope as a map of plain JSON values
+	 */
+	public static Map<String, Object> wrap(PdslTrace trace, String sourcePath, String commit,
+										   String producer) {
+		Map<String, Object> payload = trace.toPayload();
+		PdslTraceEnvelope graph = new PdslTraceEnvelope(payload, sourcePath, attribution(payload));
+
+		Map<String, Object> generated = new LinkedHashMap<>();
+		generated.put("commit", commit == null ? "unknown" : commit);
+		generated.put("at", Instant.now().toString());
+		generated.put("by", producer);
+
+		Map<String, Object> envelope = new LinkedHashMap<>();
+		envelope.put("schema", SCHEMA);
+		envelope.put("kind", KIND);
+		envelope.put("generated", generated);
+		envelope.put("groups", graph.getGroups());
+		envelope.put("nodes", graph.getNodes());
+		envelope.put("edges", graph.getEdges());
+		envelope.put("payload", payload);
+		return envelope;
+	}
+
+	/**
+	 * Attributes compiled operations to built records by walking the leaf operations of the compiled
+	 * stage in pre-order alongside the leaf built records in build order, assigning each operation to
+	 * the record at the same position (V7, A6). Order-preserving rather than name-based, because layer
+	 * names repeat and no interface exposes a block-to-operation mapping; an operation past the last
+	 * built record is left unattributed. Returns an empty map when the trace carries no compiled stage.
+	 *
+	 * @param payload the {@code pdsl-trace} payload
+	 * @return operation id to the built-record id it is attributed to
+	 */
+	private static Map<String, String> attribution(Map<String, Object> payload) {
+		List<String> operations = new ArrayList<>();
+		List<String> built = new ArrayList<>();
+		for (Object stageObj : (List<Object>) payload.getOrDefault("stages", List.of())) {
+			Map<String, Object> stage = (Map<String, Object>) stageObj;
+			if ("compiled".equals(stage.get("id"))) {
+				collectLeafIds((List<Object>) stage.getOrDefault("items", List.of()), operations);
+			} else if ("built".equals(stage.get("id"))) {
+				collectLeafIds((List<Object>) stage.getOrDefault("items", List.of()), built);
+			}
+		}
+		Map<String, String> attribution = new LinkedHashMap<>();
+		for (int i = 0; i < operations.size() && i < built.size(); i++) {
+			attribution.put(operations.get(i), built.get(i));
+		}
+		return attribution;
+	}
+
+	/** Collects the ids of the leaf items (those with no children) of a stage, in pre-order. */
+	private static void collectLeafIds(List<Object> items, List<String> leaves) {
+		for (Object itemObj : items) {
+			Map<String, Object> item = (Map<String, Object>) itemObj;
+			List<Object> children = (List<Object>) item.getOrDefault("children", List.of());
+			if (children.isEmpty()) {
+				leaves.add((String) item.get("id"));
+			} else {
+				collectLeafIds(children, leaves);
+			}
+		}
 	}
 
 	/** Returns the stage groups. */

@@ -37,7 +37,6 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -78,7 +77,7 @@ public class PdslTraceCommand {
 	public static final String DEFAULT_OUT = "docs/visualise/data/pdsl-trace.json";
 
 	/** The envelope {@code kind} this command writes. */
-	public static final String KIND = "pdsl-trace";
+	public static final String KIND = PdslTraceEnvelope.KIND;
 
 	/** Shared JSON mapper for reading the binding file and writing the envelope. */
 	private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -287,9 +286,8 @@ public class PdslTraceCommand {
 	}
 
 	/**
-	 * Wraps a trace's payload in the shared visualisation envelope: the format marker, the
-	 * {@code pdsl-trace} kind, the provenance stamp, and the groups, nodes and typed edges with their
-	 * deterministic positions computed by {@link PdslTraceEnvelope}.
+	 * Wraps a trace in the shared visualisation envelope through {@link PdslTraceEnvelope#wrap},
+	 * stamping this command as the producer.
 	 *
 	 * @param trace      the recorded trace
 	 * @param sourcePath the document's repository-relative path for node source links, or {@code null}
@@ -297,64 +295,7 @@ public class PdslTraceCommand {
 	 * @return the envelope as a map of plain JSON values
 	 */
 	private static Map<String, Object> envelope(PdslTrace trace, String sourcePath, String commit) {
-		Map<String, Object> payload = trace.toPayload();
-		PdslTraceEnvelope graph = new PdslTraceEnvelope(payload, sourcePath, attribution(payload));
-
-		Map<String, Object> generated = new LinkedHashMap<>();
-		generated.put("commit", commit == null ? "unknown" : commit);
-		generated.put("at", Instant.now().toString());
-		generated.put("by", PdslTraceCommand.class.getSimpleName());
-
-		Map<String, Object> envelope = new LinkedHashMap<>();
-		envelope.put("schema", "almostrealism-visualise");
-		envelope.put("kind", KIND);
-		envelope.put("generated", generated);
-		envelope.put("groups", graph.getGroups());
-		envelope.put("nodes", graph.getNodes());
-		envelope.put("edges", graph.getEdges());
-		envelope.put("payload", payload);
-		return envelope;
-	}
-
-	/**
-	 * Attributes compiled operations to built records by walking the leaf operations of the compiled
-	 * stage in pre-order alongside the leaf built records in build order, assigning each operation to
-	 * the record at the same position (V7, A6). Order-preserving rather than name-based, because layer
-	 * names repeat and no interface exposes a block-to-operation mapping; an operation past the last
-	 * built record is left unattributed. Returns an empty map when the trace carries no compiled stage.
-	 *
-	 * @param payload the {@code pdsl-trace} payload
-	 * @return operation id to the built-record id it is attributed to
-	 */
-	private static Map<String, String> attribution(Map<String, Object> payload) {
-		List<String> operations = new ArrayList<>();
-		List<String> built = new ArrayList<>();
-		for (Object stageObj : (List<Object>) payload.getOrDefault("stages", List.of())) {
-			Map<String, Object> stage = (Map<String, Object>) stageObj;
-			if ("compiled".equals(stage.get("id"))) {
-				collectLeafIds((List<Object>) stage.getOrDefault("items", List.of()), operations);
-			} else if ("built".equals(stage.get("id"))) {
-				collectLeafIds((List<Object>) stage.getOrDefault("items", List.of()), built);
-			}
-		}
-		Map<String, String> attribution = new LinkedHashMap<>();
-		for (int i = 0; i < operations.size() && i < built.size(); i++) {
-			attribution.put(operations.get(i), built.get(i));
-		}
-		return attribution;
-	}
-
-	/** Collects the ids of the leaf items (those with no children) of a stage, in pre-order. */
-	private static void collectLeafIds(List<Object> items, List<String> leaves) {
-		for (Object itemObj : items) {
-			Map<String, Object> item = (Map<String, Object>) itemObj;
-			List<Object> children = (List<Object>) item.getOrDefault("children", List.of());
-			if (children.isEmpty()) {
-				leaves.add((String) item.get("id"));
-			} else {
-				collectLeafIds(children, leaves);
-			}
-		}
+		return PdslTraceEnvelope.wrap(trace, sourcePath, commit, PdslTraceCommand.class.getSimpleName());
 	}
 
 	/**

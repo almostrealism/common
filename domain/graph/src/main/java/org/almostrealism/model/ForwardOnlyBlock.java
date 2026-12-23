@@ -80,4 +80,16 @@ public class ForwardOnlyBlock implements Block {
 	public Cell<PackedCollection> getBackward() {
 		return Cell.of((input, next) -> new OperationList());
 	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Destroys the wrapped block, which this adapter owns: without this, releasing a pipeline
+	 * that holds a forward-only stage would leave the wrapped layer's buffers allocated until
+	 * they were collected.</p>
+	 */
+	@Override
+	public void destroy() {
+		block.destroy();
+	}
 }

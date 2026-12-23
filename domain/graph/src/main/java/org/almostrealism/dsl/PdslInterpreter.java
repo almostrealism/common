@@ -1294,6 +1294,7 @@ public class PdslInterpreter {
 			// per-channel arguments resolve to whole banks, and bank-aware primitives
 			// apply them in a single computation. Any construct that cannot take the
 			// bank form rejects it, and the per-channel dispatch below applies instead.
+			int tracedRecords = trace == null ? 0 : trace.recordCount();
 			try {
 				PdslEnvironment bankEnv = new PdslEnvironment(env);
 				bankEnv.set("channel", ALL_CHANNELS);
@@ -1310,6 +1311,9 @@ public class PdslInterpreter {
 				Console.root().features(PdslInterpreter.class)
 						.log("forEachChannel vectorized=false channels=" + channels
 								+ " signalSize=" + signalSize + " cause=" + e.getMessage());
+				// The stages built before the rejection are discarded, so the trace must not
+				// keep the records (and the blocks) of the abandoned attempt
+				if (trace != null) trace.discardRecordsSince(tracedRecords);
 				// Fall through to per-channel dispatch.
 			}
 		}

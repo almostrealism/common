@@ -208,6 +208,27 @@ public class PdslTrace {
 	public boolean inStatement() { return !frames.isEmpty(); }
 
 	/**
+	 * Returns how many records the statement under construction (or, outside any statement, the
+	 * top-level built stage) holds so far: a mark for {@link #discardRecordsSince(int)}.
+	 *
+	 * @return the record count of the current sink
+	 */
+	public int recordCount() { return sink().size(); }
+
+	/**
+	 * Discards the records completed since {@link #recordCount()} returned {@code count}, for an
+	 * attempt the interpreter abandoned and rebuilt another way (such as a vectorized
+	 * {@code for each channel} body that was rejected part way). The abandoned blocks are not part
+	 * of the build, so the trace neither reports them nor keeps them reachable.
+	 *
+	 * @param count the record count to return to
+	 */
+	public void discardRecordsSince(int count) {
+		List<BlockRecord> records = sink();
+		if (count < records.size()) records.subList(count, records.size()).clear();
+	}
+
+	/**
 	 * Records the compiled stage from a compiled model.
 	 *
 	 * @param stage the compiled stage
