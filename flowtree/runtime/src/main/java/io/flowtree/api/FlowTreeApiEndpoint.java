@@ -157,7 +157,7 @@ import io.flowtree.submission.PhaseConfigResolver;
  * @see SlackNotifier
  * @see FlowTreeController
  */
-// TODO(review): file is approaching the 1600-line checkstyle FileLength hard limit (currently ~1580); plan a split into focused collaborators before it crosses the limit.
+// TODO(review): file is approaching the 1600-line checkstyle FileLength hard limit (currently ~1560); plan a split into focused collaborators before it crosses the limit.
 public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, StandardJob.SubmissionPath {
 
     /** Default port for the API endpoint. */

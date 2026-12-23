@@ -20,7 +20,6 @@ import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoHTTPD.IHTTPSession;
 import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.JsonFieldExtractor;
-import org.almostrealism.io.ConsoleFeatures;
 import io.flowtree.channel.ChannelRegistry;
 import io.flowtree.channel.ChannelSubscriptions;
 import io.flowtree.github.CiTrigger;
@@ -41,6 +40,7 @@ import io.flowtree.slack.NotifierRegistry;
 import io.flowtree.github.GitHubOrgs;
 import io.flowtree.github.GitHubProxyHandler;
 import io.flowtree.github.PullRequest;
+import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.ArrayList;
 import java.util.Collections;

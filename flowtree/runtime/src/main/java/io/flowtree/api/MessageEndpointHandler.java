@@ -21,8 +21,8 @@ import fi.iki.elonen.NanoHTTPD.IHTTPSession;
 import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.JsonFieldExtractor;
 import io.flowtree.github.GitHubProxyHandler;
-import org.almostrealism.io.ConsoleFeatures;
 import io.flowtree.channel.MemoryService;
+import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.function.BiConsumer;
 import io.flowtree.workstream.MailboxRegistry;

@@ -62,6 +62,19 @@ public class PhaseSwitchOverridesTest extends TestSuiteBase {
     }
 
     /**
+     * A body that names one switch changes only that switch: the factory
+     * starts with every switch on, and turning {@code useTmux} off leaves the
+     * other seven on.
+     */
+    @Test(timeout = 10000)
+    public void namedSwitchChangesOnlyItself() {
+        CodingAgentJobFactory factory = new CodingAgentJobFactory("prompt");
+        new PhaseSwitchOverrides(body(true)).applyTo(factory);
+        new PhaseSwitchOverrides("{\"prompt\":\"p\",\"useTmux\":false}").applyTo(factory);
+        assertEquals("true,true,true,true,true,true,false,true", state(factory));
+    }
+
+    /**
      * Builds a submission body naming every switch with the same value.
      *
      * @param value the value every switch carries

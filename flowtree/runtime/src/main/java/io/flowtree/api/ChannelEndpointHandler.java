@@ -21,9 +21,9 @@ import fi.iki.elonen.NanoHTTPD.IHTTPSession;
 import fi.iki.elonen.NanoHTTPD.Method;
 import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.JsonFieldExtractor;
-import io.flowtree.github.GitHubProxyHandler;
 import io.flowtree.channel.ChannelName;
 import io.flowtree.channel.ChannelRegistry;
+import io.flowtree.github.GitHubProxyHandler;
 import io.flowtree.slack.NotifierRegistry;
 
 import java.io.IOException;
