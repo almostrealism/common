@@ -413,6 +413,7 @@ public class DefaultComputer implements Computer<MemoryData>, ConsoleFeatures {
 				SystemUtils.getInt("AR_INSTRUCTION_CACHE_SIZE").orElse(500), 0.4);
 		this.instructionsCache.setEvictionListener(
 				(key, mgr) -> mgr.destroy());
+		// TODO(review): a static default set per instance means the last DefaultComputer constructed decides every pass
 		ProcessContextBase.setDefaultArgumentLimits(this::getArgumentLimit);
 	}
 

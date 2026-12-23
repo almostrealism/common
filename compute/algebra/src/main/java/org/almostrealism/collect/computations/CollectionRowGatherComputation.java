@@ -178,6 +178,7 @@ public class CollectionRowGatherComputation extends TraversableExpressionComputa
 	@Override
 	public Process<Process<?, ?>, Evaluable<? extends PackedCollection>> isolate(
 			Process<Process<?, ?>, Evaluable<? extends PackedCollection>> process) {
+		// TODO(review): a computed row index that is no isolation target is inlined into every selection and the choice
 		if ((isSelection() || isChoice()) && !process.isIsolationTarget(ProcessContext.base(process))) {
 			return process;
 		}

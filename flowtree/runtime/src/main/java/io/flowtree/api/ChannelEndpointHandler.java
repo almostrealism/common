@@ -28,6 +28,7 @@ import io.flowtree.slack.NotifierRegistry;
 import java.io.IOException;
 import java.util.List;
 import java.util.function.Function;
+import org.almostrealism.io.JsonString;
 
 /**
  * Serves the FlowTree memory channel registry for {@link FlowTreeApiEndpoint}.
@@ -82,21 +83,26 @@ final class ChannelEndpointHandler {
     /** The channel conversation handler, or {@code null} when none is open. */
     private final ChannelMessageHandler messages;
 
+    /** Run after a request sets a channel's archived flag, so ar-memory learns it. */
+    private final Runnable archivedChanged;
+
     /**
      * Creates a handler over a registry.
      *
-     * @param registry      the channel registry, or {@code null} when none is open
-     * @param notifiers     the workspace notifier registry, for subscriber counts
-     * @param messages      the channel conversation handler, or {@code null}
-     * @param readBody      body reader supplied by the parent endpoint
-     * @param errorResponse 400-error response factory
+     * @param registry        the channel registry, or {@code null} when none is open
+     * @param notifiers       the workspace notifier registry, for subscriber counts
+     * @param messages        the channel conversation handler, or {@code null}
+     * @param archivedChanged run after a request sets a channel's archived flag
+     * @param readBody        body reader supplied by the parent endpoint
+     * @param errorResponse   400-error response factory
      */
     ChannelEndpointHandler(ChannelRegistry registry, NotifierRegistry notifiers,
-                           ChannelMessageHandler messages,
+                           ChannelMessageHandler messages, Runnable archivedChanged,
                            Function<IHTTPSession, String> readBody,
                            Function<String, Response> errorResponse) {
         this.registry = registry;
         this.messages = messages;
+        this.archivedChanged = archivedChanged;
         this.notifiers = notifiers;
         this.readBody = readBody;
         this.errorResponse = errorResponse;
@@ -142,7 +148,7 @@ final class ChannelEndpointHandler {
             return errorResponse.apply(e.getMessage());
         } catch (IOException e) {
             return json(Response.Status.INTERNAL_ERROR,
-                    "{\"ok\":false,\"error\":" + FlowTreeApiEndpoint.escapeJsonValue(e.getMessage()) + "}");
+                    "{\"ok\":false,\"error\":" + new JsonString(e.getMessage()) + "}");
         }
     }
 
@@ -189,7 +195,7 @@ final class ChannelEndpointHandler {
             return json(Response.Status.OK, json.append("]}").toString());
         } catch (IOException e) {
             return json(Response.Status.INTERNAL_ERROR,
-                    "{\"ok\":false,\"error\":" + FlowTreeApiEndpoint.escapeJsonValue(e.getMessage()) + "}");
+                    "{\"ok\":false,\"error\":" + new JsonString(e.getMessage()) + "}");
         }
     }
 
@@ -202,7 +208,17 @@ final class ChannelEndpointHandler {
                 + ",\"archived\":" + result.channel().archived() + "}");
     }
 
-    /** Changes a channel's description or archived flag. */
+    /**
+     * Changes a channel's description or archived flag. Every request that
+     * sets the archived flag passes the registry's archived channels on to
+     * ar-memory, which refuses writes into an archived channel itself. The
+     * push follows each such update rather than only an observed change, so
+     * two concurrent updates of one channel cannot leave ar-memory holding
+     * the state of the update that finished first. The controller wires the
+     * push to {@link io.flowtree.channel.MemoryIntegration#requestPush()},
+     * which schedules it off the request thread, so the response never waits
+     * on ar-memory.
+     */
     private Response update(String workspaceId, ChannelName name, String body) throws IOException {
         String description = JsonFieldExtractor.hasField(body, "description")
                 ? JsonFieldExtractor.extractString(body, "description") : null;
@@ -211,9 +227,10 @@ final class ChannelEndpointHandler {
         ChannelRegistry.Channel channel = registry.update(workspaceId, name, description, archived);
         if (channel == null) {
             return json(Response.Status.NOT_FOUND, "{\"ok\":false,\"error\":"
-                    + FlowTreeApiEndpoint.escapeJsonValue("Unknown channel '" + name + "' in workspace '"
+                    + new JsonString("Unknown channel '" + name + "' in workspace '"
                     + workspaceId + "'") + "}");
         }
+        if (archived != null) archivedChanged.run();
         int subscribers = notifiers.subscribersOf(workspaceId, channel.name()).size();
         return json(Response.Status.OK, "{\"ok\":true,\"channel\":" + channel.toJson(subscribers) + "}");
     }
