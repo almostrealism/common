@@ -59,6 +59,7 @@ import io.almostrealism.scope.ScopeSettings;
  * @see LanguageOperations#atomicAccumulation(String, String)
  * @see WriteStatement
  */
+// TODO(review): reports no expression roots, so CompilationMeasurement omits its nodes; consider moving appendExpressionRoots to WriteStatement
 public class AtomicAccumulation<T> extends WriteStatement<T, AtomicAccumulation<T>> {
 
 	/**
