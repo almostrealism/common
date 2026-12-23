@@ -71,6 +71,10 @@ public class ShuffleRunLedgerTest extends TestSuiteBase {
 		ledger.record(new ShuffleRunLedger.Entry(REAL, 66.0, 160.0, "JNI", "platform", "2026-01-01T00:00:00Z"));
 
 		Assert.assertTrue(ledger.find(REAL).isPresent());
+		Assert.assertTrue(ledger.find(new ShuffleRunLedger.Key("real", -1, 3, "aa", "bb", 30, 10000, 0.275)).isPresent());
+		Assert.assertFalse(ledger.find(new ShuffleRunLedger.Key("weights", -1, 3, "aa", "bb", 30, 10000, 0.275)).isPresent());
+		Assert.assertFalse(ledger.find(new ShuffleRunLedger.Key("real", 0, 3, "aa", "bb", 30, 10000, 0.275)).isPresent());
+		Assert.assertFalse(ledger.find(new ShuffleRunLedger.Key("real", -1, 3, "aa", "bb", 30, 9999, 0.275)).isPresent());
 		Assert.assertFalse(ledger.find(new ShuffleRunLedger.Key("real", -1, 4, "aa", "bb", 30, 10000, 0.275)).isPresent());
 		Assert.assertFalse(ledger.find(new ShuffleRunLedger.Key("real", -1, 3, "ab", "bb", 30, 10000, 0.275)).isPresent());
 		Assert.assertFalse(ledger.find(new ShuffleRunLedger.Key("real", -1, 3, "aa", "bc", 30, 10000, 0.275)).isPresent());

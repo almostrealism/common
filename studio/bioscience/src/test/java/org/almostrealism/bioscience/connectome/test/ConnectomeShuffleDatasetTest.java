@@ -69,9 +69,10 @@ import java.util.stream.IntStream;
  *
  * <p>The shuffles are written by {@code connectome_csr.py --dataset flywire-630 --shuffle <mode>
  * --seed <s>} into {@code <mode>-<s>} directories of {@link #SHUFFLES_PROPERTY} (by default
- * {@link #SHUFFLES_DIRECTORY}). At about 6 minutes an experiment on Metal, the full weight control
- * takes about 11 hours and the degree report about 10, so these tests are long-running and excluded
- * from the pipeline profile; a missing dataset fails them on every host.
+ * {@link #SHUFFLES_DIRECTORY}). At 2 to 6 minutes an experiment on Metal, depending on the host,
+ * simulating the full weight control takes 4 to 11 hours and the degree report about as long, so
+ * these tests are long-running and excluded from the pipeline profile; a missing dataset fails them
+ * on every host. With a complete ledger (below) they simulate nothing and take a few minutes.
  * {@link #weightShuffleSample()} runs the same experiment on {@link #SAMPLE_REAL_RUNS} real run and
  * {@link #SAMPLE_SHUFFLES} shuffles, in about 25 minutes.</p>
  *
