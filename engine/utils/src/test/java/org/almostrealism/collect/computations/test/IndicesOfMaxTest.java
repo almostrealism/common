@@ -197,6 +197,45 @@ public class IndicesOfMaxTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A search for several positions read by a consumer gives the same positions whether it is
+	 * embedded in the consumer's kernel or isolated in its own. Without optimization, each output
+	 * element is computed by the search's per-element expression, which repeats the insertion for
+	 * its group and selects its own slot. With optimization, the search compiles to its own kernel.
+	 * The check covers both the maximum and the minimum over several groups with ties. The
+	 * groups are small because the embedded expression is the search unrolled per element, and
+	 * its size grows exponentially with the group size: that is why the optimizer isolates it.
+	 */
+	@Test(timeout = 120000)
+	public void embeddedSearchMatchesIsolatedSearch() {
+		int groups = 3;
+		int size = 6;
+		int k = 3;
+		PackedCollection values = integers(0, groups * size).multiply(5.0).mod(c(3.0))
+				.reshape(shape(groups, size)).evaluate();
+		PackedCollection negated = cp(values).minus().evaluate();
+
+		CollectionProducer largest = new IndexOfMaxComputation(cp(values).traverse(1), k);
+		CollectionProducer smallest = new IndexOfMinComputation(cp(values).traverse(1), k);
+		PackedCollection embeddedLargest = largest.add(c(100.0)).get().evaluate();
+		PackedCollection embeddedSmallest = smallest.add(c(100.0)).get().evaluate();
+		PackedCollection isolatedLargest = largest.add(c(100.0)).evaluate();
+		PackedCollection isolatedSmallest = smallest.add(c(100.0)).evaluate();
+
+		Assert.assertEquals(groups * k, embeddedLargest.getShape().getTotalSize());
+		for (int g = 0; g < groups; g++) {
+			int[] expectedLargest = hostSelection(values.range(shape(size), g * size), k);
+			int[] expectedSmallest = hostSelection(negated.range(shape(size), g * size), k);
+			for (int s = 0; s < k; s++) {
+				int i = g * k + s;
+				Assert.assertEquals(expectedLargest[s] + 100.0, embeddedLargest.toDouble(i), 0.0);
+				Assert.assertEquals(expectedLargest[s] + 100.0, isolatedLargest.toDouble(i), 0.0);
+				Assert.assertEquals(expectedSmallest[s] + 100.0, embeddedSmallest.toDouble(i), 0.0);
+				Assert.assertEquals(expectedSmallest[s] + 100.0, isolatedSmallest.toDouble(i), 0.0);
+			}
+		}
+	}
+
+	/**
 	 * Builds the rank grid that {@code indicesOfMax} used before it became one computation for
 	 * every {@code k}: the rank of each position is the number of positions holding a larger value
 	 * or an equal value at an earlier position, and slot {@code s} holds the position of rank
