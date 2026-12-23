@@ -65,11 +65,17 @@ final class JobThreads {
      * posted. Every call must be followed by {@link #record} for the same job,
      * whether or not the post succeeded. A {@code null} job ID is ignored.
      *
+     * <p>A job resubmitted under an ID that still has an entry starts a new
+     * announcement: the earlier thread is replaced, because the new submission
+     * message opens the thread its later events belong to. Keeping the old
+     * entry instead would let a completion racing the new post take the old
+     * thread and remove the entry, after which {@link #record} would keep the
+     * new thread for a finished job.</p>
+     *
      * @param jobId the job ID
      */
     void begin(String jobId) {
-        // TODO(review): a resubmitted job ID with a recorded thread keeps it here, so a racing completion can leak.
-        if (jobId != null) entries.putIfAbsent(jobId, Entry.ANNOUNCING);
+        if (jobId != null) entries.put(jobId, Entry.ANNOUNCING);
     }
 
     /**

@@ -262,4 +262,43 @@ public class SlackNotifierConcurrencyTest extends TestSuiteBase {
         assertFalse("A completed job must not record its thread", threads.record("job", "ts-1"));
         assertNull(threads.get("job"));
     }
+
+    /**
+     * A job resubmitted under an ID whose earlier thread is still recorded
+     * starts a new announcement: a completion arriving during the new post is
+     * noted rather than taking the old thread, so neither thread is kept for
+     * the finished job.
+     */
+    @Test(timeout = 10000)
+    public void resubmissionCompletedDuringPostLeavesNoThread() {
+        JobThreads threads = new JobThreads();
+        threads.begin("job");
+        assertTrue(threads.record("job", "ts-old"));
+        assertEquals("ts-old", threads.get("job"));
+
+        threads.begin("job");
+        assertNull("The new post is still in flight", threads.get("job"));
+        assertNull("The old thread is not handed to the completion", threads.take("job"));
+        assertFalse("A completed job must not record its thread", threads.record("job", "ts-new"));
+        assertNull(threads.get("job"));
+    }
+
+    /**
+     * A job resubmitted under an ID whose earlier thread is still recorded,
+     * and not completed during the post, keeps the thread of the new
+     * submission, which its completion then takes.
+     */
+    @Test(timeout = 10000)
+    public void resubmissionRecordsNewThread() {
+        JobThreads threads = new JobThreads();
+        threads.begin("job");
+        assertTrue(threads.record("job", "ts-old"));
+
+        threads.begin("job");
+        assertTrue(threads.record("job", "ts-new"));
+        assertEquals("ts-new", threads.get("job"));
+        assertEquals("ts-new", threads.take("job"));
+        assertNull(threads.get("job"));
+        assertNull(threads.take("job"));
+    }
 }
