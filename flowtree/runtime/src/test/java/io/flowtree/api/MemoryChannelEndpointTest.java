@@ -239,6 +239,28 @@ public class MemoryChannelEndpointTest extends TestSuiteBase {
     }
 
     /**
+     * Every request that sets the archived flag pushes the registry's state,
+     * even when the flag already had that value, so a concurrent update that
+     * finished first cannot leave ar-memory with a stale archived set. A
+     * request naming an unknown channel pushes nothing.
+     */
+    @Test(timeout = 20000)
+    public void settingTheArchivedFlagAlwaysPushesCurrentState() throws Exception {
+        post("/api/channels/" + WORKSPACE_ID + "/notes/use", "{}");
+        assertEquals(200, post("/api/channels/" + WORKSPACE_ID + "/notes", "{\"archived\":true}").status());
+        int pushes = count("PUT", "/api/workspaces");
+
+        assertEquals(200, post("/api/channels/" + WORKSPACE_ID + "/notes", "{\"archived\":true}").status());
+        assertEquals(pushes + 1, count("PUT", "/api/workspaces"));
+        JsonNode pushed = MAPPER.readTree(last("PUT", "/api/workspaces").body()).get("workspaces").get(0);
+        assertEquals(1, pushed.get("archivedChannels").size());
+        assertEquals("notes", pushed.get("archivedChannels").get(0).asText());
+
+        assertEquals(404, post("/api/channels/" + WORKSPACE_ID + "/never-made", "{\"archived\":true}").status());
+        assertEquals("an unknown channel pushes nothing", pushes + 1, count("PUT", "/api/workspaces"));
+    }
+
+    /**
      * A channel may be named after a route action ({@code use}, {@code messages},
      * {@code mailbox}): it can be created, written to, read and archived like
      * any other, and a path with too many segments is refused.

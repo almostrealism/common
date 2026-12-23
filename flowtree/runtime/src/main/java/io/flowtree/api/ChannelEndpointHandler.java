@@ -82,7 +82,7 @@ final class ChannelEndpointHandler {
     /** The channel conversation handler, or {@code null} when none is open. */
     private final ChannelMessageHandler messages;
 
-    /** Run after a channel's archived flag changes, so ar-memory learns it. */
+    /** Run after a request sets a channel's archived flag, so ar-memory learns it. */
     private final Runnable archivedChanged;
 
     /**
@@ -91,7 +91,7 @@ final class ChannelEndpointHandler {
      * @param registry        the channel registry, or {@code null} when none is open
      * @param notifiers       the workspace notifier registry, for subscriber counts
      * @param messages        the channel conversation handler, or {@code null}
-     * @param archivedChanged run after a channel's archived flag changes
+     * @param archivedChanged run after a request sets a channel's archived flag
      * @param readBody        body reader supplied by the parent endpoint
      * @param errorResponse   400-error response factory
      */
@@ -208,23 +208,26 @@ final class ChannelEndpointHandler {
     }
 
     /**
-     * Changes a channel's description or archived flag. A change of the
-     * archived flag is passed on to ar-memory, which refuses writes into an
-     * archived channel itself.
+     * Changes a channel's description or archived flag. Every request that
+     * sets the archived flag passes the registry's archived channels on to
+     * ar-memory, which refuses writes into an archived channel itself. The
+     * push follows each such update rather than only an observed change, so
+     * two concurrent updates of one channel cannot leave ar-memory holding
+     * the state of the update that finished first.
      */
     private Response update(String workspaceId, ChannelName name, String body) throws IOException {
         String description = JsonFieldExtractor.hasField(body, "description")
                 ? JsonFieldExtractor.extractString(body, "description") : null;
         Boolean archived = JsonFieldExtractor.hasField(body, "archived")
                 ? JsonFieldExtractor.extractBoolean(body, "archived") : null;
-        ChannelRegistry.Channel before = registry.find(workspaceId, name);
         ChannelRegistry.Channel channel = registry.update(workspaceId, name, description, archived);
         if (channel == null) {
             return json(Response.Status.NOT_FOUND, "{\"ok\":false,\"error\":"
                     + FlowTreeApiEndpoint.escapeJsonValue("Unknown channel '" + name + "' in workspace '"
                     + workspaceId + "'") + "}");
         }
-        if (before != null && before.archived() != channel.archived()) archivedChanged.run();
+        // TODO(review): this push blocks the HTTP response on ar-memory (up to ~15s) under a synchronized lock.
+        if (archived != null) archivedChanged.run();
         int subscribers = notifiers.subscribersOf(workspaceId, channel.name()).size();
         return json(Response.Status.OK, "{\"ok\":true,\"channel\":" + channel.toJson(subscribers) + "}");
     }
