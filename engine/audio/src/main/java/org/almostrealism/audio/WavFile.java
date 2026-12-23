@@ -30,6 +30,11 @@ import java.io.PrintStream;
  * It handles the RIFF/WAVE file format including header parsing, data chunk
  * management, and proper byte alignment.</p>
  *
+ * <p>Reading also accepts IEEE-float samples (format code 3, 32 or 64 bits) and
+ * {@code WAVE_FORMAT_EXTENSIBLE} headers whose sub-format is integer PCM or IEEE
+ * float; float samples are read through the normalised {@code readFrames}
+ * overloads only. Writing always produces integer PCM.</p>
+ *
  * <h2>Reading WAV Files</h2>
  * <pre>{@code
  * try (WavFile wav = WavFile.openWavFile(new File("input.wav"))) {
@@ -114,6 +119,10 @@ public class WavFile implements AutoCloseable {
 	private int blockAlign;
 	/** Number of valid bits per sample (2 bytes unsigned). */
 	private int validBits;
+	/** Whether the samples are IEEE floating point rather than integers. */
+	private boolean floatingPoint;
+	/** Speaker positions of the channels, from a {@code WAVE_FORMAT_EXTENSIBLE} header, or 0. */
+	private long channelMask;
 
 	/** MIDI unity (root) note read from a {@code smpl} chunk, or -1 if none was present. */
 	private int unityNote = -1;
@@ -276,6 +285,24 @@ public class WavFile implements AutoCloseable {
 	 * @return the valid bit depth
 	 */
 	public int getValidBits() { return validBits; }
+
+	/**
+	 * Returns whether the samples are IEEE floating point (format code 3, or an
+	 * extensible header with the IEEE-float sub-format) rather than integers.
+	 * Floating-point samples can only be read through the normalised
+	 * {@code readFrames} overloads.
+	 *
+	 * @return true for floating-point samples
+	 */
+	public boolean isFloatingPoint() { return floatingPoint; }
+
+	/**
+	 * Returns the speaker positions of the channels declared by a
+	 * {@code WAVE_FORMAT_EXTENSIBLE} header, or 0 when the header declares none.
+	 *
+	 * @return the channel mask
+	 */
+	public long getChannelMask() { return channelMask; }
 
 	/**
 	 * Returns the MIDI unity (root) note read from a {@code smpl} chunk, or -1 if the file had no
@@ -582,39 +609,11 @@ public class WavFile implements AutoCloseable {
 			long numChunkBytes = (chunkSize % 2 == 1) ? chunkSize + 1 : chunkSize;
 
 			if (chunkID == FMT_CHUNK_ID) {
-				// Flag that the format chunk has been found
 				foundFormat = true;
-
-				// Read in the header info
-				bytesRead = wavFile.iStream.read(wavFile.buffer, 0, 16);
-
-				// Check this is uncompressed data
-				int compressionCode = (int) getLE(wavFile.buffer, 0, 2);
-				if (compressionCode != 1)
-					throw new IOException("Compression Code " + compressionCode + " not supported");
-
-				// Extract the format information
-				wavFile.numChannels = (int) getLE(wavFile.buffer, 2, 2);
-				wavFile.sampleRate = getLE(wavFile.buffer, 4, 4);
-				wavFile.blockAlign = (int) getLE(wavFile.buffer, 12, 2);
-				wavFile.validBits = (int) getLE(wavFile.buffer, 14, 2);
-
-				if (wavFile.numChannels == 0)
-					throw new IOException("Number of channels specified in header is equal to zero");
-				if (wavFile.blockAlign == 0) throw new IOException("Block Align specified in header is equal to zero");
-				if (wavFile.validBits < 2) throw new IOException("Valid Bits specified in header is less than 2");
-				if (wavFile.validBits > 64)
-					throw new IOException("Valid Bits specified in header is greater than 64, this is greater than a long can hold");
-
-				// Calculate the number of bytes required to hold 1 sample
-				wavFile.bytesPerSample = (wavFile.validBits + 7) / 8;
-				if (wavFile.bytesPerSample * wavFile.numChannels != wavFile.blockAlign)
-					throw new IOException("Block Align does not agree with bytes required for validBits and number of channels");
-
-				// Account for number of format bytes and then skip over
-				// any extra format bytes
-				numChunkBytes -= 16;
-				if (numChunkBytes > 0) wavFile.iStream.skip(numChunkBytes);
+				WavFormat format = new WavFormat(wavFile.iStream, chunkSize);
+				wavFile.setFormat(format);
+				numChunkBytes -= format.getBytesRead();
+				if (numChunkBytes > 0) skipFully(wavFile.iStream, numChunkBytes);
 			} else if (chunkID == SMPL_CHUNK_ID && chunkSize >= SMPL_CHUNK_BASE_SIZE) {
 				readFully(wavFile.iStream, wavFile.buffer, 0, SMPL_CHUNK_BASE_SIZE);
 
@@ -634,6 +633,12 @@ public class WavFile implements AutoCloseable {
 				if (chunkSize % wavFile.blockAlign != 0)
 					throw new IOException("Data Chunk size is not multiple of Block Align");
 
+				long remaining = file.length() - wavFile.iStream.getChannel().position();
+				if (chunkSize > remaining) {
+					throw new IOException("Data chunk size (" + chunkSize + ") exceeds the "
+							+ remaining + " bytes left in the file");
+				}
+
 				// Calculate the number of frames
 				wavFile.numFrames = chunkSize / wavFile.blockAlign;
 
@@ -652,7 +657,11 @@ public class WavFile implements AutoCloseable {
 
 		// Calculate the scaling factor for converting to a normalised double
 		int containerBits = 8 * wavFile.bytesPerSample;
-		if (wavFile.validBits > 8) {
+		if (wavFile.floatingPoint) {
+			// IEEE float samples are already normalised and are read without scaling
+			wavFile.floatOffset = 0;
+			wavFile.floatScale = 1;
+		} else if (containerBits > 8) {
 			// Signed samples, scaled by the container's range because a narrower sample is left-justified
 			wavFile.floatOffset = 0;
 			wavFile.floatScale = Math.scalb(1.0, containerBits - 1);
@@ -666,6 +675,21 @@ public class WavFile implements AutoCloseable {
 		wavFile.bytesRead = 0;
 		wavFile.frameCounter = 0;
 		wavFile.readerState = ReaderState.READING;
+	}
+
+	/**
+	 * Records the sample layout a {@code fmt } chunk declares.
+	 *
+	 * @param format the parsed format chunk
+	 */
+	private void setFormat(WavFormat format) {
+		numChannels = format.getChannels();
+		sampleRate = format.getSampleRate();
+		blockAlign = format.getBlockAlign();
+		bytesPerSample = format.getBytesPerSample();
+		validBits = format.getValidBits();
+		floatingPoint = format.isFloatingPoint();
+		channelMask = format.getChannelMask();
 	}
 
 	/**
@@ -826,6 +850,33 @@ public class WavFile implements AutoCloseable {
 	}
 
 	/**
+	 * Reads a single sample as a normalised value: an integer sample is scaled
+	 * exactly as {@link #readHeader} prepared, and an IEEE-float sample is decoded
+	 * from its bits without scaling, so a float sample of {@code k / 2^15} reads
+	 * as the same value as a 16-bit integer sample of {@code k}.
+	 *
+	 * @return the normalised sample
+	 * @throws IOException if the input stream encounters an error or has insufficient data
+	 */
+	private double readNormalisedSample() throws IOException {
+		long bits = readSample();
+		if (!floatingPoint) return floatOffset + (double) bits / floatScale;
+		return bytesPerSample == Double.BYTES ? Double.longBitsToDouble(bits) : Float.intBitsToFloat((int) bits);
+	}
+
+	/**
+	 * Checks that the file can be read through the integer frame readers.
+	 *
+	 * @throws IOException if the file is not open for reading or holds floating-point samples
+	 */
+	private void requireIntegerReading() throws IOException {
+		if (readerState != ReaderState.READING) throw new IOException("Cannot read from WavFile instance");
+		if (floatingPoint) {
+			throw new IOException("Cannot read floating-point samples as integers; use a normalised readFrames");
+		}
+	}
+
+	/**
 	 * Reads frames into a flat int array, interleaving channels, starting at index 0.
 	 *
 	 * @param sampleBuffer   the buffer to receive interleaved integer samples
@@ -847,7 +898,7 @@ public class WavFile implements AutoCloseable {
 	 * @throws IOException if the file is not open for reading
 	 */
 	public int readFrames(int[] sampleBuffer, int offset, int numFramesToRead) throws IOException {
-		if (readerState != ReaderState.READING) throw new IOException("Cannot read from WavFile instance");
+		requireIntegerReading();
 
 		for (int f = 0; f < numFramesToRead; f++) {
 			if (frameCounter == numFrames) return f;
@@ -885,7 +936,7 @@ public class WavFile implements AutoCloseable {
 	 * @throws IOException if the file is not open for reading
 	 */
 	public int readFrames(int[][] sampleBuffer, int offset, int numFramesToRead) throws IOException {
-		if (readerState != ReaderState.READING) throw new IOException("Cannot read from WavFile instance");
+		requireIntegerReading();
 
 		for (int f = 0; f < numFramesToRead; f++) {
 			if (frameCounter == numFrames) return f;
@@ -995,7 +1046,7 @@ public class WavFile implements AutoCloseable {
 	 * @throws IOException if the file is not open for reading
 	 */
 	public int readFrames(long[] sampleBuffer, int offset, int numFramesToRead) throws IOException {
-		if (readerState != ReaderState.READING) throw new IOException("Cannot read from WavFile instance");
+		requireIntegerReading();
 
 		for (int f = 0; f < numFramesToRead; f++) {
 			if (frameCounter == numFrames) return f;
@@ -1033,7 +1084,7 @@ public class WavFile implements AutoCloseable {
 	 * @throws IOException if the file is not open for reading
 	 */
 	public int readFrames(long[][] sampleBuffer, int offset, int numFramesToRead) throws IOException {
-		if (readerState != ReaderState.READING) throw new IOException("Cannot read from WavFile instance");
+		requireIntegerReading();
 
 		for (int f = 0; f < numFramesToRead; f++) {
 			if (frameCounter == numFrames) return f;
@@ -1149,7 +1200,7 @@ public class WavFile implements AutoCloseable {
 			if (frameCounter == numFrames) return f;
 
 			for (int c = 0; c < numChannels; c++) {
-				sampleBuffer[offset] = floatOffset + (double) readSample() / floatScale;
+				sampleBuffer[offset] = readNormalisedSample();
 				offset++;
 			}
 
@@ -1180,7 +1231,7 @@ public class WavFile implements AutoCloseable {
 
 			for (int c = 0; c < numChannels; c++) {
 				sampleBuffer.put(c * channelStride + f,
-						floatOffset + (double) readSample() / floatScale);
+						readNormalisedSample());
 			}
 
 			frameCounter++;
@@ -1209,7 +1260,7 @@ public class WavFile implements AutoCloseable {
 
 			for (int c = 0; c < numChannels; c++) {
 				sampleBuffer.put(c * channelStride + f,
-						(float) (floatOffset + (double) readSample() / floatScale));
+						(float) readNormalisedSample());
 			}
 
 			frameCounter++;
@@ -1247,7 +1298,7 @@ public class WavFile implements AutoCloseable {
 			if (frameCounter == numFrames) return f;
 
 			for (int c = 0; c < numChannels; c++) {
-				sampleBuffer[c][offset] = floatOffset + (double) readSample() / floatScale;
+				sampleBuffer[c][offset] = readNormalisedSample();
 			}
 
 			offset++;
