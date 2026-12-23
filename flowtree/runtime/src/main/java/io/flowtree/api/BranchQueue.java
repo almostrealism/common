@@ -128,7 +128,7 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
 
     /** Fields removed from a submission when it is replayed from the queue. */
     private static final List<String> RELEASE_REMOVED_FIELDS = List.of(QUEUE_ON_BRANCH, ON_AHEAD_FAILURE,
-            CONCURRENT_ON_BRANCH, "createWorkstreamIfMissing", "registrationCaller");
+            CONCURRENT_ON_BRANCH, "createWorkstreamIfMissing", RegistrationGate.CALLER_FIELD);
 
     /** Seconds between scheduled passes over every branch's queue. */
     static final long TICK_SECONDS = 60;
@@ -250,16 +250,16 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
      * when entries are waiting it is recorded as started, so the next entry
      * waits on the re-run instead of being held for the blocked ending. The
      * mark lives on the calling thread for the duration of the call, never in
-     * the request, so no submitter can claim it.
+     * the request, so no submitter can claim it. The re-run goes through the
+     * same ordinary submit path the queue replays its entries through.
      *
-     * @param body       the re-run's request body
-     * @param submission the submit path, returning the response JSON
+     * @param body the re-run's request body
      * @return the submission's response JSON
      */
-    String submitContinuation(String body, Function<String, String> submission) {
+    String submitContinuation(String body) {
         continuing.set(Boolean.TRUE);
         try {
-            return submission.apply(body);
+            return submitter.apply(body);
         } finally {
             continuing.set(Boolean.FALSE);
         }

@@ -54,7 +54,9 @@ import org.almostrealism.io.JsonString;
  *       No review is coming, so the submission is treated as a clean review
  *       and the test run starts, on the primary
  *       repository and on every dependent repository with an open pull request
- *       on the branch. The response reports the outcome as {@code settledCi}.</li>
+ *       on the branch, provided the submission's {@code triggerCommit} is still
+ *       the branch head ({@link CiTrigger.Outcome#SUPERSEDED} otherwise). The
+ *       response reports the outcome as {@code settledCi}.</li>
  * </ul>
  *
  * <p>The on-demand route reports the {@link CiTrigger.Outcome} explicitly so a
@@ -77,7 +79,7 @@ import org.almostrealism.io.JsonString;
  * a 400.</p>
  *
  * @author Michael Murray
- * @see Workstream#startSettledCi(GitHubProxyHandler, String)
+ * @see Workstream#startSettledCi(GitHubProxyHandler, String, String)
  */
 final class SettledCiHandler implements ConsoleFeatures {
 
@@ -125,7 +127,7 @@ final class SettledCiHandler implements ConsoleFeatures {
     CiTrigger.Outcome onJobCompleted(String workstreamId, JobCompletionEvent event) {
         if (!event.isSettledWithoutReview()) return null;
         Workstream settled = workstreams.apply(workstreamId);
-        return settled == null ? null : settled.startSettledCi(github, event.getTargetBranch());
+        return settled == null ? null : settled.startSettledCi(github, event.getTargetBranch(), null);
     }
 
     /**
@@ -154,7 +156,7 @@ final class SettledCiHandler implements ConsoleFeatures {
             return error(Response.Status.BAD_REQUEST, "Missing required field: branch");
         }
 
-        CiTrigger.Outcome outcome = workstream.startSettledCi(github, branch);
+        CiTrigger.Outcome outcome = workstream.startSettledCi(github, branch, null);
         log("Settled CI requested for workstream " + workstreamId + " branch "
                 + branch + ": " + (outcome == null ? NOT_ATTEMPTED : outcome));
         return outcomeResponse(outcome, workstreamId, branch);
@@ -189,7 +191,7 @@ final class SettledCiHandler implements ConsoleFeatures {
                 json.append(",\"matchedAsDependentRepo\":true,\"workstreamId\":")
                         .append(new JsonString(resolved.workstream().getWorkstreamId()));
             } else {
-                json.append(startWithoutReview(resolved.workstream(), branch));
+                json.append(startWithoutReview(resolved.workstream(), branch, body));
             }
         }
         return json.append('}').toString();
@@ -215,7 +217,7 @@ final class SettledCiHandler implements ConsoleFeatures {
     String onReviewWithheld(String body, Workstream workstream,
                             RemediationBudgetGuard.Skip skip) {
         if (!skip.settled() || !settlesWithoutReview(body)) return "";
-        return startWithoutReview(workstream, JsonFieldExtractor.extractString(body, "targetBranch"));
+        return startWithoutReview(workstream, JsonFieldExtractor.extractString(body, "targetBranch"), body);
     }
 
     /**
@@ -234,12 +236,22 @@ final class SettledCiHandler implements ConsoleFeatures {
      * Starts the settled CI of {@code branch} because no review is coming, and
      * renders the outcome as the {@code settledCi} response field.
      *
+     * <p>What settled is the review of the submission's {@code triggerCommit},
+     * so the run starts only while that commit is still the branch head. A
+     * delayed submission for an older commit finds a newer head whose own gates
+     * and review have not run, and starts nothing
+     * ({@link CiTrigger.Outcome#SUPERSEDED}). A submission that names no trigger
+     * commit cannot be matched to a head, so nothing is attempted.</p>
+     *
      * @param workstream the workstream whose settled CI to start
      * @param branch     the branch whose test run to start
+     * @param body       the submission body, naming the trigger commit
      * @return the field, with its leading comma
      */
-    private String startWithoutReview(Workstream workstream, String branch) {
-        CiTrigger.Outcome outcome = workstream.startSettledCi(github, branch);
+    private String startWithoutReview(Workstream workstream, String branch, String body) {
+        String triggerCommit = JsonFieldExtractor.extractString(body, "triggerCommit");
+        CiTrigger.Outcome outcome = triggerCommit == null || triggerCommit.isEmpty() ? null
+                : workstream.startSettledCi(github, branch, triggerCommit);
         String name = outcome == null ? NOT_ATTEMPTED : outcome.name();
         log("No review is coming for workstream " + workstream.getWorkstreamId() + " branch "
                 + branch + "; settled CI: " + name);

@@ -390,7 +390,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
                 PendingJob.DEFAULT_LOST_THRESHOLD);
         this.blockedRerun = new BlockedJobRerun(
                 jobId -> pendingJobRecovery == null ? null : pendingJobRecovery.submission(jobId),
-                body -> branchQueue.submitContinuation(body, b -> submitRequest(b, false)),
+                branchQueue::submitContinuation,
                 automatedJobs::isAccepting,
                 (jobId, reason) -> statsQueryHandler.recordTriggerReason(jobId, reason),
                 notifiers::postWorkstreamNotice);
@@ -783,7 +783,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         }
 
         if (Method.GET.equals(method) && uri.startsWith("/api/stats")) {
-            return statsQueryHandler.handleQuery(session, badRequest);
+            return statsQueryHandler.route(session, badRequest);
         }
 
         if (Method.GET.equals(method) && "/api/throughput/window".equals(uri)) {
@@ -1109,8 +1109,8 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
                 triggerCommit, JsonFieldExtractor.extractString(body, "description"), byPerson);
         RemediationBudgetGuard.Skip remediationSkip = admission.skip();
         if (remediationSkip != null) {
-            return newFixedLengthResponse(Response.Status.OK, "application/json", "{\"ok\":true,"
-                + "\"skipped\":true,\"reason\":\"" + JsonFieldExtractor.escapeJson(remediationSkip.reason()) + "\""
+            return newFixedLengthResponse(Response.Status.OK, "application/json", "{\"ok\":true,\"skipped\":true,"
+                + "\"settled\":" + remediationSkip.settled() + ",\"reason\":\"" + JsonFieldExtractor.escapeJson(remediationSkip.reason()) + "\""
                 + settledCiHandler.onReviewWithheld(body, workstream, remediationSkip) + "}");
         }
 
@@ -1241,7 +1241,8 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
                 factory.getDisplaySummary(),
                 JsonFieldExtractor.extractString(body, "submittedBy"),
                 requiredLabels, Instant.now());
-        remediationGuard.dispatched(factory.getTaskId(), workstreamId, admission);
+        remediationGuard.dispatched(factory.getTaskId(), workstreamId,
+                admission.reportedOn(JsonFieldExtractor.extractString(body, "reportedCommit")));
         branchQueue.started(factory.getTaskId());
         // Persist for restart recovery; cleared at the terminal choke point.
         if (pendingJobRecovery != null) {

@@ -423,15 +423,19 @@ class StatsQueryHandler {
     }
 
     /**
-     * Handles a {@code GET} request under {@code /api/stats}: the daily series
-     * at {@code /api/stats/daily}, the weekly summary everywhere else.
+     * Routes a {@code GET /api/stats...} request to the endpoint its path
+     * names: {@code /api/stats/daily} to {@link #handleDaily}, every other
+     * stats path to {@link #handle}.
      *
-     * @param session the NanoHTTPD session supplying the path and query parameters
+     * @param session the NanoHTTPD session supplying the URI and query parameters
      * @param error   callback used to build HTTP 400 error responses
-     * @return an HTTP response containing the stats JSON
+     * @return the response of the endpoint the path names
      */
-    Response handleQuery(IHTTPSession session, GitHubProxyHandler.ErrorResponder error) {
-        return "/api/stats/daily".equals(session.getUri()) ? handleDaily(session, error) : handle(session, error);
+    Response route(IHTTPSession session, GitHubProxyHandler.ErrorResponder error) {
+        if ("/api/stats/daily".equals(session.getUri())) {
+            return handleDaily(session, error);
+        }
+        return handle(session, error);
     }
 
     /**

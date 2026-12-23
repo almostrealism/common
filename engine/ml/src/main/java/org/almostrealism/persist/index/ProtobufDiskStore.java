@@ -65,13 +65,23 @@ import java.util.logging.Logger;
  * records while another periodically flushes. Every operation on the records
  * (the pending batch, the record index and the batch cache) holds this
  * store's monitor. The vector index is guarded by a separate lock. The
- * lock-order rule is monitor-then-vector-lock: an operation that needs both —
- * a record stored together with its vector, and {@link #close()} — acquires the
- * store's monitor first and then the vector-index lock, never the reverse, so
- * the record and its vector are replaced atomically and persisted together.
+ * lock-order rule is monitor-then-vector-lock: an operation that holds both —
+ * {@code put} and {@link #delete}, which drop the identifier's vector, a record
+ * stored together with its vector, and {@link #close()} — acquires the store's
+ * monitor first and then the vector-index lock, never the reverse, so the
+ * record and its vector change together.
  * Vector-only operations ({@link #setIndexModel}, {@link #insertEmbedding},
- * search, and the vector-index save on {@link #flush()}) take the vector-index
- * lock alone, without the store's monitor, and so do not block record access.
+ * {@link #hasIndexedEmbedding} and {@link #indexedEmbeddingCount}) take the
+ * vector-index lock alone, without the store's monitor, and so do not block
+ * record access. {@link #searchIdentifiers} and {@link #search} take the two
+ * one after the other, never together: the vector-index lock while querying
+ * the index, then, once it is released, the monitor for each candidate
+ * ({@link #containsKey}, and {@link #get} as well for {@link #search}).
+ * {@link #flush()} likewise holds the monitor while it persists the records
+ * and releases it before taking the vector-index lock to save the vector
+ * index, so a {@code put} or {@link #delete} that runs in between leaves the
+ * saved vector index a vector ahead of, or behind, the records on disk until
+ * the next flush or close.
  * {@link #scan} and {@link #pairwiseScan} hold the monitor only while they
  * load each batch, not while the visitor runs.</p>
  *

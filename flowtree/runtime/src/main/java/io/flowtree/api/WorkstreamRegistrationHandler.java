@@ -504,7 +504,7 @@ final class WorkstreamRegistrationHandler {
         // workstream registered as a side effect of it would skip the registration
         // gate; such a caller registers through workstream_register instead.
         if (RegistrationGate.isGated(body)) {
-            String caller = JsonFieldExtractor.extractString(body, "registrationCaller");
+            String caller = JsonFieldExtractor.extractString(body, RegistrationGate.CALLER_FIELD);
             return Registration.failed(NanoHTTPD.newFixedLengthResponse(Response.Status.CONFLICT,
                 "application/json", "{\"ok\":false,\"refusal\":\"registration-required\",\"error\":"
                 + "\"No workstream exists for branch " + JsonFieldExtractor.escapeJson(targetBranch)
