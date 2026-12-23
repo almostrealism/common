@@ -133,9 +133,19 @@ controller secret** — no `framework-ref` input and no `secrets:` block.
   from which `build-qa-round-prompt.sh` derives `${LOOKBACK_DAYS}` and
   `${LOOKBACK_SINCE}` for a template that reviews recent activity); the
   `prompt` input is a built-in template selector (`defect-hunt`,
-  `doc-qa`, `consolidation`, `flaky-hunt`, `retrospective`) or a path to the
+  `doc-qa`, `consolidation`, `flaky-hunt`, `post-merge-sweep`,
+  `stalled-pr`, `retrospective`) or a path to the
   caller's own template, read as data by `build-qa-round-prompt.sh` and rendered
-  but never executed. Its job's `concurrency` group keys on the calling repository and the
+  but never executed. A round may name a framework `leads-script` whose output
+  fills the prompt's `${LEADS}`; with `require-leads: "true"` an empty or failed
+  leads section builds no prompt and creates no workstream or job. A consuming
+  repository adopts the stalled-pull-request round with a thin caller passing
+  `prompt: stalled-pr`, `leads-script: tools/ci/stalled-pr-digest.py`,
+  `require-leads: "true"` and its tracker project as the `TRACKER_PROJECT`
+  template-var, and granting `checks: read` and `statuses: read` beside the
+  usual `contents: write` and `pull-requests: write`; the post-merge defect sweep
+  needs `prompt: post-merge-sweep`, `TRACKER_PROJECT` and
+  `tracker-capabilities: planner`. Its job's `concurrency` group keys on the calling repository and the
   round name, so two merges to one repository cannot both pass a round's gate
   while different rounds do not serialize against each other. This repository's
   `master-agent-dispatch.yaml` calls it for every QA round except `coverage-qa`.
