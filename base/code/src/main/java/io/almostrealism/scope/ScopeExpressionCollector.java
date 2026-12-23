@@ -34,8 +34,8 @@ import java.util.List;
  * <p>The collector only walks the tree. Each scope reached by walking
  * {@link Scope#getChildren()} says which expressions it holds through
  * {@link Scope#appendExpressionRoots(List)}, and each of its statements through
- * {@link Statement#appendExpressionRoots(List)}: an assignment contributes its
- * destination and expression, a {@link Cases} scope its branch conditions and a
+ * {@link Statement#appendExpressionRoots(List)}: a write (an assignment or an
+ * atomic accumulation) contributes its destination and value, a {@link Cases} scope its branch conditions and a
  * {@link Repeated} loop its condition and stride.</p>
  *
  * <p>Identity-shared sub-trees are not removed up front: the collector simply

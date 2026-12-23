@@ -63,17 +63,50 @@ public class ExpressionRootsTests extends TestSuiteBase {
 	}
 
 	/**
-	 * A statement that does not report its expressions, such as an atomic accumulation or an
-	 * early exit, adds nothing.
+	 * An atomic accumulation is a write like an assignment, and reports its destination (the
+	 * element it accumulates into) and then its value, after the roots already collected.
+	 */
+	@Test(timeout = 30000)
+	public void atomicAccumulationAddsDestinationThenValue() {
+		ArrayVariable<Double> out = new ArrayVariable<>(Double.class, "out", new IntegerConstant(4));
+		Expression<Double> value = new DoubleConstant(1.0);
+		Expression<Double> existing = new DoubleConstant(0.0);
+		AtomicAccumulation<Double> accumulation =
+				new AtomicAccumulation<>(out.reference(new IntegerConstant(1)), value);
+
+		List<Expression<?>> roots = new ArrayList<>(Collections.singletonList(existing));
+		accumulation.appendExpressionRoots(roots);
+		assertSameRoots(Arrays.asList(existing, accumulation.getDestination(), value), roots);
+	}
+
+	/**
+	 * A statement that does not report its expressions, such as an early exit, adds nothing.
 	 */
 	@Test(timeout = 30000)
 	public void otherStatementsAddNothing() {
-		ArrayVariable<Double> out = new ArrayVariable<>(Double.class, "out", new IntegerConstant(4));
 		List<Expression<?>> roots = new ArrayList<>();
-		new AtomicAccumulation<>(out.reference(new IntegerConstant(1)), new DoubleConstant(1.0))
-				.appendExpressionRoots(roots);
 		new Termination().appendExpressionRoots(roots);
 		Assert.assertTrue(roots.toString(), roots.isEmpty());
+	}
+
+	/**
+	 * A scope holding an atomic accumulation reports the accumulation's destination and value,
+	 * so an analysis over the scope's expressions sees the nodes of a scatter.
+	 */
+	@Test(timeout = 30000)
+	public void scopeIncludesAtomicAccumulationRoots() {
+		ArrayVariable<Double> out = new ArrayVariable<>(Double.class, "out", new IntegerConstant(4));
+		Expression<Double> value = new StaticReference<>(Double.class, "contribution");
+		AtomicAccumulation<Double> accumulation =
+				new AtomicAccumulation<>(out.reference(new IntegerConstant(2)), value);
+
+		Scope<Void> scope = new Scope<>("scatter");
+		scope.getStatements().add(accumulation);
+		scope.getStatements().add(new Termination());
+
+		List<Expression<?>> roots = new ArrayList<>();
+		scope.appendExpressionRoots(roots);
+		assertSameRoots(Arrays.asList(accumulation.getDestination(), value), roots);
 	}
 
 	/**

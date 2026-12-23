@@ -143,6 +143,19 @@ public abstract class WriteStatement<T, S extends WriteStatement<T, S>> implemen
 	/**
 	 * {@inheritDoc}
 	 *
+	 * <p>A write adds its destination, when it has one, and then its value. This holds for every
+	 * kind of write, so an atomic accumulation contributes its expressions exactly as an ordinary
+	 * assignment does.</p>
+	 */
+	@Override
+	public void appendExpressionRoots(List<Expression<?>> roots) {
+		if (destination != null) roots.add(destination);
+		roots.add(value);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
 	 * <p>The statement reads what its value reads, and then what its subclass says locating the
 	 * destination reads ({@link #appendDestinationReadPositions(ReadPositions)}).</p>
 	 */

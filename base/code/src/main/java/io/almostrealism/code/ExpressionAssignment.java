@@ -175,17 +175,6 @@ public class ExpressionAssignment<T> extends WriteStatement<T, ExpressionAssignm
 		}
 	}
 
-	/**
-	 * {@inheritDoc}
-	 *
-	 * <p>An assignment adds its destination, when it has one, and then its expression.</p>
-	 */
-	@Override
-	public void appendExpressionRoots(List<Expression<?>> roots) {
-		if (getDestination() != null) roots.add(getDestination());
-		roots.add(getExpression());
-	}
-
 	@Override
 	public String getStatement(LanguageOperations lang) {
 		Expression<T> destination = getDestination();
