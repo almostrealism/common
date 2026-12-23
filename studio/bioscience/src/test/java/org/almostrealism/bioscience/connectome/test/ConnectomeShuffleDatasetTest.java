@@ -374,7 +374,7 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 		 * @throws IOException if the connectome or the ledger cannot be read
 		 */
 		double[] realRates(int runs) throws IOException {
-			return rates(REAL, runs, Allowance.UNLIMITED);
+			return rates(REAL, runs, Allowance.unlimited());
 		}
 
 		/**
@@ -388,17 +388,14 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 		 * @throws IOException if a shuffle or the ledger cannot be read
 		 */
 		double[] shuffledRates(String mode, int count) throws IOException {
-			for (int seed = 0; seed < count; seed++) {
-				shuffle(mode, seed);
-			}
-
-			return rates(mode, count, Allowance.UNLIMITED);
+			return rates(mode, count, Allowance.unlimited());
 		}
 
 		/**
 		 * Returns MN9's rate in runs 0 to {@code count - 1} of a kind: the real connectome with
 		 * those Poisson seeds, or the shuffles of a mode with those seeds and Poisson seed
-		 * {@link #SHUFFLED_POISSON_SEED}. A run the ledger has recorded for the same data and
+		 * {@link #SHUFFLED_POISSON_SEED}. Every shuffle is checked by {@link #shuffle(String, int)}
+		 * before any run is simulated. A run the ledger has recorded for the same data and
 		 * experiment is read from it; any other is simulated, if the allowance permits, and
 		 * recorded. A run the allowance did not permit is {@link Double#NaN}.
 		 *
@@ -410,9 +407,14 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 		 */
 		double[] rates(String kind, int count, Allowance allowance) throws IOException {
 			boolean real = REAL.equals(kind);
+			File[] directories = new File[count];
+			for (int seed = 0; seed < count; seed++) {
+				directories[seed] = real ? flywire630() : shuffle(kind, seed);
+			}
+
 			double[] rates = new double[count];
 			for (int seed = 0; seed < count; seed++) {
-				File directory = real ? flywire630() : shuffle(kind, seed);
+				File directory = directories[seed];
 				ShuffleRunLedger.Key key = new ShuffleRunLedger.Key(kind, real ? -1 : seed,
 						real ? seed : SHUFFLED_POISSON_SEED, sha256(directory, NeuronConnectome.TENSORS_FILE),
 						referenceSha256, trials, steps, synapseWeight);
@@ -521,9 +523,6 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 
 	/** The wall-clock time the simulations of one test invocation may take. */
 	private static class Allowance {
-		/** An allowance that permits every run. */
-		static final Allowance UNLIMITED = new Allowance(Double.POSITIVE_INFINITY);
-
 		/** The seconds the simulations may take. */
 		private final double limit;
 
@@ -542,6 +541,9 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 		 * @param limit the seconds the simulations may take
 		 */
 		Allowance(double limit) { this.limit = limit; }
+
+		/** Returns a new allowance that permits every run, so its counts belong to one caller. */
+		static Allowance unlimited() { return new Allowance(Double.POSITIVE_INFINITY); }
 
 		/** Returns whether another run, as long as the longest so far, ends within the limit. */
 		boolean permitsAnother() { return seconds + longest <= limit; }
