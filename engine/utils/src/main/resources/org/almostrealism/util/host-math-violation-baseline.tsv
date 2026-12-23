@@ -86,6 +86,11 @@ PRODUCER_EVALUATE_IN_COMPUTATION	compute/geometry/src/main/java/org/almostrealis
 PRODUCER_EVALUATE_IN_COMPUTATION	compute/geometry/src/main/java/org/almostrealism/geometry/computations/RankedChoiceEvaluable.java	1	PackedCollection rs = p.getRank().get().evaluate(args);
 PRODUCER_EVALUATE_IN_COMPUTATION	compute/geometry/src/main/java/org/almostrealism/geometry/computations/RankedChoiceEvaluable.java	1	return best == null ? null : best.get().evaluate(args);
 PRODUCER_EVALUATE_IN_COMPUTATION	compute/geometry/src/main/java/org/almostrealism/projection/ThinLensCamera.java	1	Ray ray = sray.evaluate(args);
+PRODUCER_EVALUATE_IN_COMPUTATION	compute/stats/src/main/java/org/almostrealism/stats/PrincipalComponents.java	1	PackedCollection power = unitFrobenius(cp(matrix), d).evaluate();
+PRODUCER_EVALUATE_IN_COMPUTATION	compute/stats/src/main/java/org/almostrealism/stats/PrincipalComponents.java	1	PackedCollection squared = unitFrobenius(matmul(cp(power), cp(power)), d).evaluate();
+PRODUCER_EVALUATE_IN_COMPUTATION	compute/stats/src/main/java/org/almostrealism/stats/PrincipalComponents.java	1	return direction.divide(direction.magnitude().add(EPSILON)).evaluate();
+PRODUCER_EVALUATE_IN_COMPUTATION	compute/stats/src/main/java/org/almostrealism/stats/PrincipalComponents.java	1	return matmul(matrix(centered).transpose(), matrix(centered)).divide(n).reshape(shape(d, d)).evaluate();
+PRODUCER_EVALUATE_IN_COMPUTATION	compute/stats/src/main/java/org/almostrealism/stats/PrincipalComponents.java	1	return randn(shape(d), new Random(SEED)).evaluate();
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/chemistry/src/main/java/org/almostrealism/chem/SnellAbsorber.java	1	normal = (Vector) this.volume.getNormalAt(v((Vector) queue.get(0)[0])).get().evaluate();
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/color/src/main/java/org/almostrealism/color/BlendingShader.java	1	PackedCollection cc = this.coldColor.get().evaluate(p);
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/color/src/main/java/org/almostrealism/color/BlendingShader.java	1	PackedCollection hc = this.hotColor.get().evaluate(p);
@@ -198,7 +203,6 @@ PRODUCER_TODOUBLE_IN_COMPUTATION	base/code/src/main/java/io/almostrealism/expres
 PRODUCER_TODOUBLE_IN_COMPUTATION	base/code/src/main/java/io/almostrealism/expression/Exponent.java	1	return create(base.toDouble(), exponent.toDouble()).process();
 PRODUCER_TODOUBLE_IN_COMPUTATION	base/code/src/main/java/io/almostrealism/expression/UnaryMathFunction.java	1	return node.apply(input.toDouble());
 PRODUCER_TODOUBLE_IN_COMPUTATION	base/hardware/src/main/java/org/almostrealism/hardware/HardwareFeatures.java	1	double count = counter.toDouble(0) + 1;
-PRODUCER_TODOUBLE_IN_COMPUTATION	base/hardware/src/main/java/org/almostrealism/hardware/MemoryData.java	1	return getDelegate().toDouble(getDelegateOffset() + index);
 PRODUCER_TODOUBLE_IN_COMPUTATION	base/hardware/src/main/java/org/almostrealism/hardware/MemoryData.java	2	return getMem().toDouble(getOffset() + index);
 PRODUCER_TODOUBLE_IN_COMPUTATION	base/hardware/src/main/java/org/almostrealism/hardware/computations/Periodic.java	1	double count = counter.toDouble(0) + 1;
 PRODUCER_TODOUBLE_IN_COMPUTATION	base/hardware/src/main/java/org/almostrealism/hardware/jni/NativeExecution.java	1	.append("=").append(d.toDouble(0));
