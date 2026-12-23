@@ -16,6 +16,7 @@
 
 package org.almostrealism.persist.assets.test;
 
+import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.persist.assets.CollectionDataReference;
 import org.almostrealism.persist.assets.CollectionEncoder;
 import org.almostrealism.persist.assets.EncodedMessage;
@@ -95,6 +96,49 @@ public class CollectionEncoderTest extends TestSuiteBase {
 			Assert.fail("A shape with a negative dimension was decoded");
 		} catch (IllegalArgumentException e) {
 			Assert.assertTrue(e.getMessage(), e.getMessage().contains("decoder.proj.weight"));
+			Assert.assertTrue(e.getMessage(), e.getMessage().contains("axis 1"));
+		}
+	}
+
+	/** A corrupt shape decoded without a tensor name is still reported, as a stored collection. */
+	@Test(timeout = 30000)
+	public void unnamedRejectionDescribesStoredCollection() {
+		String message = rejection(data(2, -3));
+		Assert.assertTrue(message, message.startsWith("Stored collection"));
+		Assert.assertTrue(message, message.contains("[2, -3]"));
+	}
+
+	/** A shape with no negative dimension decodes to the stored dimensions unchanged. */
+	@Test(timeout = 30000)
+	public void validShapeDecodes() {
+		TraversalPolicy shape = CollectionEncoder.decode("decoder.proj.weight",
+				data(2, 3).getTraversalPolicy());
+		Assert.assertArrayEquals(new int[] {2, 3}, shape.extent());
+		Assert.assertEquals(6, shape.getTotalSizeLong());
+	}
+
+	/** A shape with a zero-length axis and no negative dimension is still an empty collection. */
+	@Test(timeout = 30000)
+	public void zeroLengthShapeDecodesAsEmpty() {
+		Assert.assertNull(CollectionEncoder.decode("empty", data(0, 3), false));
+	}
+
+	/**
+	 * Locating a named tensor's data nested within a library entry, as a state dictionary
+	 * read from a file does, rejects a negative dimension and names the tensor.
+	 */
+	@Test(timeout = 30000)
+	public void nestedReferenceNamesTensor() {
+		Collections.CollectionLibraryEntry entry = Collections.CollectionLibraryEntry.newBuilder()
+				.setKey("encoder.norm.bias").setCollection(data(0, -3)).build();
+		EncodedMessage message = new EncodedMessage(ByteBuffer.wrap(entry.toByteArray()), 0);
+
+		try {
+			CollectionDataReference.within("encoder.norm.bias", message,
+					Collections.CollectionLibraryEntry.COLLECTION_FIELD_NUMBER);
+			Assert.fail("A nested shape with a negative dimension was located");
+		} catch (IllegalArgumentException e) {
+			Assert.assertTrue(e.getMessage(), e.getMessage().contains("encoder.norm.bias"));
 			Assert.assertTrue(e.getMessage(), e.getMessage().contains("axis 1"));
 		}
 	}
