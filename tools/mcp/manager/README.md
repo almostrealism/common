@@ -221,8 +221,10 @@ state: `thread_comment_count`, `thread_last_author` and `thread_answered`.
 `thread_answered` is `true` only when the thread has a reply after its root
 and its latest comment ends with the agent reply marker
 (`review_threads.AGENT_REPLY_MARKER`, a hidden HTML comment `github_pr_reply`
-appends to every reply), and `false` otherwise, so a single-comment thread is
-never answered. It is never decided by the login: agents post through the
+appends to every reply) written by an account with write access (its GitHub
+`authorAssociation` is `OWNER`, `MEMBER` or `COLLABORATOR`), and `false`
+otherwise, so a single-comment thread is never answered and a commenter who
+types the public marker does not answer one. It is never decided by the login: agents post through the
 owner's account, so `agent_login` (the account the controller's GitHub token
 authenticates as) is also the login of the owner's own review comments. The
 same rule is implemented in `tools/ci/review_thread_state.py` and

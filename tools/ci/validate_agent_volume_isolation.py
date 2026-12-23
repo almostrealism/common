@@ -89,17 +89,35 @@ AGENT_DOCKERFILE_SUFFIX = "flowtree/runtime/agent/Dockerfile"
 # needs. An agent service that only builds the worker image declares none.
 SERVER_IN_A_CONTAINER_KEYS = ("volumes", "restart", "command", "entrypoint")
 
-# Matches ${VAR} and ${VAR:-default} / ${VAR:default} interpolation.
-_ENV_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::?-([^}]*))?\}")
+# Matches the interpolation forms compose expands: ``$$`` (a literal ``$``),
+# ``${VAR}``, ``${VAR-default}`` / ``${VAR:-default}``, ``${VAR?err}`` /
+# ``${VAR:?err}``, ``${VAR+alt}`` / ``${VAR:+alt}``, and the unbraced ``$VAR``.
+_ENV_PATTERN = re.compile(
+    r"\$(?:(?P<escape>\$)"
+    r"|\{(?P<braced>[A-Za-z_][A-Za-z0-9_]*)(?:(?P<op>:?[-?+])(?P<arg>[^}]*))?\}"
+    r"|(?P<bare>[A-Za-z_][A-Za-z0-9_]*))")
+
+# Strings that, besides the boolean true, make a long-syntax mount read-only.
+# Anything else, including ``"false"`` and ``"no"``, leaves it writable.
+_READ_ONLY_TRUE = ("true", "True")
 
 
 class Volume:
-    """A single parsed volume mount on a service."""
+    """A single parsed volume mount on a service.
 
-    def __init__(self, source: Optional[str], target: str, read_only: bool):
+    ``source`` is the source as the compose file spells it (after variable
+    interpolation) and is what messages name. ``store`` is the backing store
+    it denotes, which is what sharing is decided on: a host path for a bind,
+    or the resolved identity of a named volume (see :meth:`resolve_named_store`).
+    """
+
+    def __init__(self, source: Optional[str], target: str, read_only: bool,
+                 bind: bool = False):
         self.source = source
+        self.store = source
         self.target = target
         self.read_only = read_only
+        self.bind = bind
 
     @property
     def is_anonymous(self) -> bool:
@@ -108,27 +126,72 @@ class Volume:
 
     @property
     def is_bind(self) -> bool:
-        """True when the source denotes a host path rather than a named volume."""
-        return self.source is not None and (
-            self.source.startswith("/") or self.source.startswith(".")
+        """True when the store denotes a host path rather than a named volume.
+
+        A long-syntax ``type: bind`` mount is a host path however its source
+        is spelled; in the short syntax compose reads a source starting with
+        ``/``, ``.`` or ``~`` as a host path and anything else as a volume name.
+        A source that starts with an unset variable's placeholder is compared
+        as a path too, so ``${DIR}/data`` contains ``${DIR}/data/sub``.
+        """
+        return self.store is not None and (
+            self.bind or self.store.startswith(("/", ".", "~", "<<"))
         )
+
+    def resolve_named_store(self, definitions) -> None:
+        """Point a named volume's ``store`` at the storage it actually denotes.
+
+        A ``local`` volume whose ``driver_opts`` bind a host ``device`` is that host
+        directory, so it is compared as a bind. Otherwise the volume is the one its
+        ``name:`` gives, or for an ``external`` volume without one its key; two
+        keys with the same such name are one volume. A plain key is scoped to the
+        compose project, which no explicit name is taken to coincide with.
+        """
+        definition = definitions.get(self.source) if isinstance(definitions, dict) else None
+        if not isinstance(definition, dict):
+            definition = {}
+        options = definition.get("driver_opts")
+        if isinstance(options, dict) and options.get("device") is not None:
+            flags = str(options.get("o", "")).split(",")
+            if "bind" in flags or "rbind" in flags:
+                self.store = resolve_env(str(options["device"]))
+                self.bind = True
+                return
+        external = definition.get("external")
+        explicit = definition.get("name")
+        if explicit is None and isinstance(external, dict):
+            explicit = external.get("name")
+        if explicit is not None:
+            self.store = "volume:" + resolve_env(str(explicit))
+        elif external:
+            self.store = "volume:" + self.source
+        else:
+            self.store = "project-volume:" + self.source
 
 
 def resolve_env(value: str) -> str:
-    """Substitute ``${VAR}`` / ``${VAR:-default}`` interpolation in *value*.
+    """Substitute compose variable interpolation in *value*.
 
-    A variable with a default uses that default. A bare variable with no
-    default is replaced by a stable placeholder unique to the variable name
-    (``<<VAR>>``) so that two services referencing the same undefined variable
-    still compare equal — i.e. accidental sharing through an unset variable is
-    detected rather than hidden.
+    A variable with a default uses that default, and ``${VAR+alt}`` uses
+    ``alt`` when the variable is set. ``$$`` is a literal ``$``. A variable
+    with no default, braced or not, takes its value from the environment;
+    when it is unset it is replaced by a stable placeholder unique to the
+    variable name (``<<VAR>>``) so that two services referencing the same
+    undefined variable still compare equal — i.e. accidental sharing through an
+    unset variable is detected rather than hidden.
     """
 
     def _sub(match: "re.Match[str]") -> str:
-        name, default = match.group(1), match.group(2)
-        if default is not None:
-            return default
+        if match.group("escape") is not None:
+            return "$"
+        name = match.group("braced") or match.group("bare")
+        op, arg = match.group("op"), match.group("arg")
         env = os.environ.get(name)
+        is_set = env is not None and (env != "" or not (op or "").startswith(":"))
+        if op is not None and op.endswith("-"):
+            return arg
+        if op is not None and op.endswith("+"):
+            return arg if is_set else ""
         if env is not None and env != "":
             return env
         return "<<%s>>" % name
@@ -143,11 +206,13 @@ def parse_volume(entry) -> Optional[Volume]:
         if target is None:
             return None
         source = entry.get("source")
-        read_only = bool(entry.get("read_only", False))
+        value = entry.get("read_only")
+        read_only = value is True or (isinstance(value, str) and value in _READ_ONLY_TRUE)
         return Volume(
             resolve_env(source) if source is not None else None,
             resolve_env(target),
             read_only,
+            bind=entry.get("type") == "bind",
         )
 
     if isinstance(entry, str):
@@ -173,6 +238,7 @@ def agent_services(compose: dict) -> Dict[str, List[Volume]]:
     when its build ``dockerfile`` points at the agent Dockerfile.
     """
     services = compose.get("services") or {}
+    definitions = compose.get("volumes") or {}
     result: Dict[str, List[Volume]] = {}
     for name, spec in services.items():
         if not isinstance(spec, dict):
@@ -183,6 +249,8 @@ def agent_services(compose: dict) -> Dict[str, List[Volume]]:
         for entry in spec.get("volumes") or []:
             parsed = parse_volume(entry)
             if parsed is not None:
+                if not parsed.is_anonymous and not parsed.is_bind:
+                    parsed.resolve_named_store(definitions)
                 volumes.append(parsed)
         result[name] = volumes
     return result
@@ -200,8 +268,16 @@ def _is_agent_service(name: str, spec: dict) -> bool:
 
 
 def _normalize(source: str) -> str:
-    """Normalise a bind source for comparison."""
-    return os.path.normpath(source)
+    """Normalise a bind source for comparison.
+
+    ``~`` is expanded as compose expands it, and the leading ``//`` that
+    ``normpath`` keeps (POSIX leaves its meaning to the implementation; Linux
+    reads it as ``/``) is collapsed, so every spelling of a path compares equal.
+    """
+    path = os.path.normpath(os.path.expanduser(source))
+    if path.startswith("//"):
+        path = "/" + path.lstrip("/")
+    return path
 
 
 def _relative_anchor(*sources: str) -> str:
@@ -248,13 +324,13 @@ def paths_overlap(a: str, b: str) -> bool:
 
 def _sources_overlap(va: Volume, vb: Volume) -> bool:
     """True when two volumes resolve to a shared backing store."""
-    if va.source is None or vb.source is None:
+    if va.store is None or vb.store is None:
         return False
     if va.is_bind and vb.is_bind:
-        return paths_overlap(va.source, vb.source)
+        return paths_overlap(va.store, vb.store)
     # Named volumes (or a named volume vs. a bind): they share storage only
-    # when the source identifiers are exactly equal.
-    return va.source == vb.source
+    # when the resolved identities are exactly equal.
+    return va.store == vb.store
 
 
 def find_server_in_container_services(compose: dict) -> List[str]:

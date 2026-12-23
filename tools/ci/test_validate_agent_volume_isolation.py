@@ -371,3 +371,121 @@ def test_paths_overlap_parent_dir_is_ancestor_of_compose_dir():
     violations = v.find_violations(compose)
     assert len(violations) == 1
     assert "agent-1 (writable" in violations[0]
+
+
+# --- Every spelling of a host path is compared as the path it names. ---
+
+def _shared(writer_source, reader_source):
+    """A writable sink on agent-1 and a read-only mount on agent-2."""
+    return {"services": {
+        "agent-1": {"volumes": [writer_source]},
+        "agent-2": {"volumes": [reader_source]},
+    }}
+
+
+def _bind(source, target, **extra):
+    entry = {"type": "bind", "source": source, "target": target}
+    entry.update(extra)
+    return entry
+
+
+def test_tilde_sources_are_bind_mounts_under_the_home_directory(monkeypatch):
+    monkeypatch.setenv("HOME", "/home/runner")
+    for writer, reader in (("~/data", "~/data/sub"), ("~", "~/x"),
+                           ("~/data", "/home/runner/data"), ("/home/runner", "~/data")):
+        violations = v.find_violations(_shared(writer + ":/agent-transcripts",
+                                               reader + ":/data:ro"))
+        assert len(violations) == 1, (writer, reader)
+    assert v.find_violations(_shared("~/a:/agent-transcripts", "~/b:/data:ro")) == []
+
+
+def test_unbraced_variables_are_resolved(monkeypatch):
+    monkeypatch.setenv("SHARED_ROOT", "/srv")
+    monkeypatch.delenv("UNSET_ROOT", raising=False)
+    for writer, reader in (("$SHARED_ROOT/data", "$SHARED_ROOT/data/sub"),
+                           ("$SHARED_ROOT/data", "/srv/data/x"),
+                           ("$UNSET_ROOT/data", "${UNSET_ROOT}/data/sub")):
+        violations = v.find_violations(_shared(writer + ":/agent-transcripts",
+                                               reader + ":/data:ro"))
+        assert len(violations) == 1, (writer, reader)
+
+
+def test_required_and_escaped_variable_forms_are_resolved(monkeypatch):
+    monkeypatch.delenv("REQUIRED_ROOT", raising=False)
+    assert v.resolve_env("${REQUIRED_ROOT:?must be set}/d") == "<<REQUIRED_ROOT>>/d"
+    assert v.resolve_env("${REQUIRED_ROOT?must be set}/d") == "<<REQUIRED_ROOT>>/d"
+    assert v.resolve_env("$$HOME/d") == "$HOME/d"
+    violations = v.find_violations(_shared("${REQUIRED_ROOT:?x}/d:/agent-transcripts",
+                                           "${REQUIRED_ROOT?x}/d/s:/data:ro"))
+    assert len(violations) == 1
+
+
+def test_leading_double_slash_names_the_same_path():
+    assert v.paths_overlap("//data", "/data")
+    assert v.paths_overlap("//", "/data")
+    assert v.paths_overlap("///data/sub", "/data")
+    assert not v.paths_overlap("//data", "/database")
+
+
+def test_long_syntax_bind_with_bare_relative_source_is_a_bind():
+    compose = {"services": {
+        "agent-1": {"volumes": [_bind("data", "/agent-transcripts")]},
+        "agent-2": {"volumes": ["./data/x:/data:ro"]},
+    }}
+    assert len(v.find_violations(compose)) == 1
+    reversed_compose = {"services": {
+        "agent-1": {"volumes": ["./data:/agent-transcripts"]},
+        "agent-2": {"volumes": [_bind("data/x", "/data", read_only=True)]},
+    }}
+    assert len(v.find_violations(reversed_compose)) == 1
+
+
+def test_read_only_is_only_a_true_boolean():
+    for value in ("false", "no", 0, "", None, "yes"):
+        compose = _shared(_bind("/data", "/agent-transcripts", read_only=value),
+                          "/data:/data:ro")
+        assert len(v.find_violations(compose)) == 1, value
+    for value in (True, "true", "True"):
+        compose = _shared("/data:/agent-transcripts",
+                          _bind("/data", "/data", read_only=value))
+        violations = v.find_violations(compose)
+        assert len(violations) == 1 and "agent-2 ('/data' -> /data)" in violations[0], value
+
+
+def test_named_volume_backed_by_a_host_directory_is_that_directory():
+    compose = {
+        "services": {
+            "agent-1": {"volumes": ["transcripts:/agent-transcripts"]},
+            "agent-2": {"volumes": ["/srv/transcripts/sub:/data:ro"]},
+        },
+        "volumes": {"transcripts": {"driver": "local", "driver_opts": {
+            "type": "none", "o": "bind", "device": "/srv/transcripts"}}},
+    }
+    assert len(v.find_violations(compose)) == 1
+
+
+def test_named_volumes_sharing_one_name_are_one_volume():
+    compose = {
+        "services": {
+            "agent-1": {"volumes": ["first:/agent-transcripts"]},
+            "agent-2": {"volumes": ["second:/data:ro"]},
+        },
+        "volumes": {"first": {"name": "shared"}, "second": {"name": "shared"}},
+    }
+    assert len(v.find_violations(compose)) == 1
+    external = {
+        "services": {
+            "agent-1": {"volumes": ["first:/agent-transcripts"]},
+            "agent-2": {"volumes": ["first-alias:/data:ro"]},
+        },
+        "volumes": {"first": {"external": True}, "first-alias": {"name": "first"}},
+    }
+    assert len(v.find_violations(external)) == 1
+    distinct = {
+        "services": {
+            "agent-1": {"volumes": ["first:/agent-transcripts"]},
+            "agent-2": {"volumes": ["second:/data:ro"]},
+        },
+        "volumes": {"first": None, "second": None},
+    }
+    assert v.find_violations(distinct) == []
