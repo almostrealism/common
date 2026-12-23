@@ -309,14 +309,16 @@ The layer system turns these deltas into a trainable backward pass.
   function.get().delta(input,      ReduceAxis.OUT, gradient).reshape(inSize).each();
   function.get().delta(weights[i], ReduceAxis.OUT, gradient).reshape(weightSize).each();
   ```
-  A weight is frozen when every region of memory its producer provides is frozen
-  (`MemoryData.isFrozen()`): data declared frozen with `MemoryDataAdapter.setFrozen(true)`, a view
-  of such data, or read-only memory such as weights mapped from a checkpoint. Freezing is a property
-  of the data, decided by whoever owns it (a low-rank adapted model freezes the base weights it
-  creates; `LoRALinear` and `LoRAProjectionFactory` never freeze the weights they are given), so it
-  survives `Model.setParameterUpdate` replacing every layer's update. For a frozen weight
-  `DefaultGradientPropagation` forms no gradient at all and applies no update, whatever
-  `ParameterUpdate` it carries. Every other weight's gradient is applied by its `ParameterUpdate`;
+  A weight is frozen when every region of memory its producer provides is either read-only (such
+  as a weight mapped from a checkpoint, which can never be written) or memory its `ParameterUpdate`
+  is not applied to (`ParameterUpdate.isAppliedTo`). Freezing is decided by the model that owns the
+  weights: `Model.freeze(weights)` records them, and the model installs every update it is given
+  `excluding` them, so freezing survives `Model.setParameterUpdate` replacing every layer's update.
+  Freezing a weight freezes every view of it; freezing a view leaves the rest of the memory it
+  views trainable. A low-rank adapted model freezes the base weights it creates; `LoRALinear` and
+  `LoRAProjectionFactory` never freeze the weights they are given. For a frozen weight
+  `DefaultGradientPropagation` forms no gradient at all and applies no update. Every other
+  weight's gradient is applied by its `ParameterUpdate`;
   `ParameterUpdate.disabled()` is a no-op update, which still forms the gradient and discards it,
   so it suits a model that is never trained (or a test that only records gradients), not a weight
   that must stay fixed while the rest of the model trains. Every weight's
@@ -332,7 +334,7 @@ The layer system turns these deltas into a trainable backward pass.
 - **`Learning`** marks a component that holds learnable parameters and needs a `ParameterUpdate`
   installed before the first backward pass; **`ParameterUpdate`** is the strategy that applies a
   gradient to a weight (`scaled(learningRate)` for plain descent, `of(factor)` for a custom
-  transform, `disabled()` for a no-op; a weight that must not change is frozen on its data, as
+  transform, `disabled()` for a no-op; a weight that must not change is frozen by its model, as
   above).
 - Gradient routing: **`LayerRoutingFeatures`** wires the branches of structural layers
   (accumulation, concatenation, residual) so both share the gradient flow, and **`BranchBlock`**

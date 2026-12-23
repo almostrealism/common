@@ -35,8 +35,8 @@ import java.util.List;
  *   <li>Store an {@link AdapterConfig} specifying which layers to adapt</li>
  *   <li>Maintain a list of created {@link LoRALinear} instances</li>
  *   <li>Use {@link #getProjectionFactory()} with AttentionFeatures methods</li>
- *   <li>Declare every weight of the base model it owns
- *       {@link org.almostrealism.hardware.MemoryData#isFrozen() frozen}, so that training
+ *   <li>{@link org.almostrealism.model.Model#freeze(java.util.Collection) Freeze} every
+ *       weight of the base model it owns in the model it builds, so that training
  *       updates only the adapters; neither the factory nor {@link LoRALinear} freezes the
  *       weights it is given</li>
  * </ol>

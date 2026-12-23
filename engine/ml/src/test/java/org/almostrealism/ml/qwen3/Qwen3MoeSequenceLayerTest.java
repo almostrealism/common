@@ -201,7 +201,6 @@ public class Qwen3MoeSequenceLayerTest extends TestSuiteBase implements Transfor
 	@Test(timeout = 30 * 60000)
 	public void adapterGradientsMatchFiniteDifferences() {
 		StateDictionary weights = layerWeights();
-		weights.keySet().forEach(key -> weights.get(key).setFrozen(true));
 
 		List<LoRALinear> adapters = new ArrayList<>();
 		ProjectionFactory projections = ProjectionFactory.lora(new AdapterConfig().rank(RANK).alpha(ALPHA)
@@ -211,6 +210,7 @@ public class Qwen3MoeSequenceLayerTest extends TestSuiteBase implements Transfor
 		Map<MemoryData, PackedCollection> captured = new IdentityHashMap<>();
 		TraversalPolicy shape = shape(1, POSITIONS, DIM);
 		Model model = new Model(shape, capture(captured));
+		weights.keySet().forEach(key -> model.freeze(List.of(weights.get(key))));
 		model.add(sequenceMixtureDecoderLayer(POSITIONS, HEADS, KV_HEADS, HEAD_SIZE, 1, true,
 				EPSILON, ROPE_THETA, weights, projections));
 		Assert.assertEquals("one adapter for each of the four projections", 4, adapters.size());
@@ -255,7 +255,6 @@ public class Qwen3MoeSequenceLayerTest extends TestSuiteBase implements Transfor
 		if (skipLongTests) return;
 
 		StateDictionary weights = layerWeights();
-		weights.keySet().forEach(key -> weights.get(key).setFrozen(true));
 
 		List<LoRALinear> adapters = new ArrayList<>();
 		ProjectionFactory projections = ProjectionFactory.lora(new AdapterConfig().rank(RANK).alpha(ALPHA)
@@ -263,6 +262,7 @@ public class Qwen3MoeSequenceLayerTest extends TestSuiteBase implements Transfor
 						AdapterConfig.TargetLayer.SELF_ATTENTION_OUT), adapters);
 		Map<MemoryData, PackedCollection> captured = new IdentityHashMap<>();
 		Model model = new Model(shape(1, LONG_ROWS, DIM), capture(captured));
+		weights.keySet().forEach(key -> model.freeze(List.of(weights.get(key))));
 		model.add(sequenceMixtureDecoderLayer(LONG_ROWS, HEADS, KV_HEADS, HEAD_SIZE, 2, true,
 				EPSILON, ROPE_THETA, weights, projections));
 		adapters.forEach(adapter -> fill(adapter.getLoraB(), 0.3));

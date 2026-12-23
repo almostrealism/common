@@ -51,10 +51,10 @@ import java.util.function.Supplier;
  * </ul>
  *
  * <p>This layer never trains its base: only A and B are among its {@link #getWeights() weights},
- * so its own backward pass forms no gradient for the base weight or bias. It does not declare
- * them {@link org.almostrealism.hardware.MemoryData#isFrozen() frozen} either, because they
- * belong to the caller and may be shared with other layers; a model that adapts a base it owns,
- * and wants every layer sharing that base to leave it unchanged, freezes the base itself.</p>
+ * so its own backward pass forms no gradient for the base weight or bias. It does not freeze
+ * them either, because they belong to the caller and may be shared with other layers; a model
+ * that adapts a base it owns, and wants every layer sharing that base to leave it unchanged,
+ * {@link org.almostrealism.model.Model#freeze(java.util.Collection) freezes} the base itself.</p>
  *
  * <p>The key benefits of LoRA:</p>
  * <ul>

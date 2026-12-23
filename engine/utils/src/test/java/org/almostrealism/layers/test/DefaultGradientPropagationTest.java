@@ -26,6 +26,9 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
  * Verifies that {@link DefaultGradientPropagation} forms every weight gradient from the weights the
  * forward pass used, and stores a gradient before the updates only when it may read an earlier
@@ -156,15 +159,14 @@ public class DefaultGradientPropagationTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A frozen weight is skipped by the backward pass: on {@code y = x * w + b} with {@code w}
-	 * frozen and given no {@link ParameterUpdate} at all, the step leaves {@code w} bit-identical
-	 * and still moves the trainable bias by {@code lr * g}.
+	 * A frozen weight is skipped by the backward pass: on {@code y = x * w + b}, with an update
+	 * {@link ParameterUpdate#excluding excluding} {@code w} installed on both weights, the step
+	 * leaves {@code w} bit-identical and still moves the trainable bias by {@code lr * g}.
 	 */
 	@Test(timeout = 60000)
-	public void frozenWeightIsNeitherUpdatedNorRequiresAnUpdate() {
+	public void weightExcludedByItsUpdateIsNotUpdated() {
 		PackedCollection w = pack(0.5, -2.0, 1.0, 3.0);
 		PackedCollection b = pack(0.1, 0.2, -0.3, 0.4);
-		w.setFrozen(true);
 		double[] weight = w.doubleStream().toArray();
 		double[] bias = b.doubleStream().toArray();
 		double[] g = upstream().doubleStream().toArray();
@@ -173,9 +175,13 @@ public class DefaultGradientPropagationTest extends TestSuiteBase {
 
 		DefaultGradientPropagation propagation =
 				DefaultGradientPropagation.create("frozen", in -> c(in).multiply(wp).add(bp), wp, bp);
+		propagation.setParameterUpdate(ParameterUpdate.scaled(LEARNING_RATE));
+		Assert.assertFalse(propagation.isFrozen(0));
+		Assert.assertFalse(propagation.isFrozen(1));
+
+		propagation.setParameterUpdate(ParameterUpdate.scaled(LEARNING_RATE).excluding(List.of(w)));
 		Assert.assertTrue(propagation.isFrozen(0));
 		Assert.assertFalse(propagation.isFrozen(1));
-		propagation.setParameterUpdate(1, ParameterUpdate.scaled(LEARNING_RATE));
 		propagation.propagate(p(upstream()), p(input()), null).get().run();
 
 		for (int i = 0; i < SIZE; i++) {
@@ -218,10 +224,46 @@ public class DefaultGradientPropagationTest extends TestSuiteBase {
 
 		DefaultGradientPropagation factors =
 				DefaultGradientPropagation.create("product", in -> c(in).multiply(w1).multiply(w2), w1, w2);
+		factors.setParameterUpdate(ParameterUpdate.scaled(LEARNING_RATE));
 		Assert.assertTrue(factors.readsEarlierWeight(g, x, 1));
 
-		first.setFrozen(true);
+		factors.setParameterUpdate(ParameterUpdate.scaled(LEARNING_RATE).excluding(List.of(first)));
 		Assert.assertFalse(factors.readsEarlierWeight(g, x, 1));
+	}
+
+	/**
+	 * An update {@link ParameterUpdate#excluding excluding} some data is not applied to that data
+	 * or to any view of it at any depth, is applied to the rest of the memory a frozen view views,
+	 * and sees data added to the excluded collection after it was created.
+	 */
+	@Test(timeout = 60000)
+	public void excludingFreezesViewsButNotWhatTheyView() {
+		PackedCollection root = new PackedCollection(shape(4, 4));
+		PackedCollection view = root.range(shape(8), 4);
+		PackedCollection nested = view.range(shape(2), 2);
+		PackedCollection other = new PackedCollection(shape(4));
+		List<PackedCollection> frozen = new ArrayList<>();
+		ParameterUpdate<PackedCollection> update = ParameterUpdate.scaled(LEARNING_RATE).excluding(frozen);
+
+		Assert.assertTrue(ParameterUpdate.scaled(LEARNING_RATE).isAppliedTo(root));
+		Assert.assertTrue(update.isAppliedTo(root));
+		Assert.assertTrue(update.isAppliedTo(nested));
+
+		frozen.add(view);
+		Assert.assertFalse(update.isAppliedTo(view));
+		Assert.assertFalse("a view of frozen data is frozen", update.isAppliedTo(nested));
+		Assert.assertTrue("freezing a view must not freeze what it views", update.isAppliedTo(root));
+		Assert.assertTrue(update.isAppliedTo(other));
+
+		frozen.clear();
+		frozen.add(root);
+		Assert.assertFalse(update.isAppliedTo(root));
+		Assert.assertFalse(update.isAppliedTo(view));
+		Assert.assertFalse(update.isAppliedTo(nested));
+		Assert.assertTrue(update.isAppliedTo(other));
+		Assert.assertFalse("excluding again must keep the earlier exclusion",
+				update.excluding(List.of(other)).isAppliedTo(root));
+		Assert.assertFalse(update.excluding(List.of(other)).isAppliedTo(other));
 	}
 
 	/**

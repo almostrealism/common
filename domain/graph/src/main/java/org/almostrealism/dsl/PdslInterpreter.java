@@ -852,7 +852,6 @@ public class PdslInterpreter {
 
 		TraversalPolicy inputShape = block.getOutputShape();
 		if (router.routesRows(inputShape)) {
-			// TODO(review): experts bound as plain weights here are trainable unless frozen; pdsl-language.md says no gradient reaches them
 			List<String> members = experts.members();
 			interpretMixtureSlots(mixture, block, env, router.sequenceRouting(inputShape),
 					slot -> experts.group(members.get(slot)));

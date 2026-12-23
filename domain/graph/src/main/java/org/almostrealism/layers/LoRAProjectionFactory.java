@@ -36,9 +36,9 @@ import java.util.function.Consumer;
  * through a caller-supplied fallback (composition) rather than an inherited
  * {@code dense(...)} lets the caller decide what an untargeted projection is; in
  * particular it lets {@link LowRankAdapterSupport} keep routing them through the
- * implementor's own {@code dense(...)}. The factory never declares the weights it is
- * given {@link org.almostrealism.hardware.MemoryData#isFrozen() frozen}: they belong to
- * the caller, and the model that owns the base being adapted freezes it.</p>
+ * implementor's own {@code dense(...)}. The factory never freezes the weights it is
+ * given: they belong to the caller, and the model that owns the base being adapted
+ * {@link org.almostrealism.model.Model#freeze(java.util.Collection) freezes} it.</p>
  *
  * @see ProjectionFactory#lora(AdapterConfig, java.util.List)
  * @see DenseProjectionFactory

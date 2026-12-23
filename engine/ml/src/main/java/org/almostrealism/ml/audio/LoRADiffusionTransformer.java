@@ -27,6 +27,7 @@ import org.almostrealism.ml.AttentionFeatures;
 import org.almostrealism.ml.ModelBundle;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.CompiledModel;
+import org.almostrealism.model.Model;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -84,6 +85,12 @@ public class LoRADiffusionTransformer extends DiffusionTransformer implements At
 
 	/** All LoRA linear layers registered with this model, in insertion order. */
 	private final List<LoRALinear> loraLayers;
+
+	/**
+	 * Every weight of the base model {@link #createWeight(String, TraversalPolicy) created} so
+	 * far, which the model {@link #buildModel() freezes}; {@code null} until the first is created.
+	 */
+	private List<PackedCollection> baseWeights;
 
 	/**
 	 * Creates a LoRA-enabled DiffusionTransformer.
@@ -172,20 +179,36 @@ public class LoRADiffusionTransformer extends DiffusionTransformer implements At
 	}
 
 	/**
-	 * Retrieves a weight of the base model, as {@link DiffusionTransformer} does, and declares it
-	 * {@link PackedCollection#setFrozen(boolean) frozen}. Every weight of the base model, whether
-	 * a projection an adapter wraps, an untargeted projection, a normalization or an embedding,
-	 * is created here, so training updates only the adapter matrices.
+	 * Retrieves a weight of the base model, as {@link DiffusionTransformer} does, and records it
+	 * as a base weight, which {@link #buildModel()} freezes. Every weight of the base model,
+	 * whether a projection an adapter wraps, an untargeted projection, a normalization or an
+	 * embedding, is created here, so training updates only the adapter matrices.
 	 *
 	 * @param key           Weight key in the state dictionary
 	 * @param expectedShape Expected tensor shape
-	 * @return The frozen weight tensor
+	 * @return The weight tensor
 	 */
 	@Override
 	protected PackedCollection createWeight(String key, TraversalPolicy expectedShape) {
 		PackedCollection weight = super.createWeight(key, expectedShape);
-		weight.setFrozen(true);
+		if (baseWeights == null) baseWeights = new ArrayList<>();
+		baseWeights.add(weight);
 		return weight;
+	}
+
+	/**
+	 * Builds the model as {@link DiffusionTransformer} does and
+	 * {@link Model#freeze(java.util.Collection) freezes} every base weight created while building
+	 * it, so whatever {@link ParameterUpdate} the model is given, it is applied to the adapter
+	 * matrices alone.
+	 *
+	 * @return The assembled transformer model, with its base weights frozen
+	 */
+	@Override
+	protected Model buildModel() {
+		Model model = super.buildModel();
+		if (baseWeights != null) model.freeze(baseWeights);
+		return model;
 	}
 
 	/**

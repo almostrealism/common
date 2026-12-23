@@ -168,8 +168,7 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 	 * independent weight gradients, stores nothing.</p>
 	 *
 	 * <p>A weight that is {@link #isFrozen(int) frozen} when the backward pass is built is
-	 * skipped entirely: no gradient is formed for it and its update is never applied, whatever
-	 * {@link ParameterUpdate} it was given.</p>
+	 * skipped entirely: no gradient is formed for it and its update is never applied.</p>
 	 *
 	 * @throws IllegalArgumentException if any entry in the updates array for a weight that is not
 	 *                                  frozen is {@code null}
@@ -336,17 +335,22 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 
 	/**
 	 * Returns {@code true} if the weight at {@code index} is frozen: every region of memory its
-	 * producer provides is {@link MemoryData#isFrozen() frozen}, as weights declared frozen and
-	 * read-only weights mapped from a checkpoint are. A weight whose memory cannot be found by
-	 * walking its producer with {@link MemoryRegionList#providers(Process)} is trainable.
+	 * producer provides is either {@link MemoryData#isReadOnly() read-only}, as a weight mapped
+	 * from a checkpoint is, and so can never be updated, or memory its {@link ParameterUpdate}
+	 * is not {@link ParameterUpdate#isAppliedTo(MemoryData) applied to}, as the weights a
+	 * {@link org.almostrealism.model.Model#freeze(java.util.Collection) model freezes} are. A
+	 * weight whose memory cannot be found by walking its producer with
+	 * {@link MemoryRegionList#providers(Process)} is trainable.
 	 *
 	 * @param index the position of the weight in {@link #weights}
 	 * @return whether no gradient is formed for the weight and it is never updated
 	 */
 	public boolean isFrozen(int index) {
 		MemoryRegionList regions = MemoryRegionList.providers(Process.asProcess(weights[index]));
+		ParameterUpdate<PackedCollection> update = updates[index];
 		return regions.isComplete() && !regions.isEmpty() &&
-				regions.getRegions().stream().allMatch(MemoryData::isFrozen);
+				regions.getRegions().stream().allMatch(region ->
+						region.isReadOnly() || (update != null && !update.isAppliedTo(region)));
 	}
 
 	/**

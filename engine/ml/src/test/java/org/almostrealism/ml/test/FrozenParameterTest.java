@@ -54,11 +54,10 @@ import java.util.Set;
 import java.util.stream.Stream;
 
 /**
- * Verifies the frozen-parameter contract: a weight whose memory is
- * {@link MemoryData#isFrozen() frozen} gets no gradient and is never updated by training,
- * whether it was declared frozen, is the base of a low-rank adapter, or is a read-only weight
- * mapped from a checkpoint; and a low-rank adapted model built from a base model updates only
- * its adapter matrices.
+ * Verifies the frozen-parameter contract: a weight gets no gradient and is never updated by
+ * training when the {@link Model#freeze(java.util.Collection) model froze it}, when it is the base
+ * of a low-rank adapter, or when it is a read-only weight mapped from a checkpoint; and a
+ * low-rank adapted model built from a base model updates only its adapter matrices.
  */
 public class FrozenParameterTest extends TestSuiteBase implements LayerFeatures {
 	/** Number of input rows. */
@@ -89,29 +88,23 @@ public class FrozenParameterTest extends TestSuiteBase implements LayerFeatures 
 	private final Random random = new Random(11);
 
 	/**
-	 * A view is frozen when it, or the data it views, was declared frozen, and data in read-only
-	 * memory is always frozen; freezing a view leaves the data it views trainable.
+	 * A weight in read-only memory, as a weight mapped from a checkpoint is, can never be
+	 * updated, so it is frozen and needs no {@link ParameterUpdate}; a weight in writable memory
+	 * with no update is not frozen.
 	 */
 	@Test(timeout = 60000)
-	public void frozenIsInheritedByViews() {
-		PackedCollection root = new PackedCollection(shape(4, 4));
-		PackedCollection view = root.range(shape(4), 4);
-		Assert.assertFalse(root.isFrozen());
-		Assert.assertFalse(view.isFrozen());
+	public void readOnlyWeightIsFrozen() {
+		Producer<PackedCollection> mapped = p(readOnly(gaussian(shape(HIDDEN))));
+		Producer<PackedCollection> writable = p(gaussian(shape(HIDDEN)));
+		DefaultGradientPropagation propagation = DefaultGradientPropagation.create("mapped",
+				in -> c(in).multiply(mapped).add(writable), Stream.of(mapped, writable));
 
-		view.setFrozen(true);
-		Assert.assertTrue(view.isFrozen());
-		Assert.assertFalse("freezing a view must not freeze what it views", root.isFrozen());
-
-		view.setFrozen(false);
-		root.setFrozen(true);
-		Assert.assertTrue("a view of frozen data is frozen", view.isFrozen());
-
-		Assert.assertTrue("read-only data is frozen", readOnly(new PackedCollection(shape(3)).randnFill(random)).isFrozen());
+		Assert.assertTrue("read-only memory is frozen", propagation.isFrozen(0));
+		Assert.assertFalse("writable memory with no update is not frozen", propagation.isFrozen(1));
 	}
 
 	/**
-	 * After training steps on a model holding a declared-frozen projection, a projection whose
+	 * After training steps on a model holding a projection the model froze, a projection whose
 	 * weight is read-only checkpoint memory and a low-rank adapter over a base it does not
 	 * freeze, every frozen tensor and the adapter base are bit-identical, only the two adapter
 	 * matrices changed, and the parameter update was applied to nothing else.
@@ -122,8 +115,6 @@ public class FrozenParameterTest extends TestSuiteBase implements LayerFeatures 
 
 		PackedCollection frozenWeights = gaussian(shape(HIDDEN, IN));
 		PackedCollection frozenBias = gaussian(shape(HIDDEN));
-		frozenWeights.setFrozen(true);
-		frozenBias.setFrozen(true);
 
 		PackedCollection checkpointWeights = readOnly(gaussian(shape(HIDDEN, HIDDEN)));
 
@@ -133,7 +124,6 @@ public class FrozenParameterTest extends TestSuiteBase implements LayerFeatures 
 		PackedCollection loraB = gaussian(shape(RANK, OUT));
 		LoRALinear adapter = new LoRALinear(shape(ROWS, HIDDEN), baseWeights, baseBias, RANK, 2.0 * RANK,
 				new PackedCollection[] { loraA, loraB });
-		Assert.assertFalse("the adapter must not freeze the caller's base", baseWeights.isFrozen() || baseBias.isFrozen());
 
 		Map<String, PackedCollection> frozen = new LinkedHashMap<>();
 		frozen.put("frozenWeights", frozenWeights);
@@ -146,6 +136,7 @@ public class FrozenParameterTest extends TestSuiteBase implements LayerFeatures 
 
 		List<MemoryData> updated = new ArrayList<>();
 		Model model = new Model(inputShape, recording(updated, ParameterUpdate.scaled(LEARNING_RATE)));
+		model.freeze(List.of(frozenWeights, frozenBias));
 		model.add(dense(inputShape, frozenWeights, frozenBias, false));
 		model.add(dense(shape(ROWS, HIDDEN), checkpointWeights, null, false));
 		model.add(adapter);
@@ -199,18 +190,40 @@ public class FrozenParameterTest extends TestSuiteBase implements LayerFeatures 
 
 		Assert.assertEquals("only the targeted projection is adapted", 1, created.size());
 		Assert.assertSame(targetedWeights, created.get(0).getBaseWeights());
-		for (PackedCollection weight : List.of(targetedWeights, targetedBias, untargetedWeights, untargetedBias)) {
-			Assert.assertFalse("a caller's weight must stay trainable", weight.isFrozen());
-		}
+		Assert.assertSame(targetedBias, created.get(0).getBaseBias());
 
 		DefaultGradientPropagation shared = DefaultGradientPropagation.create("shared", in -> in,
 				Stream.<Producer<PackedCollection>>of(p(targetedWeights), p(untargetedWeights)));
-		Assert.assertFalse(shared.isFrozen(0));
-		Assert.assertFalse(shared.isFrozen(1));
+		shared.setParameterUpdate(ParameterUpdate.scaled(LEARNING_RATE));
+		Assert.assertFalse("a caller's weight must stay trainable", shared.isFrozen(0));
+		Assert.assertFalse("a caller's weight must stay trainable", shared.isFrozen(1));
 
-		targetedWeights.setFrozen(true);
+		shared.setParameterUpdate(ParameterUpdate.scaled(LEARNING_RATE).excluding(List.of(targetedWeights)));
 		Assert.assertTrue("a weight its owner froze is frozen", shared.isFrozen(0));
 		Assert.assertFalse(shared.isFrozen(1));
+	}
+
+	/**
+	 * A weight a {@link Model} froze stays frozen when the model's parameter update is replaced
+	 * after freezing, as a caller installing an optimizer on a model it did not build does: the
+	 * replacement update is applied to the bias alone.
+	 */
+	@Test(timeout = 60000)
+	public void freezingSurvivesReplacingTheUpdate() {
+		TraversalPolicy inputShape = shape(ROWS, IN);
+		PackedCollection weights = gaussian(shape(HIDDEN, IN));
+		PackedCollection bias = gaussian(shape(HIDDEN));
+
+		Model model = new Model(inputShape, ParameterUpdate.scaled(LEARNING_RATE));
+		model.add(dense(inputShape, weights, bias, false));
+		model.freeze(List.of(weights));
+
+		List<MemoryData> updated = new ArrayList<>();
+		model.setParameterUpdate(recording(updated, ParameterUpdate.scaled(LEARNING_RATE)));
+		CompiledModel compiled = model.compile();
+
+		assertUpdatedExactly(List.of(bias), updated);
+		compiled.destroy();
 	}
 
 	/**
@@ -232,8 +245,6 @@ public class FrozenParameterTest extends TestSuiteBase implements LayerFeatures 
 		Assert.assertFalse("the configuration must target some projections", trainable.isEmpty());
 		assertUpdatedExactly(trainable, updated);
 
-		transformer.getLoraLayers().forEach(lora ->
-				Assert.assertTrue("an adapter base must be frozen", lora.getBaseWeights().isFrozen()));
 		transformer.releaseCompiledModel();
 	}
 

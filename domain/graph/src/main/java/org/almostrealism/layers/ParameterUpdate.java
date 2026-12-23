@@ -21,8 +21,10 @@ import io.almostrealism.relation.Producer;
 import org.almostrealism.Ops;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.OperationList;
 
+import java.util.Collection;
 import java.util.function.Supplier;
 
 /**
@@ -37,10 +39,11 @@ import java.util.function.Supplier;
  *   <li>{@link #disabled()} — no-op update</li>
  * </ul>
  *
- * <p>A weight that must stay unchanged while the rest of a model trains is not given a
- * particular update: its data is declared {@link org.almostrealism.hardware.MemoryData#isFrozen()
- * frozen}, and {@link DefaultGradientPropagation} then forms no gradient for it and applies no
- * update to it, whatever update it carries.</p>
+ * <p>A weight that must stay unchanged while the rest of a model trains is frozen by the
+ * {@link org.almostrealism.model.Model#freeze(Collection) model} that owns it. The model installs
+ * its update {@link #excluding(Collection) excluding} the frozen weights, so the update is not
+ * {@link #isAppliedTo(MemoryData) applied to} them, and {@link DefaultGradientPropagation} then
+ * forms no gradient for them at all.</p>
  *
  * @param <T> the concrete {@link PackedCollection} subtype used for weights and gradients
  * @see Learning
@@ -59,6 +62,51 @@ public interface ParameterUpdate<T extends PackedCollection> {
 	 * @return a supplier of the update operation
 	 */
 	Supplier<Runnable> apply(String name, Producer<T> weights, Producer<T> gradient);
+
+	/**
+	 * Returns whether this update changes {@code data} when it is applied to a weight whose
+	 * memory is {@code data}. A weight none of whose memory this update is applied to is frozen:
+	 * {@link DefaultGradientPropagation} forms no gradient for it and never calls
+	 * {@link #apply}. The default applies to all data.
+	 *
+	 * @param data a region of memory a weight provides
+	 * @return whether this update is applied to that memory
+	 */
+	default boolean isAppliedTo(MemoryData data) {
+		return true;
+	}
+
+	/**
+	 * Returns an update that applies this one to every weight except the frozen ones: data that
+	 * is, or is a view at any depth of, an element of {@code frozen}. Freezing data therefore
+	 * freezes every view of it, while freezing a view leaves the rest of the memory it views
+	 * alone. Elements are compared by identity, and {@code frozen} is read whenever the update
+	 * is asked whether it {@link #isAppliedTo(MemoryData) is applied to} data, so data added to
+	 * it later is frozen as well.
+	 *
+	 * @param frozen the data this update must leave unchanged
+	 * @return an update that is not applied to the frozen data
+	 */
+	default ParameterUpdate<T> excluding(Collection<? extends MemoryData> frozen) {
+		ParameterUpdate<T> update = this;
+
+		return new ParameterUpdate<>() {
+			@Override
+			public Supplier<Runnable> apply(String name, Producer<T> weights, Producer<T> gradient) {
+				return update.apply(name, weights, gradient);
+			}
+
+			@Override
+			public boolean isAppliedTo(MemoryData data) {
+				for (MemoryData m = data; m != null; m = m.getDelegate()) {
+					MemoryData view = m;
+					if (frozen.stream().anyMatch(f -> f == view)) return false;
+				}
+
+				return update.isAppliedTo(data);
+			}
+		};
+	}
 
 	/**
 	 * Creates an update that subtracts {@code operator.getResultant(gradient)} from the weights.
@@ -97,8 +145,8 @@ public interface ParameterUpdate<T extends PackedCollection> {
 	 *
 	 * <p>The gradient of a weight given this update is still formed, then discarded. Use it for
 	 * a model that is built but never trained, or to observe gradients without applying them;
-	 * to keep a weight unchanged while the rest of a model trains, declare its data
-	 * {@link org.almostrealism.hardware.MemoryData#isFrozen() frozen} instead, which also
+	 * to keep a weight unchanged while the rest of a model trains, have the model
+	 * {@link org.almostrealism.model.Model#freeze(Collection) freeze} it instead, which also
 	 * skips forming its gradient and survives the model replacing every layer's update.</p>
 	 *
 	 * @return a parameter update that performs no operation

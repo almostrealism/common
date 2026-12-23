@@ -281,21 +281,6 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	}
 
 	/**
-	 * Returns whether the values of this data are frozen: an update of parameters, such as an
-	 * optimizer step in training, neither computes a gradient for frozen data nor writes it.
-	 * Being frozen is a contract between the owner of the data and whatever updates it; it does
-	 * not stop an explicit write.
-	 *
-	 * <p>Data whose memory is {@link #isReadOnly() read-only}, such as weights mapped from a
-	 * checkpoint, can never be updated, so it is always frozen.</p>
-	 *
-	 * @return whether updates must leave this data unchanged
-	 */
-	default boolean isFrozen() {
-		return isReadOnly();
-	}
-
-	/**
 	 * Reallocates this memory data to a different {@link MemoryProvider}, copying existing data.
 	 *
 	 * <p>This is used when moving data between memory spaces (e.g., CPU -> GPU). The provider

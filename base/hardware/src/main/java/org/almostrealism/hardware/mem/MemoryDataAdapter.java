@@ -193,8 +193,6 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	private TraversalOrdering memOrder;
 	/** Whether the contents of this data are meaningful only within a pass; see {@link #isTransient()}. */
 	private boolean transientContents;
-	/** Whether this data was declared frozen; see {@link #isFrozen()}. */
-	private boolean frozen;
 	/**
 	 * The number of {@link #pin() pins} on this data, while any of which it cannot be
 	 * {@link #relocate(MemoryData, int) relocated}; it remains {@link #isTransient() transient}.
@@ -772,30 +770,6 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 		}
 
 		this.transientContents = transientContents;
-	}
-
-	/**
-	 * {@inheritDoc}
-	 *
-	 * <p>This data is frozen when it was {@link #setFrozen(boolean) declared frozen}, when the
-	 * data it is a view of is frozen, or when its memory is {@link #isReadOnly() read-only}.
-	 * Freezing a view therefore leaves the rest of the memory it views alone, while freezing
-	 * the data that owns the memory freezes every view of it.</p>
-	 */
-	@Override
-	public boolean isFrozen() {
-		if (frozen) return true;
-		if (delegateMem != null) return delegateMem.isFrozen();
-		return getMem() != null && isReadOnly();
-	}
-
-	/**
-	 * Declares whether the values of this data are frozen; see {@link #isFrozen()}.
-	 *
-	 * @param frozen true when updates (such as an optimizer step) must leave this data unchanged
-	 */
-	public void setFrozen(boolean frozen) {
-		this.frozen = frozen;
 	}
 
 	/**
